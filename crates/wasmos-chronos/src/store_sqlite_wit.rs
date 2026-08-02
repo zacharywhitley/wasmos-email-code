@@ -19,19 +19,6 @@
 //!
 //! Both implement the same [`crate::store::ChronosStore`] trait and
 //! share the same schema and JSON-blob encoding.
-//!
-//! # Realistic scope
-//!
-//! This landing is the first-cut wasm32 store — priority-1 methods
-//! (`open`, `create_job`, `get_job`) are wired end-to-end against the
-//! WIT resource ABI; the remaining `ChronosStore` methods are stubbed
-//! with `SchedulerError::InternalError("todo: WitSqliteStore.<name>")`.
-//! Filling them in follows the exact same pattern as the native
-//! `store_sqlite.rs` — bind params, step, read columns, decode
-//! JSON blobs — just against the WIT resource surface. The stub
-//! deliberately returns an error rather than `todo!()` so a partial
-//! deployment on wasm32 fails cleanly at the call site instead of
-//! panicking.
 
 #![cfg(target_arch = "wasm32")]
 
@@ -44,30 +31,15 @@ use crate::store::{
 };
 use crate::types::{
     Datetime, Execution, ExecutionId, ExecutionResult, ExecutionState, Job, JobDetail, JobId,
-    JobRevision, JobSpec, JobState, Occurrence, OccurrenceId, OccurrenceState, PageRequest,
-    PrincipalRef, SchedulerError,
+    JobPolicies, JobRevision, JobSpec, JobState, JobSummary, Occurrence, OccurrenceId,
+    OccurrenceState, OccurrenceSummary, PageInfo, PageRequest, PrincipalRef, SchedulerError,
 };
 
 // ---------------------------------------------------------------------
 // wit-bindgen generated bindings for `sqlink:wasm@0.1.0/high-level`
 // ---------------------------------------------------------------------
-//
-// The inline world declares a single import of sqlink's high-level
-// interface. Everything wit-bindgen emits (types, method wrappers,
-// resource handles) lands under `bindings::sqlink::wasm::high_level`.
-// The `path` argument is the workspace-shared WIT `deps/` tree so
-// sqlink's package is resolvable without vendoring a second copy
-// into the crate.
 
 mod bindings {
-    // The inline world is the *root* of the bindings, and `path`
-    // supplies the sqlink package it depends on. wit-bindgen resolves
-    // `sqlink:wasm/high-level@0.1.0` against the package declared in
-    // `wit/deps/sqlink-wasm/high-level.wit`. We point at that specific
-    // package directory rather than the workspace `wit/deps/` root
-    // because `wit-parser::Resolve::push_path` treats its argument as
-    // a single WIT package (files at the root plus an optional
-    // `deps/` subdirectory) — not as a directory of many packages.
     wit_bindgen::generate!({
         inline: r#"
             package wasmos:chronos-wit-store@0.1.0;
@@ -77,29 +49,19 @@ mod bindings {
             }
         "#,
         path: "../../wit/deps/sqlink-wasm",
-        // `generate_all` emits bindings for every interface in the
-        // world's dependency closure — required because our world
-        // imports `sqlink:wasm/high-level` without a `with:` override.
         generate_all,
     });
 }
 
 use bindings::sqlink::wasm::high_level::{
     Connection as WitConnection, DatabaseError as WitDatabaseError, OpenMode as WitOpenMode,
-    Value as WitValue,
+    Row as WitRow, Value as WitValue,
 };
 
 // ---------------------------------------------------------------------
 // Schema — shared verbatim with the native store
 // ---------------------------------------------------------------------
-//
-// Copied from `store_sqlite::SCHEMA_V1`. Kept as a local copy rather
-// than re-exporting so this module compiles standalone on wasm32
-// even when the native `store_sqlite` module is `cfg`-gated out.
 
-/// Chronos v1 schema. DDL runs at bootstrap via
-/// [`WitConnection::execute`]. `CREATE TABLE IF NOT EXISTS`
-/// makes re-runs idempotent.
 pub const SCHEMA_V1: &str = r"
 CREATE TABLE IF NOT EXISTS chronos_meta (
     key   TEXT PRIMARY KEY,
@@ -183,7 +145,7 @@ INSERT OR IGNORE INTO chronos_meta(key, value) VALUES ('schema_version', '1');
 ";
 
 // ---------------------------------------------------------------------
-// Datetime <-> INTEGER nanoseconds helpers (verbatim from native store)
+// Datetime <-> INTEGER nanoseconds helpers
 // ---------------------------------------------------------------------
 
 fn dt_to_ns(dt: Datetime) -> i64 {
@@ -192,13 +154,31 @@ fn dt_to_ns(dt: Datetime) -> i64 {
         .saturating_add(i64::from(dt.nanoseconds))
 }
 
+fn ns_to_dt(ns: i64) -> Datetime {
+    let seconds = ns.div_euclid(1_000_000_000);
+    let nanos = ns.rem_euclid(1_000_000_000);
+    Datetime {
+        seconds,
+        nanoseconds: u32::try_from(nanos).unwrap_or(0),
+    }
+}
+
+fn opt_dt_to_ns(dt: Option<Datetime>) -> Option<i64> {
+    dt.map(dt_to_ns)
+}
+
+fn wit_opt_ns(v: Option<Datetime>) -> WitValue {
+    match v {
+        Some(dt) => WitValue::Integer(dt_to_ns(dt)),
+        None => WitValue::Null,
+    }
+}
+
 // ---------------------------------------------------------------------
 // Error mapping
 // ---------------------------------------------------------------------
 
-/// SQLite extended result code for a UNIQUE constraint violation.
 const SQLITE_CONSTRAINT_UNIQUE: i32 = 2067;
-/// SQLite extended result code for a PRIMARY KEY constraint violation.
 const SQLITE_CONSTRAINT_PRIMARYKEY: i32 = 1555;
 
 fn convert_err(e: WitDatabaseError) -> SchedulerError {
@@ -265,13 +245,9 @@ fn read_blob(v: &WitValue) -> Result<Vec<u8>, SchedulerError> {
     }
 }
 
-fn ns_to_dt(ns: i64) -> Datetime {
-    let seconds = ns.div_euclid(1_000_000_000);
-    let nanos = ns.rem_euclid(1_000_000_000);
-    Datetime {
-        seconds,
-        nanoseconds: u32::try_from(nanos).unwrap_or(0),
-    }
+fn read_uuid(v: &WitValue) -> Result<Uuid, SchedulerError> {
+    let s = read_text(v)?;
+    Uuid::parse_str(&s).map_err(|e| SchedulerError::InternalError(format!("uuid parse: {e}")))
 }
 
 fn parse_job_state(s: &str) -> Result<JobState, SchedulerError> {
@@ -289,20 +265,138 @@ fn parse_job_state(s: &str) -> Result<JobState, SchedulerError> {
     }
 }
 
+fn parse_occurrence_state(s: &str) -> Result<OccurrenceState, SchedulerError> {
+    match s {
+        "pending" => Ok(OccurrenceState::Pending),
+        "eligible" => Ok(OccurrenceState::Eligible),
+        "claimed" => Ok(OccurrenceState::Claimed),
+        "running" => Ok(OccurrenceState::Running),
+        "retry-wait" => Ok(OccurrenceState::RetryWait),
+        "succeeded" => Ok(OccurrenceState::Succeeded),
+        "failed" => Ok(OccurrenceState::Failed),
+        "skipped" => Ok(OccurrenceState::Skipped),
+        "cancelled" => Ok(OccurrenceState::Cancelled),
+        "expired" => Ok(OccurrenceState::Expired),
+        "blocked" => Ok(OccurrenceState::Blocked),
+        _ => Err(SchedulerError::InternalError(format!(
+            "unknown occurrence state '{s}'"
+        ))),
+    }
+}
+
+fn occurrence_state_str(s: OccurrenceState) -> &'static str {
+    match s {
+        OccurrenceState::Pending => "pending",
+        OccurrenceState::Eligible => "eligible",
+        OccurrenceState::Claimed => "claimed",
+        OccurrenceState::Running => "running",
+        OccurrenceState::RetryWait => "retry-wait",
+        OccurrenceState::Succeeded => "succeeded",
+        OccurrenceState::Failed => "failed",
+        OccurrenceState::Skipped => "skipped",
+        OccurrenceState::Cancelled => "cancelled",
+        OccurrenceState::Expired => "expired",
+        OccurrenceState::Blocked => "blocked",
+    }
+}
+
+fn parse_execution_state(s: &str) -> Result<ExecutionState, SchedulerError> {
+    match s {
+        "pending" => Ok(ExecutionState::Pending),
+        "claimed" => Ok(ExecutionState::Claimed),
+        "running" => Ok(ExecutionState::Running),
+        "succeeded" => Ok(ExecutionState::Succeeded),
+        "failed" => Ok(ExecutionState::Failed),
+        "cancelled" => Ok(ExecutionState::Cancelled),
+        "expired" => Ok(ExecutionState::Expired),
+        _ => Err(SchedulerError::InternalError(format!(
+            "unknown execution state '{s}'"
+        ))),
+    }
+}
+
+fn execution_state_str(s: ExecutionState) -> &'static str {
+    match s {
+        ExecutionState::Pending => "pending",
+        ExecutionState::Claimed => "claimed",
+        ExecutionState::Running => "running",
+        ExecutionState::Succeeded => "succeeded",
+        ExecutionState::Failed => "failed",
+        ExecutionState::Cancelled => "cancelled",
+        ExecutionState::Expired => "expired",
+    }
+}
+
+// ---------------------------------------------------------------------
+// Job summary/spec builders
+// ---------------------------------------------------------------------
+
+fn build_summary(job: &Job) -> JobSummary {
+    JobSummary {
+        id: job.id,
+        namespace: job.namespace.clone(),
+        name: job.name.clone(),
+        revision: job.revision,
+        state: job.state,
+        next_fire_at: job.next_fire_at,
+        created_at: job.created_at,
+        updated_at: job.updated_at,
+    }
+}
+
+fn build_spec(job: &Job) -> JobSpec {
+    JobSpec {
+        namespace: job.namespace.clone(),
+        name: job.name.clone(),
+        schedule: job.schedule.clone(),
+        target: job.target.clone(),
+        identity: job.identity.clone(),
+        policies: job.policies.clone(),
+        placement: job.placement.clone(),
+        metadata: job.metadata.clone(),
+        enabled: matches!(job.state, JobState::Enabled),
+    }
+}
+
+// ---------------------------------------------------------------------
+// Transaction RAII guard
+// ---------------------------------------------------------------------
+
+struct WitTx<'a> {
+    conn: &'a WitConnection,
+    committed: bool,
+}
+
+impl<'a> WitTx<'a> {
+    fn begin(conn: &'a WitConnection) -> Result<Self, SchedulerError> {
+        conn.begin_transaction().map_err(convert_err)?;
+        Ok(Self {
+            conn,
+            committed: false,
+        })
+    }
+
+    fn commit(mut self) -> Result<(), SchedulerError> {
+        self.conn.commit().map_err(convert_err)?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for WitTx<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = self.conn.rollback();
+        }
+    }
+}
+
 // ---------------------------------------------------------------------
 // WitSqliteStore
 // ---------------------------------------------------------------------
 
 /// wasm32-only SQLite-backed [`ChronosStore`] consuming SQLite as a
 /// WIT-imported component resource.
-///
-/// # Concurrency
-///
-/// The WIT `connection` resource is `!Send + !Sync` — component
-/// resources are pinned to the instantiating instance. In a wasm-guest
-/// world Chronos runs single-threaded (no `rt-multi-thread`), so the
-/// `Mutex` here is really just interior mutability; contention is
-/// impossible.
 pub struct WitSqliteStore {
     conn: Arc<Mutex<WitConnection>>,
 }
@@ -319,37 +413,27 @@ impl std::fmt::Debug for WitSqliteStore {
 // bound on [`ChronosStore`] is inherited from the async firing
 // driver's native tokio runtime; in the wasm-guest world it degrades
 // to interior mutability under a `Mutex`, and no cross-thread access
-// is possible. Asserting the marker traits here lets the wasm build
-// satisfy the trait bound without spuriously refactoring the trait.
-// This is the sole `unsafe` in the crate — see the crate-level
-// `unsafe_code` lint override in `lib.rs`.
+// is possible.
 #[allow(unsafe_code)]
 unsafe impl Send for WitSqliteStore {}
 #[allow(unsafe_code)]
 unsafe impl Sync for WitSqliteStore {}
 
 impl WitSqliteStore {
-    /// Open a file-backed store via the WIT `connection` constructor.
-    /// Runs the DDL. WAL journal mode is skipped — the sqlink runtime
-    /// component chooses its own journal / VFS strategy, and the
-    /// high-level surface does not expose PRAGMA plumbing.
     pub fn open(path: &str) -> Result<Self, SchedulerError> {
         let conn = WitConnection::new(path, WitOpenMode::ReadWriteCreate);
         Self::finish_open(conn)
     }
 
-    /// Open an in-memory store (tests + ephemeral use).
     pub fn open_in_memory() -> Result<Self, SchedulerError> {
         let conn = WitConnection::new(":memory:", WitOpenMode::Memory);
         Self::finish_open(conn)
     }
 
     fn finish_open(conn: WitConnection) -> Result<Self, SchedulerError> {
-        // The WIT `execute` takes a single statement at a time — the
-        // low-level driver does not implement `sqlite3_exec`'s
-        // multi-statement dispatch. Split on `;` and run each
-        // non-empty piece. This is safe for [`SCHEMA_V1`] because it
-        // contains no string literals with embedded semicolons.
+        // WIT `execute` runs one statement at a time; SCHEMA_V1
+        // contains no string literals with embedded semicolons, so
+        // splitting on `;` is safe.
         for stmt in SCHEMA_V1.split(';') {
             let trimmed = stmt.trim();
             if trimmed.is_empty() {
@@ -370,7 +454,72 @@ impl WitSqliteStore {
 }
 
 // ---------------------------------------------------------------------
-// Priority-1 method impls (create_job + get_job wired end-to-end)
+// Row decoders
+// ---------------------------------------------------------------------
+
+fn decode_execution_row(row: &WitRow) -> Result<Execution, SchedulerError> {
+    let cols = &row.columns;
+    if cols.len() < 9 {
+        return Err(SchedulerError::InternalError(format!(
+            "chronos_executions SELECT returned {} columns, expected 9",
+            cols.len()
+        )));
+    }
+    let id = read_uuid(&cols[0])?;
+    let occurrence_id = read_uuid(&cols[1])?;
+    let job_id = read_uuid(&cols[2])?;
+    let state = parse_execution_state(&read_text(&cols[3])?)?;
+    let attempt_count = u32::try_from(read_i64(&cols[4])?).unwrap_or(0);
+    let started_at = read_i64_opt(&cols[5])?.map(ns_to_dt);
+    let completed_at = read_i64_opt(&cols[6])?.map(ns_to_dt);
+    let next_attempt_at = read_i64_opt(&cols[7])?.map(ns_to_dt);
+    let result = match &cols[8] {
+        WitValue::Null => None,
+        WitValue::Blob(b) => Some(from_blob::<ExecutionResult>(b)?),
+        other => {
+            return Err(SchedulerError::InternalError(format!(
+                "expected nullable BLOB for result_payload, got {other:?}"
+            )));
+        }
+    };
+    Ok(Execution {
+        id,
+        occurrence_id,
+        job_id,
+        state,
+        attempt_count,
+        assigned_worker: None,
+        claim_id: None,
+        started_at,
+        completed_at,
+        next_attempt_at,
+        result,
+    })
+}
+
+fn decode_occurrence_row_full(row: &WitRow) -> Result<Occurrence, SchedulerError> {
+    let cols = &row.columns;
+    if cols.len() < 9 {
+        return Err(SchedulerError::InternalError(format!(
+            "chronos_occurrences SELECT returned {} columns, expected 9",
+            cols.len()
+        )));
+    }
+    Ok(Occurrence {
+        id: read_uuid(&cols[0])?,
+        job_id: read_uuid(&cols[1])?,
+        job_revision: read_i64(&cols[2])? as u64,
+        scheduled_at: ns_to_dt(read_i64(&cols[3])?),
+        eligible_at: ns_to_dt(read_i64(&cols[4])?),
+        deadline_at: read_i64_opt(&cols[5])?.map(ns_to_dt),
+        state: parse_occurrence_state(&read_text(&cols[6])?)?,
+        coalesced_count: read_i64(&cols[7])? as u64,
+        created_at: ns_to_dt(read_i64(&cols[8])?),
+    })
+}
+
+// ---------------------------------------------------------------------
+// Insert / read helpers
 // ---------------------------------------------------------------------
 
 fn insert_job_wit(conn: &WitConnection, job: &Job) -> Result<(), SchedulerError> {
@@ -390,10 +539,7 @@ fn insert_job_wit(conn: &WitConnection, job: &Job) -> Result<(), SchedulerError>
         WitValue::Blob(to_blob(&job.created_by)?),
         WitValue::Integer(dt_to_ns(job.updated_at)),
         WitValue::Blob(to_blob(&job.updated_by)?),
-        match job.next_fire_at {
-            Some(dt) => WitValue::Integer(dt_to_ns(dt)),
-            None => WitValue::Null,
-        },
+        wit_opt_ns(job.next_fire_at),
     ];
     conn.execute_with_params(
         "INSERT INTO chronos_jobs
@@ -459,59 +605,48 @@ fn read_job_wit(conn: &WitConnection, id: JobId) -> Result<Option<Job>, Schedule
             cols.len()
         )));
     }
-    let namespace = read_text(&cols[0])?;
-    let name = read_text(&cols[1])?;
-    let revision = read_i64(&cols[2])? as u64;
-    let state = parse_job_state(&read_text(&cols[3])?)?;
-    let schedule = from_blob(&read_blob(&cols[4])?)?;
-    let target = from_blob(&read_blob(&cols[5])?)?;
-    let identity = from_blob(&read_blob(&cols[6])?)?;
-    let policies = from_blob(&read_blob(&cols[7])?)?;
-    let placement = from_blob(&read_blob(&cols[8])?)?;
-    let metadata = from_blob(&read_blob(&cols[9])?)?;
-    let created_at = ns_to_dt(read_i64(&cols[10])?);
-    let created_by = from_blob(&read_blob(&cols[11])?)?;
-    let updated_at = ns_to_dt(read_i64(&cols[12])?);
-    let updated_by = from_blob(&read_blob(&cols[13])?)?;
-    let next_fire_at = read_i64_opt(&cols[14])?.map(ns_to_dt);
     Ok(Some(Job {
         id,
-        namespace,
-        name,
-        revision,
-        state,
-        schedule,
-        target,
-        identity,
-        policies,
-        placement,
-        metadata,
-        created_at,
-        created_by,
-        updated_at,
-        updated_by,
-        next_fire_at,
+        namespace: read_text(&cols[0])?,
+        name: read_text(&cols[1])?,
+        revision: read_i64(&cols[2])? as u64,
+        state: parse_job_state(&read_text(&cols[3])?)?,
+        schedule: from_blob(&read_blob(&cols[4])?)?,
+        target: from_blob(&read_blob(&cols[5])?)?,
+        identity: from_blob(&read_blob(&cols[6])?)?,
+        policies: from_blob::<JobPolicies>(&read_blob(&cols[7])?)?,
+        placement: from_blob(&read_blob(&cols[8])?)?,
+        metadata: from_blob(&read_blob(&cols[9])?)?,
+        created_at: ns_to_dt(read_i64(&cols[10])?),
+        created_by: from_blob(&read_blob(&cols[11])?)?,
+        updated_at: ns_to_dt(read_i64(&cols[12])?),
+        updated_by: from_blob(&read_blob(&cols[13])?)?,
+        next_fire_at: read_i64_opt(&cols[14])?.map(ns_to_dt),
     }))
+}
+
+fn read_execution_wit(
+    conn: &WitConnection,
+    id: ExecutionId,
+) -> Result<Option<Execution>, SchedulerError> {
+    let params = vec![WitValue::Text(id.to_string())];
+    let result = conn
+        .query_with_params(
+            "SELECT execution_id, occurrence_id, job_id, state, attempt_count,
+                    started_at, completed_at, next_attempt_at, result_payload
+             FROM chronos_executions WHERE execution_id = ?1",
+            &params,
+        )
+        .map_err(convert_err)?;
+    match result.rows.into_iter().next() {
+        None => Ok(None),
+        Some(row) => Ok(Some(decode_execution_row(&row)?)),
+    }
 }
 
 // ---------------------------------------------------------------------
 // ChronosStore impl
 // ---------------------------------------------------------------------
-
-/// Convenience macro for the not-yet-implemented methods. Every stub
-/// returns `SchedulerError::InternalError("todo: WitSqliteStore.<name>")`
-/// rather than panicking so a partial deployment fails cleanly at the
-/// call boundary. Follow-up commits fill each of these in against the
-/// same WIT resource API the priority-1 helpers above use — see
-/// `store_sqlite.rs` for the native reference implementation.
-macro_rules! wit_store_todo {
-    ($name:literal) => {
-        Err(SchedulerError::InternalError(format!(
-            "todo: WitSqliteStore.{} — see docs/design/chronos-wasm32-status.md",
-            $name
-        )))
-    };
-}
 
 impl ChronosStore for WitSqliteStore {
     fn create_job(
@@ -521,7 +656,7 @@ impl ChronosStore for WitSqliteStore {
         now: Datetime,
     ) -> Result<Job, SchedulerError> {
         let conn = self.lock()?;
-        conn.begin_transaction().map_err(convert_err)?;
+        let tx = WitTx::begin(&conn)?;
         let id = Uuid::now_v7();
         let job_state = if spec.enabled {
             JobState::Enabled
@@ -546,36 +681,72 @@ impl ChronosStore for WitSqliteStore {
             updated_by: created_by,
             next_fire_at: None,
         };
-        let outcome = (|| -> Result<(), SchedulerError> {
-            insert_job_wit(&conn, &job)?;
-            insert_revision_wit(&conn, &job)?;
-            Ok(())
-        })();
-        match outcome {
-            Ok(()) => {
-                conn.commit().map_err(convert_err)?;
-                Ok(job)
-            }
-            Err(e) => {
-                // Best-effort rollback. If the sqlink runtime has
-                // already dropped the tx (e.g. because the constraint
-                // violation auto-rolled back the statement) `rollback`
-                // still succeeds against the enclosing transaction.
-                let _ = conn.rollback();
-                Err(e)
-            }
-        }
+        insert_job_wit(&conn, &job)?;
+        insert_revision_wit(&conn, &job)?;
+        tx.commit()?;
+        Ok(job)
     }
 
     fn update_job(
         &self,
-        _id: JobId,
-        _expected_revision: u64,
-        _spec: JobSpec,
-        _updated_by: PrincipalRef,
-        _now: Datetime,
+        id: JobId,
+        expected_revision: u64,
+        spec: JobSpec,
+        updated_by: PrincipalRef,
+        now: Datetime,
     ) -> Result<Job, SchedulerError> {
-        wit_store_todo!("update_job")
+        let conn = self.lock()?;
+        let tx = WitTx::begin(&conn)?;
+        let existing = read_job_wit(&conn, id)?
+            .ok_or_else(|| SchedulerError::NotFound(format!("job {id}")))?;
+        if existing.revision != expected_revision {
+            return Err(SchedulerError::Conflict(format!(
+                "job {} revision is {} not {}",
+                id, existing.revision, expected_revision
+            )));
+        }
+        if matches!(
+            existing.state,
+            JobState::Completed | JobState::Failed | JobState::Deleted
+        ) {
+            return Err(SchedulerError::Conflict(format!(
+                "job {} is in terminal state {} and cannot be updated",
+                id, existing.state
+            )));
+        }
+        let new_state = if spec.enabled {
+            JobState::Enabled
+        } else {
+            JobState::Paused
+        };
+        let new_revision = existing.revision + 1;
+        let new_job = Job {
+            id,
+            namespace: spec.namespace,
+            name: spec.name,
+            revision: new_revision,
+            state: new_state,
+            schedule: spec.schedule,
+            target: spec.target,
+            identity: spec.identity,
+            policies: spec.policies,
+            placement: spec.placement,
+            metadata: spec.metadata,
+            created_at: existing.created_at,
+            created_by: existing.created_by,
+            updated_at: now,
+            updated_by,
+            next_fire_at: existing.next_fire_at,
+        };
+        conn.execute_with_params(
+            "DELETE FROM chronos_jobs WHERE job_id = ?1",
+            &[WitValue::Text(id.to_string())],
+        )
+        .map_err(convert_err)?;
+        insert_job_wit(&conn, &new_job)?;
+        insert_revision_wit(&conn, &new_job)?;
+        tx.commit()?;
+        Ok(new_job)
     }
 
     fn get_job(&self, id: JobId) -> Result<Option<Job>, SchedulerError> {
@@ -583,192 +754,856 @@ impl ChronosStore for WitSqliteStore {
         read_job_wit(&conn, id)
     }
 
-    fn get_job_detail(&self, _id: JobId) -> Result<Option<JobDetail>, SchedulerError> {
-        wit_store_todo!("get_job_detail")
+    fn get_job_detail(&self, id: JobId) -> Result<Option<JobDetail>, SchedulerError> {
+        let conn = self.lock()?;
+        let Some(job) = read_job_wit(&conn, id)? else {
+            return Ok(None);
+        };
+        Ok(Some(JobDetail {
+            summary: build_summary(&job),
+            spec: build_spec(&job),
+            blocked_reason: None,
+        }))
     }
 
     fn set_job_state(
         &self,
-        _id: JobId,
-        _expected_revision: u64,
-        _new_state: JobState,
-        _updated_by: PrincipalRef,
-        _now: Datetime,
+        id: JobId,
+        expected_revision: u64,
+        new_state: JobState,
+        updated_by: PrincipalRef,
+        now: Datetime,
     ) -> Result<Job, SchedulerError> {
-        wit_store_todo!("set_job_state")
+        let conn = self.lock()?;
+        let tx = WitTx::begin(&conn)?;
+        let existing = read_job_wit(&conn, id)?
+            .ok_or_else(|| SchedulerError::NotFound(format!("job {id}")))?;
+        if existing.revision != expected_revision {
+            return Err(SchedulerError::Conflict(format!(
+                "job {} revision is {} not {}",
+                id, existing.revision, expected_revision
+            )));
+        }
+        let updated = Job {
+            state: new_state,
+            revision: existing.revision + 1,
+            updated_at: now,
+            updated_by,
+            ..existing
+        };
+        let params: Vec<WitValue> = vec![
+            WitValue::Text(new_state.to_string()),
+            WitValue::Integer(updated.revision as i64),
+            WitValue::Integer(dt_to_ns(now)),
+            WitValue::Blob(to_blob(&updated.updated_by)?),
+            WitValue::Text(id.to_string()),
+        ];
+        conn.execute_with_params(
+            "UPDATE chronos_jobs
+             SET state = ?1, revision = ?2,
+                 updated_at = ?3, updated_by_payload = ?4
+             WHERE job_id = ?5",
+            &params,
+        )
+        .map_err(convert_err)?;
+        insert_revision_wit(&conn, &updated)?;
+        tx.commit()?;
+        Ok(updated)
     }
 
-    fn delete_job(&self, _id: JobId, _expected_revision: u64) -> Result<(), SchedulerError> {
-        wit_store_todo!("delete_job")
+    fn delete_job(&self, id: JobId, expected_revision: u64) -> Result<(), SchedulerError> {
+        let conn = self.lock()?;
+        let tx = WitTx::begin(&conn)?;
+        let existing = read_job_wit(&conn, id)?
+            .ok_or_else(|| SchedulerError::NotFound(format!("job {id}")))?;
+        if existing.revision != expected_revision {
+            return Err(SchedulerError::Conflict(format!(
+                "job {} revision is {} not {}",
+                id, existing.revision, expected_revision
+            )));
+        }
+        conn.execute_with_params(
+            "DELETE FROM chronos_jobs WHERE job_id = ?1",
+            &[WitValue::Text(id.to_string())],
+        )
+        .map_err(convert_err)?;
+        tx.commit()?;
+        Ok(())
     }
 
-    fn list_jobs(&self, _filter: JobsFilter) -> Result<JobPage, SchedulerError> {
-        wit_store_todo!("list_jobs")
+    fn list_jobs(&self, filter: JobsFilter) -> Result<JobPage, SchedulerError> {
+        let conn = self.lock()?;
+        let mut sql = String::from(
+            "SELECT job_id, namespace, name, revision, state,
+                    created_at, updated_at, next_fire_at
+             FROM chronos_jobs WHERE 1=1",
+        );
+        let mut params: Vec<WitValue> = Vec::new();
+        if let Some(ns) = &filter.namespace {
+            params.push(WitValue::Text(ns.clone()));
+            sql.push_str(&format!(" AND namespace = ?{}", params.len()));
+        }
+        if let Some(state) = filter.state {
+            params.push(WitValue::Text(state.to_string()));
+            sql.push_str(&format!(" AND state = ?{}", params.len()));
+        }
+        sql.push_str(" ORDER BY namespace, name");
+        let result = conn
+            .query_with_params(&sql, &params)
+            .map_err(convert_err)?;
+        let mut all: Vec<JobSummary> = Vec::with_capacity(result.rows.len());
+        for row in &result.rows {
+            let cols = &row.columns;
+            if cols.len() < 8 {
+                return Err(SchedulerError::InternalError(format!(
+                    "chronos_jobs list SELECT returned {} columns, expected 8",
+                    cols.len()
+                )));
+            }
+            all.push(JobSummary {
+                id: read_uuid(&cols[0])?,
+                namespace: read_text(&cols[1])?,
+                name: read_text(&cols[2])?,
+                revision: read_i64(&cols[3])? as u64,
+                state: parse_job_state(&read_text(&cols[4])?)?,
+                created_at: ns_to_dt(read_i64(&cols[5])?),
+                updated_at: ns_to_dt(read_i64(&cols[6])?),
+                next_fire_at: read_i64_opt(&cols[7])?.map(ns_to_dt),
+            });
+        }
+        let page = filter.page.unwrap_or(PageRequest {
+            cursor: None,
+            limit: 50,
+        });
+        let start = page
+            .cursor
+            .as_ref()
+            .and_then(|c| c.parse::<usize>().ok())
+            .unwrap_or(0);
+        let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
+        let end = start.saturating_add(limit).min(all.len());
+        let slice = &all[start.min(all.len())..end];
+        let next_cursor = if end < all.len() {
+            Some(end.to_string())
+        } else {
+            None
+        };
+        Ok(JobPage {
+            jobs: slice.to_vec(),
+            page: PageInfo { next_cursor },
+        })
     }
 
-    fn scan_due_jobs(
-        &self,
-        _before: Datetime,
-        _limit: u32,
-    ) -> Result<Vec<Job>, SchedulerError> {
-        wit_store_todo!("scan_due_jobs")
+    fn scan_due_jobs(&self, before: Datetime, limit: u32) -> Result<Vec<Job>, SchedulerError> {
+        let conn = self.lock()?;
+        let params = vec![
+            WitValue::Integer(dt_to_ns(before)),
+            WitValue::Integer(i64::from(limit)),
+        ];
+        let result = conn
+            .query_with_params(
+                "SELECT job_id
+                 FROM chronos_jobs
+                 WHERE state = 'enabled' AND next_fire_at IS NOT NULL
+                       AND next_fire_at <= ?1
+                 ORDER BY next_fire_at ASC LIMIT ?2",
+                &params,
+            )
+            .map_err(convert_err)?;
+        let mut ids: Vec<JobId> = Vec::with_capacity(result.rows.len());
+        for row in &result.rows {
+            ids.push(read_uuid(&row.columns[0])?);
+        }
+        let mut jobs = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(job) = read_job_wit(&conn, id)? {
+                jobs.push(job);
+            }
+        }
+        Ok(jobs)
     }
 
     fn get_revision(
         &self,
-        _job_id: JobId,
-        _revision: u64,
+        job_id: JobId,
+        revision: u64,
     ) -> Result<Option<JobRevision>, SchedulerError> {
-        wit_store_todo!("get_revision")
+        let conn = self.lock()?;
+        let params = vec![
+            WitValue::Text(job_id.to_string()),
+            WitValue::Integer(revision as i64),
+        ];
+        let result = conn
+            .query_with_params(
+                "SELECT schedule_payload, target_payload, identity_payload,
+                        policy_payload, placement_payload, effective_at
+                 FROM chronos_job_revisions
+                 WHERE job_id = ?1 AND revision = ?2",
+                &params,
+            )
+            .map_err(convert_err)?;
+        let Some(row) = result.rows.into_iter().next() else {
+            return Ok(None);
+        };
+        let cols = &row.columns;
+        if cols.len() < 6 {
+            return Err(SchedulerError::InternalError(format!(
+                "chronos_job_revisions SELECT returned {} columns, expected 6",
+                cols.len()
+            )));
+        }
+        Ok(Some(JobRevision {
+            job_id,
+            revision,
+            schedule: from_blob(&read_blob(&cols[0])?)?,
+            target: from_blob(&read_blob(&cols[1])?)?,
+            identity: from_blob(&read_blob(&cols[2])?)?,
+            policies: from_blob(&read_blob(&cols[3])?)?,
+            placement: from_blob(&read_blob(&cols[4])?)?,
+            effective_at: ns_to_dt(read_i64(&cols[5])?),
+        }))
     }
 
     fn materialize_occurrences(
         &self,
-        _job_id: JobId,
-        _expected_revision: u64,
-        _occurrences: Vec<Occurrence>,
-        _new_next_fire: Option<Datetime>,
+        job_id: JobId,
+        expected_revision: u64,
+        occurrences: Vec<Occurrence>,
+        new_next_fire: Option<Datetime>,
     ) -> Result<Vec<InsertResult>, SchedulerError> {
-        wit_store_todo!("materialize_occurrences")
+        let conn = self.lock()?;
+        let tx = WitTx::begin(&conn)?;
+        let existing = read_job_wit(&conn, job_id)?
+            .ok_or_else(|| SchedulerError::NotFound(format!("job {job_id}")))?;
+        if existing.revision != expected_revision {
+            return Err(SchedulerError::Conflict(format!(
+                "job {} revision is {} not {} (planner cursor stale)",
+                job_id, existing.revision, expected_revision
+            )));
+        }
+        let mut results = Vec::with_capacity(occurrences.len());
+        for occ in &occurrences {
+            let params: Vec<WitValue> = vec![
+                WitValue::Text(occ.id.to_string()),
+                WitValue::Text(occ.job_id.to_string()),
+                WitValue::Integer(occ.job_revision as i64),
+                WitValue::Integer(dt_to_ns(occ.scheduled_at)),
+                WitValue::Integer(dt_to_ns(occ.eligible_at)),
+                wit_opt_ns(occ.deadline_at),
+                WitValue::Text(occurrence_state_str(occ.state).to_string()),
+                WitValue::Integer(occ.coalesced_count as i64),
+                WitValue::Integer(dt_to_ns(occ.created_at)),
+            ];
+            let exec = conn
+                .execute_with_params(
+                    "INSERT OR IGNORE INTO chronos_occurrences
+                      (occurrence_id, job_id, job_revision,
+                       scheduled_at, eligible_at, deadline_at,
+                       state, coalesced_count, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    &params,
+                )
+                .map_err(convert_err)?;
+            results.push(if exec.changes == 1 {
+                InsertResult::Inserted
+            } else {
+                InsertResult::AlreadyExists
+            });
+        }
+        let params: Vec<WitValue> = vec![
+            match opt_dt_to_ns(new_next_fire) {
+                Some(v) => WitValue::Integer(v),
+                None => WitValue::Null,
+            },
+            WitValue::Text(job_id.to_string()),
+        ];
+        conn.execute_with_params(
+            "UPDATE chronos_jobs SET next_fire_at = ?1 WHERE job_id = ?2",
+            &params,
+        )
+        .map_err(convert_err)?;
+        tx.commit()?;
+        Ok(results)
     }
 
-    fn get_occurrence(
-        &self,
-        _id: OccurrenceId,
-    ) -> Result<Option<Occurrence>, SchedulerError> {
-        wit_store_todo!("get_occurrence")
+    fn get_occurrence(&self, id: OccurrenceId) -> Result<Option<Occurrence>, SchedulerError> {
+        let conn = self.lock()?;
+        let params = vec![WitValue::Text(id.to_string())];
+        let result = conn
+            .query_with_params(
+                "SELECT job_id, job_revision, scheduled_at, eligible_at,
+                        deadline_at, state, coalesced_count, created_at
+                 FROM chronos_occurrences WHERE occurrence_id = ?1",
+                &params,
+            )
+            .map_err(convert_err)?;
+        let Some(row) = result.rows.into_iter().next() else {
+            return Ok(None);
+        };
+        let cols = &row.columns;
+        if cols.len() < 8 {
+            return Err(SchedulerError::InternalError(format!(
+                "chronos_occurrences SELECT returned {} columns, expected 8",
+                cols.len()
+            )));
+        }
+        Ok(Some(Occurrence {
+            id,
+            job_id: read_uuid(&cols[0])?,
+            job_revision: read_i64(&cols[1])? as u64,
+            scheduled_at: ns_to_dt(read_i64(&cols[2])?),
+            eligible_at: ns_to_dt(read_i64(&cols[3])?),
+            deadline_at: read_i64_opt(&cols[4])?.map(ns_to_dt),
+            state: parse_occurrence_state(&read_text(&cols[5])?)?,
+            coalesced_count: read_i64(&cols[6])? as u64,
+            created_at: ns_to_dt(read_i64(&cols[7])?),
+        }))
     }
 
     fn list_occurrences(
         &self,
-        _job_id: JobId,
-        _page: PageRequest,
+        job_id: JobId,
+        page: PageRequest,
     ) -> Result<OccurrencePage, SchedulerError> {
-        wit_store_todo!("list_occurrences")
+        let conn = self.lock()?;
+        let params = vec![WitValue::Text(job_id.to_string())];
+        let result = conn
+            .query_with_params(
+                "SELECT occurrence_id, job_revision, scheduled_at, eligible_at,
+                        state, coalesced_count
+                 FROM chronos_occurrences
+                 WHERE job_id = ?1
+                 ORDER BY scheduled_at DESC",
+                &params,
+            )
+            .map_err(convert_err)?;
+        let mut all: Vec<OccurrenceSummary> = Vec::with_capacity(result.rows.len());
+        for row in &result.rows {
+            let cols = &row.columns;
+            if cols.len() < 6 {
+                return Err(SchedulerError::InternalError(format!(
+                    "occurrence list SELECT returned {} columns, expected 6",
+                    cols.len()
+                )));
+            }
+            all.push(OccurrenceSummary {
+                id: read_uuid(&cols[0])?,
+                job_id,
+                job_revision: read_i64(&cols[1])? as u64,
+                scheduled_at: ns_to_dt(read_i64(&cols[2])?),
+                eligible_at: ns_to_dt(read_i64(&cols[3])?),
+                state: parse_occurrence_state(&read_text(&cols[4])?)?,
+                coalesced_count: read_i64(&cols[5])? as u64,
+            });
+        }
+        let start = page
+            .cursor
+            .as_ref()
+            .and_then(|c| c.parse::<usize>().ok())
+            .unwrap_or(0);
+        let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
+        let end = start.saturating_add(limit).min(all.len());
+        let slice = &all[start.min(all.len())..end];
+        let next_cursor = if end < all.len() {
+            Some(end.to_string())
+        } else {
+            None
+        };
+        Ok(OccurrencePage {
+            occurrences: slice.to_vec(),
+            page: PageInfo { next_cursor },
+        })
     }
 
     fn set_occurrence_state(
         &self,
-        _id: OccurrenceId,
-        _state: OccurrenceState,
+        id: OccurrenceId,
+        state: OccurrenceState,
     ) -> Result<(), SchedulerError> {
-        wit_store_todo!("set_occurrence_state")
+        let conn = self.lock()?;
+        let params = vec![
+            WitValue::Text(occurrence_state_str(state).to_string()),
+            WitValue::Text(id.to_string()),
+        ];
+        let exec = conn
+            .execute_with_params(
+                "UPDATE chronos_occurrences SET state = ?1 WHERE occurrence_id = ?2",
+                &params,
+            )
+            .map_err(convert_err)?;
+        if exec.changes == 0 {
+            return Err(SchedulerError::NotFound(format!("occurrence {id}")));
+        }
+        Ok(())
     }
 
     fn coalesce_occurrence(
         &self,
-        _id: OccurrenceId,
-        _count_delta: u64,
+        id: OccurrenceId,
+        count_delta: u64,
     ) -> Result<Occurrence, SchedulerError> {
-        wit_store_todo!("coalesce_occurrence")
+        let conn = self.lock()?;
+        let delta_i64 = i64::try_from(count_delta).unwrap_or(i64::MAX);
+        let params = vec![
+            WitValue::Integer(delta_i64),
+            WitValue::Text(id.to_string()),
+        ];
+        let exec = conn
+            .execute_with_params(
+                "UPDATE chronos_occurrences
+                 SET coalesced_count = coalesced_count + ?1
+                 WHERE occurrence_id = ?2",
+                &params,
+            )
+            .map_err(convert_err)?;
+        if exec.changes == 0 {
+            return Err(SchedulerError::NotFound(format!("occurrence {id}")));
+        }
+        // Read back the updated row under the same lock hold.
+        let params = vec![WitValue::Text(id.to_string())];
+        let result = conn
+            .query_with_params(
+                "SELECT job_id, job_revision, scheduled_at, eligible_at,
+                        deadline_at, state, coalesced_count, created_at
+                 FROM chronos_occurrences WHERE occurrence_id = ?1",
+                &params,
+            )
+            .map_err(convert_err)?;
+        let Some(row) = result.rows.into_iter().next() else {
+            return Err(SchedulerError::NotFound(format!(
+                "occurrence {id} after coalesce"
+            )));
+        };
+        let cols = &row.columns;
+        if cols.len() < 8 {
+            return Err(SchedulerError::InternalError(format!(
+                "chronos_occurrences readback returned {} columns, expected 8",
+                cols.len()
+            )));
+        }
+        Ok(Occurrence {
+            id,
+            job_id: read_uuid(&cols[0])?,
+            job_revision: read_i64(&cols[1])? as u64,
+            scheduled_at: ns_to_dt(read_i64(&cols[2])?),
+            eligible_at: ns_to_dt(read_i64(&cols[3])?),
+            deadline_at: read_i64_opt(&cols[4])?.map(ns_to_dt),
+            state: parse_occurrence_state(&read_text(&cols[5])?)?,
+            coalesced_count: read_i64(&cols[6])? as u64,
+            created_at: ns_to_dt(read_i64(&cols[7])?),
+        })
     }
 
     fn scan_eligible_occurrences(
         &self,
-        _before: Datetime,
-        _limit: u32,
+        before: Datetime,
+        limit: u32,
     ) -> Result<Vec<Occurrence>, SchedulerError> {
-        wit_store_todo!("scan_eligible_occurrences")
+        let conn = self.lock()?;
+        let params = vec![
+            WitValue::Integer(dt_to_ns(before)),
+            WitValue::Integer(i64::from(limit)),
+        ];
+        let result = conn
+            .query_with_params(
+                "SELECT occurrence_id, job_id, job_revision, scheduled_at,
+                        eligible_at, deadline_at, state, coalesced_count, created_at
+                 FROM chronos_occurrences
+                 WHERE state = 'pending' AND eligible_at <= ?1
+                 ORDER BY eligible_at ASC LIMIT ?2",
+                &params,
+            )
+            .map_err(convert_err)?;
+        let mut out = Vec::with_capacity(result.rows.len());
+        for row in &result.rows {
+            out.push(decode_occurrence_row_full(row)?);
+        }
+        Ok(out)
     }
 
     fn create_execution(
         &self,
-        _occurrence_id: OccurrenceId,
-        _job_id: JobId,
-        _attempt_count: u32,
-        _next_attempt_at: Option<Datetime>,
-        _now: Datetime,
+        occurrence_id: OccurrenceId,
+        job_id: JobId,
+        attempt_count: u32,
+        next_attempt_at: Option<Datetime>,
+        now: Datetime,
     ) -> Result<Execution, SchedulerError> {
-        wit_store_todo!("create_execution")
+        let conn = self.lock()?;
+        let exec = Execution {
+            id: Uuid::now_v7(),
+            occurrence_id,
+            job_id,
+            state: ExecutionState::Pending,
+            attempt_count,
+            assigned_worker: None,
+            claim_id: None,
+            started_at: None,
+            completed_at: None,
+            next_attempt_at,
+            result: None,
+        };
+        let params: Vec<WitValue> = vec![
+            WitValue::Text(exec.id.to_string()),
+            WitValue::Text(occurrence_id.to_string()),
+            WitValue::Text(job_id.to_string()),
+            WitValue::Text(execution_state_str(ExecutionState::Pending).to_string()),
+            WitValue::Integer(i64::from(attempt_count)),
+            wit_opt_ns(next_attempt_at),
+            WitValue::Integer(dt_to_ns(now)),
+        ];
+        conn.execute_with_params(
+            "INSERT INTO chronos_executions
+              (execution_id, occurrence_id, job_id, state, attempt_count,
+               started_at, completed_at, next_attempt_at, result_payload,
+               created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, ?6, NULL, ?7)",
+            &params,
+        )
+        .map_err(convert_err)?;
+        Ok(exec)
     }
 
-    fn get_execution(
-        &self,
-        _id: ExecutionId,
-    ) -> Result<Option<Execution>, SchedulerError> {
-        wit_store_todo!("get_execution")
+    fn get_execution(&self, id: ExecutionId) -> Result<Option<Execution>, SchedulerError> {
+        let conn = self.lock()?;
+        read_execution_wit(&conn, id)
     }
 
     fn mark_execution_running(
         &self,
-        _id: ExecutionId,
-        _now: Datetime,
+        id: ExecutionId,
+        now: Datetime,
     ) -> Result<Execution, SchedulerError> {
-        wit_store_todo!("mark_execution_running")
+        let conn = self.lock()?;
+        let params = vec![
+            WitValue::Integer(dt_to_ns(now)),
+            WitValue::Text(id.to_string()),
+        ];
+        let exec = conn
+            .execute_with_params(
+                "UPDATE chronos_executions
+                 SET state = 'running', started_at = ?1
+                 WHERE execution_id = ?2",
+                &params,
+            )
+            .map_err(convert_err)?;
+        if exec.changes == 0 {
+            return Err(SchedulerError::NotFound(format!("execution {id}")));
+        }
+        read_execution_wit(&conn, id)?
+            .ok_or_else(|| SchedulerError::NotFound(format!("execution {id} after mark_running")))
     }
 
     fn complete_execution(
         &self,
-        _id: ExecutionId,
-        _state_val: ExecutionState,
-        _result: ExecutionResult,
-        _now: Datetime,
+        id: ExecutionId,
+        state_val: ExecutionState,
+        result: ExecutionResult,
+        now: Datetime,
     ) -> Result<Execution, SchedulerError> {
-        wit_store_todo!("complete_execution")
+        if !matches!(
+            state_val,
+            ExecutionState::Succeeded
+                | ExecutionState::Failed
+                | ExecutionState::Cancelled
+                | ExecutionState::Expired
+        ) {
+            return Err(SchedulerError::InvalidPolicy(format!(
+                "complete_execution requires a terminal state, got {state_val:?}"
+            )));
+        }
+        let conn = self.lock()?;
+        let params = vec![
+            WitValue::Text(execution_state_str(state_val).to_string()),
+            WitValue::Integer(dt_to_ns(now)),
+            WitValue::Blob(to_blob(&result)?),
+            WitValue::Text(id.to_string()),
+        ];
+        let exec = conn
+            .execute_with_params(
+                "UPDATE chronos_executions
+                 SET state = ?1, completed_at = ?2, result_payload = ?3
+                 WHERE execution_id = ?4",
+                &params,
+            )
+            .map_err(convert_err)?;
+        if exec.changes == 0 {
+            return Err(SchedulerError::NotFound(format!("execution {id}")));
+        }
+        read_execution_wit(&conn, id)?
+            .ok_or_else(|| SchedulerError::NotFound(format!("execution {id} after complete")))
     }
 
     fn scan_ready_executions(
         &self,
-        _before: Datetime,
-        _limit: u32,
+        before: Datetime,
+        limit: u32,
     ) -> Result<Vec<Execution>, SchedulerError> {
-        wit_store_todo!("scan_ready_executions")
+        let conn = self.lock()?;
+        let params = vec![
+            WitValue::Integer(dt_to_ns(before)),
+            WitValue::Integer(i64::from(limit)),
+        ];
+        let result = conn
+            .query_with_params(
+                "SELECT execution_id, occurrence_id, job_id, state, attempt_count,
+                        started_at, completed_at, next_attempt_at, result_payload
+                 FROM chronos_executions
+                 WHERE state = 'pending'
+                       AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
+                 ORDER BY next_attempt_at ASC NULLS FIRST
+                 LIMIT ?2",
+                &params,
+            )
+            .map_err(convert_err)?;
+        let mut out = Vec::with_capacity(result.rows.len());
+        for row in &result.rows {
+            out.push(decode_execution_row(row)?);
+        }
+        Ok(out)
     }
 
     fn list_executions_for_occurrence(
         &self,
-        _occurrence_id: OccurrenceId,
+        occurrence_id: OccurrenceId,
     ) -> Result<Vec<Execution>, SchedulerError> {
-        wit_store_todo!("list_executions_for_occurrence")
+        let conn = self.lock()?;
+        let params = vec![WitValue::Text(occurrence_id.to_string())];
+        let result = conn
+            .query_with_params(
+                "SELECT execution_id, occurrence_id, job_id, state, attempt_count,
+                        started_at, completed_at, next_attempt_at, result_payload
+                 FROM chronos_executions
+                 WHERE occurrence_id = ?1
+                 ORDER BY attempt_count ASC",
+                &params,
+            )
+            .map_err(convert_err)?;
+        let mut out = Vec::with_capacity(result.rows.len());
+        for row in &result.rows {
+            out.push(decode_execution_row(row)?);
+        }
+        Ok(out)
     }
 
     fn has_active_execution_for_job(
         &self,
-        _job_id: JobId,
+        job_id: JobId,
     ) -> Result<bool, SchedulerError> {
-        wit_store_todo!("has_active_execution_for_job")
+        let conn = self.lock()?;
+        let params = vec![WitValue::Text(job_id.to_string())];
+        let result = conn
+            .query_with_params(
+                "SELECT 1 FROM chronos_executions
+                 WHERE job_id = ?1
+                       AND state IN ('pending', 'claimed', 'running')
+                 LIMIT 1",
+                &params,
+            )
+            .map_err(convert_err)?;
+        Ok(!result.rows.is_empty())
     }
 
     fn list_active_executions_for_job(
         &self,
-        _job_id: JobId,
+        job_id: JobId,
     ) -> Result<Vec<Execution>, SchedulerError> {
-        wit_store_todo!("list_active_executions_for_job")
+        let conn = self.lock()?;
+        let params = vec![WitValue::Text(job_id.to_string())];
+        let result = conn
+            .query_with_params(
+                "SELECT execution_id, occurrence_id, job_id, state, attempt_count,
+                        started_at, completed_at, next_attempt_at, result_payload
+                 FROM chronos_executions
+                 WHERE job_id = ?1
+                       AND state IN ('pending', 'claimed', 'running')",
+                &params,
+            )
+            .map_err(convert_err)?;
+        let mut out = Vec::with_capacity(result.rows.len());
+        for row in &result.rows {
+            out.push(decode_execution_row(row)?);
+        }
+        Ok(out)
     }
 
     fn count_active_executions_for_job(
         &self,
-        _job_id: JobId,
+        job_id: JobId,
     ) -> Result<usize, SchedulerError> {
-        wit_store_todo!("count_active_executions_for_job")
+        let conn = self.lock()?;
+        let params = vec![WitValue::Text(job_id.to_string())];
+        let result = conn
+            .query_with_params(
+                "SELECT COUNT(*) FROM chronos_executions
+                 WHERE job_id = ?1
+                       AND state IN ('pending', 'claimed', 'running')",
+                &params,
+            )
+            .map_err(convert_err)?;
+        match result.rows.into_iter().next() {
+            Some(row) => {
+                let n = read_i64(&row.columns[0])?;
+                Ok(usize::try_from(n).unwrap_or(0))
+            }
+            None => Ok(0),
+        }
     }
 
     fn scan_all_occurrences(
         &self,
-        _limit: u32,
+        limit: u32,
     ) -> Result<Vec<Occurrence>, SchedulerError> {
-        wit_store_todo!("scan_all_occurrences")
+        let conn = self.lock()?;
+        let params = vec![WitValue::Integer(i64::from(limit))];
+        let result = conn
+            .query_with_params(
+                "SELECT occurrence_id, job_id, job_revision, scheduled_at,
+                        eligible_at, deadline_at, state, coalesced_count, created_at
+                 FROM chronos_occurrences
+                 ORDER BY scheduled_at DESC LIMIT ?1",
+                &params,
+            )
+            .map_err(convert_err)?;
+        let mut out = Vec::with_capacity(result.rows.len());
+        for row in &result.rows {
+            out.push(decode_occurrence_row_full(row)?);
+        }
+        Ok(out)
     }
 
     fn scan_all_executions(
         &self,
-        _limit: u32,
+        limit: u32,
     ) -> Result<Vec<Execution>, SchedulerError> {
-        wit_store_todo!("scan_all_executions")
+        let conn = self.lock()?;
+        let params = vec![WitValue::Integer(i64::from(limit))];
+        let result = conn
+            .query_with_params(
+                "SELECT execution_id, occurrence_id, job_id, state, attempt_count,
+                        started_at, completed_at, next_attempt_at, result_payload
+                 FROM chronos_executions
+                 ORDER BY started_at DESC NULLS LAST, created_at DESC
+                 LIMIT ?1",
+                &params,
+            )
+            .map_err(convert_err)?;
+        let mut out = Vec::with_capacity(result.rows.len());
+        for row in &result.rows {
+            out.push(decode_execution_row(row)?);
+        }
+        Ok(out)
     }
 
     fn scan_all_job_revisions(
         &self,
-        _limit: u32,
+        limit: u32,
     ) -> Result<Vec<JobRevision>, SchedulerError> {
-        wit_store_todo!("scan_all_job_revisions")
+        let conn = self.lock()?;
+        let params = vec![WitValue::Integer(i64::from(limit))];
+        let result = conn
+            .query_with_params(
+                "SELECT job_id, revision, schedule_payload, target_payload,
+                        identity_payload, policy_payload, placement_payload,
+                        effective_at
+                 FROM chronos_job_revisions
+                 ORDER BY effective_at DESC, job_id DESC, revision DESC
+                 LIMIT ?1",
+                &params,
+            )
+            .map_err(convert_err)?;
+        let mut out = Vec::with_capacity(result.rows.len());
+        for row in &result.rows {
+            let cols = &row.columns;
+            if cols.len() < 8 {
+                return Err(SchedulerError::InternalError(format!(
+                    "chronos_job_revisions SELECT returned {} columns, expected 8",
+                    cols.len()
+                )));
+            }
+            out.push(JobRevision {
+                job_id: read_uuid(&cols[0])?,
+                revision: read_i64(&cols[1])? as u64,
+                schedule: from_blob(&read_blob(&cols[2])?)?,
+                target: from_blob(&read_blob(&cols[3])?)?,
+                identity: from_blob(&read_blob(&cols[4])?)?,
+                policies: from_blob(&read_blob(&cols[5])?)?,
+                placement: from_blob(&read_blob(&cols[6])?)?,
+                effective_at: ns_to_dt(read_i64(&cols[7])?),
+            });
+        }
+        Ok(out)
     }
 
-    fn delete_execution(&self, _id: ExecutionId) -> Result<(), SchedulerError> {
-        wit_store_todo!("delete_execution")
+    fn delete_execution(&self, id: ExecutionId) -> Result<(), SchedulerError> {
+        let conn = self.lock()?;
+        let tx = WitTx::begin(&conn)?;
+        // Precondition: refuse to delete an active execution.
+        let params = vec![WitValue::Text(id.to_string())];
+        let result = conn
+            .query_with_params(
+                "SELECT state FROM chronos_executions WHERE execution_id = ?1",
+                &params,
+            )
+            .map_err(convert_err)?;
+        let Some(row) = result.rows.into_iter().next() else {
+            return Err(SchedulerError::NotFound(format!("execution {id}")));
+        };
+        let state = parse_execution_state(&read_text(&row.columns[0])?)?;
+        if matches!(
+            state,
+            ExecutionState::Pending | ExecutionState::Claimed | ExecutionState::Running
+        ) {
+            return Err(SchedulerError::Conflict(format!(
+                "execution {id} is in active state {state:?}; retention refuses to delete live work"
+            )));
+        }
+        conn.execute_with_params(
+            "DELETE FROM chronos_executions WHERE execution_id = ?1",
+            &[WitValue::Text(id.to_string())],
+        )
+        .map_err(convert_err)?;
+        tx.commit()?;
+        Ok(())
     }
 
-    fn delete_occurrence(&self, _id: OccurrenceId) -> Result<(), SchedulerError> {
-        wit_store_todo!("delete_occurrence")
+    fn delete_occurrence(&self, id: OccurrenceId) -> Result<(), SchedulerError> {
+        let conn = self.lock()?;
+        let tx = WitTx::begin(&conn)?;
+        let params = vec![WitValue::Text(id.to_string())];
+        let result = conn
+            .query_with_params(
+                "SELECT state FROM chronos_occurrences WHERE occurrence_id = ?1",
+                &params,
+            )
+            .map_err(convert_err)?;
+        let Some(row) = result.rows.into_iter().next() else {
+            return Err(SchedulerError::NotFound(format!("occurrence {id}")));
+        };
+        let state = parse_occurrence_state(&read_text(&row.columns[0])?)?;
+        if matches!(
+            state,
+            OccurrenceState::Pending
+                | OccurrenceState::Eligible
+                | OccurrenceState::Claimed
+                | OccurrenceState::Running
+                | OccurrenceState::RetryWait
+        ) {
+            return Err(SchedulerError::Conflict(format!(
+                "occurrence {id} is in active state {state:?}; retention refuses to delete live work"
+            )));
+        }
+        conn.execute_with_params(
+            "DELETE FROM chronos_executions WHERE occurrence_id = ?1",
+            &[WitValue::Text(id.to_string())],
+        )
+        .map_err(convert_err)?;
+        conn.execute_with_params(
+            "DELETE FROM chronos_occurrences WHERE occurrence_id = ?1",
+            &[WitValue::Text(id.to_string())],
+        )
+        .map_err(convert_err)?;
+        tx.commit()?;
+        Ok(())
     }
 }
