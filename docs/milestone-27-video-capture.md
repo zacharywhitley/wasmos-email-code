@@ -1,3 +1,21 @@
+---
+milestone: M27-video-capture
+date: 2026-08-01
+topic: ci
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M26-trace-uploads
+followup_milestones:
+  - M28-video-failonly
+  - M29-ci-polish
+summary: |
+  Opt-in WebM video capture on `workflow_dispatch` re-runs — adds real 25
+  fps playback beyond the trace-zip's ~2 fps JPEG filmstrip, gated on
+  `workflow_dispatch` so scheduled runs are unaffected.
+---
 # Milestone 27 — Opt-in WebM video capture on workflow_dispatch re-runs
 
 **Status:** Shipped. Test driver + CI change; no source, WIT, generated

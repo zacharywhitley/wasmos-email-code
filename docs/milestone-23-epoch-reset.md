@@ -1,3 +1,26 @@
+---
+milestone: M23-epoch-reset
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+  - patches/0032-put-stats-reset-epoch.patch
+scripts:
+  - scripts/m23-epoch-reset-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/epoch-reset-example.mjs
+prerequisite_milestones:
+  - M21-wrapper-polish
+  - M22-observability
+followup_milestones:
+  - M24-rate-reset
+  - M25-regen-canary
+summary: |
+  Cursor-anchored `resetPutStats` (epoch reset) — patch 0032 + WIT
+  extension + wrapper extension. Ops consumers can now stamp an
+  application epoch on the reset and correlate `dropped == 42` with the
+  reset that started counting.
+---
 # Milestone 23 — Cursor-anchored `resetPutStats` (epoch reset)
 
 **Status:** Shipped. Upstream patch 0031 + WIT extension + wrapper

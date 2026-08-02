@@ -1,3 +1,22 @@
+---
+milestone: M26-toolchain-check
+date: 2026-08-01
+topic: ci
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M25-regen-canary
+followup_milestones:
+  - M27-issue-dedupe
+  - M28-auto-close
+summary: |
+  Weekly wasm-toolchain drift check — CI job that reinstalls the wasm
+  toolchain (`cargo-component`, `wac`, `jco`, `wasm-strip`, `wasm-opt`)
+  from scratch, re-runs `regen-runtime.sh`, and byte-compares against the
+  committed baseline.
+---
 # Milestone 26 — Weekly wasm-toolchain drift check
 
 **Status:** Shipped. CI-only change; no source, WIT, generated

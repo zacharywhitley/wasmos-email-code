@@ -1,3 +1,20 @@
+---
+milestone: M31-double-namespace
+date: 2026-08-01
+topic: observability
+status: design-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M30-remote-enamespace
+followup_milestones:
+summary: |
+  Doubly-namespaced remote peer reachability analysis — docs-only landing
+  that shows `ENamespace(outer, ENamespace(inner, Mux))` on a remote-peer
+  face is unreachable at the current upstream baseline + patches
+  0001-0049; test coverage is deferred.
+---
 # Milestone 31 — Doubly-namespaced remote peer reachability analysis
 
 **Status:** Shipped as **coverage no-op**. Docs-only landing —

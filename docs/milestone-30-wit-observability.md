@@ -1,3 +1,26 @@
+---
+milestone: M30-wit-observability
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+  - patches/0049-primitives-push-drops-by-subscriber-cap.patch
+scripts:
+  - scripts/m30-wit-observability-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/m30-cap-observability-probe.mjs
+  - crates/zenoh-wasm-npm-package/examples/m30-timeout-wasm-probe.mjs
+prerequisite_milestones:
+  - M29-widen-schedule
+  - M29-wrapper-update-config
+followup_milestones:
+  - M31-wasm-blockfirst
+summary: |
+  WIT observability (M29 followups) — surfaces `CongestionControl` on put
+  + `PutStats.dropsBySubscriberCap` through WIT, enabling wasm probes for
+  the M29-widen-schedule Timeout mapping and direct assertion of the M29
+  cap flip.
+---
 # Milestone 30 — WIT observability (M29 followups)
 
 ## Landing summary

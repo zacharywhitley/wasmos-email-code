@@ -1,3 +1,24 @@
+---
+milestone: M33-mesh-scale
+date: 2026-08-01
+topic: mesh
+status: shipped
+patches:
+scripts:
+  - scripts/m33-chord-n60-e2e.sh
+  - scripts/m33-chord-n80-e2e.sh
+  - scripts/m33-chord-n100-e2e.sh
+  - scripts/m33-chord-n120-e2e.sh
+examples:
+prerequisite_milestones:
+  - M32-multi-machine
+followup_milestones:
+summary: |
+  mesh-scale: HOLD_AFTER_DONE_MS fixes finish-before-observed race — fast
+  peers now stay alive publishing keep-alives as multi-hop forwarders for
+  `HOLD_AFTER_DONE_MS` after reaching `distinct=EXPECTED`, clearing the
+  N=60/N=80 partial-tail ceiling.
+---
 # Milestone 33 — mesh-scale: HOLD_AFTER_DONE_MS fixes "finish-before-observed" race
 
 M32-multi-machine identified a scaling ceiling at N=60/N=80:

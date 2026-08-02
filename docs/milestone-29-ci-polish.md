@@ -1,3 +1,21 @@
+---
+milestone: M29-ci-polish
+date: 2026-08-01
+topic: ci
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M27-video-capture
+  - M28-auto-close
+followup_milestones:
+  - M30-nightly-badge
+summary: |
+  CI polish — bundle of two workflow edits: an auto-close-drift recurrence
+  comment when a resolved drift returns, and a nightly `schedule:` trigger
+  on `cross-browser.yml` (with `M27_VIDEO=on`).
+---
 # Milestone 29 — CI polish (auto-close recurrence + nightly video runs)
 
 **Status:** Shipped. CI-only change; no source, WIT, generated

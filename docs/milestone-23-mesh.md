@@ -1,3 +1,24 @@
+---
+milestone: M23-mesh
+date: 2026-08-01
+topic: mesh
+status: partial
+patches:
+scripts:
+  - scripts/m23-mesh-n5-e2e.sh
+  - scripts/m23-mesh-chord-e2e.sh
+examples:
+prerequisite_milestones:
+  - M20-webrtc-mesh
+  - M22-webrtc-fix
+followup_milestones:
+  - M24-mesh-unblock
+summary: |
+  Mesh-demo followups (patch 0028 consumer + Chord + p2p3 race +
+  sig-server debounce) — Items A/C/D ship at N=3/N=5; Item B (Chord
+  topology) wires driver + orchestrator but end-to-end verification is
+  deferred to M24.
+---
 # Milestone 23-mesh — mesh-demo followups (patch 0028 consumer + Chord + p2p3 race + sig-server debounce)
 
 Status: **shipped** — Items A + C + D land end-to-end with 10/10 at N=3

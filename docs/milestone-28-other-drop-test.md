@@ -1,3 +1,24 @@
+---
+milestone: M28-other-drop-test
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+  - patches/0043-invariant-tests-other-drop-reason.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M22-upstream-drops
+  - M26-invariant-test
+  - M27-invariant-queue
+followup_milestones:
+  - M29-enamespace-other
+summary: |
+  `DropReason::Other` counter-invariant integration test — closes the last
+  uncovered `DropReason` axis at the router-integration layer: the
+  `Mux::can_schedule → false → Other` branch typically triggered by an ACL
+  / QoS interceptor.
+---
 # Milestone 28 — `DropReason::Other` counter-invariant integration test
 
 **Status:** Shipped. One new patch

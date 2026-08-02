@@ -1,3 +1,21 @@
+---
+milestone: M23-flake
+date: 2026-08-01
+topic: wrapper
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M17-bc
+  - M22-harness-fold
+followup_milestones:
+  - M24-probe-doc
+summary: |
+  m18-a rate-floor flake fix — collapses two independent failure modes
+  (div-by-zero rate calc + rate-floor sensitivity) that shared the same
+  assertion into a robust window-based rate measurement.
+---
 # Milestone 23 — m18-a rate-floor flake fix
 
 **Status:** Shipped. Repo tooling + example script only; no upstream

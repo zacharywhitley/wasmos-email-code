@@ -1,3 +1,22 @@
+---
+milestone: M27-issue-dedupe
+date: 2026-08-01
+topic: ci
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M26-toolchain-check
+  - M26-canary-cache
+followup_milestones:
+  - M28-auto-close
+summary: |
+  Dedupe-aware auto-issue + cold-cache weekly regen — a weekly
+  `report-drift` job that opens a tracking issue only when two consecutive
+  scheduled runs fire red, plus a truly cold-cache byte-compare regression
+  job.
+---
 # Milestone 27 — Dedupe-aware auto-issue + cold-cache weekly regen
 
 **Status:** Shipped. CI-only change; no source, WIT, generated

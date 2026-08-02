@@ -1,3 +1,24 @@
+---
+milestone: M22-observability
+date: 2026-07-31
+topic: observability
+status: shipped
+patches:
+scripts:
+  - scripts/m22-observability-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/put-stats-rate-example.mjs
+prerequisite_milestones:
+  - M21-wrapper-polish
+  - M21-verify
+followup_milestones:
+  - M23-epoch-reset
+  - M23-prometheus
+summary: |
+  Observability polish — new `PutStatsRateReporter` helper on top of
+  `Session.putStats()` plus a WIT doc-comment refresh spelling out reset
+  semantics for `reset-put-stats`.
+---
 # Milestone 22 — Observability polish (rate reporter + reset semantics)
 
 **Status:** Shipped. Wrapper + WIT-doc-only; no new upstream patches or

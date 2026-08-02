@@ -1,3 +1,22 @@
+---
+milestone: M31-chord-multi-orch
+date: 2026-08-01
+topic: mesh
+status: shipped
+patches:
+scripts:
+  - scripts/m31-chord-multi-orch.sh
+examples:
+prerequisite_milestones:
+  - M30-chord-large
+followup_milestones:
+  - M32-multi-machine
+summary: |
+  Two-orchestrator harness scales Chord to N=30 and N=40 — a new
+  `multi-orchestrator.mjs` pilots two orchestrator processes against one
+  shared M20 signalling server; clean `distinct=(N-1)/(N-1)` per peer at
+  N=30 (15x2) and N=40 (20x2).
+---
 # Milestone 31-chord-multi-orch — Two-orchestrator harness scales Chord to N=30 and N=40
 
 Status: **shipped — CASE B (harness architecture change; no upstream

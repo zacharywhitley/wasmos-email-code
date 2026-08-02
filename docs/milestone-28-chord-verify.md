@@ -1,3 +1,21 @@
+---
+milestone: M28-chord-verify
+date: 2026-08-01
+topic: mesh
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M27-router-unblock
+  - M25-chord-multihop
+followup_milestones:
+  - M29-chord-scaling
+summary: |
+  Chromium headless verification of Chord multi-hop routing — three
+  consecutive N=5 runs on Chromium headless each observe `distinct=4/4`
+  per peer, closing the M25→M26→M27 chain.
+---
 # Milestone 28-chord-verify — Chromium headless verification of Chord multi-hop routing
 
 Status: **shipped — CASE A**. Router HAT unblocks Chord multi-hop

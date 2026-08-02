@@ -1,3 +1,20 @@
+---
+milestone: M28-video-failonly
+date: 2026-08-01
+topic: ci
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M27-video-capture
+followup_milestones:
+summary: |
+  Fail-only WebM capture via driver-side rolling buffer — moves the
+  pass/fail decision into the driver: videos live in a rolling buffer, are
+  deleted on scenario success, and are only renamed to the final artifact
+  on failure.
+---
 # Milestone 28 — Fail-only WebM capture via a driver-side rolling buffer
 
 **Status:** Shipped. Test driver + CI-doc change; no source, WIT,

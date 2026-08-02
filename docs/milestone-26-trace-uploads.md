@@ -1,3 +1,21 @@
+---
+milestone: M26-trace-uploads
+date: 2026-08-01
+topic: ci
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M23-browser-smoke
+  - M25-cross-browser-ci
+followup_milestones:
+  - M27-video-capture
+summary: |
+  Playwright trace uploads on failure for the cross-browser matrix —
+  replaces the smoke.log-only artifact with a per-scenario Playwright
+  trace (`--trace on`) upload on the failing matrix cell.
+---
 # Milestone 26 — Playwright trace uploads for the cross-browser matrix
 
 **Status:** Shipped. CI + driver change; no source, WIT, generated

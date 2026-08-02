@@ -1,3 +1,23 @@
+---
+milestone: M26-invariant-test
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+  - patches/0039-pubsub-invariant-tests.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M25-faceclosed-test
+followup_milestones:
+  - M27-invariant-queue
+  - M28-other-drop-test
+summary: |
+  Counter-invariant integration tests — patch 0039 adds integration-level
+  regression guards for `sum(drops_by_reason) == push_drops` (and the
+  all-broken-destinations tighter `push_drops ==
+  drops_by_reason[FaceClosed]`).
+---
 # Milestone 26 — counter-invariant integration tests
 
 **Status:** Shipped. One new patch

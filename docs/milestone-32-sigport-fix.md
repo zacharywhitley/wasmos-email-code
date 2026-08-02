@@ -1,3 +1,21 @@
+---
+milestone: M32-sigport-fix
+date: 2026-08-01
+topic: mesh
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M31-chord-multi-orch
+followup_milestones:
+  - M33-manifest
+summary: |
+  Pidfile-based sig-server port ownership — writes a pidfile at
+  `$SIG_SOCK_DIR/zenoh-wasm-sig-server-<port>.pid` after a successful bind
+  and refuses to launch when that file already names a live PID, clearing
+  an EADDRINUSE cross-test flake.
+---
 # Milestone 32-sigport-fix — Pidfile-based sig-server port ownership
 
 Status: **shipped**. The signalling server now writes a pidfile at

@@ -1,3 +1,24 @@
+---
+milestone: M22-upstream-drops
+date: 2026-07-31
+topic: observability
+status: shipped
+patches:
+  - patches/0030-zenoh-primitives-drop-reason-enrichment.patch
+scripts:
+examples:
+  - crates/zenoh-wasm-npm-package/examples/m22-drops-by-reason-probe.mjs
+prerequisite_milestones:
+  - M20-upstream-per-subscriber-drops
+followup_milestones:
+  - M23-lru
+  - M24-probe-doc
+summary: |
+  Drop-reason enrichment via patch 0030 — adds an additive
+  `send_push_with_reason` companion on `EPrimitives` so three of the five
+  `DropReason` slots (`QueueFull`, `FaceClosed`, `Other`) go live on the
+  pubsub router-side increment site.
+---
 # Milestone 22-upstream — drop-reason enrichment via patch 0030
 
 Status: **shipped** (upstream patch 0030 + WIT doc refresh + wrapper

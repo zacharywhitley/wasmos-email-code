@@ -1,3 +1,22 @@
+---
+milestone: M25-regen-canary
+date: 2026-08-01
+topic: ci
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M23-epoch-reset
+  - M24-rate-reset
+followup_milestones:
+  - M26-toolchain-check
+  - M26-canary-cache
+summary: |
+  `regen-canary.sh` runtime-baseline drift check — a fast fingerprint gate
+  over `patches/*.patch` + `wit/session.wit` that catches the class of bug
+  where a new patch lands without a matching runtime regeneration.
+---
 # Milestone 25 — `regen-canary.sh` runtime-baseline drift check
 
 **Status:** Shipped. Tooling + CI wiring only; no source changes to

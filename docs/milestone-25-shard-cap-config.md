@@ -1,3 +1,23 @@
+---
+milestone: M25-shard-cap-config
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+  - patches/0037-observability-config-drops-by-subscriber-cap.patch
+scripts:
+  - scripts/m25-shard-cap-config-e2e.sh
+examples:
+prerequisite_milestones:
+  - M24-shard-lru
+followup_milestones:
+  - M27-live-config
+summary: |
+  Wire drops_by_subscriber LRU cap through `zenoh::Config` — patch 0037
+  exposes the M24 `FaceStateBuilder::drops_by_subscriber_cap` as
+  `Config::observability::drops_by_subscriber_cap` so operators can widen
+  the cap via runtime config JSON5.
+---
 # Milestone 25-shard-cap-config — wire the drops_by_subscriber LRU cap through `zenoh::Config`
 
 Status: **shipped** (upstream + wrapper surface; no WIT change).

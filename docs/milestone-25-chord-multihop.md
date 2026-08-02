@@ -1,3 +1,22 @@
+---
+milestone: M25-chord-multihop
+date: 2026-08-01
+topic: mesh
+status: diagnostic-only
+patches:
+  - patches/0036-peer-pubsub-m25-multihop-diagnostic.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M24-mesh-unblock
+followup_milestones:
+  - M26-wasm-router
+summary: |
+  Chord multi-hop routing investigation — diagnostic-only patch 0036
+  labels + trace-logs the two architectural gates in peer HAT that make
+  peer-mode single-hop by construction; full fix requires wasm
+  `WhatAmI::Router` (deferred to M26).
+---
 # Milestone 25-chord-multihop — Chord multi-hop routing investigation
 
 Status: **diagnostic land, fix deferred** — investigation traced the

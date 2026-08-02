@@ -1,3 +1,24 @@
+---
+milestone: M24-probe-doc
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+scripts:
+  - scripts/m24-faceclosed-probe-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/m24-faceclosed-probe.mjs
+prerequisite_milestones:
+  - M22-upstream-drops
+  - M23-flake
+followup_milestones:
+  - M25-faceclosed-test
+summary: |
+  faceClosed probe + rate-floor knob docs — best-effort empirical probe
+  for the patch 0030 `FaceClosed` counter and a documented explanation of
+  why loopback cannot reliably reproduce the race, plus
+  `M17BC_MIN_RATE_RATIO` docs.
+---
 # Milestone 24 — faceClosed probe + rate-floor knob docs
 
 **Status:** Shipped. Repo tooling + example scripts + doc updates only;

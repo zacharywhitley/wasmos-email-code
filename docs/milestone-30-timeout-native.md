@@ -1,3 +1,22 @@
+---
+milestone: M30-timeout-native
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+  - patches/0048-timeout-drop-reason-integration-test.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M29-widen-schedule
+followup_milestones:
+  - M31-wasm-blockfirst
+summary: |
+  Native SendOutcome::Timeout integration test — patch 0048 exercises the
+  last remaining piece of the widened schedule matrix, the `Timeout →
+  DropReason::Timeout` mapping under a real TCP transport with BlockFirst
+  congestion control.
+---
 # Milestone 30 — native SendOutcome::Timeout integration test
 
 **Patch:** `patches/0047-timeout-drop-reason-integration-test.patch`

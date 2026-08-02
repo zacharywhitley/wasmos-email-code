@@ -1,3 +1,20 @@
+---
+milestone: M32-issue-footer
+date: 2026-08-01
+topic: ci
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M31-readme-badge
+followup_milestones:
+summary: |
+  Machine-parseable JSON footer on nightly-status issue body — the
+  `nightly-status.yml` github-script step now stamps a hidden HTML-comment
+  JSON footer carrying the badge summary so future consumers could switch
+  to a dynamic-badge Option B without changing the workflow.
+---
 # Milestone 32 — machine-parseable JSON footer on nightly-status issue body
 
 **Status:** Shipped. CI-only change; no source, WIT, generated

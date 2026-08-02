@@ -1,3 +1,23 @@
+---
+milestone: M29-widen-schedule
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+  - patches/0046-widen-transport-schedule-outcome.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M22-upstream-drops
+followup_milestones:
+  - M30-timeout-native
+  - M30-wit-observability
+summary: |
+  Widen transport schedule to distinguish Timeout from QueueFull —
+  additive `SendOutcome` companion to the pre-existing bool-returning
+  `TransportUnicastTrait::schedule`, distinguishing
+  `Sent`/`QueueFull`/`Timeout`.
+---
 # Milestone 29 — widen transport schedule to distinguish Timeout from QueueFull
 
 **Patch:** `patches/0045-widen-transport-schedule-outcome.patch`

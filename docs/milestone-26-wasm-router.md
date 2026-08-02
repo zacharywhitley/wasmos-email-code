@@ -1,3 +1,24 @@
+---
+milestone: M26-wasm-router
+date: 2026-08-01
+topic: mesh
+status: shipped
+patches:
+  - patches/0038-wasm-what-am-i-router.patch
+scripts:
+  - scripts/m26-chord-router-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/m26-wasm-router-probe.mjs
+prerequisite_milestones:
+  - M25-chord-multihop
+followup_milestones:
+  - M27-router-unblock
+summary: |
+  Enable `WhatAmI::Router` on wasm — patch 0038 promotes wasm to a
+  first-class router-mode topology so Chord multi-hop routing can rely on
+  router HAT's linkstate Network trees instead of stalling on peer HAT's
+  two same-region single-hop gates.
+---
 # Milestone 26-wasm-router — enable `WhatAmI::Router` on wasm
 
 Status: **shipped** (upstream patch 0038 + wrapper pump-default flip +

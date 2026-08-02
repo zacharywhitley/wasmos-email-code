@@ -1,3 +1,22 @@
+---
+milestone: M26-canary-cache
+date: 2026-08-01
+topic: ci
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M25-regen-canary
+followup_milestones:
+  - M27-issue-dedupe
+summary: |
+  Close a cargo incremental-cache gap in `regen-runtime.sh` —
+  `regen-runtime.sh` can produce byte-identical composed wasm after a
+  patch change because cargo's incremental fingerprint reuses a pre-patch
+  `.rlib`; this milestone teaches the script to invalidate the right
+  units.
+---
 # Milestone 26-canary-cache — close a cargo incremental-cache gap in `regen-runtime.sh`
 
 **Status:** Shipped. Tooling only (both scripts extended); no source

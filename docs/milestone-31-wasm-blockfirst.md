@@ -1,3 +1,25 @@
+---
+milestone: M31-wasm-blockfirst
+date: 2026-08-01
+topic: observability
+status: diagnostic-only
+patches:
+scripts:
+  - scripts/m31-wasm-blockfirst-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/m31-blockfirst-tx-stall-probe.mjs
+prerequisite_milestones:
+  - M29-widen-schedule
+  - M30-timeout-native
+  - M30-wit-observability
+followup_milestones:
+  - M32-throttle-probe
+summary: |
+  wasm BlockFirst TX-stall probe — two-phase (with-sub / no-sub) wasm
+  probe that documents the M31 scope-discipline finding: the canonical
+  TX-drain-timeout path is not distinctly reachable from a wasm publisher
+  on loopback + WebSocket.
+---
 # Milestone 31 — wasm BlockFirst TX-stall probe
 
 **Follow-up chain:** M22-upstream-drops -> ... -> M29-widen-schedule

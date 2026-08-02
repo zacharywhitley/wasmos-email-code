@@ -1,3 +1,22 @@
+---
+milestone: M28-live-config-hook
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+  - patches/0044-observability-config-live-hook.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M27-live-config
+followup_milestones:
+  - M29-wrapper-update-config
+summary: |
+  Wire admin-space PUTs to `TablesLock::update_config` — patch 0044 lands
+  the `Notifier::insert_json5` allow-list extension + the `Runtime::build`
+  observability subscriber task so an operator can flip
+  `observability.drops_by_subscriber_cap` via admin-space PUT.
+---
 # Milestone 28-live-config-hook — wire admin-space PUTs to `TablesLock::update_config`
 
 Status: **shipped** (patch 0043 lands the `Notifier::insert_json5`

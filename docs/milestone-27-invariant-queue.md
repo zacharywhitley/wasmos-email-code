@@ -1,3 +1,21 @@
+---
+milestone: M27-invariant-queue
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+  - patches/0041-invariant-tests-queue-full.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M26-invariant-test
+followup_milestones:
+  - M28-other-drop-test
+summary: |
+  QueueFull + mixed-reason counter-invariant tests — patch 0041 extends
+  the M26 invariant coverage over the `Ok(false) → DropReason::QueueFull`
+  branch and under MIXED FaceClosed + QueueFull fan-outs.
+---
 # Milestone 27 — QueueFull + mixed-reason counter-invariant tests
 
 **Status:** Shipped. One new patch

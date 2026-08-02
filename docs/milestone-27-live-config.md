@@ -1,3 +1,22 @@
+---
+milestone: M27-live-config
+date: 2026-08-01
+topic: observability
+status: partial
+patches:
+  - patches/0040-face-drops-by-subscriber-live-resize.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M25-shard-cap-config
+followup_milestones:
+  - M28-live-config-hook
+summary: |
+  Live-update `drops_by_subscriber_cap` on running faces — patch 0040
+  lands the `BoundedDropsBySubscriber::resize_cap` container primitive + a
+  `TablesLock::update_config` walk; auto-invocation from a public
+  config-change API is an M28 followup.
+---
 # Milestone 27-live-config — live-update `drops_by_subscriber_cap` on running faces
 
 Status: **shipped** (upstream `BoundedDropsBySubscriber::resize_cap`

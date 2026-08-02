@@ -1,3 +1,21 @@
+---
+milestone: M24-cross-browser
+date: 2026-08-01
+topic: storage
+status: shipped
+patches:
+scripts:
+  - scripts/m24-cross-browser-e2e.sh
+examples:
+prerequisite_milestones:
+  - M23-browser-smoke
+followup_milestones:
+  - M25-cross-browser-ci
+summary: |
+  Cross-browser `IndexedDBReplayStorage` smoke — extends the M23 Chromium
+  driver to Firefox and WebKit so all three real IDB implementations are
+  exercised sequentially in ~12-14 s.
+---
 # Milestone 24 — Cross-browser `IndexedDBReplayStorage` smoke
 
 **Status:** Shipped. Test-only; no source, WIT, or generated-binding

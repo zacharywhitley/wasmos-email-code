@@ -1,3 +1,22 @@
+---
+milestone: M23-prometheus
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+scripts:
+  - scripts/m23-prometheus-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/prometheus-exporter-example.mjs
+prerequisite_milestones:
+  - M22-observability
+followup_milestones:
+summary: |
+  Prometheus text-format exporter — wrapper-only stateful
+  `PrometheusExporter` class that owns the snapshot loop and exposes a
+  synchronous `render()` for HTTP handlers, closing the twenty-line
+  boilerplate gap above the M22 rate reporter.
+---
 # Milestone 23 — Prometheus text-format exporter
 
 **Status:** Shipped. Wrapper-only; no upstream patches, no WIT

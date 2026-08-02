@@ -1,3 +1,21 @@
+---
+milestone: M31-readme-badge
+date: 2026-08-01
+topic: ci
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M30-nightly-badge
+followup_milestones:
+  - M32-issue-footer
+summary: |
+  README shields.io badge for nightly status — commits
+  `.github/badges/nightly.json` as part of the nightly-status workflow and
+  references it from README so a visitor sees `nightly: 21/21 green` at a
+  glance.
+---
 # Milestone 31 — README shields.io badge for nightly status
 
 M30-nightly-badge shipped a daily rollup of the last 7 nightly

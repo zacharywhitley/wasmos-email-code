@@ -1,3 +1,25 @@
+---
+milestone: M23-lru
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+  - patches/0031-face-drops-by-subscriber-lru.patch
+scripts:
+  - scripts/m23-lru-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/lru-cap-probe.mjs
+prerequisite_milestones:
+  - M20-upstream-per-subscriber-drops
+  - M22-upstream-drops
+followup_milestones:
+  - M24-shard-lru
+  - M25-shard-cap-config
+summary: |
+  Bounded per-subscriber drop map via patch 0031 — converts the unbounded
+  `push_drops_by_subscriber` HashMap to a 256-entry LRU container, adds a
+  `dropsBySubscriberEvicted` counter surfaced through `PutStats`.
+---
 # Milestone 23-lru — bounded per-subscriber drop map via patch 0031
 
 Status: **shipped** (upstream + WIT + session-component + wrapper +

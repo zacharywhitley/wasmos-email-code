@@ -1,3 +1,23 @@
+---
+milestone: M33-dropnotice
+date: 2026-08-01
+topic: observability
+status: partial
+patches:
+  - patches/0050-remote-router-drop-notice.patch
+scripts:
+  - scripts/m33-dropnotice-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/m33-remote-drop-probe.mjs
+prerequisite_milestones:
+  - M32-remote-router-design
+followup_milestones:
+summary: |
+  DropNotice remote-router drop visibility (MVP) — patch 0050 ships
+  aggregator + receiver plumbing + wasm surface for the `DropNotice`
+  frame; on-wire delivery via OAM(OAM_DROP_NOTICE) is deferred to an M34
+  followup so the wrapper API contract lands first.
+---
 # Milestone 33 — DropNotice remote-router drop visibility
 
 Status: **shipped as MVP**. Closes the "remote-router drops

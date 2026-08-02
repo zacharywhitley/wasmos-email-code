@@ -1,3 +1,24 @@
+---
+milestone: M23-browser-smoke
+date: 2026-08-01
+topic: storage
+status: shipped
+patches:
+scripts:
+  - scripts/m23-browser-smoke-e2e.sh
+examples:
+prerequisite_milestones:
+  - M20-wrapper-polish-3
+  - M21-verify
+followup_milestones:
+  - M24-cross-browser
+  - M26-trace-uploads
+summary: |
+  Real-browser `IndexedDBReplayStorage` smoke — a Playwright
+  headless-Chromium driver replaces the `fake-indexeddb` Node polyfill so
+  the storage backend is exercised against a real IDB implementation on
+  every run.
+---
 # Milestone 23 — Real-browser `IndexedDBReplayStorage` smoke
 
 **Status:** Shipped. Test-only; no source, WIT, or generated-binding

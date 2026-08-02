@@ -1,3 +1,22 @@
+---
+milestone: M24-mesh-unblock
+date: 2026-08-01
+topic: mesh
+status: partial
+patches:
+  - patches/0033-orchestrator-accept-connect-interleave.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M23-mesh
+followup_milestones:
+  - M25-chord-multihop
+summary: |
+  Chord unblock + DC-open buffering — patch 0033's accept/connect
+  interleave clears the wasm-side accept/connect deadlock so N=5 Chord
+  sessions open in ~1 s; multi-hop sample delivery still gated on peer HAT
+  (deferred to M25).
+---
 # Milestone 24-mesh-unblock — Chord unblock + DC-open buffering
 
 Status: **partial ship** — Item A (accept/connect interleave) and

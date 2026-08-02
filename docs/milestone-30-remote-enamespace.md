@@ -1,3 +1,21 @@
+---
+milestone: M30-remote-enamespace
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+  - patches/0047-remote-enamespace-wrapped-mux-test.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M29-enamespace-other
+followup_milestones:
+  - M31-double-namespace
+summary: |
+  Remote-peer `ENamespace(Mux)` integration test — patch 0047 closes the
+  last coverage gap left open by M29: a REMOTE peer whose
+  `FaceState::primitives` is `ENamespace(namespace, Mux(transport))`.
+---
 # Milestone 30 — Remote-peer `ENamespace(Mux)` integration test
 
 **Status:** Shipped. One new patch

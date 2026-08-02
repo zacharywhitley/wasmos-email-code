@@ -1,3 +1,23 @@
+---
+milestone: M32-remote-router-design
+date: 2026-08-01
+topic: observability
+status: design-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M22-upstream-drops
+  - M23-lru
+  - M29-widen-schedule
+followup_milestones:
+  - M33-dropnotice
+summary: |
+  Remote-router fan-out drop visibility (design doc) — enumerates the
+  design space for surfacing remote-router fan-out drops to the publisher
+  so a future milestone can pick a path with eyes open; recommends Option
+  B (DropNotice frame).
+---
 # Milestone 32 — remote-router fan-out drop visibility (design doc)
 
 Status: **design-only** — enumerates the design space for surfacing

@@ -1,3 +1,23 @@
+---
+milestone: M29-chord-scaling
+date: 2026-08-01
+topic: mesh
+status: shipped
+patches:
+scripts:
+  - scripts/m29-chord-n7-e2e.sh
+  - scripts/m29-chord-n10-e2e.sh
+examples:
+prerequisite_milestones:
+  - M28-chord-verify
+followup_milestones:
+  - M30-chord-large
+summary: |
+  Chord multi-hop scales beyond N=5 — the M28 router HAT fix scales
+  cleanly to N=7 and N=10 with no upstream patch and no settle-window
+  escalation; every peer hits `distinct=(N-1)/(N-1)` across three
+  consecutive runs at each N.
+---
 # Milestone 29-chord-scaling — Chord multi-hop scales beyond N=5
 
 Status: **shipped — CASE A**. The M28-chord-verify router HAT

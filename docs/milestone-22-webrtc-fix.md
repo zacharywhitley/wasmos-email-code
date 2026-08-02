@@ -1,3 +1,20 @@
+---
+milestone: M22-webrtc-fix
+date: 2026-07-31
+topic: mesh
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M20-webrtc-mesh
+  - M21-verify
+followup_milestones:
+summary: |
+  Restore m19-webrtc-mesh e2e — reverts the unconditional `peer-left`
+  PC/DC/session teardown from M20 Item 10 that hung `session.open` after
+  commit 33a5a47.
+---
 # Milestone 22-webrtc-fix — restore m19-webrtc-mesh e2e
 
 Status: **shipped**. Addresses the Group C regression called out in

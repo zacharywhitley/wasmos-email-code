@@ -1,3 +1,20 @@
+---
+milestone: M25-cross-browser-ci
+date: 2026-08-01
+topic: ci
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M24-cross-browser
+followup_milestones:
+  - M26-trace-uploads
+summary: |
+  Cross-browser IndexedDB smoke matrix in CI — wires the M24 sequential
+  ~12-14 s driver into a GitHub Actions fan-out matrix
+  (chromium|firefox|webkit) that colors PR checks per engine.
+---
 # Milestone 25 — Cross-browser IndexedDB smoke matrix in CI
 
 **Status:** Shipped. CI-only change; no source, WIT, generated

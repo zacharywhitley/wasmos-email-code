@@ -1,3 +1,24 @@
+---
+milestone: M24-rate-reset
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+scripts:
+  - scripts/m24-rate-reset-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/rate-reset-epoch-example.mjs
+  - crates/zenoh-wasm-npm-package/examples/rate-reset-epoch-smoke.mjs
+prerequisite_milestones:
+  - M22-observability
+  - M23-epoch-reset
+followup_milestones:
+  - M25-regen-canary
+summary: |
+  `PutStatsRateReporter.resetAtEpoch(epoch)` companion — wrapper-only
+  helper on top of the M23 epoch reset; a metrics pipeline can now anchor
+  a rate window on an application epoch.
+---
 # Milestone 24 — `PutStatsRateReporter.resetAtEpoch(epoch)` companion
 
 **Status:** Shipped. Wrapper-only; no new upstream patches or

@@ -1,3 +1,23 @@
+---
+milestone: M30-chord-large
+date: 2026-08-01
+topic: mesh
+status: shipped
+patches:
+scripts:
+  - scripts/m30-chord-n15-e2e.sh
+  - scripts/m30-chord-n20-e2e.sh
+examples:
+prerequisite_milestones:
+  - M29-chord-scaling
+followup_milestones:
+  - M31-chord-n30
+  - M31-chord-multi-orch
+summary: |
+  Chord multi-hop scales to N=15 and N=20 — with harness fixes for the two
+  Chromium bottleneck classes M29 pre-registered; no upstream tuning
+  needed. Ceiling now sits above N=20 on the M30 orchestrator.
+---
 # Milestone 30-chord-large — Chord multi-hop scales to N=15 and N=20
 
 Status: **shipped — CASE B (harness fixes required)**. The

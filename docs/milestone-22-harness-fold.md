@@ -1,3 +1,24 @@
+---
+milestone: M22-harness-fold
+date: 2026-07-31
+topic: wrapper
+status: shipped
+patches:
+scripts:
+  - scripts/wrapper-polish-e2e.sh
+examples:
+prerequisite_milestones:
+  - M18-wrapper-polish
+  - M19-wrapper-polish-2
+  - M20-wrapper-polish-3
+  - M21-wrapper-polish
+followup_milestones:
+summary: |
+  Wrapper-polish e2e harness fold — collapses four per-milestone
+  wrapper-polish scripts into a single unified `wrapper-polish-e2e.sh`
+  with per-phase selection, removing four copies of the preflight
+  boilerplate.
+---
 # Milestone 22 — Wrapper-polish e2e harness fold
 
 **Status:** Shipped (2026-07-31). Repo tooling only; no upstream

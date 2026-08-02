@@ -1,3 +1,20 @@
+---
+milestone: M30-nightly-badge
+date: 2026-08-01
+topic: ci
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M29-ci-polish
+followup_milestones:
+  - M31-readme-badge
+summary: |
+  Nightly cross-browser matrix status roll-up — a workflow that queries
+  `actions.listWorkflowRuns(event='schedule', per_page=7)` and posts a
+  daily summary comment on a nightly-status tracking issue.
+---
 # Milestone 30 — nightly cross-browser matrix status roll-up
 
 **Status:** Shipped. CI-only change; no source, WIT, generated

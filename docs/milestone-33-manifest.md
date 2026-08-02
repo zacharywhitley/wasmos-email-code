@@ -1,3 +1,22 @@
+---
+milestone: M33-manifest
+date: 2026-08-01
+topic: mesh
+status: shipped
+patches:
+scripts:
+  - scripts/m33-chord-n-shard-e2e.sh
+examples:
+prerequisite_milestones:
+  - M32-sigport-fix
+  - M32-multi-machine
+followup_milestones:
+summary: |
+  Per-shard sig-server manifest for N-shard harnesses — sig-server now
+  supports ephemeral-port mode and publishes coordinates into
+  `$SIG_SOCK_DIR/manifest.json` keyed by `shardId`; drivers discover ws://
+  URLs via manifest lookup instead of hardcoded ports.
+---
 # Milestone 33-manifest — Per-shard sig-server manifest for N-shard harnesses
 
 Status: **shipped**. The signalling server now supports an ephemeral-

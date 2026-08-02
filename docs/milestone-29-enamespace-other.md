@@ -1,3 +1,22 @@
+---
+milestone: M29-enamespace-other
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+  - patches/0045-invariant-tests-enamespace-other.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M28-other-drop-test
+followup_milestones:
+  - M30-remote-enamespace
+summary: |
+  `ENamespace`-wrapped `DropReason::Other` integration test — patch 0045
+  covers the SECOND `Other` source: `ENamespace::send_push_with_reason`
+  returning `Err(DropReason::Other)` when its `handle_namespace_ingress`
+  rejects the pushed `wire_expr`.
+---
 # Milestone 29 — `ENamespace`-wrapped `DropReason::Other` integration test
 
 **Status:** Shipped. One new patch

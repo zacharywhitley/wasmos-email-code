@@ -1,3 +1,22 @@
+---
+milestone: M25-faceclosed-test
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+  - patches/0035-mux-faceclosed-cfgtest.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M22-upstream-drops
+  - M24-probe-doc
+followup_milestones:
+  - M26-invariant-test
+summary: |
+  Deterministic Mux FaceClosed unit test — patch 0035 lands a Rust unit
+  test for the `Weak<dyn TransportUnicastTrait>` upgrade-fail path that
+  M24's empirical probe could not reliably hit on loopback.
+---
 # Milestone 25 — deterministic Mux FaceClosed unit test
 
 **Status:** Shipped. One new patch (`patches/0035-mux-faceclosed-

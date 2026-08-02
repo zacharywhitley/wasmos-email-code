@@ -1,3 +1,23 @@
+---
+milestone: M32-throttle-probe
+date: 2026-08-01
+topic: observability
+status: partial
+patches:
+scripts:
+  - scripts/m32-throttle-probe-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/m32-blockfirst-throttled-probe.mjs
+prerequisite_milestones:
+  - M31-wasm-blockfirst
+followup_milestones:
+  - M33-throttle-ci
+summary: |
+  Throttled-loopback BlockFirst TX-drain probe — structural twin of the
+  M31 probe with throttle-aware phase timing; requires root for the
+  kernel-level throttle so canonical verification is deferred to CI
+  (M33-throttle-ci).
+---
 # Milestone 32 — throttled-loopback BlockFirst TX-drain probe
 
 **Follow-up chain:** M22-upstream-drops -> ... -> M29-widen-schedule

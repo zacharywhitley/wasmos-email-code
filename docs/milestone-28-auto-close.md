@@ -1,3 +1,22 @@
+---
+milestone: M28-auto-close
+date: 2026-08-01
+topic: ci
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M27-issue-dedupe
+  - M26-toolchain-check
+followup_milestones:
+  - M29-ci-polish
+summary: |
+  Auto-close tracking issue on two-consecutive-greens — mirror image of
+  the existing two-consecutive-weeks-red open gate; the drift tracking
+  issue now auto-closes when two consecutive scheduled runs report
+  all-green.
+---
 # Milestone 28 — Auto-close tracking issue on two-consecutive-greens
 
 **Status:** Shipped. CI-only change; no source, WIT, generated

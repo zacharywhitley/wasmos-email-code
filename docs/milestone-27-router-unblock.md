@@ -1,3 +1,24 @@
+---
+milestone: M27-router-unblock
+date: 2026-08-01
+topic: mesh
+status: shipped
+patches:
+  - patches/0042-wasm-connect-peers-single-link-fast-path.patch
+scripts:
+  - scripts/m27-router-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/m27-router-close-probe.mjs
+prerequisite_milestones:
+  - M26-wasm-router
+followup_milestones:
+  - M28-chord-verify
+summary: |
+  Unblock wasm `Session.open` for peer/router modes — patch 0042 forces
+  the fast-path in `connect_peers` so a `tokio::time::sleep` inside
+  `tokio::select!` (which never resolves under wasm noop-waker spin) is
+  bypassed.
+---
 # Milestone 27-router-unblock — unblock wasm `Session.open` for
 peer/router modes
 

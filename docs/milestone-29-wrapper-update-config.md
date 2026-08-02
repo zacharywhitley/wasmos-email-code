@@ -1,3 +1,23 @@
+---
+milestone: M29-wrapper-update-config
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+scripts:
+  - scripts/m29-update-config-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/m29-update-config-probe.mjs
+prerequisite_milestones:
+  - M28-live-config-hook
+followup_milestones:
+  - M30-wit-observability
+summary: |
+  Expose `Session.updateConfig()` on the wasm/js wrapper — adds the
+  `update-config` WIT method on the session resource so wasm consumers
+  have an in-process entry point that funnels through the same
+  `Notifier::insert_json5` chain M28 widened.
+---
 # Milestone 29-wrapper-update-config — expose `Session.updateConfig()` on the wasm/js wrapper
 
 Status: **shipped**. Adds the `update-config` WIT method on the

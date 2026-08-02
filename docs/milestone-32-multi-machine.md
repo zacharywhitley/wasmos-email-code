@@ -1,3 +1,24 @@
+---
+milestone: M32-multi-machine
+date: 2026-08-01
+topic: mesh
+status: shipped
+patches:
+scripts:
+  - scripts/m32-chord-multi-machine.sh
+examples:
+prerequisite_milestones:
+  - M31-chord-multi-orch
+  - M20-webrtc-mesh
+followup_milestones:
+  - M33-manifest
+  - M33-mesh-scale
+summary: |
+  Two sig-server instances coordinate a Chord mesh via Redis pub/sub —
+  proves the M20 Redis roster + route fan-out layer works end-to-end
+  across sig-server instances, and fixes a pre-existing RESP2
+  subscribed-connection PUBLISH silent no-op bug.
+---
 # Milestone 32-multi-machine — Two sig-server instances coordinate a Chord mesh via Redis pub/sub
 
 Status: **shipped — CASE B (harness architecture change + a

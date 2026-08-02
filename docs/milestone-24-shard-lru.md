@@ -1,3 +1,22 @@
+---
+milestone: M24-shard-lru
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+  - patches/0033-face-drops-by-subscriber-per-shard.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M23-lru
+followup_milestones:
+  - M25-shard-cap-config
+summary: |
+  Per-shard LRU + configurable cap via patch 0033 — retrofits the M23
+  `BoundedDropsBySubscriber` container with 16-way sharding keyed on the
+  DST ZID's first byte, reducing mutex contention ~16x under
+  uniformly-distributed ZIDs.
+---
 # Milestone 24-shard-lru — per-shard LRU + configurable cap via patch 0033
 
 Status: **shipped** (upstream only; no WIT / session-component / wrapper

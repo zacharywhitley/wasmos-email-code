@@ -1,3 +1,21 @@
+---
+milestone: M33-throttle-ci
+date: 2026-08-01
+topic: ci
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M32-throttle-probe
+followup_milestones:
+summary: |
+  Linux CI job for the M32 throttled BlockFirst probe — nightly Linux
+  runner applies `tc qdisc add dev lo root netem rate 100kbit delay 50ms`,
+  runs `m32-throttle-probe-e2e.sh` under `sudo`, and captures the
+  `path=<canonical|fanout|none>` classification into a nightly-status
+  entry.
+---
 # Milestone 33 — Linux CI job for the M32 throttled BlockFirst probe
 
 **Status:** Shipped. CI-only change; no source, WIT, generated

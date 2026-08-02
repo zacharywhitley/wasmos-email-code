@@ -1,3 +1,22 @@
+---
+milestone: M31-chord-n30
+date: 2026-08-01
+topic: mesh
+status: shipped
+patches:
+scripts:
+  - scripts/m31-chord-n30-e2e.sh
+examples:
+prerequisite_milestones:
+  - M30-chord-large
+followup_milestones:
+  - M32-multi-machine
+summary: |
+  Single-machine Chord scales to N=30 — throttling CDP
+  `Target.createTarget` / `Runtime.enable` / `Page.enable` starts with a
+  per-peer stagger unblocks single-orchestrator N=30 with `distinct=29/29`
+  per peer.
+---
 # Milestone 31-chord-n30 — Single-machine Chord scales to N=30
 
 Status: **shipped — CASE B (harness fixes required)**. M30's ceiling
