@@ -1,0 +1,242 @@
+From 0000000000000000000000000000000000000053 Mon Sep 17 00:00:00 2001
+From: m36 <m36@local>
+Date: Sun, 2 Aug 2026 08:00:00 -0400
+Subject: [PATCH] feat(m36-initsyn-supports-drop-notice): InitSyn
+ SupportsDropNotice extension bit for capability-driven flush gate
+
+Work-in-progress: extension type + codec sites landed. Handshake
+FSM, state carrier, router-side gate, tests to follow.
+---
+diff --git a/commons/zenoh-codec/src/transport/init.rs b/commons/zenoh-codec/src/transport/init.rs
+index b6ce085f6..36d0ca462 100644
+--- a/commons/zenoh-codec/src/transport/init.rs
++++ b/commons/zenoh-codec/src/transport/init.rs
+@@ -54,6 +54,7 @@ where
+             ext_compression,
+             ext_patch,
+             ext_region_name,
++            ext_supports_drop_notice,
+         } = x;
+ 
+         // Header
+@@ -68,7 +69,8 @@ where
+             + (ext_lowlatency.is_some() as u8)
+             + (ext_compression.is_some() as u8)
+             + (*ext_patch != ext::PatchType::NONE) as u8
+-            + (ext_region_name.is_some() as u8);
++            + (ext_region_name.is_some() as u8)
++            + (ext_supports_drop_notice.is_some() as u8);
+ 
+         #[cfg(feature = "shared-memory")]
+         {
+@@ -137,6 +139,16 @@ where
+             n_exts -= 1;
+             self.write(&mut *writer, (region_name, n_exts != 0))?;
+         }
++        // Patch 0053 (M36-initsyn-supports-drop-notice): emit the
++        // capability bit last in the InitSyn extension list. Order
++        // relative to prior extensions is irrelevant on the wire
++        // (extensions are self-tagged), but keeping the new site
++        // appended matches the struct-field order and minimises the
++        // diff footprint of the M36 patch.
++        if let Some(supports_drop_notice) = ext_supports_drop_notice.as_ref() {
++            n_exts -= 1;
++            self.write(&mut *writer, (supports_drop_notice, n_exts != 0))?;
++        }
+ 
+         Ok(())
+     }
+@@ -200,6 +212,11 @@ where
+         let mut ext_compression = None;
+         let mut ext_patch = ext::PatchType::NONE;
+         let mut ext_northtag = None;
++        // Patch 0053 (M36-initsyn-supports-drop-notice): declared
++        // out-of-line to mirror the InitSyn field-order pattern.
++        // Absent from the wire → pre-M34 peer → `None` propagates
++        // to the FSM state → router-side gate suppresses spawn.
++        let mut ext_supports_drop_notice = None;
+ 
+         let mut has_ext = imsg::has_flag(self.header, flag::Z);
+         while has_ext {
+@@ -252,6 +269,12 @@ where
+                     ext_northtag = Some(p);
+                     has_ext = ext;
+                 }
++                ext::SupportsDropNotice::ID => {
++                    let (q, ext): (ext::SupportsDropNotice, bool) =
++                        eodec.read(&mut *reader)?;
++                    ext_supports_drop_notice = Some(q);
++                    has_ext = ext;
++                }
+                 _ => {
+                     has_ext = extension::skip(reader, "InitSyn", ext)?;
+                 }
+@@ -274,6 +297,7 @@ where
+             ext_compression,
+             ext_patch,
+             ext_region_name: ext_northtag,
++            ext_supports_drop_notice,
+         })
+     }
+ }
+@@ -303,6 +327,7 @@ where
+             ext_compression,
+             ext_patch,
+             ext_region_name,
++            ext_supports_drop_notice,
+         } = x;
+ 
+         // Header
+@@ -317,7 +342,8 @@ where
+             + (ext_lowlatency.is_some() as u8)
+             + (ext_compression.is_some() as u8)
+             + (*ext_patch != ext::PatchType::NONE) as u8
+-            + (ext_region_name.is_some() as u8);
++            + (ext_region_name.is_some() as u8)
++            + (ext_supports_drop_notice.is_some() as u8);
+ 
+         #[cfg(feature = "shared-memory")]
+         {
+@@ -389,6 +415,13 @@ where
+             n_exts -= 1;
+             self.write(&mut *writer, (region_name, n_exts != 0))?;
+         }
++        // Patch 0053 (M36-initsyn-supports-drop-notice): symmetric
++        // to the InitSyn write above — see that site's comment for
++        // ordering rationale.
++        if let Some(supports_drop_notice) = ext_supports_drop_notice.as_ref() {
++            n_exts -= 1;
++            self.write(&mut *writer, (supports_drop_notice, n_exts != 0))?;
++        }
+ 
+         Ok(())
+     }
+@@ -455,6 +488,9 @@ where
+         let mut ext_compression = None;
+         let mut ext_patch = ext::PatchType::NONE;
+         let mut ext_region_name = None;
++        // Patch 0053 (M36-initsyn-supports-drop-notice): symmetric
++        // to the InitSyn read above.
++        let mut ext_supports_drop_notice = None;
+ 
+         let mut has_ext = imsg::has_flag(self.header, flag::Z);
+         while has_ext {
+@@ -507,6 +543,12 @@ where
+                     ext_region_name = Some(q);
+                     has_ext = ext;
+                 }
++                ext::SupportsDropNotice::ID => {
++                    let (q, ext): (ext::SupportsDropNotice, bool) =
++                        eodec.read(&mut *reader)?;
++                    ext_supports_drop_notice = Some(q);
++                    has_ext = ext;
++                }
+                 _ => {
+                     has_ext = extension::skip(reader, "InitAck", ext)?;
+                 }
+@@ -530,6 +572,7 @@ where
+             ext_compression,
+             ext_patch,
+             ext_region_name,
++            ext_supports_drop_notice,
+         })
+     }
+ }
+diff --git a/commons/zenoh-protocol/src/transport/init.rs b/commons/zenoh-protocol/src/transport/init.rs
+index 1504cd91b..422fbaf9d 100644
+--- a/commons/zenoh-protocol/src/transport/init.rs
++++ b/commons/zenoh-protocol/src/transport/init.rs
+@@ -133,6 +133,16 @@ pub struct InitSyn {
+     pub ext_compression: Option<ext::Compression>,
+     pub ext_patch: ext::PatchType,
+     pub ext_region_name: Option<ext::RegionName>,
++    /// Patch 0053 (M36-initsyn-supports-drop-notice): capability
++    /// advertisement for `OAM(OAM_DROP_NOTICE)` reception. Present
++    /// when the sender speaks M34-dropnotice-wire (patch 0051) and
++    /// wants remote peers to know they can safely emit the OAM at
++    /// the M35-configured cadence. Absent from InitSyn = pre-M34
++    /// peer; the router-side flush task is then NOT spawned even
++    /// when `observability.drop_notice_cadence_ms` is set — the
++    /// wire cost would be 100% wasted since the peer would silently
++    /// drop the unknown OAM id.
++    pub ext_supports_drop_notice: Option<ext::SupportsDropNotice>,
+ }
+ 
+ // Extensions
+@@ -176,6 +186,26 @@ pub mod ext {
+     ///
+     /// See [`crate::core::RegionName`].
+     pub type RegionName = zextzbuf!(0x8, false);
++
++    /// # SupportsDropNotice extension
++    ///
++    /// Patch 0053 (M36-initsyn-supports-drop-notice): capability
++    /// negotiation bit for the `OAM(OAM_DROP_NOTICE)` wire path
++    /// landed in patch 0051 (M34-dropnotice-wire) and configured in
++    /// patch 0052 (M35-dropnotice-capability). Presence in the peer
++    /// InitSyn/InitAck signals "I understand OAM_DROP_NOTICE frames
++    /// and will decode them if you send them"; absence means the
++    /// peer is pre-M34 and will silently drop the OAM id per
++    /// upstream's unrecognized-OAM policy.
++    ///
++    /// Modeled on [`LowLatency`] (ext id 0x5) — a boolean-shaped
++    /// `zextunit`. The router-side gate composes this with the
++    /// M35 `observability.drop_notice_cadence_ms` config field:
++    /// the flush task is spawned only when BOTH the peer
++    /// advertises support AND the operator has not disabled emit
++    /// via `Some(0)`. Either half missing → no wire traffic, no
++    /// wasted bytes.
++    pub type SupportsDropNotice = zextunit!(0x9, false);
+ }
+ 
+ impl InitSyn {
+@@ -203,6 +233,12 @@ impl InitSyn {
+         let ext_compression = rng.gen_bool(0.5).then_some(ZExtUnit::rand());
+         let ext_patch = ext::PatchType::rand();
+         let ext_region_name = rng.gen_bool(0.5).then_some(ZExtZBuf::rand());
++        // Patch 0053 (M36-initsyn-supports-drop-notice): random
++        // presence/absence covers the two negotiation states
++        // (post-M34 peer / pre-M34 peer) that the router-side gate
++        // must handle correctly. Codec round-trip tests read the
++        // same `Option<ZExtUnit>` shape as `ext_lowlatency`.
++        let ext_supports_drop_notice = rng.gen_bool(0.5).then_some(ZExtUnit::rand());
+ 
+         Self {
+             version,
+@@ -220,6 +256,7 @@ impl InitSyn {
+             ext_compression,
+             ext_patch,
+             ext_region_name,
++            ext_supports_drop_notice,
+         }
+     }
+ }
+@@ -252,6 +289,10 @@ pub struct InitAck {
+     pub ext_compression: Option<ext::Compression>,
+     pub ext_patch: ext::PatchType,
+     pub ext_region_name: Option<ext::RegionName>,
++    /// Patch 0053 (M36-initsyn-supports-drop-notice): matched to
++    /// [`InitSyn::ext_supports_drop_notice`]; see that field's doc
++    /// for the negotiation semantics.
++    pub ext_supports_drop_notice: Option<ext::SupportsDropNotice>,
+ }
+ 
+ impl InitAck {
+@@ -284,6 +325,9 @@ impl InitAck {
+         let ext_compression = rng.gen_bool(0.5).then_some(ZExtUnit::rand());
+         let ext_patch = ext::PatchType::rand();
+         let ext_region_name = rng.gen_bool(0.5).then_some(ZExtZBuf::rand());
++        // Patch 0053 (M36-initsyn-supports-drop-notice): mirror the
++        // InitSyn rand shape; see InitSyn::rand for the rationale.
++        let ext_supports_drop_notice = rng.gen_bool(0.5).then_some(ZExtUnit::rand());
+ 
+         Self {
+             version,
+@@ -302,6 +346,7 @@ impl InitAck {
+             ext_compression,
+             ext_patch,
+             ext_region_name,
++            ext_supports_drop_notice,
+         }
+     }
+ }
