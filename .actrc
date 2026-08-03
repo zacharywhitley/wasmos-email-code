@@ -1,0 +1,17 @@
+# Local CI defaults for act (github.com/nektos/act).
+#
+# See scripts/act-local.sh for the wrapper that points at
+# .github/workflows.disabled/ (GitHub Actions is disabled by
+# directory-rename until the repo goes public; act reads workflows
+# by explicit path).
+#
+# Runner-image choice — medium image (~500MB) covers the actionlint /
+# node / cargo / python stack our workflows use without pulling the
+# 20GB full ghcr.io/catthehacker/ubuntu:full image. Override with
+# `-P ubuntu-latest=<image>` per invocation if a workflow needs
+# something specific.
+-P ubuntu-latest=catthehacker/ubuntu:act-latest
+
+# Consistent architecture — macOS on Apple Silicon requires this to
+# avoid pulling amd64 images that then error on ARM.
+--container-architecture linux/amd64
