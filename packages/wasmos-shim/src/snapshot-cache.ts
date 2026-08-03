@@ -64,13 +64,14 @@ export interface SnapshotStore {
 export async function snapshotKey(
   manifestBytes: Uint8Array | ArrayBuffer,
 ): Promise<string> {
-  const buffer = manifestBytes instanceof Uint8Array
-    ? manifestBytes.buffer.slice(
-      manifestBytes.byteOffset,
-      manifestBytes.byteOffset + manifestBytes.byteLength,
-    )
-    : manifestBytes;
-  const hash = await crypto.subtle.digest("SHA-256", buffer);
+  // Copy into a fresh Uint8Array to satisfy the `BufferSource`
+  // position on `crypto.subtle.digest` under TS 5.7+, where
+  // `Uint8Array.prototype.buffer` is typed as `ArrayBufferLike`
+  // (potentially `SharedArrayBuffer`).
+  const view = manifestBytes instanceof Uint8Array
+    ? new Uint8Array(manifestBytes)
+    : new Uint8Array(manifestBytes);
+  const hash = await crypto.subtle.digest("SHA-256", view);
   let hex = "";
   for (const b of new Uint8Array(hash)) {
     hex += b.toString(16).padStart(2, "0");
