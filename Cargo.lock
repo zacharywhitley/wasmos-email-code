@@ -5308,6 +5308,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-manifest-codec"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "wasmos-observability-provider"
 version = "0.1.0"
 dependencies = [

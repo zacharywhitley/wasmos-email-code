@@ -28,12 +28,28 @@ export type {
 export { ShimError } from "./errors.js";
 export type { ShimErrorTag } from "./errors.js";
 
+export { parseManifest, walkDigests } from "./manifest.js";
+export type {
+  Capability,
+  ComponentRef,
+  CompositionStep,
+  DeploymentManifest,
+  PlugStep,
+  Preopen,
+  WorkloadRef,
+} from "./manifest.js";
+
 import { detectFeatures, type HostFeatures } from "./feature-detect.js";
 import {
   type ArtifactSource,
   CacheStorageSource,
 } from "./artifact-source.js";
 import { ShimError } from "./errors.js";
+import {
+  type DeploymentManifest,
+  parseManifest,
+  walkDigests,
+} from "./manifest.js";
 
 export interface BootOptions {
   /** URL of the runtime manifest (JSON). Revalidated every boot. */
@@ -50,6 +66,9 @@ export interface BootOptions {
 export interface BootResult {
   readonly features: HostFeatures;
   readonly source: ArtifactSource;
+  readonly manifest: DeploymentManifest;
+  /** Digests the resolver will need, in fetch order, deduplicated. */
+  readonly digests: readonly string[];
   // The system handle from wasmos:bootstrap/bootstrap.init() will land
   // here in a later phase, once the shim knows how to instantiate
   // wasmos-init end-to-end. See TODO(D1-tail).
@@ -58,10 +77,14 @@ export interface BootResult {
 /**
  * Bring up WasmOS in adopt mode.
  *
- * D1 scaffold: constructs the artifact source and returns feature
- * flags. The manifest fetch, signature check (D2), wasmos-init
- * fetch/instantiate, and bootstrap-host import wiring bind in the
- * follow-up D1-tail change.
+ * Current scope: feature-detect, fetch and parse the manifest,
+ * enumerate the digest set the resolver will need. The manifest is
+ * fetched network-first (revalidates every boot, per design §8.3);
+ * artifacts are fetched cache-first via the {@link ArtifactSource}.
+ *
+ * Not yet wired: signature verification (D2 follow-up), wasmos-init
+ * streaming compile + `bootstrap-host` import binding + `init()`
+ * invocation (D1-tail), per-machine snapshot cache (D4).
  */
 export async function boot(opts: BootOptions): Promise<BootResult> {
   const features = detectFeatures();
@@ -72,8 +95,6 @@ export async function boot(opts: BootOptions): Promise<BootResult> {
     );
   }
   if (!features.subtleCrypto) {
-    // sha256 verification requires SubtleCrypto. Blake3 support is
-    // deferred until the wasm blake3 hasher lands (see digest.ts).
     throw new ShimError(
       "bootstrap-feature-detection-failed",
       "crypto.subtle is not available; digest verification cannot run",
@@ -82,17 +103,46 @@ export async function boot(opts: BootOptions): Promise<BootResult> {
 
   const source = opts.source ?? new CacheStorageSource({ casOrigin: opts.casOrigin });
 
-  // TODO(D1-tail): fetch(opts.manifestUrl), parse into a
-  // wasmos:manifest deployment-manifest, resolve digests via
-  // `source.fetch(...)` in dependency order, streaming-compile
-  // wasmos-init, instantiate with bootstrap-host imports, invoke
-  // wasmos:bootstrap/bootstrap.init(), return the system handle.
+  // Network-first for the manifest: the URL is mutable (new
+  // deployments serve a new body), so cache-first would pin an old
+  // configuration.
+  let manifestResponse: Response;
+  try {
+    manifestResponse = await fetch(opts.manifestUrl, {
+      cache: "no-cache",
+      credentials: "omit",
+      redirect: "error",
+    });
+  } catch (err) {
+    throw new ShimError(
+      "configuration-load-failed",
+      `manifest fetch failed: ${(err as Error).message}`,
+    );
+  }
+  if (!manifestResponse.ok) {
+    throw new ShimError(
+      manifestResponse.status === 404
+        ? "configuration-provider-not-found"
+        : "configuration-load-failed",
+      `HTTP ${manifestResponse.status} fetching ${opts.manifestUrl}`,
+    );
+  }
+  const manifestBytes = await manifestResponse.arrayBuffer();
+  const manifest = parseManifest(manifestBytes);
+  const digests = walkDigests(manifest);
+
+  // TODO(D2): before returning, fetch `${opts.manifestUrl}.sig` and
+  // verify the envelope against the shipped trust root. Reject
+  // unsigned manifests when policy is signature-required.
   //
-  // TODO(D2): before resolving components, fetch the manifest
-  // signature envelope and verify against the shipped trust root.
+  // TODO(D1-tail): iterate `digests` through `source.fetch(...)` in
+  // dependency order, streaming-compile wasmos-init, instantiate
+  // with bootstrap-host imports, invoke
+  // wasmos:bootstrap/bootstrap.init(), attach the system handle to
+  // BootResult.
   //
   // TODO(D4): before fetching, check IndexedDB for a per-machine
   // snapshot keyed by manifest digest; boot from that on hit.
 
-  return { features, source };
+  return { features, source, manifest, digests };
 }

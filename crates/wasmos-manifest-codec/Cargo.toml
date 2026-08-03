@@ -1,0 +1,24 @@
+[package]
+name = "wasmos-manifest-codec"
+version = "0.1.0"
+edition = "2021"
+description = "Phase D2 (Rust side) of the WasmOS delivery layer (ADR-0017). JSON codec over the wasmos:manifest deployment-manifest record type (wit/deps/wasmos-manifest/types.wit). Rust structs mirror the WIT one-to-one, with kebab-case field names in JSON. Ships a walk_digests() helper the resolver uses to enumerate every content-addressed artifact a manifest names, in resolution order."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"

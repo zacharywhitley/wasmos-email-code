@@ -12,6 +12,7 @@
     "./digest": "./src/digest.ts",
     "./artifact-source": "./src/artifact-source.ts",
     "./feature-detect": "./src/feature-detect.ts",
+    "./manifest": "./src/manifest.ts",
     "./errors": "./src/errors.ts"
   },
   "scripts": {
