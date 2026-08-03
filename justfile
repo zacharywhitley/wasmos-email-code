@@ -29,6 +29,14 @@ check:
 test:
     cargo test --workspace
 
+# Regenerate the shared signing-vector fixture both
+# `wasmos-manifest-codec` (Rust) and `@tegmentum/wasmos-shim` (TS)
+# verify against. Signatures are deterministic (fixed Ed25519 seed),
+# so re-running MUST produce byte-identical output.
+# See `tests/conformance/README.md`.
+regen-conformance-vectors:
+    cargo run -p wasmos-manifest-codec --bin gen-conformance-vectors
+
 # Streaming Layer-2 adapter build — bare `cargo build` +
 # `wasm-tools component new`, sidestepping cargo-component 0.21.1's
 # internal wit-bindgen 0.41 pin. Modelled on wasi-rs's

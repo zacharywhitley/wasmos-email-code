@@ -1,0 +1,84 @@
+[
+  {
+    "name": "sign-then-verify-roundtrip",
+    "description": "Envelope produced by sign() over MANIFEST verifies against the same MANIFEST under kid=primary.",
+    "publicKeyHex": "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61",
+    "kid": "primary",
+    "manifestBytesUtf8": "{\"control-plane\":{\"digest\":\"blake3:aa\"}}",
+    "envelope": {
+      "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6InByaW1hcnkiLCJiNjQiOmZhbHNlLCJjcml0IjpbImI2NCJdfQ",
+      "signature": "ggzHxFPyr0G1yJYy0sEFonBkst3DVgRNnHJoaWITseA73abaiKgM7JV51RXbJ6DPoCoun52EYJ1aJjs3uR89Dw"
+    },
+    "expected": "ok"
+  },
+  {
+    "name": "tamper-detected",
+    "description": "Envelope covers the original manifest; the file ships a byte-different manifest — signature MUST NOT verify.",
+    "publicKeyHex": "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61",
+    "kid": "primary",
+    "manifestBytesUtf8": "{\"control-plane\":{\"digest\":\"blake3:bb\"}}",
+    "envelope": {
+      "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6InByaW1hcnkiLCJiNjQiOmZhbHNlLCJjcml0IjpbImI2NCJdfQ",
+      "signature": "ggzHxFPyr0G1yJYy0sEFonBkst3DVgRNnHJoaWITseA73abaiKgM7JV51RXbJ6DPoCoun52EYJ1aJjs3uR89Dw"
+    },
+    "expected": {
+      "rejection": "signature-invalid"
+    }
+  },
+  {
+    "name": "unknown-kid-rejected",
+    "description": "Envelope's kid `orphan` is not in the trust root (only `primary` is).",
+    "publicKeyHex": "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61",
+    "kid": "primary",
+    "manifestBytesUtf8": "{\"control-plane\":{\"digest\":\"blake3:aa\"}}",
+    "envelope": {
+      "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6Im9ycGhhbiIsImI2NCI6ZmFsc2UsImNyaXQiOlsiYjY0Il19",
+      "signature": "OCmwxewD95xijLbva8hMWphVRu0GFrjk15FPoDjrWCuC_qXjAfD0YU4jsHexoQWRy4io4zC4oPCwgvK9yTQlBA"
+    },
+    "expected": {
+      "rejection": "unknown-kid"
+    }
+  },
+  {
+    "name": "wrong-alg-rejected",
+    "description": "Header declares alg=HS256; D2 accepts only EdDSA.",
+    "publicKeyHex": "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61",
+    "kid": "primary",
+    "manifestBytesUtf8": "{\"control-plane\":{\"digest\":\"blake3:aa\"}}",
+    "envelope": {
+      "protected": "eyJhbGciOiJIUzI1NiIsImtpZCI6InByaW1hcnkiLCJiNjQiOmZhbHNlLCJjcml0IjpbImI2NCJdfQ",
+      "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    "expected": {
+      "rejection": "unsupported-alg"
+    }
+  },
+  {
+    "name": "b64-true-rejected",
+    "description": "Header sets b64:true; RFC 7797 unencoded-payload profile requires b64:false.",
+    "publicKeyHex": "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61",
+    "kid": "primary",
+    "manifestBytesUtf8": "{\"control-plane\":{\"digest\":\"blake3:aa\"}}",
+    "envelope": {
+      "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6InByaW1hcnkiLCJiNjQiOnRydWUsImNyaXQiOlsiYjY0Il19",
+      "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    "expected": {
+      "rejection": "invalid-b64"
+    }
+  },
+  {
+    "name": "missing-b64-in-crit-rejected",
+    "description": "Header sets b64:false but omits `b64` from crit; RFC 7797 §3 requires it critical.",
+    "publicKeyHex": "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61",
+    "kid": "primary",
+    "manifestBytesUtf8": "{\"control-plane\":{\"digest\":\"blake3:aa\"}}",
+    "envelope": {
+      "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6InByaW1hcnkiLCJiNjQiOmZhbHNlLCJjcml0IjpbXX0",
+      "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    "expected": {
+      "rejection": "invalid-crit"
+    }
+  }
+]

@@ -34,20 +34,15 @@
  * Environments without it throw `runtime-unavailable` with an
  * actionable message.
  *
- * ## Cross-language test vector
+ * ## Cross-language test vectors
  *
- * The Rust side pins this vector via
- * `emit_js_test_vector` (`--ignored --nocapture`). Regenerate on
- * any codec change and update this block:
- *
- * ```text
- * kid              = "primary"
- * seed             = [42u8; 32]  (Ed25519 SigningKey)
- * public_key_hex   = 197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61
- * manifest_bytes   = {"control-plane":{"digest":"blake3:aa"}}
- * envelope.protected = eyJhbGciOiJFZERTQSIsImtpZCI6InByaW1hcnkiLCJiNjQiOmZhbHNlLCJjcml0IjpbImI2NCJdfQ
- * envelope.signature = ggzHxFPyr0G1yJYy0sEFonBkst3DVgRNnHJoaWITseA73abaiKgM7JV51RXbJ6DPoCoun52EYJ1aJjs3uR89Dw
- * ```
+ * Verified against `tests/conformance/manifest-signing.json` at the
+ * workspace root — a byte-for-byte shared fixture the Rust codec
+ * emits and both `wasmos-manifest-codec::signature::tests` and
+ * `packages/wasmos-shim/src/signature.test.ts` iterate. See
+ * `tests/conformance/README.md` for the case shape, taxonomy, and
+ * regeneration recipe. Do not pin vectors here — the shared file
+ * wins on any drift.
  */
 
 import { ShimError } from "./errors.js";

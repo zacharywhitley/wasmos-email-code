@@ -42,6 +42,32 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+  shim-conformance:
+    # Verifies @tegmentum/wasmos-shim's D2 signature codec against
+    # tests/conformance/manifest-signing.json — the same shared
+    # fixture the Rust `cargo test -p wasmos-manifest-codec` job
+    # iterates. Drift between the two codecs shows up here rather
+    # than at deploy time.
+    name: shim-conformance (vitest)
+    if: ${{ github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: npm install (wasmos-shim)
+        working-directory: packages/wasmos-shim
+        run: npm install
+      - name: tsc --noEmit
+        working-directory: packages/wasmos-shim
+        run: npm run typecheck
+      - name: vitest run
+        working-directory: packages/wasmos-shim
+        run: npm test
+
   prefix-scan:
     # ADR 0001 Decided #5: until the central prefix registry moves to
     # tegmentum:common, this per-repo scan catches WIT/code uses of any

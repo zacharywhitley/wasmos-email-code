@@ -45,6 +45,21 @@ src/
   errors.ts            — error taxonomy mirroring bootstrap.wit
 ```
 
+## Tests
+
+```sh
+npm install
+npm run typecheck   # tsc --noEmit
+npm test            # vitest run
+```
+
+`src/signature.test.ts` verifies the D2 envelope codec against
+`tests/conformance/manifest-signing.json` — the same fixture the Rust
+side's `wasmos-manifest-codec::signature::tests` iterates, so drift
+between the two implementations is caught in CI (`shim-conformance`
+job in `.github/workflows/ci.yml`). See `tests/conformance/README.md`
+for the case shape and regeneration recipe.
+
 ## Scope for D1
 
 Scaffolds the module shape with real digest verification and a

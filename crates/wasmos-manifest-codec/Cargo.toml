@@ -12,6 +12,15 @@ crate-type = ["rlib"]
 name = "wasmos-manifest"
 path = "src/bin/wasmos_manifest.rs"
 
+# One-shot regenerator for tests/conformance/manifest-signing.json.
+# Signatures are deterministic, so re-running produces byte-identical
+# output; the file is checked in and read by both the Rust driver in
+# `src/signature.rs::tests` and the TS driver in
+# `packages/wasmos-shim/src/signature.test.ts`.
+[[bin]]
+name = "gen-conformance-vectors"
+path = "src/bin/gen_conformance_vectors.rs"
+
 [features]
 default = []
 

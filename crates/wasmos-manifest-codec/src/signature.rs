@@ -239,137 +239,151 @@ pub fn sign(manifest_bytes: &[u8], signer: &SigningKey, kid: &str) -> Envelope {
 
 #[cfg(test)]
 mod tests {
+    //! Coverage for this module is defined once in
+    //! `tests/conformance/manifest-signing.json` and iterated below;
+    //! the TypeScript shim's `signature.test.ts` iterates the same
+    //! file so drift between the two codecs is caught in CI rather
+    //! than by a broken deployment. Regenerate the file with
+    //! `cargo run -p wasmos-manifest-codec --bin gen-conformance-vectors`
+    //! (or `just regen-conformance-vectors`) — see
+    //! `tests/conformance/README.md`.
+
+    use std::path::PathBuf;
+
+    use serde::Deserialize;
+
     use super::*;
 
-    fn test_signer() -> (SigningKey, VerifyingKey) {
-        // Fixed 32-byte seed keeps the test deterministic and avoids
-        // pulling `rand` as a dev-dep.
-        let seed = [42u8; 32];
-        let signing = SigningKey::from_bytes(&seed);
-        let verifying = signing.verifying_key();
-        (signing, verifying)
+    #[derive(Debug, Deserialize)]
+    #[serde(untagged)]
+    enum Expected {
+        Ok(String),
+        Rejection { rejection: String },
     }
 
-    /// Emits the shared test vector the JS shim's signature module
-    /// pins in its doc block. Run with:
-    ///
-    /// ```text
-    /// cargo test -p wasmos-manifest-codec --lib -- \
-    ///     --ignored --nocapture emit_js_test_vector
-    /// ```
-    ///
-    /// If either side of the codec changes, regenerate and update
-    /// the pinned block in `packages/wasmos-shim/src/signature.ts`.
-    #[test]
-    #[ignore = "run with --ignored to regenerate the JS-side test vector"]
-    fn emit_js_test_vector() {
-        use std::fmt::Write as _;
-        let (signer, verifier) = test_signer();
-        let manifest = br#"{"control-plane":{"digest":"blake3:aa"}}"#;
-        let envelope = sign(manifest, &signer, "primary");
-        let mut hex_key = String::new();
-        for b in verifier.as_bytes() {
-            write!(&mut hex_key, "{b:02x}").unwrap();
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Case {
+        name: String,
+        #[allow(dead_code)] // used only for human-readable failure context
+        description: String,
+        public_key_hex: String,
+        kid: String,
+        manifest_bytes_utf8: String,
+        envelope: Envelope,
+        expected: Expected,
+    }
+
+    fn conformance_path() -> PathBuf {
+        let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p.pop(); // wasmos-manifest-codec/
+        p.pop(); // crates/
+        p.push("tests/conformance/manifest-signing.json");
+        p
+    }
+
+    fn load_cases() -> Vec<Case> {
+        let path = conformance_path();
+        let bytes = std::fs::read(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
+    }
+
+    fn parse_public_key(hex: &str) -> VerifyingKey {
+        assert_eq!(hex.len(), 64, "Ed25519 public key hex must be 64 chars");
+        let mut bytes = [0u8; 32];
+        for (i, chunk) in hex.as_bytes().chunks(2).enumerate() {
+            let s = std::str::from_utf8(chunk).expect("ascii hex");
+            bytes[i] = u8::from_str_radix(s, 16).expect("valid hex");
         }
-        eprintln!("=== JS test vector (kid=primary, seed=[42u8;32]) ===");
-        eprintln!("PUBLIC_KEY_HEX = {hex_key}");
-        eprintln!(
-            "MANIFEST_BYTES = {}",
-            std::str::from_utf8(manifest).unwrap()
-        );
-        eprintln!("PROTECTED_B64U = {}", envelope.protected);
-        eprintln!("SIGNATURE_B64U = {}", envelope.signature);
+        VerifyingKey::from_bytes(&bytes).expect("valid Ed25519 public key")
+    }
+
+    /// Codec-neutral rejection tag → concrete [`SignatureError`]
+    /// variant. This is the *only* place the Rust driver couples to
+    /// the shared taxonomy; adding a tag means adding an arm here.
+    fn tag_matches(err: &SignatureError, tag: &str) -> bool {
+        matches!(
+            (tag, err),
+            ("signature-invalid", SignatureError::SignatureInvalid(_))
+                | ("unknown-kid", SignatureError::UnknownKid(_))
+                | ("unsupported-alg", SignatureError::UnsupportedAlg(_))
+                | ("invalid-b64", SignatureError::InvalidB64(_))
+                | ("invalid-crit", SignatureError::InvalidCrit(_))
+        )
     }
 
     #[test]
-    fn sign_then_verify_roundtrip() {
-        let (signer, verifier) = test_signer();
-        let mut trust = TrustRoot::new();
-        trust.insert("primary", verifier);
+    fn conformance_vectors() {
+        let cases = load_cases();
+        assert!(!cases.is_empty(), "conformance vectors must not be empty");
 
-        let manifest = br#"{"control-plane":{"digest":"blake3:aa"}}"#;
-        let envelope = sign(manifest, &signer, "primary");
-        let kid = verify(&envelope, manifest, &trust).unwrap();
-        assert_eq!(kid, "primary");
+        for case in &cases {
+            let verifier = parse_public_key(&case.public_key_hex);
+            let mut trust = TrustRoot::new();
+            trust.insert(case.kid.clone(), verifier);
+            let manifest_bytes = case.manifest_bytes_utf8.as_bytes();
+            let result = verify(&case.envelope, manifest_bytes, &trust);
+
+            match (&case.expected, &result) {
+                (Expected::Ok(tag), Ok(kid)) => {
+                    assert_eq!(tag, "ok", "case `{}`: unknown ok tag `{tag}`", case.name);
+                    assert!(
+                        !kid.is_empty(),
+                        "case `{}`: verify returned an empty kid",
+                        case.name
+                    );
+                }
+                (Expected::Ok(_), Err(e)) => {
+                    panic!("case `{}`: expected ok, got {e:?}", case.name);
+                }
+                (Expected::Rejection { rejection }, Ok(kid)) => {
+                    panic!(
+                        "case `{}`: expected rejection `{rejection}`, but verify returned kid=`{kid}`",
+                        case.name
+                    );
+                }
+                (Expected::Rejection { rejection }, Err(e)) => {
+                    assert!(
+                        tag_matches(e, rejection),
+                        "case `{}`: expected rejection tag `{rejection}`, got {e:?}",
+                        case.name
+                    );
+                }
+            }
+        }
     }
 
+    /// Guarantees every failure arm of [`SignatureError`] that the
+    /// public API can produce is covered by at least one vector.
+    /// Adding a new arm without a matching vector fails this test.
     #[test]
-    fn tamper_detected() {
-        let (signer, verifier) = test_signer();
-        let mut trust = TrustRoot::new();
-        trust.insert("primary", verifier);
-
-        let manifest = br#"{"control-plane":{"digest":"blake3:aa"}}"#;
-        let envelope = sign(manifest, &signer, "primary");
-
-        let tampered = br#"{"control-plane":{"digest":"blake3:bb"}}"#;
-        assert!(matches!(
-            verify(&envelope, tampered, &trust),
-            Err(SignatureError::SignatureInvalid(_))
-        ));
-    }
-
-    #[test]
-    fn unknown_kid_rejected() {
-        let (signer, _verifier) = test_signer();
-        let trust = TrustRoot::new(); // empty
-        let manifest = b"anything";
-        let envelope = sign(manifest, &signer, "primary");
-        assert!(matches!(
-            verify(&envelope, manifest, &trust),
-            Err(SignatureError::UnknownKid(k)) if k == "primary"
-        ));
-    }
-
-    #[test]
-    fn wrong_alg_rejected() {
-        // Hand-construct an envelope declaring HS256.
-        let header = r#"{"alg":"HS256","kid":"x","b64":false,"crit":["b64"]}"#;
-        let protected = URL_SAFE_NO_PAD.encode(header);
-        let envelope = Envelope {
-            protected,
-            signature: URL_SAFE_NO_PAD.encode([0u8; 64]),
-        };
-        let (_, verifier) = test_signer();
-        let mut trust = TrustRoot::new();
-        trust.insert("x", verifier);
-        assert!(matches!(
-            verify(&envelope, b"whatever", &trust),
-            Err(SignatureError::UnsupportedAlg(a)) if a == "HS256"
-        ));
-    }
-
-    #[test]
-    fn b64_true_rejected() {
-        let header = r#"{"alg":"EdDSA","kid":"x","b64":true,"crit":["b64"]}"#;
-        let protected = URL_SAFE_NO_PAD.encode(header);
-        let envelope = Envelope {
-            protected,
-            signature: URL_SAFE_NO_PAD.encode([0u8; 64]),
-        };
-        let (_, verifier) = test_signer();
-        let mut trust = TrustRoot::new();
-        trust.insert("x", verifier);
-        assert!(matches!(
-            verify(&envelope, b"whatever", &trust),
-            Err(SignatureError::InvalidB64(true))
-        ));
-    }
-
-    #[test]
-    fn missing_b64_in_crit_rejected() {
-        let header = r#"{"alg":"EdDSA","kid":"x","b64":false,"crit":[]}"#;
-        let protected = URL_SAFE_NO_PAD.encode(header);
-        let envelope = Envelope {
-            protected,
-            signature: URL_SAFE_NO_PAD.encode([0u8; 64]),
-        };
-        let (_, verifier) = test_signer();
-        let mut trust = TrustRoot::new();
-        trust.insert("x", verifier);
-        assert!(matches!(
-            verify(&envelope, b"whatever", &trust),
-            Err(SignatureError::InvalidCrit(_))
-        ));
+    fn conformance_covers_every_taxonomy_tag() {
+        let cases = load_cases();
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for c in &cases {
+            match &c.expected {
+                Expected::Ok(_) => {
+                    seen.insert("ok");
+                }
+                Expected::Rejection { rejection } => {
+                    seen.insert(rejection.as_str());
+                }
+            }
+        }
+        for required in [
+            "ok",
+            "signature-invalid",
+            "unknown-kid",
+            "unsupported-alg",
+            "invalid-b64",
+            "invalid-crit",
+        ] {
+            assert!(
+                seen.contains(required),
+                "no conformance vector covers taxonomy tag `{required}`"
+            );
+        }
     }
 }
