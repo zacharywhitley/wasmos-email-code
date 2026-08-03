@@ -199,6 +199,15 @@ wasmos-init-wizered:
 size *ARGS:
     cargo run -q --release -p wasmos-size-report -- --dir dist packages/wasmos-shim/dist {{ARGS}}
 
+# Release-accurate variant of `just size` — brotli quality 11 (what a
+# CDN pre-compresses at, per docs/design/wasmos-delivery-hosting.md).
+# ~10x slower than the default q5 on multi-MiB artifacts, but the
+# numbers here match what a browser actually downloads over
+# `Content-Encoding: br`. Use this for release-notes size claims,
+# CDN-cost projections, and any external size reporting.
+size-release *ARGS:
+    cargo run -q --release -p wasmos-size-report -- --dir dist packages/wasmos-shim/dist --brotli-quality 11 {{ARGS}}
+
 # ---------------------------------------------------------------------
 # Local CI via nektos/act — mirrors of the `make ci*` targets, kept in
 # lockstep so contributors picking either `just` or `make` get the same
