@@ -68,6 +68,19 @@ build-counter:
         target/wasm32-unknown-unknown/release/wasmos_ui_test_components.wasm \
         -o target/wasm32-unknown-unknown/release/counter.component.wasm
 
-# Build and open a Phase 1 example. Usage: `just example counter`
+# Build and open a Phase 1 example. Usage: `just example counter`.
+# The counter recipe below depends on `build-counter` so the wasm
+# component is fresh; other examples wire their own prereqs.
 example NAME:
-    cd examples/{{NAME}} && pnpm build && pnpm start
+    cd examples/{{NAME}} && pnpm start
+
+# One-command spin-up for the counter demo: builds the wasm component,
+# then launches the Vite dev server on http://127.0.0.1:5178.
+example-counter: build-counter
+    cd examples/counter && pnpm start
+
+# Playwright browser matrix — depends on build-counter so the example's
+# dev server has a component to serve. First run needs
+# `pnpm --dir tests/browser exec playwright install chromium` once.
+test-browser: build-counter
+    cd tests/browser && pnpm test
