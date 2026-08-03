@@ -231,6 +231,70 @@ jobs:
             wasm-tools component wit "$w"
           done
 
+  size-budget:
+    # Guards against silent size regressions in the shipped delivery-
+    # layer artifacts (wasmos-init.wasm + wasmos-shim / wasmos-sw JS +
+    # their .br pre-compressed variants). Per-artifact byte ceilings
+    # live in .github/budgets.json; the enforcer at
+    # .github/scripts/enforce-size-budget.sh reads that alongside
+    # `just size --json` and fails the job on any breach.
+    #
+    # Missing artifacts (declared in budgets, absent from the size
+    # report) warn but do not fail — the vendored components under
+    # dist/ (adapter-wasm-cm, zerofs-wasm) aren't built by this job,
+    # so this job only enforces what it actually produces.
+    name: size-budget
+    if: ${{ github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: size-budget
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install just
+        uses: taiki-e/install-action@just
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install b3sum (blake3 digest for build-wasmos-init.sh)
+        run: cargo binstall --no-confirm --force b3sum
+      - name: Install wasm-opt (binaryen)
+        # `just wasmos-init` picks up wasm-opt if present and produces
+        # a substantially smaller artifact — the budget was set with
+        # the optimized bytes in mind, so a missing wasm-opt would
+        # yield a false breach.
+        run: sudo apt-get update && sudo apt-get install -y binaryen
+      - name: Build wasmos-init (produces dist/wasmos-init.wasm)
+        run: just wasmos-init
+      - name: Build wasmos-shim (produces packages/wasmos-shim/dist/*)
+        working-directory: packages/wasmos-shim
+        run: |
+          npm ci
+          npm run build
+      - name: Generate size report
+        # `just` echoes the command to stderr, so redirecting stdout
+        # alone captures pure JSON. Do NOT `2>&1` here.
+        run: just size --json > size-report.json
+      - name: Show size report
+        run: cat size-report.json
+      - name: Enforce size budgets
+        run: .github/scripts/enforce-size-budget.sh .github/budgets.json size-report.json
+      - name: Upload size report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: size-report
+          path: size-report.json
+          retention-days: 30
+
   wac-compose-smoke:
     name: wac-compose-smoke
     if: ${{ github.event.repository.private != true }}
