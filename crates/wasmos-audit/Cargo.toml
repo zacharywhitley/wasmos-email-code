@@ -12,11 +12,20 @@ crate-type = ["rlib"]
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 log = "0.4"
+# CBOR canonicalization for the ADR-0016 payload envelope. Same crate
+# secure-log uses for its own entry / checkpoint encoding, so the two
+# canonical-CBOR contracts stay lockstep on the same underlying
+# serializer semantics (integer shortest-form, definite-length items,
+# byte-string vs text-string discipline). Map-key sorting is done by
+# construction here rather than relying on ciborium (which does not
+# canonically sort a `Value::Map` — we build the map keys in
+# pre-sorted order per RFC 8949 §4.2.1).
+ciborium = "0.2"
 
 [dev-dependencies]
 # The outcome-serializes-kebab-case test asserts on the JSON
-# encoding; a follow-up commit will exercise the same shape against
-# the ADR-0016 CBOR canonicalization in the provider crate.
+# encoding; the CBOR canonicalization contract from ADR-0016 is
+# separately exercised in `canonical` and `secure_log_sink` tests.
 serde_json = "1"
 
 [lints.clippy]

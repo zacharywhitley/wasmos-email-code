@@ -18,14 +18,30 @@
 //! - [`NullAuditSink`] — a no-op sink for tests and for the
 //!   permissive-mode boot path before a real sink is installed.
 //!
+//! # Provider composition
+//!
+//! - [`SecureLogSink`] is the ADR-0016 provider: it canonicalizes
+//!   the envelope to CBOR ([`canonical::encode_payload`]) and
+//!   composes a [`secure_log_sink::SecureLogBackend::append`] call
+//!   with the derived tag / stream / severity fields. Runtime-
+//!   injected `invocation-id` / `capability-id` are read from an
+//!   ambient [`context::AuditContext`] (thread-local; see that
+//!   module for the tradeoff and the multi-threaded-tokio gap
+//!   Phase 3 closes).
+//! - The concrete secure-log adapter (native `SQLite` backend →
+//!   `SecureLogBackend`) lives in a downstream composition crate,
+//!   not here — this crate stays lean so trait-only consumers
+//!   don't pull the full secure-log dep tree. [`InMemoryBackend`]
+//!   ships here for tests only.
+//!
 //! # Not in this crate (yet)
 //!
-//! - The provider component that composes `secure-log:log/log` +
-//!   `secure-log:log/encoder` under the CBOR canonicalization
-//!   contract from ADR-0016 §Load-bearing invariants. Lands as
-//!   [`SecureLogSink`](self) once the secure-log Rust crate is
-//!   vendored / referenced. The trait shape here is the fixed
-//!   target it will implement.
+//! - The wasm-component `provider` world declared in
+//!   `wit/deps/wasmos-audit/audit.wit`. `SecureLogSink` covers the
+//!   native in-process path (Chronos, capability-authority); a
+//!   `wit-bindgen`-generated component that satisfies the wasm
+//!   surface is a follow-up. Consumers on the native path use
+//!   [`SecureLogSink`] directly today.
 //! - The runtime tenant/stream binding — how a bootstrap picks
 //!   which `AuditSink` a consumer gets. Owned by `wasmos-runtime`.
 //! - Consumer integrations. Chronos and capability-authority ship
@@ -44,6 +60,16 @@
 #![warn(missing_docs)]
 #![warn(clippy::pedantic)]
 #![forbid(unsafe_code)]
+
+pub mod canonical;
+pub mod context;
+pub mod secure_log_sink;
+
+pub use canonical::{encode_payload, ENVELOPE_SCHEMA_VERSION, PAYLOAD_ENCODING_TAG};
+pub use context::AuditContext;
+pub use secure_log_sink::{
+    AppendRequest, BackendError, InMemoryBackend, SecureLogBackend, SecureLogSink, Severity,
+};
 
 use serde::{Deserialize, Serialize};
 
