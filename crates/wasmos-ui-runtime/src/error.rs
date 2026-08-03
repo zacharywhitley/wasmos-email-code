@@ -8,7 +8,7 @@
 
 use thiserror::Error;
 
-use crate::bindings::wasmos::ui::types::ViewError;
+use crate::bindings::exports::wasmos::ui::reactive_view::ViewError;
 
 /// Error returned from `UiRuntime::mount` / `MountedSession::*`.
 #[derive(Debug, Error)]

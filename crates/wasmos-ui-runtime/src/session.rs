@@ -22,7 +22,7 @@ use wasmtime::component::{Accessor, Linker, Source, StreamConsumer, StreamResult
 use wasmtime::{Engine, Store, StoreContextMut};
 
 use crate::audit::{AuditEvent, DetachReason, SharedSink};
-use crate::bindings::wasmos::ui::types::{
+use crate::bindings::exports::wasmos::ui::reactive_view::{
     CommandResult, MountRequest, PatchSet, UiCommand, Version, ViewMetadata, ViewSnapshot,
 };
 use crate::capability::CapabilityGrant;
@@ -125,7 +125,7 @@ async fn run_session_actor(
                 })
                 .map_err(|e| e)?;
 
-            let provider = bindings.wasmos_ui_reactive_view_provider();
+            let provider = bindings.wasmos_ui_reactive_view();
             let component_ident = request.component.clone();
             let projection_ident = request.projection.clone();
 

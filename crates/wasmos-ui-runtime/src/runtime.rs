@@ -10,15 +10,14 @@ use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use tokio::sync::{Mutex, mpsc, oneshot};
-use wasmtime::component::{Component, HasSelf, Linker};
+use wasmtime::component::{Component, Linker};
 use wasmtime::{Config, Engine};
 
 use crate::audit::{NullSink, SharedSink};
-use crate::bindings::wasmos::ui::types::{
+use crate::bindings::exports::wasmos::ui::reactive_view::{
     CommandResult, MountRequest, PatchSet, UiCommand, Version, ViewError, ViewMetadata,
     ViewSnapshot,
 };
-use crate::bindings::BrowserUi;
 use crate::capability::{AllowAll, SharedChecker};
 use crate::error::{BuildError, RuntimeError, ShutdownError};
 use crate::resolver::SharedResolver;
@@ -231,9 +230,12 @@ impl UiRuntimeBuilder {
         let engine = Arc::new(
             Engine::new(&config).map_err(|e| BuildError::Engine(format!("{e:#}")))?,
         );
-        let mut linker: Linker<HostState> = Linker::new(&engine);
-        BrowserUi::add_to_linker::<HostState, HasSelf<HostState>>(&mut linker, |s| s)
-            .map_err(|e| BuildError::Engine(format!("add_to_linker: {e:#}")))?;
+        // The `browser-ui` world declares no imports, so no linker
+        // registration is needed — bindgen doesn't generate an
+        // `add_to_linker` for BrowserUi. If Phase 3 introduces host-
+        // provided imports, add the corresponding
+        // `bindings::wasmos::<iface>::add_to_linker(...)` call here.
+        let linker: Linker<HostState> = Linker::new(&engine);
 
         let resolver = self.resolver.unwrap_or_else(|| {
             Arc::new(crate::resolver::FilesystemResolver::new())

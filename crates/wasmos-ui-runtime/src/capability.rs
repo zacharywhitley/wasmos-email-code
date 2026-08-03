@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::bindings::wasmos::ui::types::MountRequest;
+use crate::bindings::exports::wasmos::ui::reactive_view::MountRequest;
 use crate::error::DenialReason;
 
 /// Opaque grant returned by a successful `check_mount`. Phase 1 only

@@ -58,7 +58,9 @@ pub use runtime::{MountedSession, UiRuntime, UiRuntimeBuilder};
 
 // Re-export WIT types so consumers don't reach into the `bindings`
 // module. These are the wire shapes for the reactive view protocol.
-pub use bindings::wasmos::ui::types::{
+// Types live under `exports::wasmos::ui::reactive_view` because the
+// world only exports the interface (no import).
+pub use bindings::exports::wasmos::ui::reactive_view::{
     Attribute, CommandAcceptedResult, CommandRejectedResult, CommandResult, ElementNode,
     LeafValue, MountRequest, PatchGapInfo, PatchOperation, PatchSet, PayloadField,
     PropertyValue, RemoveAttributeOp, RemoveClassTokenOp, RemoveNodeOp, ReplaceNodeOp,
@@ -84,6 +86,5 @@ impl HostState {
     }
 }
 
-// The wasmos:ui/types interface has no functions; the `Host` impl is
-// therefore an empty marker required by bindgen's linker wiring.
-impl bindings::wasmos::ui::types::Host for HostState {}
+// The `browser-ui` world only exports `wasmos:ui/reactive-view`; it
+// declares no imports, so no `Host` trait needs implementing.
