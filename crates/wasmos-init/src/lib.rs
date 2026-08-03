@@ -193,6 +193,147 @@ mod wasm32_env {
 
     #[global_allocator]
     static ALLOCATOR: BumpAlloc = BumpAlloc;
+
+    /// Rewind the bump allocator to a clean state and zero the region it
+    /// handed out. Called at the end of `wizer_initialize` so Wizer's
+    /// linear-memory snapshot doesn't ship the transient bootstrap
+    /// allocations as new data segments. The zero-fill matters because
+    /// Wizer records the post-init memory image byte-for-byte; zeroed
+    /// pages compress into wasm's "elide the zero data" shape that
+    /// wasm-opt (post-wizer pass) collapses out. See
+    /// `docs/design/wasmos-delivery.md` §12.4.2 for the size-budget
+    /// rationale.
+    ///
+    /// # Safety
+    ///
+    /// Caller must ensure no live references point into the region
+    /// `HEAP[..OFFSET]` — i.e. every value allocated on the bump heap
+    /// since the last reset has been dropped. The `POST_BOOT` cell is
+    /// deliberately kept out of the bump heap (it lives in the module's
+    /// data section) so it survives this reset unharmed.
+    #[cfg(feature = "wizer")]
+    pub unsafe fn reset_bump_heap() {
+        let used = OFFSET;
+        if used > 0 {
+            let base = HEAP.0.get().cast::<u8>();
+            core::ptr::write_bytes(base, 0, used);
+        }
+        OFFSET = 0;
+    }
+}
+
+// ---------------------------------------------------------------------
+// POST_BOOT — Wizer-facing static cache (wasm32-only)
+// ---------------------------------------------------------------------
+//
+// Rationale (docs/design/wasmos-delivery.md §12.4.2): `run_bootstrap`
+// used to drop all state at return, so a Wizer-frozen linear memory
+// image had no observable effect at runtime — the second `init` call
+// re-did every allocation. `POST_BOOT` breaks that: `wizer_initialize`
+// runs the state machine on a canned config, stores
+// `(canned_bytes, status_code)` in a `'static` cell, and resets the
+// bump heap. The resulting linear-memory snapshot carries only
+// `POST_BOOT`'s tiny footprint plus a mostly-zero bump heap that
+// wasm-opt collapses. At runtime, `init(ptr, len)` compares its
+// caller-supplied config bytes against the cell: identical bytes hit
+// the cache and return the frozen status without touching the state
+// machine.
+//
+// Config equality (`option (a)` from the refactor plan) is the safe
+// choice for Phase 1. Design §12.2 warns that resolver output depends
+// on the target machine, so any cache that ignored config differences
+// would risk silently returning a status derived from the build-time
+// canned inputs when the runtime caller wanted something else.
+#[cfg(target_arch = "wasm32")]
+mod post_boot {
+    use core::cell::UnsafeCell;
+    use core::sync::atomic::{AtomicU32, Ordering};
+
+    /// Upper bound on the cached config payload. Sized to comfortably
+    /// hold the canned 12-byte "magic + version + zero fields" frame
+    /// plus any reasonable Phase-1 runtime config. Configs bigger than
+    /// this refuse to cache (the miss path re-runs bootstrap every
+    /// call, matching pre-refactor behavior); we accept that trade to
+    /// keep `POST_BOOT`'s static footprint bounded and inline (no heap
+    /// references that would break the `reset_bump_heap` invariant).
+    pub const CACHE_CAP: usize = 128;
+
+    /// Sentinel for `state`: cell is empty.
+    const STATE_EMPTY: u8 = 0;
+    /// Sentinel for `state`: cell holds a valid (config, status) pair.
+    const STATE_OCCUPIED: u8 = 1;
+
+    struct Entry {
+        state: u8,
+        config_len: u16,
+        status: u32,
+        config_buf: [u8; CACHE_CAP],
+    }
+
+    /// Cache cell for the boot outcome. Not thread-safe (bootstrap is
+    /// single-threaded per ADR-0006 §2 — the same invariant the bump
+    /// allocator relies on above), so the `Sync` impl is trivial.
+    pub struct PostBootCell {
+        inner: UnsafeCell<Entry>,
+    }
+
+    unsafe impl Sync for PostBootCell {}
+
+    pub static POST_BOOT: PostBootCell = PostBootCell {
+        inner: UnsafeCell::new(Entry {
+            state: STATE_EMPTY,
+            config_len: 0,
+            status: 0,
+            config_buf: [0u8; CACHE_CAP],
+        }),
+    };
+
+    /// Total `init()` calls served from the cache since Wizer's
+    /// snapshot. Instrumentation for the runtime-win observation
+    /// documented in §12.4.2; exposed via the `__wasmos_init_post_boot_hits`
+    /// debug export (feature-gated on `wizer`).
+    pub static HIT_COUNT: AtomicU32 = AtomicU32::new(0);
+
+    impl PostBootCell {
+        /// Store `(config, status)` in the cell. Overwrites any
+        /// existing entry. Refuses configs larger than `CACHE_CAP` —
+        /// the caller then treats the store as a no-op (miss path
+        /// continues to re-run bootstrap on every call for that
+        /// config).
+        pub fn store(&self, config: &[u8], status: u32) {
+            if config.len() > CACHE_CAP {
+                return;
+            }
+            // Safety: single-threaded (ADR-0006 §2).
+            let entry = unsafe { &mut *self.inner.get() };
+            entry.status = status;
+            // `config.len() <= CACHE_CAP == 128 < u16::MAX`, so the
+            // cast cannot truncate.
+            entry.config_len = u16::try_from(config.len()).unwrap_or(u16::MAX);
+            entry.config_buf[..config.len()].copy_from_slice(config);
+            // Publish last: readers see either the previous entry or
+            // the fully-written new one, never a half-written mix.
+            entry.state = STATE_OCCUPIED;
+        }
+
+        /// If the cell is occupied and its config bytes match, return
+        /// the cached status. `None` for a miss (empty cell or config
+        /// mismatch); the caller then runs bootstrap.
+        pub fn lookup(&self, config: &[u8]) -> Option<u32> {
+            // Safety: single-threaded (ADR-0006 §2).
+            let entry = unsafe { &*self.inner.get() };
+            if entry.state != STATE_OCCUPIED {
+                return None;
+            }
+            let cached = &entry.config_buf[..entry.config_len as usize];
+            if cached == config {
+                HIT_COUNT.fetch_add(1, Ordering::Relaxed);
+                Some(entry.status)
+            } else {
+                None
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1286,15 +1427,26 @@ fn map_resolver_error(err: ResolveInitError) -> InitError {
 
 /// Core-Wasm `init` entry. Only compiled on wasm32 targets so host
 /// tests can use `run_bootstrap` without the export symbol.
+///
+/// # Wizer fast path
+///
+/// Before touching the bootstrap driver, `init` consults
+/// [`post_boot::POST_BOOT`]. When the crate has been Wizered, the cell
+/// holds `(canned_config_bytes, status)` from build-time; a runtime
+/// call whose config bytes match returns that cached status without
+/// running the state machine. See `docs/design/wasmos-delivery.md`
+/// §12.4.2 for the design rationale.
+///
+/// A miss (either the cell is empty, or the config differs) falls
+/// through to the full bootstrap and repopulates the cell on success
+/// so subsequent identical calls hit even without Wizer. The equality
+/// check is byte-for-byte on the raw config buffer — configs that
+/// differ semantically but encode identically will collide; that is
+/// intentional and matches the "identical configs" scope of option (a)
+/// in the refactor plan.
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]
 pub extern "C" fn init(config_ptr: u32, config_len: u32) -> u32 {
-    // Phase 1 provides a stub probe on the guest side. Phase 2 wiring
-    // (via feature-creature-host-* callbacks) lands when the bootstrap
-    // ABI grows the corresponding capability import.
-    let stub_snapshot = wasmos_machine::BootstrapCapabilities::empty();
-    let probe = wasmos_machine::StaticProbeSource::new(stub_snapshot);
-
     // Safety: the host promises `config_ptr..config_ptr+config_len` is
     // a valid readable region of guest linear memory. The bootstrap
     // floor requires the host to honor this before invoking `init`.
@@ -1302,10 +1454,36 @@ pub extern "C" fn init(config_ptr: u32, config_len: u32) -> u32 {
         core::slice::from_raw_parts(config_ptr as *const u8, config_len as usize)
     };
 
+    // Wizer-frozen fast path.
+    if let Some(status) = post_boot::POST_BOOT.lookup(bytes) {
+        return status;
+    }
+
+    // Miss: run the state machine.
+    let status = run_init_uncached(bytes);
+
+    // Populate the cell so a second identical call hits (matters even
+    // for non-Wizered builds — a caller that calls init() twice with
+    // the same config bytes now pays for exactly one bootstrap).
+    post_boot::POST_BOOT.store(bytes, status);
+    status
+}
+
+/// The uncached bootstrap path shared by `init` (on cache miss) and
+/// `wizer_initialize`. Extracted so both call sites go through
+/// identical decode + probe + registry construction.
+#[cfg(target_arch = "wasm32")]
+fn run_init_uncached(bytes: &[u8]) -> u32 {
     let cfg = match decode_config(bytes) {
         Ok(c) => c,
         Err(e) => return e.status_code(),
     };
+
+    // Phase 1 provides a stub probe on the guest side. Phase 2 wiring
+    // (via feature-creature-host-* callbacks) lands when the bootstrap
+    // ABI grows the corresponding capability import.
+    let stub_snapshot = wasmos_machine::BootstrapCapabilities::empty();
+    let probe = wasmos_machine::StaticProbeSource::new(stub_snapshot);
 
     // wasm32 has no registered providers — the resolver step is a
     // no-op on this target (see `resolve_desired_system`).
@@ -1360,24 +1538,49 @@ pub extern "C" fn wizer_initialize() {
     frame[4..8].copy_from_slice(&CONFIG_VERSION.to_le_bytes());
     // frame[8..12] = 0 (field_count) — already zeroed.
 
-    let cfg = match decode_config(&frame) {
-        Ok(c) => c,
-        // Static config: this arm is dead code at runtime. Trap so
-        // Wizer aborts loudly rather than silently snapshotting a
-        // half-initialized heap.
-        Err(_) => core::arch::wasm32::unreachable(),
-    };
-
-    let stub_snapshot = wasmos_machine::BootstrapCapabilities::empty();
-    let probe = wasmos_machine::StaticProbeSource::new(stub_snapshot);
-    let providers = ProviderRegistry::new();
-
-    // Same rationale for the unreachable() as above: any error here
-    // would indicate a build-time bug in the phase driver, which
-    // Wizer surfaces as a trap.
-    if run_bootstrap(cfg, &probe, "wizer-preinit", providers).is_err() {
+    // Drive the state machine exactly as a runtime `init(&frame)` call
+    // would — same decode, probe, registry, and error handling.
+    let status = run_init_uncached(&frame);
+    if status != 0 {
+        // Non-success for the canned config indicates a build-time bug
+        // in the state machine or its dependencies. Trap so Wizer
+        // aborts loudly rather than snapshotting a poisoned cache.
         core::arch::wasm32::unreachable();
     }
+
+    // Publish the (canned bytes, status) pair. A subsequent runtime
+    // `init(canned_ptr, 12)` observes the frozen cell and returns
+    // `status` without re-running bootstrap — the whole point of the
+    // Wizer pass. See §12.4.2.
+    post_boot::POST_BOOT.store(&frame, status);
+
+    // The bootstrap driver allocated a few KiB on the bump heap during
+    // the walk above; all of it is unreachable now (BootResult was
+    // dropped inside `run_init_uncached`). Reset the allocator and
+    // zero the region so Wizer's linear-memory snapshot compresses
+    // cleanly — the post-wizer wasm-opt pass drops the resulting
+    // all-zero data segments entirely, keeping the artifact close to
+    // the non-Wizered baseline size. Safety: POST_BOOT lives in the
+    // module's data section, not the bump heap, so no live references
+    // point into the region being cleared.
+    unsafe {
+        wasm32_env::reset_bump_heap();
+    }
+}
+
+/// Debug/observability hook for the Wizer runtime win described in
+/// `docs/design/wasmos-delivery.md` §12.4.2. Returns the number of
+/// `init()` calls that were served from `POST_BOOT` since the module
+/// was instantiated. A Wizered module answers `1` after a single
+/// `init(canned_ptr, 12)` — that is the "runtime win observable"
+/// signal the refactor exists to prove. Gated on the `wizer` feature
+/// because callers that never Wizer have no use for it; the export
+/// name is prefixed with a double underscore so downstream host
+/// tooling can filter it out from the public ABI surface.
+#[cfg(all(target_arch = "wasm32", feature = "wizer"))]
+#[export_name = "__wasmos_init_post_boot_hits"]
+pub extern "C" fn wasmos_init_post_boot_hits() -> u32 {
+    post_boot::HIT_COUNT.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 // ---------------------------------------------------------------------
