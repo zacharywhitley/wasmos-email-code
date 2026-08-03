@@ -45,10 +45,18 @@ fn adapter_wasm_cm_path() -> PathBuf {
     if let Ok(v) = std::env::var("WASMOS_ADAPTER_WASM_CM") {
         return PathBuf::from(v);
     }
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     // Post-ADR-0003 path — see the note in tests/e2e_sandwich_http.rs.
-    p.push("target/wasm32-unknown-unknown/release/adapter_wasm_cm.component.wasm");
-    p
+    // The recipe builds under `[profile.wasm-release]` so
+    // `wasm-release/` is the canonical output dir. The `release/`
+    // fallback covers users with a stale pre-profile build.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let wasm_release = root.join(
+        "target/wasm32-unknown-unknown/wasm-release/adapter_wasm_cm.component.wasm",
+    );
+    if wasm_release.exists() {
+        return wasm_release;
+    }
+    root.join("target/wasm32-unknown-unknown/release/adapter_wasm_cm.component.wasm")
 }
 
 fn skip_if_missing(path: &PathBuf, name: &str, build_cmd: &str) -> bool {

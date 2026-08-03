@@ -179,16 +179,24 @@ jobs:
         run: cargo binstall --no-confirm --force cargo-component@0.21.1
       # guest-demo-loader embeds guest-demo-nested.wasm via include_bytes!,
       # so nested must be built first inside the same shard.
+      #
+      # `--profile wasm-release` picks up the workspace's
+      # `[profile.wasm-release]` (opt-level=z + fat LTO + codegen-units=1
+      # + panic=abort + strip) — same treatment `scripts/build-wasmos-init.sh`
+      # applies. Output lands under `target/<triple>/wasm-release/`.
+      # cargo-component emits wrapped components, which binaryen can't
+      # parse (WebAssembly/binaryen#6728), so no post-build `wasm-opt`
+      # step is added here — the profile alone is the shave.
       - name: Pre-build guest-demo-nested (loader dep)
         if: matrix.crate == 'guest-demo-loader'
-        run: cargo component build --release -p guest-demo-nested
+        run: cargo component build --profile wasm-release -p guest-demo-nested
       - name: cargo component build
-        run: cargo component build --release -p ${{ matrix.crate }}
+        run: cargo component build --profile wasm-release -p ${{ matrix.crate }}
       - name: Upload built .wasm
         uses: actions/upload-artifact@v4
         with:
           name: wasm-${{ matrix.crate }}
-          path: target/wasm32-unknown-unknown/release/*.wasm
+          path: target/wasm32-unknown-unknown/wasm-release/*.wasm
           if-no-files-found: error
           retention-days: 7
 
