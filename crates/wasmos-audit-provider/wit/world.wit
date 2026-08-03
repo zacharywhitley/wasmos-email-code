@@ -30,4 +30,8 @@ world provider-impl {
     include wasmos:audit/provider@0.1.0;
     import wasi:random/random@0.2.0;
     import wasmos:host/invocation-context@0.1.0;
+    // ADR-0018 §What this ADR does NOT decide — the stream-id
+    // sibling landed as a separate additive interface in
+    // wasmos:host@0.1.0. See wit/deps/wasmos-host/audit-scope.wit.
+    import wasmos:host/audit-scope@0.1.0;
 }

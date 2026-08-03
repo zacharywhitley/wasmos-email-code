@@ -34,13 +34,19 @@
 //! | `producer`     | `context.producer`                                                | empty string (host hasn't bound an identity yet — WARN) |
 //! | `invocation-id`| `context.invocation-id` when non-empty; else fresh v4 UUID        | v4 UUID over `wasi:random/random` (v0.1-style diagnostic) |
 //! | `capability-id`| `context.capability-id`                                           | `None` (elided — matches "no scoped grant")             |
-//! | `stream-id`    | `"default:audit:wasm-guest"` (v0.1 placeholder)                   | see below                                                |
+//! | `stream-id`    | `wasmos:host/audit-scope.current-stream-id()`                     | `"default:audit:wasm-guest"` when the host returns empty |
 //!
-//! `stream-id` remains a v0.1 placeholder — the tenant/stream
-//! binding lives in the runtime's `audit_boot` module for native
-//! consumers, and its wasm-guest equivalent is a separate concern
-//! (probably a second field on the invocation-context or a sibling
-//! `wasmos:host/audit-scope` interface). Tracked as a v0.2 item.
+//! `stream-id` reads from the sibling
+//! `wasmos:host/audit-scope@0.1.0` interface — the ADR-0018
+//! deferred item, resolved via an additive sibling per that ADR's
+//! §Alternatives (growing the invocation-context record would
+//! source-break existing consumers on the same package version).
+//! When the host returns an empty string (ambient audit scope not
+//! bound yet — same diagnostic-fallback shape as an empty
+//! invocation-id), the provider falls back to the documented
+//! `"default:audit:wasm-guest"` placeholder rather than sealing an
+//! empty stream-id. Runtime tests own the always-non-empty
+//! invariant.
 //!
 //! Envelope shape stays canonical `wasmos-audit-cbor-v1`; sealed
 //! records survive this swap unchanged because the placeholders
@@ -92,16 +98,19 @@ mod component {
     use secure_log::log::encoder::Severity as SlSeverity;
     use wasi::random::random as wasi_random;
     use wasmos::host::invocation_context as host_ctx;
+    use wasmos::host::audit_scope as host_scope;
 
     use crate::encoding::{
         encode_payload, AuditEvent, Field, Outcome, PAYLOAD_ENCODING_TAG,
     };
 
-    /// Stream identifier every append targets. Still a v0.1
-    /// placeholder — see the crate-level docstring for the v0.2
-    /// direction (dedicated `wasmos:host/audit-scope` sibling or
-    /// a second field on invocation-context).
-    const STREAM_ID_V0_1: &str = "default:audit:wasm-guest";
+    /// Fallback stream identifier used when the host returns an
+    /// empty `current-stream-id()` (ambient audit scope not bound
+    /// yet — matches the empty-invocation-id diagnostic path).
+    /// Runtime bootstrap is expected to bind scope for every
+    /// wasm-guest invocation past boot; a record sealed here
+    /// signals that guarantee was violated.
+    const STREAM_ID_FALLBACK: &str = "default:audit:wasm-guest";
 
     struct Component;
 
@@ -138,6 +147,12 @@ mod component {
                 ctx.invocation_id.clone()
             };
             let capability_id: Option<&str> = ctx.capability_id.as_deref();
+            let stream_id_owned = host_scope::current_stream_id();
+            let stream_id: &str = if stream_id_owned.is_empty() {
+                STREAM_ID_FALLBACK
+            } else {
+                stream_id_owned.as_str()
+            };
 
             // 3. Canonical CBOR of the envelope. Byte-identical to
             //    what wasmos-audit's native SecureLogSink produces
@@ -162,7 +177,7 @@ mod component {
             //    have, and would trample callers that already opened
             //    a store. See the README for the composition recipe.
             match sl_log::append(
-                STREAM_ID_V0_1,
+                stream_id,
                 &event.kind,
                 severity,
                 producer,

@@ -61,7 +61,7 @@ An empty `producer` is passed through as-is — there is no honest way to synthe
 ### What this ADR does NOT decide
 
 - **Runtime host-side impl** satisfying `invocation-context.current()` on a wasmtime host. That's a Rust-side wiring commit — capture ambient state per invocation in a `wasmtime::Store`-scoped table or `task_local!`, expose it through the `Linker` — separate from the WIT contract this ADR pins. Follow-up crate: `wasmos-runtime` gains the host binding when the wasm-guest audit path is actually instantiated in production.
-- **`stream-id` semantics for wasm-guest audit.** The tenant/stream binding lives in the native runtime's `audit_boot::stream_id(tenant, component_id)` today. The wasm-guest equivalent is either a second field on this record, a sibling `wasmos:host/audit-scope@0.1.0` interface, or a companion argument to `wasmos:audit/audit.append`. Deferred to a v0.2 design pass with a real deployment in view.
+- ~~**`stream-id` semantics for wasm-guest audit.**~~ **Resolved** post-ADR: shipped as sibling `wasmos:host/audit-scope@0.1.0` (`wit/deps/wasmos-host/audit-scope.wit`) exposing `current-stream-id() -> string`. Additive per §Alternatives — growing this ADR's `context` record would source-break existing consumers on the same package version. Provider now reads `current-stream-id()` and falls back to `"default:audit:wasm-guest"` on empty (same diagnostic-fallback shape as an empty `invocation-id`).
 - **Other consumers.** Tracing, metrics, rate-limiting could all read `current()`. Their interface adoption is per-crate and does not require this ADR to grow.
 
 ## Alternatives considered
