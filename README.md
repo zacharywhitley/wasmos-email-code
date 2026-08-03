@@ -1,20 +1,6 @@
 # zenoh-wasm
 
-<!--
-  Nightly badge — currently disabled pending M41-badge-hosting-fix
-  setup. The workflow at `.github/workflows/nightly-status.yml` now
-  mirrors `.github/badges/nightly.json` to a public gist (so
-  shields.io can fetch anonymously despite this repo being private),
-  but the gist ID and PAT must be provisioned out-of-band before the
-  badge line below can be uncommented. Once the repo secrets
-  NIGHTLY_BADGE_GIST_ID + NIGHTLY_BADGE_GIST_PAT are configured, and
-  the gist has been seeded with a `nightly.json` file, replace
-  <GIST_USER>/<GIST_ID> below with the real values and delete this
-  comment block. See docs/milestone-41-badge-hosting-fix.md for the
-  full setup recipe.
-
-[![Nightly](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/<GIST_USER>/<GIST_ID>/raw/nightly.json)](https://github.com/tegmentum/zenoh-wasm/issues?q=is%3Aissue+is%3Aopen+label%3Anightly-status)
--->
+[![Nightly](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/zacharywhitley/b00c71d5b6cf1009fdfb85b6827c7f0b/raw/nightly.json)](https://github.com/tegmentum/zenoh-wasm/issues?q=is%3Aissue+is%3Aopen+label%3Anightly-status)
 
 Rolls the last seven scheduled `cross-browser.yml` runs (chromium × firefox
 × webkit) into an "X/N green" summary; the badge links to the pinned
