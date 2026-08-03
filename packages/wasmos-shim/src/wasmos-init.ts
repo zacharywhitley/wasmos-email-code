@@ -224,8 +224,12 @@ export async function instantiateWasmosInit(
   if (options.module) {
     module = options.module;
   } else {
+    // Copy into a fresh Uint8Array so the backing buffer is a plain
+    // `ArrayBuffer` (not `SharedArrayBuffer`). Under TS 5.7+ the
+    // `WebAssembly.compile` BufferSource position rejects the
+    // discriminated union, same fix as digest.ts / snapshot-cache.ts.
     const bytes = wasmBytes instanceof Uint8Array
-      ? wasmBytes
+      ? new Uint8Array(wasmBytes)
       : new Uint8Array(wasmBytes);
     try {
       module = await WebAssembly.compile(bytes);

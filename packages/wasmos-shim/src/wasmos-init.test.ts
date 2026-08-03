@@ -111,7 +111,7 @@ describe("instantiateWasmosInit (real dist/wasmos-init.wasm)", () => {
     // Bypass encodeWasmosInitConfig to feed the guest raw garbage.
     // We reuse the instantiator by pre-compiling once and then
     // driving the exports directly to hit the decode path.
-    const module = await WebAssembly.compile(bytes);
+    const module = await WebAssembly.compile(new Uint8Array(bytes));
     const instance = await WebAssembly.instantiate(module, {});
     const memory = instance.exports["memory"] as WebAssembly.Memory;
     const init = instance.exports["init"] as (p: number, l: number) => number;
@@ -127,7 +127,7 @@ describe("instantiateWasmosInit (real dist/wasmos-init.wasm)", () => {
   });
 
   it("reuses a caller-supplied pre-compiled module", async () => {
-    const module = await WebAssembly.compile(bytes);
+    const module = await WebAssembly.compile(new Uint8Array(bytes));
     const result = await instantiateWasmosInit(bytes, { module });
     expect(result.status).toBe(WASMOS_INIT_STATUS.ok);
     expect(result.module).toBe(module);
