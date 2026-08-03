@@ -15,15 +15,14 @@
 //!
 //! ```text
 //! Composed
-//!     .with(FsCache)    // cache-first
-//!     .with(HttpSource) // fallback to network
+//!     .with_cache(FsCache)     // cache-first, populated on hit
+//!     .with_source(HttpSource) // fallback to network
 //! ```
 //!
-//! A network fetch on FsCache-miss populates the fs cache
-//! separately if the caller wraps the http response back into
-//! `FsCache::put`. A future D5 addition may add a "populate the
-//! preceding source on hit" hook to `Composed`; today that
-//! integration is the embedder's job.
+//! `Composed` populates every registered cache on a downstream
+//! source hit — a network fetch through this source warms the
+//! preceding `FsCache` automatically, so the caller no longer has
+//! to wrap the response back into `FsCache::put` themselves.
 //!
 //! ## Sync-only for now
 //!

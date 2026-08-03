@@ -9,7 +9,7 @@ use std::sync::RwLock;
 
 use crate::digest::Digest;
 use crate::error::FetchError;
-use crate::source::ArtifactSource;
+use crate::source::{ArtifactSource, WritableSource};
 
 pub struct MemoryCache {
     entries: RwLock<HashMap<String, Vec<u8>>>,
@@ -43,6 +43,16 @@ impl MemoryCache {
 impl Default for MemoryCache {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl WritableSource for MemoryCache {
+    fn put(&self, digest: &Digest, content: &[u8]) -> Result<(), FetchError> {
+        // Inherent `MemoryCache::put` takes owned Vec<u8> (it moves
+        // the bytes into the map); the trait signature is &[u8] to
+        // match FsCache, so we copy here. Composed's populate path
+        // clones bytes anyway (they're also returned to the caller).
+        Self::put(self, digest, content.to_vec())
     }
 }
 

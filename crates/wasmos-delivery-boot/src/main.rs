@@ -339,10 +339,14 @@ fn build_source(
     let http = HttpSource::new(cas_origin);
     if let Some(dir) = cache_dir {
         let fs = FsCache::open(dir).map_err(|e| format!("cache dir: {e}"))?;
-        // Cache-first, HTTPS fallback. Populating the fs cache on
-        // a network hit is a Composed follow-up; for now the fs
-        // cache is warmed by prior runs / external tooling.
-        let composed = Composed::new().with(Box::new(fs)).with(Box::new(http));
+        // Cache-first, HTTPS fallback. `.with_cache()` puts the
+        // FsCache in populate-backwards position: a network hit
+        // writes the bytes back into the fs cache so subsequent
+        // boots (and other digests in the same run) find them
+        // locally without a network round trip.
+        let composed = Composed::new()
+            .with_cache(Box::new(fs))
+            .with_source(Box::new(http));
         Ok(Box::new(composed))
     } else {
         Ok(Box::new(http))

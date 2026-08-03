@@ -292,6 +292,20 @@ bytes. In provision mode the implementation is Rust: check
 filesystem cache → check OCI registry client → verify hash →
 populate cache → return bytes.
 
+The fallback chain in provision mode is expressed as a
+`Composed` source over an ordered pair of layers: writable caches
+registered with `.with_cache()` (consulted first), and read-only
+fallback sources registered with `.with_source()` (consulted after
+every cache reports `NotFound`). On a fallback-source hit,
+`Composed` **populates every cache that missed** with the returned
+bytes — a cold `FsCache` becomes warm on first run instead of
+waiting for external tooling to seed it. `NotFound` from any
+member is fall-through; any other error (notably
+`InvalidArgument` on a digest mismatch) is fatal for the whole
+chain so a compromised cache is never silently bypassed. Cache-
+write failures during populate are logged and swallowed: a full
+disk degrades to network-only rather than aborting the boot.
+
 ### 7.5 Service Worker as an `artifact-source` Implementation
 
 The Service Worker, when available, satisfies the JS shim's
