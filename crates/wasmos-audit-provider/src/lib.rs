@@ -23,27 +23,28 @@
 //!
 //! [`secure-log` severity]: crate::component::secure_log::log::encoder::Severity
 //!
-//! # `TODO(runtime-injected-fields)`
+//! # Runtime-attested fields
 //!
-//! The provider component doesn't have access to the *calling*
-//! wasm-guest's identity today. Real runtime-attested
-//! `producer` / `invocation-id` / `capability-id` injection needs
-//! a companion `wasmos:host/invocation-context` (or equivalent)
-//! WIT interface that the runtime satisfies and the provider
-//! imports — that interface doesn't exist. For v0.1 the provider
-//! uses placeholders:
+//! Three of the four ADR-0016 runtime-injected fields are now
+//! sourced from `wasmos:host/invocation-context@0.1.0` (ADR-0018)
+//! via `current()`:
 //!
-//! | field          | v0.1 placeholder                              | v0.2 direction                                          |
-//! |----------------|-----------------------------------------------|---------------------------------------------------------|
-//! | `producer`     | `"wasmos-audit-provider"`                     | calling guest's component-id via companion import       |
-//! | `invocation-id`| v4 UUID over `wasi:random/random`             | runtime-issued monotonic id via companion import        |
-//! | `capability-id`| `None` (elided)                               | present iff invocation reached through a scoped grant   |
-//! | `stream-id`    | `"default:audit:wasm-guest"`                  | tenant/stream binding derived by runtime `audit_boot`   |
+//! | field          | source                                                            | fallback when host doesn't set it                        |
+//! |----------------|-------------------------------------------------------------------|----------------------------------------------------------|
+//! | `producer`     | `context.producer`                                                | empty string (host hasn't bound an identity yet — WARN) |
+//! | `invocation-id`| `context.invocation-id` when non-empty; else fresh v4 UUID        | v4 UUID over `wasi:random/random` (v0.1-style diagnostic) |
+//! | `capability-id`| `context.capability-id`                                           | `None` (elided — matches "no scoped grant")             |
+//! | `stream-id`    | `"default:audit:wasm-guest"` (v0.1 placeholder)                   | see below                                                |
 //!
-//! Every placeholder swaps for a real value **without changing
-//! the CBOR envelope shape** — the wire tag stays
-//! `wasmos-audit-cbor-v1` and existing sealed records remain
-//! decodable under it.
+//! `stream-id` remains a v0.1 placeholder — the tenant/stream
+//! binding lives in the runtime's `audit_boot` module for native
+//! consumers, and its wasm-guest equivalent is a separate concern
+//! (probably a second field on the invocation-context or a sibling
+//! `wasmos:host/audit-scope` interface). Tracked as a v0.2 item.
+//!
+//! Envelope shape stays canonical `wasmos-audit-cbor-v1`; sealed
+//! records survive this swap unchanged because the placeholders
+//! were already producing byte-shape-valid CBOR text.
 //!
 //! # Native vs. wasm builds
 //!
@@ -90,26 +91,17 @@ mod component {
     use secure_log::log::log as sl_log;
     use secure_log::log::encoder::Severity as SlSeverity;
     use wasi::random::random as wasi_random;
+    use wasmos::host::invocation_context as host_ctx;
 
     use crate::encoding::{
         encode_payload, AuditEvent, Field, Outcome, PAYLOAD_ENCODING_TAG,
     };
 
-    // --- v0.1 placeholders (see crate-level TODO) --------------
-
-    /// Producer identity stamped into every `secure-log:log/log.append`
-    /// call. v0.1 placeholder — the calling guest's identity would
-    /// require a companion `wasmos:host/invocation-context` import
-    /// that does not exist yet.
-    const PRODUCER_V0_1: &str = "wasmos-audit-provider";
-
-    /// Stream identifier every append targets. v0.1 placeholder —
-    /// the tenant / stream binding lives in the runtime's
-    /// `audit_boot` module for native consumers, and no wasm-guest
-    /// equivalent exists today.
+    /// Stream identifier every append targets. Still a v0.1
+    /// placeholder — see the crate-level docstring for the v0.2
+    /// direction (dedicated `wasmos:host/audit-scope` sibling or
+    /// a second field on invocation-context).
     const STREAM_ID_V0_1: &str = "default:audit:wasm-guest";
-
-    // -----------------------------------------------------------
 
     struct Component;
 
@@ -120,12 +112,32 @@ mod component {
             //    call boundary already gave us owned `String`s.
             let event = from_wit(&event);
 
-            // 2. Fabricate runtime-injected fields.
-            //    TODO(runtime-injected-fields): swap the two consts
-            //    below and `capability_id`/`invocation_id` for values
-            //    read from a companion runtime import once one lands.
-            let invocation_id = mint_invocation_id();
-            let capability_id: Option<&str> = None; // elided at v0.1
+            // 2. Runtime-injected fields — pulled from the
+            //    ADR-0018 `wasmos:host/invocation-context.current()`
+            //    import. A composition that satisfies the import
+            //    with the runtime's host-side impl gets real
+            //    attested values; a composition that leaves the
+            //    import unsatisfied is a build-time error at
+            //    `wac plug` time, so there is no runtime-branch
+            //    for missing-context here.
+            //
+            //    `invocation-id` empty-string fallback: the host
+            //    guarantees non-empty for calls made after ambient
+            //    context is bound; a boot-path call before that
+            //    happens gets empty. We mint a fresh v4 UUID in
+            //    that arm rather than sealing an empty id, since
+            //    a diagnostic-only inferior id is worse than a
+            //    fresh non-attested one for verifiers keying off
+            //    invocation-id uniqueness.
+            let ctx = host_ctx::current();
+            let producer_owned = ctx.producer.clone();
+            let producer: &str = producer_owned.as_str();
+            let invocation_id = if ctx.invocation_id.is_empty() {
+                mint_invocation_id()
+            } else {
+                ctx.invocation_id.clone()
+            };
+            let capability_id: Option<&str> = ctx.capability_id.as_deref();
 
             // 3. Canonical CBOR of the envelope. Byte-identical to
             //    what wasmos-audit's native SecureLogSink produces
@@ -153,7 +165,7 @@ mod component {
                 STREAM_ID_V0_1,
                 &event.kind,
                 severity,
-                PRODUCER_V0_1,
+                producer,
                 &payload,
             ) {
                 Ok(result) => result.entry_hash,
