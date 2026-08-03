@@ -12988,6 +12988,29 @@ impl RuntimeInstance {
         None
     }
 
+    /// Test-only probe returning a reference to the nested
+    /// component-instance at ordinal `idx` (into this instance's
+    /// [`Self::nested_instances`] vector, populated in wire order by
+    /// [`Component::component_instances`]).
+    ///
+    /// The main runtime dispatch path never needs this — every
+    /// nested export the outer re-exports is bound via
+    /// [`ExportBinding`] and reached through the outer's own
+    /// `call_export` surface. But regression tests for
+    /// composition-time behaviour (in particular the m12c-follow-up
+    /// parent-registry-adoption fix in
+    /// [`build_resource_id_index`]'s parent arm) need to observe
+    /// per-nested state that the outer's public API does not
+    /// project — e.g. the nested's own
+    /// [`InstanceResources::type_idx_to_id`] mapping through
+    /// [`Self::resource_live_count`]. Follows the same "test-only
+    /// probe" precedent as
+    /// [`Self::inline_core_func_handle_for_probe`].
+    #[must_use]
+    pub fn nested_instance_for_probe(&self, idx: usize) -> Option<&RuntimeInstance> {
+        self.nested_instances.get(idx)
+    }
+
     /// How many times any export's `post-return` opt has fired on
     /// this instance since it was created. Tests use this to assert
     /// that a lift with a `(post-return F)` opt actually invokes
