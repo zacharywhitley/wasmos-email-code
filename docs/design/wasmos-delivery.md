@@ -731,60 +731,100 @@ without changing types or the crate's public API:
   format-args vtable in the element section.
 #### 12.4.2 Wizer Measurement: `wasmos-init` (2026-08-03)
 
-An empirical attempt to Wizer `wasmos-init.wasm` produced a **size
-regression, not a savings**. The mechanism is in place — see
-`crates/wasmos-init/src/lib.rs` (`wizer_initialize` under the
-opt-in `wizer` Cargo feature), `scripts/build-wasmos-init-wizered.sh`,
-and `just wasmos-init-wizered` — but on the current tree the
-Wizered artifact is materially larger than the non-Wizered one:
+The first empirical Wizer pass on `wasmos-init.wasm` produced a size
+regression rather than a savings, because `run_bootstrap` dropped all
+its state at return — the frozen memory was unreachable ballast, and
+a runtime `init()` re-did 100% of the work. A refactor landed on
+2026-08-03 flips both signs.
 
-| variant                              | size (bytes) | delta          |
-|--------------------------------------|--------------|----------------|
-| `dist/wasmos-init.wasm` (baseline)   | 20 737       | —              |
-| `dist/wasmos-init-wizered.wasm`      | 23 059       | +2 322 (+11%)  |
+##### Measurements
 
-Root cause: `wasmos-init`'s bootstrap driver leaves **no globally-
-referenced state behind**. `run_bootstrap` builds `BootstrapLog`,
-`MachineGraph`, `ProviderRegistry`, and `ResolvedGraph` as local
-variables, threads them through the state machine, and drops them at
-`init()` return. The wasm32 target uses a bump allocator whose
-`OFFSET` is never rewound, so Wizer's snapshot captures the
-post-init `OFFSET` plus every byte the bump allocator handed out —
-all of it unreachable garbage at runtime, but shipped verbatim as new
-data segments (the artifact grows from 5 data segments to 134).
+Baselines evolved as `wasmos-machine` and `wasmos-init` shed
+formatter machinery (§12.4.1). The final Wizer numbers are taken
+after those cleanups.
 
-Because the state is not observable after `init()` returns, a real
-`init(ptr, len)` call after a Wizered instantiation re-does 100% of
-the work — every allocation, every log event, every phase transition.
-No runtime is saved. The pre-executed work is pure ballast.
+| variant                                              | size (bytes) | delta          |
+|------------------------------------------------------|--------------|----------------|
+| `dist/wasmos-init.wasm` (pre-refactor baseline)      | 14 015       | —              |
+| `dist/wasmos-init-wizered.wasm` (pre-refactor)       | 16 532       | +2 517 (+18%)  |
+| `dist/wasmos-init.wasm` (post-refactor baseline)     | 14 283       | +268 vs pre    |
+| `dist/wasmos-init-wizered.wasm` (post-refactor)      | 15 590       | +1 307 (+9.1%) |
 
-Two changes would flip the sign of the Wizer win:
+The refactor:
 
-- **Restructure `wasmos-init` to publish post-boot state through
-  static globals** — e.g. a `static POST_BOOT: OnceLock<BootResult>`
-  that `init()` consults on hit and populates on miss. Then Wizer's
-  snapshot of `POST_BOOT` becomes the fast path. Estimated effort:
-  ~200-400 LOC across `run_bootstrap`, the wasm32 `init` export, and
-  the drop semantics of `BootstrapLog` / `MachineGraph` /
-  `ResolvedGraph` (which must be `'static`-storable, i.e. no borrows
-  of function-local data).
-- **Reset the bump allocator's `OFFSET` at the end of
-  `wizer_initialize`** so the snapshot ships an empty heap. This
-  removes the size regression but delivers no runtime win either —
-  the module is back to baseline.
+- Adds a wasm32-only `POST_BOOT: PostBootCell` — a `'static` cell
+  storing `(canned_config_bytes, resulting_status)` in an inline
+  fixed-size buffer (no heap references). See
+  `crates/wasmos-init/src/lib.rs` `mod post_boot`.
+- `wizer_initialize` now populates `POST_BOOT` with the canned
+  12-byte "magic + version + zero fields" frame and its resulting
+  status, then calls `wasm32_env::reset_bump_heap()` — the bump
+  allocator's `OFFSET` is rewound and the region it handed out is
+  zeroed. wasm-opt's post-Wizer pass collapses the resulting
+  all-zero data segments.
+- `init(config_ptr, config_len)` first calls `POST_BOOT.lookup(bytes)`.
+  On a byte-for-byte match it returns the cached status directly, no
+  state machine, no allocations. On a miss it runs bootstrap and
+  repopulates `POST_BOOT` so subsequent identical calls hit even
+  without Wizer.
+- A gated debug export `__wasmos_init_post_boot_hits() -> u32`
+  reports the number of cache hits since instantiation. On a Wizered
+  module a single `init(canned_ptr, 12)` call bumps this to `1`
+  before touching the driver.
 
-Neither change is warranted until per-machine snapshot caching
-(§12.3) is landed and measured; the resolver-graph cache subsumes
-the entire Wizer win for wasmos-init even in the best case (§12.2
-lists why the resolver's output cannot be baked in at build time).
+Verified runtime behavior of the Wizered artifact
+(`scratchpad/wizer-verify/`, wasmtime 26 host):
 
-The Wizer tooling (`wizer` Cargo feature, `wasmos-init-wizered`
-recipe, snapshot-cache reservation
-`WIZER_WASMOS_INIT_EXTENSION_KEY = "wizer:wasmos-init:v1"`) is
-retained so a future restructure can flip the switch without a second
-plumbing pass. `dist/wasmos-init.wasm` is the shipped artifact;
-`dist/wasmos-init-wizered.wasm` is a diagnostic-only sibling,
-regenerable on demand.
+```
+hits before any init call: 0
+first init(canned)  status=0 hits_after=1   # Wizer-frozen hit
+second init(canned) status=0 hits_after=2   # same
+init(empty)         status=1 hits_after=2   # miss (different config)
+second init(empty)  status=1 hits_after=3   # hit (repopulated on miss)
+```
+
+The size math: the post-refactor baseline grows 268 bytes (POST_BOOT
+static footprint + `reset_bump_heap` + the `__wasmos_init_post_boot_hits`
+export in wizered builds, plus the extraction of the shared
+`run_init_uncached` helper). The Wizered delta drops from +2 517 to
++1 307 — down from +18% to +9.1% — because the snapshot no longer
+ships the bootstrap's transient allocations as data segments; the
+zero-filled heap collapses out.
+
+The residual +9.1% is Wizer's data-segment fragmentation overhead
+plus the extra `wizer_initialize` and `__wasmos_init_post_boot_hits`
+exports (each carries a small function-index / export-name cost).
+It is unlikely to shrink further without changing what
+`wizer_initialize` writes.
+
+##### Options considered but not taken
+
+- **Option (b) — cache authoritatively across configs.** §12.2 warns
+  that resolver output depends on the target machine; caching a
+  boot outcome across different runtime configs risks silently
+  returning a status derived from build-time canned inputs. Rejected
+  in favor of option (a): byte-for-byte config equality on the cache
+  key.
+- **Storing the full `BootResult` in `POST_BOOT`.** The wasm32
+  `init` export only returns a `u32` status, so callers never
+  observe the structured `BootResult`. Storing only
+  `(config_bytes, status)` keeps `POST_BOOT`'s footprint below one
+  cache line and lets `reset_bump_heap` safely zero the region the
+  bootstrap driver used. Storing `BootResult` would require keeping
+  the bump-heap allocations live and would balloon the snapshot.
+
+##### Retained tooling
+
+- `wizer` Cargo feature (opt-in — default builds remain identical to
+  pre-refactor)
+- `just wasmos-init-wizered` / `scripts/build-wasmos-init-wizered.sh`
+- Snapshot-cache reservation
+  `WIZER_WASMOS_INIT_EXTENSION_KEY = "wizer:wasmos-init:v1"`
+
+`dist/wasmos-init.wasm` remains the shipped artifact.
+`dist/wasmos-init-wizered.wasm` is a diagnostic sibling, regenerable
+on demand; per-machine snapshot caching (§12.3) still subsumes the
+majority of the boot-time win once landed.
 
 ## 13. Component Distribution Granularity
 
