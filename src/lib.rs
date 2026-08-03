@@ -140,6 +140,19 @@ pub mod capability_authority_boot;
 /// in-memory store.
 pub mod chronos_boot;
 
+/// ADR-0016 Phase 3 — audit-sink construction and the
+/// tenant/stream binding policy. Bootstrap resolves the
+/// operator-declared audit storage path + tenant, constructs the
+/// process-wide `Arc<dyn AuditSink>`, and vends a per-consumer
+/// [`wasmos_audit::ScopedAuditSink`] to each subsystem via
+/// [`audit_boot::scoped_sink`]. Until Phase 2b's `SecureLogSink`
+/// lands the base sink is always [`wasmos_audit::NullAuditSink`],
+/// warned on both the "no config" and "config present, provider
+/// pending" branches. See the module doc for the
+/// `{tenant}:audit:{component-id}` mapping policy + the rejected
+/// shared-stream alternative.
+pub mod audit_boot;
+
 /// Zero-argument WasmOS bootstrap — slice 5 of the arc. Public
 /// `init()` entry point returns a [`bootstrap::System`] handle
 /// carrying the boot record + a live SqlService with the catalog

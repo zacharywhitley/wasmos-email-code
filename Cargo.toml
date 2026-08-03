@@ -122,6 +122,16 @@ wasmos-scheduler = { path = "crates/wasmos-scheduler" }
 # ChronosHandles::set_procedure_dispatcher (identical pattern to the
 # SchedulerEngine::set_dispatcher swap directly above).
 wasmos-chronos = { path = "crates/wasmos-chronos" }
+# ADR-0016 Phase 3 (audit tenant/stream binding) — the runtime owns
+# audit-sink construction. `wasmos-audit` ships the `AuditSink` trait
+# + `NullAuditSink` + the per-consumer `ScopedAuditSink` wrapper the
+# `audit_boot` module hands out to each subsystem. `SecureLogSink`
+# (the CBOR + secure-log provider) lands in a separate crate/phase;
+# the runtime wires `NullAuditSink` today and swaps to the real
+# provider once it's available. Cycle-free: `wasmos-audit` has no
+# dev-dep back-arrow, matching the wasmos-time / wasmos-sql-types
+# shape.
+wasmos-audit = { path = "crates/wasmos-audit" }
 # `Clock` trait + `SystemClock` — Chronos accepts an
 # `Arc<dyn wasmos_time::Clock>` at install_all; bootstrap constructs
 # `SystemClock` directly rather than reaching through wasmos-chronos.

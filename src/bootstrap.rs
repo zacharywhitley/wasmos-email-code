@@ -54,6 +54,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use wasmtime::{Config, Engine};
+use wasmos_audit::AuditSink;
 use wasmos_capability_authority::{
     install as install_authority, install_projections as install_authority_projections,
     CapabilityAuthority, CapabilityId,
@@ -85,6 +86,10 @@ use wasmos_sql_types::procedures::{
 use wasmos_sql_types::Value as ProcValue;
 
 use crate::analytics::AnalyticsProjections;
+use crate::audit_boot::{
+    build_audit_wiring, scoped_sink as scoped_audit_sink, AuditWiring,
+    CAPABILITY_AUTHORITY_COMPONENT_ID, CHRONOS_COMPONENT_ID,
+};
 use crate::capability_authority_boot::{
     genesis_grant_count, load_enforce_flag, load_genesis_policy, open_authority,
 };
@@ -245,6 +250,21 @@ pub struct System {
     /// with an in-memory store today — SqliteStore + config-driven
     /// storage path is a follow-up.
     chronos: ChronosHandles,
+    /// ADR-0016 Phase 3 — per-consumer audit sinks the runtime
+    /// vends to each subsystem that emits records. Both scopes
+    /// share the same underlying `Arc<dyn AuditSink>` (the
+    /// process-wide base sink from
+    /// [`crate::audit_boot::build_audit_wiring`]) with the
+    /// consumer's component-id baked into a
+    /// [`wasmos_audit::ScopedAuditSink`] so a downstream
+    /// `record(...)` call stamps the runtime-attested `producer`
+    /// identity onto every event. Phases 4 + 5 consume these
+    /// through [`System::chronos_audit_sink`] +
+    /// [`System::authority_audit_sink`] respectively.
+    chronos_audit_sink: Arc<dyn AuditSink>,
+    /// Scoped audit sink for capability-authority — see
+    /// `chronos_audit_sink` docstring.
+    authority_audit_sink: Arc<dyn AuditSink>,
 }
 
 impl System {
@@ -349,6 +369,34 @@ impl System {
 
     pub fn scheduler(&self) -> &Arc<SchedulerEngine> {
         &self.scheduler
+    }
+
+    /// ADR-0016 Phase 3 — per-consumer audit sink handed to
+    /// Chronos. Backed by the process-wide base sink
+    /// [`crate::audit_boot::build_audit_wiring`] constructed
+    /// (today always [`wasmos_audit::NullAuditSink`] until Phase
+    /// 2b's `SecureLogSink` lands), wrapped in a
+    /// [`wasmos_audit::ScopedAuditSink`] pre-filled with the
+    /// [`crate::audit_boot::CHRONOS_COMPONENT_ID`] producer
+    /// identity so every emitted event carries the runtime-
+    /// attested `producer` field ADR-0016 §Runtime-attested
+    /// context reserves for the runtime to stamp.
+    ///
+    /// Chronos consumption of this handle lands in Phase 4 (a
+    /// parallel branch); this accessor stabilizes the handoff
+    /// shape ahead of that landing.
+    pub fn chronos_audit_sink(&self) -> Arc<dyn AuditSink> {
+        Arc::clone(&self.chronos_audit_sink)
+    }
+
+    /// ADR-0016 Phase 3 — per-consumer audit sink handed to
+    /// capability-authority. Same shape as
+    /// [`System::chronos_audit_sink`] with the
+    /// [`crate::audit_boot::CAPABILITY_AUTHORITY_COMPONENT_ID`]
+    /// producer identity. Capability-authority consumption lands
+    /// in Phase 5.
+    pub fn authority_audit_sink(&self) -> Arc<dyn AuditSink> {
+        Arc::clone(&self.authority_audit_sink)
     }
 }
 
@@ -873,6 +921,37 @@ pub async fn init() -> Result<System, InitError> {
         ),
     ));
 
+    // ADR-0016 Phase 3 — audit-sink construction + tenant/stream
+    // binding. The base sink is process-wide (shared `Arc<dyn
+    // AuditSink>`); per-consumer scopes stamp the runtime-attested
+    // `producer` identity onto every event via ScopedAuditSink. Today
+    // the base sink is always NullAuditSink: the "no storage path"
+    // path is operator-permissive boot; the "path present" path is
+    // the Phase-2b landing site for SecureLogSink and logs a distinct
+    // warning naming the deferral. Emit the wiring event BEFORE
+    // build_service_graph so it lands in the boot_events projection
+    // alongside the other phase-6* events.
+    let audit_wiring: AuditWiring = build_audit_wiring(&cfg);
+    let chronos_audit_sink =
+        scoped_audit_sink(&audit_wiring, CHRONOS_COMPONENT_ID);
+    let authority_audit_sink =
+        scoped_audit_sink(&audit_wiring, CAPABILITY_AUTHORITY_COMPONENT_ID);
+    events.push(make_boot_event(
+        &mut seq,
+        "phase-6f",
+        "info",
+        "system.audit.wired",
+        format!(
+            "sink={sink} tenant={tenant} storage_path={path} consumers=chronos,capability-authority",
+            sink = audit_wiring.source.label(),
+            tenant = audit_wiring.tenant,
+            path = audit_wiring
+                .storage_path
+                .as_deref()
+                .unwrap_or("<none>"),
+        ),
+    ));
+
     // Phase 6-7: build the initial service graph. Slice 6 still has
     // one service (SqlService fronting SystemProjections); the
     // configuration id/version/digest come from whichever candidate
@@ -975,6 +1054,8 @@ pub async fn init() -> Result<System, InitError> {
         component_manager,
         scheduler,
         chronos,
+        chronos_audit_sink,
+        authority_audit_sink,
     })
 }
 
@@ -1374,6 +1455,17 @@ fn recovery_system(
             ..InstallOptions::default()
         },
     );
+    // ADR-0016 Phase 3 — recovery-mode audit wiring. Same shape as
+    // the happy path: a NullAuditSink base (Failed system has no
+    // trusted configuration, so honoring `audit.storage_path` from
+    // the broken body would be surprising) wrapped in per-consumer
+    // ScopedAuditSinks so Phase 4/5 consumption still finds live
+    // handles under a Failed system.
+    let recovery_audit_wiring = build_audit_wiring(&recovery_cfg);
+    let recovery_chronos_audit_sink =
+        scoped_audit_sink(&recovery_audit_wiring, CHRONOS_COMPONENT_ID);
+    let recovery_authority_audit_sink =
+        scoped_audit_sink(&recovery_audit_wiring, CAPABILITY_AUTHORITY_COMPONENT_ID);
 
     let (mut sql, mut providers) = build_service_graph(
         &system_id,
@@ -1424,6 +1516,8 @@ fn recovery_system(
         component_manager: recovery_component_manager,
         scheduler: recovery_scheduler,
         chronos: recovery_chronos,
+        chronos_audit_sink: recovery_chronos_audit_sink,
+        authority_audit_sink: recovery_authority_audit_sink,
     }
 }
 
