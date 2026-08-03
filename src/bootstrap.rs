@@ -92,8 +92,8 @@ use crate::audit_boot::{
     CAPABILITY_AUTHORITY_COMPONENT_ID, CHRONOS_COMPONENT_ID, SQL_SERVICE_COMPONENT_ID,
 };
 use crate::capability_authority_boot::{
-    genesis_grant_count, load_enforce_flag, load_genesis_policy, open_authority,
-    open_authority_with_metrics,
+    genesis_grant_count, load_enforce_flag, load_genesis_policy,
+    load_shadow_enforce_flag, open_authority, open_authority_with_metrics,
 };
 use crate::chronos_boot::load_chronos_storage_path;
 use crate::configuration::{
@@ -852,13 +852,23 @@ pub async fn init() -> Result<System, InitError> {
     // enforce=true case also emits its own `enforce_flipped` event
     // below so operators see the flip as a distinct log record.
     let enforce_capabilities = load_enforce_flag(&cfg);
+    // ADR-0011 §Rollout S7 migration-runway — shadow layer defaults ON
+    // when enforce=false so operators start inventorying "what would
+    // deny under enforce=true" immediately. Read alongside `enforce`
+    // so the wired-event payload records the resolved posture. The
+    // shadow layer is inert when `enforce_capabilities = true`
+    // (SqlService::execute_call short-circuits the shadow branch on
+    // the enforce=true path); the payload still records the flag for
+    // audit trail purposes.
+    let shadow_enforce_capabilities = load_shadow_enforce_flag(&cfg);
     events.push(make_boot_event(
         &mut seq,
         "phase-6b",
         "info",
         "system.capability_authority.wired",
         format!(
-            "genesis_grants={genesis_count} enforce={enforce_capabilities} store=in-memory"
+            "genesis_grants={genesis_count} enforce={enforce_capabilities} \
+             shadow_enforce={shadow_enforce_capabilities} store=in-memory"
         ),
     ));
     if enforce_capabilities {
@@ -1073,6 +1083,11 @@ pub async fn init() -> Result<System, InitError> {
         extension_instances,
         authority.clone(),
         enforce_capabilities,
+        shadow_enforce_capabilities,
+        Some((
+            Arc::clone(&denial_counter) as Arc<dyn DenialCounter>,
+            metrics_tenant.clone(),
+        )),
         component_manager.clone(),
         scheduler.clone(),
         Arc::clone(&sql_audit_sink),
@@ -1291,6 +1306,29 @@ fn build_service_graph(
     // configuration (a config that couldn't validate genesis grants
     // is also not one to trust for the flip).
     enforce_capabilities: bool,
+    // ADR-0011 §Rollout S7 migration-runway — the boot-observed
+    // shadow-enforcement flag. When `enforce_capabilities = false`
+    // AND this is `true` (default in the happy path), `execute_call`
+    // runs the check and records observations without failing the
+    // CALL — the "would deny under enforce=true" inventory. When
+    // `enforce_capabilities = true` the shadow layer is inert
+    // (SqlService short-circuits it internally). Recovery-mode boot
+    // passes `false` for the same rationale as `enforce_capabilities`:
+    // a Failed system has nothing to inventory.
+    shadow_enforce_capabilities: bool,
+    // ADR-0011 §Rollout S7 migration-runway — shared denial counter +
+    // tenant for the shadow layer's `SqlService::with_shadow_metrics`
+    // wiring. The counter Arc flows from the same
+    // `InMemoryDenialCounter` the authority + component-manager +
+    // Chronos dispatcher + `DenialsProjection` share, so shadow
+    // observations surface via
+    // `SELECT * FROM "wasmos.system.metrics.denials"
+    // WHERE mode = 'shadow'` in the same table as live denials.
+    // `None` skips the wiring — the SqlService retains its
+    // NullDenialCounter default (recovery paths that don't care about
+    // the counter, or a future test wanting the plain constructor
+    // shape).
+    shadow_metrics: Option<(Arc<dyn DenialCounter>, String)>,
     // ADR-0010 Slice-C — the component manager registered on the
     // SqlService as a ProcedureProvider (CALL surface:
     // `wasmos.components.*`). Recovery-mode boot passes a manager
@@ -1350,8 +1388,18 @@ fn build_service_graph(
     // construction so `execute_call`'s central-check deny emission
     // reaches the boot-time scoped sink (component-id
     // `wasmos.sql-service`) instead of the NullAuditSink default.
+    //
+    // ADR-0011 §Rollout S7 migration-runway — chain
+    // `.with_shadow_metrics(counter, tenant)` so the shadow-denial
+    // path bumps the same shared counter the `DenialsProjection`
+    // reads. Falls back to the constructor's `NullDenialCounter`
+    // default when no shadow_metrics tuple is supplied (recovery-mode
+    // tests that don't observe the shadow counter).
     let mut sql =
         SqlService::with_extensions(extensions)?.with_audit(sql_audit_sink);
+    if let Some((counter, tenant)) = shadow_metrics {
+        sql = sql.with_shadow_metrics(counter, tenant);
+    }
     sql.register_provider(projections.clone());
 
     // Slice 8: register the analytical projections alongside
@@ -1445,6 +1493,17 @@ fn build_service_graph(
     if enforce_capabilities {
         sql.set_enforce_capabilities(true);
     }
+
+    // ADR-0011 §Rollout S7 migration-runway — apply the shadow flag
+    // AFTER the enforce flip. The two are orthogonal but the shadow
+    // path is only meaningful under enforce=false (SqlService
+    // internally short-circuits shadow-check on the enforce=true
+    // branch), so applying it after the enforce flip keeps the
+    // wiring shape self-documenting: enforce is authoritative,
+    // shadow is observability. Constructor default is `true` so an
+    // explicit call is only strictly needed to opt out; we call
+    // unconditionally so the boot record is deterministic.
+    sql.set_shadow_enforce_capabilities(shadow_enforce_capabilities);
 
     sql.refresh()?;
 
@@ -1646,6 +1705,20 @@ fn recovery_system(
         Vec::new(), // no extensions in recovery — see rationale above
         recovery_authority.clone(),
         false, // recovery-mode never flips enforcement — see comment above
+        // ADR-0011 §Rollout S7 migration-runway — recovery-mode also
+        // keeps the shadow layer off. A Failed system's operator has
+        // nothing to inventory (no real load, no policy decisions
+        // pending) and shadow observations against a broken boot
+        // would only clutter the recovery-inspection surface.
+        false,
+        // No shadow-metrics wiring — the counter passed above is the
+        // fresh recovery_denial_counter defined for the projection
+        // registration path; shadow bumps against it would land in
+        // the same counter but with no consumer that cares.
+        Some((
+            Arc::clone(&recovery_denial_counter) as Arc<dyn DenialCounter>,
+            recovery_audit_wiring.tenant.clone(),
+        )),
         recovery_component_manager.clone(),
         recovery_scheduler.clone(),
         Arc::clone(&recovery_sql_audit_sink),

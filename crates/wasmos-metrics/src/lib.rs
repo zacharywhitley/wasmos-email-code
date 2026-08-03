@@ -92,7 +92,23 @@
 
 pub mod projection;
 
-pub use projection::{DenialsProjection, RELATION_DENIALS, SCHEMA_METRICS};
+pub use projection::{
+    denial_mode_for_kind, DenialsProjection, MODE_LIVE, MODE_SHADOW, RELATION_DENIALS,
+    SCHEMA_METRICS,
+};
+
+/// Prefix stamped onto every `DenialKey::kind` produced by the
+/// `enforce = false, shadow_enforce = true` shadow path (ADR-0011
+/// §Rollout S7 migration runway).
+///
+/// Live denials use bare `wasmos.*.denied` kinds; shadow denials
+/// use the same kinds with this prefix prepended so a single
+/// [`InMemoryDenialCounter`] can hold both without a re-key, and the
+/// [`DenialsProjection`] can vend a `mode` column derived from the
+/// kind alone.
+///
+/// See `docs/design/enforce-migration.md` for the operator workflow.
+pub const SHADOW_KIND_PREFIX: &str = "shadow.";
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

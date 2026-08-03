@@ -87,6 +87,7 @@ use wasmos_audit::{AuditEvent, AuditSink, NullAuditSink, Outcome};
 use wasmos_capability_authority::{
     CapabilityAuthority, CapabilityId, Decision, Principal, PrincipalKind,
 };
+use wasmos_metrics::{DenialCounter, DenialKey, NullDenialCounter, SHADOW_KIND_PREFIX};
 
 /// One of the two SQL execution engines the SqlService fronts.
 /// Ownership of a relation is fixed at materialization time via
@@ -304,7 +305,53 @@ pub struct SqlService {
     ///   emission for its own failure surface.
     /// - **Successful capability checks** — evidence of deviation is
     ///   the auditable event, not confirmation.
+    ///
+    /// # Shadow-denials
+    ///
+    /// The `enforce_capabilities = false, shadow_enforce_capabilities
+    /// = true` migration-runway path (see
+    /// [`Self::set_shadow_enforce_capabilities`]) emits a separate
+    /// `wasmos.sql-service.call.shadow-denied` event on this same sink
+    /// so operators can inventory "what would deny under enforce=true"
+    /// before flipping. The shadow event is `Outcome::Denied` with a
+    /// distinct `kind` — ops queries filter with `WHERE event_type
+    /// LIKE '%.shadow-denied'` (or equivalently `WHERE mode='shadow'`
+    /// on the sibling `wasmos.system.metrics.denials` projection).
+    /// See `docs/design/enforce-migration.md`.
     audit: Arc<dyn AuditSink>,
+    /// ADR-0011 §Rollout S7 migration-runway shadow-enforcement gate.
+    /// Default is `true` — with `enforce_capabilities = false` and
+    /// this flag on, `execute_call` runs `check_capability` for its
+    /// observability value (bump the shadow denial counter, emit a
+    /// distinct shadow-denied audit event, INFO-log with `[shadow]`
+    /// prefix) but STILL LETS THE CALL THROUGH.
+    ///
+    /// Under `enforce_capabilities = true` this flag is ignored (the
+    /// live-enforcement path already emits everything a shadow path
+    /// would). Under `enforce_capabilities = false` and this flag
+    /// `false`, no shadow instrumentation runs at all — for
+    /// deployments that want to opt out.
+    ///
+    /// The flag is only meaningful when an authority is attached; if
+    /// no authority is present, shadow instrumentation is skipped
+    /// (a `check` against no authority always denies, and shadow-
+    /// logging every CALL as "denied because no authority" is pure
+    /// noise). See [`Self::execute_call`] for the guard.
+    shadow_enforce_capabilities: bool,
+    /// Shared denial counter the shadow path bumps against. Default
+    /// is [`NullDenialCounter`]; runtime bootstrap replaces via
+    /// [`Self::with_shadow_metrics`] so the same
+    /// `Arc<InMemoryDenialCounter>` the projection scans lands here.
+    /// Key kind carries the [`wasmos_metrics::SHADOW_KIND_PREFIX`] so
+    /// the [`wasmos_metrics::DenialsProjection`] can project a
+    /// `mode = 'shadow'` row without a re-key on every stored
+    /// counter.
+    shadow_metrics: Arc<dyn DenialCounter>,
+    /// Runtime-owned tenant string stamped onto every shadow-denial
+    /// counter bump. Matches the tenant the ADR-0016 audit stream-id
+    /// derivation uses so shadow-denial audit and metrics rows
+    /// correlate on `tenant`.
+    shadow_tenant: String,
 }
 
 impl SqlService {
@@ -346,6 +393,18 @@ impl SqlService {
             authority: None,
             enforce_capabilities: false,
             audit: Arc::new(NullAuditSink::new()),
+            // ADR-0011 §Rollout S7 migration-runway shadow-enforce
+            // default: ON. Constructor callers that don't wire an
+            // authority skip the check entirely (the shadow path
+            // guards on authority.is_some()), so a "no authority
+            // attached" test path stays quiet even with shadow_enforce
+            // = true. Bootstrap flips this off deliberately in
+            // recovery mode; env / config override lands via the
+            // `WASMOS_CAPABILITY_AUTHORITY_SHADOW_ENFORCE` and the
+            // `capability_authority.shadow_enforce` config keys.
+            shadow_enforce_capabilities: true,
+            shadow_metrics: Arc::new(NullDenialCounter::new()),
+            shadow_tenant: String::new(),
         })
     }
 
@@ -528,6 +587,70 @@ impl SqlService {
     #[must_use]
     pub fn enforce_capabilities(&self) -> bool {
         self.enforce_capabilities
+    }
+
+    /// ADR-0011 §Rollout S7 migration-runway — set the shadow-
+    /// enforcement flag. Default `true`.
+    ///
+    /// Semantics:
+    ///
+    /// - `enforce_capabilities = true` → shadow flag is ignored; the
+    ///   live-enforcement path already records everything a shadow
+    ///   path would.
+    /// - `enforce_capabilities = false` + shadow flag `true` → every
+    ///   CALL runs [`Self::check_capability`] for its observability
+    ///   value: on a `Decision::Deny` the shadow denial counter bumps
+    ///   with `SHADOW_KIND_PREFIX + "wasmos.sql-service.call.denied"`
+    ///   and the audit sink emits a
+    ///   `wasmos.sql-service.call.shadow-denied` event. The CALL
+    ///   STILL SUCCEEDS — this is the "would have denied" inventory
+    ///   the operator reads before flipping enforce=true.
+    /// - `enforce_capabilities = false` + shadow flag `false` → no
+    ///   shadow instrumentation runs (opt-out for deployments that
+    ///   want it fully quiet).
+    ///
+    /// Only fires when an authority is attached; without one the
+    /// check would always deny ("no authority attached (fail-closed)")
+    /// and shadow-logging every CALL as such is pure noise.
+    ///
+    /// Production wiring flows the value through
+    /// `capability_authority.shadow_enforce` (config body) or
+    /// `WASMOS_CAPABILITY_AUTHORITY_SHADOW_ENFORCE` (env var).
+    pub fn set_shadow_enforce_capabilities(&mut self, shadow_enforce: bool) {
+        self.shadow_enforce_capabilities = shadow_enforce;
+    }
+
+    /// Whether the S7 migration-runway shadow-enforcement gate is
+    /// currently on. Test + observability accessor.
+    #[must_use]
+    pub fn shadow_enforce_capabilities(&self) -> bool {
+        self.shadow_enforce_capabilities
+    }
+
+    /// ADR-0011 §Rollout S7 migration-runway — wire the shared
+    /// denial counter + tenant string the shadow path bumps against.
+    ///
+    /// Bootstrap flows the same `Arc<InMemoryDenialCounter>` here as
+    /// it hands to the authority + component-manager + Chronos
+    /// dispatcher + the `DenialsProjection`, so a
+    /// `SELECT * FROM "wasmos.system.metrics.denials"
+    /// WHERE mode = 'shadow'` surfaces every observation this
+    /// SqlService's `execute_call` recorded.
+    ///
+    /// Constructor default is a [`NullDenialCounter`] with empty
+    /// tenant — shadow bumps discard silently in tests that don't
+    /// care about them. Consume + return `self` so the boot chain
+    /// can compose `SqlService::with_extensions(...)?.with_audit(...)
+    /// .with_shadow_metrics(counter, tenant)`.
+    #[must_use]
+    pub fn with_shadow_metrics(
+        mut self,
+        metrics: Arc<dyn DenialCounter>,
+        tenant: impl Into<String>,
+    ) -> Self {
+        self.shadow_metrics = metrics;
+        self.shadow_tenant = tenant.into();
+        self
     }
 
     /// Snapshot the current procedure-provider vector for the
@@ -1105,6 +1228,20 @@ impl SqlService {
                             );
                             return Err(SqlError::PermissionDenied(reason));
                         }
+                    } else {
+                        // ADR-0011 §Rollout S7 migration-runway
+                        // shadow path. enforce=false stays permissive
+                        // (CALL still flows through to invoke below),
+                        // but when shadow_enforce=true and an
+                        // authority is attached we run the check for
+                        // its observability value so operators can
+                        // inventory "what would deny under
+                        // enforce=true" before flipping. Guarded on
+                        // `authority.is_some()` because a check
+                        // against no authority always denies with a
+                        // fail-closed reason and shadow-logging every
+                        // CALL as such is pure noise.
+                        self.shadow_check(&def, &ctx, &schema, &procedure);
                     }
                     let result = p.invoke(&procedure, &args, &ctx).map_err(|e| {
                         map_procedure_err(e, &fqn)
@@ -1176,6 +1313,16 @@ impl SqlService {
                             );
                             return Err(ProcedureError::Unauthorized);
                         }
+                    } else {
+                        // ADR-0011 §Rollout S7 migration-runway —
+                        // scheduler firings + Chronos service-target
+                        // invocations reach the SqlService through
+                        // this re-entrant path; keeping shadow
+                        // observability in step with `execute_call`
+                        // means those denials show up in the
+                        // inventory too. Same guard: skip when no
+                        // authority is attached (fail-closed noise).
+                        self.shadow_check(&def, context, schema, procedure);
                     }
                     return p.invoke(procedure, arguments, context);
                 }
@@ -1249,6 +1396,103 @@ impl SqlService {
         authority.check(&principal, &capability, &[])
     }
 
+    /// ADR-0011 §Rollout S7 migration-runway shadow observability.
+    ///
+    /// Invoked from the `enforce_capabilities = false` branch of
+    /// [`Self::execute_call`] and [`Self::dispatch_procedure`]. When
+    /// [`Self::shadow_enforce_capabilities`] is on AND an authority
+    /// is attached, runs the same `check_capability` the live path
+    /// would run and — on `Decision::Deny` — records the observation
+    /// without failing the CALL:
+    ///
+    /// - Bumps [`Self::shadow_metrics`] with a `DenialKey` whose
+    ///   `kind` carries [`SHADOW_KIND_PREFIX`], so the
+    ///   [`wasmos_metrics::DenialsProjection`] projects a `mode =
+    ///   'shadow'` row.
+    /// - Emits a `wasmos.sql-service.call.shadow-denied` audit event
+    ///   (distinct `kind` from the live-path
+    ///   `wasmos.sql-service.call.denied` so operators can query the
+    ///   two separately).
+    /// - INFO-logs with a `[shadow]` prefix so operator logs surface
+    ///   the observation without hunting through the metrics
+    ///   projection.
+    ///
+    /// Returns unit — the CALL continues to `p.invoke(...)` regardless
+    /// of the shadow decision. That's the whole point of enforce=false.
+    ///
+    /// # Guarded on authority attached
+    ///
+    /// A shadow check against no authority always returns Deny with
+    /// a fail-closed reason. Recording that as a shadow observation
+    /// would flood the projection with meaningless rows — nothing
+    /// live could be denied because there's nothing to check against.
+    /// Callers that want the "authority missing" signal read the
+    /// boot event `system.capability_authority.wired` instead.
+    ///
+    /// # Guarded on shadow_enforce_capabilities
+    ///
+    /// The opt-out (`shadow_enforce_capabilities = false`) short-
+    /// circuits at the head; not even the check runs. Suitable for
+    /// deployments where the shadow observability cost isn't worth
+    /// paying (e.g. tests that don't care about the inventory).
+    fn shadow_check(
+        &self,
+        def: &ProcedureDefinition,
+        ctx: &InvocationContext,
+        schema: &str,
+        procedure: &str,
+    ) {
+        if !self.shadow_enforce_capabilities {
+            return;
+        }
+        if self.authority.is_none() {
+            return;
+        }
+        let decision = self.check_capability(def, ctx);
+        let Decision::Deny(reason) = decision else {
+            return;
+        };
+        log::info!(
+            target: "wasmos.sql.capability_check",
+            "[shadow] CALL {schema}.{procedure} would be denied by \
+             capability-authority (enforce=false, shadow_enforce=true): \
+             {reason}"
+        );
+        // Bump the shared denial counter under the shadow key kind so
+        // the projection surfaces the row with `mode = 'shadow'`.
+        // subject_kind mirrors the same principal-kind label the
+        // live-path metrics carry — audit + metrics rows for one
+        // observation share the same principal-kind identity.
+        let principal = parse_principal_wire(&self.principal);
+        self.shadow_metrics.bump(DenialKey {
+            kind: format!("{SHADOW_KIND_PREFIX}wasmos.sql-service.call.denied"),
+            tenant: self.shadow_tenant.clone(),
+            capability: def.required_capability.clone(),
+            subject_kind: Some(principal_kind_wire(&principal.kind).to_string()),
+        });
+        // Emit the shadow audit event on the SAME sink `execute_call`
+        // uses for live denials. Distinct `kind`
+        // (`wasmos.sql-service.call.shadow-denied`) so `WHERE kind =
+        // '...shadow-denied'` filters the migration inventory out of
+        // the audit stream. Same fail-closed posture as the live
+        // deny emission — a real sink that cannot commit panics and
+        // the panic propagates.
+        self.audit.record(
+            AuditEvent::new(
+                "wasmos.sql-service.call.shadow-denied",
+                "shadow-check-capability",
+                Outcome::Denied,
+            )
+            .with_subject(self.principal.clone())
+            .with_resource(format!("call:{schema}.{procedure}"))
+            .with_field(
+                "required-capability",
+                def.required_capability.clone(),
+            )
+            .with_field("deny-reason", reason),
+        );
+    }
+
     /// Enumerate intrinsic + external procedure definitions. Useful
     /// for a future `wasmos.sql.procedures` projection.
     pub fn procedures(&self) -> Vec<ProcedureDefinition> {
@@ -1257,6 +1501,20 @@ impl SqlService {
             out.extend(p.procedures());
         }
         out
+    }
+}
+
+/// Kebab-case wire name for a [`PrincipalKind`]. Matches the label
+/// [`wasmos_capability_authority`]'s `check()` metrics emission uses
+/// for its `subject_kind`, so shadow-denial rows carry the same
+/// principal-kind identity string live rows do.
+fn principal_kind_wire(kind: &PrincipalKind) -> &'static str {
+    match kind {
+        PrincipalKind::Boot => "boot",
+        PrincipalKind::Component => "component",
+        PrincipalKind::Session => "session",
+        PrincipalKind::Service => "service",
+        PrincipalKind::User => "user",
     }
 }
 
