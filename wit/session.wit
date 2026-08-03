@@ -219,33 +219,6 @@ interface session {
         mode: string,
     }
 
-    /// One Reply as delivered to the caller of `session.get(...)`.
-    ///
-    /// Shape overlaps the `sample` record above deliberately — upstream
-    /// `Reply::result()` yields `Result<&Sample, &ReplyError>` where the
-    /// Ok side IS a Sample. We keep a distinct WIT record because
-    /// (a) it lets the WIT signature carry reply-only metadata (e.g. a
-    /// future `replier-id`) without widening `sample`, and (b) it keeps
-    /// the caller mental model close to upstream's split. If we later
-    /// determine the fields never diverge, `reply` could be replaced
-    /// with `sample` in a @0.2.0 revision.
-    record reply {
-        /// Concrete key expression on which the queryable replied.
-        key-expr: string,
-        /// Reply payload bytes. Semantics application-defined.
-        payload: list<u8>,
-        /// Encoding the queryable advertised. Empty string when unset.
-        encoding: string,
-        /// Reply timestamp (Unix nanos) when the queryable attached one.
-        timestamp-ns: option<u64>,
-        /// Publisher-origin metadata for the queryable that produced
-        /// this reply, when present.
-        source-info: option<source-info>,
-        /// Milestone 46 — user-attachment payload attached by the
-        /// queryable on this reply, or `None`.
-        attachment: option<list<u8>>,
-    }
-
     /// Milestone 58 — full reply-error surface. Carries the raw
     /// error payload + advertised encoding. UTF-8-decoded string
     /// form is exposed via the `message` field convenience.
@@ -263,11 +236,16 @@ interface session {
 
     /// Envelope around one entry in the reply stream. Mirrors upstream
     /// `zenoh::query::Reply::into_result()` returning
-    /// `Result<Sample, ReplyError>`. Milestone 58 widened `err` from
-    /// a bare `string` to a full `reply-err` record carrying payload +
-    /// encoding + UTF-8-decoded message convenience.
+    /// `Result<Sample, ReplyError>` — the successful arm IS a `sample`.
+    /// Milestone 75 — collapsed: the M7-vintage separate `record reply`
+    /// duplicated every field on `sample` (plus M46's `attachment`) and
+    /// the "leaves room for future reply-only metadata" rationale never
+    /// materialized in five milestones; `ok` now carries `sample`
+    /// directly. Milestone 58 widened `err` from a bare `string` to a
+    /// full `reply-err` record carrying payload + encoding +
+    /// UTF-8-decoded message convenience.
     variant reply-result {
-        ok(reply),
+        ok(sample),
         err(reply-err),
     }
 

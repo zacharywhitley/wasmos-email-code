@@ -53,27 +53,10 @@ export type SampleKind = 'put' | 'delete';
 export interface QueryConsolidation {
   mode: string,
 }
-export interface Reply {
-  keyExpr: string,
-  payload: Uint8Array,
-  encoding: string,
-  timestampNs?: bigint,
-  sourceInfo?: SourceInfo,
-  attachment?: Uint8Array,
-}
 export interface ReplyErr {
   payload: Uint8Array,
   encoding: string,
   message: string,
-}
-export type ReplyResult = ReplyResultOk | ReplyResultErr;
-export interface ReplyResultOk {
-  tag: 'ok',
-  val: Reply,
-}
-export interface ReplyResultErr {
-  tag: 'err',
-  val: ReplyErr,
 }
 export interface DropsByReason {
   queueFull: bigint,
@@ -167,6 +150,15 @@ export interface Sample {
   express: boolean,
   priority: Priority,
   congestionControl: CongestionControl,
+}
+export type ReplyResult = ReplyResultOk | ReplyResultErr;
+export interface ReplyResultOk {
+  tag: 'ok',
+  val: Sample,
+}
+export interface ReplyResultErr {
+  tag: 'err',
+  val: ReplyErr,
 }
 /**
  * # Variants

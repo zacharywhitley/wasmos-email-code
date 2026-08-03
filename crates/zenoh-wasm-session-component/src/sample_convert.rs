@@ -13,7 +13,7 @@ use zenoh::sample::{Sample as ZenohSample, SampleKind as ZenohSampleKind, Source
 
 use crate::bindings::exports::zenoh::runtime::session::{
     CongestionControl as WitCongestionControl, Priority as WitPriority,
-    Reply as WitReply, ReplyErr as WitReplyErr, ReplyResult as WitReplyResult, Sample as WitSample,
+    ReplyErr as WitReplyErr, ReplyResult as WitReplyResult, Sample as WitSample,
     SampleKind as WitSampleKind, SourceInfo as WitSourceInfo,
 };
 
@@ -97,43 +97,21 @@ pub fn source_info_to_wit(info: Option<&ZenohSourceInfo>) -> Option<WitSourceInf
     })
 }
 
-/// Lift an upstream `Sample` into the WIT-shaped `reply` record.
-///
-/// The `reply` record duplicates `sample`'s field set today (see
-/// wit/session.wit for the "distinct record" rationale — leaves room
-/// for reply-only metadata like a future `replier-id` without widening
-/// the sample record). The conversion is therefore field-for-field
-/// identical to `sample_to_wit`, expressed via the same helpers so any
-/// future divergence stays localized.
-pub fn sample_to_wit_reply(sample: &ZenohSample) -> WitReply {
-    let s = sample_to_wit(sample);
-    // WitReply does NOT carry `kind` — queryables return Put samples;
-    // the reply record was deliberately kept distinct in the M45 doc
-    // so future reply-only metadata can grow without widening sample.
-    WitReply {
-        key_expr: s.key_expr,
-        payload: s.payload,
-        encoding: s.encoding,
-        timestamp_ns: s.timestamp_ns,
-        source_info: s.source_info,
-        // Milestone 46 — mirror sample.attachment onto reply.
-        attachment: s.attachment,
-    }
-}
-
 /// Lift an upstream `Reply` into the WIT-shaped `reply-result`.
 ///
-/// - `Ok(sample)` → `WitReplyResult::Ok(reply_record)` via
-///   `sample_to_wit_reply`.
-/// - `Err(reply_error)` → `WitReplyResult::Err(utf8-decoded-payload)`.
-///   Upstream `ReplyError` carries a `ZBytes` payload + `Encoding`; we
-///   flatten to a UTF-8-decoded string per the Phase-3 WIT shape (see
-///   the `reply-result` variant doc in wit/session.wit). Non-UTF-8
-///   payloads fall back to a `<N bytes>` sentinel so the caller still
-///   gets a distinguishing message rather than a decode panic.
+/// - `Ok(sample)` → `WitReplyResult::Ok(sample_record)` via
+///   `sample_to_wit`. Milestone 75 collapsed the separate `record reply`
+///   into `sample` — the M7-vintage duplicate carried the same field
+///   set (widened again by M46 for `attachment`) and the "reply-only
+///   metadata" rationale never materialized in five milestones.
+/// - `Err(reply_error)` → `WitReplyResult::Err(reply-err)` carrying the
+///   raw error payload + advertised encoding + UTF-8-decoded message
+///   convenience (M58). Non-UTF-8 payloads fall back to a `<N bytes>`
+///   sentinel so the caller still gets a distinguishing message rather
+///   than a decode panic.
 pub fn reply_to_wit(reply: &ZenohReply) -> WitReplyResult {
     match reply.result() {
-        Ok(sample) => WitReplyResult::Ok(sample_to_wit_reply(sample)),
+        Ok(sample) => WitReplyResult::Ok(sample_to_wit(sample)),
         Err(err) => {
             let bytes = err.payload().to_bytes();
             let message = match std::str::from_utf8(&bytes) {

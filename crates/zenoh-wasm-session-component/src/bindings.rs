@@ -1117,48 +1117,6 @@ pub mod exports {
                             .finish()
                     }
                 }
-                /// One Reply as delivered to the caller of `session.get(...)`.
-                ///
-                /// Shape overlaps the `sample` record above deliberately — upstream
-                /// `Reply::result()` yields `Result<&Sample, &ReplyError>` where the
-                /// Ok side IS a Sample. We keep a distinct WIT record because
-                /// (a) it lets the WIT signature carry reply-only metadata (e.g. a
-                /// future `replier-id`) without widening `sample`, and (b) it keeps
-                /// the caller mental model close to upstream's split. If we later
-                /// determine the fields never diverge, `reply` could be replaced
-                /// with `sample` in a @0.2.0 revision.
-                #[derive(Clone)]
-                pub struct Reply {
-                    /// Concrete key expression on which the queryable replied.
-                    pub key_expr: _rt::String,
-                    /// Reply payload bytes. Semantics application-defined.
-                    pub payload: _rt::Vec<u8>,
-                    /// Encoding the queryable advertised. Empty string when unset.
-                    pub encoding: _rt::String,
-                    /// Reply timestamp (Unix nanos) when the queryable attached one.
-                    pub timestamp_ns: Option<u64>,
-                    /// Publisher-origin metadata for the queryable that produced
-                    /// this reply, when present.
-                    pub source_info: Option<SourceInfo>,
-                    /// Milestone 46 — user-attachment payload attached by the
-                    /// queryable on this reply, or `None`.
-                    pub attachment: Option<_rt::Vec<u8>>,
-                }
-                impl ::core::fmt::Debug for Reply {
-                    fn fmt(
-                        &self,
-                        f: &mut ::core::fmt::Formatter<'_>,
-                    ) -> ::core::fmt::Result {
-                        f.debug_struct("Reply")
-                            .field("key-expr", &self.key_expr)
-                            .field("payload", &self.payload)
-                            .field("encoding", &self.encoding)
-                            .field("timestamp-ns", &self.timestamp_ns)
-                            .field("source-info", &self.source_info)
-                            .field("attachment", &self.attachment)
-                            .finish()
-                    }
-                }
                 /// Milestone 58 — full reply-error surface. Carries the raw
                 /// error payload + advertised encoding. UTF-8-decoded string
                 /// form is exposed via the `message` field convenience.
@@ -1184,31 +1142,6 @@ pub mod exports {
                             .field("encoding", &self.encoding)
                             .field("message", &self.message)
                             .finish()
-                    }
-                }
-                /// Envelope around one entry in the reply stream. Mirrors upstream
-                /// `zenoh::query::Reply::into_result()` returning
-                /// `Result<Sample, ReplyError>`. Milestone 58 widened `err` from
-                /// a bare `string` to a full `reply-err` record carrying payload +
-                /// encoding + UTF-8-decoded message convenience.
-                #[derive(Clone)]
-                pub enum ReplyResult {
-                    Ok(Reply),
-                    Err(ReplyErr),
-                }
-                impl ::core::fmt::Debug for ReplyResult {
-                    fn fmt(
-                        &self,
-                        f: &mut ::core::fmt::Formatter<'_>,
-                    ) -> ::core::fmt::Result {
-                        match self {
-                            ReplyResult::Ok(e) => {
-                                f.debug_tuple("ReplyResult::Ok").field(e).finish()
-                            }
-                            ReplyResult::Err(e) => {
-                                f.debug_tuple("ReplyResult::Err").field(e).finish()
-                            }
-                        }
                     }
                 }
                 /// One inbound query, delivered to a queryable. The resource owns
@@ -2744,6 +2677,36 @@ pub mod exports {
                             .field("priority", &self.priority)
                             .field("congestion-control", &self.congestion_control)
                             .finish()
+                    }
+                }
+                /// Envelope around one entry in the reply stream. Mirrors upstream
+                /// `zenoh::query::Reply::into_result()` returning
+                /// `Result<Sample, ReplyError>` — the successful arm IS a `sample`.
+                /// Milestone 75 — collapsed: the M7-vintage separate `record reply`
+                /// duplicated every field on `sample` (plus M46's `attachment`) and
+                /// the "leaves room for future reply-only metadata" rationale never
+                /// materialized in five milestones; `ok` now carries `sample`
+                /// directly. Milestone 58 widened `err` from a bare `string` to a
+                /// full `reply-err` record carrying payload + encoding +
+                /// UTF-8-decoded message convenience.
+                #[derive(Clone)]
+                pub enum ReplyResult {
+                    Ok(Sample),
+                    Err(ReplyErr),
+                }
+                impl ::core::fmt::Debug for ReplyResult {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        match self {
+                            ReplyResult::Ok(e) => {
+                                f.debug_tuple("ReplyResult::Ok").field(e).finish()
+                            }
+                            ReplyResult::Err(e) => {
+                                f.debug_tuple("ReplyResult::Err").field(e).finish()
+                            }
+                        }
                     }
                 }
                 /// Milestone 47 — transport reliability class. Mirrors upstream
@@ -4500,13 +4463,17 @@ pub mod exports {
                             match e {
                                 ReplyResult::Ok(e) => {
                                     *ptr1.add(8).cast::<u8>() = (0i32) as u8;
-                                    let Reply {
+                                    let Sample {
                                         key_expr: key_expr2,
+                                        kind: kind2,
                                         payload: payload2,
                                         encoding: encoding2,
                                         timestamp_ns: timestamp_ns2,
                                         source_info: source_info2,
                                         attachment: attachment2,
+                                        express: express2,
+                                        priority: priority2,
+                                        congestion_control: congestion_control2,
                                     } = e;
                                     let vec3 = (key_expr2.into_bytes()).into_boxed_slice();
                                     let ptr3 = vec3.as_ptr().cast::<u8>();
@@ -4516,45 +4483,48 @@ pub mod exports {
                                         .add(16 + 1 * ::core::mem::size_of::<*const u8>())
                                         .cast::<usize>() = len3;
                                     *ptr1.add(16).cast::<*mut u8>() = ptr3.cast_mut();
+                                    *ptr1
+                                        .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (kind2.clone() as i32) as u8;
                                     let vec4 = (payload2).into_boxed_slice();
                                     let ptr4 = vec4.as_ptr().cast::<u8>();
                                     let len4 = vec4.len();
                                     ::core::mem::forget(vec4);
                                     *ptr1
-                                        .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                                        .add(16 + 4 * ::core::mem::size_of::<*const u8>())
                                         .cast::<usize>() = len4;
                                     *ptr1
-                                        .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .add(16 + 3 * ::core::mem::size_of::<*const u8>())
                                         .cast::<*mut u8>() = ptr4.cast_mut();
                                     let vec5 = (encoding2.into_bytes()).into_boxed_slice();
                                     let ptr5 = vec5.as_ptr().cast::<u8>();
                                     let len5 = vec5.len();
                                     ::core::mem::forget(vec5);
                                     *ptr1
-                                        .add(16 + 5 * ::core::mem::size_of::<*const u8>())
+                                        .add(16 + 6 * ::core::mem::size_of::<*const u8>())
                                         .cast::<usize>() = len5;
                                     *ptr1
-                                        .add(16 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .add(16 + 5 * ::core::mem::size_of::<*const u8>())
                                         .cast::<*mut u8>() = ptr5.cast_mut();
                                     match timestamp_ns2 {
                                         Some(e) => {
                                             *ptr1
-                                                .add(16 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .add(24 + 6 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<u8>() = (1i32) as u8;
                                             *ptr1
-                                                .add(24 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .add(32 + 6 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<i64>() = _rt::as_i64(e);
                                         }
                                         None => {
                                             *ptr1
-                                                .add(16 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .add(24 + 6 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<u8>() = (0i32) as u8;
                                         }
                                     };
                                     match source_info2 {
                                         Some(e) => {
                                             *ptr1
-                                                .add(32 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .add(40 + 6 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<u8>() = (1i32) as u8;
                                             let SourceInfo {
                                                 source_id: source_id6,
@@ -4565,43 +4535,72 @@ pub mod exports {
                                             let len7 = vec7.len();
                                             ::core::mem::forget(vec7);
                                             *ptr1
-                                                .add(40 + 7 * ::core::mem::size_of::<*const u8>())
+                                                .add(48 + 7 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<usize>() = len7;
                                             *ptr1
-                                                .add(40 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .add(48 + 6 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<*mut u8>() = ptr7.cast_mut();
                                             *ptr1
-                                                .add(40 + 8 * ::core::mem::size_of::<*const u8>())
+                                                .add(48 + 8 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<i64>() = _rt::as_i64(source_sn6);
                                         }
                                         None => {
                                             *ptr1
-                                                .add(32 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .add(40 + 6 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<u8>() = (0i32) as u8;
                                         }
                                     };
                                     match attachment2 {
                                         Some(e) => {
                                             *ptr1
-                                                .add(48 + 8 * ::core::mem::size_of::<*const u8>())
+                                                .add(56 + 8 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<u8>() = (1i32) as u8;
                                             let vec8 = (e).into_boxed_slice();
                                             let ptr8 = vec8.as_ptr().cast::<u8>();
                                             let len8 = vec8.len();
                                             ::core::mem::forget(vec8);
                                             *ptr1
-                                                .add(48 + 10 * ::core::mem::size_of::<*const u8>())
+                                                .add(56 + 10 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<usize>() = len8;
                                             *ptr1
-                                                .add(48 + 9 * ::core::mem::size_of::<*const u8>())
+                                                .add(56 + 9 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<*mut u8>() = ptr8.cast_mut();
                                         }
                                         None => {
                                             *ptr1
-                                                .add(48 + 8 * ::core::mem::size_of::<*const u8>())
+                                                .add(56 + 8 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<u8>() = (0i32) as u8;
                                         }
                                     };
+                                    *ptr1
+                                        .add(56 + 11 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (match express2 {
+                                        true => 1,
+                                        false => 0,
+                                    }) as u8;
+                                    *ptr1
+                                        .add(57 + 11 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (priority2.clone() as i32) as u8;
+                                    match congestion_control2 {
+                                        CongestionControl::Block => {
+                                            *ptr1
+                                                .add(60 + 11 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (0i32) as u8;
+                                        }
+                                        CongestionControl::Drop => {
+                                            *ptr1
+                                                .add(60 + 11 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (1i32) as u8;
+                                        }
+                                        CongestionControl::BlockFirst(e) => {
+                                            *ptr1
+                                                .add(60 + 11 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (2i32) as u8;
+                                            *ptr1
+                                                .add(64 + 11 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<i32>() = _rt::as_i32(e);
+                                        }
+                                    }
                                 }
                                 ReplyResult::Err(e) => {
                                     *ptr1.add(8).cast::<u8>() = (1i32) as u8;
@@ -4665,51 +4664,51 @@ pub mod exports {
                                         .cast::<usize>();
                                     _rt::cabi_dealloc(l2, l3, 1);
                                     let l4 = *arg0
-                                        .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .add(16 + 3 * ::core::mem::size_of::<*const u8>())
                                         .cast::<*mut u8>();
                                     let l5 = *arg0
-                                        .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                                        .add(16 + 4 * ::core::mem::size_of::<*const u8>())
                                         .cast::<usize>();
                                     let base6 = l4;
                                     let len6 = l5;
                                     _rt::cabi_dealloc(base6, len6 * 1, 1);
                                     let l7 = *arg0
-                                        .add(16 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .add(16 + 5 * ::core::mem::size_of::<*const u8>())
                                         .cast::<*mut u8>();
                                     let l8 = *arg0
-                                        .add(16 + 5 * ::core::mem::size_of::<*const u8>())
+                                        .add(16 + 6 * ::core::mem::size_of::<*const u8>())
                                         .cast::<usize>();
                                     _rt::cabi_dealloc(l7, l8, 1);
                                     let l9 = i32::from(
                                         *arg0
-                                            .add(32 + 6 * ::core::mem::size_of::<*const u8>())
+                                            .add(40 + 6 * ::core::mem::size_of::<*const u8>())
                                             .cast::<u8>(),
                                     );
                                     match l9 {
                                         0 => {}
                                         _ => {
                                             let l10 = *arg0
-                                                .add(40 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .add(48 + 6 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<*mut u8>();
                                             let l11 = *arg0
-                                                .add(40 + 7 * ::core::mem::size_of::<*const u8>())
+                                                .add(48 + 7 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<usize>();
                                             _rt::cabi_dealloc(l10, l11, 1);
                                         }
                                     }
                                     let l12 = i32::from(
                                         *arg0
-                                            .add(48 + 8 * ::core::mem::size_of::<*const u8>())
+                                            .add(56 + 8 * ::core::mem::size_of::<*const u8>())
                                             .cast::<u8>(),
                                     );
                                     match l12 {
                                         0 => {}
                                         _ => {
                                             let l13 = *arg0
-                                                .add(48 + 9 * ::core::mem::size_of::<*const u8>())
+                                                .add(56 + 9 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<*mut u8>();
                                             let l14 = *arg0
-                                                .add(48 + 10 * ::core::mem::size_of::<*const u8>())
+                                                .add(56 + 10 * ::core::mem::size_of::<*const u8>())
                                                 .cast::<usize>();
                                             let base15 = l13;
                                             let len15 = l14;
@@ -13598,11 +13597,11 @@ pub mod exports {
                 struct _RetArea(
                     [::core::mem::MaybeUninit<
                         u8,
-                    >; 88 + 8 * ::core::mem::size_of::<*const u8>()],
+                    >; 80 + 10 * ::core::mem::size_of::<*const u8>()],
                 );
                 static mut _RET_AREA: _RetArea = _RetArea(
-                    [::core::mem::MaybeUninit::uninit(); 88
-                        + 8 * ::core::mem::size_of::<*const u8>()],
+                    [::core::mem::MaybeUninit::uninit(); 80
+                        + 10 * ::core::mem::size_of::<*const u8>()],
                 );
             }
         }
@@ -13845,8 +13844,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 6383] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xe70\x01A\x02\x01A\x08\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 6294] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x8e0\x01A\x02\x01A\x08\
 \x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink-erro\
 r\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\x01\
 m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\x01\
@@ -13861,121 +13860,119 @@ thod]link.close\x01\x12\x03\0\x18zenoh:runtime/link@0.1.0\x05\0\x02\x03\0\0\x04l
 ink\x02\x03\0\0\x0alink-error\x01B\x08\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\
 \x02\x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01i\x01\x01j\x01\x04\x01\x03\
 \x01@\x01\x07addresss\0\x05\x04\0\x07connect\x01\x06\x03\0\x20zenoh:runtime/link\
--network@0.1.0\x05\x03\x01B\xe8\x01\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\
+-network@0.1.0\x05\x03\x01B\xe6\x01\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\
 \x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01q\x05\x0cconfig-parse\x01s\0\x0e\
 connect-failed\x01s\0\x0ealready-closed\0\0\x10invalid-key-expr\x01s\0\x05other\x01\
 s\0\x04\0\x0dsession-error\x03\0\x04\x01r\x02\x09source-ids\x09source-snw\x04\0\x0b\
 source-info\x03\0\x06\x01m\x02\x03put\x06delete\x04\0\x0bsample-kind\x03\0\x08\x04\
 \0\x0csubscription\x03\x01\x01r\x01\x04modes\x04\0\x13query-consolidation\x03\0\x0b\
-\x01p}\x01kw\x01k\x07\x01k\x0d\x01r\x06\x08key-exprs\x07payload\x0d\x08encodings\
-\x0ctimestamp-ns\x0e\x0bsource-info\x0f\x0aattachment\x10\x04\0\x05reply\x03\0\x11\
-\x01r\x03\x07payload\x0d\x08encodings\x07messages\x04\0\x09reply-err\x03\0\x13\x01\
-q\x02\x02ok\x01\x12\0\x03err\x01\x14\0\x04\0\x0creply-result\x03\0\x15\x04\0\x05\
-query\x03\x01\x04\0\x09queryable\x03\x01\x04\0\x0creply-stream\x03\x01\x04\0\x11\
-matching-listener\x03\x01\x04\0\x07querier\x03\x01\x04\0\x10liveliness-token\x03\
-\x01\x04\0\x09publisher\x03\x01\x01r\x05\x0aqueue-fullw\x0bface-closedw\x12unkno\
-wn-subscriberw\x07timeoutw\x05otherw\x04\0\x0fdrops-by-reason\x03\0\x1e\x01r\x02\
-\x03zids\x05countw\x04\0\x19drops-by-subscriber-entry\x03\0\x20\x01p!\x01r\x0a\x0a\
-total-putsw\x0aput-errorsw\x15last-put-timestamp-ns\x0e\x07droppedw\x10subscribe\
-r-dropsw\x0fdrops-by-reason\x1f\x13drops-by-subscriber\"\x1bdrops-by-subscriber-\
-evictedw\x0breset-epochw\x17drops-by-subscriber-capw\x04\0\x09put-stats\x03\0#\x01\
-q\x03\x05block\0\0\x04drop\0\0\x0bblock-first\x01y\0\x04\0\x12congestion-control\
-\x03\0%\x01m\x03\x0dsession-local\x06remote\x03any\x04\0\x08locality\x03\0'\x01m\
-\x03\x0dbest-matching\x03all\x0call-complete\x04\0\x0cquery-target\x03\0)\x01r\x02\
-\x05ntp64w\x03zids\x04\0\x09timestamp\x03\0+\x01ps\x01r\x03\x03zids\x07routers-\x05\
-peers-\x04\0\x0csession-info\x03\0.\x01m\x07\x09real-time\x10interactive-high\x0f\
-interactive-low\x09data-high\x04data\x08data-low\x0abackground\x04\0\x08priority\
-\x03\00\x01r\x0a\x08key-exprs\x04kind\x09\x07payload\x0d\x08encodings\x0ctimesta\
-mp-ns\x0e\x0bsource-info\x0f\x0aattachment\x10\x07express\x7f\x08priority1\x12co\
-ngestion-control&\x04\0\x06sample\x03\02\x01m\x02\x0bbest-effort\x08reliable\x04\
-\0\x0breliability\x03\04\x04\0\x07session\x03\x01\x01h\x0a\x01k3\x01@\x01\x04sel\
-f7\08\x04\0\x20[method]subscription.next-sample\x019\x01p3\x01@\x02\x04self7\x09\
-max-county\0:\x04\0&[method]subscription.next-sample-batch\x01;\x01@\x01\x04self\
-7\x01\0\x04\0\x1a[method]subscription.close\x01<\x01h\x17\x01@\x01\x04self=\0s\x04\
-\0\x16[method]query.key-expr\x01>\x04\0\x18[method]query.parameters\x01>\x01@\x01\
-\x04self=\0\x10\x04\0\x15[method]query.payload\x01?\x01ks\x01@\x01\x04self=\0\xc0\
-\0\x04\0\x16[method]query.encoding\x01A\x01j\0\x01\x05\x01@\x04\x04self=\x08key-\
-exprs\x07payload\x0d\x08encodings\0\xc2\0\x04\0\x13[method]query.reply\x01C\x01k\
-\x7f\x01k,\x01@\x07\x04self=\x08key-exprs\x07payload\x0d\x08encoding\xc0\0\x0aat\
-tachment\x10\x07express\xc4\0\x09timestamp\xc5\0\0\xc2\0\x04\0\x20[method]query.\
-reply-with-options\x01F\x01@\x03\x04self=\x08key-exprs\x0aattachment\x10\0\xc2\0\
-\x04\0\x17[method]query.reply-del\x01G\x01@\x02\x04self=\x07messages\0\xc2\0\x04\
-\0\x19[method]query.reply-error\x01H\x01@\x03\x04self=\x07messages\x08encoding\xc0\
-\0\0\xc2\0\x04\0'[method]query.reply-error-with-encoding\x01I\x01@\x01\x04self=\x01\
-\0\x04\0\x14[method]query.finish\x01J\x01h\x18\x01i\x17\x01k\xcc\0\x01@\x01\x04s\
-elf\xcb\0\0\xcd\0\x04\0\x1c[method]queryable.next-query\x01N\x01@\x01\x04self\xcb\
-\0\x01\0\x04\0\x17[method]queryable.close\x01O\x01h\x19\x01k\x16\x01@\x01\x04sel\
-f\xd0\0\0\xd1\0\x04\0\x1f[method]reply-stream.next-reply\x01R\x01@\x01\x04self\xd0\
-\0\x01\0\x04\0\x1a[method]reply-stream.close\x01S\x01h\x1a\x01@\x01\x04self\xd4\0\
-\0\xc4\0\x04\0%[method]matching-listener.next-status\x01U\x01@\x01\x04self\xd4\0\
-\x01\0\x04\0#[method]matching-listener.undeclare\x01V\x01h\x1b\x01@\x01\x04self\xd7\
-\0\0s\x04\0\x18[method]querier.key-expr\x01X\x04\0\x12[method]querier.id\x01X\x01\
-i\x19\x01j\x01\xd9\0\x01\x05\x01@\x02\x04self\xd7\0\x07payload\x10\0\xda\0\x04\0\
-\x13[method]querier.get\x01[\x01j\x01\x7f\x01\x05\x01@\x01\x04self\xd7\0\0\xdc\0\
-\x04\0\x1f[method]querier.matching-status\x01]\x01i\x1a\x01j\x01\xde\0\x01\x05\x01\
-@\x01\x04self\xd7\0\0\xdf\0\x04\0)[method]querier.declare-matching-listener\x01`\
-\x01@\x01\x04self\xd7\0\x01\0\x04\0\x19[method]querier.undeclare\x01a\x01h\x1c\x01\
-@\x01\x04self\xe2\0\x01\0\x04\0\"[method]liveliness-token.undeclare\x01c\x01h\x1d\
-\x01@\x01\x04self\xe4\0\0s\x04\0\x1a[method]publisher.key-expr\x01e\x04\0\x14[me\
-thod]publisher.id\x01e\x01@\x02\x04self\xe4\0\x07payload\x0d\0\xc2\0\x04\0\x15[m\
-ethod]publisher.put\x01f\x01@\x04\x04self\xe4\0\x07payload\x0d\x0aattachment\x10\
-\x08encoding\xc0\0\0\xc2\0\x04\0\"[method]publisher.put-with-options\x01g\x01@\x01\
-\x04self\xe4\0\0\xc2\0\x04\0\x18[method]publisher.delete\x01h\x01@\x02\x04self\xe4\
-\0\x0aattachment\x10\0\xc2\0\x04\0%[method]publisher.delete-with-options\x01i\x01\
-@\x01\x04self\xe4\0\0\xdc\0\x04\0![method]publisher.matching-status\x01j\x01@\x01\
-\x04self\xe4\0\0\xdf\0\x04\0+[method]publisher.declare-matching-listener\x01k\x01\
-@\x01\x04self\xe4\0\x01\0\x04\0\x1b[method]publisher.undeclare\x01l\x01h6\x01@\x03\
-\x04self\xed\0\x08key-exprs\x07payload\x0d\0\xc2\0\x04\0\x13[method]session.put\x01\
-n\x01j\x01,\x01\x05\x01@\x01\x04self\xed\0\0\xef\0\x04\0\x1d[method]session.new-\
-timestamp\x01p\x01j\x01s\x01\x05\x01@\x01\x04self\xed\0\0\xf1\0\x04\0\x13[method\
-]session.zid\x01r\x01@\x01\x04self\xed\0\0\x7f\x04\0\x19[method]session.is-close\
-d\x01s\x01@\x02\x04self\xed\0\x08key-exprs\0\xf1\0\x04\0\x1f[method]session.decl\
-are-keyexpr\x01t\x01@\x02\x04self\xed\0\x03keys\0\xf1\0\x04\0\x1a[method]session\
-.get-config\x01u\x01j\x01/\x01\x05\x01@\x01\x04self\xed\0\0\xf6\0\x04\0\x14[meth\
-od]session.info\x01w\x01@\x02\x04self\xed\0\x08key-exprs\0\xc2\0\x04\0\x16[metho\
-d]session.delete\x01x\x01k&\x01k1\x01k5\x01@\x09\x04self\xed\0\x08key-exprs\x07p\
-ayload\x0d\x12congestion-control\xf9\0\x0aattachment\x10\x08priority\xfa\0\x0bre\
-liability\xfb\0\x07express\xc4\0\x08encoding\xc0\0\0\xc2\0\x04\0\x20[method]sess\
-ion.put-with-options\x01|\x01@\x01\x04self\xed\0\0$\x04\0\x19[method]session.put\
--stats\x01}\x01@\x01\x04self\xed\0\0\xc2\0\x04\0\x1f[method]session.reset-put-st\
-ats\x01~\x01@\x02\x04self\xed\0\x05epochw\0\xc2\0\x04\0([method]session.reset-pu\
-t-stats-at-epoch\x01\x7f\x01i\x0a\x01j\x01\x80\x01\x01\x05\x01@\x02\x04self\xed\0\
-\x08key-exprs\0\x81\x01\x04\0\x19[method]session.subscribe\x01\x82\x01\x01k(\x01\
-@\x03\x04self\xed\0\x08key-exprs\x0eallowed-origin\x83\x01\0\x81\x01\x04\0&[meth\
-od]session.subscribe-with-options\x01\x84\x01\x01i\x18\x01j\x01\x85\x01\x01\x05\x01\
-@\x02\x04self\xed\0\x08key-exprs\0\x86\x01\x04\0![method]session.declare-queryab\
-le\x01\x87\x01\x01@\x04\x04self\xed\0\x08key-exprs\x08complete\xc4\0\x0eallowed-\
-origin\x83\x01\0\x86\x01\x04\0.[method]session.declare-queryable-with-options\x01\
-\x88\x01\x01k*\x01k\x0c\x01i\x1b\x01j\x01\x8b\x01\x01\x05\x01@\x09\x04self\xed\0\
-\x08key-exprs\x06target\x89\x01\x0dconsolidation\x8a\x01\x0atimeout-ms\x0e\x12co\
-ngestion-control\xf9\0\x08priority\xfa\0\x07express\xc4\0\x13allowed-destination\
-\x83\x01\0\x8c\x01\x04\0\x1f[method]session.declare-querier\x01\x8d\x01\x01i\x1c\
-\x01j\x01\x8e\x01\x01\x05\x01@\x02\x04self\xed\0\x08key-exprs\0\x8f\x01\x04\0([m\
-ethod]session.liveliness-declare-token\x01\x90\x01\x04\0-[method]session.livelin\
-ess-declare-subscriber\x01\x82\x01\x01@\x03\x04self\xed\0\x08key-exprs\x0atimeou\
-t-ms\x0e\0\xda\0\x04\0\x1e[method]session.liveliness-get\x01\x91\x01\x01i\x1d\x01\
-j\x01\x92\x01\x01\x05\x01@\x02\x04self\xed\0\x08key-exprs\0\x93\x01\x04\0![metho\
-d]session.declare-publisher\x01\x94\x01\x01@\x08\x04self\xed\0\x08key-exprs\x12c\
-ongestion-control\xf9\0\x08priority\xfa\0\x0breliability\xfb\0\x07express\xc4\0\x08\
-encoding\xc0\0\x13allowed-destination\x83\x01\0\x93\x01\x04\0.[method]session.de\
-clare-publisher-with-options\x01\x95\x01\x01@\x04\x04self\xed\0\x08selectors\x07\
-payload\x10\x0dconsolidation\x0c\0\xda\0\x04\0\x13[method]session.get\x01\x96\x01\
-\x01@\x0c\x04self\xed\0\x08selectors\x07payload\x10\x0dconsolidation\x0c\x06targ\
-et\x89\x01\x0atimeout-ms\x0e\x0aattachment\x10\x08priority\xfa\0\x12congestion-c\
-ontrol\xf9\0\x07express\xc4\0\x08encoding\xc0\0\x13allowed-destination\x83\x01\0\
-\xda\0\x04\0\x20[method]session.get-with-options\x01\x97\x01\x04\0\x15[method]se\
-ssion.close\x01~\x01@\x02\x04self\xed\0\x0atimeout-msy\0\xc2\0\x04\0\x1b[method]\
-session.close-async\x01\x98\x01\x01@\x02\x04self\xed\0\x07park-msy\0\xc2\0\x04\0\
-\x14[method]session.pump\x01\x99\x01\x01@\x02\x04self\xed\0\x0cconfig-json5s\0\xc2\
-\0\x04\0\x1d[method]session.update-config\x01\x9a\x01\x01i6\x01j\x01\x9b\x01\x01\
-\x05\x01@\x01\x0cconfig-json5s\0\x9c\x01\x04\0\x04open\x01\x9d\x01\x01@\0\0s\x04\
-\0\x11zenoh-git-version\x01\x9e\x01\x04\0\x0ezenoh-features\x01\x9e\x01\x01@\x01\
-\x03keys\0\x7f\x04\0\x10keyexpr-is-valid\x01\x9f\x01\x01@\x01\x03keys\0\xf1\0\x04\
-\0\x10keyexpr-canonize\x01\xa0\x01\x01@\x02\x01as\x01bs\0\x7f\x04\0\x12keyexpr-i\
-ntersects\x01\xa1\x01\x04\0\x10keyexpr-includes\x01\xa1\x01\x04\0\x1bzenoh:runti\
-me/session@0.1.0\x05\x04\x04\0%zenoh:runtime/session-component@0.1.0\x04\0\x0b\x17\
-\x01\0\x11session-component\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dw\
-it-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+\x01p}\x01r\x03\x07payload\x0d\x08encodings\x07messages\x04\0\x09reply-err\x03\0\
+\x0e\x04\0\x05query\x03\x01\x04\0\x09queryable\x03\x01\x04\0\x0creply-stream\x03\
+\x01\x04\0\x11matching-listener\x03\x01\x04\0\x07querier\x03\x01\x04\0\x10liveli\
+ness-token\x03\x01\x04\0\x09publisher\x03\x01\x01r\x05\x0aqueue-fullw\x0bface-cl\
+osedw\x12unknown-subscriberw\x07timeoutw\x05otherw\x04\0\x0fdrops-by-reason\x03\0\
+\x17\x01r\x02\x03zids\x05countw\x04\0\x19drops-by-subscriber-entry\x03\0\x19\x01\
+kw\x01p\x1a\x01r\x0a\x0atotal-putsw\x0aput-errorsw\x15last-put-timestamp-ns\x1b\x07\
+droppedw\x10subscriber-dropsw\x0fdrops-by-reason\x18\x13drops-by-subscriber\x1c\x1b\
+drops-by-subscriber-evictedw\x0breset-epochw\x17drops-by-subscriber-capw\x04\0\x09\
+put-stats\x03\0\x1d\x01q\x03\x05block\0\0\x04drop\0\0\x0bblock-first\x01y\0\x04\0\
+\x12congestion-control\x03\0\x1f\x01m\x03\x0dsession-local\x06remote\x03any\x04\0\
+\x08locality\x03\0!\x01m\x03\x0dbest-matching\x03all\x0call-complete\x04\0\x0cqu\
+ery-target\x03\0#\x01r\x02\x05ntp64w\x03zids\x04\0\x09timestamp\x03\0%\x01ps\x01\
+r\x03\x03zids\x07routers'\x05peers'\x04\0\x0csession-info\x03\0(\x01m\x07\x09rea\
+l-time\x10interactive-high\x0finteractive-low\x09data-high\x04data\x08data-low\x0a\
+background\x04\0\x08priority\x03\0*\x01k\x07\x01k\x0d\x01r\x0a\x08key-exprs\x04k\
+ind\x09\x07payload\x0d\x08encodings\x0ctimestamp-ns\x1b\x0bsource-info,\x0aattac\
+hment-\x07express\x7f\x08priority+\x12congestion-control\x20\x04\0\x06sample\x03\
+\0.\x01q\x02\x02ok\x01/\0\x03err\x01\x0f\0\x04\0\x0creply-result\x03\00\x01m\x02\
+\x0bbest-effort\x08reliable\x04\0\x0breliability\x03\02\x04\0\x07session\x03\x01\
+\x01h\x0a\x01k/\x01@\x01\x04self5\06\x04\0\x20[method]subscription.next-sample\x01\
+7\x01p/\x01@\x02\x04self5\x09max-county\08\x04\0&[method]subscription.next-sampl\
+e-batch\x019\x01@\x01\x04self5\x01\0\x04\0\x1a[method]subscription.close\x01:\x01\
+h\x10\x01@\x01\x04self;\0s\x04\0\x16[method]query.key-expr\x01<\x04\0\x18[method\
+]query.parameters\x01<\x01@\x01\x04self;\0-\x04\0\x15[method]query.payload\x01=\x01\
+ks\x01@\x01\x04self;\0>\x04\0\x16[method]query.encoding\x01?\x01j\0\x01\x05\x01@\
+\x04\x04self;\x08key-exprs\x07payload\x0d\x08encodings\0\xc0\0\x04\0\x13[method]\
+query.reply\x01A\x01k\x7f\x01k&\x01@\x07\x04self;\x08key-exprs\x07payload\x0d\x08\
+encoding>\x0aattachment-\x07express\xc2\0\x09timestamp\xc3\0\0\xc0\0\x04\0\x20[m\
+ethod]query.reply-with-options\x01D\x01@\x03\x04self;\x08key-exprs\x0aattachment\
+-\0\xc0\0\x04\0\x17[method]query.reply-del\x01E\x01@\x02\x04self;\x07messages\0\xc0\
+\0\x04\0\x19[method]query.reply-error\x01F\x01@\x03\x04self;\x07messages\x08enco\
+ding>\0\xc0\0\x04\0'[method]query.reply-error-with-encoding\x01G\x01@\x01\x04sel\
+f;\x01\0\x04\0\x14[method]query.finish\x01H\x01h\x11\x01i\x10\x01k\xca\0\x01@\x01\
+\x04self\xc9\0\0\xcb\0\x04\0\x1c[method]queryable.next-query\x01L\x01@\x01\x04se\
+lf\xc9\0\x01\0\x04\0\x17[method]queryable.close\x01M\x01h\x12\x01k1\x01@\x01\x04\
+self\xce\0\0\xcf\0\x04\0\x1f[method]reply-stream.next-reply\x01P\x01@\x01\x04sel\
+f\xce\0\x01\0\x04\0\x1a[method]reply-stream.close\x01Q\x01h\x13\x01@\x01\x04self\
+\xd2\0\0\xc2\0\x04\0%[method]matching-listener.next-status\x01S\x01@\x01\x04self\
+\xd2\0\x01\0\x04\0#[method]matching-listener.undeclare\x01T\x01h\x14\x01@\x01\x04\
+self\xd5\0\0s\x04\0\x18[method]querier.key-expr\x01V\x04\0\x12[method]querier.id\
+\x01V\x01i\x12\x01j\x01\xd7\0\x01\x05\x01@\x02\x04self\xd5\0\x07payload-\0\xd8\0\
+\x04\0\x13[method]querier.get\x01Y\x01j\x01\x7f\x01\x05\x01@\x01\x04self\xd5\0\0\
+\xda\0\x04\0\x1f[method]querier.matching-status\x01[\x01i\x13\x01j\x01\xdc\0\x01\
+\x05\x01@\x01\x04self\xd5\0\0\xdd\0\x04\0)[method]querier.declare-matching-liste\
+ner\x01^\x01@\x01\x04self\xd5\0\x01\0\x04\0\x19[method]querier.undeclare\x01_\x01\
+h\x15\x01@\x01\x04self\xe0\0\x01\0\x04\0\"[method]liveliness-token.undeclare\x01\
+a\x01h\x16\x01@\x01\x04self\xe2\0\0s\x04\0\x1a[method]publisher.key-expr\x01c\x04\
+\0\x14[method]publisher.id\x01c\x01@\x02\x04self\xe2\0\x07payload\x0d\0\xc0\0\x04\
+\0\x15[method]publisher.put\x01d\x01@\x04\x04self\xe2\0\x07payload\x0d\x0aattach\
+ment-\x08encoding>\0\xc0\0\x04\0\"[method]publisher.put-with-options\x01e\x01@\x01\
+\x04self\xe2\0\0\xc0\0\x04\0\x18[method]publisher.delete\x01f\x01@\x02\x04self\xe2\
+\0\x0aattachment-\0\xc0\0\x04\0%[method]publisher.delete-with-options\x01g\x01@\x01\
+\x04self\xe2\0\0\xda\0\x04\0![method]publisher.matching-status\x01h\x01@\x01\x04\
+self\xe2\0\0\xdd\0\x04\0+[method]publisher.declare-matching-listener\x01i\x01@\x01\
+\x04self\xe2\0\x01\0\x04\0\x1b[method]publisher.undeclare\x01j\x01h4\x01@\x03\x04\
+self\xeb\0\x08key-exprs\x07payload\x0d\0\xc0\0\x04\0\x13[method]session.put\x01l\
+\x01j\x01&\x01\x05\x01@\x01\x04self\xeb\0\0\xed\0\x04\0\x1d[method]session.new-t\
+imestamp\x01n\x01j\x01s\x01\x05\x01@\x01\x04self\xeb\0\0\xef\0\x04\0\x13[method]\
+session.zid\x01p\x01@\x01\x04self\xeb\0\0\x7f\x04\0\x19[method]session.is-closed\
+\x01q\x01@\x02\x04self\xeb\0\x08key-exprs\0\xef\0\x04\0\x1f[method]session.decla\
+re-keyexpr\x01r\x01@\x02\x04self\xeb\0\x03keys\0\xef\0\x04\0\x1a[method]session.\
+get-config\x01s\x01j\x01)\x01\x05\x01@\x01\x04self\xeb\0\0\xf4\0\x04\0\x14[metho\
+d]session.info\x01u\x01@\x02\x04self\xeb\0\x08key-exprs\0\xc0\0\x04\0\x16[method\
+]session.delete\x01v\x01k\x20\x01k+\x01k3\x01@\x09\x04self\xeb\0\x08key-exprs\x07\
+payload\x0d\x12congestion-control\xf7\0\x0aattachment-\x08priority\xf8\0\x0breli\
+ability\xf9\0\x07express\xc2\0\x08encoding>\0\xc0\0\x04\0\x20[method]session.put\
+-with-options\x01z\x01@\x01\x04self\xeb\0\0\x1e\x04\0\x19[method]session.put-sta\
+ts\x01{\x01@\x01\x04self\xeb\0\0\xc0\0\x04\0\x1f[method]session.reset-put-stats\x01\
+|\x01@\x02\x04self\xeb\0\x05epochw\0\xc0\0\x04\0([method]session.reset-put-stats\
+-at-epoch\x01}\x01i\x0a\x01j\x01\xfe\0\x01\x05\x01@\x02\x04self\xeb\0\x08key-exp\
+rs\0\xff\0\x04\0\x19[method]session.subscribe\x01\x80\x01\x01k\"\x01@\x03\x04sel\
+f\xeb\0\x08key-exprs\x0eallowed-origin\x81\x01\0\xff\0\x04\0&[method]session.sub\
+scribe-with-options\x01\x82\x01\x01i\x11\x01j\x01\x83\x01\x01\x05\x01@\x02\x04se\
+lf\xeb\0\x08key-exprs\0\x84\x01\x04\0![method]session.declare-queryable\x01\x85\x01\
+\x01@\x04\x04self\xeb\0\x08key-exprs\x08complete\xc2\0\x0eallowed-origin\x81\x01\
+\0\x84\x01\x04\0.[method]session.declare-queryable-with-options\x01\x86\x01\x01k\
+$\x01k\x0c\x01i\x14\x01j\x01\x89\x01\x01\x05\x01@\x09\x04self\xeb\0\x08key-exprs\
+\x06target\x87\x01\x0dconsolidation\x88\x01\x0atimeout-ms\x1b\x12congestion-cont\
+rol\xf7\0\x08priority\xf8\0\x07express\xc2\0\x13allowed-destination\x81\x01\0\x8a\
+\x01\x04\0\x1f[method]session.declare-querier\x01\x8b\x01\x01i\x15\x01j\x01\x8c\x01\
+\x01\x05\x01@\x02\x04self\xeb\0\x08key-exprs\0\x8d\x01\x04\0([method]session.liv\
+eliness-declare-token\x01\x8e\x01\x04\0-[method]session.liveliness-declare-subsc\
+riber\x01\x80\x01\x01@\x03\x04self\xeb\0\x08key-exprs\x0atimeout-ms\x1b\0\xd8\0\x04\
+\0\x1e[method]session.liveliness-get\x01\x8f\x01\x01i\x16\x01j\x01\x90\x01\x01\x05\
+\x01@\x02\x04self\xeb\0\x08key-exprs\0\x91\x01\x04\0![method]session.declare-pub\
+lisher\x01\x92\x01\x01@\x08\x04self\xeb\0\x08key-exprs\x12congestion-control\xf7\
+\0\x08priority\xf8\0\x0breliability\xf9\0\x07express\xc2\0\x08encoding>\x13allow\
+ed-destination\x81\x01\0\x91\x01\x04\0.[method]session.declare-publisher-with-op\
+tions\x01\x93\x01\x01@\x04\x04self\xeb\0\x08selectors\x07payload-\x0dconsolidati\
+on\x0c\0\xd8\0\x04\0\x13[method]session.get\x01\x94\x01\x01@\x0c\x04self\xeb\0\x08\
+selectors\x07payload-\x0dconsolidation\x0c\x06target\x87\x01\x0atimeout-ms\x1b\x0a\
+attachment-\x08priority\xf8\0\x12congestion-control\xf7\0\x07express\xc2\0\x08en\
+coding>\x13allowed-destination\x81\x01\0\xd8\0\x04\0\x20[method]session.get-with\
+-options\x01\x95\x01\x04\0\x15[method]session.close\x01|\x01@\x02\x04self\xeb\0\x0a\
+timeout-msy\0\xc0\0\x04\0\x1b[method]session.close-async\x01\x96\x01\x01@\x02\x04\
+self\xeb\0\x07park-msy\0\xc0\0\x04\0\x14[method]session.pump\x01\x97\x01\x01@\x02\
+\x04self\xeb\0\x0cconfig-json5s\0\xc0\0\x04\0\x1d[method]session.update-config\x01\
+\x98\x01\x01i4\x01j\x01\x99\x01\x01\x05\x01@\x01\x0cconfig-json5s\0\x9a\x01\x04\0\
+\x04open\x01\x9b\x01\x01@\0\0s\x04\0\x11zenoh-git-version\x01\x9c\x01\x04\0\x0ez\
+enoh-features\x01\x9c\x01\x01@\x01\x03keys\0\x7f\x04\0\x10keyexpr-is-valid\x01\x9d\
+\x01\x01@\x01\x03keys\0\xef\0\x04\0\x10keyexpr-canonize\x01\x9e\x01\x01@\x02\x01\
+as\x01bs\0\x7f\x04\0\x12keyexpr-intersects\x01\x9f\x01\x04\0\x10keyexpr-includes\
+\x01\x9f\x01\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%zenoh:runtime/se\
+ssion-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\0\0\0G\x09pro\
+ducers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x06\
+0.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

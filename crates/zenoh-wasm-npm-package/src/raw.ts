@@ -573,7 +573,12 @@ export interface RawReplyErr {
 }
 
 /** Raw jco-side reply-result variant. Exactly one of the two tags.
- * Milestone 58 — `err` widened from bare `string` to `RawReplyErr`. */
+ * Milestone 58 — `err` widened from bare `string` to `RawReplyErr`.
+ * Milestone 75 — `ok` now carries `RawSample` directly. Was previously
+ * a distinct `reply` record duplicating every field of `sample` (plus
+ * M46's `attachment`); the collapse eliminates the duplication and
+ * lets subscribers on the reply stream use the same helpers as
+ * subscribers on `Subscription.nextSample`. */
 export type RawReplyResult =
     | { tag: 'ok'; val: RawSample }
     | { tag: 'err'; val: RawReplyErr };

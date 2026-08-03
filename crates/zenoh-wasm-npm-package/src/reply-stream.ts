@@ -22,6 +22,13 @@
 // Milestone 58 — `err` is a full `ReplyErr` record carrying payload +
 // encoding + UTF-8-decoded `message`. Previous versions exposed only
 // the message string.
+//
+// Milestone 75 — `ok` IS a `Sample` at the WIT boundary now (the
+// duplicate `record reply` collapsed into `sample`). The wrapper's
+// `Reply.ok?: Sample` field already had this shape; the M75 change
+// aligns the underlying wasm ABI so raw callers of `next-reply` see a
+// full sample with `kind` / `express` / `priority` / `congestion-
+// control` populated as well.
 
 import type { RawReplyResult, RawReplyStream } from './raw.js';
 import type { Sample } from './sample.js';

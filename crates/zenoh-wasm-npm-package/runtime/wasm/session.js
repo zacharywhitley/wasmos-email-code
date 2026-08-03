@@ -6692,52 +6692,66 @@ ReplyStream.prototype.nextReply = async function nextReply() {
   const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodReplyStreamNextReply');
   const ret = await session010MethodReplyStreamNextReply(handle0);
   endCurrentTask(4);
-  let variant14;
+  let variant18;
   switch (dataView(memory1).getUint8(ret + 0, true)) {
     case 0: {
-      variant14 = undefined;
+      variant18 = undefined;
       break;
     }
     case 1: {
-      let variant13;
+      let variant17;
       switch (dataView(memory1).getUint8(ret + 8, true)) {
         case 0: {
           var ptr2 = dataView(memory1).getUint32(ret + 16, true);
           var len2 = dataView(memory1).getUint32(ret + 20, true);
           var result2 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr2, len2));
-          var ptr3 = dataView(memory1).getUint32(ret + 24, true);
-          var len3 = dataView(memory1).getUint32(ret + 28, true);
-          var result3 = new Uint8Array(memory1.buffer.slice(ptr3, ptr3 + len3 * 1));
-          var ptr4 = dataView(memory1).getUint32(ret + 32, true);
-          var len4 = dataView(memory1).getUint32(ret + 36, true);
-          var result4 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr4, len4));
-          let variant5;
-          switch (dataView(memory1).getUint8(ret + 40, true)) {
+          let enum3;
+          switch (dataView(memory1).getUint8(ret + 24, true)) {
             case 0: {
-              variant5 = undefined;
+              enum3 = 'put';
               break;
             }
             case 1: {
-              variant5 = BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 48, true));
+              enum3 = 'delete';
+              break;
+            }
+            default: {
+              throw new TypeError('invalid discriminant specified for SampleKind');
+            }
+          }
+          var ptr4 = dataView(memory1).getUint32(ret + 28, true);
+          var len4 = dataView(memory1).getUint32(ret + 32, true);
+          var result4 = new Uint8Array(memory1.buffer.slice(ptr4, ptr4 + len4 * 1));
+          var ptr5 = dataView(memory1).getUint32(ret + 36, true);
+          var len5 = dataView(memory1).getUint32(ret + 40, true);
+          var result5 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr5, len5));
+          let variant6;
+          switch (dataView(memory1).getUint8(ret + 48, true)) {
+            case 0: {
+              variant6 = undefined;
+              break;
+            }
+            case 1: {
+              variant6 = BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 56, true));
               break;
             }
             default: {
               throw new TypeError('invalid variant discriminant for option');
             }
           }
-          let variant7;
-          switch (dataView(memory1).getUint8(ret + 56, true)) {
+          let variant8;
+          switch (dataView(memory1).getUint8(ret + 64, true)) {
             case 0: {
-              variant7 = undefined;
+              variant8 = undefined;
               break;
             }
             case 1: {
-              var ptr6 = dataView(memory1).getUint32(ret + 64, true);
-              var len6 = dataView(memory1).getUint32(ret + 68, true);
-              var result6 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr6, len6));
-              variant7 = {
-                sourceId: result6,
-                sourceSn: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 72, true)),
+              var ptr7 = dataView(memory1).getUint32(ret + 72, true);
+              var len7 = dataView(memory1).getUint32(ret + 76, true);
+              var result7 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr7, len7));
+              variant8 = {
+                sourceId: result7,
+                sourceSn: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 80, true)),
               };
               break;
             }
@@ -6745,52 +6759,116 @@ ReplyStream.prototype.nextReply = async function nextReply() {
               throw new TypeError('invalid variant discriminant for option');
             }
           }
-          let variant9;
-          switch (dataView(memory1).getUint8(ret + 80, true)) {
+          let variant10;
+          switch (dataView(memory1).getUint8(ret + 88, true)) {
             case 0: {
-              variant9 = undefined;
+              variant10 = undefined;
               break;
             }
             case 1: {
-              var ptr8 = dataView(memory1).getUint32(ret + 84, true);
-              var len8 = dataView(memory1).getUint32(ret + 88, true);
-              var result8 = new Uint8Array(memory1.buffer.slice(ptr8, ptr8 + len8 * 1));
-              variant9 = result8;
+              var ptr9 = dataView(memory1).getUint32(ret + 92, true);
+              var len9 = dataView(memory1).getUint32(ret + 96, true);
+              var result9 = new Uint8Array(memory1.buffer.slice(ptr9, ptr9 + len9 * 1));
+              variant10 = result9;
               break;
             }
             default: {
               throw new TypeError('invalid variant discriminant for option');
             }
           }
-          variant13= {
+          var bool11 = dataView(memory1).getUint8(ret + 100, true);
+          let enum12;
+          switch (dataView(memory1).getUint8(ret + 101, true)) {
+            case 0: {
+              enum12 = 'real-time';
+              break;
+            }
+            case 1: {
+              enum12 = 'interactive-high';
+              break;
+            }
+            case 2: {
+              enum12 = 'interactive-low';
+              break;
+            }
+            case 3: {
+              enum12 = 'data-high';
+              break;
+            }
+            case 4: {
+              enum12 = 'data';
+              break;
+            }
+            case 5: {
+              enum12 = 'data-low';
+              break;
+            }
+            case 6: {
+              enum12 = 'background';
+              break;
+            }
+            default: {
+              throw new TypeError('invalid discriminant specified for Priority');
+            }
+          }
+          let variant13;
+          switch (dataView(memory1).getUint8(ret + 104, true)) {
+            case 0: {
+              variant13= {
+                tag: 'block',
+              };
+              break;
+            }
+            case 1: {
+              variant13= {
+                tag: 'drop',
+              };
+              break;
+            }
+            case 2: {
+              variant13= {
+                tag: 'block-first',
+                val: dataView(memory1).getInt32(ret + 108, true) >>> 0
+              };
+              break;
+            }
+            default: {
+              throw new TypeError('invalid variant discriminant for CongestionControl');
+            }
+          }
+          variant17= {
             tag: 'ok',
             val: {
               keyExpr: result2,
-              payload: result3,
-              encoding: result4,
-              timestampNs: variant5,
-              sourceInfo: variant7,
-              attachment: variant9,
+              kind: enum3,
+              payload: result4,
+              encoding: result5,
+              timestampNs: variant6,
+              sourceInfo: variant8,
+              attachment: variant10,
+              express: bool11 == 0 ? false : (bool11 == 1 ? true : throwInvalidBool()),
+              priority: enum12,
+              congestionControl: variant13,
             }
           };
           break;
         }
         case 1: {
-          var ptr10 = dataView(memory1).getUint32(ret + 16, true);
-          var len10 = dataView(memory1).getUint32(ret + 20, true);
-          var result10 = new Uint8Array(memory1.buffer.slice(ptr10, ptr10 + len10 * 1));
-          var ptr11 = dataView(memory1).getUint32(ret + 24, true);
-          var len11 = dataView(memory1).getUint32(ret + 28, true);
-          var result11 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr11, len11));
-          var ptr12 = dataView(memory1).getUint32(ret + 32, true);
-          var len12 = dataView(memory1).getUint32(ret + 36, true);
-          var result12 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr12, len12));
-          variant13= {
+          var ptr14 = dataView(memory1).getUint32(ret + 16, true);
+          var len14 = dataView(memory1).getUint32(ret + 20, true);
+          var result14 = new Uint8Array(memory1.buffer.slice(ptr14, ptr14 + len14 * 1));
+          var ptr15 = dataView(memory1).getUint32(ret + 24, true);
+          var len15 = dataView(memory1).getUint32(ret + 28, true);
+          var result15 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr15, len15));
+          var ptr16 = dataView(memory1).getUint32(ret + 32, true);
+          var len16 = dataView(memory1).getUint32(ret + 36, true);
+          var result16 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr16, len16));
+          variant17= {
             tag: 'err',
             val: {
-              payload: result10,
-              encoding: result11,
-              message: result12,
+              payload: result14,
+              encoding: result15,
+              message: result16,
             }
           };
           break;
@@ -6799,7 +6877,7 @@ ReplyStream.prototype.nextReply = async function nextReply() {
           throw new TypeError('invalid variant discriminant for ReplyResult');
         }
       }
-      variant14 = variant13;
+      variant18 = variant17;
       break;
     }
     default: {
@@ -6812,7 +6890,7 @@ ReplyStream.prototype.nextReply = async function nextReply() {
     async: false,
     postReturn: true
   });
-  const retCopy = variant14;
+  const retCopy = variant18;
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
