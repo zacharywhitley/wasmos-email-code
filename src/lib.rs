@@ -25,10 +25,10 @@
 // Silence deprecation warnings from wasmos-runtime's OWN internal
 // uses of the deprecated low-level items — bootstrap.rs +
 // wasip2_host.rs + configuration.rs + host_kv.rs + continuity.rs +
-// http_streaming.rs + zerofs.rs + boot.rs all still touch HostState
-// / caps / etc. as implementation detail. External callers still
-// see the warnings normally; this attribute only affects the
-// current crate.
+// http_streaming.rs + zerofs.rs + boot.rs + host_invocation.rs all
+// still touch HostState / caps / etc. as implementation detail.
+// External callers still see the warnings normally; this attribute
+// only affects the current crate.
 #![allow(deprecated)]
 
 use wasmtime::component::{HasData, Linker, Resource, ResourceTable};
@@ -76,6 +76,15 @@ pub mod zerofs;
 /// via [`caps::host_kv`]; the store lives on
 /// [`HostState::host_kv`].
 pub mod host_kv;
+
+/// ADR-0018 runtime-attested per-invocation surfaces
+/// (`wasmos:host/invocation-context@0.1.0` +
+/// `wasmos:host/audit-scope@0.1.0`). Registered on the linker via
+/// [`caps::host_invocation`]; the ambient scope lives on
+/// [`HostState::invocation_scope`] and is bound by the runtime
+/// before every wasm-guest export invocation (see
+/// [`host_invocation::InvocationScopeGuard`] for the RAII shape).
+pub mod host_invocation;
 
 /// Layer-2 continuity surface — host impls of
 /// `wasmos:continuity/substrate` and `wasmos:continuity/kv`. Backed
@@ -693,6 +702,16 @@ pub struct HostState {
     /// [`HostState::with_preopens`]; the fd table starts empty and
     /// grows on `fs-open` calls. See [`wasip2_host::Wasip2FsCtx`].
     pub wasip2_fs: wasip2_host::Wasip2FsCtx,
+    /// ADR-0018 ambient invocation scope. Bound by the runtime
+    /// before invoking any wasm-guest export (typically via the
+    /// [`host_invocation::InvocationScopeGuard`] RAII helper) and
+    /// cleared on return — including on error / panic — so
+    /// previous-call identity never leaks into the next call.
+    /// `None` on the boot path and when no guest invocation is in
+    /// flight; the `wasmos:host/invocation-context.current()` and
+    /// `wasmos:host/audit-scope.current-stream-id()` impls return
+    /// empty-value defaults in that state per ADR-0018.
+    pub invocation_scope: Option<host_invocation::InvocationScope>,
 }
 
 /// State backing the `host:bootstrap` interface. Zero-value default:
@@ -823,6 +842,11 @@ impl HostState {
             continuity: None,
             host_kv: None,
             wasip2_fs: wasip2_host::Wasip2FsCtx::default(),
+            // ADR-0018 — no scope bound until the runtime wraps
+            // a guest export invocation. See
+            // `host_invocation::InvocationScopeGuard::install`
+            // for the RAII bind-site shape.
+            invocation_scope: None,
         }
     }
 
@@ -1057,6 +1081,16 @@ pub fn add_all_to_linker<T: Send + 'static>(
     caps::continuity(linker, getter)?;
     caps::wasip2_host(linker, getter)?;
     caps::wasmos_runtime_timers(linker, getter)?;
+    // ADR-0018 runtime-attested surfaces —
+    // `wasmos:host/invocation-context` +
+    // `wasmos:host/audit-scope`. Wired here so any composed
+    // wasm-guest that transitively imports either (notably
+    // `wasmos-audit-provider` and anything downstream of it)
+    // resolves its imports cleanly. The linker registration
+    // always succeeds; a guest that calls `current()` before
+    // the runtime binds a scope sees the documented empty-
+    // value defaults per ADR-0018 §Fallback shape.
+    caps::host_invocation(linker, getter)?;
     Ok(())
 }
 
@@ -1356,6 +1390,24 @@ pub mod caps {
         g: fn(&mut T) -> &mut HostState,
     ) -> wasmtime::Result<()> {
         super::host_kv::add_to_linker(l, g)
+    }
+
+    /// ADR-0018 — register `wasmos:host/invocation-context@0.1.0`
+    /// and `wasmos:host/audit-scope@0.1.0` on the linker. Both
+    /// read from the ambient
+    /// [`HostState::invocation_scope`](super::HostState::invocation_scope);
+    /// the runtime is responsible for binding + clearing that
+    /// field around each wasm-guest export invocation (see
+    /// [`crate::host_invocation::InvocationScopeGuard`]). When
+    /// no scope is bound the impls return empty-value defaults
+    /// per ADR-0018 — `wasmos-audit-provider` treats those as
+    /// diagnostic signals and applies its documented
+    /// placeholder (fresh v4 UUID / `default:audit:wasm-guest`).
+    pub fn host_invocation<T: Send + 'static>(
+        l: &mut Linker<T>,
+        g: fn(&mut T) -> &mut HostState,
+    ) -> wasmtime::Result<()> {
+        super::host_invocation::add_to_linker(l, g)
     }
 
     /// Layer-2 `wasmos:continuity/substrate` +
