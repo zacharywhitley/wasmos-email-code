@@ -240,6 +240,42 @@ the boot chain up to and including wasmos-init instantiation requires
 CM. The `bootstrap-host` imports the shim provides are core-Wasm
 functions.
 
+**Published artifact pair.** The repo's `just wasmos-init` recipe
+(wrapping `scripts/build-wasmos-init.sh`) produces:
+
+- `dist/wasmos-init.wasm` — the core module built from
+  `crates/wasmos-init/` for `wasm32-unknown-unknown --release` with
+  default features. Opt-in `cm-selector` / `handoff` builds are
+  separate artifacts and are out of scope for the delivery baseline.
+- `dist/wasmos-init.config.json` — sidecar naming the artifact's
+  blake3 digest (in the `blake3:<hex>` form §8.1 specifies), size in
+  bytes, source commit, and build timestamp. Shape:
+
+  ```json
+  {
+    "artifact": "wasmos-init.wasm",
+    "digest": "blake3:<hex>",
+    "size_bytes": <int>,
+    "built_from_commit": "<git sha>",
+    "built_at": "<rfc3339>"
+  }
+  ```
+
+The pair mirrors the `{adapter-wasm-cm.component.wasm,
+adapter-wasm-cm.slots.json}` pair already published under the same
+directory. A deployer plugs the digest into their
+`wasmos:manifest@0.1.0` (§7.3) as the wasmos-init dependency
+`component-ref { digest, name, satisfies }`; the D1-instantiate shim
+resolves that digest through `host:artifact-fetch@0.1.0` (§7.4) to
+load the bytes back. Because the manifest names every artifact by
+digest, changing wasmos-init changes exactly one line of the
+manifest, and no delivery-layer code needs a new version constant.
+
+The D4 per-machine snapshot cache (§12.3) reserves extension key
+`wizer:wasmos-init:v1` — exported as
+`wasmos_snapshot_cache::WIZER_WASMOS_INIT_EXTENSION_KEY` — for the
+Wizered post-init linear-memory bytes attached to a boot snapshot.
+
 ### 7.3 Manifest: `wasmos:manifest@0.1.0`
 
 The manifest is the existing `deployment-manifest` record

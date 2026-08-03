@@ -68,3 +68,21 @@ pub use key::SnapshotKey;
 pub use memory_store::MemorySnapshotStore;
 pub use store::SnapshotStore;
 pub use types::Snapshot;
+
+/// [`Snapshot::extensions`] key reserved for the Wizered
+/// `wasmos-init` post-init linear-memory snapshot.
+///
+/// See ADR-0017 §D4 (per-machine snapshot cache) and
+/// `docs/design/wasmos-delivery.md` §12.4 — Wizering `wasmos-init`
+/// is the first-tier win because its post-init state (Phases 1-4)
+/// is machine-invariant, so the same snapshot bytes are reusable
+/// across every boot on the same origin/host.
+///
+/// Value shape: opaque byte-string owned by the D1-instantiate
+/// follow-up. Higher layers write and read only through this
+/// constant so a rename lands in one place. The `v1` tag is a
+/// hard rev — bumping to `v2` invalidates prior snapshots (a
+/// stale value under `v1` is safe because the [`Snapshot`] cache
+/// key is the manifest digest; a new wasmos-init digest picks a
+/// new cache entry).
+pub const WIZER_WASMOS_INIT_EXTENSION_KEY: &str = "wizer:wasmos-init:v1";
