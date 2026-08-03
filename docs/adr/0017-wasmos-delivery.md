@@ -97,7 +97,7 @@ rather than replaces.
 |------------------------------------|------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------|
 | Bootstrap entry                    | `wit/deps/wasmos-bootstrap/bootstrap.wit`, `crates/wasmos-init/`             | Unchanged. Delivery invokes `bootstrap.init()` after wasmos-init bytes reach the host.                                                        |
 | Deployment description             | `wit/deps/wasmos-manifest/types.wit` — `deployment-manifest`                 | Delivery consumes this record. JSON/CBOR/registry-fetched forms are codecs over the record; no new schema.                                    |
-| Content-addressed byte retrieval   | `wit/deps/host-artifact-fetch/fetch.wit` — `fetch(digest) -> list<u8>`       | Delivery implements this host-side, both in the JS shim (D1 adopt) and in `crates/wasmos-runtime-provider/` (D1 provision).                   |
+| Content-addressed byte retrieval   | `wit/deps/host-artifact-fetch/fetch.wit` — `fetch(digest) -> list<u8>`       | Delivery implements this host-side, both in the JS shim (D1 adopt) and in a new `crates/wasmos-artifact-cache/` crate (D1 provision).         |
 | Bootstrap host imports             | `wit/deps/wasmos-bootstrap-host/host.wit` — `artifact-source`, `environment`, `diagnostics` | Delivery satisfies `artifact-source` in both modes. `environment` carries the trust root supplied to wasmos-init.                             |
 | RuntimeProvider                    | `crates/wasmos-runtime-provider/` (ADR-0009 Phase 11)                        | Extended with a filesystem/OCI/embedded artifact-cache implementation on the provision side.                                                  |
 | JS host                            | `@tegmentum/wasmos-host-js`, `@tegmentum/wit-js-bindgen` browser scaffold    | The JS shim (D1 adopt) becomes an upstream layer under the scaffold: shim owns feature detection + fetch + bootstrap-host; scaffold consumes. |
@@ -119,9 +119,14 @@ Per design §17, in this order:
       source` via `fetch()` + Cache API. Feature detection,
       streaming compile, integrity verification. Distributed as a
       single content-addressed JS file.
-    - Provision: filesystem-backed artifact cache in
-      `crates/wasmos-runtime-provider/` implementing
-      `host:artifact-fetch`. Path layout per design §15.1.
+    - Provision: filesystem-backed artifact cache in a new
+      `crates/wasmos-artifact-cache/` crate implementing
+      `host:artifact-fetch` host-side. Path layout per design
+      §15.1. Corrected from an earlier draft that placed the cache
+      in `crates/wasmos-runtime-provider/` — that crate is
+      `no_std` and scoped to pre-boot engine provisioning; an
+      artifact cache does I/O and is a runtime service, not
+      pre-boot.
     - Both lanes share the digest normalization (`blake3:` /
       `sha256:`) and the fail-modes surface from
       `wit/deps/wasmos-bootstrap/bootstrap.wit:71-100`.
@@ -226,10 +231,10 @@ layer must detect and report diagnostically.
 **Negative:**
 
 - Substantial new work. D1 is the largest single delivery-layer
-  landing: a JS shim (new package), a filesystem-cache
-  implementation in `wasmos-runtime-provider`, and the digest-
-  normalization + verify-and-cache state machine implemented on
-  both lanes.
+  landing: a JS shim (new package), a new `wasmos-artifact-cache`
+  crate implementing the filesystem CAS on the provision side,
+  and the digest-normalization + verify-and-cache state machine
+  implemented on both lanes.
 - The JS shim is a new distribution artifact. Its own trust story
   (loaded via SRI, hosted same-origin, or inlined) is a real thing
   that needs operational discipline. Design §10.4 names the

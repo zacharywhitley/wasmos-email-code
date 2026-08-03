@@ -728,8 +728,9 @@ layer phases named D1-D5.
 
 - **D1 — Content-addressed transport.** JS shim implementing
   `artifact-source` via fetch + Cache API. Provision-mode filesystem
-  cache in `crates/wasmos-runtime-provider/`. Blocks on ADR-0006
-  Phase 1.
+  cache in a new `crates/wasmos-artifact-cache/` crate (I/O-bearing
+  runtime service, not part of the `no_std` pre-boot provider crate).
+  Blocks on ADR-0006 Phase 1.
 - **D2 — Manifest codec.** JSON codec over `wasmos:manifest`
   types. Signature envelope format (JWS chosen; COSE_Sign1
   reserved). Trust-root plumbing to wasmos-init environment
