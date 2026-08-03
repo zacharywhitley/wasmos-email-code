@@ -100,36 +100,44 @@ dist-adapter-wasm-cm: build-adapter-wasm-cm
     @ls -la {{DIST_DIR}}/adapter-wasm-cm.component.wasm {{DIST_DIR}}/adapter-wasm-cm.slots.json
 
 # Build + componentize the sibling adapters that share the ADR-0004
-# Layer-2 pattern.  All three use the same two-step recipe as
-# `build-adapter-wasm-cm`: bare `cargo build` (bypasses
-# cargo-component 0.21.1's too-old wit-component embed — see the
-# comment on build-adapter-wasm-cm) followed by `wasm-tools
-# component new` to attach the component-model wrapper.
+# Layer-2 pattern. Unlike `build-adapter-wasm-cm` — which bypasses
+# cargo-component because Streaming Layer-2 needs wit-bindgen 0.60
+# (cargo-component 0.21.1 pins 0.41 internally) — these three crates
+# use plain `include!("bindings.rs")` codegen: their src/lib.rs
+# expects the `src/bindings.rs` file cargo-component writes as part
+# of its build. So they build via `cargo component build` (same
+# pattern as `build-continuity-counter`), NOT bare `cargo build`
+# with `wasm-tools component new`.
+#
+# The `wasm-release` profile shave still applies (opt-level=z + fat
+# LTO + panic=abort + strip). `wasm-opt -Oz` is NOT run here —
+# binaryen doesn't parse components (WebAssembly/binaryen#6728) and
+# cargo-component's output is already wrapped, so `wasm-opt-shrink.sh`
+# (core-modules-only) isn't applicable. Same tradeoff as
+# `build-continuity-counter`; to squeeze a component further, copy
+# it under `dist/` and run `just optimize-vendored-wasm`.
+#
+# Each recipe copies the cargo-component output to `.component.wasm`
+# so the sandwich integration tests under
+# `crates/adapter-{wamr,endive}/tests/` — which look for
+# `adapter_<name>.component.wasm` — find the artefact without a
+# separate `wasm-tools component new` step.
 
 build-adapter-wamr:
-    cargo build -p adapter-wamr --target {{WASM_TARGET}} --profile wasm-release
-    bash scripts/wasm-opt-shrink.sh {{TARGET_DIR}}/adapter_wamr.wasm
-    wasm-tools component new \
-        {{TARGET_DIR}}/adapter_wamr.wasm \
-        -o {{TARGET_DIR}}/adapter_wamr.component.wasm
+    cargo component build -p adapter-wamr --target {{WASM_TARGET}} --profile wasm-release
+    cp {{TARGET_DIR}}/adapter_wamr.wasm {{TARGET_DIR}}/adapter_wamr.component.wasm
     @echo "adapter-wamr componentized:"
     @ls -la {{TARGET_DIR}}/adapter_wamr.component.wasm
 
 build-adapter-endive:
-    cargo build -p adapter-endive --target {{WASM_TARGET}} --profile wasm-release
-    bash scripts/wasm-opt-shrink.sh {{TARGET_DIR}}/adapter_endive.wasm
-    wasm-tools component new \
-        {{TARGET_DIR}}/adapter_endive.wasm \
-        -o {{TARGET_DIR}}/adapter_endive.component.wasm
+    cargo component build -p adapter-endive --target {{WASM_TARGET}} --profile wasm-release
+    cp {{TARGET_DIR}}/adapter_endive.wasm {{TARGET_DIR}}/adapter_endive.component.wasm
     @echo "adapter-endive componentized:"
     @ls -la {{TARGET_DIR}}/adapter_endive.component.wasm
 
 build-adapter-js:
-    cargo build -p adapter-js --target {{WASM_TARGET}} --profile wasm-release
-    bash scripts/wasm-opt-shrink.sh {{TARGET_DIR}}/adapter_js.wasm
-    wasm-tools component new \
-        {{TARGET_DIR}}/adapter_js.wasm \
-        -o {{TARGET_DIR}}/adapter_js.component.wasm
+    cargo component build -p adapter-js --target {{WASM_TARGET}} --profile wasm-release
+    cp {{TARGET_DIR}}/adapter_js.wasm {{TARGET_DIR}}/adapter_js.component.wasm
     @echo "adapter-js componentized:"
     @ls -la {{TARGET_DIR}}/adapter_js.component.wasm
 
