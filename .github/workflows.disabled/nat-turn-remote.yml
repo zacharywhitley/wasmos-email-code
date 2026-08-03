@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Milestone 78 — remote TURN allocation verification workflow.
+#
+# Fires on manual dispatch ONLY. Rationale (from
+# docs/milestone-78-nat-turn-remote.md §CI wiring):
+#
+#   * Remote TURN quota is metered on every provider; a per-push run
+#     would burn free-tier allowance on every commit noise-of-life.
+#   * Remote-TURN reachability changes on the order of days-to-months
+#     (provider outages, credential rotation), not per commit — a
+#     manual "run this when I suspect the provider drifted" cadence
+#     matches the signal.
+#   * The scheduled `nightly-status.yml` roll-up covers the loopback-
+#     coturn variant via `cross-browser.yml`'s TURN cases; this
+#     workflow is the pre-release smoke test that catches remote-
+#     service or credential-format regressions before they hit a
+#     browser user.
+#
+# Wired to the Cloudflare Realtime mint helper by default because
+# that's the free-tier provider the maintainer set up in M78. To
+# swap providers, either:
+#   (a) update the "Run remote TURN allocation" step below to
+#       source different env vars and dispatch scripts/m78-nat-turn-
+#       remote.sh directly (that entry point is provider-agnostic
+#       and reads M78_REMOTE_TURN_URL/USER/CRED); or
+#   (b) leave this workflow alone and add a sibling
+#       `.github/workflows.disabled/nat-turn-remote-<other>.yml` for
+#       the second provider.
+
+name: nat-turn-remote
+
+on:
+    workflow_dispatch:
+
+concurrency:
+    group: nat-turn-remote-${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+
+jobs:
+    remote-turn-allocate:
+        name: M78 remote TURN allocation (Cloudflare Realtime)
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v4
+
+            - name: Setup Node.js 24
+              # Same JSPI-stable Node floor as m70-probe.yml (see
+              # docs/milestone-72-act-local-ci.md for the M72 Node
+              # 24-vs-22 rationale). This workflow doesn't actually
+              # execute wasm — it runs the M78 shape assertion and
+              # `turnutils_uclient` — but the shape assertion uses
+              # `ice-config.mjs` under Node, so the same floor keeps
+              # the two workflows on the same runtime.
+              uses: actions/setup-node@v4
+              with:
+                  node-version: "24"
+
+            - name: Install coturn (turnutils_uclient)
+              # The M78 script probes `turnutils_uclient` on PATH and
+              # falls back to shape-only mode if missing. Installing
+              # coturn here promotes the run to the LIVE remote-
+              # ALLOCATE assertion.
+              run: |
+                  sudo apt-get update -qq
+                  sudo apt-get install -y --no-install-recommends coturn
+                  # coturn's postinst starts turnserver; we don't want
+                  # a local turnserver competing on 3478 with the
+                  # remote allocation. Stop the daemon.
+                  sudo systemctl stop coturn.service 2>/dev/null || true
+                  sudo systemctl disable coturn.service 2>/dev/null || true
+
+            - name: Run M78 Cloudflare mint + remote allocation
+              # `CF_TURN_KEY_ID` and `CF_TURN_KEY_TOKEN` are the
+              # persistent per-key credentials returned by the CF
+              # dashboard "Create TURN token" flow. See
+              # docs/milestone-78-nat-turn-remote.md §Cloudflare
+              # Realtime setup. The mint helper calls
+              # rtc.live.cloudflare.com to trade them for a short-
+              # lived TURN username/credential pair, then dispatches
+              # scripts/m78-nat-turn-remote.sh. If either secret is
+              # unset the helper's SKIP path fires and the job exits
+              # 0 with a "no creds" line — repos without the secrets
+              # provisioned get a green no-op rather than a red run.
+              env:
+                  CF_TURN_KEY_ID: ${{ secrets.CF_TURN_KEY_ID }}
+                  CF_TURN_KEY_TOKEN: ${{ secrets.CF_TURN_KEY_TOKEN }}
+              run: bash scripts/m78-cloudflare-mint-and-verify.sh
