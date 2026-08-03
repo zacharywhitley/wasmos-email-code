@@ -13,6 +13,11 @@
 #   scripts/act-local.sh                       # list available workflows
 #   scripts/act-local.sh -W ci.yml             # run ci.yml
 #   scripts/act-local.sh -W throttle-probe.yml -j probe  # specific job
+#   scripts/act-local.sh --probe               # M77 shortcut for the
+#                                              #   M70 full-surface probe
+#                                              #   (expands to
+#                                              #   `-W m70-probe.yml
+#                                              #    -j m70-probe`)
 #   scripts/act-local.sh --help                # act's own help
 #
 # The wrapper resolves `-W <name>` to `.github/workflows.disabled/<name>`.
@@ -76,9 +81,19 @@ fi
 
 # Resolve `-W <bare-name>` to the disabled directory. This lets the
 # caller type `-W ci.yml` instead of the long path.
+#
+# `--probe` (M77) expands to `-W m70-probe.yml -j m70-probe` — the
+# primary use case for local pre-push CI, worth a short flag. The
+# expansion is inserted into the arg stream then re-processed so the
+# usual `-W <bare-name>` path handles the workflow-file resolution.
 args=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --probe)
+            # M77-act-probe-workflow shortcut.
+            shift
+            set -- -W m70-probe.yml -j m70-probe "$@"
+            ;;
         -W|--workflows)
             args+=("$1")
             shift
