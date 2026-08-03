@@ -5203,6 +5203,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-artifact-resolver"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.18",
+ "wasmos-artifact-cache",
+ "wasmos-manifest-codec",
+]
+
+[[package]]
 name = "wasmos-audit"
 version = "0.1.0"
 dependencies = [

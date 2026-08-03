@@ -1,0 +1,25 @@
+[package]
+name = "wasmos-artifact-resolver"
+version = "0.1.0"
+edition = "2021"
+description = "Phase D1-tail of the WasmOS delivery layer (ADR-0017). Composes wasmos-manifest-codec + wasmos-artifact-cache: walks a parsed deployment-manifest, fetches every referenced digest through an ArtifactSource, returns the resolved byte set. Sequential in this scaffold; parallel resolution is a later optimization once the ArtifactSource trait pins its concurrency model."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+
+[dependencies]
+wasmos-manifest-codec = { path = "../wasmos-manifest-codec" }
+wasmos-artifact-cache = { path = "../wasmos-artifact-cache" }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"

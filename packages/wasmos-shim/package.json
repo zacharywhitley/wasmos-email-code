@@ -14,6 +14,7 @@
     "./feature-detect": "./src/feature-detect.ts",
     "./manifest": "./src/manifest.ts",
     "./signature": "./src/signature.ts",
+    "./resolve": "./src/resolve.ts",
     "./errors": "./src/errors.ts"
   },
   "scripts": {

@@ -42,6 +42,9 @@ export type {
 export { TrustRoot, verifyManifestSignature } from "./signature.js";
 export type { SignatureEnvelope } from "./signature.js";
 
+export { resolveDigests } from "./resolve.js";
+export type { ResolvedArtifacts } from "./resolve.js";
+
 import { detectFeatures, type HostFeatures } from "./feature-detect.js";
 import {
   type ArtifactSource,
@@ -58,6 +61,7 @@ import {
   TrustRoot,
   verifyManifestSignature,
 } from "./signature.js";
+import { type ResolvedArtifacts, resolveDigests } from "./resolve.js";
 
 export interface BootOptions {
   /** URL of the runtime manifest (JSON). Revalidated every boot. */
@@ -92,6 +96,13 @@ export interface BootOptions {
    * `${manifestUrl}.sig`.
    */
   signatureUrl?: string;
+  /**
+   * When `true` (default), `boot()` fetches every digest through
+   * the source and returns them on `BootResult.artifacts`. Set to
+   * `false` for callers that want to inspect the manifest before
+   * committing to a full resolve.
+   */
+  resolveArtifacts?: boolean;
 }
 
 export interface BootResult {
@@ -105,9 +116,14 @@ export interface BootResult {
    * the manifest was accepted unsigned under `allow-unsigned`.
    */
   readonly verifiedByKid: string | null;
-  // The system handle from wasmos:bootstrap/bootstrap.init() will land
-  // here in a later phase, once the shim knows how to instantiate
-  // wasmos-init end-to-end. See TODO(D1-tail).
+  /**
+   * Resolved artifact bytes keyed by wire-form digest. Absent
+   * (undefined) when `BootOptions.resolveArtifacts` was `false`.
+   */
+  readonly artifacts?: ResolvedArtifacts;
+  // The system handle from wasmos:bootstrap/bootstrap.init() will
+  // land here once the shim can instantiate wasmos-init with its
+  // bootstrap-host imports. See TODO(D1-instantiate).
 }
 
 /**
@@ -176,15 +192,25 @@ export async function boot(opts: BootOptions): Promise<BootResult> {
     policy,
   );
 
-  // TODO(D1-tail): iterate `digests` through `source.fetch(...)` in
-  // dependency order, streaming-compile wasmos-init, instantiate
-  // with bootstrap-host imports, invoke
+  let artifacts: ResolvedArtifacts | undefined;
+  if (opts.resolveArtifacts !== false) {
+    artifacts = await resolveDigests(digests, source);
+  }
+
+  // TODO(D1-instantiate): streaming-compile wasmos-init from the
+  // control-plane bytes, wire bootstrap-host imports
+  // (artifact-source, environment, diagnostics), invoke
   // wasmos:bootstrap/bootstrap.init(), attach the system handle to
-  // BootResult.
+  // BootResult. Blocks on the wasmos-init core-wasm ABI being
+  // addressable by digest and the bootstrap-host WIT bindings
+  // materializing for JS.
   //
   // TODO(D4): before fetching, check IndexedDB for a per-machine
   // snapshot keyed by manifest digest; boot from that on hit.
 
+  if (artifacts) {
+    return { features, source, manifest, digests, verifiedByKid, artifacts };
+  }
   return { features, source, manifest, digests, verifiedByKid };
 }
 
