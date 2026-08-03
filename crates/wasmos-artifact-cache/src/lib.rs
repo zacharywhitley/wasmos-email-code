@@ -65,4 +65,4 @@ pub use digest::{Digest, DigestAlgo};
 pub use error::FetchError;
 pub use fs_cache::FsCache;
 pub use memory_cache::MemoryCache;
-pub use source::{ArtifactSource, Composed};
+pub use source::{ArtifactSource, Composed, WritableSource};

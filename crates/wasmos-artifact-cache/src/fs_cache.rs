@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use crate::digest::Digest;
 use crate::error::FetchError;
-use crate::source::ArtifactSource;
+use crate::source::{ArtifactSource, WritableSource};
 
 /// Filesystem-backed content-addressed store.
 ///
@@ -90,6 +90,15 @@ impl FsCache {
         }
         fs::rename(&temp_path, &final_path)?;
         Ok(())
+    }
+}
+
+impl WritableSource for FsCache {
+    fn put(&self, digest: &Digest, content: &[u8]) -> Result<(), FetchError> {
+        // Inherent `FsCache::put` already has the &[u8] shape; the
+        // trait impl is a thin forward so Composed can populate
+        // through a `dyn WritableSource`.
+        Self::put(self, digest, content)
     }
 }
 
