@@ -1,0 +1,21 @@
+[package]
+name = "wasmos-artifact-cache-http"
+version = "0.1.0"
+edition = "2021"
+description = "HTTPS-backed ArtifactSource for the WasmOS delivery layer (ADR-0017 D1). Fetches content-addressed artifacts from a CAS origin over HTTPS, verifies bytes hash to the requested digest before returning. Split from `wasmos-artifact-cache` so the base crate stays network-free: embedders that ship a filesystem or in-process cache do not pull an HTTP client and its TLS stack."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-artifact-cache = { path = "../wasmos-artifact-cache" }
+ureq = { version = "2", default-features = false, features = ["tls"] }
+
+[dev-dependencies]
+tiny_http = "0.12"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"
