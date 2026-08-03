@@ -61,11 +61,25 @@
 //! ```
 //!
 //! e.g. `default:audit:wasmos.chronos`,
-//! `default:audit:wasmos.capabilities`. See [`stream_id`] for the
+//! `default:audit:wasmos.capabilities`,
+//! `default:audit:wasmos.sql-service`. See [`stream_id`] for the
 //! formatter. Component-id is the well-known dotted-namespace
 //! identifier ADR-0016 §Runtime-attested context reserves for the
 //! `producer` field (also stamped onto each record via
 //! [`ScopedAuditSink`]).
+//!
+//! # Consumers
+//!
+//! One [`AuditSink`] per component identity is vended via
+//! [`scoped_sink`] — each carries the component-id as its `producer`
+//! and (with a real backend) an ADR-0016 `{tenant}:audit:{component-id}`
+//! stream:
+//!
+//! | Component id                          | Emitter                            |
+//! |---------------------------------------|------------------------------------|
+//! | [`CHRONOS_COMPONENT_ID`]              | `wasmos-chronos` — job lifecycle   |
+//! | [`CAPABILITY_AUTHORITY_COMPONENT_ID`] | `wasmos-capability-authority` — grant lifecycle |
+//! | [`SQL_SERVICE_COMPONENT_ID`]          | `SqlService::execute_call` — central-check denials |
 //!
 //! Rationale:
 //!
@@ -158,6 +172,18 @@ pub const CHRONOS_COMPONENT_ID: &str = "wasmos.chronos";
 /// `wasmos.capabilities.*` schema prefix the authority uses (see
 /// `wasmos_capability_authority::authority::SCHEMA`).
 pub const CAPABILITY_AUTHORITY_COMPONENT_ID: &str = "wasmos.capabilities";
+
+/// Component-id ADR-0016 §Runtime-attested context reserves for
+/// `SqlService`'s central capability-check denials. Distinct from
+/// [`CAPABILITY_AUTHORITY_COMPONENT_ID`]: the authority produces
+/// grant/revoke/sweep records against the grant lifecycle, whereas
+/// this producer identity is stamped on the denial event emitted at
+/// the CALL dispatch surface (`SqlService::execute_call`) — the one
+/// evidentiary event no provider can emit because it precedes any
+/// provider dispatch. Value matches the `wasmos.sql-service.*` event
+/// `kind` prefix so operator queries reuse the same identifier
+/// vocabulary.
+pub const SQL_SERVICE_COMPONENT_ID: &str = "wasmos.sql-service";
 
 /// Format the ADR-0016 Phase-3 stream identifier for
 /// `(tenant, component-id)`. `"{tenant}:audit:{component-id}"`.

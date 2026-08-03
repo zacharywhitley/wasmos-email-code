@@ -88,7 +88,7 @@ use wasmos_sql_types::Value as ProcValue;
 use crate::analytics::AnalyticsProjections;
 use crate::audit_boot::{
     build_audit_wiring, scoped_sink as scoped_audit_sink, AuditWiring,
-    CAPABILITY_AUTHORITY_COMPONENT_ID, CHRONOS_COMPONENT_ID,
+    CAPABILITY_AUTHORITY_COMPONENT_ID, CHRONOS_COMPONENT_ID, SQL_SERVICE_COMPONENT_ID,
 };
 use crate::capability_authority_boot::{
     genesis_grant_count, load_enforce_flag, load_genesis_policy, open_authority,
@@ -957,13 +957,17 @@ pub async fn init() -> Result<System, InitError> {
         scoped_audit_sink(&audit_wiring, CHRONOS_COMPONENT_ID);
     let authority_audit_sink =
         scoped_audit_sink(&audit_wiring, CAPABILITY_AUTHORITY_COMPONENT_ID);
+    // ADR-0016 Phase 5 — SqlService's own scoped sink for the
+    // central-check deny emission in `execute_call`.
+    let sql_audit_sink =
+        scoped_audit_sink(&audit_wiring, SQL_SERVICE_COMPONENT_ID);
     events.push(make_boot_event(
         &mut seq,
         "phase-6f",
         "info",
         "system.audit.wired",
         format!(
-            "sink={sink} tenant={tenant} storage_path={path} consumers=chronos,capability-authority",
+            "sink={sink} tenant={tenant} storage_path={path} consumers=chronos,capability-authority,sql-service",
             sink = audit_wiring.source.label(),
             tenant = audit_wiring.tenant,
             path = audit_wiring
@@ -1006,6 +1010,7 @@ pub async fn init() -> Result<System, InitError> {
         enforce_capabilities,
         component_manager.clone(),
         scheduler.clone(),
+        Arc::clone(&sql_audit_sink),
     )?;
 
     // ADR-0015 — register Chronos's ProcedureProvider +
@@ -1199,6 +1204,13 @@ fn build_service_graph(
     // boot passes an engine so operators inspecting a Failed system
     // still see the (empty) scheduler catalog.
     scheduler: Arc<SchedulerEngine>,
+    // ADR-0016 Phase 5 — per-consumer scoped audit sink for
+    // `SqlService::execute_call`'s central-check deny emission.
+    // Built via `scoped_sink(&audit_wiring, SQL_SERVICE_COMPONENT_ID)`
+    // on both the happy-path and recovery-mode boots so every
+    // Decision::Deny returned from `check_capability` lands as an
+    // Outcome::Denied audit event with `producer = wasmos.sql-service`.
+    sql_audit_sink: Arc<dyn wasmos_audit::AuditSink>,
 ) -> Result<(SqlService, Vec<Arc<dyn ProjectionProvider>>), InitError> {
     // Ready state string mirrors what SystemState::Ready serializes
     // to in the projection — "ready" for healthy, "degraded" when
@@ -1231,7 +1243,13 @@ fn build_service_graph(
     // 9c-2a install is a stub (log-only), so this is effectively
     // `SqlService::new` + a boot-log record. Recovery mode passes
     // `vec![]` and lands on the same code path (empty install list).
-    let mut sql = SqlService::with_extensions(extensions)?;
+    //
+    // ADR-0016 Phase 5 — chain `.with_audit(sql_audit_sink)` at
+    // construction so `execute_call`'s central-check deny emission
+    // reaches the boot-time scoped sink (component-id
+    // `wasmos.sql-service`) instead of the NullAuditSink default.
+    let mut sql =
+        SqlService::with_extensions(extensions)?.with_audit(sql_audit_sink);
     sql.register_provider(projections.clone());
 
     // Slice 8: register the analytical projections alongside
@@ -1494,6 +1512,14 @@ fn recovery_system(
         scoped_audit_sink(&recovery_audit_wiring, CHRONOS_COMPONENT_ID);
     let recovery_authority_audit_sink =
         scoped_audit_sink(&recovery_audit_wiring, CAPABILITY_AUTHORITY_COMPONENT_ID);
+    // ADR-0016 Phase 5 — SqlService's own scoped sink even under
+    // recovery mode so the fail-closed deny path in `execute_call`
+    // still emits (`enforce_capabilities = false` in recovery keeps
+    // the check inert today, but leaving the sink wired matches the
+    // shape the happy path exposes and lets any future recovery-mode
+    // enforcement flip go live without re-touching the wiring).
+    let recovery_sql_audit_sink =
+        scoped_audit_sink(&recovery_audit_wiring, SQL_SERVICE_COMPONENT_ID);
 
     let (mut sql, mut providers) = build_service_graph(
         &system_id,
@@ -1509,6 +1535,7 @@ fn recovery_system(
         false, // recovery-mode never flips enforcement — see comment above
         recovery_component_manager.clone(),
         recovery_scheduler.clone(),
+        Arc::clone(&recovery_sql_audit_sink),
     )
     .unwrap_or_else(|_| {
         (SqlService::new().expect("in-memory sqlite always opens"), Vec::new())

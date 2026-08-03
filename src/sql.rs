@@ -83,6 +83,7 @@ use crate::projections::{
     ColumnType, ProjectionError, ProjectionProvider, ScanRequest, Value,
 };
 use crate::sql_extensions::ExtensionInstance;
+use wasmos_audit::{AuditEvent, AuditSink, NullAuditSink, Outcome};
 use wasmos_capability_authority::{
     CapabilityAuthority, CapabilityId, Decision, Principal, PrincipalKind,
 };
@@ -274,6 +275,36 @@ pub struct SqlService {
     /// key that will drive it in production is a separate follow-on
     /// (see ADR-0011 §Rollout S7).
     enforce_capabilities: bool,
+    /// ADR-0016 audit sink. Emits a single [`Outcome::Denied`] event
+    /// on every central-check `Decision::Deny` returned from
+    /// [`Self::check_capability`] in [`Self::execute_call`]. Constructor
+    /// default is [`NullAuditSink`] with a construction-time WARN so an
+    /// unwired boot path is visible in operator logs; runtime bootstrap
+    /// swaps in a real per-consumer scoped sink via [`Self::with_audit`]
+    /// (component-id [`crate::audit_boot::SQL_SERVICE_COMPONENT_ID`]).
+    ///
+    /// # Fail-closed
+    ///
+    /// Per ADR-0016 §Load-bearing invariants #4 the emission call is
+    /// NOT wrapped in `catch_unwind` — a real sink that cannot commit
+    /// is expected to panic, and that panic propagates by design (a
+    /// failed audit is a failed authorization operation). Do NOT
+    /// log-and-swallow.
+    ///
+    /// # What we deliberately do NOT audit
+    ///
+    /// - **Successful CALLs** — providers emit their own success
+    ///   events (`chronos.job.create`, `capabilities.grant.create`,
+    ///   `components.component.load`, …). Emitting a `Success` here
+    ///   would double-record.
+    /// - **Procedure-not-found** — a configuration bug, not
+    ///   evidentiary of a policy decision.
+    /// - **Argument-parse errors** — same class as not-found.
+    /// - **Storage errors from providers** — the provider owns the
+    ///   emission for its own failure surface.
+    /// - **Successful capability checks** — evidence of deviation is
+    ///   the auditable event, not confirmation.
+    audit: Arc<dyn AuditSink>,
 }
 
 impl SqlService {
@@ -289,6 +320,18 @@ impl SqlService {
     pub fn new() -> Result<Self, SqlError> {
         let sqlite = SqliteConn::open_in_memory().map_err(map_sqlite_err)?;
         let duckdb = DuckConn::open_in_memory().map_err(map_duckdb_err)?;
+        // ADR-0016 audit-sink default: NullAuditSink discards records
+        // but stays live so `execute_call`'s deny path can call
+        // `record(...)` unconditionally. A WARN here so an unwired
+        // boot path (or a test that forgets to plumb a real sink) is
+        // visible in operator logs — mirrors the pattern
+        // `CapabilityAuthority::open` uses for the same defaulting.
+        log::warn!(
+            target: "wasmos.sql.audit",
+            "SqlService constructed with NullAuditSink — central-check \
+             deny events will be discarded until a real audit sink is \
+             wired via SqlService::with_audit (ADR-0016)."
+        );
         Ok(Self {
             providers: Vec::new(),
             procedure_providers: Vec::new(),
@@ -302,6 +345,7 @@ impl SqlService {
             extensions_installed: Once::new(),
             authority: None,
             enforce_capabilities: false,
+            audit: Arc::new(NullAuditSink::new()),
         })
     }
 
@@ -410,6 +454,31 @@ impl SqlService {
         }
         self.procedure_providers.push(provider);
         Ok(())
+    }
+
+    /// ADR-0016 — attach the per-consumer scoped audit sink. Runtime
+    /// bootstrap calls this after
+    /// [`crate::audit_boot::build_audit_wiring`] returns; the sink
+    /// handed in is expected to be
+    /// [`crate::audit_boot::scoped_sink(_, SQL_SERVICE_COMPONENT_ID)`]
+    /// so every emitted event stamps `producer = wasmos.sql-service`.
+    ///
+    /// A `Self::new`-constructed SqlService starts with a
+    /// [`NullAuditSink`] and a construction-time WARN; leaving that
+    /// default in production means central-check deny events are
+    /// discarded — set an operator-observable monitor on the boot
+    /// event that names the audit-sink source.
+    ///
+    /// # Fail-closed
+    ///
+    /// Per ADR-0016 §Load-bearing invariants #4 the emission in
+    /// [`Self::execute_call`] does NOT wrap `record(...)` in
+    /// `catch_unwind`. A real sink that cannot commit MUST panic and
+    /// the panic propagates by design.
+    #[must_use]
+    pub fn with_audit(mut self, audit: Arc<dyn AuditSink>) -> Self {
+        self.audit = audit;
+        self
     }
 
     /// ADR-0011 Slice-S7 — attach the capability authority the
@@ -1008,6 +1077,31 @@ impl SqlService {
                             log::info!(
                                 target: "wasmos.sql.capability_check",
                                 "CALL {fqn} denied by capability-authority: {reason}"
+                            );
+                            // ADR-0016 emission — the ONE evidentiary
+                            // event SqlService owns that no provider
+                            // can emit (the denial precedes any
+                            // provider dispatch). Outcome::Denied per
+                            // ADR-0016 §Field conventions — the deny
+                            // came from policy, not from the
+                            // caller-side attempt failing to
+                            // complete. Per invariant #4 the emission
+                            // is NOT wrapped in `catch_unwind`; a
+                            // real sink that cannot commit panics and
+                            // the panic propagates by design.
+                            self.audit.record(
+                                AuditEvent::new(
+                                    "wasmos.sql-service.call.denied",
+                                    "check-capability",
+                                    Outcome::Denied,
+                                )
+                                .with_subject(self.principal.clone())
+                                .with_resource(format!("call:{schema}.{procedure}"))
+                                .with_field(
+                                    "required-capability",
+                                    def.required_capability.clone(),
+                                )
+                                .with_field("deny-reason", reason.clone()),
                             );
                             return Err(SqlError::PermissionDenied(reason));
                         }
