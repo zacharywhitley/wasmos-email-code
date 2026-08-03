@@ -136,9 +136,16 @@ interface session {
         express: bool,
         /// Milestone 66 — priority class the publisher used.
         priority: priority,
-        /// Milestone 66 — congestion-control policy the publisher
-        /// used (Block/Drop; BlockFirst is Drop on read side).
-        congestion-control: congestion-control,
+        /// Milestone 76 — congestion-control policy the publisher
+        /// used, narrowed to the receive-side 2-value shape
+        /// (`block` / `drop`). BlockFirst is Drop-on-timeout at the
+        /// wire — indistinguishable from a plain Drop once the sample
+        /// arrives — so the receive-side enum deliberately collapses
+        /// it into `drop`. Transmit-side callers (put /
+        /// put-with-options / declare-publisher-with-options / get-
+        /// with-options / declare-querier) keep the 3-valued
+        /// `congestion-control` variant.
+        congestion-control: received-congestion-control,
     }
 
     /// A live subscription. Poll shape per §G option G1: caller invokes
@@ -769,6 +776,32 @@ interface session {
         /// only. Pass `0` when the wait time is left to the
         /// transport default.
         block-first(u32),
+    }
+
+    /// Milestone 76 — receive-side congestion-control observation on
+    /// an inbound `sample`. Narrower than the transmit-side
+    /// `congestion-control` variant above: at the receive side we
+    /// can only ever observe `block` or `drop`. The transmit-side
+    /// `block-first(u32)` variant is a Drop-on-timeout policy at the
+    /// wire — by the time a sample reaches a subscriber, a
+    /// BlockFirst-published sample is indistinguishable from a
+    /// plain Drop-published sample, and the wire-level Drop that
+    /// would have expired the BlockFirst deadline never produces a
+    /// sample at all. Rather than surface a variant a subscriber
+    /// can never actually produce (the M66 shape did), the receive
+    /// side gets its own 2-value enum and BlockFirst collapses to
+    /// `drop` in the conversion layer (see
+    /// `sample_convert::sample_to_wit`). M68 scope-cleanup flagged
+    /// the M66 overreach; M76 fixes it.
+    enum received-congestion-control {
+        /// Publisher used BLOCK — the sender waited on downstream
+        /// queue congestion rather than dropping.
+        block,
+        /// Publisher used DROP or BLOCK-FIRST — from the receive
+        /// side these are indistinguishable (a BlockFirst-timed-out
+        /// sample never arrives; a BlockFirst-delivered sample is
+        /// wire-shape-identical to a Drop-delivered one).
+        drop,
     }
 
     /// Milestone 56 — where a subscriber/queryable accepts data from

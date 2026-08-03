@@ -84,11 +84,22 @@ export interface Sample {
     priority?: import('./raw.js').RawPriority;
     /**
      * Milestone 66 — congestion-control policy the publisher used.
-     * Read-side always surfaces `Block` / `Drop` (BlockFirst is
-     * indistinguishable from Drop once the sample reaches the
-     * subscriber).
+     *
+     * Milestone 76 — narrowed to a 2-value shape (`'block'` /
+     * `'drop'`) via the WIT `received-congestion-control` enum.
+     * BlockFirst is Drop-on-timeout at the wire — a
+     * BlockFirst-timed-out sample never arrives at a subscriber,
+     * and a BlockFirst-delivered sample is byte-identical to a
+     * Drop-delivered one — so on the read side there is no
+     * observable to distinguish them. Rather than surface a
+     * variant a subscriber could never produce (the M66 shape did),
+     * we collapse BlockFirst to `'drop'` in the WIT-conversion
+     * layer. Callers that were string-comparing against
+     * `'block-first'` here on the receive side were relying on
+     * something structurally impossible; the check is a no-op in
+     * practice and safe to remove.
      */
-    congestionControl?: import('./raw.js').RawCongestionControl;
+    congestionControl?: import('./raw.js').RawReceivedCongestionControl;
 }
 
 const utf8Decoder = new TextDecoder('utf-8');

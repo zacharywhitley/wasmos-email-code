@@ -131,6 +131,18 @@ export type RawCongestionControl =
     | { tag: 'drop' }
     | { tag: 'block-first'; val: number };
 
+/** Milestone 76 — raw jco-side receive-side congestion-control
+ * enum. Mirrors the WIT `received-congestion-control` enum: only
+ * `block` / `drop` are possible on inbound samples. Upstream's
+ * `block-first` transmit variant is Drop-on-timeout at the wire —
+ * a BlockFirst-timed-out sample never arrives, and a
+ * BlockFirst-delivered sample is byte-identical to a Drop-
+ * delivered one — so the receive-side collapses BlockFirst into
+ * `'drop'`. M68 audit flagged the M66 overreach (Sample surfaced
+ * the transmit-side variant, exposing a `block-first` tag a
+ * subscriber could never actually produce); M76 fixes it. */
+export type RawReceivedCongestionControl = 'block' | 'drop';
+
 /** Milestone 47 — QoS priority (user-facing subset; omits Control). */
 export type RawPriority =
     | 'real-time'
@@ -453,8 +465,11 @@ export interface RawSample {
     express: boolean;
     /** Milestone 66 — inbound QoS: priority class. */
     priority: RawPriority;
-    /** Milestone 66 — inbound QoS: congestion-control policy. */
-    congestionControl: RawCongestionControl;
+    /** Milestone 66 — inbound QoS: congestion-control policy.
+     * Milestone 76 — narrowed to the 2-value receive-side enum
+     * (BlockFirst collapses to `'drop'`; see the
+     * `RawReceivedCongestionControl` type's doc-comment). */
+    congestionControl: RawReceivedCongestionControl;
 }
 
 /**

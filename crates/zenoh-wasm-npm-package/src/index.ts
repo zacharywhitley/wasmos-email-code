@@ -123,4 +123,5 @@ export {
     type RawQueryConsolidation,
     type RawPutStats,
     type RawCongestionControl,
+    type RawReceivedCongestionControl,
 } from './raw.js';

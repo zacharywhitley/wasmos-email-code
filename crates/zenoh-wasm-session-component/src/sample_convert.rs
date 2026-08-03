@@ -12,7 +12,8 @@ use zenoh::query::Reply as ZenohReply;
 use zenoh::sample::{Sample as ZenohSample, SampleKind as ZenohSampleKind, SourceInfo as ZenohSourceInfo};
 
 use crate::bindings::exports::zenoh::runtime::session::{
-    CongestionControl as WitCongestionControl, Priority as WitPriority,
+    Priority as WitPriority,
+    ReceivedCongestionControl as WitReceivedCongestionControl,
     ReplyErr as WitReplyErr, ReplyResult as WitReplyResult, Sample as WitSample,
     SampleKind as WitSampleKind, SourceInfo as WitSourceInfo,
 };
@@ -73,10 +74,19 @@ pub fn sample_to_wit(sample: &ZenohSample) -> WitSample {
             ZenohPriority::DataLow => WitPriority::DataLow,
             ZenohPriority::Background => WitPriority::Background,
         },
+        // Milestone 76 — receive-side congestion-control is a
+        // 2-value enum (see the `received-congestion-control` WIT
+        // enum's doc-comment for why). Upstream's `BlockFirst`
+        // collapses to `Drop` on the read side: a BlockFirst-timed-
+        // out sample never arrives (the wire drop suppresses it),
+        // and a BlockFirst-delivered sample is byte-identical to a
+        // Drop-delivered one — the receiver has no observable to
+        // distinguish them, so surfacing `BlockFirst` here would be
+        // a variant the subscriber can never actually produce.
         congestion_control: match sample.congestion_control() {
-            ZenohCongestionControl::Block => WitCongestionControl::Block,
-            ZenohCongestionControl::Drop => WitCongestionControl::Drop,
-            ZenohCongestionControl::BlockFirst => WitCongestionControl::BlockFirst(0),
+            ZenohCongestionControl::Block => WitReceivedCongestionControl::Block,
+            ZenohCongestionControl::Drop => WitReceivedCongestionControl::Drop,
+            ZenohCongestionControl::BlockFirst => WitReceivedCongestionControl::Drop,
         },
     }
 }

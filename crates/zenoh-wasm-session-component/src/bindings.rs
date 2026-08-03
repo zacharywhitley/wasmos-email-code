@@ -2413,6 +2413,61 @@ pub mod exports {
                         }
                     }
                 }
+                /// Milestone 76 — receive-side congestion-control observation on
+                /// an inbound `sample`. Narrower than the transmit-side
+                /// `congestion-control` variant above: at the receive side we
+                /// can only ever observe `block` or `drop`. The transmit-side
+                /// `block-first(u32)` variant is a Drop-on-timeout policy at the
+                /// wire — by the time a sample reaches a subscriber, a
+                /// BlockFirst-published sample is indistinguishable from a
+                /// plain Drop-published sample, and the wire-level Drop that
+                /// would have expired the BlockFirst deadline never produces a
+                /// sample at all. Rather than surface a variant a subscriber
+                /// can never actually produce (the M66 shape did), the receive
+                /// side gets its own 2-value enum and BlockFirst collapses to
+                /// `drop` in the conversion layer (see
+                /// `sample_convert::sample_to_wit`). M68 scope-cleanup flagged
+                /// the M66 overreach; M76 fixes it.
+                #[repr(u8)]
+                #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+                pub enum ReceivedCongestionControl {
+                    /// Publisher used BLOCK — the sender waited on downstream
+                    /// queue congestion rather than dropping.
+                    Block,
+                    /// Publisher used DROP or BLOCK-FIRST — from the receive
+                    /// side these are indistinguishable (a BlockFirst-timed-out
+                    /// sample never arrives; a BlockFirst-delivered sample is
+                    /// wire-shape-identical to a Drop-delivered one).
+                    Drop,
+                }
+                impl ::core::fmt::Debug for ReceivedCongestionControl {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        match self {
+                            ReceivedCongestionControl::Block => {
+                                f.debug_tuple("ReceivedCongestionControl::Block").finish()
+                            }
+                            ReceivedCongestionControl::Drop => {
+                                f.debug_tuple("ReceivedCongestionControl::Drop").finish()
+                            }
+                        }
+                    }
+                }
+                impl ReceivedCongestionControl {
+                    #[doc(hidden)]
+                    pub unsafe fn _lift(val: u8) -> ReceivedCongestionControl {
+                        if !cfg!(debug_assertions) {
+                            return ::core::mem::transmute(val);
+                        }
+                        match val {
+                            0 => ReceivedCongestionControl::Block,
+                            1 => ReceivedCongestionControl::Drop,
+                            _ => panic!("invalid enum discriminant"),
+                        }
+                    }
+                }
                 /// Milestone 56 — where a subscriber/queryable accepts data from
                 /// or where a publisher sends to. Mirrors upstream
                 /// `zenoh::sample::Locality`. `any` is upstream default.
@@ -2656,9 +2711,16 @@ pub mod exports {
                     pub express: bool,
                     /// Milestone 66 — priority class the publisher used.
                     pub priority: Priority,
-                    /// Milestone 66 — congestion-control policy the publisher
-                    /// used (Block/Drop; BlockFirst is Drop on read side).
-                    pub congestion_control: CongestionControl,
+                    /// Milestone 76 — congestion-control policy the publisher
+                    /// used, narrowed to the receive-side 2-value shape
+                    /// (`block` / `drop`). BlockFirst is Drop-on-timeout at the
+                    /// wire — indistinguishable from a plain Drop once the sample
+                    /// arrives — so the receive-side enum deliberately collapses
+                    /// it into `drop`. Transmit-side callers (put /
+                    /// put-with-options / declare-publisher-with-options / get-
+                    /// with-options / declare-querier) keep the 3-valued
+                    /// `congestion-control` variant.
+                    pub congestion_control: ReceivedCongestionControl,
                 }
                 impl ::core::fmt::Debug for Sample {
                     fn fmt(
@@ -3004,26 +3066,9 @@ pub mod exports {
                             *ptr1
                                 .add(49 + 11 * ::core::mem::size_of::<*const u8>())
                                 .cast::<u8>() = (priority2.clone() as i32) as u8;
-                            match congestion_control2 {
-                                CongestionControl::Block => {
-                                    *ptr1
-                                        .add(52 + 11 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>() = (0i32) as u8;
-                                }
-                                CongestionControl::Drop => {
-                                    *ptr1
-                                        .add(52 + 11 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>() = (1i32) as u8;
-                                }
-                                CongestionControl::BlockFirst(e) => {
-                                    *ptr1
-                                        .add(52 + 11 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>() = (2i32) as u8;
-                                    *ptr1
-                                        .add(56 + 11 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<i32>() = _rt::as_i32(e);
-                                }
-                            }
+                            *ptr1
+                                .add(50 + 11 * ::core::mem::size_of::<*const u8>())
+                                .cast::<u8>() = (congestion_control2.clone() as i32) as u8;
                         }
                         None => {
                             *ptr1.add(0).cast::<u8>() = (0i32) as u8;
@@ -3114,7 +3159,7 @@ pub mod exports {
                     let vec9 = result0;
                     let len9 = vec9.len();
                     let layout9 = _rt::alloc::Layout::from_size_align_unchecked(
-                        vec9.len() * (48 + 12 * ::core::mem::size_of::<*const u8>()),
+                        vec9.len() * (40 + 12 * ::core::mem::size_of::<*const u8>()),
                         8,
                     );
                     let result9 = if layout9.size() != 0 {
@@ -3128,7 +3173,7 @@ pub mod exports {
                     };
                     for (i, e) in vec9.into_iter().enumerate() {
                         let base = result9
-                            .add(i * (48 + 12 * ::core::mem::size_of::<*const u8>()));
+                            .add(i * (40 + 12 * ::core::mem::size_of::<*const u8>()));
                         {
                             let Sample {
                                 key_expr: key_expr2,
@@ -3248,26 +3293,9 @@ pub mod exports {
                             *base
                                 .add(41 + 11 * ::core::mem::size_of::<*const u8>())
                                 .cast::<u8>() = (priority2.clone() as i32) as u8;
-                            match congestion_control2 {
-                                CongestionControl::Block => {
-                                    *base
-                                        .add(44 + 11 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>() = (0i32) as u8;
-                                }
-                                CongestionControl::Drop => {
-                                    *base
-                                        .add(44 + 11 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>() = (1i32) as u8;
-                                }
-                                CongestionControl::BlockFirst(e) => {
-                                    *base
-                                        .add(44 + 11 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>() = (2i32) as u8;
-                                    *base
-                                        .add(48 + 11 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<i32>() = _rt::as_i32(e);
-                                }
-                            }
+                            *base
+                                .add(42 + 11 * ::core::mem::size_of::<*const u8>())
+                                .cast::<u8>() = (congestion_control2.clone() as i32) as u8;
                         }
                     }
                     *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len9;
@@ -3287,7 +3315,7 @@ pub mod exports {
                     let len16 = l1;
                     for i in 0..len16 {
                         let base = base16
-                            .add(i * (48 + 12 * ::core::mem::size_of::<*const u8>()));
+                            .add(i * (40 + 12 * ::core::mem::size_of::<*const u8>()));
                         {
                             let l2 = *base.add(0).cast::<*mut u8>();
                             let l3 = *base
@@ -3350,7 +3378,7 @@ pub mod exports {
                     }
                     _rt::cabi_dealloc(
                         base16,
-                        len16 * (48 + 12 * ::core::mem::size_of::<*const u8>()),
+                        len16 * (40 + 12 * ::core::mem::size_of::<*const u8>()),
                         8,
                     );
                 }
@@ -4581,26 +4609,9 @@ pub mod exports {
                                     *ptr1
                                         .add(57 + 11 * ::core::mem::size_of::<*const u8>())
                                         .cast::<u8>() = (priority2.clone() as i32) as u8;
-                                    match congestion_control2 {
-                                        CongestionControl::Block => {
-                                            *ptr1
-                                                .add(60 + 11 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<u8>() = (0i32) as u8;
-                                        }
-                                        CongestionControl::Drop => {
-                                            *ptr1
-                                                .add(60 + 11 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<u8>() = (1i32) as u8;
-                                        }
-                                        CongestionControl::BlockFirst(e) => {
-                                            *ptr1
-                                                .add(60 + 11 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<u8>() = (2i32) as u8;
-                                            *ptr1
-                                                .add(64 + 11 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<i32>() = _rt::as_i32(e);
-                                        }
-                                    }
+                                    *ptr1
+                                        .add(58 + 11 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (congestion_control2.clone() as i32) as u8;
                                 }
                                 ReplyResult::Err(e) => {
                                     *ptr1.add(8).cast::<u8>() = (1i32) as u8;
@@ -13597,11 +13608,11 @@ pub mod exports {
                 struct _RetArea(
                     [::core::mem::MaybeUninit<
                         u8,
-                    >; 80 + 10 * ::core::mem::size_of::<*const u8>()],
+                    >; 88 + 8 * ::core::mem::size_of::<*const u8>()],
                 );
                 static mut _RET_AREA: _RetArea = _RetArea(
-                    [::core::mem::MaybeUninit::uninit(); 80
-                        + 10 * ::core::mem::size_of::<*const u8>()],
+                    [::core::mem::MaybeUninit::uninit(); 88
+                        + 8 * ::core::mem::size_of::<*const u8>()],
                 );
             }
         }
@@ -13844,8 +13855,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 6294] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x8e0\x01A\x02\x01A\x08\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 6348] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xc40\x01A\x02\x01A\x08\
 \x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink-erro\
 r\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\x01\
 m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\x01\
@@ -13860,7 +13871,7 @@ thod]link.close\x01\x12\x03\0\x18zenoh:runtime/link@0.1.0\x05\0\x02\x03\0\0\x04l
 ink\x02\x03\0\0\x0alink-error\x01B\x08\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\
 \x02\x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01i\x01\x01j\x01\x04\x01\x03\
 \x01@\x01\x07addresss\0\x05\x04\0\x07connect\x01\x06\x03\0\x20zenoh:runtime/link\
--network@0.1.0\x05\x03\x01B\xe6\x01\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\
+-network@0.1.0\x05\x03\x01B\xe8\x01\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\
 \x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01q\x05\x0cconfig-parse\x01s\0\x0e\
 connect-failed\x01s\0\x0ealready-closed\0\0\x10invalid-key-expr\x01s\0\x05other\x01\
 s\0\x04\0\x0dsession-error\x03\0\x04\x01r\x02\x09source-ids\x09source-snw\x04\0\x0b\
@@ -13876,103 +13887,104 @@ kw\x01p\x1a\x01r\x0a\x0atotal-putsw\x0aput-errorsw\x15last-put-timestamp-ns\x1b\
 droppedw\x10subscriber-dropsw\x0fdrops-by-reason\x18\x13drops-by-subscriber\x1c\x1b\
 drops-by-subscriber-evictedw\x0breset-epochw\x17drops-by-subscriber-capw\x04\0\x09\
 put-stats\x03\0\x1d\x01q\x03\x05block\0\0\x04drop\0\0\x0bblock-first\x01y\0\x04\0\
-\x12congestion-control\x03\0\x1f\x01m\x03\x0dsession-local\x06remote\x03any\x04\0\
-\x08locality\x03\0!\x01m\x03\x0dbest-matching\x03all\x0call-complete\x04\0\x0cqu\
-ery-target\x03\0#\x01r\x02\x05ntp64w\x03zids\x04\0\x09timestamp\x03\0%\x01ps\x01\
-r\x03\x03zids\x07routers'\x05peers'\x04\0\x0csession-info\x03\0(\x01m\x07\x09rea\
-l-time\x10interactive-high\x0finteractive-low\x09data-high\x04data\x08data-low\x0a\
-background\x04\0\x08priority\x03\0*\x01k\x07\x01k\x0d\x01r\x0a\x08key-exprs\x04k\
-ind\x09\x07payload\x0d\x08encodings\x0ctimestamp-ns\x1b\x0bsource-info,\x0aattac\
-hment-\x07express\x7f\x08priority+\x12congestion-control\x20\x04\0\x06sample\x03\
-\0.\x01q\x02\x02ok\x01/\0\x03err\x01\x0f\0\x04\0\x0creply-result\x03\00\x01m\x02\
-\x0bbest-effort\x08reliable\x04\0\x0breliability\x03\02\x04\0\x07session\x03\x01\
-\x01h\x0a\x01k/\x01@\x01\x04self5\06\x04\0\x20[method]subscription.next-sample\x01\
-7\x01p/\x01@\x02\x04self5\x09max-county\08\x04\0&[method]subscription.next-sampl\
-e-batch\x019\x01@\x01\x04self5\x01\0\x04\0\x1a[method]subscription.close\x01:\x01\
-h\x10\x01@\x01\x04self;\0s\x04\0\x16[method]query.key-expr\x01<\x04\0\x18[method\
-]query.parameters\x01<\x01@\x01\x04self;\0-\x04\0\x15[method]query.payload\x01=\x01\
-ks\x01@\x01\x04self;\0>\x04\0\x16[method]query.encoding\x01?\x01j\0\x01\x05\x01@\
-\x04\x04self;\x08key-exprs\x07payload\x0d\x08encodings\0\xc0\0\x04\0\x13[method]\
-query.reply\x01A\x01k\x7f\x01k&\x01@\x07\x04self;\x08key-exprs\x07payload\x0d\x08\
-encoding>\x0aattachment-\x07express\xc2\0\x09timestamp\xc3\0\0\xc0\0\x04\0\x20[m\
-ethod]query.reply-with-options\x01D\x01@\x03\x04self;\x08key-exprs\x0aattachment\
--\0\xc0\0\x04\0\x17[method]query.reply-del\x01E\x01@\x02\x04self;\x07messages\0\xc0\
-\0\x04\0\x19[method]query.reply-error\x01F\x01@\x03\x04self;\x07messages\x08enco\
-ding>\0\xc0\0\x04\0'[method]query.reply-error-with-encoding\x01G\x01@\x01\x04sel\
-f;\x01\0\x04\0\x14[method]query.finish\x01H\x01h\x11\x01i\x10\x01k\xca\0\x01@\x01\
-\x04self\xc9\0\0\xcb\0\x04\0\x1c[method]queryable.next-query\x01L\x01@\x01\x04se\
-lf\xc9\0\x01\0\x04\0\x17[method]queryable.close\x01M\x01h\x12\x01k1\x01@\x01\x04\
-self\xce\0\0\xcf\0\x04\0\x1f[method]reply-stream.next-reply\x01P\x01@\x01\x04sel\
-f\xce\0\x01\0\x04\0\x1a[method]reply-stream.close\x01Q\x01h\x13\x01@\x01\x04self\
-\xd2\0\0\xc2\0\x04\0%[method]matching-listener.next-status\x01S\x01@\x01\x04self\
-\xd2\0\x01\0\x04\0#[method]matching-listener.undeclare\x01T\x01h\x14\x01@\x01\x04\
-self\xd5\0\0s\x04\0\x18[method]querier.key-expr\x01V\x04\0\x12[method]querier.id\
-\x01V\x01i\x12\x01j\x01\xd7\0\x01\x05\x01@\x02\x04self\xd5\0\x07payload-\0\xd8\0\
-\x04\0\x13[method]querier.get\x01Y\x01j\x01\x7f\x01\x05\x01@\x01\x04self\xd5\0\0\
-\xda\0\x04\0\x1f[method]querier.matching-status\x01[\x01i\x13\x01j\x01\xdc\0\x01\
-\x05\x01@\x01\x04self\xd5\0\0\xdd\0\x04\0)[method]querier.declare-matching-liste\
-ner\x01^\x01@\x01\x04self\xd5\0\x01\0\x04\0\x19[method]querier.undeclare\x01_\x01\
-h\x15\x01@\x01\x04self\xe0\0\x01\0\x04\0\"[method]liveliness-token.undeclare\x01\
-a\x01h\x16\x01@\x01\x04self\xe2\0\0s\x04\0\x1a[method]publisher.key-expr\x01c\x04\
-\0\x14[method]publisher.id\x01c\x01@\x02\x04self\xe2\0\x07payload\x0d\0\xc0\0\x04\
-\0\x15[method]publisher.put\x01d\x01@\x04\x04self\xe2\0\x07payload\x0d\x0aattach\
-ment-\x08encoding>\0\xc0\0\x04\0\"[method]publisher.put-with-options\x01e\x01@\x01\
-\x04self\xe2\0\0\xc0\0\x04\0\x18[method]publisher.delete\x01f\x01@\x02\x04self\xe2\
-\0\x0aattachment-\0\xc0\0\x04\0%[method]publisher.delete-with-options\x01g\x01@\x01\
-\x04self\xe2\0\0\xda\0\x04\0![method]publisher.matching-status\x01h\x01@\x01\x04\
-self\xe2\0\0\xdd\0\x04\0+[method]publisher.declare-matching-listener\x01i\x01@\x01\
-\x04self\xe2\0\x01\0\x04\0\x1b[method]publisher.undeclare\x01j\x01h4\x01@\x03\x04\
-self\xeb\0\x08key-exprs\x07payload\x0d\0\xc0\0\x04\0\x13[method]session.put\x01l\
-\x01j\x01&\x01\x05\x01@\x01\x04self\xeb\0\0\xed\0\x04\0\x1d[method]session.new-t\
-imestamp\x01n\x01j\x01s\x01\x05\x01@\x01\x04self\xeb\0\0\xef\0\x04\0\x13[method]\
-session.zid\x01p\x01@\x01\x04self\xeb\0\0\x7f\x04\0\x19[method]session.is-closed\
-\x01q\x01@\x02\x04self\xeb\0\x08key-exprs\0\xef\0\x04\0\x1f[method]session.decla\
-re-keyexpr\x01r\x01@\x02\x04self\xeb\0\x03keys\0\xef\0\x04\0\x1a[method]session.\
-get-config\x01s\x01j\x01)\x01\x05\x01@\x01\x04self\xeb\0\0\xf4\0\x04\0\x14[metho\
-d]session.info\x01u\x01@\x02\x04self\xeb\0\x08key-exprs\0\xc0\0\x04\0\x16[method\
-]session.delete\x01v\x01k\x20\x01k+\x01k3\x01@\x09\x04self\xeb\0\x08key-exprs\x07\
-payload\x0d\x12congestion-control\xf7\0\x0aattachment-\x08priority\xf8\0\x0breli\
-ability\xf9\0\x07express\xc2\0\x08encoding>\0\xc0\0\x04\0\x20[method]session.put\
--with-options\x01z\x01@\x01\x04self\xeb\0\0\x1e\x04\0\x19[method]session.put-sta\
-ts\x01{\x01@\x01\x04self\xeb\0\0\xc0\0\x04\0\x1f[method]session.reset-put-stats\x01\
-|\x01@\x02\x04self\xeb\0\x05epochw\0\xc0\0\x04\0([method]session.reset-put-stats\
--at-epoch\x01}\x01i\x0a\x01j\x01\xfe\0\x01\x05\x01@\x02\x04self\xeb\0\x08key-exp\
-rs\0\xff\0\x04\0\x19[method]session.subscribe\x01\x80\x01\x01k\"\x01@\x03\x04sel\
-f\xeb\0\x08key-exprs\x0eallowed-origin\x81\x01\0\xff\0\x04\0&[method]session.sub\
-scribe-with-options\x01\x82\x01\x01i\x11\x01j\x01\x83\x01\x01\x05\x01@\x02\x04se\
-lf\xeb\0\x08key-exprs\0\x84\x01\x04\0![method]session.declare-queryable\x01\x85\x01\
-\x01@\x04\x04self\xeb\0\x08key-exprs\x08complete\xc2\0\x0eallowed-origin\x81\x01\
-\0\x84\x01\x04\0.[method]session.declare-queryable-with-options\x01\x86\x01\x01k\
-$\x01k\x0c\x01i\x14\x01j\x01\x89\x01\x01\x05\x01@\x09\x04self\xeb\0\x08key-exprs\
-\x06target\x87\x01\x0dconsolidation\x88\x01\x0atimeout-ms\x1b\x12congestion-cont\
-rol\xf7\0\x08priority\xf8\0\x07express\xc2\0\x13allowed-destination\x81\x01\0\x8a\
-\x01\x04\0\x1f[method]session.declare-querier\x01\x8b\x01\x01i\x15\x01j\x01\x8c\x01\
-\x01\x05\x01@\x02\x04self\xeb\0\x08key-exprs\0\x8d\x01\x04\0([method]session.liv\
-eliness-declare-token\x01\x8e\x01\x04\0-[method]session.liveliness-declare-subsc\
-riber\x01\x80\x01\x01@\x03\x04self\xeb\0\x08key-exprs\x0atimeout-ms\x1b\0\xd8\0\x04\
-\0\x1e[method]session.liveliness-get\x01\x8f\x01\x01i\x16\x01j\x01\x90\x01\x01\x05\
-\x01@\x02\x04self\xeb\0\x08key-exprs\0\x91\x01\x04\0![method]session.declare-pub\
-lisher\x01\x92\x01\x01@\x08\x04self\xeb\0\x08key-exprs\x12congestion-control\xf7\
-\0\x08priority\xf8\0\x0breliability\xf9\0\x07express\xc2\0\x08encoding>\x13allow\
-ed-destination\x81\x01\0\x91\x01\x04\0.[method]session.declare-publisher-with-op\
-tions\x01\x93\x01\x01@\x04\x04self\xeb\0\x08selectors\x07payload-\x0dconsolidati\
-on\x0c\0\xd8\0\x04\0\x13[method]session.get\x01\x94\x01\x01@\x0c\x04self\xeb\0\x08\
-selectors\x07payload-\x0dconsolidation\x0c\x06target\x87\x01\x0atimeout-ms\x1b\x0a\
-attachment-\x08priority\xf8\0\x12congestion-control\xf7\0\x07express\xc2\0\x08en\
-coding>\x13allowed-destination\x81\x01\0\xd8\0\x04\0\x20[method]session.get-with\
--options\x01\x95\x01\x04\0\x15[method]session.close\x01|\x01@\x02\x04self\xeb\0\x0a\
-timeout-msy\0\xc0\0\x04\0\x1b[method]session.close-async\x01\x96\x01\x01@\x02\x04\
-self\xeb\0\x07park-msy\0\xc0\0\x04\0\x14[method]session.pump\x01\x97\x01\x01@\x02\
-\x04self\xeb\0\x0cconfig-json5s\0\xc0\0\x04\0\x1d[method]session.update-config\x01\
-\x98\x01\x01i4\x01j\x01\x99\x01\x01\x05\x01@\x01\x0cconfig-json5s\0\x9a\x01\x04\0\
-\x04open\x01\x9b\x01\x01@\0\0s\x04\0\x11zenoh-git-version\x01\x9c\x01\x04\0\x0ez\
-enoh-features\x01\x9c\x01\x01@\x01\x03keys\0\x7f\x04\0\x10keyexpr-is-valid\x01\x9d\
-\x01\x01@\x01\x03keys\0\xef\0\x04\0\x10keyexpr-canonize\x01\x9e\x01\x01@\x02\x01\
-as\x01bs\0\x7f\x04\0\x12keyexpr-intersects\x01\x9f\x01\x04\0\x10keyexpr-includes\
-\x01\x9f\x01\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%zenoh:runtime/se\
-ssion-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\0\0\0G\x09pro\
-ducers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x06\
-0.41.0";
+\x12congestion-control\x03\0\x1f\x01m\x02\x05block\x04drop\x04\0\x1breceived-con\
+gestion-control\x03\0!\x01m\x03\x0dsession-local\x06remote\x03any\x04\0\x08local\
+ity\x03\0#\x01m\x03\x0dbest-matching\x03all\x0call-complete\x04\0\x0cquery-targe\
+t\x03\0%\x01r\x02\x05ntp64w\x03zids\x04\0\x09timestamp\x03\0'\x01ps\x01r\x03\x03\
+zids\x07routers)\x05peers)\x04\0\x0csession-info\x03\0*\x01m\x07\x09real-time\x10\
+interactive-high\x0finteractive-low\x09data-high\x04data\x08data-low\x0abackgrou\
+nd\x04\0\x08priority\x03\0,\x01k\x07\x01k\x0d\x01r\x0a\x08key-exprs\x04kind\x09\x07\
+payload\x0d\x08encodings\x0ctimestamp-ns\x1b\x0bsource-info.\x0aattachment/\x07e\
+xpress\x7f\x08priority-\x12congestion-control\"\x04\0\x06sample\x03\00\x01q\x02\x02\
+ok\x011\0\x03err\x01\x0f\0\x04\0\x0creply-result\x03\02\x01m\x02\x0bbest-effort\x08\
+reliable\x04\0\x0breliability\x03\04\x04\0\x07session\x03\x01\x01h\x0a\x01k1\x01\
+@\x01\x04self7\08\x04\0\x20[method]subscription.next-sample\x019\x01p1\x01@\x02\x04\
+self7\x09max-county\0:\x04\0&[method]subscription.next-sample-batch\x01;\x01@\x01\
+\x04self7\x01\0\x04\0\x1a[method]subscription.close\x01<\x01h\x10\x01@\x01\x04se\
+lf=\0s\x04\0\x16[method]query.key-expr\x01>\x04\0\x18[method]query.parameters\x01\
+>\x01@\x01\x04self=\0/\x04\0\x15[method]query.payload\x01?\x01ks\x01@\x01\x04sel\
+f=\0\xc0\0\x04\0\x16[method]query.encoding\x01A\x01j\0\x01\x05\x01@\x04\x04self=\
+\x08key-exprs\x07payload\x0d\x08encodings\0\xc2\0\x04\0\x13[method]query.reply\x01\
+C\x01k\x7f\x01k(\x01@\x07\x04self=\x08key-exprs\x07payload\x0d\x08encoding\xc0\0\
+\x0aattachment/\x07express\xc4\0\x09timestamp\xc5\0\0\xc2\0\x04\0\x20[method]que\
+ry.reply-with-options\x01F\x01@\x03\x04self=\x08key-exprs\x0aattachment/\0\xc2\0\
+\x04\0\x17[method]query.reply-del\x01G\x01@\x02\x04self=\x07messages\0\xc2\0\x04\
+\0\x19[method]query.reply-error\x01H\x01@\x03\x04self=\x07messages\x08encoding\xc0\
+\0\0\xc2\0\x04\0'[method]query.reply-error-with-encoding\x01I\x01@\x01\x04self=\x01\
+\0\x04\0\x14[method]query.finish\x01J\x01h\x11\x01i\x10\x01k\xcc\0\x01@\x01\x04s\
+elf\xcb\0\0\xcd\0\x04\0\x1c[method]queryable.next-query\x01N\x01@\x01\x04self\xcb\
+\0\x01\0\x04\0\x17[method]queryable.close\x01O\x01h\x12\x01k3\x01@\x01\x04self\xd0\
+\0\0\xd1\0\x04\0\x1f[method]reply-stream.next-reply\x01R\x01@\x01\x04self\xd0\0\x01\
+\0\x04\0\x1a[method]reply-stream.close\x01S\x01h\x13\x01@\x01\x04self\xd4\0\0\xc4\
+\0\x04\0%[method]matching-listener.next-status\x01U\x01@\x01\x04self\xd4\0\x01\0\
+\x04\0#[method]matching-listener.undeclare\x01V\x01h\x14\x01@\x01\x04self\xd7\0\0\
+s\x04\0\x18[method]querier.key-expr\x01X\x04\0\x12[method]querier.id\x01X\x01i\x12\
+\x01j\x01\xd9\0\x01\x05\x01@\x02\x04self\xd7\0\x07payload/\0\xda\0\x04\0\x13[met\
+hod]querier.get\x01[\x01j\x01\x7f\x01\x05\x01@\x01\x04self\xd7\0\0\xdc\0\x04\0\x1f\
+[method]querier.matching-status\x01]\x01i\x13\x01j\x01\xde\0\x01\x05\x01@\x01\x04\
+self\xd7\0\0\xdf\0\x04\0)[method]querier.declare-matching-listener\x01`\x01@\x01\
+\x04self\xd7\0\x01\0\x04\0\x19[method]querier.undeclare\x01a\x01h\x15\x01@\x01\x04\
+self\xe2\0\x01\0\x04\0\"[method]liveliness-token.undeclare\x01c\x01h\x16\x01@\x01\
+\x04self\xe4\0\0s\x04\0\x1a[method]publisher.key-expr\x01e\x04\0\x14[method]publ\
+isher.id\x01e\x01@\x02\x04self\xe4\0\x07payload\x0d\0\xc2\0\x04\0\x15[method]pub\
+lisher.put\x01f\x01@\x04\x04self\xe4\0\x07payload\x0d\x0aattachment/\x08encoding\
+\xc0\0\0\xc2\0\x04\0\"[method]publisher.put-with-options\x01g\x01@\x01\x04self\xe4\
+\0\0\xc2\0\x04\0\x18[method]publisher.delete\x01h\x01@\x02\x04self\xe4\0\x0aatta\
+chment/\0\xc2\0\x04\0%[method]publisher.delete-with-options\x01i\x01@\x01\x04sel\
+f\xe4\0\0\xdc\0\x04\0![method]publisher.matching-status\x01j\x01@\x01\x04self\xe4\
+\0\0\xdf\0\x04\0+[method]publisher.declare-matching-listener\x01k\x01@\x01\x04se\
+lf\xe4\0\x01\0\x04\0\x1b[method]publisher.undeclare\x01l\x01h6\x01@\x03\x04self\xed\
+\0\x08key-exprs\x07payload\x0d\0\xc2\0\x04\0\x13[method]session.put\x01n\x01j\x01\
+(\x01\x05\x01@\x01\x04self\xed\0\0\xef\0\x04\0\x1d[method]session.new-timestamp\x01\
+p\x01j\x01s\x01\x05\x01@\x01\x04self\xed\0\0\xf1\0\x04\0\x13[method]session.zid\x01\
+r\x01@\x01\x04self\xed\0\0\x7f\x04\0\x19[method]session.is-closed\x01s\x01@\x02\x04\
+self\xed\0\x08key-exprs\0\xf1\0\x04\0\x1f[method]session.declare-keyexpr\x01t\x01\
+@\x02\x04self\xed\0\x03keys\0\xf1\0\x04\0\x1a[method]session.get-config\x01u\x01\
+j\x01+\x01\x05\x01@\x01\x04self\xed\0\0\xf6\0\x04\0\x14[method]session.info\x01w\
+\x01@\x02\x04self\xed\0\x08key-exprs\0\xc2\0\x04\0\x16[method]session.delete\x01\
+x\x01k\x20\x01k-\x01k5\x01@\x09\x04self\xed\0\x08key-exprs\x07payload\x0d\x12con\
+gestion-control\xf9\0\x0aattachment/\x08priority\xfa\0\x0breliability\xfb\0\x07e\
+xpress\xc4\0\x08encoding\xc0\0\0\xc2\0\x04\0\x20[method]session.put-with-options\
+\x01|\x01@\x01\x04self\xed\0\0\x1e\x04\0\x19[method]session.put-stats\x01}\x01@\x01\
+\x04self\xed\0\0\xc2\0\x04\0\x1f[method]session.reset-put-stats\x01~\x01@\x02\x04\
+self\xed\0\x05epochw\0\xc2\0\x04\0([method]session.reset-put-stats-at-epoch\x01\x7f\
+\x01i\x0a\x01j\x01\x80\x01\x01\x05\x01@\x02\x04self\xed\0\x08key-exprs\0\x81\x01\
+\x04\0\x19[method]session.subscribe\x01\x82\x01\x01k$\x01@\x03\x04self\xed\0\x08\
+key-exprs\x0eallowed-origin\x83\x01\0\x81\x01\x04\0&[method]session.subscribe-wi\
+th-options\x01\x84\x01\x01i\x11\x01j\x01\x85\x01\x01\x05\x01@\x02\x04self\xed\0\x08\
+key-exprs\0\x86\x01\x04\0![method]session.declare-queryable\x01\x87\x01\x01@\x04\
+\x04self\xed\0\x08key-exprs\x08complete\xc4\0\x0eallowed-origin\x83\x01\0\x86\x01\
+\x04\0.[method]session.declare-queryable-with-options\x01\x88\x01\x01k&\x01k\x0c\
+\x01i\x14\x01j\x01\x8b\x01\x01\x05\x01@\x09\x04self\xed\0\x08key-exprs\x06target\
+\x89\x01\x0dconsolidation\x8a\x01\x0atimeout-ms\x1b\x12congestion-control\xf9\0\x08\
+priority\xfa\0\x07express\xc4\0\x13allowed-destination\x83\x01\0\x8c\x01\x04\0\x1f\
+[method]session.declare-querier\x01\x8d\x01\x01i\x15\x01j\x01\x8e\x01\x01\x05\x01\
+@\x02\x04self\xed\0\x08key-exprs\0\x8f\x01\x04\0([method]session.liveliness-decl\
+are-token\x01\x90\x01\x04\0-[method]session.liveliness-declare-subscriber\x01\x82\
+\x01\x01@\x03\x04self\xed\0\x08key-exprs\x0atimeout-ms\x1b\0\xda\0\x04\0\x1e[met\
+hod]session.liveliness-get\x01\x91\x01\x01i\x16\x01j\x01\x92\x01\x01\x05\x01@\x02\
+\x04self\xed\0\x08key-exprs\0\x93\x01\x04\0![method]session.declare-publisher\x01\
+\x94\x01\x01@\x08\x04self\xed\0\x08key-exprs\x12congestion-control\xf9\0\x08prio\
+rity\xfa\0\x0breliability\xfb\0\x07express\xc4\0\x08encoding\xc0\0\x13allowed-de\
+stination\x83\x01\0\x93\x01\x04\0.[method]session.declare-publisher-with-options\
+\x01\x95\x01\x01@\x04\x04self\xed\0\x08selectors\x07payload/\x0dconsolidation\x0c\
+\0\xda\0\x04\0\x13[method]session.get\x01\x96\x01\x01@\x0c\x04self\xed\0\x08sele\
+ctors\x07payload/\x0dconsolidation\x0c\x06target\x89\x01\x0atimeout-ms\x1b\x0aat\
+tachment/\x08priority\xfa\0\x12congestion-control\xf9\0\x07express\xc4\0\x08enco\
+ding\xc0\0\x13allowed-destination\x83\x01\0\xda\0\x04\0\x20[method]session.get-w\
+ith-options\x01\x97\x01\x04\0\x15[method]session.close\x01~\x01@\x02\x04self\xed\
+\0\x0atimeout-msy\0\xc2\0\x04\0\x1b[method]session.close-async\x01\x98\x01\x01@\x02\
+\x04self\xed\0\x07park-msy\0\xc2\0\x04\0\x14[method]session.pump\x01\x99\x01\x01\
+@\x02\x04self\xed\0\x0cconfig-json5s\0\xc2\0\x04\0\x1d[method]session.update-con\
+fig\x01\x9a\x01\x01i6\x01j\x01\x9b\x01\x01\x05\x01@\x01\x0cconfig-json5s\0\x9c\x01\
+\x04\0\x04open\x01\x9d\x01\x01@\0\0s\x04\0\x11zenoh-git-version\x01\x9e\x01\x04\0\
+\x0ezenoh-features\x01\x9e\x01\x01@\x01\x03keys\0\x7f\x04\0\x10keyexpr-is-valid\x01\
+\x9f\x01\x01@\x01\x03keys\0\xf1\0\x04\0\x10keyexpr-canonize\x01\xa0\x01\x01@\x02\
+\x01as\x01bs\0\x7f\x04\0\x12keyexpr-intersects\x01\xa1\x01\x04\0\x10keyexpr-incl\
+udes\x01\xa1\x01\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%zenoh:runtim\
+e/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\0\0\0G\x09\
+producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rus\
+t\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

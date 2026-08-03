@@ -5466,29 +5466,18 @@ Subscription.prototype.nextSample = async function nextSample() {
           throw new TypeError('invalid discriminant specified for Priority');
         }
       }
-      let variant13;
-      switch (dataView(memory1).getUint8(ret + 96, true)) {
+      let enum13;
+      switch (dataView(memory1).getUint8(ret + 94, true)) {
         case 0: {
-          variant13= {
-            tag: 'block',
-          };
+          enum13 = 'block';
           break;
         }
         case 1: {
-          variant13= {
-            tag: 'drop',
-          };
-          break;
-        }
-        case 2: {
-          variant13= {
-            tag: 'block-first',
-            val: dataView(memory1).getInt32(ret + 100, true) >>> 0
-          };
+          enum13 = 'drop';
           break;
         }
         default: {
-          throw new TypeError('invalid variant discriminant for CongestionControl');
+          throw new TypeError('invalid discriminant specified for ReceivedCongestionControl');
         }
       }
       variant14 = {
@@ -5501,7 +5490,7 @@ Subscription.prototype.nextSample = async function nextSample() {
         attachment: variant10,
         express: bool11 == 0 ? false : (bool11 == 1 ? true : throwInvalidBool()),
         priority: enum12,
-        congestionControl: variant13,
+        congestionControl: enum13,
       };
       break;
     }
@@ -5545,7 +5534,7 @@ Subscription.prototype.nextSampleBatch = async function nextSampleBatch(arg1) {
   var base14 = dataView(memory1).getUint32(ret + 0, true);
   var result14 = [];
   for (let i = 0; i < len14; i++) {
-    const base = base14 + i * 96;
+    const base = base14 + i * 88;
     var ptr2 = dataView(memory1).getUint32(base + 0, true);
     var len2 = dataView(memory1).getUint32(base + 4, true);
     var result2 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr2, len2));
@@ -5655,29 +5644,18 @@ Subscription.prototype.nextSampleBatch = async function nextSampleBatch(arg1) {
         throw new TypeError('invalid discriminant specified for Priority');
       }
     }
-    let variant13;
-    switch (dataView(memory1).getUint8(base + 88, true)) {
+    let enum13;
+    switch (dataView(memory1).getUint8(base + 86, true)) {
       case 0: {
-        variant13= {
-          tag: 'block',
-        };
+        enum13 = 'block';
         break;
       }
       case 1: {
-        variant13= {
-          tag: 'drop',
-        };
-        break;
-      }
-      case 2: {
-        variant13= {
-          tag: 'block-first',
-          val: dataView(memory1).getInt32(base + 92, true) >>> 0
-        };
+        enum13 = 'drop';
         break;
       }
       default: {
-        throw new TypeError('invalid variant discriminant for CongestionControl');
+        throw new TypeError('invalid discriminant specified for ReceivedCongestionControl');
       }
     }
     result14.push({
@@ -5690,7 +5668,7 @@ Subscription.prototype.nextSampleBatch = async function nextSampleBatch(arg1) {
       attachment: variant10,
       express: bool11 == 0 ? false : (bool11 == 1 ? true : throwInvalidBool()),
       priority: enum12,
-      congestionControl: variant13,
+      congestionControl: enum13,
     });
   }
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]subscription.next-sample-batch"][Instruction::Return]', {
@@ -6811,29 +6789,18 @@ ReplyStream.prototype.nextReply = async function nextReply() {
               throw new TypeError('invalid discriminant specified for Priority');
             }
           }
-          let variant13;
-          switch (dataView(memory1).getUint8(ret + 104, true)) {
+          let enum13;
+          switch (dataView(memory1).getUint8(ret + 102, true)) {
             case 0: {
-              variant13= {
-                tag: 'block',
-              };
+              enum13 = 'block';
               break;
             }
             case 1: {
-              variant13= {
-                tag: 'drop',
-              };
-              break;
-            }
-            case 2: {
-              variant13= {
-                tag: 'block-first',
-                val: dataView(memory1).getInt32(ret + 108, true) >>> 0
-              };
+              enum13 = 'drop';
               break;
             }
             default: {
-              throw new TypeError('invalid variant discriminant for CongestionControl');
+              throw new TypeError('invalid discriminant specified for ReceivedCongestionControl');
             }
           }
           variant17= {
@@ -6848,7 +6815,7 @@ ReplyStream.prototype.nextReply = async function nextReply() {
               attachment: variant10,
               express: bool11 == 0 ? false : (bool11 == 1 ? true : throwInvalidBool()),
               priority: enum12,
-              congestionControl: variant13,
+              congestionControl: enum13,
             }
           };
           break;

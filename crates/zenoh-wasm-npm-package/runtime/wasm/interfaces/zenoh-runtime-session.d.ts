@@ -95,6 +95,14 @@ export interface CongestionControlBlockFirst {
 /**
  * # Variants
  * 
+ * ## `"block"`
+ * 
+ * ## `"drop"`
+ */
+export type ReceivedCongestionControl = 'block' | 'drop';
+/**
+ * # Variants
+ * 
  * ## `"session-local"`
  * 
  * ## `"remote"`
@@ -149,7 +157,7 @@ export interface Sample {
   attachment?: Uint8Array,
   express: boolean,
   priority: Priority,
-  congestionControl: CongestionControl,
+  congestionControl: ReceivedCongestionControl,
 }
 export type ReplyResult = ReplyResultOk | ReplyResultErr;
 export interface ReplyResultOk {
