@@ -1,0 +1,56 @@
+// `wac compose` recipe for the wasmos-audit E2E smoke fixture.
+//
+// Produces the `composed.wasm` the sibling `host/tests/smoke.rs`
+// consumes: a single component wrapping the smoke wasm-guest, the
+// `wasmos-audit-provider` component, and the `secure-log-file`
+// runtime component with ONE shared secure-log instance so the
+// guest's `secure-log:log/log.open()` at the top of `smoke.run`
+// initializes the same file store the audit-provider then forwards
+// each `wasmos:audit/audit.append` into.
+//
+// Why we need `wac compose` (not `wac plug`)
+// ─────────────────────────────────────────
+// The composition has a diamond:
+//
+//                      ┌─ import secure-log:log/log ──┐
+//   guest (imports) ─┤                                 ├─▶ secure-log-file
+//                      └─ import wasmos:audit/audit ─▶ audit-provider
+//                                                       (also imports secure-log:log/log)
+//
+// The guest AND the audit-provider both import `secure-log:log/log`.
+// A single `wac plug --plug secure-log-file.wasm ... guest.wasm`
+// invocation instantiates secure-log-file TWICE (once per import
+// consumer). The guest's `log.open(<path>)` then lands on one
+// instance while the audit-provider's `log.append(...)` calls hit
+// a second, fresh instance — and the file-backed store panics on
+// every append with "file store not initialized: call init first".
+//
+// This composition names the single secure-log-file instance `sl`
+// and wires the same interface handles into both the audit-provider
+// (`ap`) and the guest (`g`), so a single store services both.
+//
+// Recipe (run from the wasmos workspace root):
+//
+//   wac compose \
+//     -d secure-log:file=$HOME/git/secure-log/dist/secure-log-file.wasm \
+//     -d wasmos:provider=crates/wasmos-audit-provider/target/wasm32-wasip2/release/wasmos_audit_provider.wasm \
+//     -d wasmos:guest=tests/e2e-audit-wasm/guest/target/wasm32-wasip2/release/wasmos_audit_e2e_wasm_guest.wasm \
+//     -o tests/e2e-audit-wasm/fixtures/composed.wasm \
+//     tests/e2e-audit-wasm/fixtures/compose.wac
+package audit:composed;
+
+let sl = new secure-log:file { ... };
+
+let ap = new wasmos:provider {
+    "secure-log:log/log@0.1.0": sl["secure-log:log/log@0.1.0"],
+    "secure-log:log/encoder@0.1.0": sl["secure-log:log/encoder@0.1.0"],
+    ...
+};
+
+let g = new wasmos:guest {
+    "wasmos:audit/audit@0.1.0": ap["wasmos:audit/audit@0.1.0"],
+    "secure-log:log/log@0.1.0": sl["secure-log:log/log@0.1.0"],
+    ...
+};
+
+export g...;

@@ -77,7 +77,7 @@ pub mod encoding;
 mod component {
     // The `provider-impl` wrapper world (see `wit/world.wit`)
     // `include`s the upstream `wasmos:audit@0.1.0/provider` world
-    // and adds a `wasi:random/random@0.2.0` import for
+    // and adds a `wasi:random/random@0.2.9` import for
     // invocation-id UUID material. `generate_all` pulls the
     // secure-log interfaces referenced by the upstream provider
     // world without a manual `additional_derives` list.

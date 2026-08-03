@@ -4,7 +4,7 @@
 // (imports `secure-log:log/{log,encoder}`, exports `audit`). This
 // wrapper `include`s that world and additionally imports:
 //
-//   - `wasi:random/random@0.2.0` — retained as a fallback source of
+//   - `wasi:random/random@0.2.9` — retained as a fallback source of
 //     cryptographic bytes for an `invocation-id` when the ambient
 //     runtime context is empty (empty `invocation-id` is legal-but-
 //     diagnostic per ADR-0016; the fallback narrows the diagnostic
@@ -28,7 +28,7 @@ package wasmos:audit-provider-impl@0.1.0;
 
 world provider-impl {
     include wasmos:audit/provider@0.1.0;
-    import wasi:random/random@0.2.0;
+    import wasi:random/random@0.2.9;
     import wasmos:host/invocation-context@0.1.0;
     // ADR-0018 §What this ADR does NOT decide — the stream-id
     // sibling landed as a separate additive interface in

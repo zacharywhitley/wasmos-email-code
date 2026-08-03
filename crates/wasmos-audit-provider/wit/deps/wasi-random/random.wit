@@ -1,6 +1,6 @@
-package wasi:random@0.2.0;
+package wasi:random@0.2.9;
 
-/// Minimal vendored copy of wasi:random@0.2.0's `random` interface.
+/// Minimal vendored copy of wasi:random@0.2.9's `random` interface.
 /// Sufficient for guests that only need `get-random-u64` /
 /// `get-random-bytes` — the full package also has `insecure` and
 /// `insecure-seed` interfaces which we don't ship here.

@@ -3939,6 +3939,7 @@ dependencies = [
  "uuid",
  "wasmos-audit",
  "wasmos-capability",
+ "wasmos-metrics",
  "wasmos-sql-types",
  "wit-bindgen 0.44.0",
  "wit-bindgen-rt",
@@ -3961,6 +3962,7 @@ dependencies = [
  "wasmos-audit",
  "wasmos-capability",
  "wasmos-capability-authority",
+ "wasmos-metrics",
  "wasmos-sql-types",
  "wasmos-time",
  "wit-bindgen 0.44.0",
@@ -3979,6 +3981,7 @@ dependencies = [
  "thiserror 2.0.19",
  "uuid",
  "wasmos-audit",
+ "wasmos-metrics",
  "wasmos-sql-types",
  "wasmtime",
 ]
@@ -3996,6 +3999,16 @@ name = "wasmos-machine"
 version = "0.1.0"
 dependencies = [
  "wasmos-bootstrap-log",
+]
+
+[[package]]
+name = "wasmos-metrics"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "thiserror 2.0.19",
+ "wasmos-sql-types",
 ]
 
 [[package]]
@@ -4046,6 +4059,7 @@ dependencies = [
  "wasmos-capability-authority",
  "wasmos-chronos",
  "wasmos-component-manager",
+ "wasmos-metrics",
  "wasmos-resolver",
  "wasmos-scheduler",
  "wasmos-sql-types",

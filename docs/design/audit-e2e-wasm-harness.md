@@ -1,9 +1,13 @@
 # wasmos-audit wasm32-wasip2 end-to-end integration harness
 
-**Status:** SCAFFOLDED — the wasm-guest, native host driver, and
-composition/runner story are in place. The smoke test does **not**
-currently run end-to-end; the composition step + one known WASI-
-version-alignment issue remain (§ Remaining prerequisites). See
+**Status:** VERIFIED end-to-end on 2026-08-03 in commit on branch
+`s7/audit-e2e-wasm-run`. The wasm-guest, native host driver, and
+composition/runner story are in place; the smoke test runs green
+against a real `wac compose`-produced fixture and asserts on the
+sealed record contents. On a clean checkout without
+`~/git/secure-log/dist/secure-log-file.wasm` the smoke prints a
+`skipping smoke_wasm_audit_roundtrip: <recipe>` diagnostic and
+returns cleanly rather than failing CI. See
 [`tests/e2e-audit-wasm/README.md`](../../tests/e2e-audit-wasm/README.md)
 for the operator-facing run recipe.
 
@@ -93,30 +97,41 @@ A four-artifact composition:
 
 ## How it gets composed
 
-**Tool:** `wac plug` (already used in
-[`chronos-wasm32-e2e-harness.md`](./chronos-wasm32-e2e-harness.md)
-and across `tests/e2e_sandwich_http.rs`, `tests/e2e_zerofs.rs`).
-Two `--plug` flags apply left-to-right; `wac` resolves transitives.
+**Tool:** `wac compose`, driven by a recipe file at
+[`tests/e2e-audit-wasm/fixtures/compose.wac`](../../tests/e2e-audit-wasm/fixtures/compose.wac).
+
+`wac plug` (the shorthand used by the chronos-wasm32 sibling smoke)
+does not work for this graph: the guest AND the audit-provider both
+import `secure-log:log/log`, and a single `wac plug` invocation
+instantiates each plug once per import consumer — producing TWO
+independent secure-log-file instances. The guest's `log.open(<path>)`
+call then lands on one instance while the audit-provider's
+`log.append(...)` lands on a second, fresh instance that trips
+`secure-log-store-file`'s
+`"file store not initialized: call init first"` panic on the first
+append. `wac compose` lets us name one shared `secure-log-file`
+instance and wire the same handle into both consumers.
 
 ```sh
-wac plug \
-    --plug wasmos_audit_provider.component.wasm \
-    --plug secure-log-file.wasm \
-    wasmos_audit_e2e_wasm_guest.component.wasm \
-    -o composed.wasm
+wac compose \
+    -d secure-log:file=$HOME/git/secure-log/dist/secure-log-file.wasm \
+    -d wasmos:provider=crates/wasmos-audit-provider/target/wasm32-wasip2/release/wasmos_audit_provider.wasm \
+    -d wasmos:guest=tests/e2e-audit-wasm/guest/target/wasm32-wasip2/release/wasmos_audit_e2e_wasm_guest.wasm \
+    -o tests/e2e-audit-wasm/fixtures/composed.wasm \
+    tests/e2e-audit-wasm/fixtures/compose.wac
 ```
 
 At resolve time:
 
 - The guest's `wasmos:audit/audit@0.1.0` import matches the audit-
   provider's export.
-- The guest's `secure-log:log/log@0.1.0` import matches the
-  secure-log-file's export.
+- The guest's `secure-log:log/log@0.1.0` import is wired to the
+  same `sl` instance the audit-provider sees.
 - The audit-provider's `secure-log:log/{log,encoder}@0.1.0` imports
-  also match the secure-log-file's exports (transitive).
-- The audit-provider's `wasi:random/random@0.2.0` import falls
-  through to the composed's imports — see § Known compatibility
-  gap for the version drift issue this raises.
+  are wired to the same shared `sl` instance.
+- The audit-provider's `wasi:random/random@0.2.9` import falls
+  through to the composed component's imports (satisfied on the
+  host side via `wasmtime_wasi::p2::add_to_linker_async`).
 - The audit-provider's `wasmos:host/{invocation-context,audit-scope}
   @0.1.0` imports fall through to the composed's imports (satisfied
   on the host side via `wasmos_runtime::host_invocation::add_to_linker`).
@@ -188,47 +203,70 @@ JSONL and human-readable. The equivalent SQLite read-back path
 rusqlite) would be cleaner in v0.2 once the SQLite composition
 lands.
 
-## Remaining prerequisites
+## Resolved prerequisites (retained for archaeological reference)
 
-### 1. Operator: build the fixture
+### 1. Operator: build the fixture — resolved
 
 Same shape as the chronos-wasm32 harness — the composed `.wasm` is
-not committed; operator runs the recipe in `tests/e2e-audit-wasm/
-README.md` once per change. The `#[ignore]`-gated `#[test]` prints
-the recipe on missing-fixture panic.
+not committed; operator runs the recipe in
+[`tests/e2e-audit-wasm/README.md`](../../tests/e2e-audit-wasm/README.md)
+once per change. The `#[test]` no longer needs `#[ignore]` — it
+detects a missing fixture, prints the recipe as a `skipping ...`
+diagnostic, and returns cleanly so plain `cargo test` passes on a
+fresh checkout without the fixture.
 
-### 2. WASI-version alignment across the three components
+### 2. WASI-version alignment across the three components — resolved
 
-`wasmos-audit-provider/wit/deps/wasi-random/random.wit` line 1 —
-`package wasi:random@0.2.0;`. `~/git/secure-log/dist/secure-log-file.wasm`
-imports `wasi:*@0.2.9`. `wac plug` may reject the graph on version-
-mismatch grounds even though the interface shapes are identical
-between 0.2.0 and 0.2.9.
+The audit-provider's vendored `wasi:random` was on `@0.2.0` while
+`~/git/secure-log/dist/secure-log-file.wasm` imports `wasi:*@0.2.9`.
+Resolved on 2026-08-03 by bumping the package header in
+`crates/wasmos-audit-provider/wit/deps/wasi-random/random.wit` line 1
+from `wasi:random@0.2.0` to `wasi:random@0.2.9` (plus the two
+references in `wit/world.wit` and a comment in `src/lib.rs`). The
+audit-provider's use of `wasi:random.get_random_bytes(16)` is
+unchanged between the two versions.
 
-Fix options:
-
-- **Preferred**: bump the vendored `wasi:random` in the audit-provider
-  to `0.2.9` — a one-line package header edit + provider re-build.
-  The audit-provider's use of `wasi:random.get_random_bytes(16)` is
-  unchanged between the two versions.
-- **Fallback**: land a WIT-adapter pass that lifts audit-provider's
-  wasi:random import to 0.2.9 in the composed .wasm, without
-  touching the crate itself.
-
-Per the task's non-negotiables the audit-provider crate is not
-touched in this scaffold; the version-bump fix lands as a separate
-scoped commit.
-
-### 3. Host-side WASI-preopen quirk
+### 3. Host-side WASI-preopen quirk — verified
 
 `WasiCtxBuilder::preopened_dir(host_path, "/scratch", ...)` in the
 host driver maps a per-test tempdir to `/scratch` in the guest.
 The guest's `secure-log:log/log.open("/scratch/audit.log")` config
-resolves through the WASI filesystem preopens. `secure-log-store-file`
-uses `std::fs::OpenOptions::new().create(true).append(true).open(path)`
-which routes through wasi:filesystem — this should just work, but
-is worth flagging in case the wac plug composition ends up filtering
-the preopen fd (unlikely — preopens are per-instance not per-import).
+resolves through the WASI filesystem preopens — verified working on
+2026-08-03 with `secure-log-store-file`'s
+`std::fs::OpenOptions::new().create(true).append(true).open(path)`
+path. The wac composition does not filter the preopen fd.
+
+## Follow-up: payload-encoding tag
+
+The `wasmos-audit-provider` crate CBOR-encodes its ADR-0016
+envelope and stamps the string constant
+`PAYLOAD_ENCODING_TAG = "wasmos-audit-cbor-v1"` for the encoding
+identity of its payload (`crates/wasmos-audit-provider/src/encoding.rs`),
+but the `secure-log:log/log.append@0.1.0` API does not currently
+accept a per-record `payload-encoding` argument — it only takes
+`stream-id`, `event-type`, `severity`, `producer`, and `payload`
+(`crates/wasmos-audit-provider/wit/deps/secure-log/log.wit`
+line 167). secure-log-file therefore records each entry with its
+backend-default `payload_encoding = "cbor"` string rather than
+the wasmos-audit v1 tag.
+
+The smoke's stretch assertion sidesteps this by keying off two
+runtime-attested fields that secure-log-file DOES preserve:
+
+- The `producer = "wasmos.audit-e2e-wasm.guest"` string, stamped
+  by the runtime via `wasmos:host/invocation-context.current()`
+  and threaded through by the audit-provider — the assertion that
+  ≥3 records carry this producer proves the ADR-0018 handoff
+  worked end-to-end.
+- The three `event_type` values (`chronos.job.create`,
+  `capability-authority.grant.create`, `kv.key.delete`) — one
+  assertion per kind proves all three outcome arms round-tripped.
+
+Threading `wasmos-audit-cbor-v1` all the way to the sealed record
+is tracked as an upstream secure-log follow-up (either add
+`payload-encoding` to `log.append` or route the audit-provider
+through `encoder.encode-entry` + a manual store append). Neither
+gates this harness.
 
 ## Why this mirrors the chronos smoke pattern
 

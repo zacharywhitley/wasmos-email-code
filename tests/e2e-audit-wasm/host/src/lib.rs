@@ -53,39 +53,27 @@ pub fn skip_message(fixture: &std::path::Path) -> String {
          #    the SQLite backend has additional sqlite:extension/* imports and\n\
          #    is currently out of scope for this smoke — see the design doc)\n\
          \n\
-         # per-change: audit provider cdylib + component new\n\
+         # per-change: audit-provider cdylib (wasm32-wasip2 emits a component directly)\n\
          cargo build --manifest-path crates/wasmos-audit-provider/Cargo.toml \\\n\
          \x20\x20--target wasm32-wasip2 --release\n\
-         wasm-tools component new \\\n\
-         \x20\x20crates/wasmos-audit-provider/target/wasm32-wasip2/release/\\\n\
-wasmos_audit_provider.wasm \\\n\
-         \x20\x20-o crates/wasmos-audit-provider/target/wasm32-wasip2/release/\\\n\
-wasmos_audit_provider.component.wasm\n\
          \n\
-         # per-change: guest cdylib + component new\n\
+         # per-change: guest cdylib\n\
          cargo build --manifest-path tests/e2e-audit-wasm/guest/Cargo.toml \\\n\
          \x20\x20--target wasm32-wasip2 --release\n\
-         wasm-tools component new \\\n\
-         \x20\x20tests/e2e-audit-wasm/guest/target/wasm32-wasip2/release/\\\n\
+         \n\
+         # composition: wac compose (NOT `wac plug`) — the guest AND the audit-provider\n\
+         # both import secure-log:log/log; `wac plug` would instantiate secure-log-file\n\
+         # twice and the guest's log.open() would land on a different store than the one\n\
+         # the audit-provider then appends into. The recipe file names one shared\n\
+         # secure-log instance and wires it into both consumers.\n\
+         wac compose \\\n\
+         \x20\x20-d secure-log:file=$HOME/git/secure-log/dist/secure-log-file.wasm \\\n\
+         \x20\x20-d wasmos:provider=crates/wasmos-audit-provider/target/wasm32-wasip2/release/\\\n\
+wasmos_audit_provider.wasm \\\n\
+         \x20\x20-d wasmos:guest=tests/e2e-audit-wasm/guest/target/wasm32-wasip2/release/\\\n\
 wasmos_audit_e2e_wasm_guest.wasm \\\n\
-         \x20\x20-o tests/e2e-audit-wasm/guest/target/wasm32-wasip2/release/\\\n\
-wasmos_audit_e2e_wasm_guest.component.wasm\n\
-         \n\
-         # composition: plug audit-provider and secure-log-file into the guest\n\
-         wac plug \\\n\
-         \x20\x20--plug crates/wasmos-audit-provider/target/wasm32-wasip2/release/\\\n\
-wasmos_audit_provider.component.wasm \\\n\
-         \x20\x20--plug ~/git/secure-log/dist/secure-log-file.wasm \\\n\
-         \x20\x20tests/e2e-audit-wasm/guest/target/wasm32-wasip2/release/\\\n\
-wasmos_audit_e2e_wasm_guest.component.wasm \\\n\
-         \x20\x20-o {}\n\
-         \n\
-         Known prerequisites still open:\n\
-         \x20 - WASI version alignment across the three components\n\
-         \x20   (audit-provider vendors wasi:random@0.2.0; secure-log-file\n\
-         \x20   ships against wasi:*@0.2.9). `wac plug` may reject the\n\
-         \x20   graph; a WIT-adapter pass to lift audit-provider's\n\
-         \x20   wasi:random import to 0.2.9 is the follow-up.\n\
+         \x20\x20-o {} \\\n\
+         \x20\x20tests/e2e-audit-wasm/fixtures/compose.wac\n\
          \n\
          Full context: docs/design/audit-e2e-wasm-harness.md",
         fixture.display(),
