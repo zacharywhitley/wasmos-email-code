@@ -61,6 +61,19 @@ export type {
   SnapshotStore,
 } from "./snapshot-cache.js";
 
+export {
+  WASMOS_INIT_FIELD,
+  WASMOS_INIT_STATUS,
+  describeWasmosInitStatus,
+  encodeWasmosInitConfig,
+  instantiateWasmosInit,
+} from "./wasmos-init.js";
+export type {
+  WasmosInitConfig,
+  WasmosInitOptions,
+  WasmosInitResult,
+} from "./wasmos-init.js";
+
 import { detectFeatures, type HostFeatures } from "./feature-detect.js";
 import {
   type ArtifactSource,
@@ -84,6 +97,12 @@ import {
   type SnapshotStore,
   snapshotKey as computeSnapshotKey,
 } from "./snapshot-cache.js";
+import {
+  type WasmosInitConfig,
+  type WasmosInitResult,
+  describeWasmosInitStatus,
+  instantiateWasmosInit,
+} from "./wasmos-init.js";
 
 export interface BootOptions {
   /** URL of the runtime manifest (JSON). Revalidated every boot. */
@@ -152,6 +171,33 @@ export interface BootOptions {
    * option.
    */
   snapshotStore?: SnapshotStore;
+  /**
+   * The digest (wire form, e.g. `"blake3:eae0..."`) naming the
+   * `wasmos-init.wasm` bytes inside the resolved artifact set. When
+   * present AND {@link BootOptions.resolveArtifacts} is left at its
+   * default of `true` AND the digest is a member of the walked
+   * closure, `boot()` streaming-compiles + instantiates wasmos-init
+   * and publishes the outcome on {@link BootResult.wasmosInit}.
+   *
+   * When absent, wasmos-init is not run and `BootResult.wasmosInit`
+   * is left undefined — the caller has fetched every artifact but
+   * has not asked the shim to actually enter the bootstrap floor.
+   *
+   * The current manifest schema has no `wasmos-init` slot (that
+   * lives in the artifact-side `dist/wasmos-init.config.json`
+   * sidecar `just wasmos-init` produces). Threading the digest
+   * through options keeps deployers explicit about which
+   * wasmos-init build enters bootstrap, and avoids coupling the
+   * shim to a schema change ahead of the deployer story landing.
+   */
+  wasmosInitDigest?: string;
+  /**
+   * Optional config to hand wasmos-init. Defaults to the empty
+   * envelope — magic + version + zero fields — which asks the
+   * guest to boot with resolver defaults. Ignored when
+   * {@link BootOptions.wasmosInitDigest} is not set.
+   */
+  wasmosInitConfig?: WasmosInitConfig;
 }
 
 export interface BootResult {
@@ -189,9 +235,16 @@ export interface BootResult {
    * `snapshotStore` was configured.
    */
   readonly snapshot: "hit" | "miss" | "disabled";
-  // The system handle from wasmos:bootstrap/bootstrap.init() will
-  // land here once the shim can instantiate wasmos-init with its
-  // bootstrap-host imports. See TODO(D1-instantiate).
+  /**
+   * Outcome of the wasmos-init run when the caller supplied
+   * {@link BootOptions.wasmosInitDigest} and the digest resolved
+   * to bytes. Absent otherwise. `status === 0` means the guest's
+   * state machine reached RUNNING; non-zero maps to one of the
+   * `InitErrorCause::status_code()` values from
+   * `crates/wasmos-init/src/lib.rs` — see
+   * {@link describeWasmosInitStatus}.
+   */
+  readonly wasmosInit?: WasmosInitResult;
 }
 
 /**
@@ -321,15 +374,51 @@ export async function boot(opts: BootOptions): Promise<BootResult> {
     artifacts = await resolveDigests(digests, source);
   }
 
-  // TODO(D1-instantiate): streaming-compile wasmos-init from the
-  // control-plane bytes, wire bootstrap-host imports
-  // (artifact-source, environment, diagnostics), invoke
-  // wasmos:bootstrap/bootstrap.init(), attach the system handle to
-  // BootResult. Blocks on the wasmos-init core-wasm ABI being
-  // addressable by digest and the bootstrap-host WIT bindings
-  // materializing for JS. Once wired, the Wizered post-init
-  // memory attaches to the snapshot via
-  // `extensions["wizer:wasmos-init:v1"]`.
+  // D1-instantiate: when the caller named the wasmos-init digest
+  // AND we resolved artifact bytes, streaming-compile the module
+  // and invoke its `init()` entry. Default-features wasmos-init
+  // has no host imports (see `src/wasmos-init.ts`) — the state
+  // machine's Phase-2..9 hooks are compile-time absent on wasm32,
+  // so there is nothing for the shim to satisfy beyond writing
+  // config bytes into guest memory and calling the export.
+  //
+  // Follow-up TODO(D1-instantiate-imports): opt-in wasmos-init
+  // builds (`--features cm-selector,handoff` for host-side
+  // integration tests) DO declare imports; those will need a
+  // paired bootstrap-host binding here once the WIT surface for
+  // them is JS-addressable. The instantiator surfaces a specific
+  // `internal-error` ShimError describing the imports it saw so
+  // that pivot is unambiguous when it happens.
+  let wasmosInit: WasmosInitResult | undefined;
+  if (opts.wasmosInitDigest && artifacts) {
+    const bytes = artifacts.get(opts.wasmosInitDigest);
+    if (bytes) {
+      const initOpts: import("./wasmos-init.js").WasmosInitOptions =
+        opts.wasmosInitConfig !== undefined
+          ? { config: opts.wasmosInitConfig }
+          : {};
+      wasmosInit = await instantiateWasmosInit(bytes, initOpts);
+      if (wasmosInit.status !== 0) {
+        // Non-zero is a real bootstrap failure the caller must
+        // handle. Fold the status into a policy-denied error
+        // rather than swallowing it — the invariant is that a
+        // successful boot() implies wasmos-init reached RUNNING
+        // when it was asked to run at all.
+        throw new ShimError(
+          "policy-denied",
+          `wasmos-init returned status ${wasmosInit.status} (${describeWasmosInitStatus(
+            wasmosInit.status,
+          )})`,
+        );
+      }
+    }
+    // Digest named but not in the resolved set — silently leave
+    // `wasmosInit` undefined so the caller can inspect
+    // BootResult.digests and reason about why. The alternative
+    // (throw) would trap deployers whose manifest doesn't
+    // reference wasmos-init at all, which is a valid state during
+    // the delivery-layer / bootstrap-layer transition.
+  }
 
   const base: BootResult = {
     features,
@@ -343,7 +432,10 @@ export async function boot(opts: BootOptions): Promise<BootResult> {
   const withSwError = serviceWorkerError
     ? { ...base, serviceWorkerError }
     : base;
-  return artifacts ? { ...withSwError, artifacts } : withSwError;
+  const withArtifacts = artifacts
+    ? { ...withSwError, artifacts }
+    : withSwError;
+  return wasmosInit ? { ...withArtifacts, wasmosInit } : withArtifacts;
 }
 
 async function verifyManifestOrPolicy(
