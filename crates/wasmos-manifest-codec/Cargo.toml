@@ -15,6 +15,13 @@ default = []
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+# D2 signature envelope. Ed25519 chosen (EdDSA in RFC 8037 / JWS
+# `alg` value "EdDSA"). Small, deterministic, well-supported both
+# in ed25519-dalek and in SubtleCrypto on the JS side. Verification-
+# only default; signing is a test / tooling concern the crate exposes
+# through the same API.
+ed25519-dalek = "2"
+base64 = "0.22"
 
 [dev-dependencies]
 

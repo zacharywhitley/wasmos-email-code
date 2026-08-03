@@ -37,10 +37,12 @@
 #![allow(clippy::doc_markdown)]
 
 pub mod error;
+pub mod signature;
 pub mod types;
 mod walk;
 
 pub use error::CodecError;
+pub use signature::{sign, verify, Envelope, SignatureError, TrustRoot};
 pub use types::{
     Capability, ComponentRef, CompositionStep, DeploymentManifest, PlugStep, Preopen, WorkloadRef,
 };

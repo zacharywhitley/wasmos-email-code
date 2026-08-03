@@ -39,6 +39,9 @@ export type {
   WorkloadRef,
 } from "./manifest.js";
 
+export { TrustRoot, verifyManifestSignature } from "./signature.js";
+export type { SignatureEnvelope } from "./signature.js";
+
 import { detectFeatures, type HostFeatures } from "./feature-detect.js";
 import {
   type ArtifactSource,
@@ -50,6 +53,11 @@ import {
   parseManifest,
   walkDigests,
 } from "./manifest.js";
+import {
+  type SignatureEnvelope,
+  TrustRoot,
+  verifyManifestSignature,
+} from "./signature.js";
 
 export interface BootOptions {
   /** URL of the runtime manifest (JSON). Revalidated every boot. */
@@ -61,6 +69,29 @@ export interface BootOptions {
    * {@link CacheStorageSource} is created from `casOrigin`.
    */
   source?: ArtifactSource;
+  /**
+   * Trust root of Ed25519 public keys the shim will accept as a
+   * manifest signer. When present, the shim fetches
+   * `${manifestUrl}.sig` and verifies before returning; when
+   * absent, {@link BootOptions.signaturePolicy} decides whether
+   * to allow an unsigned boot.
+   */
+  trustRoot?: TrustRoot;
+  /**
+   * Policy for handling manifests when no {@link BootOptions.trustRoot}
+   * is supplied or the signature envelope is missing.
+   *
+   * - `"require"` (default) — reject with `policy-denied`.
+   * - `"allow-unsigned"` — accept and continue. Intended for
+   *   development; production deployments should leave this at
+   *   the default.
+   */
+  signaturePolicy?: "require" | "allow-unsigned";
+  /**
+   * URL of the detached signature envelope. Defaults to
+   * `${manifestUrl}.sig`.
+   */
+  signatureUrl?: string;
 }
 
 export interface BootResult {
@@ -69,6 +100,11 @@ export interface BootResult {
   readonly manifest: DeploymentManifest;
   /** Digests the resolver will need, in fetch order, deduplicated. */
   readonly digests: readonly string[];
+  /**
+   * Key id whose signature verified the manifest, or `null` when
+   * the manifest was accepted unsigned under `allow-unsigned`.
+   */
+  readonly verifiedByKid: string | null;
   // The system handle from wasmos:bootstrap/bootstrap.init() will land
   // here in a later phase, once the shim knows how to instantiate
   // wasmos-init end-to-end. See TODO(D1-tail).
@@ -127,14 +163,19 @@ export async function boot(opts: BootOptions): Promise<BootResult> {
       `HTTP ${manifestResponse.status} fetching ${opts.manifestUrl}`,
     );
   }
-  const manifestBytes = await manifestResponse.arrayBuffer();
+  const manifestBytes = new Uint8Array(await manifestResponse.arrayBuffer());
   const manifest = parseManifest(manifestBytes);
   const digests = walkDigests(manifest);
 
-  // TODO(D2): before returning, fetch `${opts.manifestUrl}.sig` and
-  // verify the envelope against the shipped trust root. Reject
-  // unsigned manifests when policy is signature-required.
-  //
+  const policy = opts.signaturePolicy ?? "require";
+  const signatureUrl = opts.signatureUrl ?? `${opts.manifestUrl}.sig`;
+  const verifiedByKid = await verifyManifestOrPolicy(
+    manifestBytes,
+    signatureUrl,
+    opts.trustRoot,
+    policy,
+  );
+
   // TODO(D1-tail): iterate `digests` through `source.fetch(...)` in
   // dependency order, streaming-compile wasmos-init, instantiate
   // with bootstrap-host imports, invoke
@@ -144,5 +185,55 @@ export async function boot(opts: BootOptions): Promise<BootResult> {
   // TODO(D4): before fetching, check IndexedDB for a per-machine
   // snapshot keyed by manifest digest; boot from that on hit.
 
-  return { features, source, manifest, digests };
+  return { features, source, manifest, digests, verifiedByKid };
+}
+
+async function verifyManifestOrPolicy(
+  manifestBytes: Uint8Array,
+  signatureUrl: string,
+  trustRoot: TrustRoot | undefined,
+  policy: "require" | "allow-unsigned",
+): Promise<string | null> {
+  if (!trustRoot || trustRoot.size === 0) {
+    if (policy === "require") {
+      throw new ShimError(
+        "policy-denied",
+        "signature required but no trustRoot was configured",
+      );
+    }
+    return null;
+  }
+
+  let sigResponse: Response;
+  try {
+    sigResponse = await fetch(signatureUrl, {
+      cache: "no-cache",
+      credentials: "omit",
+      redirect: "error",
+    });
+  } catch (err) {
+    if (policy === "allow-unsigned") return null;
+    throw new ShimError(
+      "policy-denied",
+      `signature required but signature fetch failed: ${(err as Error).message}`,
+    );
+  }
+  if (!sigResponse.ok) {
+    if (policy === "allow-unsigned") return null;
+    throw new ShimError(
+      "policy-denied",
+      `signature required but ${signatureUrl} returned HTTP ${sigResponse.status}`,
+    );
+  }
+
+  let envelope: SignatureEnvelope;
+  try {
+    envelope = (await sigResponse.json()) as SignatureEnvelope;
+  } catch (err) {
+    throw new ShimError(
+      "configuration-invalid",
+      `signature envelope JSON parse failed: ${(err as Error).message}`,
+    );
+  }
+  return verifyManifestSignature(envelope, manifestBytes, trustRoot);
 }
