@@ -656,6 +656,80 @@ Ordered by expected impact per unit of engineering effort:
 Everything else waits for the per-machine snapshot cache (§12.3)
 which subsumes most of the win.
 
+#### 12.4.1 wasmos-init Binary Size Floor
+
+`dist/wasmos-init.wasm` after `just wasmos-init` (default features,
+`[profile.wasm-release]`, `wasm-opt -Oz`, all wasm-opt strip flags on):
+
+| Rev / attempt                                    | Size       | Δ         |
+| ------------------------------------------------ | ---------- | --------- |
+| baseline (wasm-release + wasm-opt)               | 20 737 B   | —         |
+| + `--remap-path-prefix` for sysroot + repo root  | 20 453 B   |   −284 B  |
+| + `init_msg!` (drop `alloc::format!` on wasm32)  | 19 749 B   |   −988 B  |
+| + cfg-gate `{feature} supported` in wasmos-machine | 14 015 B |  −6 722 B |
+
+The dominant win was the third row: the
+`alloc::format!("{feature} supported")` call inside
+`wasmos_machine::build_machine_graph` was pulling
+`<WasmFeature as Display>::fmt` → `<Formatter>::pad_integral` →
+`core::str::count::do_count_chars` → `<u32 as Display>::fmt` into the
+linked module through the format-args vtable. That whole chain (~4 KiB
+of code plus data) is dead on arrival on wasm32 because the log
+`init()` writes to is discarded at return — the caller only reads the
+numeric status code. The `[cfg(not(target_arch = "wasm32"))]` guard in
+`crates/wasmos-machine/src/lib.rs::build_machine_graph` keeps the rich
+per-feature line on host targets (where `wasmos-machine`'s tests grep
+for `"simd supported"`), and emits a static `"feature supported"`
+marker on wasm32.
+
+The `init_msg!` macro in `crates/wasmos-init/src/lib.rs` applies the
+same pattern to `InitError::explanation` — every `alloc::format!` in
+the wasm32 codepath becomes a `&'static str` fallback because the
+wasm32 `init` export builds an `InitError`, calls `e.status_code()`,
+and throws the struct away without ever reading `explanation`.
+
+Attempted and NOT landed (documented so future readers do not repeat
+the experiment):
+
+- **Skip `desired_system` `Requirement::push` on wasm32.** Preserves
+  capability-ID validation but drops the actual push. Measured saving:
+  126 B. Not worth the `#[cfg(target_arch = "wasm32")]` split — the
+  `BTreeMap::drop` machinery it targets stays alive as long as
+  `InitConfig::desired_system: Vec<Requirement>` exists in the type
+  graph.
+- **Skip `desired_system` parsing entirely on wasm32.** Measured
+  saving: 1 309 B. Would silently accept malformed capability IDs on
+  wasm32 (host build fails them with `InitErrorCause::ConfigDecode`).
+  A quiet fail-open on the wasm32 side is not worth the byte budget.
+- **Alternate global allocator (`dlmalloc-rs`, `lol_alloc`).** The
+  current `wasm32_env::BumpAlloc` in `crates/wasmos-init/src/lib.rs`
+  is ~140 B of code total. Every candidate replacement adds more.
+- **Nightly `-Zbuild-std=core,alloc -Zbuild-std-features=panic_immediate_abort`.**
+  Would rebuild the standard library without location metadata /
+  panic-message strings. Skipped because the workspace commits to
+  stable Rust; if a future ADR moves to nightly this is a large
+  additional win (~1 KiB of remaining `/rustc/…` paths in the data
+  section plus panic-fmt code).
+
+Structural floor at 14 015 B — the things you cannot easily shrink
+without changing types or the crate's public API:
+
+- **`decode_config` + `read_utf8`** (~2.5 KiB together) — the TLV
+  parser and its `core::str::from_utf8` call. `read_utf8` is
+  load-bearing on all builds (arbitrary host-supplied bytes reach it).
+- **`BTreeMap<String, String>::drop` + `BTreeMap<CapabilityId,
+  Vec<Provider>>::drop`** (~2.4 KiB together) — emitted defensively
+  because `Requirement::policy` and `ProviderRegistry`'s inner map are
+  in the type graph. Removing them requires changing
+  `wasmos-capability`'s public types.
+- **`run_bootstrap` + `build_machine_graph`** (~1 KiB together) — the
+  state-machine itself plus the machine-snapshot build.
+- **`wasm32_env::BumpAlloc` + Rust allocator shims** (~200 B).
+- **Data section** (~2.3 KiB) — mostly panic-message strings and
+  Rust source-path panic locations, plus the 200-byte
+  `Display for u{32,64}` digit-pair table pulled through the
+  format-args vtable in the element section.
+
 ## 13. Component Distribution Granularity
 
 Every major WasmOS subsystem is a separately fetchable component,

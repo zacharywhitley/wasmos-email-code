@@ -78,6 +78,46 @@ use wasmos_capability::{CapabilityId, ProviderRegistry, Requirement};
 use wasmos_graph::ResolvedGraph;
 use wasmos_machine::{MachineGraph, ProbeSource};
 
+// -- init_msg! --------------------------------------------------------------
+//
+// Build an `impl Into<String>` for an `InitError::explanation`, formatting
+// dynamic content on host targets and dropping it on wasm32.
+//
+// The wasm32 `init` export (below) only ever calls `e.status_code()` — the
+// explanation string is constructed and immediately dropped. Constructing
+// it via `alloc::format!` on wasm32 drags the core::fmt machinery
+// (`fmt::write`, `<Formatter>::pad_integral`, `<Formatter>::pad`, plus
+// the `Display` implementations that formatter calls transitively) into
+// the linked module — ~2 KiB of code before this shim.
+//
+// On host targets — the ones every test in this module exercises, and the
+// one downstream tooling reads the structured error from — the macro
+// falls through to `alloc::format!` verbatim, so `InitError::explanation`
+// keeps its human-readable rendering.
+//
+// The wasm32 arm keeps a fixed human-readable fallback (no `{…}` sigils
+// leaking into the binary as data), sacrifices dynamic content, and drops
+// any typed args used for formatting. Not soundness: the structured
+// `phase` / `cause` / `subsystem` fields and the numeric status code are
+// unchanged.
+//
+// Shape: `init_msg!("wasm32 fallback", "host-fmt template")`. Format
+// template must reference captured identifiers directly (`{name}`) —
+// positional args aren't accepted, matching the "no external args"
+// contract clippy enforces on the host arm.
+#[cfg(target_arch = "wasm32")]
+macro_rules! init_msg {
+    ($fallback:literal, $fmt:literal $(,)?) => {
+        $fallback
+    };
+}
+#[cfg(not(target_arch = "wasm32"))]
+macro_rules! init_msg {
+    ($fallback:literal, $fmt:literal $(,)?) => {
+        alloc::format!($fmt)
+    };
+}
+
 // ADR-014 §10 Phase-8 follow-up (2026-07-28): re-export the
 // selector-side types so `BootResult.cm_selection` / `.cm_info` have
 // documented shapes without callers having to reach across the
@@ -468,7 +508,10 @@ fn apply_field(cfg: &mut InitConfig, field_id: u32, payload: &[u8]) -> Result<()
             let s = read_utf8(payload, "desired_system")?;
             for part in s.split(',').filter(|p| !p.is_empty()) {
                 let cap = CapabilityId::new(part).map_err(|e| {
-                    config_decode_err(alloc::format!("invalid capability id '{part}': {e:?}"))
+                    config_decode_err(init_msg!(
+                        "invalid capability id",
+                        "invalid capability id '{part}': {e:?}",
+                    ))
                 })?;
                 cfg.desired_system.push(Requirement {
                     capability: cap,
@@ -489,7 +532,10 @@ fn apply_field(cfg: &mut InitConfig, field_id: u32, payload: &[u8]) -> Result<()
 
 fn read_u32(bytes: &[u8], cur: &mut usize, what: &'static str) -> Result<u32, InitError> {
     if *cur + 4 > bytes.len() {
-        return Err(config_decode_err(alloc::format!("short read at {what}")));
+        return Err(config_decode_err(init_msg!(
+            "short read",
+            "short read at {what}",
+        )));
     }
     let val = u32::from_le_bytes([
         bytes[*cur],
@@ -504,7 +550,12 @@ fn read_u32(bytes: &[u8], cur: &mut usize, what: &'static str) -> Result<u32, In
 fn read_utf8(bytes: &[u8], what: &'static str) -> Result<String, InitError> {
     core::str::from_utf8(bytes)
         .map(String::from)
-        .map_err(|_| config_decode_err(alloc::format!("invalid utf-8 in {what}")))
+        .map_err(|_| {
+            config_decode_err(init_msg!(
+                "invalid utf-8",
+                "invalid utf-8 in {what}",
+            ))
+        })
 }
 
 fn config_decode_err(msg: impl Into<String>) -> InitError {
@@ -644,7 +695,7 @@ pub fn run_bootstrap<S: ProbeSource>(
             InitError::new(
                 InitState::Probing,
                 InitErrorCause::ProbeFailure,
-                alloc::format!("FeatureCreature failed: {e}"),
+                init_msg!("FeatureCreature failed", "FeatureCreature failed: {e}"),
             )
             .with_subsystem("feature-creature")
         })?;
@@ -752,7 +803,7 @@ where
             InitError::new(
                 InitState::Probing,
                 InitErrorCause::ProbeFailure,
-                alloc::format!("FeatureCreature failed: {e}"),
+                init_msg!("FeatureCreature failed", "FeatureCreature failed: {e}"),
             )
             .with_subsystem("feature-creature")
         })?;
@@ -1172,16 +1223,18 @@ fn resolve_desired_system(
     providers: &ProviderRegistry,
     log: &mut BootstrapLog,
 ) -> Result<ResolvedGraph, InitError> {
+    // On wasm32 the bootstrap log is discarded at `init` return, so the
+    // dynamic capability name is not observable to any caller — the size
+    // win from dropping the format-write chain here is real, the fidelity
+    // loss is not. See the `init_msg!` macro above for the same rationale
+    // applied to `InitError::explanation`.
     for req in &config.desired_system {
         if req.class == wasmos_capability::RequirementClass::Required
             && !providers.has_provider_for(&req.capability)
         {
             log.warn(
                 "plan",
-                alloc::format!(
-                    "required capability {} has no provider (resolver absent on wasm32)",
-                    req.capability
-                ),
+                "required capability has no provider (resolver absent on wasm32)",
             );
         }
     }
