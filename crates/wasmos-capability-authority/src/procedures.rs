@@ -36,6 +36,7 @@
 //!   land the same way the CM crate does it.
 
 use uuid::Uuid;
+use wasmos_audit::{AuditEvent, Outcome};
 use wasmos_capability::CapabilityId;
 use wasmos_sql_types::procedures::{
     InvocationContext, ProcedureError, ProcedureResult,
@@ -60,7 +61,7 @@ pub fn dispatch(
 ) -> Result<ProcedureResult, ProcedureError> {
     match procedure {
         "grant" => handle_grant(auth, arguments, context),
-        "revoke" => handle_revoke(auth, arguments),
+        "revoke" => handle_revoke(auth, arguments, context),
         "list" => handle_list(auth, arguments),
         "check" => handle_check(auth, arguments),
         "sweep-expired" => handle_sweep_expired(auth, arguments),
@@ -109,9 +110,45 @@ fn handle_grant(
         provenance: None,
     };
 
-    auth.store()
-        .put(&grant)
-        .map_err(store_err_to_procedure_err)?;
+    // Store first, THEN emit — a failed put must not surface as a
+    // Success audit row. On failure emit an explicit Failure event
+    // (with the store error) BEFORE propagating so the audit trail
+    // records the attempt. `AuditSink::record` may panic per ADR-0016;
+    // that panic propagates by design — a failed audit is a failed
+    // authorization operation. No `catch_unwind`; no log-and-swallow.
+    if let Err(e) = auth.store().put(&grant) {
+        let err_str = format!("{e:?}");
+        auth.audit().record(
+            AuditEvent::new(
+                "wasmos.capabilities.grant.create",
+                "grant-capability",
+                Outcome::Failure,
+            )
+            .with_subject(display_principal(&grant.granted_by))
+            .with_resource(format!("grant:{}", grant.grant_id))
+            .with_field("principal", display_principal(&grant.principal))
+            .with_field("capability", grant.capability.as_str().to_string())
+            .with_field("error", err_str),
+        );
+        return Err(store_err_to_procedure_err(e));
+    }
+    auth.audit().record(
+        AuditEvent::new(
+            "wasmos.capabilities.grant.create",
+            "grant-capability",
+            Outcome::Success,
+        )
+        .with_subject(display_principal(&grant.granted_by))
+        .with_resource(format!("grant:{}", grant.grant_id))
+        .with_field("principal", display_principal(&grant.principal))
+        .with_field("capability", grant.capability.as_str().to_string())
+        .with_field(
+            "expires-at",
+            grant
+                .expires_at
+                .map_or_else(|| "never".to_string(), |n| n.to_string()),
+        ),
+    );
     // Mirror into the in-memory index.
     {
         let mut idx = auth.index.lock().map_err(poisoned)?;
@@ -129,9 +166,33 @@ fn handle_grant(
 fn handle_revoke(
     auth: &CapabilityAuthority,
     args: &[Value],
+    ctx: &InvocationContext,
 ) -> Result<ProcedureResult, ProcedureError> {
     let id = decode_single_uuid(args, "grant_id")?;
     let now = auth.clock().now_unix();
+    let revoked_by = ctx_principal(&ctx.principal);
+    // Load first so the Success audit row can carry the affected
+    // principal + capability. The load-then-delete pair is not
+    // transactional but a concurrent revoke lands the same effect
+    // (a `revoked_at` stamp is idempotent-shaped) and the audit
+    // record captures the attempt regardless.
+    let grant = match auth.store().load(id) {
+        Ok(g) => g,
+        Err(StoreError::NotFound(_)) => {
+            auth.audit().record(
+                AuditEvent::new(
+                    "wasmos.capabilities.grant.revoke",
+                    "revoke-capability",
+                    Outcome::Failure,
+                )
+                .with_subject(display_principal(&revoked_by))
+                .with_resource(format!("grant:{id}"))
+                .with_field("not-found", "true"),
+            );
+            return Err(ProcedureError::NotFound);
+        }
+        Err(other) => return Err(store_err_to_procedure_err(other)),
+    };
     auth.store()
         .delete(id, now)
         .map_err(store_err_to_procedure_err)?;
@@ -139,6 +200,19 @@ fn handle_revoke(
         let mut idx = auth.index.lock().map_err(poisoned)?;
         idx.revoke(id, now);
     }
+    // Emit AFTER both store + index are in step so the audit trail
+    // never records a revoke that partially applied.
+    auth.audit().record(
+        AuditEvent::new(
+            "wasmos.capabilities.grant.revoke",
+            "revoke-capability",
+            Outcome::Success,
+        )
+        .with_subject(display_principal(&revoked_by))
+        .with_resource(format!("grant:{id}"))
+        .with_field("capability", grant.capability.as_str().to_string())
+        .with_field("principal", display_principal(&grant.principal)),
+    );
     Ok(ProcedureResult::Void)
 }
 
@@ -192,6 +266,21 @@ fn handle_list(
 // ---------------------------------------------------------------------
 // check — Slice-S3 real match (revocation, expiry, constraints)
 // ---------------------------------------------------------------------
+//
+// # No audit emission here — by design.
+//
+// `check` is invoked on every capability-gated procedure call — a
+// hot-path read that would swamp the secure-log with per-invocation
+// rows if audited. Denials that matter (actual authorization refusals
+// during real operations) surface as `Outcome::Denied` on the
+// *caller-side* event (e.g. `chronos.execution.blocked` with the
+// required-capability field). The mutation surface on this crate
+// (grant / revoke / sweep-expired) is what an auditor pivots on for
+// grant lifecycle; `check` is a read against the same state.
+//
+// Do NOT add `audit().record(...)` to this handler without an ADR
+// amendment — the volume delta is not additive; it is multiplicative
+// on every guest call.
 
 fn handle_check(
     auth: &CapabilityAuthority,
@@ -828,5 +917,400 @@ mod tests {
             matches!(err, ProcedureError::InvalidArgument(_)),
             "unexpected error: {err:?}"
         );
+    }
+
+    // ---- ADR-0016 audit emission (grant/revoke/sweep) ----------------
+    //
+    // Threads an `Arc<RecorderSink>` through
+    // `CapabilityAuthority::open_with_audit` and asserts on the exact
+    // shape of the events emitted at each mutation boundary. `check`
+    // is exercised separately as a regression guard — a future change
+    // that adds emission there would swamp the audit log on every
+    // capability-gated procedure call, so the test pins the "zero
+    // events from check" invariant explicitly.
+
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex as StdMutex;
+    use wasmos_audit::{AuditEvent, AuditId, AuditSink, Outcome};
+
+    #[derive(Debug, Default)]
+    struct RecorderSink {
+        events: StdMutex<Vec<AuditEvent>>,
+    }
+    impl RecorderSink {
+        fn new() -> Arc<Self> {
+            Arc::new(Self::default())
+        }
+        fn events(&self) -> Vec<AuditEvent> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+    impl AuditSink for RecorderSink {
+        fn record(&self, event: AuditEvent) -> AuditId {
+            self.events.lock().unwrap().push(event);
+            vec![0u8; 32]
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct TestClock(AtomicU64);
+    impl TestClock {
+        fn at(t: u64) -> Arc<Self> {
+            Arc::new(Self(AtomicU64::new(t)))
+        }
+        fn set(&self, t: u64) {
+            self.0.store(t, Ordering::SeqCst);
+        }
+    }
+    impl crate::authority::Clock for TestClock {
+        fn now_unix(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    fn open_with_recorder() -> (Arc<CapabilityAuthority>, Arc<RecorderSink>) {
+        let store: Arc<dyn GrantStore> =
+            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        let sink = RecorderSink::new();
+        let auth = Arc::new(
+            CapabilityAuthority::open_with_audit(
+                store,
+                GenesisPolicy::None,
+                sink.clone(),
+            )
+            .unwrap(),
+        );
+        (auth, sink)
+    }
+
+    fn field(event: &AuditEvent, key: &str) -> Option<String> {
+        event
+            .fields
+            .iter()
+            .find(|f| f.key == key)
+            .map(|f| f.value.clone())
+    }
+
+    #[test]
+    fn grant_success_emits_one_audit_event_with_expected_shape() {
+        let (auth, sink) = open_with_recorder();
+        let out = auth
+            .invoke(
+                "grant",
+                &[
+                    Value::String("user:alice".into()),
+                    Value::String("wasmos:component-manager/load".into()),
+                    Value::String("[]".into()),
+                ],
+                &ctx(),
+            )
+            .expect("grant");
+        let ProcedureResult::Rows(rows) = out else {
+            panic!("Rows");
+        };
+        let Value::String(id_str) = &rows[0] else {
+            panic!("string");
+        };
+
+        let events = sink.events();
+        assert_eq!(events.len(), 1, "exactly one audit event per grant");
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.capabilities.grant.create");
+        assert_eq!(e.action, "grant-capability");
+        assert_eq!(e.outcome, Outcome::Success);
+        // Subject = caller (granted_by). ctx() sets principal to
+        // "service:wasmos-runtime" and the handler re-parses that
+        // through ctx_principal + display_principal.
+        assert_eq!(e.subject.as_deref(), Some("service:wasmos-runtime"));
+        assert_eq!(e.resource.as_deref(), Some(&*format!("grant:{id_str}")));
+        assert_eq!(field(e, "principal").as_deref(), Some("user:alice"));
+        assert_eq!(
+            field(e, "capability").as_deref(),
+            Some("wasmos:component-manager/load"),
+        );
+        // No ttl → expires-at reads "never".
+        assert_eq!(field(e, "expires-at").as_deref(), Some("never"));
+    }
+
+    #[test]
+    fn grant_with_ttl_emits_numeric_expires_at() {
+        let (auth, sink) = open_with_recorder();
+        auth.invoke(
+            "grant",
+            &[
+                Value::String("user:carol".into()),
+                Value::String("wasmos:component-manager/read".into()),
+                Value::String("[]".into()),
+                Value::S32(60),
+            ],
+            &ctx(),
+        )
+        .expect("grant with ttl");
+        let events = sink.events();
+        assert_eq!(events.len(), 1);
+        let expires = field(&events[0], "expires-at").expect("expires-at");
+        assert_ne!(expires, "never", "ttl_secs must produce a numeric value");
+        // Not asserting the exact nanoseconds (SystemClock-derived);
+        // shape check + parseable-as-u64 is the pinned contract.
+        expires
+            .parse::<u64>()
+            .expect("expires-at must be a u64 string");
+    }
+
+    #[test]
+    fn revoke_success_emits_one_audit_event_with_expected_shape() {
+        let (auth, sink) = open_with_recorder();
+        // Seed a grant, then discard its audit row so the revoke
+        // assertion isolates the second event cleanly.
+        let out = auth
+            .invoke(
+                "grant",
+                &[
+                    Value::String("user:bob".into()),
+                    Value::String("wasmos:capability-authority/read".into()),
+                    Value::String("null".into()),
+                ],
+                &ctx(),
+            )
+            .unwrap();
+        let ProcedureResult::Rows(rows) = out else {
+            panic!("Rows");
+        };
+        let Value::String(id) = &rows[0] else {
+            panic!("string");
+        };
+        // Sanity: grant produced its Success row.
+        assert_eq!(sink.events().len(), 1);
+
+        auth.invoke("revoke", &[Value::String(id.clone())], &ctx())
+            .expect("revoke");
+
+        let events = sink.events();
+        assert_eq!(events.len(), 2, "grant + revoke should each emit once");
+        let e = &events[1];
+        assert_eq!(e.kind, "wasmos.capabilities.grant.revoke");
+        assert_eq!(e.action, "revoke-capability");
+        assert_eq!(e.outcome, Outcome::Success);
+        assert_eq!(e.subject.as_deref(), Some("service:wasmos-runtime"));
+        assert_eq!(e.resource.as_deref(), Some(&*format!("grant:{id}")));
+        assert_eq!(
+            field(e, "capability").as_deref(),
+            Some("wasmos:capability-authority/read"),
+        );
+        assert_eq!(field(e, "principal").as_deref(), Some("user:bob"));
+    }
+
+    #[test]
+    fn revoke_missing_grant_emits_failure_with_not_found_field() {
+        let (auth, sink) = open_with_recorder();
+        let missing = Uuid::now_v7().to_string();
+        let err = auth
+            .invoke("revoke", &[Value::String(missing.clone())], &ctx())
+            .expect_err("revoke on unknown id must be NotFound");
+        assert_eq!(err, ProcedureError::NotFound);
+
+        let events = sink.events();
+        assert_eq!(events.len(), 1, "even a not-found revoke leaves a trail");
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.capabilities.grant.revoke");
+        assert_eq!(e.outcome, Outcome::Failure);
+        assert_eq!(e.resource.as_deref(), Some(&*format!("grant:{missing}")));
+        assert_eq!(field(e, "not-found").as_deref(), Some("true"));
+    }
+
+    #[test]
+    fn sweep_expired_emits_one_summary_event_with_swept_count() {
+        // Three grants at ttl=1s (from the SystemClock at grant time)
+        // — the sweep_expired call reads the SystemClock again which
+        // has advanced past every expires_at, so all three are swept
+        // in a single pass.
+        let (auth, sink) = open_with_recorder();
+        for who in ["user:a", "user:b", "user:c"] {
+            auth.invoke(
+                "grant",
+                &[
+                    Value::String(who.into()),
+                    Value::String("wasmos:component-manager/load".into()),
+                    Value::String("[]".into()),
+                    Value::S32(0),
+                ],
+                &ctx(),
+            )
+            .unwrap();
+        }
+        // Three grant-create audit rows so far.
+        assert_eq!(sink.events().len(), 3, "one audit row per grant");
+
+        auth.invoke("sweep-expired", &[], &ctx())
+            .expect("sweep-expired");
+
+        let events = sink.events();
+        assert_eq!(
+            events.len(),
+            4,
+            "sweep-expired emits exactly one summary event, not one per swept grant",
+        );
+        let e = events.last().unwrap();
+        assert_eq!(e.kind, "wasmos.capabilities.grant.sweep");
+        assert_eq!(e.action, "sweep-expired");
+        assert_eq!(e.outcome, Outcome::Success);
+        assert_eq!(
+            e.subject.as_deref(),
+            Some("wasmos.capability-authority.sweep"),
+        );
+        assert_eq!(
+            field(e, "swept-count").as_deref(),
+            Some("3"),
+            "swept-count must reflect the exact number of grants soft-revoked in the pass",
+        );
+        // now-ns is present + parseable — value depends on SystemClock.
+        field(e, "now-ns")
+            .expect("now-ns field")
+            .parse::<u64>()
+            .expect("now-ns is u64");
+    }
+
+    #[test]
+    fn sweep_expired_empty_pass_still_emits_one_success_event() {
+        // A sweep with nothing to do still emits — operators pivot on
+        // sweep cadence as a liveness signal.
+        let (auth, sink) = open_with_recorder();
+        auth.invoke("sweep-expired", &[], &ctx())
+            .expect("sweep-expired");
+        let events = sink.events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, "wasmos.capabilities.grant.sweep");
+        assert_eq!(events[0].outcome, Outcome::Success);
+        assert_eq!(field(&events[0], "swept-count").as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn check_invocation_emits_zero_audit_events() {
+        // Regression guard for the "check does not emit" invariant in
+        // the handle_check doc-comment. Emitting here would swamp the
+        // audit log on every capability-gated procedure call.
+        let (auth, sink) = open_with_recorder();
+        // Seed a grant (produces 1 audit row) so check has a positive
+        // path AND a negative path to walk.
+        auth.invoke(
+            "grant",
+            &[
+                Value::String("user:dave".into()),
+                Value::String("wasmos:component-manager/load".into()),
+                Value::String("[]".into()),
+            ],
+            &ctx(),
+        )
+        .unwrap();
+        assert_eq!(sink.events().len(), 1, "seed grant emits one event");
+
+        // Positive check (permit) — must not emit.
+        auth.invoke(
+            "check",
+            &[
+                Value::String("user:dave".into()),
+                Value::String("wasmos:component-manager/load".into()),
+                Value::String("[]".into()),
+            ],
+            &ctx(),
+        )
+        .unwrap();
+        // Negative check (deny) — must not emit either.
+        auth.invoke(
+            "check",
+            &[
+                Value::String("user:nobody".into()),
+                Value::String("wasmos:whatever/x".into()),
+                Value::String("[]".into()),
+            ],
+            &ctx(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            sink.events().len(),
+            1,
+            "check must not emit — regression guard for the ADR-0016 volume budget",
+        );
+    }
+
+    #[test]
+    fn grant_and_revoke_share_grant_id_resource() {
+        // Threading check: the resource strings of the grant + revoke
+        // events for the same grant_id must match, so an auditor can
+        // reconstruct a grant's lifecycle by filtering on `resource`.
+        let (auth, sink) = open_with_recorder();
+        let out = auth
+            .invoke(
+                "grant",
+                &[
+                    Value::String("user:eve".into()),
+                    Value::String("wasmos:component-manager/load".into()),
+                    Value::String("[]".into()),
+                ],
+                &ctx(),
+            )
+            .unwrap();
+        let ProcedureResult::Rows(rows) = out else {
+            panic!("Rows");
+        };
+        let Value::String(id) = &rows[0] else {
+            panic!("string");
+        };
+        auth.invoke("revoke", &[Value::String(id.clone())], &ctx())
+            .unwrap();
+
+        let events = sink.events();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].resource, events[1].resource);
+        assert_eq!(events[0].resource.as_deref(), Some(&*format!("grant:{id}")));
+    }
+
+    #[test]
+    fn open_with_clock_and_audit_wires_both_dependencies() {
+        // Sanity for the full-fidelity constructor: injected clock is
+        // observable through granted_at / expires_at (via the emitted
+        // audit row's expires-at field), and the injected sink
+        // receives the event.
+        let store: Arc<dyn GrantStore> =
+            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        let sink = RecorderSink::new();
+        let clock = TestClock::at(1_000_000);
+        let auth = Arc::new(
+            CapabilityAuthority::open_with_clock_and_audit(
+                store,
+                GenesisPolicy::None,
+                clock.clone(),
+                sink.clone(),
+            )
+            .expect("open"),
+        );
+        auth.invoke(
+            "grant",
+            &[
+                Value::String("user:frank".into()),
+                Value::String("wasmos:component-manager/load".into()),
+                Value::String("[]".into()),
+                Value::S32(1),
+            ],
+            &ctx(),
+        )
+        .unwrap();
+        let events = sink.events();
+        assert_eq!(events.len(), 1);
+        let expires = field(&events[0], "expires-at").unwrap();
+        // granted_at = 1_000_000, ttl = 1s = 1_000_000_000 ns, so
+        // expires_at = 1_001_000_000. Test-clock injection reaches
+        // through the audit event.
+        assert_eq!(expires, "1001000000");
+        // Advance clock past expiry and sweep — the swept-count
+        // reflects it.
+        clock.set(2_000_000_000);
+        auth.invoke("sweep-expired", &[], &ctx()).unwrap();
+        let events = sink.events();
+        let sweep = events.last().unwrap();
+        assert_eq!(sweep.kind, "wasmos.capabilities.grant.sweep");
+        assert_eq!(field(sweep, "swept-count").as_deref(), Some("1"));
+        assert_eq!(field(sweep, "now-ns").as_deref(), Some("2000000000"));
     }
 }

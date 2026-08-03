@@ -25,6 +25,12 @@ wasmos-sql-types = { path = "../wasmos-sql-types" }
 # `wasmos-capability` grows serde derives or is extracted for shared
 # std use, the storage path collapses onto its serde impl unchanged.
 wasmos-capability = { path = "../wasmos-capability" }
+# ADR-0016 audit surface. The authority holds an `Arc<dyn AuditSink>`
+# and emits at every grant / revoke / sweep mutation so the ADR-0011
+# §Consequences audit-sink gap closes at the S8 boundary. Provider
+# composition (secure-log) lands in the audit crate itself; this crate
+# only depends on the trait + event types.
+wasmos-audit = { path = "../wasmos-audit" }
 serde = { version = "1", features = ["derive"] }
 # `constraints` decoded to `Vec<Constraint>` from a `policy-json`
 # argument; the grant row's principal + granted_by columns store
