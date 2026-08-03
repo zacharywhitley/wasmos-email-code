@@ -52,6 +52,32 @@ Cache-API-backed `ArtifactSource`. Signed manifest envelopes (D2),
 the Service Worker (D3), and the CDN topology (D5) land in later
 phases.
 
+## Building
+
+```
+npm install
+npm run build
+```
+
+Emits under `dist/` (gitignored):
+
+- `wasmos-shim-<digest>.js` — page-scope entry, content-addressed.
+  Loaded via `<script src="wasmos-shim-<digest>.js" integrity="sha256-...">`.
+- `wasmos-sw-<digest>.js` — Service Worker bundle, `digest.ts`
+  helpers inlined (a SW is a separate execution context and cannot
+  share modules with the shim scope — see the delivery-layer design
+  doc §7.1).
+- `wasmos-shim.js`, `wasmos-sw.js` — byte-identical plain-named copies
+  for local iteration.
+- `*.js.map` — external sourcemaps for both bundles.
+- `build-info.json` — records the sha256 (hex + `sha256-<base64>` SRI
+  form) and byte size of each bundle. This is what a deployer's
+  `<script integrity>` attribute consumes.
+
+Both bundles are minified ES modules targeting ES2022. The build
+step runs `esbuild` only; `tsc --noEmit` remains the type-check
+authority.
+
 ## Home
 
 Scaffolded in-repo at `packages/wasmos-shim/` alongside the WIT and

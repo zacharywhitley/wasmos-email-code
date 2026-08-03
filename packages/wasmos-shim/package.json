@@ -21,9 +21,11 @@
     "./errors": "./src/errors.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build": "node build.mjs"
   },
   "devDependencies": {
+    "esbuild": "^0.24.0",
     "typescript": "^5.5.0"
   }
 }
