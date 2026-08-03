@@ -36,11 +36,40 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use secure_log::encoder::CborEncoder;
+use secure_log::encoder::{CanonicalEncoder, CborEncoder};
+use secure_log::model::{CheckpointFields, EntryFields};
 use secure_log::{NativeSecureLog, SecureLog, Severity as SlSeverity};
 use secure_log_sqlite::SqliteSecureLogStore;
 
-use wasmos_audit::{AppendRequest, BackendError, SecureLogBackend, Severity as WaSeverity};
+use wasmos_audit::{
+    AppendRequest, BackendError, SecureLogBackend, Severity as WaSeverity, PAYLOAD_ENCODING_TAG,
+};
+
+/// Wasmos-audit CBOR encoder: byte-identical entry / checkpoint
+/// encoding to [`CborEncoder`], but reports its `name()` as
+/// ADR-0016's `wasmos-audit-cbor-v1` tag so
+/// [`NativeSecureLog::append`] stamps that value into every sealed
+/// row's `payload_encoding` field. Verifiers dispatch decoding on
+/// the stamped tag; without this override they'd land on the
+/// generic `"cbor"` tag and miss the wasmos-audit envelope shape.
+///
+/// A bump to `wasmos-audit-cbor-v2` (ADR-0016 §Load-bearing
+/// invariants #6) lands as a sibling encoder with the new name;
+/// existing rows remain decodable under the v1 tag they were
+/// sealed with.
+struct WasmosAuditEncoder(CborEncoder);
+
+impl CanonicalEncoder for WasmosAuditEncoder {
+    fn encode_entry(&self, fields: &EntryFields) -> Vec<u8> {
+        self.0.encode_entry(fields)
+    }
+    fn encode_checkpoint(&self, fields: &CheckpointFields) -> Vec<u8> {
+        self.0.encode_checkpoint(fields)
+    }
+    fn name(&self) -> &'static str {
+        PAYLOAD_ENCODING_TAG
+    }
+}
 
 /// [`SecureLogBackend`] implementation composing
 /// [`secure_log::NativeSecureLog`] over
@@ -69,7 +98,7 @@ impl SecureLogAdapter {
     /// path invalid, sqlite driver failure, migration failure.
     pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let store = SqliteSecureLogStore::open(path.as_ref())?;
-        let log = NativeSecureLog::new(Box::new(store), Box::new(CborEncoder));
+        let log = NativeSecureLog::new(Box::new(store), Box::new(WasmosAuditEncoder(CborEncoder)));
         Ok(Self {
             inner: Mutex::new(Box::new(log)),
         })
@@ -81,7 +110,7 @@ impl SecureLogAdapter {
     pub fn open_in_memory() -> Self {
         let store = SqliteSecureLogStore::open_in_memory()
             .expect("in-memory sqlite open cannot fail");
-        let log = NativeSecureLog::new(Box::new(store), Box::new(CborEncoder));
+        let log = NativeSecureLog::new(Box::new(store), Box::new(WasmosAuditEncoder(CborEncoder)));
         Self {
             inner: Mutex::new(Box::new(log)),
         }
