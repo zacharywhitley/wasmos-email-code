@@ -261,20 +261,18 @@ mod tests {
     /// If either side of the codec changes, regenerate and update
     /// the pinned block in `packages/wasmos-shim/src/signature.ts`.
     #[test]
-    #[ignore]
+    #[ignore = "run with --ignored to regenerate the JS-side test vector"]
     fn emit_js_test_vector() {
+        use std::fmt::Write as _;
         let (signer, verifier) = test_signer();
         let manifest = br#"{"control-plane":{"digest":"blake3:aa"}}"#;
         let envelope = sign(manifest, &signer, "primary");
+        let mut hex_key = String::new();
+        for b in verifier.as_bytes() {
+            write!(&mut hex_key, "{b:02x}").unwrap();
+        }
         eprintln!("=== JS test vector (kid=primary, seed=[42u8;32]) ===");
-        eprintln!(
-            "PUBLIC_KEY_HEX = {}",
-            verifier
-                .as_bytes()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-        );
+        eprintln!("PUBLIC_KEY_HEX = {hex_key}");
         eprintln!(
             "MANIFEST_BYTES = {}",
             std::str::from_utf8(manifest).unwrap()

@@ -36,11 +36,13 @@
 #![allow(clippy::module_name_repetitions)]
 #![allow(clippy::doc_markdown)]
 
+pub mod bundles;
 pub mod error;
 pub mod signature;
 pub mod types;
 mod walk;
 
+pub use bundles::{expand_bundles, Bundle, BundleError, BundleRegistry};
 pub use error::CodecError;
 pub use signature::{sign, verify, Envelope, SignatureError, TrustRoot};
 pub use types::{

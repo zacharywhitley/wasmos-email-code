@@ -8,6 +8,10 @@ license = "MIT OR Apache-2.0"
 [lib]
 crate-type = ["rlib"]
 
+[[bin]]
+name = "wasmos-manifest"
+path = "src/bin/wasmos_manifest.rs"
+
 [features]
 default = []
 
