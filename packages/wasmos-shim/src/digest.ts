@@ -101,11 +101,18 @@ async function computeHash(
   algo: DigestAlgo,
   content: ArrayBuffer | Uint8Array,
 ): Promise<Uint8Array> {
-  const buffer = content instanceof Uint8Array
-    ? content.buffer.slice(content.byteOffset, content.byteOffset + content.byteLength)
-    : content;
+  // Copy into a fresh Uint8Array whose backing store is a plain
+  // ArrayBuffer. Under TS 5.7+, `Uint8Array.prototype.buffer` is
+  // `ArrayBufferLike` (potentially `SharedArrayBuffer`), which no
+  // longer satisfies the `BufferSource` position on
+  // `crypto.subtle.digest`. Copying also normalizes any
+  // byteOffset/byteLength view. `new Uint8Array(uint8Array)` copies
+  // elements into a fresh buffer.
+  const view = content instanceof Uint8Array
+    ? new Uint8Array(content)
+    : new Uint8Array(content);
   if (algo === "sha256") {
-    const hash = await crypto.subtle.digest("SHA-256", buffer);
+    const hash = await crypto.subtle.digest("SHA-256", view);
     return new Uint8Array(hash);
   }
   // blake3: SubtleCrypto has no implementation. D2 ships a small
