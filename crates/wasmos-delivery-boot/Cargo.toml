@@ -1,0 +1,26 @@
+[package]
+name = "wasmos-delivery-boot"
+version = "0.1.0"
+edition = "2021"
+description = "Native embedder CLI for the WasmOS delivery layer (ADR-0017). Composes wasmos-artifact-cache + wasmos-artifact-cache-http + wasmos-manifest-codec + wasmos-artifact-resolver + wasmos-snapshot-cache into a working provision-mode boot: fetch a manifest, verify its signature, walk its digests, resolve each through a Composed(FsCache, HttpSource) chain, populate/consult a filesystem snapshot cache, print a JSON summary. The Rust counterpart to the JS shim's boot()."
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "wasmos-boot"
+path = "src/main.rs"
+
+[dependencies]
+wasmos-artifact-cache = { path = "../wasmos-artifact-cache" }
+wasmos-artifact-cache-http = { path = "../wasmos-artifact-cache-http" }
+wasmos-manifest-codec = { path = "../wasmos-manifest-codec" }
+wasmos-artifact-resolver = { path = "../wasmos-artifact-resolver" }
+wasmos-snapshot-cache = { path = "../wasmos-snapshot-cache" }
+ed25519-dalek = "2"
+hex = "0.4"
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"

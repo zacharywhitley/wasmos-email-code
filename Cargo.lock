@@ -5399,6 +5399,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-delivery-boot"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "hex",
+ "serde_json",
+ "ureq 2.12.1",
+ "wasmos-artifact-cache",
+ "wasmos-artifact-cache-http",
+ "wasmos-artifact-resolver",
+ "wasmos-manifest-codec",
+ "wasmos-snapshot-cache",
+]
+
+[[package]]
 name = "wasmos-girder-continuity"
 version = "0.1.0"
 dependencies = [
