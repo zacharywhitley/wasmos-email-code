@@ -1,0 +1,22 @@
+// Local wrapper world for the `wasmos-audit-provider` cdylib.
+//
+// The upstream `wasmos:audit@0.1.0` package defines `world provider`
+// (imports `secure-log:log/{log,encoder}`, exports `audit`). This
+// wrapper `include`s that world and additionally imports
+// `wasi:random/random@0.2.0` so the provider can source
+// cryptographically-strong bytes for a v4 UUID `invocation-id`
+// without pulling the `uuid` or `getrandom` crate into the cdylib.
+//
+// The `include` keeps the interface *paths* (`wasmos:audit/audit`,
+// `secure-log:log/log`, `secure-log:log/encoder`) — the emitted
+// bindings therefore satisfy the upstream `provider` world verbatim
+// and a downstream `wac plug` can substitute the produced
+// component wherever the upstream world is expected. The extra
+// `wasi:random` import is standard WASI and any wasm32-wasip2
+// composition already carries it.
+package wasmos:audit-provider-impl@0.1.0;
+
+world provider-impl {
+    include wasmos:audit/provider@0.1.0;
+    import wasi:random/random@0.2.0;
+}

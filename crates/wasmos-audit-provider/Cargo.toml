@@ -1,0 +1,72 @@
+# wasmos-audit-provider — wasm-component satisfying the
+# `wasmos:audit@0.1.0/provider` world.
+#
+# Own workspace root — the top-level `wasmos-runtime` workspace's
+# `members = ["crates/*"]` glob would otherwise pick this up and the
+# native `cargo build --workspace` walk would try to compile a
+# `wasm32-wasip2`-only cdylib. The `[workspace]` block below plus the
+# matching `exclude` entry in the top-level Cargo.toml keep the two
+# builds fully independent — same isolation pattern as
+# `tests/e2e-wasm32/guest/`.
+[workspace]
+
+[package]
+name = "wasmos-audit-provider"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = """
+wasmos:audit@0.1.0/provider WIT world satisfied as a wasm32-wasip2
+cdylib. Imports secure-log:log/{log,encoder} + wasi:random/random,
+exports wasmos:audit/audit. Guest calls to `audit.append(event)`
+canonically CBOR-encode the ADR-0016 envelope (`wasmos-audit-cbor-v1`
+tag) and forward to `secure-log:log/log.append`. Runtime-injected
+fields (producer / invocation-id / capability-id / stream-id) use
+documented v0.1 placeholders — see `src/lib.rs` and the crate README.
+"""
+
+[lib]
+# `cdylib` so `cargo build --target wasm32-wasip2 --release` emits a
+# core wasm module that `wasm-tools component new` can wrap. The
+# composition step (`wac plug`) then substitutes the produced
+# component into a graph that supplies the `secure-log:log/*` imports.
+crate-type = ["cdylib"]
+
+[dependencies]
+# wit-bindgen 0.44 matches every other guest in the workspace
+# (tests/e2e-wasm32/guest, sqlink/sqlite-wasm/sqlite-lib) so the
+# emitted component-type custom sections stay ABI-compatible under
+# `wac plug`.
+wit-bindgen    = { version = "0.44", features = ["macros"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+# `ciborium` is the same encoder `crates/wasmos-audit/src/canonical.rs`
+# uses on the native path. Pinning the exact same major + minor here
+# is load-bearing for ADR-0016's byte-identity guarantee — the native
+# and wasm-guest paths encode the envelope to the same bytes, so a
+# verifier decoding a sealed record cannot tell which path produced
+# it. `default-features = false` drops `std`-only bits we don't need
+# in the cdylib; a `Vec<u8>` writer works either way.
+ciborium = "0.2"
+
+# `thiserror` for the `EncodeError` shape in `encoding.rs`. Tiny,
+# pulled in by wasmos-audit already; keeps the crate's error type
+# ergonomic without hand-rolling `Display + Error`.
+# Deliberately NOT depending on `wasmos-audit` — the native crate
+# pulls `serde`, `log`, and a Send+Sync sink trait hierarchy that
+# the cdylib does not need. The tiny encoding logic is ported inline
+# in `src/encoding.rs` with a golden-hex parity test against the
+# same fixture wasmos-audit's `canonical.rs` covers.
+thiserror = "1"
+
+[profile.release]
+# Same shape as the sqlink/sqlite-wasm/sqlite-lib release profile —
+# small cdylib with LTO + a single codegen unit. `panic = "abort"`
+# matches wasi-preview2's trap-on-panic posture: a panic in guest
+# code (which the ADR-0016 fail-closed contract deliberately relies
+# on) traps the instance cleanly instead of unwinding.
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

@@ -4,6 +4,13 @@ members = [
     "examples/*",
 ]
 exclude = [
+    # Isolated workspace root — the wasmos-audit-provider crate is a
+    # wasm32-wasip2 cdylib built with `cargo build --target wasm32-wasip2`
+    # (not `cargo build --workspace`). Its own [workspace] block plus
+    # this exclude keep the top-level native walk from tripping over a
+    # wit-bindgen expansion that only makes sense on wasm-guest ABIs.
+    # Same isolation pattern as tests/e2e-wasm32/guest/.
+    "crates/wasmos-audit-provider",
     # Stale dirs — Cargo.toml deleted in in-flight refactors, artifacts
     # (bindings.rs / src/) linger on disk. Excluded here to unblock
     # `cargo` metadata loading. Remove entry when the dir is either
