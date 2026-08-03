@@ -40,7 +40,11 @@ for tool in node npm; do
 done
 NODE_VER="$(node --version | sed 's/^v//')"
 NODE_MAJOR="${NODE_VER%%.*}"
-[[ "$NODE_MAJOR" -lt 22 ]] && { echo "  Node >= 22 required" >&2; exit 2; }
+# Node 24+ ships JSPI (WebAssembly.Suspending / WebAssembly.promising)
+# on by default in the stable API shape the wasm bundle targets.
+# Node 22 has only the older experimental WebAssembly.Function-based
+# JSPI, incompatible with the bundle's imports.
+[[ "$NODE_MAJOR" -lt 24 ]] && { echo "  Node >= 24 required (JSPI stable API)" >&2; exit 2; }
 echo "  ok: node v${NODE_VER}"
 
 # ---- (2) build package ----
@@ -105,7 +109,17 @@ echo "[m70-e2e]   zenohd ready"
 # ---- (4) run probe ----
 echo "[m70-e2e] step 5: run full-surface probe"
 PROBE_LOG="$LOG_DIR/probe.log"
-if node "$PKG_DIR/examples/m70-full-surface-probe.mjs" > "$PROBE_LOG" 2>&1; then
+# JSPI (JavaScript Promise Integration) is required for the wasm's
+# suspend/resume across host calls. Rollout by Node version:
+#   * Node 24: under --experimental-wasm-jspi (globals exist only
+#     with the flag; without it, WebAssembly.Suspending is undefined).
+#   * Node 26+: stable, on by default; the flag was removed and is
+#     rejected as "bad option" if passed.
+NODE_JSPI_FLAG=""
+if [[ "$NODE_MAJOR" -lt 26 ]]; then
+    NODE_JSPI_FLAG="--experimental-wasm-jspi"
+fi
+if node $NODE_JSPI_FLAG "$PKG_DIR/examples/m70-full-surface-probe.mjs" > "$PROBE_LOG" 2>&1; then
     tail -3 "$PROBE_LOG"
     echo "[m70-e2e] PASS"
     exit 0

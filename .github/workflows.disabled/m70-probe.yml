@@ -72,8 +72,28 @@ jobs:
               # 4-way state check per patch. See ci.yml + throttled-
               # stress.yml for the identical shape and the pre-M41
               # silent-skip failure this replaces.
+              #
+              # Submodule reset first — on real GitHub Actions the
+              # checkout is already clean, so `submodule update
+              # --force` is a fast no-op. On act (nektos/act) the
+              # checkout step bind-mounts the host worktree into the
+              # container as-is; if the maintainer's local
+              # upstream/zenoh has patches partially applied, both
+              # forward-apply and reverse-apply checks fail and the
+              # 4-way check errors out. Forcing the submodule back
+              # to its pinned commit makes the patch loop's starting
+              # state deterministic regardless of runner.
               run: |
                   set -e
+                  # Reset tracked files + purge untracked. `submodule
+                  # update --force` alone leaves files that earlier
+                  # patches CREATED (e.g. patch 0007 adds
+                  # io/zenoh-links/zenoh-link-external/) — the second
+                  # run's forward-apply fails with "already exists in
+                  # working directory". `git clean -fdx` inside the
+                  # submodule removes them.
+                  git submodule update --init --force --recursive upstream/zenoh
+                  git -C upstream/zenoh clean -fdx
                   for p in patches/00*.patch; do
                       name="$(basename "$p")"
                       if git apply --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
@@ -89,13 +109,17 @@ jobs:
                       fi
                   done
 
-            - name: Setup Node.js 22
-              # M70 probe requires Node >= 22 (checked in the
-              # script's preflight). 22 is the LTS floor; the local
-              # dev env runs Node 26 but 22 is enough for CI.
+            - name: Setup Node.js 24
+              # M70 probe requires Node >= 24. The wasm bundle uses
+              # JSPI's `WebAssembly.Suspending` / `WebAssembly.promising`
+              # globals, which reached the stable API surface in
+              # Node 24 (LTS Krypton). Node 22 has JSPI under
+              # --experimental-wasm-jspi but with the older
+              # WebAssembly.Function-based API that the bundle does
+              # not target. The local dev env runs Node 26.
               uses: actions/setup-node@v4
               with:
-                  node-version: "22"
+                  node-version: "24"
                   cache: npm
                   cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
 

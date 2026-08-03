@@ -15,3 +15,11 @@
 # Consistent architecture — macOS on Apple Silicon requires this to
 # avoid pulling amd64 images that then error on ARM.
 --container-architecture linux/amd64
+
+# Do not bind-mount the host docker socket into the container. Our
+# workflows do not use docker-in-docker; the default mount fails on
+# colima (macOS virtiofs cannot mount a socket source) with:
+#   "error while creating mount source path
+#    '/.../.colima/default/docker.sock': operation not supported".
+# `-` disables the mount.
+--container-daemon-socket -
