@@ -1,0 +1,42 @@
+// Local aggregation world for the wasmos-chronos-admin-client
+// `wasmtime::component::bindgen!` root.
+//
+// The upstream contract world lives at
+// `wit/deps/wasmos-chronos/chronos-admin.wit` (package
+// `wasmos:chronos@0.1.0`) and is authoritative — this file
+// re-declares the same imports/exports under a local package so the
+// vendored `deps/` tree in this crate stays self-contained and
+// `bindgen!` can resolve every referenced package without reaching
+// out to the workspace-wide `wit/deps/` tree.
+//
+// Same pattern the wasmos-runtime `AdmissionController` follows at
+// `wit/admission-world/world.wit`: a local package that mirrors
+// the guest's world so the host-side bindgen expansion has a stable
+// world identity to key off, decoupled from any upstream world's
+// renaming.
+//
+// Diff against upstream `chronos-admin`:
+//   - PACKAGE: renamed (`wasmos:chronos-admin-client-world` here vs
+//     `wasmos:chronos@0.1.0` upstream) to avoid two packages
+//     declaring the same world.
+//   - IMPORTS: verbatim (wasmcm:host/core-engine@0.1.0,
+//     wasmos:host/timers@0.1.0, sqlink:wasm/high-level@0.1.0).
+//   - EXPORTS: verbatim (wasmos:sql-procedure/provider@1.0.0).
+//   - The deferred `wasmos:audit/audit@0.1.0` import upstream keeps
+//     commented-out is likewise not enabled here — flip both files
+//     in the same landing when audit graduates from `wit/drafts/`.
+//
+// See `docs/adr/0015-chronos-scheduler.md` §Rollout S3 for the
+// upstream world and §Rollout S3b for the client this file backs.
+
+package wasmos:chronos-admin-client-world@0.1.0;
+
+/// Mirror of `wasmos:chronos/chronos-admin`. See file header for the
+/// upstream-diff note.
+world chronos-admin {
+    import wasmcm:host/core-engine@0.1.0;
+    import wasmos:host/timers@0.1.0;
+    import sqlink:wasm/high-level@0.1.0;
+
+    export wasmos:sql-procedure/provider@1.0.0;
+}

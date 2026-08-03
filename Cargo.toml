@@ -11,6 +11,18 @@ exclude = [
     # wit-bindgen expansion that only makes sense on wasm-guest ABIs.
     # Same isolation pattern as tests/e2e-wasm32/guest/.
     "crates/wasmos-audit-provider",
+    # Isolated workspace root — the wasmos-chronos-admin-client crate
+    # is a native rlib wrapping `wasmtime::component::bindgen!` for
+    # ADR-0015 §Rollout S3b. Its own `[workspace]` block plus this
+    # exclude keep the top-level walk from co-compiling wasmtime a
+    # second time under a different feature-union than
+    # wasmos-runtime's, which would balloon the workspace build time
+    # for no benefit — downstream consumers link the client as a
+    # normal path/git dep. Same isolation rationale as
+    # `crates/wasmos-audit-provider/` (though that crate excludes
+    # itself because it's a wasm32-wasip2 cdylib; this crate excludes
+    # itself because its feature-flag choices for wasmtime differ).
+    "crates/wasmos-chronos-admin-client",
     # Stale dirs — Cargo.toml deleted in in-flight refactors, artifacts
     # (bindings.rs / src/) linger on disk. Excluded here to unblock
     # `cargo` metadata loading. Remove entry when the dir is either

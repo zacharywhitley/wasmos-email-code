@@ -1,0 +1,81 @@
+# wasmos-chronos-admin-client — Rust host-side client for the
+# `wasmos:chronos/chronos-admin` WIT world. ADR-0015 §Rollout S3b.
+#
+# Own workspace root — the top-level `wasmos-runtime` workspace's
+# `members = ["crates/*"]` glob would otherwise pick this crate up and
+# every `cargo build --workspace` would drag in `wasmtime` twice (once
+# transitively through `wasmos-runtime`, once directly here). The
+# `[workspace]` block below plus the matching `exclude` entry in the
+# top-level Cargo.toml keep the two builds independent — same
+# isolation pattern as `crates/wasmos-audit-provider/`.
+#
+# Deliberately does NOT depend on `wasmos-runtime` (10-minute
+# compile) or the native `wasmos-chronos` crate. The bindgen
+# expansion talks to `wasmtime::component` directly against the
+# vendored WIT tree under `wit/chronos-admin-world/`; the caller
+# supplies both the `.wasm` component bytes and the host impls for
+# the world's imports.
+[workspace]
+
+[package]
+name = "wasmos-chronos-admin-client"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = """
+Rust host-side client for the `wasmos:chronos/chronos-admin` WIT
+world (ADR-0015 §Rollout S3b). Wraps `wasmtime::component::bindgen!`
+so external Rust callers — CLI tooling, control-plane services,
+integration test harnesses — can instantiate a compiled
+chronos-admin `.wasm` component and drive its exported
+`wasmos:sql-procedure/provider@1.0.0` interface with typed Rust
+arguments and results, without going through the `CALL
+wasmos.chronos.*(...)` SQL dispatch path.
+"""
+
+[lib]
+# `rlib` only — downstream consumers link this crate normally. No
+# `cdylib`: the client is the HOST side, not a wasm-guest.
+crate-type = ["rlib"]
+
+[dependencies]
+# Pinned to match the top-level `wasmos-runtime` workspace's
+# `wasmtime = "47.0.2"` dep — the two crates must share a single
+# `wasmtime` version so a downstream that pulls both in a real
+# workspace does not end up with two incompatible Component / Store
+# instances. `component-model` is the surface the client uses;
+# `async` enables `TypedFunc::call_async` so wrapper methods integrate
+# with tokio the way ADR-0015 §Dispatch-invoke wiring calls for.
+wasmtime = { version = "47.0.2", default-features = false, features = [
+    "component-model",
+    "async",
+    "runtime",
+    "cranelift",
+] }
+
+# `anyhow` for the loader/instantiation surface — mirrors
+# `src/admission.rs`'s `AdmissionController` shape and keeps the
+# error type ergonomic without hand-rolling a taxonomy over
+# wasmtime's own `Error`.
+anyhow = "1.0"
+
+# `thiserror` for the typed error variants the client surfaces to
+# callers (`AdminError` in `src/lib.rs`) — the guest-side
+# `wasmos:sql-procedure/procedure-error` gets projected into a Rust
+# enum so callers can match on it without touching bindgen types.
+thiserror = "1"
+
+# `tokio` for the async call-site helpers. Same feature footprint as
+# `wasmos-runtime`'s tokio pins to avoid a second runtime being pulled
+# in by feature unification when a downstream links both crates.
+tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
+
+[dev-dependencies]
+# Multi-thread flavor for the integration test that exercises
+# `ChronosAdminClient::call_procedures` — needs a full tokio runtime
+# because wasmtime `call_async` awaits on the store's polling context.
+tokio = { version = "1", default-features = false, features = [
+    "rt-multi-thread",
+    "macros",
+] }
