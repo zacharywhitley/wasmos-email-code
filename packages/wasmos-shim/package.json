@@ -22,10 +22,13 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "test": "vitest run"
   },
   "devDependencies": {
+    "@types/node": "^20.0.0",
     "esbuild": "^0.24.0",
-    "typescript": "^5.5.0"
+    "typescript": "~5.5.0",
+    "vitest": "^2.0.0"
   }
 }
