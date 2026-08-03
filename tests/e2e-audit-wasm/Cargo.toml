@@ -1,0 +1,36 @@
+# Audit wasm end-to-end test harness — top-level workspace.
+#
+# Mirrors `tests/e2e-wasm32/` (the chronos wasm32 smoke). Two
+# independent packages:
+#
+#   host/   — native wasmtime driver. Loads the composed
+#             `fixtures/composed.wasm` (guest ⊕ wasmos-audit-provider
+#             ⊕ secure-log runtime component) and asserts on
+#             `smoke.run() == Ok(_)`. Provides
+#             `wasmos:host/invocation-context` + `wasmos:host/audit-scope`
+#             via `wasmos-runtime::host_invocation::add_to_linker`
+#             so the composed component's ADR-0018 imports resolve.
+#
+#   guest/  — the wasm-guest cdylib. Declares its OWN `[workspace]`
+#             block so cargo does NOT pull it into THIS workspace
+#             (its wasm32-wasip2 build would drag in the
+#             wit-bindgen invocation whose ABI only makes sense on
+#             wasm-guest). Same isolation shape as
+#             `tests/e2e-wasm32/guest/Cargo.toml`.
+#
+# The top-level wasmos workspace at
+# `../../Cargo.toml` lists `members = ["crates/*", "examples/*"]`.
+# `tests/e2e-audit-wasm/` is neither included nor excluded there,
+# which would normally raise an "orphan package" error when cargo
+# walks up from a subdir. Adding `[workspace]` HERE (and in
+# `guest/Cargo.toml`) makes each package its OWN workspace root
+# and short-circuits that walk.
+
+[workspace]
+resolver = "2"
+members = ["host"]
+
+# Guest lives in this directory but is NOT a member of this
+# workspace — it targets `wasm32-wasip2` and lives under its own
+# workspace root (see `guest/Cargo.toml`).
+exclude = ["guest"]

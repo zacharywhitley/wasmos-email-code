@@ -1,0 +1,67 @@
+# wasmos-audit wasm32 end-to-end smoke guest.
+#
+# This crate is its OWN workspace root — the `[workspace]` block below
+# stops cargo from walking up to the top-level wasmos workspace when
+# `cargo build -p <this> --target wasm32-wasip2` runs. Same isolation
+# pattern as `tests/e2e-wasm32/guest/Cargo.toml` and
+# `crates/wasmos-audit-provider/Cargo.toml`.
+#
+#   1. The top-level workspace's `members = ["crates/*", "examples/*"]`
+#      glob does not include `tests/e2e-audit-wasm/guest/`; cargo would
+#      otherwise complain about an orphan package under a workspace
+#      root.
+#
+#   2. This crate deliberately does NOT depend on wasmos-runtime,
+#      wasmos-audit, or any other native workspace crate. It stands
+#      up its own `wit_bindgen::generate!` against a vendored copy
+#      of `wasmos:audit/audit@0.1.0` + `secure-log:log/log@0.1.0`
+#      so the wasm32-wasip2 compile stays tiny (no ~10-minute
+#      transitive wasmtime rebuild). The audit-provider component's
+#      own bindings are what actually implement the guest-visible
+#      `audit.append` call at runtime; the guest just declares the
+#      import shape.
+[workspace]
+
+[package]
+name = "wasmos-audit-e2e-wasm-guest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Wasm-guest that exercises `wasmos-audit-provider` end-to-end against
+a real `secure-log:log@0.1.0` runtime component. Exports a single
+`smoke.run() -> result<string, string>` function that opens the
+underlying secure-log file store, emits 2-3 audit events via
+`wasmos:audit/audit@0.1.0`, and returns success/failure to the
+native wasmtime host that instantiates this guest composed with the
+`wasmos-audit-provider` component + a `secure-log` runtime component.
+See `docs/design/audit-e2e-wasm-harness.md`.
+"""
+license = "MIT OR Apache-2.0"
+
+[lib]
+# `cdylib` so `cargo build --target wasm32-wasip2 --release` produces
+# a core wasm module that `wasm-tools component new` can wrap. The
+# outer `wac plug` step then composes with the wasmos-audit-provider
+# + secure-log runtime component to satisfy the two guest imports.
+crate-type = ["cdylib"]
+
+[dependencies]
+# WIT bindings — 0.44 matches every other guest in the workspace
+# (tests/e2e-wasm32/guest, crates/wasmos-audit-provider,
+# sqlink/sqlite-wasm/sqlite-lib) so the emitted component-type
+# custom sections stay ABI-compatible under `wac plug`.
+wit-bindgen    = { version = "0.44", features = ["macros"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[profile.release]
+# Same shape as `crates/wasmos-audit-provider/Cargo.toml`. Small
+# cdylib with LTO + a single codegen unit; `panic = "abort"` matches
+# wasi-preview2's trap-on-panic posture.
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

@@ -1,0 +1,55 @@
+[package]
+name = "wasmos-audit-e2e-wasm-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Native wasmtime driver for the wasmos-audit wasm32 end-to-end smoke
+test. Loads `../fixtures/composed.wasm` (the guest under `../guest/`
+composed with `wasmos-audit-provider` and a `secure-log` runtime
+component via `wac plug`), instantiates it with WASI + the ADR-0018
+`wasmos:host/{invocation-context,audit-scope}` host imports, installs
+an `InvocationScope`, calls `smoke.run()`, and asserts on the
+returned Ok. The one `#[test]` `#[ignore]`s itself if the fixture is
+missing (with a message pointing at the build recipe in
+`../README.md`).
+"""
+license = "MIT OR Apache-2.0"
+
+[lib]
+# Re-export shell for the assertion in `tests/smoke.rs`. Keeping the
+# harness code in an integration test dir means the host's cargo
+# graph is minimal — the heavy `wasmos-runtime` dep is only linked
+# by the test binary, not by any downstream consumer.
+path = "src/lib.rs"
+
+[dependencies]
+# Wasmtime pinned to the same major/minor the top-level wasmos
+# workspace uses (see `../../../Cargo.toml` line 106) + the
+# `tests/e2e-wasm32/host` sibling. Keeping this in lockstep avoids a
+# second wasmtime rebuild in the shared cargo cache when the operator
+# runs both this harness and `cargo test -p wasmos-runtime ...` in
+# the same session.
+wasmtime      = { version = "47.0.2", features = ["component-model-bytes"] }
+wasmtime-wasi = "47.0.2"
+
+# tokio single-thread rt — wasmtime's async instantiation loop needs
+# a reactor. `rt-multi-thread` deliberately OFF: the harness runs one
+# component, one instantiation, one call.
+tokio    = { version = "1", features = ["rt", "macros"] }
+tempfile = "3"
+
+# The host driver uses `wasmos_runtime::host_invocation::add_to_linker`
+# to wire the ADR-0018 `wasmos:host/{invocation-context,audit-scope}`
+# interfaces (the composed component imports both via the
+# `wasmos-audit-provider` layer). This is the ONE dependency on the
+# top-level `wasmos-runtime` crate; the guest deliberately does not
+# reach it (see `../guest/Cargo.toml`).
+wasmos-runtime = { path = "../../.." }
+
+[dev-dependencies]
+# `#[tokio::test]` — same crate as above.
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

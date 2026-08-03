@@ -1,0 +1,63 @@
+// Guest-side world for the wasmos-audit wasm32 end-to-end smoke test.
+//
+// EXPORTS a single `smoke.run() -> result<string, string>` function
+// that the native wasmtime host driver in
+// `tests/e2e-audit-wasm/host/tests/smoke.rs` calls once and asserts on.
+//
+// IMPORTS:
+//
+//   - `wasmos:audit/audit@0.1.0` — the guest-facing audit surface
+//     satisfied by the composed `wasmos-audit-provider` component
+//     (see `crates/wasmos-audit-provider/wit/world.wit`). Guest
+//     calls `audit.append(event)` to seal 2-3 events under
+//     the ADR-0016 `wasmos-audit-cbor-v1` envelope.
+//
+//   - `secure-log:log/log@0.1.0` — imported so the guest can call
+//     `log.open(config)` once at the start of `run()` to initialize
+//     the composed `secure-log-file` backend BEFORE any audit
+//     append fires. The audit-provider itself deliberately does
+//     NOT call `open` (see `crates/wasmos-audit-provider/src/lib.rs`
+//     module docs); the file backend errors with
+//     `"file store not initialized: call init first"` if any
+//     append lands before init. In a real runtime, the outer
+//     embedder would have opened the store at boot; the smoke
+//     collapses that step into the guest so the whole round-trip
+//     can be exercised through one wasmtime `call_async` on
+//     `smoke.run`.
+//
+// The `wasmos:host/{invocation-context,audit-scope}@0.1.0` imports
+// on the `wasmos-audit-provider` component are NOT re-declared here.
+// They flow through unbound at `wac plug` time and are resolved on
+// the native side by `wasmos_runtime::host_invocation::add_to_linker`
+// wired into the wasmtime linker.
+package wasmos:audit-e2e-wasm-guest@0.1.0;
+
+interface smoke {
+    /// Run the audit round-trip:
+    ///
+    ///   1. secure-log.log.open("<path>")
+    ///   2. audit.append(<job.create success>)
+    ///   3. audit.append(<grant.create success>)
+    ///   4. audit.append(<kv.delete denied>)
+    ///
+    /// Returns `ok("audit ok: 3 events sealed")` on success or a
+    /// short error string naming the failing step (`open`,
+    /// `append-1`, `append-2`, `append-3`). The audit-provider is
+    /// fail-closed on `secure-log` errors (ADR-0016 §Load-bearing
+    /// invariants #4) so any downstream problem surfaces as a
+    /// wasmtime trap — the `Err(_)` arm here covers the `open`
+    /// failure and any panic caught by wasmtime's trap-to-Error
+    /// mapping on the host side.
+    ///
+    /// The log file path is read from the guest environment
+    /// variable `WASMOS_AUDIT_LOG_PATH`, which the host sets
+    /// before instantiation. Defaults to `/scratch/audit.log`
+    /// when the env var is missing.
+    run: func() -> result<string, string>;
+}
+
+world smoke-world {
+    import wasmos:audit/audit@0.1.0;
+    import secure-log:log/log@0.1.0;
+    export smoke;
+}
