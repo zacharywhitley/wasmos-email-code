@@ -45,6 +45,12 @@ export type { SignatureEnvelope } from "./signature.js";
 export { resolveDigests } from "./resolve.js";
 export type { ResolvedArtifacts } from "./resolve.js";
 
+export {
+  registerServiceWorker,
+  unregisterServiceWorkers,
+} from "./register-sw.js";
+export type { RegisterServiceWorkerOptions } from "./register-sw.js";
+
 import { detectFeatures, type HostFeatures } from "./feature-detect.js";
 import {
   type ArtifactSource,
@@ -62,6 +68,7 @@ import {
   verifyManifestSignature,
 } from "./signature.js";
 import { type ResolvedArtifacts, resolveDigests } from "./resolve.js";
+import { registerServiceWorker } from "./register-sw.js";
 
 export interface BootOptions {
   /** URL of the runtime manifest (JSON). Revalidated every boot. */
@@ -103,6 +110,21 @@ export interface BootOptions {
    * committing to a full resolve.
    */
   resolveArtifacts?: boolean;
+  /**
+   * URL of the delivery Service Worker script to register during
+   * boot. When absent, no SW registration is attempted. The SW
+   * intercepts CAS and manifest URLs; see `src/sw.ts`.
+   *
+   * Registration failure is captured on
+   * {@link BootResult.serviceWorkerError} and boot continues —
+   * the SW is an accelerator, not a hard dependency.
+   */
+  serviceWorkerScriptUrl?: string;
+  /**
+   * Scope for the Service Worker registration. Defaults to the
+   * browser default (directory containing the script).
+   */
+  serviceWorkerScope?: string;
 }
 
 export interface BootResult {
@@ -121,6 +143,18 @@ export interface BootResult {
    * (undefined) when `BootOptions.resolveArtifacts` was `false`.
    */
   readonly artifacts?: ResolvedArtifacts;
+  /**
+   * The Service Worker registration `boot()` obtained. `null`
+   * when no `serviceWorkerScriptUrl` was configured or the
+   * environment does not support Service Workers.
+   */
+  readonly serviceWorker: ServiceWorkerRegistration | null;
+  /**
+   * Registration error, when the shim was asked to register a SW
+   * and the registration attempt failed. Boot succeeds regardless;
+   * the SW is an accelerator, not a hard dependency.
+   */
+  readonly serviceWorkerError?: ShimError;
   // The system handle from wasmos:bootstrap/bootstrap.init() will
   // land here once the shim can instantiate wasmos-init with its
   // bootstrap-host imports. See TODO(D1-instantiate).
@@ -154,6 +188,27 @@ export async function boot(opts: BootOptions): Promise<BootResult> {
   }
 
   const source = opts.source ?? new CacheStorageSource({ casOrigin: opts.casOrigin });
+
+  let serviceWorker: ServiceWorkerRegistration | null = null;
+  let serviceWorkerError: ShimError | undefined;
+  if (opts.serviceWorkerScriptUrl) {
+    try {
+      const swOpts: import("./register-sw.js").RegisterServiceWorkerOptions = {
+        scriptUrl: opts.serviceWorkerScriptUrl,
+        casOrigin: opts.casOrigin,
+        manifestUrl: opts.manifestUrl,
+      };
+      if (opts.signatureUrl !== undefined) swOpts.signatureUrl = opts.signatureUrl;
+      if (opts.serviceWorkerScope !== undefined) swOpts.scope = opts.serviceWorkerScope;
+      serviceWorker = await registerServiceWorker(swOpts);
+    } catch (err) {
+      // Boot continues without the SW. Callers may inspect
+      // BootResult.serviceWorkerError to log or surface it.
+      serviceWorkerError = err instanceof ShimError
+        ? err
+        : new ShimError("internal-error", `service worker: ${(err as Error).message}`);
+    }
+  }
 
   // Network-first for the manifest: the URL is mutable (new
   // deployments serve a new body), so cache-first would pin an old
@@ -208,10 +263,18 @@ export async function boot(opts: BootOptions): Promise<BootResult> {
   // TODO(D4): before fetching, check IndexedDB for a per-machine
   // snapshot keyed by manifest digest; boot from that on hit.
 
-  if (artifacts) {
-    return { features, source, manifest, digests, verifiedByKid, artifacts };
-  }
-  return { features, source, manifest, digests, verifiedByKid };
+  const base: BootResult = {
+    features,
+    source,
+    manifest,
+    digests,
+    verifiedByKid,
+    serviceWorker,
+  };
+  const withSwError = serviceWorkerError
+    ? { ...base, serviceWorkerError }
+    : base;
+  return artifacts ? { ...withSwError, artifacts } : withSwError;
 }
 
 async function verifyManifestOrPolicy(
