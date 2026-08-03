@@ -60,6 +60,18 @@ Brotli helps first-visit latency; streaming compile works
 transparently over compressed transfer. Wasm compresses well,
 though gains vary by content.
 
+Two of the artefacts an origin serves — `adapter-wasm-cm.component.wasm`
+and `zerofs-wasm.component.wasm` — are Component Model binaries
+vendored from sibling repositories. Before publishing them, run `just
+optimize-vendored-wasm`: it shrinks each with `wasm-opt -Oz` through the
+unbundle / splice / re-encode pipeline described in
+[wasmos-delivery.md §7.4](wasmos-delivery.md), because Binaryen 131
+refuses component input directly. The recipe overwrites `dist/*.
+component.wasm` only when the shrink clears 5% and the result passes
+`wasm-tools validate`; otherwise it leaves the original in place. Doing
+this before publish shrinks the CDN byte budget and the browser's
+streaming-compile time in equal measure.
+
 ### 1.2 The manifest and its signature envelope
 
 URLs (defaults; either may be overridden via `BootOptions`):

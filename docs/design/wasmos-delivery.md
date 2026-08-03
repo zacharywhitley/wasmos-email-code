@@ -342,6 +342,30 @@ chain so a compromised cache is never silently bypassed. Cache-
 write failures during populate are logged and swallowed: a full
 disk degrades to network-only rather than aborting the boot.
 
+**Vendored artefact optimisation.** Two of the artefacts
+`host:artifact-fetch` resolves are built in sibling repositories and
+checked in under `dist/` verbatim:
+`adapter-wasm-cm.component.wasm` (from the `wasm-cm` repo, via `just
+dist-adapter-wasm-cm`) and `zerofs-wasm.component.wasm` (from
+`Barre/zerofs-wasm`). Before publish they are shrunk in-place by
+`just optimize-vendored-wasm` (`scripts/optimize-vendored-wasm.sh` +
+`scripts/splice-optimized-wasm-modules.py`). Binaryen 131's `wasm-opt`
+refuses Component Model input directly
+(github.com/WebAssembly/binaryen/issues/6728), so the recipe unbundles
+each top-level core module via `wasm-tools component unbundle`,
+optimises the extracted core module with `wasm-opt -Oz --strip-debug
+--strip-producers`, and splices the optimized bytes back into the
+component's textual form before re-encoding with `wasm-tools parse`.
+Round-tripping preserves the WIT contract byte-for-byte, and
+`dist/adapter-wasm-cm.slots.json` is regenerated from the optimized
+component (funcIdx values follow the WIT declaration order the binary
+embeds, so the sidecar is stable across re-encoding — the recipe
+regenerates it so any future drift is loud instead of silent). Landed
+shrinks: `adapter-wasm-cm` 135.9 KiB → 98.1 KiB (-28%); `zerofs-wasm`
+6.1 MiB → 3.7 MiB (-39%). Both drops reduce the bytes browsers stream
+through `WebAssembly.instantiateStreaming` and the bytes the CAS host
+serves per §8.
+
 ### 7.5 Service Worker as an `artifact-source` Implementation
 
 The Service Worker, when available, satisfies the JS shim's
