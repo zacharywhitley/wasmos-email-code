@@ -67,6 +67,17 @@ if ! docker version >/dev/null 2>&1 && ! colima status >/dev/null 2>&1; then
     echo "[act-local]       Or: install Docker Desktop / OrbStack" >&2
 fi
 
+# If colima is up but no `docker` CLI is on PATH, act can't discover
+# the daemon socket (docker CLI would auto-set the DOCKER_HOST-equivalent
+# via `docker context`). Point act at colima's socket directly so the
+# wrapper works out-of-the-box on a colima-only setup.
+if [[ -z "${DOCKER_HOST:-}" ]] && ! command -v docker >/dev/null 2>&1; then
+    colima_sock="${HOME}/.colima/default/docker.sock"
+    if [[ -S "$colima_sock" ]]; then
+        export DOCKER_HOST="unix://${colima_sock}"
+    fi
+fi
+
 # If invoked with no args, list what's available.
 if [[ $# -eq 0 ]]; then
     echo "[act-local] workflows in $WORKFLOWS_DIR:"
