@@ -147,6 +147,19 @@ clean-adapter-wasm-cm:
 wasmos-init:
     bash scripts/build-wasmos-init.sh
 
+# Report the on-disk footprint of every shippable WasmOS artifact
+# under dist/ and packages/wasmos-shim/dist/, with brotli-compressed
+# sizes and per-wasm-section breakdowns. See ADR-0017 D5. Uses the
+# `wasmos-size` bin from crates/wasmos-size-report/.
+#
+# Default brotli quality is 5 (fast). Pass --brotli-quality 11 for
+# CDN-accurate numbers on release artifacts.
+#
+# Pass --json for machine-readable output suitable for CI budget
+# checks.
+size *ARGS:
+    cargo run -q --release -p wasmos-size-report -- --dir dist packages/wasmos-shim/dist {{ARGS}}
+
 # Continuity counter guest — cargo-component build of the WIT counter
 # workload in examples/guest-continuity-counter/. Exports
 # wasmos:continuity/{safe-point, freeze, restore, counter}; imports

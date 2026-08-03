@@ -1,0 +1,21 @@
+[package]
+name = "wasmos-size-report"
+version = "0.1.0"
+edition = "2021"
+description = "`wasmos-size` CLI — reports the on-disk footprint of the WasmOS delivery artifacts (dist/*.wasm, dist/*.js, dist/*.br), with brotli-compressed sizes and per-Wasm-section breakdowns. Human table by default, `--json` for CI / scripting. Used to see what deploying a WasmOS build actually costs on the wire and where the biggest wins are hiding."
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "wasmos-size"
+path = "src/main.rs"
+
+[dependencies]
+brotli = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasmparser = "0.255"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"
