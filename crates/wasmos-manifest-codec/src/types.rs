@@ -191,4 +191,99 @@ mod tests {
         // External-tag encoding for a single-arm variant.
         assert!(s.starts_with(r#"{"plug":"#), "got: {s}");
     }
+
+    /// Conformance driver. Reads `tests/conformance/manifest-parse.json`
+    /// — the same file `packages/wasmos-shim/src/manifest.test.ts`
+    /// iterates — and asserts the Rust codec agrees on every case:
+    /// valid inputs parse and round-trip; reject cases surface as
+    /// `CodecError::Json` (the Rust arm of the shared
+    /// `configuration-invalid` taxonomy tag). Regenerate with
+    /// `just regen-conformance-vectors`; see `tests/conformance/README.md`.
+    mod conformance {
+        use std::path::PathBuf;
+
+        use serde::Deserialize;
+
+        use crate::{parse, to_json_pretty, CodecError};
+
+        /// Tagged on the `parse` field so serde disambiguates without
+        /// falling back to `untagged` (which mis-picks the first
+        /// variant whose fields all match — every case here has a
+        /// `parse` field, so ordering alone is not enough).
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "parse", rename_all = "lowercase")]
+        enum Expected {
+            Ok { roundtrip: bool },
+            Reject { tag: String },
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct Case {
+            name: String,
+            #[allow(dead_code)] // human-readable context on failure
+            description: String,
+            input: String,
+            expected: Expected,
+        }
+
+        fn vectors_path() -> PathBuf {
+            let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            p.pop(); // wasmos-manifest-codec/
+            p.pop(); // crates/
+            p.push("tests/conformance/manifest-parse.json");
+            p
+        }
+
+        fn load() -> Vec<Case> {
+            let path = vectors_path();
+            let bytes = std::fs::read(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
+        }
+
+        #[test]
+        fn manifest_parse_vectors() {
+            let cases = load();
+            assert!(!cases.is_empty(), "manifest-parse.json must not be empty");
+
+            for c in &cases {
+                match &c.expected {
+                    Expected::Ok { roundtrip } => {
+                        let parsed = parse(c.input.as_bytes()).unwrap_or_else(|e| {
+                            panic!("case `{}`: expected parse ok, got {e:?}", c.name)
+                        });
+                        if *roundtrip {
+                            let bytes = to_json_pretty(&parsed).unwrap_or_else(|e| {
+                                panic!("case `{}`: serialize failed: {e:?}", c.name)
+                            });
+                            let reparsed = parse(&bytes).unwrap_or_else(|e| {
+                                panic!("case `{}`: re-parse failed: {e:?}", c.name)
+                            });
+                            assert_eq!(
+                                parsed, reparsed,
+                                "case `{}`: round-trip lost information",
+                                c.name
+                            );
+                        }
+                    }
+                    Expected::Reject { tag: taxonomy } => {
+                        assert_eq!(
+                            taxonomy, "configuration-invalid",
+                            "case `{}`: this crate only maps `configuration-invalid`; got `{taxonomy}`",
+                            c.name
+                        );
+                        let result = parse(c.input.as_bytes());
+                        match result {
+                            Err(CodecError::Json(_)) => { /* mapped */ }
+                            Ok(m) => panic!(
+                                "case `{}`: expected rejection `{taxonomy}`, got Ok({m:?})",
+                                c.name
+                            ),
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

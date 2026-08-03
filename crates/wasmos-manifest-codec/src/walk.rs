@@ -126,4 +126,57 @@ mod tests {
             ]
         );
     }
+
+    /// Conformance driver. Reads `tests/conformance/manifest-walk.json`
+    /// — the same file `packages/wasmos-shim/src/manifest.test.ts`
+    /// iterates — and asserts the digest closure this crate produces
+    /// matches the pinned order on every case. Regenerate with
+    /// `just regen-conformance-vectors`; see `tests/conformance/README.md`.
+    mod conformance {
+        use std::path::PathBuf;
+
+        use serde::Deserialize;
+
+        use super::walk_digests;
+        use crate::types::DeploymentManifest;
+
+        #[derive(Debug, Deserialize)]
+        struct Case {
+            name: String,
+            #[allow(dead_code)] // human-readable context on failure
+            description: String,
+            manifest: DeploymentManifest,
+            expected: Vec<String>,
+        }
+
+        fn vectors_path() -> PathBuf {
+            let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            p.pop(); // wasmos-manifest-codec/
+            p.pop(); // crates/
+            p.push("tests/conformance/manifest-walk.json");
+            p
+        }
+
+        fn load() -> Vec<Case> {
+            let path = vectors_path();
+            let bytes = std::fs::read(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
+        }
+
+        #[test]
+        fn walk_vectors() {
+            let cases = load();
+            assert!(!cases.is_empty(), "manifest-walk.json must not be empty");
+            for c in &cases {
+                let got = walk_digests(&c.manifest);
+                assert_eq!(
+                    got, c.expected,
+                    "case `{}`: walk order mismatch",
+                    c.name
+                );
+            }
+        }
+    }
 }

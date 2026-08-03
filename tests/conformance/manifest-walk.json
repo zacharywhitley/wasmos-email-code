@@ -1,0 +1,204 @@
+[
+  {
+    "description": "Only the three required refs — closure is exactly control-plane, controller, target.",
+    "expected": [
+      "blake3:aa",
+      "blake3:bb",
+      "blake3:cc"
+    ],
+    "manifest": {
+      "caps-granted": [],
+      "components": [],
+      "composition": [],
+      "control-plane": {
+        "digest": "blake3:aa"
+      },
+      "controller": {
+        "digest": "blake3:bb"
+      },
+      "metadata": [],
+      "preopens": [],
+      "required-features": [],
+      "target": {
+        "digest": "blake3:cc"
+      },
+      "workloads": []
+    },
+    "name": "empty_extras"
+  },
+  {
+    "description": "Components list appears after target, in the manifest's own order.",
+    "expected": [
+      "blake3:aa",
+      "blake3:bb",
+      "blake3:cc",
+      "blake3:c1",
+      "blake3:c2"
+    ],
+    "manifest": {
+      "caps-granted": [],
+      "components": [
+        {
+          "digest": "blake3:c1"
+        },
+        {
+          "digest": "blake3:c2"
+        }
+      ],
+      "composition": [],
+      "control-plane": {
+        "digest": "blake3:aa"
+      },
+      "controller": {
+        "digest": "blake3:bb"
+      },
+      "metadata": [],
+      "preopens": [],
+      "required-features": [],
+      "target": {
+        "digest": "blake3:cc"
+      },
+      "workloads": []
+    },
+    "name": "with_components"
+  },
+  {
+    "description": "Each plug step contributes plug/socket/output in that order.",
+    "expected": [
+      "blake3:aa",
+      "blake3:bb",
+      "blake3:cc",
+      "blake3:plug",
+      "blake3:socket",
+      "blake3:output"
+    ],
+    "manifest": {
+      "caps-granted": [],
+      "components": [],
+      "composition": [
+        {
+          "plug": {
+            "output-digest": "blake3:output",
+            "plug-digest": "blake3:plug",
+            "socket-digest": "blake3:socket"
+          }
+        }
+      ],
+      "control-plane": {
+        "digest": "blake3:aa"
+      },
+      "controller": {
+        "digest": "blake3:bb"
+      },
+      "metadata": [],
+      "preopens": [],
+      "required-features": [],
+      "target": {
+        "digest": "blake3:cc"
+      },
+      "workloads": []
+    },
+    "name": "with_composition"
+  },
+  {
+    "description": "Composition digests that duplicate earlier entries (target, an existing component) are dropped on second encounter — first-seen wins, later occurrences never appear.",
+    "expected": [
+      "blake3:aa",
+      "blake3:bb",
+      "blake3:cc",
+      "blake3:c1",
+      "blake3:out"
+    ],
+    "manifest": {
+      "caps-granted": [],
+      "components": [
+        {
+          "digest": "blake3:c1"
+        }
+      ],
+      "composition": [
+        {
+          "plug": {
+            "output-digest": "blake3:out",
+            "plug-digest": "blake3:c1",
+            "socket-digest": "blake3:cc"
+          }
+        }
+      ],
+      "control-plane": {
+        "digest": "blake3:aa"
+      },
+      "controller": {
+        "digest": "blake3:bb"
+      },
+      "metadata": [],
+      "preopens": [],
+      "required-features": [],
+      "target": {
+        "digest": "blake3:cc"
+      },
+      "workloads": []
+    },
+    "name": "dedup"
+  },
+  {
+    "description": "Everything present. Confirms the documented resolver-fetch order: control-plane, controller, target, components (in manifest order), composition (plug/socket/output per step), workloads.",
+    "expected": [
+      "blake3:aa",
+      "blake3:bb",
+      "blake3:cc",
+      "blake3:c1",
+      "blake3:c2",
+      "blake3:p",
+      "blake3:s",
+      "blake3:o",
+      "blake3:w1",
+      "blake3:w2"
+    ],
+    "manifest": {
+      "caps-granted": [],
+      "components": [
+        {
+          "digest": "blake3:c1"
+        },
+        {
+          "digest": "blake3:c2"
+        }
+      ],
+      "composition": [
+        {
+          "plug": {
+            "output-digest": "blake3:o",
+            "plug-digest": "blake3:p",
+            "socket-digest": "blake3:s"
+          }
+        }
+      ],
+      "control-plane": {
+        "digest": "blake3:aa"
+      },
+      "controller": {
+        "digest": "blake3:bb"
+      },
+      "metadata": [],
+      "preopens": [],
+      "required-features": [],
+      "target": {
+        "digest": "blake3:cc"
+      },
+      "workloads": [
+        {
+          "artifact-name": "work-a",
+          "digest": "blake3:w1",
+          "requested-caps": []
+        },
+        {
+          "artifact-name": "work-b",
+          "digest": "blake3:w2",
+          "requested-caps": []
+        }
+      ]
+    },
+    "name": "full_ordering"
+  }
+]

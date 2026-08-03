@@ -1,0 +1,56 @@
+[
+  {
+    "description": "Just the three required refs; every optional field defaults to empty/None. Both codecs parse without error and the parsed value survives a serialize/re-parse round-trip.",
+    "expected": {
+      "parse": "ok",
+      "roundtrip": true
+    },
+    "input": "{\"control-plane\":{\"digest\":\"blake3:aa\"},\"controller\":{\"digest\":\"blake3:bb\"},\"target\":{\"digest\":\"blake3:cc\"},\"components\":[],\"composition\":[],\"workloads\":[],\"caps-granted\":[],\"preopens\":[],\"required-features\":[],\"metadata\":[]}",
+    "name": "valid_minimal"
+  },
+  {
+    "description": "Every field populated (target, control-plane, controller, components, composition, workloads, caps-granted, preopens, required-features, metadata, manifest-digest). Both codecs parse without error and round-trip.",
+    "expected": {
+      "parse": "ok",
+      "roundtrip": true
+    },
+    "input": "{\"control-plane\":{\"digest\":\"blake3:aa\",\"name\":\"adapter-wasmtime\",\"satisfies\":\"wasmos:runtime/control\"},\"controller\":{\"digest\":\"blake3:bb\",\"name\":\"controller\"},\"target\":{\"digest\":\"blake3:cc\",\"name\":\"app\"},\"name\":\"demo\",\"schema-version\":\"0.1.0\",\"components\":[{\"digest\":\"blake3:dd\",\"name\":\"lib-a\"},{\"digest\":\"blake3:ee\"}],\"composition\":[{\"plug\":{\"plug-digest\":\"blake3:dd\",\"socket-digest\":\"blake3:cc\",\"output-digest\":\"blake3:ff\"}}],\"workloads\":[{\"digest\":\"blake3:11\",\"artifact-name\":\"worker\",\"requested-caps\":[{\"name\":\"wasi:filesystem\",\"scope\":\"/data\"}]}],\"caps-granted\":[{\"name\":\"wasi:cli\"}],\"preopens\":[{\"host-path\":\"/tmp/blobs\",\"guest-path\":\"/blobs\"}],\"required-features\":[\"component-model\"],\"metadata\":[[\"env\",\"prod\"]],\"manifest-digest\":\"blake3:22\"}",
+    "name": "valid_full"
+  },
+  {
+    "description": "control-plane is a required field; omitting it must reject.",
+    "expected": {
+      "parse": "reject",
+      "tag": "configuration-invalid"
+    },
+    "input": "{\"controller\":{\"digest\":\"blake3:bb\"},\"target\":{\"digest\":\"blake3:cc\"}}",
+    "name": "missing_control_plane"
+  },
+  {
+    "description": "target must be a component-ref object; a bare string is a type mismatch.",
+    "expected": {
+      "parse": "reject",
+      "tag": "configuration-invalid"
+    },
+    "input": "{\"control-plane\":{\"digest\":\"blake3:aa\"},\"controller\":{\"digest\":\"blake3:bb\"},\"target\":\"not-an-object\"}",
+    "name": "wrong_type_target"
+  },
+  {
+    "description": "`{}` has none of the three required refs.",
+    "expected": {
+      "parse": "reject",
+      "tag": "configuration-invalid"
+    },
+    "input": "{}",
+    "name": "empty_object"
+  },
+  {
+    "description": "Root must be a JSON object; an array is a top-level type mismatch.",
+    "expected": {
+      "parse": "reject",
+      "tag": "configuration-invalid"
+    },
+    "input": "[1,2,3]",
+    "name": "not_object"
+  }
+]

@@ -197,4 +197,149 @@ mod tests {
             Err(FetchError::InvalidArgument(_))
         ));
     }
+
+    /// Conformance driver. Reads `tests/conformance/digest-parse.json`
+    /// — the same file `packages/wasmos-shim/src/digest.test.ts`
+    /// iterates — and asserts the Rust `Digest::parse` /
+    /// `Digest::verify` agree with the pinned outcome on every case.
+    /// All parse rejections surface as `FetchError::InvalidArgument`
+    /// (the Rust arm of the shared `invalid-digest` taxonomy tag);
+    /// verify mismatches surface the same way. Regenerate with
+    /// `just regen-conformance-vectors`; see
+    /// `tests/conformance/README.md`.
+    mod conformance {
+        use std::path::PathBuf;
+
+        use base64::engine::general_purpose::STANDARD as B64_STANDARD;
+        use base64::Engine as _;
+        use serde::Deserialize;
+
+        use super::{Digest, FetchError};
+
+        /// Tagged on the `parse` field — serde `untagged` mis-picks
+        /// the first variant whose fields all match, and every case
+        /// here has a `parse` field.
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "parse", rename_all = "lowercase")]
+        enum ParseExpected {
+            Ok,
+            Reject { tag: String },
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct ParseCase {
+            name: String,
+            #[allow(dead_code)]
+            description: String,
+            input: String,
+            expected: ParseExpected,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct VerifyExpected {
+            verify: String,
+        }
+
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct VerifyCase {
+            name: String,
+            #[allow(dead_code)]
+            description: String,
+            digest: String,
+            content_base64: String,
+            expected: VerifyExpected,
+            /// The JS shim can't hash blake3 yet (no SubtleCrypto
+            /// implementation); those cases are marked `skipJs: true`
+            /// in the vector file. Rust always runs both algos.
+            #[allow(dead_code)]
+            skip_js: bool,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct Cases {
+            parse: Vec<ParseCase>,
+            verify: Vec<VerifyCase>,
+        }
+
+        fn vectors_path() -> PathBuf {
+            let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            p.pop(); // wasmos-artifact-cache/
+            p.pop(); // crates/
+            p.push("tests/conformance/digest-parse.json");
+            p
+        }
+
+        fn load() -> Cases {
+            let path = vectors_path();
+            let bytes = std::fs::read(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
+        }
+
+        #[test]
+        fn digest_parse_vectors() {
+            let cases = load();
+            assert!(!cases.parse.is_empty(), "digest-parse.json parse[] must not be empty");
+
+            for c in &cases.parse {
+                match &c.expected {
+                    ParseExpected::Ok => {
+                        Digest::parse(&c.input).unwrap_or_else(|e| {
+                            panic!("case `{}`: expected parse ok, got {e:?}", c.name)
+                        });
+                    }
+                    ParseExpected::Reject { tag: taxonomy } => {
+                        assert_eq!(
+                            taxonomy, "invalid-digest",
+                            "case `{}`: this crate only maps `invalid-digest`; got `{taxonomy}`",
+                            c.name
+                        );
+                        let result = Digest::parse(&c.input);
+                        match result {
+                            Err(FetchError::InvalidArgument(_)) => { /* mapped */ }
+                            other => panic!(
+                                "case `{}`: expected InvalidArgument, got {other:?}",
+                                c.name
+                            ),
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn digest_verify_vectors() {
+            let cases = load();
+            assert!(!cases.verify.is_empty(), "digest-parse.json verify[] must not be empty");
+
+            for c in &cases.verify {
+                let d = Digest::parse(&c.digest).unwrap_or_else(|e| {
+                    panic!("case `{}`: pinned digest failed to parse: {e:?}", c.name)
+                });
+                let content = B64_STANDARD
+                    .decode(c.content_base64.as_bytes())
+                    .unwrap_or_else(|e| {
+                        panic!("case `{}`: contentBase64 decode: {e}", c.name)
+                    });
+                let result = d.verify(&content);
+                match c.expected.verify.as_str() {
+                    "ok" => {
+                        result.unwrap_or_else(|e| {
+                            panic!("case `{}`: expected verify ok, got {e:?}", c.name)
+                        });
+                    }
+                    "mismatch" => match result {
+                        Err(FetchError::InvalidArgument(_)) => { /* mapped */ }
+                        other => panic!(
+                            "case `{}`: expected verify mismatch (InvalidArgument), got {other:?}",
+                            c.name
+                        ),
+                    },
+                    other => panic!("case `{}`: unknown verify tag `{other}`", c.name),
+                }
+            }
+        }
+    }
 }

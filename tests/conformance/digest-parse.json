@@ -1,0 +1,115 @@
+{
+  "parse": [
+    {
+      "description": "Well-formed blake3 digest: `blake3:` + 64 lowercase hex chars.",
+      "expected": {
+        "parse": "ok"
+      },
+      "input": "blake3:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "valid_blake3"
+    },
+    {
+      "description": "Well-formed sha256 digest: `sha256:` + 64 lowercase hex chars.",
+      "expected": {
+        "parse": "ok"
+      },
+      "input": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "name": "valid_sha256"
+    },
+    {
+      "description": "No `:` separator — the parser cannot split scheme from hex.",
+      "expected": {
+        "parse": "reject",
+        "tag": "invalid-digest"
+      },
+      "input": "aa",
+      "name": "missing_scheme"
+    },
+    {
+      "description": "Scheme present but hex portion empty — length check fails.",
+      "expected": {
+        "parse": "reject",
+        "tag": "invalid-digest"
+      },
+      "input": "blake3:",
+      "name": "empty_hex"
+    },
+    {
+      "description": "Two hex chars where blake3 requires 64 — length check fails.",
+      "expected": {
+        "parse": "reject",
+        "tag": "invalid-digest"
+      },
+      "input": "blake3:aa",
+      "name": "wrong_hex_length"
+    },
+    {
+      "description": "Correct length but non-hex characters — hex decode fails.",
+      "expected": {
+        "parse": "reject",
+        "tag": "invalid-digest"
+      },
+      "input": "blake3:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+      "name": "non_hex_chars"
+    },
+    {
+      "description": "`md5` is not in the accepted scheme set (blake3, sha256).",
+      "expected": {
+        "parse": "reject",
+        "tag": "invalid-digest"
+      },
+      "input": "md5:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "unknown_scheme"
+    },
+    {
+      "description": "Both codecs accept uppercase hex: Rust `hex::decode` and JS `Number.parseInt(_, 16)` are case-insensitive. Wire-form normalization to lowercase is a serialization concern, not a parse one.",
+      "expected": {
+        "parse": "ok"
+      },
+      "input": "blake3:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "name": "uppercase_hex"
+    }
+  ],
+  "verify": [
+    {
+      "contentBase64": "aGVsbG8gd2FzbW9z",
+      "description": "Content bytes hash to the declared sha256 digest.",
+      "digest": "sha256:48e5ef5efdab6a74b089ad94578d15a4e80d1ec9d2d9f5891ffa8f44977a784a",
+      "expected": {
+        "verify": "ok"
+      },
+      "name": "sha256_verify_ok",
+      "skipJs": false
+    },
+    {
+      "contentBase64": "aGVsbG8gd2FzbW9z",
+      "description": "Declared digest is well-formed but names a different sha256 hash than the content actually produces.",
+      "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "expected": {
+        "verify": "mismatch"
+      },
+      "name": "sha256_verify_mismatch",
+      "skipJs": false
+    },
+    {
+      "contentBase64": "aGVsbG8gd2FzbW9z",
+      "description": "Content bytes hash to the declared blake3 digest. JS shim skips: `digest.ts` documents that a wasm blake3 hasher ships in D2; until then a blake3 verify call throws `configuration-invalid`.",
+      "digest": "blake3:e6dbb8bb2885e30b4144f25db819d81a371292f0fcc223192fe6b18b5129103f",
+      "expected": {
+        "verify": "ok"
+      },
+      "name": "blake3_verify_ok",
+      "skipJs": true
+    },
+    {
+      "contentBase64": "aGVsbG8gd2FzbW9z",
+      "description": "Declared blake3 digest is well-formed but names a different hash than the content actually produces. JS skips for the same reason as `blake3_verify_ok`.",
+      "digest": "blake3:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "expected": {
+        "verify": "mismatch"
+      },
+      "name": "blake3_verify_mismatch",
+      "skipJs": true
+    }
+  ]
+}

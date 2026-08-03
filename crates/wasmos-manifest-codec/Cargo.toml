@@ -35,6 +35,13 @@ thiserror = "2"
 # through the same API.
 ed25519-dalek = "2"
 base64 = "0.22"
+# blake3 and sha2 are pulled in only by the `gen-conformance-vectors`
+# bin, which needs to hash pinned content bytes to build the
+# `digest-parse.json` verify cases. Cargo has no clean way to gate
+# deps to a single bin, so they land here; both crates are small and
+# `#![no_std]`-friendly.
+blake3 = "1"
+sha2 = "0.10"
 
 [dev-dependencies]
 
