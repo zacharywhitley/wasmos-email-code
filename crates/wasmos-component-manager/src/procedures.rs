@@ -110,7 +110,7 @@ pub fn dispatch(
         "unload" => handle_unload(cm, arguments, context),
         "instantiate" => handle_instantiate(cm, arguments, context),
         "instances" => handle_instances(cm, arguments),
-        "stop" => handle_stop(cm, arguments),
+        "stop" => handle_stop(cm, arguments, context),
         "start" => handle_start(cm, arguments, context),
         _ => {
             // Return the payload-free NotFound the trait defines.
@@ -313,14 +313,21 @@ fn handle_unload(
 // live pair on an InstanceRecord, return the fabricated
 // instance-id. Same idempotency shape as `load`.
 //
-// TODO(instance-lifecycle-audit): `instantiate` / `stop` are
-// instance-level lifecycle events, distinct from the
-// `wasmos.components.component.{load,remove}` events this crate
-// currently emits at the component-level boundary the task scoped.
-// Emission for these lands with the follow-up S7 instance-audit
-// task once the emission namespace + resource shape are pinned
-// (candidates: `wasmos.components.instance.{instantiate,stop}` /
-// resource `instance:<id>`).
+// Emits ADR-0016 `wasmos.components.instance.create` (Success) on
+// the happy path and (Failure) on the caller-fixable failure paths
+// (unknown component, missing compiled artifact, wasmtime
+// instantiation failure, registry error). Emission mirrors the
+// `handle_load` shape — one event per invocation, subject = caller
+// principal, resource = `instance:<id>` on success and
+// `component:<id>` on the pre-instance failures. Same fail-closed
+// contract per ADR-0016 §Load-bearing invariants — a sink whose
+// backend cannot commit MUST panic and this crate does NOT catch
+// that panic.
+//
+// The idempotency-cache hit path deliberately does NOT emit — the
+// original invocation already recorded the event; a same-op retry
+// with no side effects should not double-record (matches the
+// `handle_load` policy).
 // ---------------------------------------------------------------------
 
 fn handle_instantiate(
@@ -333,6 +340,8 @@ fn handle_instantiate(
 
     if let Some(op) = ctx.operation_id.as_deref() {
         if let Some(cached) = state.idempotency.get(op) {
+            // Idempotent short-circuit — do NOT double-emit. See
+            // module-level rationale + the mirror in `handle_load`.
             return Ok(cached);
         }
     }
@@ -344,46 +353,108 @@ fn handle_instantiate(
     // artifact (Slice-A stub path — only `start` still routes
     // through that today).
     let compiled: Arc<Component> = {
-        let record = state
-            .registry
-            .find_component(component_id)
-            .ok_or(ProcedureError::NotFound)?;
-        record
-            .compiled
-            .as_ref()
-            .ok_or_else(|| {
-                ProcedureError::InvalidArgument(format!(
+        let record = match state.registry.find_component(component_id) {
+            Some(r) => r,
+            None => {
+                emit_instantiate_failure(
+                    cm,
+                    ctx,
+                    component_id,
+                    &ProcedureError::NotFound,
+                );
+                return Err(ProcedureError::NotFound);
+            }
+        };
+        match record.compiled.as_ref() {
+            Some(c) => c.0.clone(),
+            None => {
+                let err = ProcedureError::InvalidArgument(format!(
                     "component {component_id} has no compiled artifact \
                      (Slice-A stub load); Slice-C instantiate requires \
                      a real compile via wasmos.components.load"
-                ))
-            })?
-            .0
-            .clone()
+                ));
+                emit_instantiate_failure(cm, ctx, component_id, &err);
+                return Err(err);
+            }
+        }
     };
 
     // Slice-C real instantiation. Runs OUTSIDE the compiled-borrow
     // scope so we can re-borrow the registry mutably to register
     // the resulting live handle.
-    let live = loader::instantiate_component(cm.engine(), compiled.as_ref())
-        .map_err(loader_err)?;
+    let live = match loader::instantiate_component(cm.engine(), compiled.as_ref()) {
+        Ok(l) => l,
+        Err(e) => {
+            let mapped = loader_err(e);
+            emit_instantiate_failure(cm, ctx, component_id, &mapped);
+            return Err(mapped);
+        }
+    };
 
     let instance_id = Uuid::now_v7();
-    state
-        .registry
-        .register_instance(
-            component_id,
-            instance_id,
-            ctx.principal.clone(),
-            config,
-            live,
+    if let Err(e) = state.registry.register_instance(
+        component_id,
+        instance_id,
+        ctx.principal.clone(),
+        config,
+        live,
+    ) {
+        let mapped = registry_err(e);
+        emit_instantiate_failure(cm, ctx, component_id, &mapped);
+        return Err(mapped);
+    }
+    // Fail-closed per ADR-0016 — a panic from a real backend
+    // propagates and fails the invocation with it. No
+    // `catch_unwind`, no log-and-swallow.
+    cm.audit().record(
+        AuditEvent::new(
+            "wasmos.components.instance.create",
+            "instantiate-component",
+            Outcome::Success,
         )
-        .map_err(registry_err)?;
+        .with_subject(ctx.principal.clone())
+        .with_resource(format!("instance:{instance_id}"))
+        .with_field("component-id", component_id.to_string()),
+    );
     let result = ProcedureResult::Rows(vec![Value::String(instance_id.to_string())]);
     if let Some(op) = ctx.operation_id.as_deref() {
         state.idempotency.put(op.into(), result.clone());
     }
     Ok(result)
+}
+
+/// Emit the failure-side `wasmos.components.instance.create` event.
+/// Split out so all four early-return arms in `handle_instantiate`
+/// share one emission shape without a copy-paste on every call site.
+/// Resource stays at `component:<id>` because no instance-id is
+/// assigned on the failure path — matches the `handle_load` shape
+/// where a failed load references the attempted name rather than a
+/// non-existent id.
+fn emit_instantiate_failure(
+    cm: &ComponentManager,
+    ctx: &InvocationContext,
+    component_id: Uuid,
+    err: &ProcedureError,
+) {
+    // TODO(audit-denial-emission): when ADR-0010's central
+    // capability check flips to enforcing, an Unauthorized arm here
+    // routes to Outcome::Denied.
+    let outcome_kind = if matches!(err, ProcedureError::Unauthorized) {
+        Outcome::Denied
+    } else {
+        Outcome::Failure
+    };
+    cm.audit().record(
+        AuditEvent::new(
+            "wasmos.components.instance.create",
+            "instantiate-component",
+            outcome_kind,
+        )
+        .with_subject(ctx.principal.clone())
+        .with_resource(format!("component:{component_id}"))
+        .with_field("component-id", component_id.to_string())
+        .with_field("error", format!("{err:?}")),
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -418,16 +489,61 @@ fn handle_instances(
 
 // ---------------------------------------------------------------------
 // stop — atomic instance removal.
+//
+// Emits ADR-0016 `wasmos.components.instance.stop` — Success on the
+// happy path, Failure (or Denied when the central check flips) on
+// the registry-error path. Argument-decode failures pre-date the
+// target lookup and are protocol errors, not lifecycle events — no
+// audit emission for those (matches the `handle_load` / `handle_unload`
+// policy).
 // ---------------------------------------------------------------------
 
 fn handle_stop(
     cm: &ComponentManager,
     args: &[Value],
+    ctx: &InvocationContext,
 ) -> Result<ProcedureResult, ProcedureError> {
     let id = decode_single_uuid(args, "instance_id")?;
     let mut state = cm.state.lock().map_err(poisoned)?;
-    state.registry.remove_instance(id).map_err(registry_err)?;
-    Ok(ProcedureResult::Void)
+    match state.registry.remove_instance(id) {
+        Ok(()) => {
+            // Fail-closed per ADR-0016 — a panic from a real backend
+            // propagates and fails the invocation with it. No
+            // `catch_unwind`, no log-and-swallow.
+            cm.audit().record(
+                AuditEvent::new(
+                    "wasmos.components.instance.stop",
+                    "stop-instance",
+                    Outcome::Success,
+                )
+                .with_subject(ctx.principal.clone())
+                .with_resource(format!("instance:{id}")),
+            );
+            Ok(ProcedureResult::Void)
+        }
+        Err(e) => {
+            let mapped = registry_err(e);
+            // TODO(audit-denial-emission): when ADR-0010's central
+            // capability check flips to enforcing, an Unauthorized
+            // arm here routes to Outcome::Denied.
+            let outcome_kind = if matches!(mapped, ProcedureError::Unauthorized) {
+                Outcome::Denied
+            } else {
+                Outcome::Failure
+            };
+            cm.audit().record(
+                AuditEvent::new(
+                    "wasmos.components.instance.stop",
+                    "stop-instance",
+                    outcome_kind,
+                )
+                .with_subject(ctx.principal.clone())
+                .with_resource(format!("instance:{id}"))
+                .with_field("error", format!("{mapped:?}")),
+            );
+            Err(mapped)
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1294,6 +1410,210 @@ mod tests {
             "NotFound from the registry is a system Failure, not a Denied",
         );
         assert_eq!(e.resource.as_deref(), Some(format!("component:{bogus}").as_str()));
+        assert!(
+            e.fields.iter().any(|f| f.key == "error"),
+            "failure event must carry an `error` field",
+        );
+    }
+
+    #[test]
+    fn instantiate_success_emits_expected_audit_event() {
+        // ADR-0016 instance-lifecycle emission — the happy path
+        // `wasmos.components.instance.create` event carries subject =
+        // caller principal, resource = `instance:<id>`, and a
+        // `component-id` field so auditors can pivot on either the
+        // instance identity or the parent component.
+        let (sink, cm) = make_manager_with_audit();
+        // Load a component first so instantiate has a target; clear
+        // the sink after load so we only see the instantiate event.
+        let load_out = cm
+            .invoke(
+                "load",
+                &[
+                    Value::String("demo".into()),
+                    Value::String(tiny_component_b64()),
+                    Value::String("{}".into()),
+                ],
+                &ctx(None),
+            )
+            .expect("load");
+        let component_id = match load_out {
+            ProcedureResult::Rows(rows) => match &rows[0] {
+                Value::String(s) => s.clone(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        sink.0.lock().unwrap().clear();
+
+        let inst_out = cm
+            .invoke(
+                "instantiate",
+                &[Value::String(component_id.clone()), Value::String("{}".into())],
+                &ctx(None),
+            )
+            .expect("instantiate");
+        let instance_id = match inst_out {
+            ProcedureResult::Rows(rows) => match &rows[0] {
+                Value::String(s) => s.clone(),
+                other => panic!("expected string handle, got {other:?}"),
+            },
+            other => panic!("expected Rows, got {other:?}"),
+        };
+
+        let events = sink.events();
+        assert_eq!(
+            events.len(),
+            1,
+            "one audit event per successful instantiate call",
+        );
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.components.instance.create");
+        assert_eq!(e.action, "instantiate-component");
+        assert_eq!(e.outcome, Outcome::Success);
+        assert_eq!(e.subject.as_deref(), Some("test-principal"));
+        assert_eq!(
+            e.resource.as_deref(),
+            Some(format!("instance:{instance_id}").as_str()),
+            "resource must be `instance:{{id}}`",
+        );
+        let cid_field = e
+            .fields
+            .iter()
+            .find(|f| f.key == "component-id")
+            .expect("component-id field must be present");
+        assert_eq!(cid_field.value, component_id);
+    }
+
+    #[test]
+    fn instantiate_unknown_component_emits_failure_audit_event() {
+        // Instance-lifecycle failure path — unknown component_id
+        // surfaces `ProcedureError::NotFound`, which must record an
+        // `Outcome::Failure` event referencing the attempted
+        // component-id (no instance was assigned).
+        let (sink, cm) = make_manager_with_audit();
+        let bogus = Uuid::now_v7().to_string();
+        let err = cm
+            .invoke(
+                "instantiate",
+                &[Value::String(bogus.clone()), Value::String("{}".into())],
+                &ctx(None),
+            )
+            .expect_err("unknown component must reject");
+        assert_eq!(err, ProcedureError::NotFound, "got {err:?}");
+
+        let events = sink.events();
+        assert_eq!(events.len(), 1);
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.components.instance.create");
+        assert_eq!(e.action, "instantiate-component");
+        assert_eq!(
+            e.outcome,
+            Outcome::Failure,
+            "NotFound is a system Failure, not a Denied — capability \
+             denial is a distinct outcome per ADR-0016",
+        );
+        assert_eq!(e.subject.as_deref(), Some("test-principal"));
+        assert_eq!(
+            e.resource.as_deref(),
+            Some(format!("component:{bogus}").as_str()),
+            "failure references the attempted component-id since no \
+             instance was assigned",
+        );
+        assert!(
+            e.fields.iter().any(|f| f.key == "error"),
+            "failure event must carry an `error` field",
+        );
+    }
+
+    #[test]
+    fn stop_success_emits_expected_audit_event() {
+        // ADR-0016 instance-lifecycle emission — the happy path
+        // `wasmos.components.instance.stop` event carries subject =
+        // caller principal and resource = `instance:<id>`. No
+        // `component-id` field on stop (the ADR-0018 pivot is on
+        // instance identity, not parent) matching the recipe in the
+        // follow-up task.
+        let (sink, cm) = make_manager_with_audit();
+        // Load + instantiate to get a live instance-id, then clear
+        // the sink so we only observe the stop event.
+        let load_out = cm
+            .invoke(
+                "load",
+                &[
+                    Value::String("demo".into()),
+                    Value::String(tiny_component_b64()),
+                    Value::String("{}".into()),
+                ],
+                &ctx(None),
+            )
+            .expect("load");
+        let cid = match load_out {
+            ProcedureResult::Rows(rows) => match &rows[0] {
+                Value::String(s) => s.clone(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        let inst_out = cm
+            .invoke(
+                "instantiate",
+                &[Value::String(cid), Value::String("{}".into())],
+                &ctx(None),
+            )
+            .expect("instantiate");
+        let iid = match inst_out {
+            ProcedureResult::Rows(rows) => match &rows[0] {
+                Value::String(s) => s.clone(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        sink.0.lock().unwrap().clear();
+
+        cm.invoke("stop", &[Value::String(iid.clone())], &ctx(None))
+            .expect("stop");
+
+        let events = sink.events();
+        assert_eq!(events.len(), 1, "one audit event per successful stop");
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.components.instance.stop");
+        assert_eq!(e.action, "stop-instance");
+        assert_eq!(e.outcome, Outcome::Success);
+        assert_eq!(e.subject.as_deref(), Some("test-principal"));
+        assert_eq!(
+            e.resource.as_deref(),
+            Some(format!("instance:{iid}").as_str()),
+        );
+    }
+
+    #[test]
+    fn stop_not_found_emits_failure_audit_event() {
+        // Instance-lifecycle failure path — unknown instance-id
+        // surfaces `ProcedureError::NotFound`, which must record an
+        // `Outcome::Failure` event referencing the attempted
+        // instance-id.
+        let (sink, cm) = make_manager_with_audit();
+        let bogus = Uuid::now_v7().to_string();
+        let err = cm
+            .invoke("stop", &[Value::String(bogus.clone())], &ctx(None))
+            .expect_err("must reject dangling stop");
+        assert_eq!(err, ProcedureError::NotFound, "got {err:?}");
+
+        let events = sink.events();
+        assert_eq!(events.len(), 1);
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.components.instance.stop");
+        assert_eq!(e.action, "stop-instance");
+        assert_eq!(
+            e.outcome,
+            Outcome::Failure,
+            "NotFound is a system Failure, not a Denied",
+        );
+        assert_eq!(
+            e.resource.as_deref(),
+            Some(format!("instance:{bogus}").as_str()),
+        );
         assert!(
             e.fields.iter().any(|f| f.key == "error"),
             "failure event must carry an `error` field",

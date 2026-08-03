@@ -299,7 +299,7 @@ fn handle_check(
     // function S7's central check will read.
     let decision = auth.check(&principal, &capability, &constraints);
     let permitted = match &decision {
-        Decision::Permit => true,
+        Decision::Permit { .. } => true,
         Decision::Deny(reason) => {
             // Operator-visible INFO — the caller only sees `false`
             // (contract stays bool-only per ADR-0011), so this is

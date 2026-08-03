@@ -68,12 +68,30 @@
 //!   [`crate::audit_boot::stream_id`] so the wasm-guest audit
 //!   path lands in the same `{tenant}:audit:{component-id}`
 //!   stream as the native `SecureLogSink` path.
+//! - [`mint_scope_with_current_tenant`] — convenience wrapper that
+//!   reads the tenant from [`HostState::audit_tenant`] (captured at
+//!   boot via [`HostState::with_audit_tenant`]) so per-invocation
+//!   sites do not have to plumb tenant separately from the audit
+//!   sink. Use this at any call site that already carries a
+//!   `&HostState`; use the base [`mint_invocation_scope`] when the
+//!   embedder overrides tenant per invocation (rare).
 //! - [`invoke_with_scope`] — panic-safe async wrapper for the
 //!   `TypedFunc::call_async(&mut store, ...)` shape (the future
 //!   itself needs `&mut Store<HostState>`, which the RAII guard's
 //!   held `&mut HostState` conflicts with; the wrapper switches
 //!   to the manual bind/clear pair with `AssertUnwindSafe(...)
 //!   .catch_unwind()` on the inner future).
+//!
+//! # ADR-0011 grant-id threading
+//!
+//! `InvocationScope::capability_id` carries the grant-id ADR-0018
+//! stamps onto downstream audit records. Callers thread it from the
+//! authority's `check(...)` return via
+//! [`wasmos_capability_authority::Decision::grant_id`] —
+//! `decision.grant_id().map(|u| u.to_string())` — so a permit that
+//! matched a real grant names its id, and the bootstrap-paradox
+//! permit honestly reports `None` (the runtime authority itself is
+//! not authorised by a store-backed grant).
 //!
 //! The linker registration this module vends is wired into
 //! [`crate::add_all_to_linker`](super::add_all_to_linker) so any
@@ -368,9 +386,24 @@ pub fn add_to_linker<T: Send + 'static>(
 ///   guard, which snapshots the scope on `install`).
 /// - **`capability_id`** — caller-supplied; `Some(<grant-id>)` iff
 ///   the invocation was authorized via a scoped ADR-0011 grant,
-///   `None` otherwise. The runtime's ADR-0011 check path does not
-///   yet thread the grant id back to this call site — pass `None`
-///   until that wiring lands, and record the follow-up.
+///   `None` otherwise. Callers thread the grant id from the
+///   authority's `check(...)` decision via
+///   [`wasmos_capability_authority::Decision::grant_id`]:
+///
+///   ```ignore
+///   let decision = authority.check(&principal, &capability, &[]);
+///   let scope = mint_invocation_scope(
+///       component_id,
+///       &tenant,
+///       decision.grant_id().map(|u| u.to_string()),
+///   );
+///   ```
+///
+///   The bootstrap-paradox permit (see
+///   `CapabilityAuthority::is_bootstrap_paradox`) returns
+///   `grant_id() == None` on purpose — the runtime authority itself
+///   is not authorised by a store-backed grant, so `None` here is
+///   honest rather than a placeholder.
 /// - **`stream_id`** — computed as
 ///   `{tenant}:audit:{producer}` via [`crate::audit_boot::stream_id`].
 ///   `tenant` typically comes from the boot-time
@@ -390,6 +423,41 @@ pub fn mint_invocation_scope(
         capability_id,
         stream_id,
     )
+}
+
+/// Convenience wrapper around [`mint_invocation_scope`] that reads
+/// `tenant` from [`HostState::audit_tenant`] instead of taking it as
+/// a separate argument.
+///
+/// This is the recommended shape for call sites that already carry a
+/// `&HostState`: the embedder captured
+/// [`crate::audit_boot::AuditWiring::tenant`] onto the state at boot
+/// (see [`HostState::with_audit_tenant`]), so per-invocation code
+/// need not re-plumb the tenant string alongside every audit-sink
+/// handle.
+///
+/// The full-fidelity [`mint_invocation_scope`] stays public for
+/// embedders who want to override the tenant per invocation — that
+/// path is rare, so it did not warrant deprecation.
+///
+/// # Example
+///
+/// ```ignore
+/// use wasmos_runtime::host_invocation::mint_scope_with_current_tenant;
+///
+/// let scope = mint_scope_with_current_tenant(
+///     store.data(),
+///     "wasmos.example",
+///     decision.grant_id().map(|u| u.to_string()),
+/// );
+/// ```
+#[must_use]
+pub fn mint_scope_with_current_tenant(
+    state: &HostState,
+    producer: impl Into<String>,
+    capability_id: Option<String>,
+) -> InvocationScope {
+    mint_invocation_scope(producer, state.audit_tenant(), capability_id)
 }
 
 /// Invoke `body` with `scope` bound on `store.data_mut()`; clear
@@ -711,6 +779,69 @@ mod tests {
         // be a contract violation per ADR-0018 §Field semantics.
         let scope = super::mint_invocation_scope("wasmos.example", "default", None);
         assert!(scope.capability_id.is_none());
+    }
+
+    #[test]
+    fn host_state_defaults_audit_tenant_to_default() {
+        // ADR-0018 §Rollout follow-up — a freshly constructed
+        // HostState carries the DEFAULT_AUDIT_TENANT so
+        // `mint_scope_with_current_tenant` produces a sensible
+        // `stream_id` before the embedder has wired
+        // `with_audit_tenant`. The default is empty-strategy safe:
+        // `default:audit:<producer>` is legible even on the boot
+        // path when no per-tenant config is present.
+        let state = HostState::new();
+        assert_eq!(state.audit_tenant(), crate::audit_boot::DEFAULT_AUDIT_TENANT);
+    }
+
+    #[test]
+    fn with_audit_tenant_setter_captures_the_value_read_by_getter() {
+        // Round-trip through the setter+getter pair — the
+        // AuditWiring::tenant string the embedder captures at boot
+        // must be observable through the getter every downstream
+        // helper (including `mint_scope_with_current_tenant`) reads
+        // from.
+        let state = HostState::new().with_audit_tenant("acme-prod");
+        assert_eq!(state.audit_tenant(), "acme-prod");
+    }
+
+    #[test]
+    fn mint_scope_with_current_tenant_reads_host_state_tenant() {
+        // The convenience helper MUST read tenant from
+        // HostState::audit_tenant rather than accepting it
+        // separately — that is the whole point of the ADR-0018
+        // §Rollout follow-up (embedder sites should not have to
+        // plumb tenant separately from the audit sink).
+        let state = HostState::new().with_audit_tenant("acme-prod");
+        let scope = super::mint_scope_with_current_tenant(
+            &state,
+            "wasmos.example",
+            Some("grant:0xdeadbeef".to_string()),
+        );
+        assert_eq!(scope.producer, "wasmos.example");
+        assert_eq!(
+            scope.stream_id, "acme-prod:audit:wasmos.example",
+            "stream_id must be derived from HostState::audit_tenant",
+        );
+        assert_eq!(scope.capability_id.as_deref(), Some("grant:0xdeadbeef"));
+    }
+
+    #[test]
+    fn mint_scope_with_current_tenant_matches_base_helper_output_shape() {
+        // Parity check — the convenience wrapper should produce a
+        // scope indistinguishable from calling the base helper
+        // directly with the same tenant. Guards against a future
+        // divergence (e.g. one drifting to a different stream_id
+        // format).
+        let state = HostState::new().with_audit_tenant("t7");
+        let via_wrapper =
+            super::mint_scope_with_current_tenant(&state, "wasmos.example", None);
+        let via_base = super::mint_invocation_scope("wasmos.example", "t7", None);
+        assert_eq!(via_wrapper.producer, via_base.producer);
+        assert_eq!(via_wrapper.stream_id, via_base.stream_id);
+        assert_eq!(via_wrapper.capability_id, via_base.capability_id);
+        // invocation_id differs (both mint fresh UUIDv7s) — that
+        // is expected and correct; do not compare it.
     }
 
     #[test]

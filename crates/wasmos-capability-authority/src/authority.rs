@@ -95,17 +95,71 @@ pub const BOOTSTRAP_SERVICE_ID: &str = "wasmos-runtime";
 /// Slice S3 grew this from the S1 always-`Permit` stub into real
 /// grant matching (see the module doc). The variants are the shape
 /// S7's central check will pattern-match against.
+///
+/// # `Permit.grant_id`
+///
+/// The permit arm carries `grant_id: Option<Uuid>` — `Some(id)` when
+/// the decision came from a real matched grant, `None` when the
+/// bootstrap-paradox seed short-circuited (see
+/// [`CapabilityAuthority::is_bootstrap_paradox`]). ADR-0018's
+/// `capability-id` surface expects a stable identifier for the grant
+/// that authorised the invocation; consumers thread this to
+/// [`crate::host_invocation::mint_invocation_scope`] via
+/// `decision.grant_id().map(|u| u.to_string())` so a scoped grant
+/// stamps its own id on every downstream audit record. `None` on the
+/// bootstrap path is honest: the runtime authority itself was not
+/// authorized by a grant; fabricating one would break the "grant
+/// id names a store row" invariant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     /// The principal is permitted to invoke a procedure that
     /// requires the requested capability under the given
     /// constraints.
-    Permit,
+    ///
+    /// `grant_id` carries the [`crate::grant::Grant::grant_id`] that
+    /// satisfied the request when the permit came from a matched
+    /// grant; `None` when the bootstrap-paradox seed short-circuited
+    /// (see [`CapabilityAuthority::is_bootstrap_paradox`]). See the
+    /// enum-level doc for the ADR-0018 threading contract.
+    Permit {
+        /// Grant that satisfied the check, or `None` for the
+        /// bootstrap-paradox seed short-circuit. Consumers thread
+        /// this to ADR-0018's `capability-id` surface via
+        /// [`Decision::grant_id`].
+        grant_id: Option<Uuid>,
+    },
     /// The principal is not permitted. The reason string is for
     /// operator debugging (INFO-logged at the CALL surface); it is
     /// deliberately not a machine-parseable enum because the S7
     /// central check contract stays bool-only.
     Deny(String),
+}
+
+impl Decision {
+    /// Extract the grant id that satisfied a [`Decision::Permit`],
+    /// if any. Returns `None` on [`Decision::Deny`] and on the
+    /// bootstrap-paradox permit (the runtime authority was not
+    /// itself authorised by a grant).
+    ///
+    /// ADR-0018 consumers pass the returned id through as
+    /// `capability_id` when minting an
+    /// [`crate::host_invocation::InvocationScope`]:
+    ///
+    /// ```ignore
+    /// let decision = authority.check(&principal, &capability, &[]);
+    /// let scope = mint_invocation_scope(
+    ///     component_id,
+    ///     &tenant,
+    ///     decision.grant_id().map(|u| u.to_string()),
+    /// );
+    /// ```
+    #[must_use]
+    pub fn grant_id(&self) -> Option<Uuid> {
+        match self {
+            Decision::Permit { grant_id } => *grant_id,
+            Decision::Deny(_) => None,
+        }
+    }
 }
 
 /// Reference clock the authority uses for expiry filtering.
@@ -528,8 +582,12 @@ impl CapabilityAuthority {
     ) -> Decision {
         // Bootstrap-paradox seed — see doc-comment. Runs BEFORE the
         // index lock so a poisoned index does not block genesis.
+        // `grant_id` is None: the runtime authority itself is not
+        // authorised by a store-backed grant, so fabricating a UUID
+        // here would break the "grant id names a store row"
+        // invariant ADR-0018 consumers rely on.
         if self.is_bootstrap_paradox(principal, capability) {
-            return Decision::Permit;
+            return Decision::Permit { grant_id: None };
         }
         let index = match self.index.lock() {
             Ok(g) => g,
@@ -581,7 +639,12 @@ impl CapabilityAuthority {
                 constraint_miss += 1;
                 continue;
             }
-            return Decision::Permit;
+            // Return the id of the grant that satisfied the check
+            // so ADR-0018 consumers can stamp `capability-id` on
+            // downstream audit records (see [`Decision::grant_id`]).
+            return Decision::Permit {
+                grant_id: Some(grant.grant_id),
+            };
         }
 
         // Pick the dominant reason so the operator sees the *most
@@ -1163,7 +1226,61 @@ mod tests {
             &CapabilityId::new("wasmos:component-manager/load").unwrap(),
             &[],
         );
-        assert_eq!(d, Decision::Permit);
+        assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+    }
+
+    #[test]
+    fn check_permit_carries_matched_grant_id() {
+        // ADR-0018 threading — the permit arm must carry the id of
+        // the grant that satisfied the check so downstream consumers
+        // can stamp `capability-id` on audit records.
+        let auth = open_empty();
+        let g = seed_grant(
+            &auth,
+            Principal::user("adr18"),
+            "wasmos:component-manager/load",
+            vec![],
+            None,
+        );
+        let d = auth.check(
+            &Principal::user("adr18"),
+            &CapabilityId::new("wasmos:component-manager/load").unwrap(),
+            &[],
+        );
+        assert_eq!(
+            d.grant_id(),
+            Some(g.grant_id),
+            "Permit.grant_id must name the grant that satisfied the check",
+        );
+    }
+
+    #[test]
+    fn bootstrap_paradox_permit_carries_none_grant_id() {
+        // The bootstrap-paradox seed is not backed by a store row —
+        // Permit.grant_id must be None so consumers do not fabricate
+        // a placeholder id that names nothing.
+        let auth = open_empty();
+        let d = auth.check(
+            &Principal::service(BOOTSTRAP_SERVICE_ID),
+            &CapabilityId::new(CAP_ADMIN).unwrap(),
+            &[],
+        );
+        assert!(matches!(d, Decision::Permit { grant_id: None }));
+        assert_eq!(d.grant_id(), None);
+    }
+
+    #[test]
+    fn deny_grant_id_is_always_none() {
+        // Symmetry: Deny.grant_id() returns None so consumers can
+        // call the helper unconditionally without a match arm.
+        let auth = open_empty();
+        let d = auth.check(
+            &Principal::user("nobody-at-all"),
+            &CapabilityId::new("wasmos:capability-authority/read").unwrap(),
+            &[],
+        );
+        assert!(matches!(d, Decision::Deny(_)));
+        assert_eq!(d.grant_id(), None);
     }
 
     #[test]
@@ -1228,7 +1345,7 @@ mod tests {
         );
         let cap = CapabilityId::new("wasmos:scheduler/read").unwrap();
         let d = auth.check(&Principal::user("carol"), &cap, &[]);
-        assert_eq!(d, Decision::Permit, "at t=50 grant is still live");
+        assert!(matches!(d, Decision::Permit { .. }), "at t=50 grant is still live, got {d:?}");
 
         // Advance the clock past expiry.
         clock.set(200);
@@ -1257,7 +1374,7 @@ mod tests {
         // Empty request constraints → any grant with matching
         // principal+capability satisfies (v1 semantics per module doc).
         let d = auth.check(&Principal::user("dave"), &cap, &[]);
-        assert_eq!(d, Decision::Permit);
+        assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
 
         // Matching request constraint → permit.
         let d = auth.check(
@@ -1265,7 +1382,7 @@ mod tests {
             &cap,
             &[Constraint::new("env", serde_json::json!("prod"))],
         );
-        assert_eq!(d, Decision::Permit);
+        assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
 
         // Non-matching request constraint (different value) → deny.
         let d = auth.check(
@@ -1350,7 +1467,7 @@ mod tests {
             &CapabilityId::new(cap_str).unwrap(),
             &[Constraint::new("env", serde_json::json!("prod"))],
         );
-        assert_eq!(d, Decision::Permit);
+        assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
     }
 
     // ---- Bootstrap-paradox seed (Slice-S7 follow-on) -----------------
@@ -1368,7 +1485,7 @@ mod tests {
             &CapabilityId::new(CAP_ADMIN).unwrap(),
             &[],
         );
-        assert_eq!(d, Decision::Permit);
+        assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
     }
 
     #[test]
@@ -1383,7 +1500,7 @@ mod tests {
             &CapabilityId::new(CAP_READ).unwrap(),
             &[],
         );
-        assert_eq!(d, Decision::Permit);
+        assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
     }
 
     #[test]
@@ -1496,9 +1613,12 @@ mod tests {
 
         // Pre-sweep: check() must permit while the clock sits at 0.
         let cap = CapabilityId::new("wasmos:component-manager/load").unwrap();
-        assert_eq!(
-            auth.check(&Principal::user("hank"), &cap, &[]),
-            Decision::Permit,
+        assert!(
+            matches!(
+                auth.check(&Principal::user("hank"), &cap, &[]),
+                Decision::Permit { .. },
+            ),
+            "expected Permit",
         );
 
         // Advance past the TTL and sweep.
@@ -1551,9 +1671,12 @@ mod tests {
         let stored = auth.store().load(g.grant_id).unwrap();
         assert_eq!(stored.revoked_at, None);
         let cap = CapabilityId::new("wasmos:component-manager/load").unwrap();
-        assert_eq!(
-            auth.check(&Principal::user("ivy"), &cap, &[]),
-            Decision::Permit,
+        assert!(
+            matches!(
+                auth.check(&Principal::user("ivy"), &cap, &[]),
+                Decision::Permit { .. },
+            ),
+            "expected Permit",
         );
     }
 

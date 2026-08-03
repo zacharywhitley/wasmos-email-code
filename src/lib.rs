@@ -712,6 +712,22 @@ pub struct HostState {
     /// `wasmos:host/audit-scope.current-stream-id()` impls return
     /// empty-value defaults in that state per ADR-0018.
     pub invocation_scope: Option<host_invocation::InvocationScope>,
+    /// ADR-0018 §Rollout follow-up — the audit tenant this
+    /// `HostState` was booted against, captured here so per-call
+    /// mint sites do not have to plumb `tenant` separately from the
+    /// audit sink. Populated by the embedder at boot from
+    /// [`crate::audit_boot::AuditWiring::tenant`] (or via
+    /// [`Self::with_audit_tenant`]); defaults to
+    /// [`crate::audit_boot::DEFAULT_AUDIT_TENANT`] when the embedder
+    /// omits the setter.
+    ///
+    /// [`host_invocation::mint_scope_with_current_tenant`] reads
+    /// this field so a call-site can mint an invocation scope
+    /// without threading tenant through every helper signature.
+    /// The existing [`host_invocation::mint_invocation_scope`]
+    /// still takes `tenant` explicitly for embedders who override
+    /// per invocation.
+    pub audit_tenant: String,
 }
 
 /// State backing the `host:bootstrap` interface. Zero-value default:
@@ -847,7 +863,35 @@ impl HostState {
             // `host_invocation::InvocationScopeGuard::install`
             // for the RAII bind-site shape.
             invocation_scope: None,
+            // ADR-0018 §Rollout — captured at construction so
+            // per-call mint sites do not have to plumb `tenant`
+            // separately from the audit sink. Defaults to the
+            // `default` tenant; embedders override via
+            // `HostState::with_audit_tenant` after reading
+            // `AuditWiring::tenant` at boot.
+            audit_tenant: crate::audit_boot::DEFAULT_AUDIT_TENANT.to_string(),
         }
+    }
+
+    /// Capture the audit tenant this `HostState` was booted against.
+    /// Called by the embedder at boot from
+    /// [`crate::audit_boot::AuditWiring::tenant`] so per-invocation
+    /// mint sites can read it via
+    /// [`host_invocation::mint_scope_with_current_tenant`] rather
+    /// than plumbing tenant separately from the audit sink.
+    #[must_use]
+    pub fn with_audit_tenant(mut self, tenant: impl Into<String>) -> Self {
+        self.audit_tenant = tenant.into();
+        self
+    }
+
+    /// Currently-configured audit tenant. See
+    /// [`Self::with_audit_tenant`] for the boot-time capture site
+    /// and [`host_invocation::mint_scope_with_current_tenant`] for
+    /// the convenience helper that reads it.
+    #[must_use]
+    pub fn audit_tenant(&self) -> &str {
+        &self.audit_tenant
     }
 
     /// Attach a preopen list to the wasip2:host fs surface. Each

@@ -420,7 +420,7 @@ fn is_namespace_visible(
     )];
     matches!(
         authority.check(principal, &capability, &constraints),
-        Decision::Permit
+        Decision::Permit { .. }
     )
 }
 

@@ -265,6 +265,15 @@ pub struct System {
     /// Scoped audit sink for capability-authority — see
     /// `chronos_audit_sink` docstring.
     authority_audit_sink: Arc<dyn AuditSink>,
+    /// ADR-0018 §Rollout follow-up — the audit tenant selected at
+    /// boot. Captured on `System` so an embedder wiring
+    /// [`crate::HostState::with_audit_tenant`] can read it from a
+    /// single source (`system.audit_tenant()`) instead of re-plumbing
+    /// [`crate::audit_boot::AuditWiring::tenant`] through the
+    /// call-site alongside the scoped audit sinks. Same tenant every
+    /// scoped sink here was constructed against, so a `stream_id`
+    /// derived from this value matches what the sinks stamp.
+    audit_tenant: String,
 }
 
 impl System {
@@ -397,6 +406,18 @@ impl System {
     /// in Phase 5.
     pub fn authority_audit_sink(&self) -> Arc<dyn AuditSink> {
         Arc::clone(&self.authority_audit_sink)
+    }
+
+    /// ADR-0018 §Rollout follow-up — the audit tenant selected at
+    /// boot. Embedders wiring [`crate::HostState::with_audit_tenant`]
+    /// read it from here rather than re-invoking
+    /// [`crate::audit_boot::build_audit_wiring`] just to reach the
+    /// tenant string; same value the scoped audit sinks on this
+    /// `System` were constructed against, so a `stream_id` derived
+    /// from this tenant lines up with what the sinks stamp on every
+    /// event.
+    pub fn audit_tenant(&self) -> &str {
+        &self.audit_tenant
     }
 }
 
@@ -1042,6 +1063,12 @@ pub async fn init() -> Result<System, InitError> {
         degraded: false,
     };
 
+    // ADR-0018 §Rollout — capture the boot-time audit tenant on
+    // `System` so `HostState::with_audit_tenant` has a single source
+    // to read from. Same value the scoped sinks above were built
+    // against; `audit_wiring` is not held further so its
+    // authoritative field moves onto `System::audit_tenant`.
+    let audit_tenant = audit_wiring.tenant.clone();
     Ok(System {
         id: system_id,
         boot_id,
@@ -1056,6 +1083,7 @@ pub async fn init() -> Result<System, InitError> {
         chronos,
         chronos_audit_sink,
         authority_audit_sink,
+        audit_tenant,
     })
 }
 
@@ -1504,6 +1532,11 @@ fn recovery_system(
         degraded: true,
     };
 
+    // ADR-0018 §Rollout — capture the recovery-mode audit tenant the
+    // same way the happy path does; a Failed system's tenant string
+    // is stable enough for the embedder to derive `stream_id`s off
+    // (see `System::audit_tenant`).
+    let audit_tenant = recovery_audit_wiring.tenant.clone();
     System {
         id: system_id,
         boot_id,
@@ -1518,6 +1551,7 @@ fn recovery_system(
         chronos: recovery_chronos,
         chronos_audit_sink: recovery_chronos_audit_sink,
         authority_audit_sink: recovery_authority_audit_sink,
+        audit_tenant,
     }
 }
 
