@@ -160,6 +160,23 @@ wasmos-init:
 size *ARGS:
     cargo run -q --release -p wasmos-size-report -- --dir dist packages/wasmos-shim/dist {{ARGS}}
 
+# Shrink every `dist/*.component.wasm` in place with `wasm-opt -Oz`.
+# Binaryen 131 cannot parse the Component Model wrapper directly
+# (github.com/WebAssembly/binaryen/issues/6728), so the pipeline
+# unbundles each top-level core module, optimizes it, and splices the
+# optimized bytes back into the component's WAT before re-encoding.
+# See scripts/optimize-vendored-wasm.sh and
+# scripts/splice-optimized-wasm-modules.py.
+#
+# Run this after `just dist-adapter-wasm-cm` or after re-vendoring
+# `dist/zerofs-wasm.component.wasm` from its upstream repo. Overwrites
+# `dist/*.component.wasm` only when the shrink is at least 5% and the
+# result passes `wasm-tools validate`; otherwise leaves the original
+# in place. `dist/adapter-wasm-cm.slots.json` is regenerated so any
+# funcIdx drift is visible immediately (it should stay stable).
+optimize-vendored-wasm:
+    bash scripts/optimize-vendored-wasm.sh
+
 # Continuity counter guest — cargo-component build of the WIT counter
 # workload in examples/guest-continuity-counter/. Exports
 # wasmos:continuity/{safe-point, freeze, restore, counter}; imports
