@@ -125,14 +125,24 @@ export class ViewConnectionImpl implements ViewConnection {
   /**
    * Stream of patch-sets from the guest.
    *
-   * TODO(phase1-followup): wasm-cm's runtime-guest exposes no
-   * stream-read API today — the value-frame codec has no TAG_STREAM
-   * arm. Calling `subscribe-patches` via `callExport` would trap on
-   * codec decode. Returns an empty AsyncIterable that ends
-   * immediately; the counter's mount + command + snapshot path is
-   * exercisable without it. Restore when either (a) wasm-cm lands
-   * stream handling, or (b) we add a companion `poll-patch` sync
-   * export to the WIT.
+   * TODO(phase2): returns an empty AsyncIterable. Wiring the real
+   * wire stream requires, in order:
+   *
+   * 1. Add TAG_STREAM/TAG_FUTURE arms to the wasm-cm value-frame
+   *    codec at `wasmcm-runtime-guest/src/codec.rs` (currently tops
+   *    out at TAG_BORROW=22), extending ComponentValue with
+   *    Stream(handle) / Future(handle) variants, plus matching
+   *    encode/decode.
+   * 2. Mirror TAG_STREAM/TAG_FUTURE in the browser-side codec at
+   *    `packages/browser/src/codec.ts`.
+   * 3. Expose a runtime-guest stream-read canon op that the browser
+   *    driver can drive from JS — pulling PatchSet-typed frames off
+   *    the guest's writer handle and delivering them into the
+   *    AsyncIterator returned here.
+   *
+   * The counter example bridges by re-snapshotting after each
+   * `command`; @wasmos/elena's WasmOSView mixin will pick up patches
+   * automatically once this iterator produces them.
    */
   subscribePatches(): AsyncIterable<PatchSet> {
     return {
