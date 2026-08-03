@@ -17,6 +17,13 @@
 //!   outcome (both are v0.2 changes).
 //! - [`NullAuditSink`] — a no-op sink for tests and for the
 //!   permissive-mode boot path before a real sink is installed.
+//! - [`ScopedAuditSink`] — a per-consumer wrapper that pre-stamps
+//!   the runtime-attested `producer` identity on each event before
+//!   delegating. Used by `wasmos-runtime`'s bootstrap to hand each
+//!   consumer (Chronos, capability-authority, …) a sink already
+//!   scoped to that consumer's component-id (Phase 3 tenant/stream
+//!   binding — see the runtime's `audit_boot` module for the
+//!   mapping policy).
 //!
 //! # Not in this crate (yet)
 //!
@@ -44,6 +51,8 @@
 #![warn(missing_docs)]
 #![warn(clippy::pedantic)]
 #![forbid(unsafe_code)]
+
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -260,6 +269,91 @@ impl AuditSink for NullAuditSink {
     }
 }
 
+/// Per-consumer scoping wrapper — pre-fills the runtime-attested
+/// `producer` identity on every event before delegating to the
+/// underlying [`AuditSink`].
+///
+/// Per ADR-0016 §Runtime-attested context, `producer` (component id
+/// + version), `invocation-id`, `capability-id`, and `stream-id`
+/// are stamped by the runtime — the WIT surface does NOT carry them
+/// so a guest can't forge them. Until the provider component
+/// (`SecureLogSink`) lands to stamp these on the outbound
+/// `secure-log:log/log.append` call, this wrapper serves the same
+/// role in-process: bootstrap constructs one `ScopedAuditSink` per
+/// consumer (Chronos, capability-authority, …), each carrying the
+/// component-id of the consumer it hands out to, and every
+/// [`AuditSink::record`] call stamps that identity onto the event
+/// as a `producer` [`Field`] before delegation.
+///
+/// # Non-goals
+///
+/// - **Does NOT modify the [`AuditSink`] trait shape.** The wrapper
+///   is a `dyn AuditSink` itself, so a consumer that holds an
+///   `Arc<dyn AuditSink>` handle need not know whether the sink is
+///   scoped or not. The trait's fail-closed contract passes through
+///   the wrapper unchanged.
+/// - **Does NOT overwrite a pre-existing `producer` field.** A
+///   pre-stamped value (from a test harness, from a future provider
+///   that already carries the identity, from a nested scope) wins
+///   over the wrapper's default. Idempotence keeps composition
+///   safe.
+///
+/// # Provider hand-off
+///
+/// Once [`SecureLogSink`] lands, it will read the same producer
+/// identity out of its own construction context and stamp it onto
+/// the CBOR-encoded `secure-log:log/log.append` call (alongside
+/// `stream-id`, which the runtime derives from the tenant +
+/// component-id mapping — see the runtime's `audit_boot` module
+/// for the mapping policy). Whether the runtime keeps the wrapper
+/// in front of `SecureLogSink` (defensive double-stamp; idempotent)
+/// or hands `SecureLogSink` an unscoped sink and lets it carry the
+/// identity internally is a reconciliation decision at merge time
+/// with Phase 2b.
+///
+/// [`SecureLogSink`]: self
+#[derive(Debug)]
+pub struct ScopedAuditSink {
+    inner: Arc<dyn AuditSink>,
+    producer: String,
+}
+
+impl ScopedAuditSink {
+    /// Wrap `inner` so every recorded event carries `producer` as a
+    /// runtime-attested [`Field`] (unless the event already has
+    /// one).
+    #[must_use]
+    pub fn new(inner: Arc<dyn AuditSink>, producer: impl Into<String>) -> Self {
+        Self {
+            inner,
+            producer: producer.into(),
+        }
+    }
+
+    /// The producer identity this scope stamps onto every event.
+    #[must_use]
+    pub fn producer(&self) -> &str {
+        &self.producer
+    }
+
+    /// The underlying sink the scope delegates to. Exposed so a
+    /// caller unwinding a scope (e.g. a test asserting on the raw
+    /// sink) can reach through to the inner handle.
+    #[must_use]
+    pub fn inner(&self) -> &Arc<dyn AuditSink> {
+        &self.inner
+    }
+}
+
+impl AuditSink for ScopedAuditSink {
+    fn record(&self, mut event: AuditEvent) -> AuditId {
+        if !event.fields.iter().any(|f| f.key == "producer") {
+            event.fields.push(Field::new("producer", self.producer.clone()));
+        }
+        self.inner.record(event)
+    }
+}
+
 // ---------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------
@@ -307,5 +401,64 @@ mod tests {
         let id1 = sink.record(AuditEvent::new("a", "a", Outcome::Success));
         let id2 = sink.record(AuditEvent::new("b", "b", Outcome::Failure));
         assert_eq!(id1, id2);
+    }
+
+    /// Test-only inner sink that captures each recorded event so
+    /// `ScopedAuditSink` tests can assert on the outbound shape.
+    #[derive(Debug, Default)]
+    struct CapturingSink {
+        events: std::sync::Mutex<Vec<AuditEvent>>,
+    }
+
+    impl AuditSink for CapturingSink {
+        fn record(&self, event: AuditEvent) -> AuditId {
+            self.events.lock().unwrap().push(event);
+            vec![0u8; 32]
+        }
+    }
+
+    #[test]
+    fn scoped_sink_stamps_producer_when_absent() {
+        let capture = Arc::new(CapturingSink::default());
+        let capture_ref: Arc<dyn AuditSink> = capture.clone();
+        let scoped = ScopedAuditSink::new(capture_ref, "wasmos.chronos");
+        let _ = scoped.record(AuditEvent::new("k", "a", Outcome::Success));
+        let events = capture.events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        let producer = events[0]
+            .fields
+            .iter()
+            .find(|f| f.key == "producer")
+            .expect("producer field must be stamped");
+        assert_eq!(producer.value, "wasmos.chronos");
+    }
+
+    #[test]
+    fn scoped_sink_preserves_prestamped_producer() {
+        let capture = Arc::new(CapturingSink::default());
+        let capture_ref: Arc<dyn AuditSink> = capture.clone();
+        let scoped = ScopedAuditSink::new(capture_ref, "wasmos.chronos");
+        let pre = AuditEvent::new("k", "a", Outcome::Success)
+            .with_field("producer", "wasmos.override");
+        let _ = scoped.record(pre);
+        let events = capture.events.lock().unwrap();
+        // Idempotent: only one producer field, and it's the caller's.
+        let producers: Vec<&Field> =
+            events[0].fields.iter().filter(|f| f.key == "producer").collect();
+        assert_eq!(producers.len(), 1);
+        assert_eq!(producers[0].value, "wasmos.override");
+    }
+
+    #[test]
+    fn scoped_sink_is_object_safe_and_shareable() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<ScopedAuditSink>();
+        let inner: Arc<dyn AuditSink> = Arc::new(NullAuditSink::new());
+        let scoped: Arc<dyn AuditSink> =
+            Arc::new(ScopedAuditSink::new(inner, "wasmos.capabilities"));
+        // Round-trip through the trait object — record returns the
+        // NullAuditSink's zero id.
+        let id = scoped.record(AuditEvent::new("k", "a", Outcome::Success));
+        assert_eq!(id, vec![0u8; 32]);
     }
 }

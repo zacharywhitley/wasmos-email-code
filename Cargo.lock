@@ -5174,6 +5174,7 @@ dependencies = [
  "wasm-continuity-transport-http",
  "wasmcm-cm-host-rust",
  "wasmcm-host-rust",
+ "wasmos-audit",
  "wasmos-capability-authority",
  "wasmos-chronos",
  "wasmos-component-manager",
