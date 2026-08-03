@@ -25,7 +25,7 @@ use zenoh_wasm_wit_link_adapter::WitLinkAdapter;
 use crate::adapter::SessionLink;
 use crate::bindings::exports::zenoh::runtime::session::SessionError;
 use crate::bindings::zenoh::runtime::link_network;
-use crate::SessionResource;
+use crate::session_resource::SessionResource;
 
 /// The `ext` scheme prefix, matching patch 0007's
 /// `EXTERNAL_LOCATOR_PREFIX`. When parsing `connect.endpoints`, any
