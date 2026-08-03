@@ -128,6 +128,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use wasmos_audit::{AuditEvent, AuditSink, NullAuditSink, Outcome};
 use wasmos_sql_types::dispatcher::ProcedureDispatcher;
 use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureResult};
 
@@ -139,7 +140,7 @@ use crate::store::ChronosStore;
 use crate::types::{
     ConcurrencyPolicy, Datetime, ExecutionError, ExecutionId, ExecutionResult, ExecutionState,
     InvocationTarget, Job, JobId, KeyValue, Occurrence, OccurrenceId, OccurrenceState, PageRequest,
-    PrincipalRef, QueueOverflowPolicy, QueuePolicy, SchedulerError,
+    PrincipalKind, PrincipalRef, QueueOverflowPolicy, QueuePolicy, SchedulerError,
 };
 
 /// Capability-authority gate consulted before each dispatch.
@@ -291,6 +292,14 @@ pub struct Dispatcher {
     /// after each invocation; see the module docs' "Cooperative
     /// cancellation" section.
     cancellation: Arc<ChronosCancellationRegistry>,
+    /// Evidentiary audit sink. Emits
+    /// `wasmos.chronos.execution.blocked` when a dispatch-time
+    /// capability check denies — the revocation-triggered-blocking
+    /// event committed by ADR-0015 §Consequences. Defaults to
+    /// [`NullAuditSink`]; production wiring installs a real backend
+    /// via [`Dispatcher::with_audit_sink`] or through
+    /// [`crate::install::install_all`].
+    audit: Arc<dyn AuditSink>,
 }
 
 impl std::fmt::Debug for Dispatcher {
@@ -345,6 +354,7 @@ impl Dispatcher {
             jitter: Mutex::new(SplitMix64::new(seed)),
             checker: None,
             cancellation: Arc::new(ChronosCancellationRegistry::new()),
+            audit: Arc::new(NullAuditSink::new()),
         }
     }
 
@@ -409,6 +419,18 @@ impl Dispatcher {
     #[must_use]
     pub fn cancellation_registry(&self) -> Arc<ChronosCancellationRegistry> {
         Arc::clone(&self.cancellation)
+    }
+
+    /// Wire an evidentiary audit sink into this dispatcher. Emits
+    /// `wasmos.chronos.execution.blocked` with `Outcome::Denied` when
+    /// [`CapabilityChecker::check_dispatch`] denies — the
+    /// revocation-triggered-blocking event committed by ADR-0015
+    /// §Consequences. Without this call the dispatcher records into
+    /// a [`NullAuditSink`] (test/pre-provision shape).
+    #[must_use]
+    pub fn with_audit_sink(mut self, audit: Arc<dyn AuditSink>) -> Self {
+        self.audit = audit;
+        self
     }
 
     /// Run one dispatcher tick.
@@ -762,6 +784,30 @@ impl Dispatcher {
         // §Capability enforcement step 5. Deny transitions the
         // occurrence to Blocked and terminates the execution.
         if let Err(reason) = self.check_capability(job) {
+            // ADR-0015 §Consequences event 4:
+            // revocation-triggered-blocking. Emit BEFORE the store
+            // writes so a fail-closed audit backend (ADR-0016
+            // §Load-bearing invariants) traps the invocation and
+            // Chronos does not silently proceed to write terminal
+            // state with no evidentiary record of why. Kind is
+            // `wasmos.chronos.execution.blocked` per ADR-0015 event
+            // catalogue; outcome is `Denied` per ADR-0016 §Field
+            // conventions ("policy said no" — distinct from a
+            // system Failure).
+            let required_cap = derive_dispatch_capability(&job.target);
+            self.audit.record(
+                AuditEvent::new(
+                    "wasmos.chronos.execution.blocked",
+                    "block-execution",
+                    Outcome::Denied,
+                )
+                .with_subject(principal_subject(&job.identity.principal))
+                .with_resource(format!("job:{}/{}", job.namespace, job.name))
+                .with_field("execution-id", exec.id.to_string())
+                .with_field("required-capability", required_cap)
+                .with_field("reason", "grant-revoked-or-missing")
+                .with_field("checker-message", reason.clone()),
+            );
             self.store.complete_execution(
                 exec.id,
                 ExecutionState::Failed,
@@ -1136,6 +1182,22 @@ impl Dispatcher {
 // ---------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------
+
+/// Stringify a [`PrincipalRef`] into an audit `subject` per ADR-0016
+/// §Field conventions (e.g. `"service:wasmos-chronos"`,
+/// `"user:alice"`). Kept module-local — mirrors the same helper in
+/// `procedures.rs`; if a third site needs the same shape, promote to
+/// a shared `types::PrincipalRef` method.
+fn principal_subject(p: &PrincipalRef) -> String {
+    let kind = match p.kind {
+        PrincipalKind::Boot => "boot",
+        PrincipalKind::Component => "component",
+        PrincipalKind::Session => "session",
+        PrincipalKind::Service => "service",
+        PrincipalKind::User => "user",
+    };
+    format!("{kind}:{}", p.id)
+}
 
 /// Derive the ADR-0012-grammar capability string for dispatching
 /// this target. `service` targets produce
@@ -2252,5 +2314,128 @@ mod tests {
         assert_eq!(after_occ.state, OccurrenceState::Cancelled);
         // Clear happens end-of-execution, so the flag is not left set.
         assert!(!registry.is_cancelled(exec.id));
+    }
+
+    // -----------------------------------------------------------------
+    // Audit emission — ADR-0015 §Consequences event 4:
+    // revocation-triggered-blocking. Fires when a required grant is
+    // missing/revoked at dispatch time and the checker denies.
+    // -----------------------------------------------------------------
+
+    /// In-memory [`AuditSink`] recorder mirroring the one in
+    /// `procedures.rs::tests` — kept per-module to avoid a test-only
+    /// public API on the crate.
+    #[derive(Debug, Default)]
+    struct RecorderSink(Mutex<Vec<AuditEvent>>);
+    impl AuditSink for RecorderSink {
+        fn record(&self, event: AuditEvent) -> wasmos_audit::AuditId {
+            self.0.lock().unwrap().push(event);
+            vec![0u8; 32]
+        }
+    }
+    impl RecorderSink {
+        fn events(&self) -> Vec<AuditEvent> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    #[test]
+    fn tick_emits_execution_blocked_audit_event_when_checker_denies() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let sink = Arc::new(RecorderSink::default());
+        let dis = Dispatcher::with_default_config(
+            inmem.clone() as Arc<dyn ChronosStore>,
+            vclock.clone() as Arc<dyn Clock>,
+            mock.clone() as Arc<dyn ProcedureDispatcher>,
+        )
+        .with_checker(Arc::new(DenyingChecker {
+            reason: "grant revoked mid-execution".into(),
+        }))
+        .with_audit_sink(Arc::clone(&sink) as Arc<dyn AuditSink>);
+        let (job, _occ) = seed_pending_occurrence(&inmem);
+
+        // Trigger the dispatch — the checker denies and we expect
+        // exactly one execution.blocked audit event with the
+        // ADR-0016 §Field conventions shape.
+        let report = dis.tick().unwrap();
+        assert_eq!(report.executions_failed, 1);
+        assert_eq!(mock.call_count(), 0, "denied dispatch must not reach target");
+
+        let events = sink.events();
+        assert_eq!(events.len(), 1, "one audit event per blocked execution");
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.chronos.execution.blocked");
+        assert_eq!(e.action, "block-execution");
+        assert_eq!(
+            e.outcome,
+            Outcome::Denied,
+            "revocation-triggered blocking is Denied, not Failure — \
+             policy said no, per ADR-0016 §Field conventions",
+        );
+        // Subject is the job's delegated principal (identity.principal),
+        // not the SqlService caller — the job identity is what the
+        // authority checked and denied.
+        assert_eq!(
+            e.subject.as_deref(),
+            Some("service:wasmos-chronos"),
+            "subject must be the job's delegated principal, not the invoker",
+        );
+        assert_eq!(e.resource.as_deref(), Some("job:prod/job"));
+        // Required fields per the emission-site contract.
+        let exec_id_field = e.fields.iter().find(|f| f.key == "execution-id");
+        assert!(exec_id_field.is_some(), "execution-id field is required");
+        let cap_field = e
+            .fields
+            .iter()
+            .find(|f| f.key == "required-capability")
+            .expect("required-capability field is required");
+        // For a service target the derived capability follows ADR-0012
+        // grammar: wasmos:chronos/dispatch@target=<schema>/<procedure>.
+        assert!(
+            cap_field.value.starts_with("wasmos:chronos/dispatch@target="),
+            "required-capability must be the derived ADR-0012 string, got {}",
+            cap_field.value,
+        );
+        let reason = e.fields.iter().find(|f| f.key == "reason").unwrap();
+        assert_eq!(reason.value, "grant-revoked-or-missing");
+        // And the checker's message is carried along for operator context.
+        let checker_msg = e.fields.iter().find(|f| f.key == "checker-message").unwrap();
+        assert!(checker_msg.value.contains("grant revoked"));
+
+        // Sanity: the job identity in seed_pending_occurrence is
+        // wasmos-chronos + kind=Service, and the store transitioned the
+        // occurrence to Blocked (pre-existing dispatcher behavior).
+        let _ = job;
+    }
+
+    #[test]
+    fn tick_does_not_emit_audit_when_checker_permits() {
+        // Guardrail against over-emission (ADR-0016 §Field conventions
+        // + task-brief §3 "Don't over-emit"): success-path dispatches
+        // do NOT record an audit event. Audit is for evidentiary
+        // deviation, not confirmation.
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let sink = Arc::new(RecorderSink::default());
+        let dis = Dispatcher::with_default_config(
+            inmem.clone() as Arc<dyn ChronosStore>,
+            vclock.clone() as Arc<dyn Clock>,
+            mock.clone() as Arc<dyn ProcedureDispatcher>,
+        )
+        .with_checker(Arc::new(AllowingChecker))
+        .with_audit_sink(Arc::clone(&sink) as Arc<dyn AuditSink>);
+        let (_job, _occ) = seed_pending_occurrence(&inmem);
+        let report = dis.tick().unwrap();
+        assert_eq!(report.executions_succeeded, 1);
+        assert!(
+            sink.events().is_empty(),
+            "permit path must not emit audit events; got {:?}",
+            sink.events(),
+        );
     }
 }

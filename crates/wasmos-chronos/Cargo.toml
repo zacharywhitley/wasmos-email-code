@@ -36,6 +36,14 @@ wasmos-capability = { path = "../wasmos-capability" }
 # wasmos-runtime pulled transitively, so `cargo check -p
 # wasmos-chronos` stays fast.
 wasmos-capability-authority = { path = "../wasmos-capability-authority" }
+# Evidentiary audit surface (ADR-0016). Chronos emits AuditEvents at
+# the four lifecycle points committed by ADR-0015 §Consequences
+# (create-job, update-job, delete-job, revocation-triggered-blocking)
+# via an `Arc<dyn AuditSink>` threaded through `ChronosHandles` /
+# `InstallOptions`. The crate itself has no transitive dep on
+# `wasmos-runtime` (see wasmos-audit/Cargo.toml — serde only), so this
+# path dep does not extend Chronos's compile graph.
+wasmos-audit = { path = "../wasmos-audit" }
 # UUIDv7 for job-id / execution-id / attempt-id / claim-id
 # (sortable, time-ordered). UUIDv5 for deterministic occurrence-id
 # via SHA-1 namespace hashing per Chronos spec §7.3 — the id is a
