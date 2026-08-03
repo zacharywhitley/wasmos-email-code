@@ -44,6 +44,14 @@ wasmos-capability-authority = { path = "../wasmos-capability-authority" }
 # `wasmos-runtime` (see wasmos-audit/Cargo.toml — serde only), so this
 # path dep does not extend Chronos's compile graph.
 wasmos-audit = { path = "../wasmos-audit" }
+# ADR-0016 companion — aggregate denial counters bumped at the same
+# `revocation-triggered-blocking` emission point the audit sink
+# records. Trait-only dep (`DenialCounter` + `DenialKey`); the
+# concrete `InMemoryDenialCounter` lives in the metrics crate and
+# is wired via `InstallOptions::metrics` at bootstrap. Same
+# cycle-free discipline as `wasmos-audit`: metrics-crate deps are
+# serde/thiserror/log + `wasmos-sql-types`, no `wasmos-runtime`.
+wasmos-metrics = { path = "../wasmos-metrics" }
 # UUIDv7 for job-id / execution-id / attempt-id / claim-id
 # (sortable, time-ordered). UUIDv5 for deterministic occurrence-id
 # via SHA-1 namespace hashing per Chronos spec §7.3 — the id is a

@@ -29,6 +29,7 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use wasmos_audit::{AuditEvent, Outcome};
+use wasmos_metrics::DenialKey;
 use wasmos_sql_types::procedures::{
     InvocationContext, ProcedureError, ProcedureResult,
 };
@@ -244,6 +245,12 @@ fn handle_load(
                 .with_field("component-name", name)
                 .with_field("error", format!("{mapped:?}")),
             );
+            // ADR-0016 companion — bump the aggregate denial counter
+            // on the same `Unauthorized` branch that routes audit
+            // outcome to `Denied`. No-op on other error kinds.
+            // Unreachable today per ADR-0010 §Central capability
+            // enforcement; active on the flip.
+            maybe_bump_denied(cm, "load", &mapped);
             Err(mapped)
         }
     }
@@ -301,6 +308,9 @@ fn handle_unload(
                 .with_field("component-id", id.to_string())
                 .with_field("error", format!("{mapped:?}")),
             );
+            // ADR-0016 companion — same rationale as the `load` bump
+            // above. Unreachable today; active on the enforcement flip.
+            maybe_bump_denied(cm, "unload", &mapped);
             Err(mapped)
         }
     }
@@ -455,6 +465,10 @@ fn emit_instantiate_failure(
         .with_field("component-id", component_id.to_string())
         .with_field("error", format!("{err:?}")),
     );
+    // ADR-0016 companion — bump on the same Unauthorized branch
+    // that promotes audit to Outcome::Denied. No-op on other error
+    // kinds so `instance:create` counter tracks policy denials only.
+    maybe_bump_denied(cm, "instantiate", err);
 }
 
 // ---------------------------------------------------------------------
@@ -541,6 +555,9 @@ fn handle_stop(
                 .with_resource(format!("instance:{id}"))
                 .with_field("error", format!("{mapped:?}")),
             );
+            // ADR-0016 companion — same rationale as the load/unload
+            // bumps. Unreachable today; active on the enforcement flip.
+            maybe_bump_denied(cm, "stop", &mapped);
             Err(mapped)
         }
     }
@@ -725,6 +742,81 @@ fn lane_str(lane: crate::registry::LaneHint) -> &'static str {
         crate::registry::LaneHint::Native => "native",
         crate::registry::LaneHint::WasmCm => "wasmcm",
     }
+}
+
+/// Kind string for the aggregate denial counter bumps emitted from
+/// each handler's [`ProcedureError::Unauthorized`] arm. One kind per
+/// procedure so operator dashboards can slice by (kind, tenant,
+/// capability). Deliberately parallels the audit event kind
+/// (`wasmos.components.component.{load,remove}`,
+/// `wasmos.components.instance.{create,stop}`), suffixed with
+/// `.denied` so the two do not collide on filters keyed by kind.
+///
+/// Unreachable today per ADR-0010 §Central capability enforcement —
+/// the central check flips separately (task-brief §2c). When it
+/// does, this counter activates automatically alongside the sibling
+/// audit-emission `Outcome::Denied` branch.
+fn denial_kind_for_procedure(procedure: &str) -> &'static str {
+    match procedure {
+        "load" => "wasmos.components.load.denied",
+        "unload" => "wasmos.components.unload.denied",
+        "instantiate" => "wasmos.components.instantiate.denied",
+        "stop" => "wasmos.components.stop.denied",
+        // `start` is workflow-class and its stub does not surface
+        // Unauthorized today; a bump kind is defined so a future
+        // real capability check has an existing name to reach for.
+        "start" => "wasmos.components.start.denied",
+        // list / instances are read-side; if a future flip guards
+        // them with `wasmos:component-manager/read` denials, the
+        // fallback kind still routes through here without a code
+        // change.
+        _ => "wasmos.components.denied",
+    }
+}
+
+/// Required capability string per handler, matching the
+/// `required_capability` declared on each [`ProcedureDefinition`] in
+/// [`crate::provider::build_definitions`]. Kept local so the bump
+/// site does not have to import the definitions vec — the strings
+/// are grammar-conformant ADR-0012 literals stable across slices.
+fn required_capability_for_procedure(procedure: &str) -> &'static str {
+    match procedure {
+        "load" => "wasmos:component-manager/load",
+        "unload" => "wasmos:component-manager/unload",
+        "instantiate" => "wasmos:component-manager/instantiate",
+        "stop" => "wasmos:component-manager/stop",
+        "start" => "wasmos:component-manager/start",
+        "list" | "instances" => "wasmos:component-manager/read",
+        _ => "wasmos:component-manager/read",
+    }
+}
+
+/// If `err` is [`ProcedureError::Unauthorized`], bump the manager's
+/// aggregate denial counter with the identity operator dashboards
+/// pivot on. No-op otherwise — the counter tracks policy denials,
+/// not system failures (mirrors the audit-emission side's
+/// `Outcome::Denied` vs `Outcome::Failure` split).
+///
+/// `subject_kind` is `None` today: the SqlService lifts the wire
+/// principal into `InvocationContext.principal` as an opaque string
+/// without a structured kind, so the manager cannot cheaply derive
+/// one. When the runtime threads a typed principal through the
+/// context (deferred to a separate ADR follow-up), this call site
+/// picks the kind up without a signature change.
+fn maybe_bump_denied(
+    cm: &ComponentManager,
+    procedure: &str,
+    err: &ProcedureError,
+) {
+    if !matches!(err, ProcedureError::Unauthorized) {
+        return;
+    }
+    cm.metrics().bump(DenialKey {
+        kind: denial_kind_for_procedure(procedure).to_string(),
+        tenant: cm.tenant().to_string(),
+        capability: required_capability_for_procedure(procedure).to_string(),
+        subject_kind: None,
+    });
 }
 
 // ---------------------------------------------------------------------
@@ -1633,6 +1725,140 @@ mod tests {
             sink.events().is_empty(),
             "read-only procedures must NOT emit audit events; got {:?}",
             sink.events(),
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // Metrics emission — ADR-0016 companion. The `Denied` arm is
+    // unreachable today (ADR-0010 §Central capability enforcement is
+    // permissive), so these tests exercise `maybe_bump_denied` as a
+    // standalone unit — the wiring at every handler's Err(mapped)
+    // branch is a straight call through this helper, so verifying
+    // the helper covers every consumer site.
+    // -----------------------------------------------------------------
+
+    use wasmos_metrics::{DenialCounter as _, DenialKey};
+
+    #[derive(Debug, Default)]
+    struct RecorderCounter(std::sync::Mutex<Vec<DenialKey>>);
+
+    impl wasmos_metrics::DenialCounter for RecorderCounter {
+        fn bump(&self, key: DenialKey) {
+            self.0.lock().unwrap().push(key);
+        }
+    }
+
+    impl RecorderCounter {
+        fn keys(&self) -> Vec<DenialKey> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    fn make_manager_with_metrics(
+        counter: Arc<RecorderCounter>,
+        tenant: &str,
+    ) -> ComponentManager {
+        ComponentManager::new(Config::default())
+            .expect("engine construction infallible in practice")
+            .with_metrics(
+                counter as Arc<dyn wasmos_metrics::DenialCounter>,
+                tenant,
+            )
+    }
+
+    #[test]
+    fn maybe_bump_denied_emits_on_unauthorized_with_expected_key() {
+        let counter = Arc::new(RecorderCounter::default());
+        let cm = make_manager_with_metrics(Arc::clone(&counter), "acme-prod");
+        // Simulate the branch: an Unauthorized error flowing through
+        // one of the four handler emission sites.
+        maybe_bump_denied(&cm, "load", &ProcedureError::Unauthorized);
+        maybe_bump_denied(&cm, "unload", &ProcedureError::Unauthorized);
+        maybe_bump_denied(&cm, "instantiate", &ProcedureError::Unauthorized);
+        maybe_bump_denied(&cm, "stop", &ProcedureError::Unauthorized);
+
+        let keys = counter.keys();
+        assert_eq!(keys.len(), 4, "one bump per denied handler call");
+        let kinds: Vec<&str> = keys.iter().map(|k| k.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "wasmos.components.load.denied",
+                "wasmos.components.unload.denied",
+                "wasmos.components.instantiate.denied",
+                "wasmos.components.stop.denied",
+            ],
+        );
+        // Tenant threads through unchanged.
+        for k in &keys {
+            assert_eq!(k.tenant, "acme-prod");
+        }
+        // Capability strings match the ADR-0012 grammar declared on
+        // each handler's ProcedureDefinition.
+        let caps: Vec<&str> = keys.iter().map(|k| k.capability.as_str()).collect();
+        assert_eq!(
+            caps,
+            vec![
+                "wasmos:component-manager/load",
+                "wasmos:component-manager/unload",
+                "wasmos:component-manager/instantiate",
+                "wasmos:component-manager/stop",
+            ],
+        );
+        // subject_kind is None — the CM does not have a typed
+        // principal-kind on `InvocationContext.principal` today.
+        for k in &keys {
+            assert!(k.subject_kind.is_none());
+        }
+    }
+
+    #[test]
+    fn maybe_bump_denied_is_noop_on_non_unauthorized_errors() {
+        // Regression guard: dashboards track policy denials only.
+        // Every other ProcedureError variant is a system failure and
+        // must NOT bump the counter (mirrors the audit-side's
+        // `Outcome::Failure` vs `Outcome::Denied` split).
+        let counter = Arc::new(RecorderCounter::default());
+        let cm = make_manager_with_metrics(Arc::clone(&counter), "default");
+        maybe_bump_denied(&cm, "load", &ProcedureError::NotFound);
+        maybe_bump_denied(&cm, "unload", &ProcedureError::InvalidArgument("x".into()));
+        maybe_bump_denied(&cm, "instantiate", &ProcedureError::Conflict("x".into()));
+        maybe_bump_denied(&cm, "stop", &ProcedureError::Internal("x".into()));
+        assert!(
+            counter.keys().is_empty(),
+            "non-Unauthorized errors must NOT bump; got {:?}",
+            counter.keys(),
+        );
+    }
+
+    #[test]
+    fn handler_load_bad_bytes_does_not_bump_denial_counter() {
+        // End-to-end guard on the actual handler emission site: the
+        // load handler's error branch fires for a bad-bytes compile
+        // failure (InvalidArgument), which routes to Outcome::Failure
+        // on the audit side and MUST NOT bump the denial counter.
+        // This proves the emission-site guard runs, not just the
+        // helper.
+        let counter = Arc::new(RecorderCounter::default());
+        let cm = make_manager_with_metrics(Arc::clone(&counter), "default");
+        let b64 =
+            base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
+        let err = cm
+            .invoke(
+                "load",
+                &[
+                    Value::String("bad".into()),
+                    Value::String(b64),
+                    Value::String("{}".into()),
+                ],
+                &ctx(None),
+            )
+            .expect_err("garbage must not compile");
+        assert!(matches!(err, ProcedureError::InvalidArgument(_)));
+        assert!(
+            counter.keys().is_empty(),
+            "compile-failure error must NOT bump denial counter; got {:?}",
+            counter.keys(),
         );
     }
 }

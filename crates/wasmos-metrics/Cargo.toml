@@ -1,0 +1,29 @@
+[package]
+name = "wasmos-metrics"
+version = "0.1.0"
+edition = "2021"
+description = "Aggregate metrics surface for WasmOS — per-tenant/per-capability denial counters (ADR-0016 companion). Audit records every-event evidence; metrics accumulate ops-visible counters (bumped at the same denial sites the audit emitters cover) so a `SELECT * FROM \"wasmos.system.metrics.denials\"` reports rates and totals without walking the audit chain. Deliberately does NOT depend on `wasmos-runtime` so the runtime → metrics boot arrow closes without a workspace cycle. Deliberately does NOT depend on tokio: the counter surface is sync — `Arc<Mutex<...>>` throughout — and any async pump lands in the runtime consumer, not here."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+log = "0.4"
+# Small `ProjectionProvider` + `Value` surface — same dep every other
+# provider crate takes for the SqlService integration. Zero external
+# transitive deps (see wasmos-sql-types/Cargo.toml — deliberately
+# empty [dependencies]) so keeping wasmos-metrics's compile graph lean
+# is not compromised. The `DenialsProjection` adapter that reads a
+# `DenialSnapshotProvider` and emits rows lives in this crate rather
+# than in wasmos-runtime so the projection travels wherever the
+# counter does, matching the pattern
+# `crates/wasmos-capability-authority/src/projections.rs` established.
+wasmos-sql-types = { path = "../wasmos-sql-types" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"

@@ -26,6 +26,7 @@
 use std::sync::{Arc, Mutex};
 
 use wasmos_audit::{AuditSink, NullAuditSink};
+use wasmos_metrics::{DenialCounter, NullDenialCounter};
 use wasmos_sql_types::procedures::{
     ExecutionClass, InvocationContext, ParameterDefinition, ProcedureDefinition,
     ProcedureError, ProcedureProvider, ProcedureResult, ReturnShape,
@@ -93,6 +94,21 @@ pub struct ComponentManager {
     /// cannot commit MUST panic and this crate does NOT catch that
     /// panic; see the emission-site notes in [`crate::procedures`].
     pub(crate) audit: Arc<dyn AuditSink>,
+    /// ADR-0016 companion — aggregate denial counter bumped in the
+    /// `ProcedureError::Unauthorized` arm of each handler
+    /// (`load`/`unload`/`instantiate`/`stop`). Unreachable today per
+    /// ADR-0010 §Central capability enforcement (the central check is
+    /// present-but-permissive); wired now so the counter activates
+    /// automatically the moment the enforcement flip lands, matching
+    /// the audit-emission branch that already routes
+    /// `Unauthorized` to `Outcome::Denied`. Fail-open per the metrics
+    /// contract. Defaults to [`NullDenialCounter`]; runtime bootstrap
+    /// wires the shared counter via [`ComponentManager::with_metrics`].
+    pub(crate) metrics: Arc<dyn DenialCounter>,
+    /// Runtime-owned tenant string stamped onto every metric bump.
+    /// Empty string on the default-constructor path; production
+    /// wiring supplies the real value.
+    pub(crate) tenant: String,
 }
 
 impl std::fmt::Debug for ComponentManager {
@@ -103,6 +119,8 @@ impl std::fmt::Debug for ComponentManager {
             .field("state", &self.state)
             .field("definitions_len", &self.definitions.len())
             .field("audit", &"<dyn AuditSink>")
+            .field("metrics", &"<dyn DenialCounter>")
+            .field("tenant", &self.tenant)
             .finish()
     }
 }
@@ -161,7 +179,43 @@ impl ComponentManager {
             state: Mutex::new(State::default()),
             definitions: build_definitions(),
             audit,
+            metrics: Arc::new(NullDenialCounter::new()),
+            tenant: String::new(),
         })
+    }
+
+    /// Wire an aggregate denial counter + the runtime-owned tenant
+    /// string into this manager. Bumps `wasmos.components.<op>.denied`
+    /// (currently unreachable per ADR-0010 §Central capability
+    /// enforcement, but wired so the metric activates automatically
+    /// when the enforcement flip lands). Consumes + returns `Self` so
+    /// bootstrap can chain the setter into the `Arc::new` step (same
+    /// shape [`wasmos_capability_authority::CapabilityAuthority::with_metrics`]
+    /// uses).
+    #[must_use]
+    pub fn with_metrics(
+        mut self,
+        metrics: Arc<dyn DenialCounter>,
+        tenant: impl Into<String>,
+    ) -> Self {
+        self.metrics = metrics;
+        self.tenant = tenant.into();
+        self
+    }
+
+    /// Handle to the aggregate denial counter — exposed so
+    /// [`crate::procedures`] can bump at the `Unauthorized` branch of
+    /// each handler against the same counter the manager was
+    /// constructed with.
+    pub(crate) fn metrics(&self) -> &Arc<dyn DenialCounter> {
+        &self.metrics
+    }
+
+    /// Handle to the manager's runtime-owned tenant string — read by
+    /// [`crate::procedures`] when populating the `DenialKey.tenant`
+    /// field on a bump.
+    pub(crate) fn tenant(&self) -> &str {
+        &self.tenant
     }
 
     /// Borrow the manager's private engine. Used by

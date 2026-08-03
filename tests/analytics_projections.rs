@@ -239,12 +239,19 @@ async fn sqlite_engine_owns_wasmos_star() {
     // `wasmos.principals.principals`, `wasmos.capabilities.capabilities`,
     // `wasmos.grants.grants`. ADR-0010 Slice-E adds the two component-
     // manager projections — `wasmos.components.components` +
-    // `wasmos.instances.instances` — so the SqlService-materialized
-    // set is 12 tables in the happy-path boot.
+    // `wasmos.instances.instances`. ADR-0015 Chronos adds six —
+    // `wasmos.chronos.{jobs,occurrences,executions,job_revisions,
+    // attempts,failures}` — that materialize into SQLite via the
+    // post-graph re-refresh landed with the ADR-0016 denial-metrics
+    // wiring; the same re-refresh materializes the metrics
+    // projection's `wasmos.system.metrics.denials` for a total of
+    // 12 + 6 + 1 = 19 tables in the happy-path boot.
     assert_eq!(
         out.rows.len(),
-        12,
-        "expected 12 wasmos.* tables in the SQLite engine (7 baseline + 3 authority + 2 component-manager), got {}",
+        19,
+        "expected 19 wasmos.* tables in the SQLite engine \
+         (7 baseline + 3 authority + 2 component-manager + 6 chronos + 1 metrics), \
+         got {}",
         out.rows.len()
     );
     // None of them should be wasmos_history / telemetry — those

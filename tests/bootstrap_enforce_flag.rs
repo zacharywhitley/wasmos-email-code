@@ -65,8 +65,11 @@ async fn init_with_enforce_flag_flips_svc() {
     );
 
     // Boot-event total is exactly one more than the happy path.
-    // Happy-path baseline is 9 (see bootstrap_init.rs); enforce=true
-    // bumps to 10 by adding the `enforce_flipped` event.
+    // Happy-path baseline is 10 (see bootstrap_init.rs — the
+    // ADR-0016 companion denial-metrics wiring added
+    // `system.metrics.wired` alongside the existing phases);
+    // enforce=true bumps to 11 by adding the `enforce_flipped`
+    // event.
     let out = system
         .sql()
         .execute(
@@ -74,8 +77,8 @@ async fn init_with_enforce_flag_flips_svc() {
         )
         .expect("count boot events");
     assert!(
-        matches!(&out.rows[0][0], Value::S64(10)),
-        "enforce=true must bump boot-event count to 10, got {:?}",
+        matches!(&out.rows[0][0], Value::S64(11)),
+        "enforce=true must bump boot-event count to 11, got {:?}",
         out.rows[0][0]
     );
 }

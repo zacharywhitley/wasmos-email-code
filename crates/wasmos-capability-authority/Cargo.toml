@@ -31,6 +31,13 @@ wasmos-capability = { path = "../wasmos-capability" }
 # composition (secure-log) lands in the audit crate itself; this crate
 # only depends on the trait + event types.
 wasmos-audit = { path = "../wasmos-audit" }
+# ADR-0016 companion — aggregate denial counters bumped alongside
+# `check(...)`'s Decision::Deny path. Trait-only dep (DenialCounter +
+# DenialKey + NullDenialCounter fallback); the concrete
+# InMemoryDenialCounter is wired by runtime bootstrap via
+# `CapabilityAuthority::with_metrics`. Same cycle-free discipline as
+# wasmos-audit — the metrics crate has no wasmos-runtime dep.
+wasmos-metrics = { path = "../wasmos-metrics" }
 serde = { version = "1", features = ["derive"] }
 # `constraints` decoded to `Vec<Constraint>` from a `policy-json`
 # argument; the grant row's principal + granted_by columns store

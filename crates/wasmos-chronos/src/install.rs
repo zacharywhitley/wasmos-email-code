@@ -48,6 +48,7 @@ use std::sync::Arc;
 
 use wasmos_audit::{AuditSink, NullAuditSink};
 use wasmos_capability_authority::CapabilityAuthority;
+use wasmos_metrics::{DenialCounter, NullDenialCounter};
 use wasmos_sql_types::dispatcher::ProcedureDispatcher;
 use wasmos_sql_types::procedures::ProcedureProvider;
 use wasmos_sql_types::projections::ProjectionProvider;
@@ -169,6 +170,21 @@ pub struct InstallOptions {
     /// §Fail-closed posture. Runtime bootstrap (Phase 3) supplies a
     /// real sink at startup.
     pub audit_sink: Option<Arc<dyn AuditSink>>,
+    /// Aggregate denial counter for
+    /// `wasmos.chronos.execution.blocked` bumps at the dispatcher's
+    /// deny path. Wired paired with [`Self::tenant`] — the counter
+    /// carries the tenant on every keyed row so operators can pivot
+    /// dashboards without walking the audit chain. `None` installs a
+    /// [`NullDenialCounter`]; runtime bootstrap supplies the shared
+    /// [`wasmos_metrics::InMemoryDenialCounter`].
+    pub metrics: Option<Arc<dyn DenialCounter>>,
+    /// Runtime-owned tenant string stamped onto every metric bump.
+    /// Matches the value the audit stream-id derivation uses so audit
+    /// and metrics rows for the same denial site agree on tenant.
+    /// `None` collapses to the empty string in the wire form, which
+    /// is honest for the pre-provisioning boot path — production
+    /// wiring always supplies a real value.
+    pub tenant: Option<String>,
 }
 
 impl std::fmt::Debug for InstallOptions {
@@ -187,6 +203,8 @@ impl std::fmt::Debug for InstallOptions {
                 "audit_sink",
                 &self.audit_sink.as_ref().map(|_| "<attached>"),
             )
+            .field("metrics", &self.metrics.as_ref().map(|_| "<attached>"))
+            .field("tenant", &self.tenant)
             .finish()
     }
 }
@@ -230,6 +248,20 @@ pub fn install_all(
         .audit_sink
         .unwrap_or_else(|| Arc::new(NullAuditSink::new()));
 
+    // Metrics counter + tenant — caller-supplied or the fail-open
+    // [`NullDenialCounter`] fallback. Only the dispatcher consumes
+    // the counter today (the `wasmos.chronos.execution.blocked` bump
+    // paired with the audit emission above); when Chronos grows
+    // additional denial sites (spec §Governance revocation-triggered
+    // termination, e.g.) they thread through the same handle. Tenant
+    // is the runtime-owned string every Chronos denial gets stamped
+    // with — matches the audit stream-id tenant so operator queries
+    // pivot on one identity across both surfaces.
+    let metrics: Arc<dyn DenialCounter> = options
+        .metrics
+        .unwrap_or_else(|| Arc::new(NullDenialCounter::new()));
+    let tenant = options.tenant.unwrap_or_default();
+
     // Procedure provider — new_with_registry so it shares the
     // registry with the dispatcher, closing the cooperative-cancel
     // loop that a plain `new` would silently break.
@@ -265,7 +297,8 @@ pub fn install_all(
         options.dispatcher.unwrap_or_default(),
     )
     .with_cancellation_registry(Arc::clone(&cancellation))
-    .with_audit_sink(Arc::clone(&audit));
+    .with_audit_sink(Arc::clone(&audit))
+    .with_metrics(Arc::clone(&metrics), tenant.clone());
     if let Some(checker) = options.checker {
         dispatcher = dispatcher.with_checker(checker);
     }

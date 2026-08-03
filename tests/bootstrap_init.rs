@@ -132,10 +132,11 @@ async fn init_publishes_boot_events_via_sql_in_sequence() {
     // boot wiring inserts `phase-6c` `system.component_manager.wired`
     // and `phase-6d` `system.scheduler.wired`; the Chronos wiring
     // slice adds `phase-6e` `system.chronos.wired`. ADR-0016 Phase 3
-    // audit wiring adds `phase-6f` `system.audit.wired`. Total: 9
-    // events in the happy path with no operator-supplied SQL
-    // extensions and no genesis grants.
-    assert_eq!(out.rows.len(), 9);
+    // audit wiring adds `phase-6f` `system.audit.wired`. ADR-0016
+    // companion denial-metrics wiring adds `phase-6g`
+    // `system.metrics.wired`. Total: 10 events in the happy path
+    // with no operator-supplied SQL extensions and no genesis grants.
+    assert_eq!(out.rows.len(), 10);
     // Sequence is monotonic starting at 0.
     for (i, row) in out.rows.iter().enumerate() {
         assert!(matches!(&row[0], Value::S64(v) if *v == i as i64));
@@ -160,6 +161,7 @@ async fn init_publishes_boot_events_via_sql_in_sequence() {
             "system.scheduler.wired",
             "system.chronos.wired",
             "system.audit.wired",
+            "system.metrics.wired",
             "boot.record.published",
         ]
     );

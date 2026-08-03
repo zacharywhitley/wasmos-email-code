@@ -51,6 +51,12 @@ base64 = "0.22"
 # downstream and reaches this crate through the `Arc<dyn AuditSink>`
 # handle wiring in `provider::ComponentManager::new_with_audit`.
 wasmos-audit = { path = "../wasmos-audit" }
+# ADR-0016 companion — aggregate denial counters bumped in the
+# `Denied` arm of each handler (currently unreachable per ADR-0010
+# §Central capability enforcement, but wired so the metric activates
+# automatically when the enforcement flip lands). Trait-only dep;
+# concrete `InMemoryDenialCounter` lives in the metrics crate.
+wasmos-metrics = { path = "../wasmos-metrics" }
 # `log::warn!` at construction time when the default constructor
 # falls back to `NullAuditSink` — mirrors the `default_null_audit_sink`
 # helper in `wasmos-capability-authority`. Matches the version already

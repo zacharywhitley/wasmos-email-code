@@ -129,6 +129,7 @@
 use std::sync::{Arc, Mutex};
 
 use wasmos_audit::{AuditEvent, AuditSink, NullAuditSink, Outcome};
+use wasmos_metrics::{DenialCounter, DenialKey, NullDenialCounter};
 use wasmos_sql_types::dispatcher::ProcedureDispatcher;
 use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureResult};
 use wasmos_sql_types::CancelToken;
@@ -301,6 +302,24 @@ pub struct Dispatcher {
     /// via [`Dispatcher::with_audit_sink`] or through
     /// [`crate::install::install_all`].
     audit: Arc<dyn AuditSink>,
+    /// ADR-0016 companion — aggregate denial counter. Bumped
+    /// alongside the audit emission above, keyed by
+    /// `(kind = "wasmos.chronos.execution.blocked", tenant,
+    /// capability = derived-dispatch-cap,
+    /// subject_kind = job.identity.principal.kind)`. Defaults to
+    /// [`NullDenialCounter`]; production wiring installs the shared
+    /// [`wasmos_metrics::InMemoryDenialCounter`] via
+    /// [`Dispatcher::with_metrics`] or through
+    /// [`crate::install::install_all`] +
+    /// [`crate::install::InstallOptions::metrics`].
+    metrics: Arc<dyn DenialCounter>,
+    /// Runtime-owned tenant string stamped onto every metric bump. The
+    /// runtime bootstrap resolves this from `audit.tenant` +
+    /// env-var fallbacks (see `wasmos-runtime`'s `audit_boot`) so
+    /// the same tenant identity flows through audit and metrics.
+    /// Empty string on the default-constructor path; production
+    /// wiring sets a real value via [`Dispatcher::with_metrics`].
+    tenant: String,
 }
 
 impl std::fmt::Debug for Dispatcher {
@@ -356,6 +375,8 @@ impl Dispatcher {
             checker: None,
             cancellation: Arc::new(ChronosCancellationRegistry::new()),
             audit: Arc::new(NullAuditSink::new()),
+            metrics: Arc::new(NullDenialCounter::new()),
+            tenant: String::new(),
         }
     }
 
@@ -431,6 +452,25 @@ impl Dispatcher {
     #[must_use]
     pub fn with_audit_sink(mut self, audit: Arc<dyn AuditSink>) -> Self {
         self.audit = audit;
+        self
+    }
+
+    /// Wire an aggregate denial counter + the runtime-owned tenant
+    /// string into this dispatcher. Bumps
+    /// `wasmos.chronos.execution.blocked` on the same denial path
+    /// [`Dispatcher::with_audit_sink`] emits the audit event on; the
+    /// two are complementary (audit for per-event evidence, metrics
+    /// for per-tenant/per-capability aggregates operators alert on).
+    /// Without this call the dispatcher bumps a
+    /// [`NullDenialCounter`] (test/pre-provision shape).
+    #[must_use]
+    pub fn with_metrics(
+        mut self,
+        metrics: Arc<dyn DenialCounter>,
+        tenant: impl Into<String>,
+    ) -> Self {
+        self.metrics = metrics;
+        self.tenant = tenant.into();
         self
     }
 
@@ -819,10 +859,25 @@ impl Dispatcher {
                 .with_subject(principal_subject(&job.identity.principal))
                 .with_resource(format!("job:{}/{}", job.namespace, job.name))
                 .with_field("execution-id", exec.id.to_string())
-                .with_field("required-capability", required_cap)
+                .with_field("required-capability", required_cap.clone())
                 .with_field("reason", "grant-revoked-or-missing")
                 .with_field("checker-message", reason.clone()),
             );
+            // ADR-0016 companion — bump the aggregate denial counter
+            // with the same identity the audit event carries. Keyed by
+            // (kind, tenant, capability, subject_kind) so operators can
+            // pivot dashboards without walking the audit chain.
+            // Fail-open per the metrics contract: a poisoned counter
+            // logs and continues; the store transitions + audit record
+            // above are the load-bearing arms.
+            self.metrics.bump(DenialKey {
+                kind: "wasmos.chronos.execution.blocked".to_string(),
+                tenant: self.tenant.clone(),
+                capability: required_cap,
+                subject_kind: Some(
+                    principal_kind_str(&job.identity.principal.kind).to_string(),
+                ),
+            });
             self.store.complete_execution(
                 exec.id,
                 ExecutionState::Failed,
@@ -1201,14 +1256,21 @@ impl Dispatcher {
 /// `procedures.rs`; if a third site needs the same shape, promote to
 /// a shared `types::PrincipalRef` method.
 fn principal_subject(p: &PrincipalRef) -> String {
-    let kind = match p.kind {
+    format!("{kind}:{id}", kind = principal_kind_str(&p.kind), id = p.id)
+}
+
+/// Kebab-case name for a [`PrincipalKind`]. Same wire form the
+/// serde tag uses; shared between the audit `subject` renderer above
+/// and the metrics `subject_kind` field on `DenialKey` so audit and
+/// metrics rows for the same denial agree on the kind label.
+fn principal_kind_str(kind: &PrincipalKind) -> &'static str {
+    match kind {
         PrincipalKind::Boot => "boot",
         PrincipalKind::Component => "component",
         PrincipalKind::Session => "session",
         PrincipalKind::Service => "service",
         PrincipalKind::User => "user",
-    };
-    format!("{kind}:{}", p.id)
+    }
 }
 
 /// Derive the ADR-0012-grammar capability string for dispatching
@@ -2594,6 +2656,101 @@ mod tests {
             sink.events().is_empty(),
             "permit path must not emit audit events; got {:?}",
             sink.events(),
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // Metrics emission — ADR-0016 companion. Same denial site the
+    // audit event fires from; verifies the counter's key shape and
+    // that the permit path stays quiet (dashboards mirror audit).
+    // -----------------------------------------------------------------
+
+    /// In-memory [`DenialCounter`] recorder for the metrics tests.
+    /// Kept module-local (same pattern as `RecorderSink` above) so the
+    /// crate does not grow a test-only public API.
+    #[derive(Debug, Default)]
+    struct RecorderCounter(Mutex<Vec<wasmos_metrics::DenialKey>>);
+
+    impl wasmos_metrics::DenialCounter for RecorderCounter {
+        fn bump(&self, key: wasmos_metrics::DenialKey) {
+            self.0.lock().unwrap().push(key);
+        }
+    }
+
+    impl RecorderCounter {
+        fn keys(&self) -> Vec<wasmos_metrics::DenialKey> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    #[test]
+    fn tick_bumps_execution_blocked_metric_when_checker_denies() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let counter = Arc::new(RecorderCounter::default());
+        let dis = Dispatcher::with_default_config(
+            inmem.clone() as Arc<dyn ChronosStore>,
+            vclock.clone() as Arc<dyn Clock>,
+            mock.clone() as Arc<dyn ProcedureDispatcher>,
+        )
+        .with_checker(Arc::new(DenyingChecker {
+            reason: "grant expired".into(),
+        }))
+        .with_metrics(
+            Arc::clone(&counter) as Arc<dyn wasmos_metrics::DenialCounter>,
+            "acme-prod",
+        );
+        let (_job, _occ) = seed_pending_occurrence(&inmem);
+        let report = dis.tick().unwrap();
+        assert_eq!(report.executions_failed, 1);
+        assert_eq!(mock.call_count(), 0);
+
+        // Exactly one bump per blocked execution — matching the audit
+        // event's one-per-blocked-execution shape. Key carries the
+        // ADR-0016-aligned identity: kind + runtime-owned tenant +
+        // derived dispatch capability + principal-kind of the job's
+        // delegated identity (service:wasmos-chronos in the fixture).
+        let keys = counter.keys();
+        assert_eq!(keys.len(), 1, "one bump per blocked execution");
+        assert_eq!(keys[0].kind, "wasmos.chronos.execution.blocked");
+        assert_eq!(keys[0].tenant, "acme-prod");
+        assert!(
+            keys[0].capability.starts_with("wasmos:chronos/dispatch@target="),
+            "capability must be the derived ADR-0012 string, got {}",
+            keys[0].capability,
+        );
+        assert_eq!(keys[0].subject_kind.as_deref(), Some("service"));
+    }
+
+    #[test]
+    fn tick_does_not_bump_metric_when_checker_permits() {
+        // Regression guard: success-path dispatch must NOT bump the
+        // counter. Same "err on NOT emitting" rule the audit tests use
+        // — metrics track deviations, not confirmations.
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let counter = Arc::new(RecorderCounter::default());
+        let dis = Dispatcher::with_default_config(
+            inmem.clone() as Arc<dyn ChronosStore>,
+            vclock.clone() as Arc<dyn Clock>,
+            mock.clone() as Arc<dyn ProcedureDispatcher>,
+        )
+        .with_checker(Arc::new(AllowingChecker))
+        .with_metrics(
+            Arc::clone(&counter) as Arc<dyn wasmos_metrics::DenialCounter>,
+            "default",
+        );
+        let (_job, _occ) = seed_pending_occurrence(&inmem);
+        let report = dis.tick().unwrap();
+        assert_eq!(report.executions_succeeded, 1);
+        assert!(
+            counter.keys().is_empty(),
+            "permit path must not bump the denial counter; got {:?}",
+            counter.keys(),
         );
     }
 }

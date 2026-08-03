@@ -48,6 +48,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 use wasmos_audit::{AuditEvent, AuditSink, NullAuditSink, Outcome};
 use wasmos_capability::CapabilityId;
+use wasmos_metrics::{DenialCounter, DenialKey, NullDenialCounter};
 use wasmos_sql_types::procedures::{
     ExecutionClass, ParameterDefinition, ProcedureDefinition, ReturnShape,
 };
@@ -358,6 +359,22 @@ pub struct CapabilityAuthority {
     /// commit MUST panic and this crate does NOT catch that panic;
     /// see the emission-site notes in [`crate::procedures`].
     audit: Arc<dyn AuditSink>,
+    /// ADR-0016 companion — aggregate denial counter bumped on every
+    /// [`Decision::Deny`] `check(...)` returns. The audit sink above
+    /// does NOT emit per `check` (that's a caller-side concern per the
+    /// ADR-0016 decision); this counter is the ops-side complement so
+    /// operator dashboards see the deny rate keyed by
+    /// `(tenant, capability, principal_kind)`. Fail-open per the
+    /// metrics contract — a dropped bump does not fail the check.
+    /// Defaults to [`NullDenialCounter`]; runtime bootstrap supplies
+    /// the shared [`wasmos_metrics::InMemoryDenialCounter`] via
+    /// [`Self::with_metrics`].
+    metrics: Arc<dyn DenialCounter>,
+    /// Runtime-owned tenant string stamped onto every metric bump.
+    /// Matches the value the audit stream-id derivation uses so a
+    /// dashboard filtered by `tenant = ?` returns the same identity
+    /// audit rows carry.
+    tenant: String,
     pub(crate) index: Mutex<GrantIndex>,
     pub(crate) definitions: Vec<ProcedureDefinition>,
 }
@@ -368,6 +385,8 @@ impl std::fmt::Debug for CapabilityAuthority {
             .field("store", &"<dyn GrantStore>")
             .field("clock", &"<dyn Clock>")
             .field("audit", &"<dyn AuditSink>")
+            .field("metrics", &"<dyn DenialCounter>")
+            .field("tenant", &self.tenant)
             .field("definitions_len", &self.definitions.len())
             .finish()
     }
@@ -485,9 +504,42 @@ impl CapabilityAuthority {
             store,
             clock,
             audit,
+            // Metrics default to no-op — runtime bootstrap replaces
+            // via [`Self::with_metrics`] before wrapping in Arc. See
+            // that method's docs for the pairing rationale.
+            metrics: Arc::new(NullDenialCounter::new()),
+            tenant: String::new(),
             index: Mutex::new(index),
             definitions,
         })
+    }
+
+    /// Wire an aggregate denial counter + the runtime-owned tenant
+    /// string into this authority. Bumps every [`Decision::Deny`]
+    /// `check(...)` returns with a key of
+    /// `(kind = "wasmos.capabilities.check.denied", tenant,
+    /// capability, subject_kind = principal.kind)`. Without this
+    /// call the authority bumps a [`NullDenialCounter`] (test/pre-
+    /// provision shape).
+    ///
+    /// Consume + return `Self` so bootstrap can chain the setter into
+    /// the `Arc::new` step:
+    ///
+    /// ```ignore
+    /// let auth = Arc::new(
+    ///     CapabilityAuthority::open(store, GenesisPolicy::None)?
+    ///         .with_metrics(metrics_counter, "acme-prod"),
+    /// );
+    /// ```
+    #[must_use]
+    pub fn with_metrics(
+        mut self,
+        metrics: Arc<dyn DenialCounter>,
+        tenant: impl Into<String>,
+    ) -> Self {
+        self.metrics = metrics;
+        self.tenant = tenant.into();
+        self
     }
 
     /// Handle to the backing store — exposed so the [`crate::provider`]
@@ -575,6 +627,37 @@ impl CapabilityAuthority {
     /// the request are ignored on the seeded path: `wasmos-runtime`
     /// is a trusted root, not a policy target.
     pub fn check(
+        &self,
+        principal: &Principal,
+        capability: &CapabilityId,
+        constraints: &[Constraint],
+    ) -> Decision {
+        let decision = self.check_inner(principal, capability, constraints);
+        // ADR-0016 companion — bump on every Deny path (poisoned
+        // index, no matching grant, all-revoked, all-expired,
+        // constraint miss, mixed). One bump per denied check keeps
+        // dashboards proportional to the deny rate. Bootstrap-paradox
+        // and matched-grant paths return Permit and are not counted.
+        // Fail-open per the metrics contract.
+        if matches!(decision, Decision::Deny(_)) {
+            self.metrics.bump(DenialKey {
+                kind: "wasmos.capabilities.check.denied".to_string(),
+                tenant: self.tenant.clone(),
+                capability: capability.as_str().to_string(),
+                subject_kind: Some(principal_kind_str(&principal.kind).to_string()),
+            });
+        }
+        decision
+    }
+
+    /// Actual `check` body — split out so the [`Self::check`] wrapper
+    /// can post-process the [`Decision`] (bump the aggregate denial
+    /// counter on the Deny path) without duplicating the pattern-
+    /// match across every return arm. Body-side behaviour is
+    /// unchanged from the pre-metrics landing; move logic here rather
+    /// than at each `return` site so a future decision shape (e.g. a
+    /// PermitWithConstraint) still routes through one place.
+    fn check_inner(
         &self,
         principal: &Principal,
         capability: &CapabilityId,
@@ -836,14 +919,21 @@ fn default_null_audit_sink() -> Arc<dyn AuditSink> {
 /// parse shape, so an operator can copy-paste a denial reason
 /// directly into a follow-up `CALL wasmos.capabilities.list(...)`.
 fn display_principal(p: &Principal) -> String {
-    let kind = match p.kind {
+    format!("{kind}:{id}", kind = principal_kind_str(&p.kind), id = p.id)
+}
+
+/// Kebab-case name for a [`PrincipalKind`]. Same wire form the serde
+/// tag uses; shared between the `Decision::Deny` message renderer and
+/// the metrics `subject_kind` field on `DenialKey` so audit and
+/// metrics rows carry one identity string.
+fn principal_kind_str(kind: &crate::principal::PrincipalKind) -> &'static str {
+    match kind {
         crate::principal::PrincipalKind::Boot => "boot",
         crate::principal::PrincipalKind::Component => "component",
         crate::principal::PrincipalKind::Session => "session",
         crate::principal::PrincipalKind::Service => "service",
         crate::principal::PrincipalKind::User => "user",
-    };
-    format!("{kind}:{}", p.id)
+    }
 }
 
 /// Exact constraint match — v1 semantics per S3.
@@ -1772,5 +1862,127 @@ mod tests {
             auth.store().load(live.grant_id).unwrap().revoked_at.is_none(),
             "live grant must not be swept"
         );
+    }
+
+    // ---- Metrics emission — ADR-0016 companion --------------------------
+
+    /// In-memory [`DenialCounter`] recorder for the metrics tests.
+    /// Kept module-local so the crate does not grow a test-only
+    /// public API — mirrors the `RecorderSink` pattern in
+    /// wasmos-chronos::dispatcher::tests.
+    #[derive(Debug, Default)]
+    struct RecorderCounter(std::sync::Mutex<Vec<wasmos_metrics::DenialKey>>);
+
+    impl wasmos_metrics::DenialCounter for RecorderCounter {
+        fn bump(&self, key: wasmos_metrics::DenialKey) {
+            self.0.lock().unwrap().push(key);
+        }
+    }
+
+    impl RecorderCounter {
+        fn keys(&self) -> Vec<wasmos_metrics::DenialKey> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    fn open_empty_with_metrics(
+        counter: Arc<RecorderCounter>,
+        tenant: &str,
+    ) -> Arc<CapabilityAuthority> {
+        let store: Arc<dyn GrantStore> =
+            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        Arc::new(
+            CapabilityAuthority::open(store, GenesisPolicy::None)
+                .unwrap()
+                .with_metrics(
+                    counter as Arc<dyn wasmos_metrics::DenialCounter>,
+                    tenant,
+                ),
+        )
+    }
+
+    #[test]
+    fn check_deny_bumps_denial_counter_with_expected_key() {
+        let counter = Arc::new(RecorderCounter::default());
+        let auth = open_empty_with_metrics(Arc::clone(&counter), "acme-prod");
+        // No grants seeded → Deny on the "no grants for principal" arm.
+        let d = auth.check(
+            &Principal::user("nobody"),
+            &CapabilityId::new("wasmos:capability-authority/read").unwrap(),
+            &[],
+        );
+        assert!(matches!(d, Decision::Deny(_)));
+
+        let keys = counter.keys();
+        assert_eq!(keys.len(), 1, "one bump per denied check");
+        assert_eq!(keys[0].kind, "wasmos.capabilities.check.denied");
+        assert_eq!(keys[0].tenant, "acme-prod");
+        assert_eq!(keys[0].capability, "wasmos:capability-authority/read");
+        assert_eq!(keys[0].subject_kind.as_deref(), Some("user"));
+    }
+
+    #[test]
+    fn check_permit_does_not_bump_denial_counter() {
+        let counter = Arc::new(RecorderCounter::default());
+        let auth = open_empty_with_metrics(Arc::clone(&counter), "default");
+        // Seed a live grant so check() permits.
+        let _g = seed_grant(
+            &auth,
+            Principal::user("alice"),
+            "wasmos:component-manager/load",
+            vec![],
+            None,
+        );
+        let d = auth.check(
+            &Principal::user("alice"),
+            &CapabilityId::new("wasmos:component-manager/load").unwrap(),
+            &[],
+        );
+        assert!(matches!(d, Decision::Permit { .. }));
+        assert!(
+            counter.keys().is_empty(),
+            "permit path must not bump denial counter; got {:?}",
+            counter.keys(),
+        );
+    }
+
+    #[test]
+    fn check_bootstrap_paradox_permit_does_not_bump_denial_counter() {
+        // The bootstrap-paradox seed returns Permit — no bump.
+        let counter = Arc::new(RecorderCounter::default());
+        let auth = open_empty_with_metrics(Arc::clone(&counter), "default");
+        let d = auth.check(
+            &Principal::service(BOOTSTRAP_SERVICE_ID),
+            &CapabilityId::new(CAP_ADMIN).unwrap(),
+            &[],
+        );
+        assert!(matches!(d, Decision::Permit { grant_id: None }));
+        assert!(counter.keys().is_empty());
+    }
+
+    #[test]
+    fn check_deny_after_revoke_bumps_with_service_principal_kind() {
+        // Coverage on a distinct Deny arm — revoked grants — and a
+        // distinct principal_kind so the subject_kind field flexes.
+        let counter = Arc::new(RecorderCounter::default());
+        let auth = open_empty_with_metrics(Arc::clone(&counter), "acme");
+        let g = seed_grant(
+            &auth,
+            Principal::service("wasmos-scheduler"),
+            "wasmos:chronos/read",
+            vec![],
+            None,
+        );
+        auth.index.lock().unwrap().revoke(g.grant_id, 100);
+        let d = auth.check(
+            &Principal::service("wasmos-scheduler"),
+            &CapabilityId::new("wasmos:chronos/read").unwrap(),
+            &[],
+        );
+        assert!(matches!(d, Decision::Deny(_)));
+        let keys = counter.keys();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].subject_kind.as_deref(), Some("service"));
+        assert_eq!(keys[0].capability, "wasmos:chronos/read");
     }
 }

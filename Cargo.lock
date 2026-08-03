@@ -5332,6 +5332,7 @@ dependencies = [
  "uuid",
  "wasmos-audit",
  "wasmos-capability",
+ "wasmos-metrics",
  "wasmos-runtime",
  "wasmos-sql-types",
  "wit-bindgen 0.44.0",
@@ -5357,6 +5358,7 @@ dependencies = [
  "wasmos-audit",
  "wasmos-capability",
  "wasmos-capability-authority",
+ "wasmos-metrics",
  "wasmos-sql-types",
  "wasmos-time",
  "wit-bindgen 0.44.0",
@@ -5409,6 +5411,7 @@ dependencies = [
  "uuid",
  "wasmos-audit",
  "wasmos-capability",
+ "wasmos-metrics",
  "wasmos-runtime",
  "wasmos-sql-types",
  "wasmtime 47.0.2",
@@ -5543,6 +5546,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-metrics"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "thiserror 2.0.18",
+ "wasmos-sql-types",
+]
+
+[[package]]
 name = "wasmos-observability-provider"
 version = "0.1.0"
 dependencies = [
@@ -5606,6 +5619,7 @@ dependencies = [
  "wasmos-capability-authority",
  "wasmos-chronos",
  "wasmos-component-manager",
+ "wasmos-metrics",
  "wasmos-resolver",
  "wasmos-scheduler",
  "wasmos-sql-types",

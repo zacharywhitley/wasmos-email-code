@@ -179,6 +179,15 @@ wasmos-chronos = { path = "crates/wasmos-chronos" }
 # dev-dep back-arrow, matching the wasmos-time / wasmos-sql-types
 # shape.
 wasmos-audit = { path = "crates/wasmos-audit" }
+# ADR-0016 companion — aggregate denial counters bumped at the same
+# denial sites the audit sink records. Runtime bootstrap constructs
+# one shared `Arc<InMemoryDenialCounter>` and threads it into
+# Chronos + capability-authority + component-manager via their
+# `with_metrics(...)` builders; the sibling `DenialsProjection`
+# publishes it as `SELECT * FROM "wasmos.system.metrics.denials"`.
+# Same cycle-free discipline as `wasmos-audit` — the metrics crate
+# does NOT depend on `wasmos-runtime`.
+wasmos-metrics = { path = "crates/wasmos-metrics" }
 # ADR-0016 Phase 3 (adapter landing) — the concrete SecureLog backend
 # that `SecureLogSink` composes over. `secure-log` is the native Rust
 # `SecureLog` trait + `NativeSecureLog` composition; `secure-log-sqlite`

@@ -192,17 +192,46 @@ pub fn load_genesis_policy(cfg: &SystemConfiguration) -> GenesisPolicy {
 pub fn open_authority(
     genesis: GenesisPolicy,
 ) -> Result<Arc<CapabilityAuthority>, InitError> {
+    open_authority_with_metrics(genesis, None)
+}
+
+/// Same as [`open_authority`] but also threads an aggregate denial
+/// counter + tenant string into the authority via
+/// [`CapabilityAuthority::with_metrics`]. `None` skips the metrics
+/// wiring — the authority bumps a
+/// [`wasmos_metrics::NullDenialCounter`] and behaves identically to
+/// the [`open_authority`] shape.
+///
+/// The pair is a tuple rather than two separate arguments so a
+/// caller with neither in hand passes a single `None` (matching the
+/// [`crate::audit_boot::scoped_sink`] discipline of "one config in,
+/// one boot arm"). Runtime bootstrap supplies both together after
+/// [`crate::audit_boot::build_audit_wiring`] has resolved the tenant
+/// string; recovery-mode boot passes `None` — a Failed system carries
+/// no operator-trusted tenant.
+///
+/// # Errors
+///
+/// Same shape as [`open_authority`] — wraps store-open and
+/// [`CapabilityAuthority::open`] failures.
+pub fn open_authority_with_metrics(
+    genesis: GenesisPolicy,
+    metrics: Option<(Arc<dyn wasmos_metrics::DenialCounter>, String)>,
+) -> Result<Arc<CapabilityAuthority>, InitError> {
     let store: Arc<dyn GrantStore> =
         Arc::new(SqliteGrantStore::open_in_memory().map_err(|e| {
             InitError::ServiceInitializationFailed(format!(
                 "capability-authority store: {e}"
             ))
         })?);
-    let authority = CapabilityAuthority::open(store, genesis).map_err(|e| {
+    let mut authority = CapabilityAuthority::open(store, genesis).map_err(|e| {
         InitError::ServiceInitializationFailed(format!(
             "capability-authority open: {e}"
         ))
     })?;
+    if let Some((counter, tenant)) = metrics {
+        authority = authority.with_metrics(counter, tenant);
+    }
     Ok(Arc::new(authority))
 }
 

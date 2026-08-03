@@ -59,6 +59,7 @@ use wasmos_capability_authority::{
     install as install_authority, install_projections as install_authority_projections,
     CapabilityAuthority, CapabilityId,
 };
+use wasmos_metrics::{DenialCounter, DenialsProjection, InMemoryDenialCounter};
 use wasmos_component_manager::{
     install as install_component_manager,
     install_projections as install_component_manager_projections, ComponentManager,
@@ -92,6 +93,7 @@ use crate::audit_boot::{
 };
 use crate::capability_authority_boot::{
     genesis_grant_count, load_enforce_flag, load_genesis_policy, open_authority,
+    open_authority_with_metrics,
 };
 use crate::chronos_boot::load_chronos_storage_path;
 use crate::configuration::{
@@ -820,9 +822,29 @@ pub async fn init() -> Result<System, InitError> {
     // wiring boot event BEFORE `build_service_graph` so it lands
     // in the boot_events projection alongside the other phase-*
     // events.
+    // ADR-0016 companion (denial metrics) — construct the shared
+    // in-memory counter BEFORE the authority / component-manager /
+    // Chronos wiring so all three consumers bump into the same
+    // aggregate. The audit tenant is resolved from the same
+    // configuration body a few phases down (`build_audit_wiring`);
+    // to keep tenant identity consistent across audit + metrics we
+    // resolve it early here via the same helper. `Arc<InMemoryDenialCounter>`
+    // upcasts to both `Arc<dyn DenialCounter>` (for consumers) and
+    // `Arc<dyn DenialSnapshotProvider>` (for the `DenialsProjection`
+    // adapter registered below).
+    let denial_counter: Arc<InMemoryDenialCounter> =
+        Arc::new(InMemoryDenialCounter::new());
+    let metrics_tenant = crate::audit_boot::load_audit_tenant(&cfg);
+
     let genesis = load_genesis_policy(&cfg);
     let genesis_count = genesis_grant_count(&genesis);
-    let authority = open_authority(genesis)?;
+    let authority = open_authority_with_metrics(
+        genesis,
+        Some((
+            Arc::clone(&denial_counter) as Arc<dyn DenialCounter>,
+            metrics_tenant.clone(),
+        )),
+    )?;
     // Resolve the S7 enforcement flag ahead of the wiring event so
     // its payload records the boot-observed posture (rather than the
     // stale "enforce=false" the S5 slice hardcoded). Env var vs
@@ -864,7 +886,12 @@ pub async fn init() -> Result<System, InitError> {
     // via the `From<EngineInitError>` we implement below so the boot
     // record surfaces the failure in the same shape as the
     // capability-authority error path.
-    let component_manager = build_component_manager()?;
+    let component_manager = build_component_manager_with_metrics(
+        Some((
+            Arc::clone(&denial_counter) as Arc<dyn DenialCounter>,
+            metrics_tenant.clone(),
+        )),
+    )?;
     events.push(make_boot_event(
         &mut seq,
         "phase-6c",
@@ -929,6 +956,14 @@ pub async fn init() -> Result<System, InitError> {
         chronos_clock,
         InstallOptions {
             projection_authority: Some(Arc::clone(&authority)),
+            // ADR-0016 companion — Chronos dispatcher bumps
+            // `wasmos.chronos.execution.blocked` on the deny path,
+            // matching the audit `Outcome::Denied` event committed
+            // by ADR-0015 §Consequences.
+            metrics: Some(
+                Arc::clone(&denial_counter) as Arc<dyn DenialCounter>,
+            ),
+            tenant: Some(metrics_tenant.clone()),
             ..InstallOptions::default()
         },
     );
@@ -974,6 +1009,36 @@ pub async fn init() -> Result<System, InitError> {
                 .storage_path
                 .as_deref()
                 .unwrap_or("<none>"),
+        ),
+    ));
+    // Consistency check: the audit-tenant identity we resolved
+    // separately above (for the denial counter's boot-time key
+    // string) is authoritative from the same helper — a mismatch
+    // here would mean the config body / env var changed between
+    // reads (impossible in this single-threaded boot path). Belt-
+    // and-braces log so a future refactor that de-syncs the two
+    // sources shows up in the boot log.
+    if audit_wiring.tenant != metrics_tenant {
+        log::warn!(
+            target: "wasmos::metrics",
+            "metrics tenant ({metrics_tenant}) differs from audit tenant \
+             ({audit_tenant}) — this is not supposed to happen; audit + \
+             metrics rows for the same denial will not correlate. Check \
+             `load_audit_tenant` for a race across boot phases.",
+            audit_tenant = audit_wiring.tenant,
+        );
+    }
+    // ADR-0016 companion — emit a distinct boot event for the
+    // metrics wiring so ops can see the (tenant, source) picked at
+    // startup on the same projection they read audit-source from.
+    events.push(make_boot_event(
+        &mut seq,
+        "phase-6g",
+        "info",
+        "system.metrics.wired",
+        format!(
+            "counter=in-memory tenant={tenant} consumers=chronos,capability-authority,component-manager",
+            tenant = metrics_tenant,
         ),
     ));
 
@@ -1025,6 +1090,30 @@ pub async fn init() -> Result<System, InitError> {
     sql.register_procedure_provider(Arc::clone(&chronos.procedure_provider));
     sql.register_provider(Arc::clone(&chronos.projection_provider));
     providers.push(Arc::clone(&chronos.projection_provider));
+
+    // ADR-0016 companion — register the denial-metrics projection so
+    // operators can `SELECT * FROM "wasmos.system.metrics.denials"`.
+    // Registered after build_service_graph like the Chronos surfaces
+    // so a future central-check flip on the `wasmos.system.metrics`
+    // schema reads the enforce state build_service_graph set.
+    let denials_projection: Arc<dyn ProjectionProvider> = Arc::new(
+        DenialsProjection::new(
+            Arc::clone(&denial_counter)
+                as Arc<dyn wasmos_metrics::DenialSnapshotProvider>,
+        ),
+    );
+    sql.register_provider(Arc::clone(&denials_projection));
+    providers.push(Arc::clone(&denials_projection));
+
+    // Re-refresh: `build_service_graph` runs `sql.refresh()` at its
+    // tail, but the Chronos projection surface above and the
+    // metrics projection just registered land AFTER that call so
+    // their schemas would otherwise sit unmaterialized in the
+    // :memory: SQLite until the next `CALL wasmos.system.refresh()`.
+    // A single refresh pass here brings both surfaces online at
+    // boot without callers having to `CALL wasmos.system.refresh()`
+    // before their first SELECT.
+    sql.refresh()?;
 
     // ADR-0013 dispatcher swap — the scheduler's driver was spawned
     // above with the internal-error `BootDispatcher` stub because
@@ -1098,7 +1187,20 @@ pub async fn init() -> Result<System, InitError> {
 /// it up. See the `From<EngineInitError>` impl below for the failure
 /// mapping.
 fn build_component_manager() -> Result<Arc<ComponentManager>, InitError> {
-    let cm = ComponentManager::new(ComponentManagerConfig::default())?;
+    build_component_manager_with_metrics(None)
+}
+
+/// Same as [`build_component_manager`] but also threads an aggregate
+/// denial counter + tenant string into the manager via
+/// [`ComponentManager::with_metrics`]. `None` skips the metrics
+/// wiring (recovery-mode + tests that don't observe the counter).
+fn build_component_manager_with_metrics(
+    metrics: Option<(Arc<dyn DenialCounter>, String)>,
+) -> Result<Arc<ComponentManager>, InitError> {
+    let mut cm = ComponentManager::new(ComponentManagerConfig::default())?;
+    if let Some((counter, tenant)) = metrics {
+        cm = cm.with_metrics(counter, tenant);
+    }
     Ok(Arc::new(cm))
 }
 
@@ -1520,6 +1622,17 @@ fn recovery_system(
     // enforcement flip go live without re-touching the wiring).
     let recovery_sql_audit_sink =
         scoped_audit_sink(&recovery_audit_wiring, SQL_SERVICE_COMPONENT_ID);
+    // ADR-0016 companion — recovery-mode denial metrics wiring. A
+    // Failed system's consumers never mutate the counter in
+    // practice (Chronos's dispatcher does not tick against a real
+    // load, cap-authority is not gating enforcement, cm is not
+    // being invoked), but registering the projection keeps
+    // `SELECT * FROM "wasmos.system.metrics.denials"` queryable so
+    // operators inspecting a Failed system see an empty row set
+    // rather than a "relation not found" error. Symmetric with the
+    // recovery-mode audit wiring above.
+    let recovery_denial_counter: Arc<InMemoryDenialCounter> =
+        Arc::new(InMemoryDenialCounter::new());
 
     let (mut sql, mut providers) = build_service_graph(
         &system_id,
@@ -1550,6 +1663,34 @@ fn recovery_system(
     sql.register_procedure_provider(Arc::clone(&recovery_chronos.procedure_provider));
     sql.register_provider(Arc::clone(&recovery_chronos.projection_provider));
     providers.push(Arc::clone(&recovery_chronos.projection_provider));
+
+    // ADR-0016 companion — recovery-mode metrics projection. Empty
+    // rows but queryable, matching the surface symmetry the recovery
+    // authority + chronos surfaces already provide.
+    let recovery_denials_projection: Arc<dyn ProjectionProvider> = Arc::new(
+        DenialsProjection::new(
+            Arc::clone(&recovery_denial_counter)
+                as Arc<dyn wasmos_metrics::DenialSnapshotProvider>,
+        ),
+    );
+    sql.register_provider(Arc::clone(&recovery_denials_projection));
+    providers.push(Arc::clone(&recovery_denials_projection));
+
+    // Re-refresh — same rationale as the happy-path re-refresh: the
+    // Chronos and denial-metrics projections registered above sit
+    // unmaterialized without this call, and a Failed system's
+    // operator SELECTing the surface should not have to first
+    // `CALL wasmos.system.refresh()`. Best-effort — if refresh errors
+    // here we silently continue; the caller is already inspecting a
+    // Failed system.
+    if let Err(e) = sql.refresh() {
+        log::warn!(
+            "recovery-mode boot: SqlService::refresh after post-graph \
+             registrations failed: {e}. Chronos and metrics projections \
+             may require an explicit `CALL wasmos.system.refresh()` \
+             before their first SELECT."
+        );
+    }
 
     let description = SystemDescription {
         system_id: system_id.clone(),
