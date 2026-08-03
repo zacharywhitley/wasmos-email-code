@@ -1264,6 +1264,70 @@ pub extern "C" fn init(config_ptr: u32, config_len: u32) -> u32 {
 }
 
 // ---------------------------------------------------------------------
+// Wizer pre-initialization entry (opt-in, feature-gated)
+// ---------------------------------------------------------------------
+//
+// Bytecode Alliance's Wizer (https://github.com/bytecodealliance/wizer)
+// pre-executes a nullary export named `wizer.initialize` (or a
+// caller-supplied nullary export via `--init-func`) at build time and
+// snapshots the resulting linear-memory image into the module's data
+// segments. On a subsequent instantiation, the guest sees the frozen
+// heap — no runtime work required for the phases Wizer already walked.
+//
+// `init(config_ptr, config_len)` is NOT nullary and NOT callable by
+// Wizer directly (Wizer has no way to synthesise the guest-owned
+// config buffer). The `wizer_initialize` shim below is the additive
+// nullary entry: it constructs a Phase-1 no-op config in-guest,
+// invokes `run_bootstrap` with the same StaticProbeSource used by the
+// wasm32 `init` export, and discards the returned `BootResult`.
+//
+// The shim is intentionally NOT a replacement for `init` — every
+// caller who wants a specific config still calls `init(ptr, len)` at
+// runtime with their bytes. The Wizer pre-execution only walks the
+// state machine to warm string interners / dead-code-eliminator paths
+// / any lazy statics in the underlying crates. Per design §12.4 the
+// win is expected to be modest; the recipe `just wasmos-init-wizered`
+// measures the concrete size delta on the current tree.
+//
+// Failure inside `wizer_initialize` is a hard error at *build* time
+// (Wizer surfaces the trap in its own logs). The canned config is
+// deliberately trivial — the same one every default `init(0, 0)`
+// call would decode from an empty TLV frame — so it cannot pull in a
+// resolver requirement that lacks a provider on wasm32.
+#[cfg(all(target_arch = "wasm32", feature = "wizer"))]
+#[export_name = "wizer_initialize"]
+pub extern "C" fn wizer_initialize() {
+    // Trivial config: empty TLV frame — magic + version + zero fields.
+    // This exercises `decode_config` on a well-formed input and drives
+    // `run_bootstrap` through PROBING → PLANNING → VALIDATING →
+    // FOUNDATION → INSTANTIATING → HANDOFF → RUNNING without
+    // requiring any provider registration.
+    let mut frame = [0u8; 12];
+    frame[0..4].copy_from_slice(&CONFIG_MAGIC.to_le_bytes());
+    frame[4..8].copy_from_slice(&CONFIG_VERSION.to_le_bytes());
+    // frame[8..12] = 0 (field_count) — already zeroed.
+
+    let cfg = match decode_config(&frame) {
+        Ok(c) => c,
+        // Static config: this arm is dead code at runtime. Trap so
+        // Wizer aborts loudly rather than silently snapshotting a
+        // half-initialized heap.
+        Err(_) => core::arch::wasm32::unreachable(),
+    };
+
+    let stub_snapshot = wasmos_machine::BootstrapCapabilities::empty();
+    let probe = wasmos_machine::StaticProbeSource::new(stub_snapshot);
+    let providers = ProviderRegistry::new();
+
+    // Same rationale for the unreachable() as above: any error here
+    // would indicate a build-time bug in the phase driver, which
+    // Wizer surfaces as a trap.
+    if run_bootstrap(cfg, &probe, "wizer-preinit", providers).is_err() {
+        core::arch::wasm32::unreachable();
+    }
+}
+
+// ---------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------
 

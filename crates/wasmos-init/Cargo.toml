@@ -71,6 +71,22 @@ wasmtime-native = ["cm-selector", "wasmcm-selector/wasmtime-native"]
 # from `cm-selector` — a caller using the selector for its own inspection
 # should not silently pay for handoff plumbing they never call.
 handoff = ["dep:wasmos-handoff"]
+# Adds a nullary `wizer_initialize` export that drives Phase 1-4 with a
+# canned no-op config so Bytecode Alliance's Wizer
+# (https://github.com/bytecodealliance/wizer) can pre-execute
+# initialization at build time and freeze the resulting linear memory
+# into the shipped artifact. Off by default: shipping this export in a
+# default build would let a caller invoke Wizered init with a non-real
+# config, and would also inflate the module by ~an extra function. Only
+# `just wasmos-init-wizered` turns this on.
+#
+# See `docs/design/wasmos-delivery.md` §12.4 for the observed size
+# delta and why the current wasmos-init structure yields a modest
+# (or negative) Wizer win — the bootstrap driver leaves no globally-
+# referenced state behind, so Wizer pays the cost of shipping the
+# bump-allocator's post-init garbage as a data segment without
+# saving proportional work on the runtime init path.
+wizer = []
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
