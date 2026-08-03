@@ -128,6 +128,17 @@ clean-adapter-wasm-cm:
     rm -f {{DIST_DIR}}/adapter-wasm-cm.component.wasm
     rm -f {{DIST_DIR}}/adapter-wasm-cm.slots.json
 
+# wasmos-init core-wasm publish — build the ADR-0006 Phase-1
+# wasmos-init core module for wasm32, hash it, and drop the pair
+# `dist/wasmos-init.wasm` + `dist/wasmos-init.config.json` that the
+# delivery layer (ADR-0017 D1-instantiate) consumes. Default features
+# only — the opt-in `cm-selector` / `handoff` builds are separate
+# artifacts and out of scope for the delivery layer's baseline
+# binding. Wraps `scripts/build-wasmos-init.sh`; run that script
+# directly for the same result if `just` is not on PATH.
+wasmos-init:
+    bash scripts/build-wasmos-init.sh
+
 # Continuity counter guest — cargo-component build of the WIT counter
 # workload in examples/guest-continuity-counter/. Exports
 # wasmos:continuity/{safe-point, freeze, restore, counter}; imports
