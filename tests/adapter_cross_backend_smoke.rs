@@ -68,10 +68,16 @@ const ADAPTERS: &[Adapter] = &[
     },
 ];
 
-fn target_dir() -> PathBuf {
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.push("target/wasm32-unknown-unknown/release");
-    p
+/// Adapter recipes build under the workspace
+/// `[profile.wasm-release]`, so `wasm-release/` is the canonical
+/// output dir. The `release/` fallback covers users with a stale
+/// pre-profile build still on disk.
+fn target_dirs() -> [PathBuf; 2] {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    [
+        root.join("target/wasm32-unknown-unknown/wasm-release"),
+        root.join("target/wasm32-unknown-unknown/release"),
+    ]
 }
 
 /// Resolve the built artefact.  Tries `<name>.component.wasm` first
@@ -80,14 +86,15 @@ fn target_dir() -> PathBuf {
 /// already-componentized bare-cargo output).
 fn adapter_path(pkg: &str) -> Option<PathBuf> {
     let filename_base = pkg.replace('-', "_");
-    let dir = target_dir();
-    let component = dir.join(format!("{filename_base}.component.wasm"));
-    if component.exists() {
-        return Some(component);
-    }
-    let plain = dir.join(format!("{filename_base}.wasm"));
-    if plain.exists() {
-        return Some(plain);
+    for dir in target_dirs() {
+        let component = dir.join(format!("{filename_base}.component.wasm"));
+        if component.exists() {
+            return Some(component);
+        }
+        let plain = dir.join(format!("{filename_base}.wasm"));
+        if plain.exists() {
+            return Some(plain);
+        }
     }
     None
 }
@@ -114,12 +121,16 @@ fn validate_and_export_names(path: &PathBuf) -> Vec<String> {
 
 fn check_adapter(a: &Adapter) {
     let Some(path) = adapter_path(a.package) else {
+        let searched: Vec<String> = target_dirs()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
         eprintln!(
-            "SKIP {}: build artefact not found in {}. \
-             Run `cargo build -p {} --target wasm32-unknown-unknown --release` \
+            "SKIP {}: build artefact not found in any of {}. \
+             Run `cargo build -p {} --target wasm32-unknown-unknown --profile wasm-release` \
              (add `wasm-tools component new` for adapter-js and adapter-wasm-cm).",
             a.package,
-            target_dir().display(),
+            searched.join(", "),
             a.package,
         );
         return;

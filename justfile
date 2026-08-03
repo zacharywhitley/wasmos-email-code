@@ -12,7 +12,12 @@
 set shell := ["bash", "-cu"]
 
 WASM_TARGET := "wasm32-unknown-unknown"
-TARGET_DIR := "target/" + WASM_TARGET + "/release"
+# Every wasm-emitting recipe below builds against the workspace
+# `[profile.wasm-release]` (opt-level=z, fat LTO, codegen-units=1,
+# panic=abort, strip=symbols) rather than `[profile.release]` — same
+# treatment `scripts/build-wasmos-init.sh` applies. Output lands under
+# `target/<triple>/wasm-release/` accordingly.
+TARGET_DIR := "target/" + WASM_TARGET + "/wasm-release"
 DIST_DIR := "dist"
 
 # Default: host-side workspace check. Same as `make ci-check` minus act.
@@ -42,20 +47,26 @@ regen-conformance-vectors:
 # internal wit-bindgen 0.41 pin. Modelled on wasi-rs's
 # `build-wasip3-cm <crate>` recipe (see wasi-rs/justfile). Produces:
 #
-#   target/wasm32-unknown-unknown/release/adapter_wasm_cm.wasm
-#     — the raw cdylib core module.
-#   target/wasm32-unknown-unknown/release/adapter_wasm_cm.component.wasm
+#   target/wasm32-unknown-unknown/wasm-release/adapter_wasm_cm.wasm
+#     — the raw cdylib core module (post `wasm-opt -Oz`).
+#   target/wasm32-unknown-unknown/wasm-release/adapter_wasm_cm.component.wasm
 #     — the componentized artefact tests + `wac plug` consume.
 #
 # Streaming Layer-2 uses wit-bindgen 0.60's `wit_stream::new` /
 # `wit_future::new` / `spawn_local` shapes per
 # ../wasi-rs/docs/wit-bindgen-stream-returns.md.
+#
+# The wasm-opt pass runs on the raw core module BEFORE
+# `wasm-tools component new` wraps it — binaryen doesn't parse
+# components (WebAssembly/binaryen#6728), so the componentized artefact
+# would otherwise skip the shave. See scripts/wasm-opt-shrink.sh.
 build-adapter-wasm-cm:
-    cargo build -p adapter-wasm-cm --target {{WASM_TARGET}} --release
+    cargo build -p adapter-wasm-cm --target {{WASM_TARGET}} --profile wasm-release
     @command -v wasm-tools >/dev/null 2>&1 || { \
         echo "error: wasm-tools not on PATH; install from https://github.com/bytecodealliance/wasm-tools" >&2; \
         exit 1; \
     }
+    bash scripts/wasm-opt-shrink.sh {{TARGET_DIR}}/adapter_wasm_cm.wasm
     wasm-tools component new \
         {{TARGET_DIR}}/adapter_wasm_cm.wasm \
         -o {{TARGET_DIR}}/adapter_wasm_cm.component.wasm
@@ -96,7 +107,8 @@ dist-adapter-wasm-cm: build-adapter-wasm-cm
 # component new` to attach the component-model wrapper.
 
 build-adapter-wamr:
-    cargo build -p adapter-wamr --target {{WASM_TARGET}} --release
+    cargo build -p adapter-wamr --target {{WASM_TARGET}} --profile wasm-release
+    bash scripts/wasm-opt-shrink.sh {{TARGET_DIR}}/adapter_wamr.wasm
     wasm-tools component new \
         {{TARGET_DIR}}/adapter_wamr.wasm \
         -o {{TARGET_DIR}}/adapter_wamr.component.wasm
@@ -104,7 +116,8 @@ build-adapter-wamr:
     @ls -la {{TARGET_DIR}}/adapter_wamr.component.wasm
 
 build-adapter-endive:
-    cargo build -p adapter-endive --target {{WASM_TARGET}} --release
+    cargo build -p adapter-endive --target {{WASM_TARGET}} --profile wasm-release
+    bash scripts/wasm-opt-shrink.sh {{TARGET_DIR}}/adapter_endive.wasm
     wasm-tools component new \
         {{TARGET_DIR}}/adapter_endive.wasm \
         -o {{TARGET_DIR}}/adapter_endive.component.wasm
@@ -112,7 +125,8 @@ build-adapter-endive:
     @ls -la {{TARGET_DIR}}/adapter_endive.component.wasm
 
 build-adapter-js:
-    cargo build -p adapter-js --target {{WASM_TARGET}} --release
+    cargo build -p adapter-js --target {{WASM_TARGET}} --profile wasm-release
+    bash scripts/wasm-opt-shrink.sh {{TARGET_DIR}}/adapter_js.wasm
     wasm-tools component new \
         {{TARGET_DIR}}/adapter_js.wasm \
         -o {{TARGET_DIR}}/adapter_js.component.wasm
@@ -165,18 +179,30 @@ size *ARGS:
 # wasmos:continuity/{safe-point, freeze, restore, counter}; imports
 # wasmos:continuity/{types, substrate, kv}. Produces:
 #
-#   examples/guest-continuity-counter/target/wasm32-unknown-unknown/release/guest_continuity_counter.wasm
+#   <workspace>/target/wasm32-unknown-unknown/wasm-release/guest_continuity_counter.wasm
+#
+# (guest-continuity-counter is a workspace member, so cargo shares the
+# workspace-root `target/` — the crate does NOT get its own
+# `examples/guest-continuity-counter/target/`.)
 #
 # Built from inside the crate directory so its .cargo/config.toml —
 # which pins wasm32-unknown-unknown to avoid the WASI-preview1 clash
 # the sibling guest-demo-* examples all document — takes effect.
+#
+# `cargo component build` emits a wrapped component, not a core module,
+# so `wasm-opt` is NOT run here — binaryen doesn't parse components
+# (WebAssembly/binaryen#6728). The `wasm-release` profile alone still
+# gets us opt-level=z + fat LTO + panic=abort + strip; the incremental
+# `wasm-opt -Oz` shave on top would only be available if we bypassed
+# cargo-component and ran `wasm-tools component new` ourselves — same
+# path the adapter-wasm-cm recipe above takes.
 build-continuity-counter:
-    cd examples/guest-continuity-counter && cargo component build --release
-    @echo "artefact under \${CARGO_TARGET_DIR:-examples/guest-continuity-counter/target}/wasm32-unknown-unknown/release/guest_continuity_counter.wasm"
+    cd examples/guest-continuity-counter && cargo component build --profile wasm-release
+    @echo "artefact under \${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/wasm-release/guest_continuity_counter.wasm"
 
 # Validate the counter component and print its advertised WIT so drift
 # in the exported / imported continuity interfaces is visible in the
 # recipe log.
 validate-continuity-counter: build-continuity-counter
-    @out="${CARGO_TARGET_DIR:-examples/guest-continuity-counter/target}/wasm32-unknown-unknown/release/guest_continuity_counter.wasm"; \
+    @out="${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/wasm-release/guest_continuity_counter.wasm"; \
     wasm-tools validate "$out" && wasm-tools component wit "$out" | head -60

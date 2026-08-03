@@ -103,7 +103,7 @@ fn resolve_guest_wasm() -> PathBuf {
     );
 
     let status = Command::new("cargo")
-        .args(["component", "build", "--release"])
+        .args(["component", "build", "--profile", "wasm-release"])
         .current_dir(&guest_dir)
         .status()
         .unwrap_or_else(|e| {
@@ -119,16 +119,30 @@ fn resolve_guest_wasm() -> PathBuf {
     );
 
     // Post-build candidates — respect CARGO_TARGET_DIR if set and
-    // fall back to the crate-local target dir.
+    // fall back to the crate-local target dir. The recipe builds under
+    // `[profile.wasm-release]` (`wasm-release/` output dir); the
+    // `release/` fallback covers users with a stale pre-profile build
+    // still on disk.
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(t) = std::env::var_os("CARGO_TARGET_DIR") {
+        candidates.push(
+            PathBuf::from(&t)
+                .join("wasm32-unknown-unknown/wasm-release/guest_continuity_counter.wasm"),
+        );
         candidates.push(
             PathBuf::from(t)
                 .join("wasm32-unknown-unknown/release/guest_continuity_counter.wasm"),
         );
     }
+    candidates.push(
+        guest_dir.join("target/wasm32-unknown-unknown/wasm-release/guest_continuity_counter.wasm"),
+    );
     candidates
         .push(guest_dir.join("target/wasm32-unknown-unknown/release/guest_continuity_counter.wasm"));
+    candidates.push(
+        workspace_root
+            .join("target/wasm32-unknown-unknown/wasm-release/guest_continuity_counter.wasm"),
+    );
     candidates.push(
         workspace_root.join("target/wasm32-unknown-unknown/release/guest_continuity_counter.wasm"),
     );

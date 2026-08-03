@@ -76,6 +76,15 @@ jobs:
           cargo binstall --no-confirm --force wasm-tools
 
       # ---- wasmos: build guests + wac-compose smoke ----
+      #
+      # `--profile wasm-release` picks up the workspace's
+      # `[profile.wasm-release]` (opt-level=z + fat LTO + codegen-units=1
+      # + panic=abort + strip) — same treatment `scripts/build-wasmos-init.sh`
+      # applies and the same profile ci.yml's build-guests job uses.
+      # Output lands under `target/<triple>/wasm-release/`; cargo-component
+      # emits wrapped components, which binaryen can't parse
+      # (WebAssembly/binaryen#6728), so no post-build `wasm-opt` step is
+      # added here — the profile alone is the shave.
       - name: wasmos — build guests
         working-directory: wasmos
         run: |
@@ -86,16 +95,16 @@ jobs:
             guest-demo-compose-consumer guest-demo-compose-dynlink \
             guest-demo-nested guest-demo-portable guest-demo-portable-run \
             guest-nested-endpoint-provider; do
-            cargo component build --release -p "$c"
+            cargo component build --profile wasm-release -p "$c"
           done
           # loader embeds nested.wasm — must be built after nested.
-          cargo component build --release -p guest-demo-loader
+          cargo component build --profile wasm-release -p guest-demo-loader
 
       - name: wasmos — wac-compose smoke
         working-directory: wasmos
         run: |
           set -euo pipefail
-          cd target/wasm32-unknown-unknown/release
+          cd target/wasm32-unknown-unknown/wasm-release
           wac plug --plug adapter_js.wasm guest_demo_portable.wasm \
             -o composed-portable.wasm
           wasm-tools validate composed-portable.wasm

@@ -81,14 +81,23 @@ fn adapter_wasm_cm_path() -> PathBuf {
     if let Ok(v) = std::env::var("WASMOS_ADAPTER_WASM_CM") {
         return PathBuf::from(v);
     }
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     // Post-ADR-0003 path: bare-cargo + wasm-tools componentization
     // produced by `just build-adapter-wasm-cm`. cargo-component's
     // implicit `target/wasm32-wasip1/release/adapter_wasm_cm.wasm`
     // no longer covers the streaming Layer-2 impl (needs wit-bindgen
     // 0.60, cargo-component 0.21.1 pins 0.41).
-    p.push("target/wasm32-unknown-unknown/release/adapter_wasm_cm.component.wasm");
-    p
+    //
+    // The recipe builds under `[profile.wasm-release]` so
+    // `wasm-release/` is the canonical output dir. The `release/`
+    // fallback covers users with a stale pre-profile build.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let wasm_release = root.join(
+        "target/wasm32-unknown-unknown/wasm-release/adapter_wasm_cm.component.wasm",
+    );
+    if wasm_release.exists() {
+        return wasm_release;
+    }
+    root.join("target/wasm32-unknown-unknown/release/adapter_wasm_cm.component.wasm")
 }
 
 fn wasi_p3_http_cm_path() -> PathBuf {

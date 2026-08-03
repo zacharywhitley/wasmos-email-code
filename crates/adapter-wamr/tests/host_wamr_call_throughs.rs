@@ -42,17 +42,24 @@ fn adapter_wamr_path() -> PathBuf {
     if let Ok(v) = std::env::var("WASMOS_ADAPTER_WAMR") {
         return PathBuf::from(v);
     }
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop(); // crates/
-    p.pop(); // workspace root
-    p.push("target/wasm32-unknown-unknown/release/adapter_wamr.wasm");
-    p
+    // The recipe builds under `[profile.wasm-release]` so
+    // `wasm-release/` is the canonical output dir. The `release/`
+    // fallback covers users with a stale pre-profile build.
+    let mut root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    root.pop(); // crates/
+    root.pop(); // workspace root
+    let wasm_release =
+        root.join("target/wasm32-unknown-unknown/wasm-release/adapter_wamr.wasm");
+    if wasm_release.exists() {
+        return wasm_release;
+    }
+    root.join("target/wasm32-unknown-unknown/release/adapter_wamr.wasm")
 }
 
 fn skip_if_missing(path: &Path) -> bool {
     if !path.exists() {
         eprintln!(
-            "SKIP: adapter_wamr.wasm not found at {}\n    build with: cargo component build -p adapter-wamr --target wasm32-unknown-unknown --release",
+            "SKIP: adapter_wamr.wasm not found at {}\n    build with: cargo component build -p adapter-wamr --target wasm32-unknown-unknown --profile wasm-release",
             path.display()
         );
         return true;

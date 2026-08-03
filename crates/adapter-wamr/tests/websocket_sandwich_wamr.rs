@@ -79,12 +79,18 @@ fn adapter_wamr_path() -> PathBuf {
         return PathBuf::from(v);
     }
     // Two paths up from the crate manifest lands on the workspace
-    // root; the release target dir sits there.
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop(); // crates/
-    p.pop(); // workspace root
-    p.push("target/wasm32-unknown-unknown/release/adapter_wamr.component.wasm");
-    p
+    // root; the recipe builds under `[profile.wasm-release]` so
+    // `wasm-release/` is the canonical output dir. The `release/`
+    // fallback covers users with a stale pre-profile build.
+    let mut root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    root.pop(); // crates/
+    root.pop(); // workspace root
+    let wasm_release =
+        root.join("target/wasm32-unknown-unknown/wasm-release/adapter_wamr.component.wasm");
+    if wasm_release.exists() {
+        return wasm_release;
+    }
+    root.join("target/wasm32-unknown-unknown/release/adapter_wamr.component.wasm")
 }
 
 fn skip_if_missing(path: &Path) -> bool {
