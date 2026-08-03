@@ -5361,12 +5361,14 @@ name = "wasmos-component-manager"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "log",
  "regex",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.18",
  "uuid",
+ "wasmos-audit",
  "wasmos-capability",
  "wasmos-runtime",
  "wasmos-sql-types",

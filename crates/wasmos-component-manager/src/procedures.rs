@@ -28,6 +28,7 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use wasmos_audit::{AuditEvent, Outcome};
 use wasmos_sql_types::procedures::{
     InvocationContext, ProcedureError, ProcedureResult,
 };
@@ -106,7 +107,7 @@ pub fn dispatch(
     match procedure {
         "list" => handle_list(cm),
         "load" => handle_load(cm, arguments, context),
-        "unload" => handle_unload(cm, arguments),
+        "unload" => handle_unload(cm, arguments, context),
         "instantiate" => handle_instantiate(cm, arguments, context),
         "instances" => handle_instances(cm, arguments),
         "stop" => handle_stop(cm, arguments),
@@ -148,6 +149,12 @@ fn handle_load(
     args: &[Value],
     ctx: &InvocationContext,
 ) -> Result<ProcedureResult, ProcedureError> {
+    // Argument decode failures pre-date the load attempt (no name is
+    // available yet if arity is wrong); no audit emission here — the
+    // event surface exists to record load *attempts against a named
+    // component*, not malformed CALLs. Malformed CALLs are the SQL
+    // parser's / caller's protocol error, not a component-lifecycle
+    // event.
     let (name, source, provenance) = decode_load_args(args)?;
     let mut state = cm.state.lock().map_err(poisoned)?;
 
@@ -155,6 +162,11 @@ fn handle_load(
     // assigned handle rather than creating a second component.
     // Checked BEFORE the compile call so a same-operation retry
     // short-circuits without a redundant `Component::from_binary`.
+    // Successful cache hits also skip audit emission — the ORIGINAL
+    // invocation already recorded the event; a retry that
+    // short-circuits without side effects should not double-record.
+    // (Task-side: "Do NOT emit for: Repeated retries of a failed
+    // load".)
     if let Some(op) = ctx.operation_id.as_deref() {
         if let Some(cached) = state.idempotency.get(op) {
             return Ok(cached);
@@ -166,23 +178,75 @@ fn handle_load(
     // retrying after fixing bad bytes must not get the stale error
     // back. This matches the ADR-0010 §Notes idempotency shape:
     // "returns the previously assigned handle" implies success.
-    let outcome = loader::load(
+    match loader::load(
         &mut state.registry,
         cm.engine(),
-        name,
+        name.clone(),
         source,
         provenance,
         ctx.principal.clone(),
-    )
-    .map_err(loader_err)?;
+    ) {
+        Ok(outcome) => {
+            // Fail-closed per ADR-0016 §Load-bearing invariants: if
+            // the sink cannot commit, its `record` panics/traps and
+            // this invocation fails with it. We do not swallow.
+            cm.audit().record(
+                AuditEvent::new(
+                    "wasmos.components.component.load",
+                    "load-component",
+                    Outcome::Success,
+                )
+                .with_subject(ctx.principal.clone())
+                .with_resource(format!("component:{}", outcome.component_id))
+                .with_field("component-name", name)
+                .with_field("component-sha256", outcome.record.sha256.clone())
+                .with_field("component-size", outcome.record.size.to_string())
+                .with_field("lane", lane_str(outcome.record.lane)),
+            );
 
-    let result = ProcedureResult::Rows(vec![Value::String(
-        outcome.component_id.to_string(),
-    )]);
-    if let Some(op) = ctx.operation_id.as_deref() {
-        state.idempotency.put(op.into(), result.clone());
+            let result = ProcedureResult::Rows(vec![Value::String(
+                outcome.component_id.to_string(),
+            )]);
+            if let Some(op) = ctx.operation_id.as_deref() {
+                state.idempotency.put(op.into(), result.clone());
+            }
+            Ok(result)
+        }
+        Err(e) => {
+            let mapped = loader_err(e);
+            // ADR-0010's central capability check is still permissive
+            // (ADR-0010 §Central capability enforcement), so a
+            // permission-denial cannot surface here today. When
+            // authority enforcement lands and this map gains an
+            // Unauthorized arm, route that to Outcome::Denied — the
+            // evidentiary distinction between "system tried and
+            // broke" and "policy said no" is exactly what auditors
+            // filter on. See ADR-0016 §Field conventions.
+            // TODO(audit-denial-emission): flip once ADR-0010 §Central
+            // capability enforcement moves from permissive to
+            // enforcing.
+            let outcome_kind = if matches!(mapped, ProcedureError::Unauthorized) {
+                Outcome::Denied
+            } else {
+                Outcome::Failure
+            };
+            cm.audit().record(
+                AuditEvent::new(
+                    "wasmos.components.component.load",
+                    "load-component",
+                    outcome_kind,
+                )
+                .with_subject(ctx.principal.clone())
+                // No component-id assigned on failure — resource
+                // shape references the attempted name so auditors
+                // can still pivot on the target.
+                .with_resource(format!("component:name={name}"))
+                .with_field("component-name", name)
+                .with_field("error", format!("{mapped:?}")),
+            );
+            Err(mapped)
+        }
     }
-    Ok(result)
 }
 
 // ---------------------------------------------------------------------
@@ -192,11 +256,54 @@ fn handle_load(
 fn handle_unload(
     cm: &ComponentManager,
     args: &[Value],
+    ctx: &InvocationContext,
 ) -> Result<ProcedureResult, ProcedureError> {
+    // Same rationale as `handle_load`: arg-decode failures pre-date
+    // the target lookup and are protocol errors, not lifecycle
+    // events. No audit emission.
     let id = decode_single_uuid(args, "component_id")?;
     let mut state = cm.state.lock().map_err(poisoned)?;
-    state.registry.remove_component(id).map_err(registry_err)?;
-    Ok(ProcedureResult::Void)
+    match state.registry.remove_component(id) {
+        Ok(()) => {
+            // Fail-closed per ADR-0016 — a panic from a real backend
+            // propagates and fails the invocation with it. No
+            // `catch_unwind`, no log-and-swallow.
+            cm.audit().record(
+                AuditEvent::new(
+                    "wasmos.components.component.remove",
+                    "remove-component",
+                    Outcome::Success,
+                )
+                .with_subject(ctx.principal.clone())
+                .with_resource(format!("component:{id}"))
+                .with_field("component-id", id.to_string()),
+            );
+            Ok(ProcedureResult::Void)
+        }
+        Err(e) => {
+            let mapped = registry_err(e);
+            // TODO(audit-denial-emission): when ADR-0010's central
+            // capability check flips to enforcing, an Unauthorized
+            // arm here routes to Outcome::Denied.
+            let outcome_kind = if matches!(mapped, ProcedureError::Unauthorized) {
+                Outcome::Denied
+            } else {
+                Outcome::Failure
+            };
+            cm.audit().record(
+                AuditEvent::new(
+                    "wasmos.components.component.remove",
+                    "remove-component",
+                    outcome_kind,
+                )
+                .with_subject(ctx.principal.clone())
+                .with_resource(format!("component:{id}"))
+                .with_field("component-id", id.to_string())
+                .with_field("error", format!("{mapped:?}")),
+            );
+            Err(mapped)
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -205,6 +312,15 @@ fn handle_unload(
 // `loader::instantiate_component` for the rationale), park the
 // live pair on an InstanceRecord, return the fabricated
 // instance-id. Same idempotency shape as `load`.
+//
+// TODO(instance-lifecycle-audit): `instantiate` / `stop` are
+// instance-level lifecycle events, distinct from the
+// `wasmos.components.component.{load,remove}` events this crate
+// currently emits at the component-level boundary the task scoped.
+// Emission for these lands with the follow-up S7 instance-audit
+// task once the emission namespace + resource shape are pinned
+// (candidates: `wasmos.components.instance.{instantiate,stop}` /
+// resource `instance:<id>`).
 // ---------------------------------------------------------------------
 
 fn handle_instantiate(
@@ -478,6 +594,21 @@ fn instance_row_json(i: &InstanceRecord) -> String {
         principal: &i.principal,
     };
     serde_json::to_string(&row).unwrap_or_else(|_| "{}".into())
+}
+
+// ---------------------------------------------------------------------
+// Audit helpers.
+// ---------------------------------------------------------------------
+
+/// Stringify a [`crate::registry::LaneHint`] into the same shape
+/// `list()` emits — audit consumers filtering on lane can join
+/// against the projection surface without a value-map dance.
+fn lane_str(lane: crate::registry::LaneHint) -> &'static str {
+    match lane {
+        crate::registry::LaneHint::Unresolved => "unresolved",
+        crate::registry::LaneHint::Native => "native",
+        crate::registry::LaneHint::WasmCm => "wasmcm",
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -932,5 +1063,255 @@ mod tests {
             .invoke("nope", &[], &ctx(None))
             .expect_err("unknown must NotFound");
         assert_eq!(err, ProcedureError::NotFound);
+    }
+
+    // -----------------------------------------------------------------
+    // Audit emission — ADR-0016 lifecycle events for
+    // `wasmos.components.component.{load,remove}`. Mirrors the
+    // in-memory recorder-sink pattern shipped by
+    // `wasmos-chronos::procedures::tests` and
+    // `wasmos-capability-authority::procedures::tests`.
+    // -----------------------------------------------------------------
+
+    use crate::provider::Config;
+    use std::sync::{Arc, Mutex};
+    use wasmos_audit::{AuditEvent, AuditId, AuditSink, Outcome};
+
+    /// In-memory [`AuditSink`] that records every event it receives.
+    /// Used by the audit-emission tests to assert kind / action /
+    /// outcome / subject / resource / field shapes without pulling
+    /// the real secure-log backend.
+    #[derive(Debug, Default)]
+    struct RecorderSink(Mutex<Vec<AuditEvent>>);
+
+    impl AuditSink for RecorderSink {
+        fn record(&self, event: AuditEvent) -> AuditId {
+            self.0.lock().unwrap().push(event);
+            vec![0u8; 32]
+        }
+    }
+
+    impl RecorderSink {
+        fn events(&self) -> Vec<AuditEvent> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    fn make_manager_with_audit() -> (Arc<RecorderSink>, ComponentManager) {
+        let sink = Arc::new(RecorderSink::default());
+        let cm = ComponentManager::new_with_audit(
+            Config::default(),
+            Arc::clone(&sink) as Arc<dyn AuditSink>,
+        )
+        .expect("engine construction infallible in practice");
+        (sink, cm)
+    }
+
+    #[test]
+    fn load_success_emits_expected_audit_event() {
+        let (sink, cm) = make_manager_with_audit();
+        let result = cm
+            .invoke(
+                "load",
+                &[
+                    Value::String("demo".into()),
+                    Value::String(tiny_component_b64()),
+                    Value::String("{}".into()),
+                ],
+                &ctx(None),
+            )
+            .expect("load");
+        let component_id = match result {
+            ProcedureResult::Rows(rows) => match &rows[0] {
+                Value::String(s) => s.clone(),
+                other => panic!("expected string handle, got {other:?}"),
+            },
+            other => panic!("expected Rows, got {other:?}"),
+        };
+
+        let events = sink.events();
+        assert_eq!(
+            events.len(),
+            1,
+            "one audit event per successful load-component call",
+        );
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.components.component.load");
+        assert_eq!(e.action, "load-component");
+        assert_eq!(e.outcome, Outcome::Success);
+        // Subject is the CALL principal, verbatim — the manager does
+        // not lift it into a typed PrincipalRef the way Chronos does.
+        assert_eq!(e.subject.as_deref(), Some("test-principal"));
+        assert_eq!(
+            e.resource.as_deref(),
+            Some(format!("component:{component_id}").as_str()),
+            "resource must be `component:{{id}}`",
+        );
+        // Required fields per the emission-site contract.
+        let name = e
+            .fields
+            .iter()
+            .find(|f| f.key == "component-name")
+            .expect("component-name field must be present");
+        assert_eq!(name.value, "demo");
+        let sha = e
+            .fields
+            .iter()
+            .find(|f| f.key == "component-sha256")
+            .expect("component-sha256 field must be present");
+        assert_eq!(sha.value.len(), 64, "sha256 hex is 64 chars");
+        assert!(
+            sha.value.chars().all(|c| c.is_ascii_hexdigit()),
+            "hex only: {}",
+            sha.value,
+        );
+        let lane = e
+            .fields
+            .iter()
+            .find(|f| f.key == "lane")
+            .expect("lane field must be present");
+        assert_eq!(lane.value, "native", "real compile lands on native lane");
+    }
+
+    #[test]
+    fn load_failure_emits_failure_audit_event() {
+        // Slice-B loader rejects 3-byte garbage at
+        // `Component::from_binary` — maps to
+        // `ProcedureError::InvalidArgument` and must record an
+        // `Outcome::Failure` audit event (NOT Denied — a bad-bytes
+        // rejection is a system failure, not a policy denial).
+        let (sink, cm) = make_manager_with_audit();
+        let b64 =
+            base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
+        let err = cm
+            .invoke(
+                "load",
+                &[
+                    Value::String("bad".into()),
+                    Value::String(b64),
+                    Value::String("{}".into()),
+                ],
+                &ctx(None),
+            )
+            .expect_err("garbage must not compile");
+        assert!(matches!(err, ProcedureError::InvalidArgument(_)), "{err:?}");
+
+        let events = sink.events();
+        assert_eq!(events.len(), 1);
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.components.component.load");
+        assert_eq!(e.action, "load-component");
+        assert_eq!(
+            e.outcome,
+            Outcome::Failure,
+            "compile failure is a system Failure, not a Denied — \
+             capability denial is a distinct outcome per ADR-0016",
+        );
+        assert_eq!(e.subject.as_deref(), Some("test-principal"));
+        // No component-id was assigned; resource shape references the
+        // attempted name so auditors can still pivot on the target.
+        assert_eq!(
+            e.resource.as_deref(),
+            Some("component:name=bad"),
+        );
+        let name = e
+            .fields
+            .iter()
+            .find(|f| f.key == "component-name")
+            .expect("component-name field must be present");
+        assert_eq!(name.value, "bad");
+        assert!(
+            e.fields.iter().any(|f| f.key == "error"),
+            "failure event must carry an `error` field",
+        );
+    }
+
+    #[test]
+    fn unload_success_emits_remove_audit_event() {
+        let (sink, cm) = make_manager_with_audit();
+        // Load first so `unload` has a target — clear the sink after
+        // load so we assert only on the remove event.
+        let out = cm
+            .invoke(
+                "load",
+                &[
+                    Value::String("demo".into()),
+                    Value::String(tiny_component_b64()),
+                    Value::String("{}".into()),
+                ],
+                &ctx(None),
+            )
+            .expect("load");
+        let component_id = match out {
+            ProcedureResult::Rows(rows) => match &rows[0] {
+                Value::String(s) => s.clone(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        sink.0.lock().unwrap().clear();
+
+        cm.invoke("unload", &[Value::String(component_id.clone())], &ctx(None))
+            .expect("unload");
+
+        let events = sink.events();
+        assert_eq!(events.len(), 1, "one audit event per successful unload");
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.components.component.remove");
+        assert_eq!(e.action, "remove-component");
+        assert_eq!(e.outcome, Outcome::Success);
+        assert_eq!(e.subject.as_deref(), Some("test-principal"));
+        assert_eq!(
+            e.resource.as_deref(),
+            Some(format!("component:{component_id}").as_str()),
+        );
+        let cid = e
+            .fields
+            .iter()
+            .find(|f| f.key == "component-id")
+            .expect("component-id field must be present");
+        assert_eq!(cid.value, component_id);
+    }
+
+    #[test]
+    fn unload_not_found_emits_failure_audit_event() {
+        let (sink, cm) = make_manager_with_audit();
+        let bogus = Uuid::now_v7().to_string();
+        let err = cm
+            .invoke("unload", &[Value::String(bogus.clone())], &ctx(None))
+            .expect_err("must reject dangling unload");
+        assert_eq!(err, ProcedureError::NotFound, "got {err:?}");
+
+        let events = sink.events();
+        assert_eq!(events.len(), 1);
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.components.component.remove");
+        assert_eq!(e.action, "remove-component");
+        assert_eq!(
+            e.outcome,
+            Outcome::Failure,
+            "NotFound from the registry is a system Failure, not a Denied",
+        );
+        assert_eq!(e.resource.as_deref(), Some(format!("component:{bogus}").as_str()));
+        assert!(
+            e.fields.iter().any(|f| f.key == "error"),
+            "failure event must carry an `error` field",
+        );
+    }
+
+    #[test]
+    fn list_invocation_emits_zero_audit_events() {
+        // Regression guard: `list` (and `instances`) are read-only.
+        // If a future change starts emitting for them, this test
+        // fails at authorship time — matches the "err on NOT
+        // emitting" rule in the emission-site contract.
+        let (sink, cm) = make_manager_with_audit();
+        let _ = cm.invoke("list", &[], &ctx(None)).expect("list");
+        let _ = cm.invoke("instances", &[], &ctx(None)).expect("instances");
+        assert!(
+            sink.events().is_empty(),
+            "read-only procedures must NOT emit audit events; got {:?}",
+            sink.events(),
+        );
     }
 }

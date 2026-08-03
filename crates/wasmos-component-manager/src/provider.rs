@@ -23,8 +23,9 @@
 //! change post-construction, so the alternative (build-per-call) is
 //! pure allocation cost with no upside.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use wasmos_audit::{AuditSink, NullAuditSink};
 use wasmos_sql_types::procedures::{
     ExecutionClass, InvocationContext, ParameterDefinition, ProcedureDefinition,
     ProcedureError, ProcedureProvider, ProcedureResult, ReturnShape,
@@ -63,7 +64,6 @@ pub struct Config {
 /// promote this to a shared engine passed at construction; the
 /// public surface (`ComponentManager::new`, `Default`) stays
 /// stable across that flip.
-#[derive(Debug)]
 pub struct ComponentManager {
     #[allow(dead_code)] // Slice C onward reads config fields.
     config: Config,
@@ -82,6 +82,29 @@ pub struct ComponentManager {
     /// documents the surface for future `wasmos.sql.procedures`
     /// projection consumers.
     definitions: Vec<ProcedureDefinition>,
+    /// ADR-0016 evidentiary audit sink. Emits
+    /// `wasmos.components.component.{load,remove}` events at the
+    /// ADR-0010 lifecycle boundaries in [`crate::procedures`].
+    /// Defaults to [`NullAuditSink`] on the [`ComponentManager::new`]
+    /// / [`Default`] constructors (with a construction-time WARN);
+    /// runtime bootstrap wires a real backend via
+    /// [`ComponentManager::new_with_audit`]. Fail-closed per
+    /// ADR-0016 §Load-bearing invariants — a real backend that
+    /// cannot commit MUST panic and this crate does NOT catch that
+    /// panic; see the emission-site notes in [`crate::procedures`].
+    pub(crate) audit: Arc<dyn AuditSink>,
+}
+
+impl std::fmt::Debug for ComponentManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ComponentManager")
+            .field("config", &self.config)
+            .field("engine", &"<wasmtime::Engine>")
+            .field("state", &self.state)
+            .field("definitions_len", &self.definitions.len())
+            .field("audit", &"<dyn AuditSink>")
+            .finish()
+    }
 }
 
 /// Combined mutable state — registry + idempotency cache.
@@ -106,6 +129,28 @@ impl ComponentManager {
     /// engine-level knobs (e.g. tuning `Config::async_support`)
     /// without a signature bump.
     pub fn new(config: Config) -> Result<Self, EngineInitError> {
+        Self::new_with_audit(config, default_null_audit_sink())
+    }
+
+    /// Same as [`Self::new`] but takes an explicit
+    /// [`wasmos_audit::AuditSink`] — bootstrap wiring passes the
+    /// runtime-installed sink through here so `load` / `unload`
+    /// mutations emit against the real backend (secure-log) instead
+    /// of the [`NullAuditSink`] default.
+    ///
+    /// Prefer this over [`Self::new`] in any callsite that has an
+    /// audit sink handy (i.e. the runtime bootstrap once ADR-0016
+    /// wiring lands via `audit_boot`). Tests that want to observe
+    /// emitted events pass a mock sink here.
+    ///
+    /// # Errors
+    ///
+    /// Same shape as [`Self::new`] — propagates any error from
+    /// building the internal `wasmtime::Engine`.
+    pub fn new_with_audit(
+        config: Config,
+        audit: Arc<dyn AuditSink>,
+    ) -> Result<Self, EngineInitError> {
         let mut wt = wasmtime::Config::new();
         wt.wasm_component_model(true);
         let engine =
@@ -115,6 +160,7 @@ impl ComponentManager {
             engine,
             state: Mutex::new(State::default()),
             definitions: build_definitions(),
+            audit,
         })
     }
 
@@ -131,6 +177,36 @@ impl ComponentManager {
     pub fn engine(&self) -> &Engine {
         &self.engine
     }
+
+    /// Handle to the audit sink — exposed so [`crate::procedures`]
+    /// can emit at `load` / `unload` boundaries against the same
+    /// sink this handle was constructed with. Fail-closed per
+    /// ADR-0016: consumers MUST NOT wrap `record` in `catch_unwind`
+    /// or a swallowing log; a failed audit is a failed invocation.
+    pub(crate) fn audit(&self) -> &Arc<dyn AuditSink> {
+        &self.audit
+    }
+}
+
+/// Construct a [`NullAuditSink`]-backed handle for the default
+/// constructor path, emitting a WARN so operators see the drift.
+///
+/// [`NullAuditSink`] itself also emits a WARN on its first
+/// [`AuditSink::record`] call — the two are complementary. This warn
+/// fires at construction so an operator sees the default even on a
+/// manager that never loads a component; the record-time warn on
+/// `NullAuditSink` fires when something is actually being dropped on
+/// the floor. Mirrors the shape `wasmos-capability-authority`'s
+/// `default_null_audit_sink` ships.
+fn default_null_audit_sink() -> Arc<dyn AuditSink> {
+    log::warn!(
+        target: "wasmos::component_manager",
+        "no AuditSink configured — defaulting to NullAuditSink. \
+         load/unload lifecycle mutations will not be recorded. \
+         Wire a real backend via ComponentManager::new_with_audit \
+         (see ADR-0016)."
+    );
+    Arc::new(NullAuditSink::new())
 }
 
 /// Wraps a `wasmtime::Engine::new` failure. Split out from

@@ -46,6 +46,16 @@ sha2 = "0.10"
 # to a base64 decode. `0.22` already flows through the tree via
 # reqwest / rustls; pinning here dedups.
 base64 = "0.22"
+# ADR-0016 evidentiary audit emission at `load` / `unload` lifecycle
+# points. Trait-only dep — the concrete secure-log backend lives
+# downstream and reaches this crate through the `Arc<dyn AuditSink>`
+# handle wiring in `provider::ComponentManager::new_with_audit`.
+wasmos-audit = { path = "../wasmos-audit" }
+# `log::warn!` at construction time when the default constructor
+# falls back to `NullAuditSink` — mirrors the `default_null_audit_sink`
+# helper in `wasmos-capability-authority`. Matches the version already
+# pinned by the sibling crates.
+log = "0.4"
 
 [dev-dependencies]
 # The end-to-end integration test drives `CALL wasmos.components.*`
