@@ -912,16 +912,27 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
       }
     };
     if (jspi) {
-      t.registerDispatchHostCallback(async (callbackId, argsFrame) => {
+      // §15.9 wall (session 6+): the promising wrap on rawFn makes the
+      // return a Promise, which for the counter's [context-get-0]
+      // sync-i32 import coerces via `Number(promise)` → NaN → 0 and
+      // trips wit-bindgen's `assert!(!state.is_null())`. Use the raw
+      // (non-promising) sync export so scalar canon ops return
+      // sync values that wasm can coerce to i32 correctly. Ops that
+      // legitimately need to suspend (embedder-callbacks host-call,
+      // future.read blocking) still get the promising wrap via
+      // `embedderCallbacks["host-call"] = new WebAssembly.Suspending(...)`
+      // set up earlier in this loader; they don't route through
+      // dispatch-host-callback.
+      t.registerDispatchHostCallback((callbackId, argsFrame) => {
         const argsPtr = argsFrame.length === 0
           ? 0
           : mem.copyIntoGuest(argsFrame, 4);
-        const raw = await rawFn(
+        const retPtr = rawDispatchExport(
           BigInt.asUintN(64, callbackId),
           argsPtr,
           argsFrame.length,
-        );
-        return decodeRet(raw >>> 0);
+        ) >>> 0;
+        return decodeRet(retPtr);
       });
     } else {
       t.registerDispatchHostCallback((callbackId, argsFrame) => {
