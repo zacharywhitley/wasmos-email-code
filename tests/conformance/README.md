@@ -101,10 +101,12 @@ case-insensitive on input, so `blake3:AAAA…` parses. Wire-form
 normalization to lowercase is a serialization concern (both codecs
 lowercase on emit), not a parse one.
 
-Blake3 verify cases carry `skipJs: true`: the JS shim documents in
-`packages/wasmos-shim/src/digest.ts` that a wasm blake3 hasher lands
-in D2. Until then the JS driver `.skip`s those cases with a visible
-reason. The Rust driver runs both algorithms unconditionally.
+`skipJs` is currently `false` on every verify case: the JS shim
+delegates blake3 to `@noble/hashes/blake3.js` (see
+`packages/wasmos-shim/src/digest.ts`) so both algorithms run in
+both codecs. The flag is retained on the schema so a future
+Rust-only case can flip back to `true` and surface a visible skip
+reason in the vitest report.
 
 ## `manifest-walk.json`
 

@@ -5,9 +5,9 @@
  * JS shim agrees with the pinned outcome on every case.
  *
  * Two arrays: `parse` (wire → outcome) and `verify` (declared digest
- * + base64 content → outcome). Blake3 verify cases carry
- * `skipJs: true` because the shim doesn't ship a wasm blake3 hasher
- * until D2; those skip explicitly rather than pretending to pass.
+ * + base64 content → outcome). Both algos (sha256 via SubtleCrypto,
+ * blake3 via `@noble/hashes/blake3.js`) run on every verify case;
+ * `skipJs` is retained on the schema for future divergence.
  *
  * See `tests/conformance/README.md` for the full case shape.
  */
@@ -104,10 +104,11 @@ describe("digest-parse conformance vectors", () => {
 
 describe("digest-verify conformance vectors", () => {
   for (const c of cases.verify) {
-    // Skip blake3 cases with a visible reason — the shim doesn't
-    // ship a wasm blake3 hasher yet (see digest.ts). The Rust side
-    // still runs them; when the hasher lands, flip `skipJs` in the
-    // generator and this branch goes away.
+    // `skipJs` is retained as a divergence hook. No case currently
+    // sets it (blake3 lands via `@noble/hashes` — see digest.ts);
+    // any future case that only makes sense on the Rust side can
+    // flip it back to `true` here and surface a visible skip
+    // reason in the vitest report.
     if (c.skipJs) {
       it.skip(`${c.name} (skipJs: ${c.description})`, () => {
         // no-op; reason surfaces in the vitest report
