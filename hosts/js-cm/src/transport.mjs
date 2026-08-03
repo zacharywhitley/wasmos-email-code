@@ -473,6 +473,14 @@ export function createTransport(options = {}) {
             "host-create-host-func: no callback dispatcher wired on js host", 0);
     }
 
+    // Wall-27b two-tier dispatch sibling — this js-cm host has no
+    // callback dispatcher wired at all, so the suspending mint surfaces
+    // the same UNSUPPORTED as the sync one.
+    function hostCreateHostFuncSuspending(_cb, _tyPtr, _tyLen, retPtr) {
+        writeResultErr(retPtr, 8, HOST_ERR_UNSUPPORTED,
+            "host-create-host-func-suspending: no callback dispatcher wired on js host", 0);
+    }
+
     // ----- Memory ---------------------------------------------------------
 
     // host-memory-type-of: func(mh) -> list<u8>
@@ -1074,6 +1082,7 @@ export function createTransport(options = {}) {
         "host-func-type-size": hostFuncTypeSize,
         "host-call": hostCall,
         "host-create-host-func": hostCreateHostFunc,
+        "host-create-host-func-suspending": hostCreateHostFuncSuspending,
 
         "host-memory-type-of": hostMemoryTypeOf,
         "host-memory-size-pages": hostMemorySizePages,

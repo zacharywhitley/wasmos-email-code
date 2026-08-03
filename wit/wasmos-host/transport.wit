@@ -163,7 +163,33 @@ interface transport {
     // Ask the host to synthesise a core-engine func handle backed by
     // the guest closure with id `callback-id`. `ty` is the encoded
     // func-type (`host-func-type-of` layout).
+    //
+    // Sync callback semantics — the host expects the callback body to
+    // return a concrete value synchronously. Suitable for canon-resource
+    // trampolines (`canon resource.new` / `.drop` / `.rep`) and any
+    // other mint whose body never awaits a suspending host-call.
     host-create-host-func: func(
+        callback-id: u64,
+        ty: list<u8>,
+    ) -> result<func-handle, error>;
+
+    // Suspending-callback variant of `host-create-host-func`. Same
+    // wire, same guest-side callback registration path — but the host
+    // is asked to route dispatches through a suspender-carrying entry
+    // (e.g. `WebAssembly.promising` on JSPI-capable hosts) so a wasm
+    // frame reaching the callback body can yield across an eventual
+    // host-call. Hosts without a native suspend mechanism (wasmtime,
+    // Endive/JVM, WAMR core) may satisfy this identically to the
+    // sync variant — the promise-wrapping is a no-op there because
+    // the wasm frame doesn't yield in the first place.
+    //
+    // Used by the runtime's `mint_host_callback_handle_with_local` /
+    // `_memfull` / `_async` synthesisers when the trampoline body
+    // will reach `host-call` (`wasmos:host/transport::host-call`) or
+    // any other suspending downstream. The wall-27b design tension
+    // is what motivates the split — see cognition's
+    // `docs/wall-27-investigation.md`.
+    host-create-host-func-suspending: func(
         callback-id: u64,
         ty: list<u8>,
     ) -> result<func-handle, error>;

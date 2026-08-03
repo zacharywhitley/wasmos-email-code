@@ -967,6 +967,9 @@ public final class WasmcmRuntimeGuestLoader {
         h.put("host_memory_write", this::hostMemoryWrite);
         h.put("wasmcm_host_call", this::wasmcmHostCall);
         h.put("host_create_host_func", this::hostCreateHostFunc);
+        // Wall-27b two-tier dispatch stub. JVM has no native suspender;
+        // the suspending mint delegates to the sync body.
+        h.put("host_create_host_func_suspending", this::hostCreateHostFunc);
         h.put("host_module_imports_count", this::hostModuleImportsCount);
         h.put("host_module_exports_count", this::hostModuleExportsCount);
         h.put("host_module_import_at", this::hostModuleImportAt);
@@ -1054,6 +1057,7 @@ public final class WasmcmRuntimeGuestLoader {
         h.put("host-instance-export-table", this::witHostInstanceExportTable);
         h.put("host-call", this::witHostCall);
         h.put("host-create-host-func", this::witHostCreateHostFunc);
+        h.put("host-create-host-func-suspending", this::witHostCreateHostFunc);
         h.put("host-memory-read", this::witHostMemoryRead);
         h.put("host-memory-write", this::witHostMemoryWrite);
         h.put("host-module-imports-count", this::witHostModuleImportsCount);

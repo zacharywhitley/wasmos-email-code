@@ -741,6 +741,23 @@ pub fn install_primitives(linker: &mut Linker<HostState>) -> wasmtime::Result<()
             0
         },
     )?;
+    // Wall-27b two-tier dispatch stub. wasmtime has no native
+    // suspender; the suspending mint is equivalent to the sync one.
+    linker.func_wrap(
+        "env",
+        "host_create_host_func_suspending",
+        |mut caller: Caller<'_, HostState>,
+         _callback_id: u64,
+         _ty_ptr: u32,
+         _ty_len: u32,
+         out_err_ptr: u32|
+         -> u64 {
+            if let Some(mem) = caller_memory(&mut caller) {
+                write_err(mem, &mut caller, out_err_ptr, HOST_ERR_UNSUPPORTED, 0);
+            }
+            0
+        },
+    )?;
     linker.func_wrap(
         "env",
         "host_instantiate_with_imports",
@@ -1325,6 +1342,33 @@ fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime::Result<()>
                 result_tags: Vec::new(),
             });
             // disc=0 (ok) at ret_ptr; u64 payload at ret_ptr+8
+            let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr as u32 + 8) as usize,
+                &handle.to_le_bytes(),
+            );
+        },
+    )?;
+
+    // Wall-27b two-tier dispatch sibling — wasmtime has no native
+    // suspender, so the suspending mint delegates to the sync body
+    // (the wasm frame doesn't yield in the first place).
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-create-host-func-suspending",
+        |mut caller: Caller<'_, HostState>,
+         cb: u64,
+         _ty_ptr: i32,
+         _ty_len: i32,
+         ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let handle = caller.data_mut().funcs.insert(FuncRec {
+                instance_handle: 0,
+                name: format!("m12c-callback:{cb}"),
+                param_tags: Vec::new(),
+                result_tags: Vec::new(),
+            });
             let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
             let _ = mem.write(
                 caller.as_context_mut(),
@@ -2445,6 +2489,7 @@ pub const KNOWN_HOST_IMPORTS: &[&str] = &[
     "host_instantiate",
     "host_instantiate_with_imports",
     "host_create_host_func",
+    "host_create_host_func_suspending",
     "host_instance_export_func",
     "host_instance_export_memory",
     "host_instance_export_table",

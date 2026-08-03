@@ -82,6 +82,82 @@ impl HostEngineWasm {
     pub const fn new() -> Self {
         Self
     }
+
+    /// Shared body of `create_host_func` and `create_host_func_async`.
+    /// Wall-27b two-tier dispatch: `suspending` picks which host extern
+    /// to invoke. Both externs have the same (callback_id, ty_ptr,
+    /// ty_len, err_ptr) shape; only the host's routing of resulting
+    /// dispatches differs (sync i32-return vs promising-wrapped for
+    /// JSPI-safe suspension).
+    fn create_host_func_common(
+        ty: FuncType,
+        callback: HostFuncCallback,
+        suspending: bool,
+    ) -> Result<FuncHandle, Error> {
+        // Wall 8 — synthesise a core-engine func handle backed by
+        // `callback`. Stash the closure locally under a fresh id, then
+        // ask the host to mint a real handle whose body will trampoline
+        // back through `wasmcm_dispatch_host_func` on invocation.
+        //
+        // SAFETY: single-threaded target; the registry uses its own
+        // singleton and is not aliased by the outer `with_state`
+        // borrow (see `host_func_registry`).
+        let callback_id = unsafe { host_func_registry::register(callback) };
+        // Serialise the func-type per the layout `host_func_type_of`
+        // writes: `u32 params_len | u32 results_len | u8[params_len] |
+        // u8[results_len]`. Fits in a single scratch allocation.
+        let params_len = ty.params.len();
+        let results_len = ty.results.len();
+        let ty_len = 8 + params_len + results_len;
+        // SAFETY: dispatch scratch; freed below.
+        let ty_ptr = unsafe { dispatch_alloc(ty_len, 4) };
+        if ty_ptr.is_null() {
+            return Err(Error::Io(
+                "dispatch scratch exhausted encoding host-func signature".into(),
+            ));
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        unsafe {
+            core::ptr::write_unaligned(ty_ptr.cast::<u32>(), params_len as u32);
+            core::ptr::write_unaligned(ty_ptr.add(4).cast::<u32>(), results_len as u32);
+        }
+        for (i, p) in ty.params.iter().enumerate() {
+            #[allow(clippy::cast_possible_truncation)]
+            unsafe {
+                *ty_ptr.add(8 + i) = encode_valtype(*p) as u8;
+            }
+        }
+        for (i, r) in ty.results.iter().enumerate() {
+            #[allow(clippy::cast_possible_truncation)]
+            unsafe {
+                *ty_ptr.add(8 + params_len + i) = encode_valtype(*r) as u8;
+            }
+        }
+        let err = ErrSlot::new();
+        #[allow(clippy::cast_possible_truncation)]
+        let raw = unsafe {
+            if suspending {
+                h::host_create_host_func_suspending(
+                    callback_id,
+                    ty_ptr as u32,
+                    ty_len as u32,
+                    err.ptr(),
+                )
+            } else {
+                h::host_create_host_func(callback_id, ty_ptr as u32, ty_len as u32, err.ptr())
+            }
+        };
+        let tag = err.read_tag();
+        if tag != h::HOST_OK {
+            let e = decode_err(&err);
+            drop(err);
+            unsafe { dispatch_free(ty_ptr, ty_len) };
+            return Err(e);
+        }
+        drop(err);
+        unsafe { dispatch_free(ty_ptr, ty_len) };
+        Ok(FuncHandle::from_raw(raw))
+    }
 }
 
 // ---------- error-slot helpers ----------
@@ -623,60 +699,10 @@ impl HostEngine for HostEngineWasm {
         ty: FuncType,
         callback: HostFuncCallback,
     ) -> Result<FuncHandle, Error> {
-        // Wall 8 — synthesise a core-engine func handle backed by
-        // `callback`. Stash the closure locally under a fresh id, then
-        // ask the host to mint a real handle whose body will trampoline
-        // back through `wasmcm_dispatch_host_func` on invocation.
-        //
-        // SAFETY: single-threaded target; the registry uses its own
-        // singleton and is not aliased by the outer `with_state`
-        // borrow (see `host_func_registry`).
-        let callback_id = unsafe { host_func_registry::register(callback) };
-        // Serialise the func-type per the layout `host_func_type_of`
-        // writes: `u32 params_len | u32 results_len | u8[params_len] |
-        // u8[results_len]`. Fits in a single scratch allocation.
-        let params_len = ty.params.len();
-        let results_len = ty.results.len();
-        let ty_len = 8 + params_len + results_len;
-        // SAFETY: dispatch scratch; freed below.
-        let ty_ptr = unsafe { dispatch_alloc(ty_len, 4) };
-        if ty_ptr.is_null() {
-            return Err(Error::Io(
-                "dispatch scratch exhausted encoding host-func signature".into(),
-            ));
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        unsafe {
-            core::ptr::write_unaligned(ty_ptr.cast::<u32>(), params_len as u32);
-            core::ptr::write_unaligned(ty_ptr.add(4).cast::<u32>(), results_len as u32);
-        }
-        for (i, p) in ty.params.iter().enumerate() {
-            #[allow(clippy::cast_possible_truncation)]
-            unsafe {
-                *ty_ptr.add(8 + i) = encode_valtype(*p) as u8;
-            }
-        }
-        for (i, r) in ty.results.iter().enumerate() {
-            #[allow(clippy::cast_possible_truncation)]
-            unsafe {
-                *ty_ptr.add(8 + params_len + i) = encode_valtype(*r) as u8;
-            }
-        }
-        let err = ErrSlot::new();
-        #[allow(clippy::cast_possible_truncation)]
-        let raw = unsafe {
-            h::host_create_host_func(callback_id, ty_ptr as u32, ty_len as u32, err.ptr())
-        };
-        let tag = err.read_tag();
-        if tag != h::HOST_OK {
-            let e = decode_err(&err);
-            drop(err);
-            unsafe { dispatch_free(ty_ptr, ty_len) };
-            return Err(e);
-        }
-        drop(err);
-        unsafe { dispatch_free(ty_ptr, ty_len) };
-        Ok(FuncHandle::from_raw(raw))
+        // Sync mint — the callback body returns a concrete value
+        // synchronously (canon-resource trampolines et al.). Wall-27b
+        // two-tier dispatch: routes through the SYNC extern.
+        Self::create_host_func_common(ty, callback, /* suspending: */ false)
     }
 
     /// Widened variant of [`Self::create_host_func`] used by the
@@ -722,13 +748,49 @@ impl HostEngine for HostEngineWasm {
         ty: FuncType,
         callback: HostFuncCallbackAsync,
     ) -> Result<FuncHandle, Error> {
+        // Suspending mint — the callback body may reach a host-call
+        // that yields. Wall-27b two-tier dispatch: routes through the
+        // SUSPENDING extern so the host installs a suspender-carrying
+        // dispatch entry (e.g. WebAssembly.promising on JSPI hosts).
         let bridged: HostFuncCallback = alloc::sync::Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, Error> {
                 let engine = HostEngineWasm::new();
                 (callback)(&engine, args)
             },
         );
-        self.create_host_func(ty, bridged)
+        Self::create_host_func_common(ty, bridged, /* suspending: */ true)
+    }
+
+    /// Wall-27b two-tier dispatch entry — sync callback shape, but the
+    /// host is asked to install a suspender-carrying dispatch entry
+    /// so a wasm frame reaching the callback body can yield across a
+    /// downstream `host-call`. Used by the runtime's canon-lower
+    /// trampoline synthesisers (`mint_host_callback_handle_with_local`,
+    /// `_memfull`) at sites whose bodies reach `host-call` /
+    /// `future.read` / `stream.read`.
+    fn create_host_func_suspending(
+        &self,
+        ty: FuncType,
+        callback: HostFuncCallback,
+    ) -> Result<FuncHandle, Error> {
+        Self::create_host_func_common(ty, callback, /* suspending: */ true)
+    }
+
+    /// Widened suspending mint — bridges the ext-shape callback to the
+    /// narrow shape (identical to `create_host_func_ext`) then routes
+    /// through the SUSPENDING extern.
+    fn create_host_func_ext_suspending(
+        &self,
+        ty: FuncType,
+        callback: HostFuncCallbackExt,
+    ) -> Result<FuncHandle, Error> {
+        let bridged: HostFuncCallback = alloc::sync::Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, Error> {
+                let engine = HostEngineWasm::new();
+                (callback)(&engine, args)
+            },
+        );
+        Self::create_host_func_common(ty, bridged, /* suspending: */ true)
     }
 
     fn call(&self, f: FuncHandle, args: &[Value]) -> Result<Vec<Value>, Error> {

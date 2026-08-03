@@ -5427,9 +5427,18 @@ impl<E: HostEngine> Runtime<E> {
                 Ok(out)
             },
         );
+        // Wall-27b two-tier dispatch: this trampoline body reaches
+        // `engine.call(local_ref, args)` (below) to invoke the
+        // resolved local func, which for a canon-lower over a
+        // wit-component:shim.indirect-* import walks through to a
+        // suspending host-call (e.g. wasi:random/random →
+        // wasmos:host/primitives). Mint via the SUSPENDING variant
+        // so the host installs a suspender-carrying dispatch entry
+        // (WebAssembly.promising on JSPI). Non-JSPI hosts default
+        // to the sync mint — the wasm frame doesn't yield anyway.
         let handle = self
             .engine
-            .create_host_func(core_ty, callback)
+            .create_host_func_suspending(core_ty, callback)
             .map_err(RuntimeError::Engine)?;
         Ok(handle)
     }
@@ -6015,9 +6024,14 @@ impl<E: HostEngine> Runtime<E> {
                 Ok(Vec::new())
             },
         );
+        // Wall-27b: the lift-to-lower adapter's body invokes
+        // `engine.call(local_ref, args)` to run the OUTER lift ref
+        // (which can suspend when the outer host-call is Suspending-
+        // flagged, e.g. wac-composed wasi:random going through a
+        // polyfill component). Route via the SUSPENDING ext variant.
         let handle = self
             .engine
-            .create_host_func_ext(core_ty, callback)
+            .create_host_func_ext_suspending(core_ty, callback)
             .map_err(RuntimeError::Engine)?;
         Ok(handle)
     }
@@ -6400,9 +6414,18 @@ impl<E: HostEngine> Runtime<E> {
                 Ok(out)
             },
         );
+        // Wall-27b two-tier dispatch: this memfull trampoline reaches
+        // downstream host-calls (via `engine.call` on the local ref or
+        // through the CM canon-lower resolution chain) for signatures
+        // whose flat wire declares a list<T> / string param or result
+        // — e.g. wasi:random/random@0.2.3-get-random-bytes's
+        // `(u64) -> list<u8>` classified as memfull. Mint via the
+        // SUSPENDING ext variant so the host installs a suspender-
+        // carrying dispatch entry on JSPI-capable hosts. Non-JSPI
+        // hosts default this to the sync ext mint.
         let handle = self
             .engine
-            .create_host_func_ext(core_ty, callback)
+            .create_host_func_ext_suspending(core_ty, callback)
             .map_err(RuntimeError::Engine)?;
         Ok(handle)
     }

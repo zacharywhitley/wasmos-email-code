@@ -431,6 +431,29 @@ mod wasm32_wrappers {
         }
     }
 
+    /// Suspending-callback mint. Wall-27b two-tier dispatch — see
+    /// `wit/wasmos-host/transport.wit` for the interface contract.
+    /// Callable from wasm-cm's `_async` trampoline synthesiser (and any
+    /// other suspending-body mint) so the host can route dispatches
+    /// through a suspender-carrying entry on JSPI-capable hosts.
+    ///
+    /// Hosts without a native suspend mechanism satisfy this identically
+    /// to `host_create_host_func` — the promising wrap is a no-op there.
+    pub unsafe fn host_create_host_func_suspending(
+        callback_id: u64,
+        ty_ptr: u32,
+        ty_len: u32,
+        out_err_ptr: u32,
+    ) -> u64 {
+        match t::host_create_host_func_suspending(callback_id, as_slice(ty_ptr, ty_len)) {
+            Ok(h) => h,
+            Err(e) => {
+                write_err_slot(out_err_ptr, &e);
+                0
+            }
+        }
+    }
+
     // -----------------------------------------------------------------
     // Memory.
     // -----------------------------------------------------------------
@@ -869,6 +892,12 @@ mod host_stubs {
             out_err_ptr: u32,
         ) -> u32;
         fn host_create_host_func(
+            callback_id: u64,
+            ty_ptr: u32,
+            ty_len: u32,
+            out_err_ptr: u32,
+        ) -> u64;
+        fn host_create_host_func_suspending(
             callback_id: u64,
             ty_ptr: u32,
             ty_len: u32,

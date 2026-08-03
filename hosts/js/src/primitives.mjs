@@ -665,6 +665,14 @@ export function createPrimitives(memoryBox, options = {}) {
             }
             return 0n;
         },
+        // Wall-27b two-tier dispatch stub. This raw-JS lane doesn't do
+        // JSPI; the suspending mint is equivalent to the sync one.
+        host_create_host_func_suspending(_callbackId, _tyPtr, _tyLen, outErrPtr) {
+            if (outErrPtr !== 0) {
+                writeErrSlot(view(), outErrPtr, HOST_ERR_UNSUPPORTED, "host_create_host_func_suspending");
+            }
+            return 0n;
+        },
         host_instantiate_with_imports(_moduleHandle, _importsFramePtr, _importsFrameLen, outErrPtr) {
             if (outErrPtr !== 0) {
                 writeErrSlot(view(), outErrPtr, HOST_ERR_UNSUPPORTED, "host_instantiate_with_imports");
@@ -778,6 +786,7 @@ export const KNOWN_HOST_IMPORTS = new Set([
     "host_module_import_at",
     "host_module_export_at",
     "host_create_host_func",
+    "host_create_host_func_suspending",
     "host_instantiate_with_imports",
     "wasmcm_host_call",
 ]);

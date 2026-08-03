@@ -401,6 +401,59 @@ pub trait HostEngine {
         )))
     }
 
+    /// Suspending-callback mint — same callback shape as
+    /// [`Self::create_host_func`], but the adapter is asked to route
+    /// the mint through a suspender-carrying dispatch entry so a
+    /// wasm frame reaching the callback body can yield across an
+    /// eventual suspending host-call.
+    ///
+    /// Wall-27b two-tier dispatch. On JSPI-capable hosts (wasmos-
+    /// browser JS), the returned func handle's callable is
+    /// wrapped so the underlying CM dispatch export runs inside a
+    /// `WebAssembly.promising` boundary; a wasm caller reaching the
+    /// callback body can then suspend across an inner Suspending
+    /// import. On adapters without a native suspend mechanism
+    /// (wasmtime, Endive/JVM, WAMR core) the default here delegates
+    /// to [`Self::create_host_func`] — the wasm frame doesn't yield
+    /// in the first place on those hosts, so the sync path is
+    /// equivalent.
+    ///
+    /// Used by trampoline synthesizers whose bodies reach
+    /// `host-call` / `future.read` / `stream.read` — see
+    /// `Runtime::mint_host_callback_handle_with_local` and
+    /// `_memfull`. Sites whose bodies never yield (canon-resource
+    /// trampolines) keep calling [`Self::create_host_func`].
+    fn create_host_func_suspending(
+        &self,
+        ty: FuncType,
+        callback: HostFuncCallback,
+    ) -> Result<FuncHandle, Error> {
+        // Default: same as sync mint. Adapters that support a
+        // suspender-carrying dispatch (JSPI, etc.) override this.
+        self.create_host_func(ty, callback)
+    }
+
+    /// Widened counterpart of [`Self::create_host_func_suspending`] —
+    /// same suspending-dispatch semantics, but the callback carries a
+    /// `&dyn HostEngine` at dispatch time so a memory-mode
+    /// trampoline (memfull-marshal path) can drive `memory_read` /
+    /// `memory_write` / `cabi_realloc` from the closure body.
+    ///
+    /// Used by `Runtime::mint_host_callback_handle_memfull` when the
+    /// classified trampoline body reaches a `host-call` /
+    /// `future.read` / `stream.read` on the way to the concrete
+    /// dispatch — e.g. the wasi:random/random shim whose flat sig
+    /// carves a list<u8> retptr and whose downstream chain hits a
+    /// Suspending-flagged host-call.
+    fn create_host_func_ext_suspending(
+        &self,
+        ty: FuncType,
+        callback: HostFuncCallbackExt,
+    ) -> Result<FuncHandle, Error> {
+        // Default: same as the sync ext mint. JSPI adapters override.
+        self.create_host_func_ext(ty, callback)
+    }
+
     // -----------------------------------------------------------------
     // Memory.
     // -----------------------------------------------------------------
