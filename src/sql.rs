@@ -975,6 +975,12 @@ impl SqlService {
             // correlation ids threaded through audit.
             correlation_id: format!("corr-{fqn}"),
             operation_id: None,
+            // SqlService callers do not currently mint per-CALL
+            // cancellation tokens — a fresh un-raised token is the
+            // no-op shape. Long-running caller paths that want to
+            // wire real cancellation should mint one out-of-band and
+            // stash it here (future work: session-scoped abort).
+            cancel: Default::default(),
         };
 
         // Try intrinsic dispatch first. Intrinsic procedures live

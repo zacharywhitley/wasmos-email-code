@@ -22,6 +22,7 @@
 //! Types parallel the WIT so the eventual bindgen bridge is a
 //! mechanical From/Into layer atop these.
 
+use crate::cancel::CancelToken;
 use crate::value::Value;
 
 /// One procedure a provider exposes. Enumerated by the SqlService
@@ -83,7 +84,7 @@ pub enum ExecutionClass {
 /// Context the SqlService passes to every `invoke` call. The
 /// principal + capabilities snapshot is the same one used for the
 /// central authorization check.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct InvocationContext {
     pub principal: String,
     pub capabilities: Vec<String>,
@@ -94,6 +95,20 @@ pub struct InvocationContext {
     /// operations. Providers keyed on this MUST return the stored
     /// result for a repeated `operation-id` rather than re-executing.
     pub operation_id: Option<String>,
+    /// Cooperative-cancellation signal for this invocation. Callees
+    /// performing long-running work SHOULD poll
+    /// [`CancelToken::is_cancelled`] between chunks and, on `true`,
+    /// return promptly with an appropriate error state — the
+    /// dispatcher boundary maps a raised token to a cancelled outcome
+    /// regardless of what the callee returned.
+    ///
+    /// Never intentionally `None` in production — dispatchers mint a
+    /// fresh token per invocation and register it with the
+    /// cancellation registry before dispatching. Callers that use
+    /// `Default` (tests, quick fixtures) get an un-raised standalone
+    /// token; the cancel side is inert unless someone explicitly
+    /// wires it up.
+    pub cancel: CancelToken,
 }
 
 /// Result variants match the three common shapes: pure side effect

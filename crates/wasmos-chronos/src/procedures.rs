@@ -995,6 +995,7 @@ mod tests {
             capabilities: vec![ADMIN_CAP.into(), READ_CAP.into()],
             correlation_id: "corr-1".into(),
             operation_id: None,
+            cancel: Default::default(),
         }
     }
 

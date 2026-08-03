@@ -297,6 +297,7 @@ mod tests {
             capabilities: vec!["wasmos:component-manager/load".into()],
             correlation_id: "corr-projections".into(),
             operation_id: None,
+            cancel: Default::default(),
         }
     }
 

@@ -671,6 +671,7 @@ mod tests {
             capabilities: vec!["wasmos:component-manager/load".into()],
             correlation_id: "corr-unit".into(),
             operation_id: op.map(str::to_owned),
+            cancel: Default::default(),
         }
     }
 

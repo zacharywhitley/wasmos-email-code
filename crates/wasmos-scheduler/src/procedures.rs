@@ -429,6 +429,7 @@ mod tests {
             capabilities: vec!["wasmos:scheduler/admin".into()],
             correlation_id: "corr-unit".into(),
             operation_id: None,
+            cancel: Default::default(),
         }
     }
 

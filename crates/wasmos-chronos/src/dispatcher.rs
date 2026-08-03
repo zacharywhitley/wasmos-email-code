@@ -131,6 +131,7 @@ use std::sync::{Arc, Mutex};
 use wasmos_audit::{AuditEvent, AuditSink, NullAuditSink, Outcome};
 use wasmos_sql_types::dispatcher::ProcedureDispatcher;
 use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureResult};
+use wasmos_sql_types::CancelToken;
 
 use wasmos_time::Clock;
 
@@ -780,6 +781,20 @@ impl Dispatcher {
         now: Datetime,
         report: &mut DispatcherReport,
     ) -> Result<(), SchedulerError> {
+        // Mint a fresh cancellation token and bind it into the
+        // registry BEFORE any pre-invoke check. Binding folds in any
+        // pre-cancelled placeholder the operator inserted (cancel-
+        // then-register race), so the local `token` accurately
+        // reflects intent from the very first read below. An RAII
+        // guard unbinds the entry on drop, so panics inside dispatch
+        // (or any early-return path) do not leak entries.
+        let token = CancelToken::new();
+        self.cancellation.bind_token(exec.id, token.clone());
+        let _unbind_guard = UnbindOnDrop {
+            registry: Arc::clone(&self.cancellation),
+            id: exec.id,
+        };
+
         // Capability gate — dispatch-time check per ADR-0015
         // §Capability enforcement step 5. Deny transitions the
         // occurrence to Blocked and terminates the execution.
@@ -824,23 +839,18 @@ impl Dispatcher {
             self.store
                 .set_occurrence_state(occ.id, OccurrenceState::Blocked)?;
             report.executions_failed += 1;
-            // Nothing to clear — a signal against this id would have
-            // been raised only if cancel-execution ran, and the
-            // Cancelled terminal in that path bypasses run_execution.
-            // Still cheap to be defensive.
-            self.cancellation.clear(exec.id);
+            // Unbind handled by `_unbind_guard` on scope exit.
             return Ok(());
         }
         // Cooperative cancellation — pre-invoke check. If
         // cancel-execution raced ahead of us (flag set + state
         // possibly already Cancelled), skip the invocation entirely
-        // and record the Cancelled terminal ourselves. This closes the
-        // window where the store transition happens before the
-        // dispatcher reaches this point but the target has not yet
-        // been called.
-        if self.cancellation.is_cancelled(exec.id) {
+        // and record the Cancelled terminal ourselves. Reading the
+        // locally-held token beats a registry round-trip: we know the
+        // token reflects any pre-cancel because `bind_token` folded
+        // the placeholder state in above.
+        if token.is_cancelled() {
             self.record_cancelled(exec, occ, now, report)?;
-            self.cancellation.clear(exec.id);
             return Ok(());
         }
         // Transition to Running + stamp started_at. Note: this is
@@ -850,7 +860,11 @@ impl Dispatcher {
         // meaningful gap here for start-timeout to police.
         let exec = self.store.mark_execution_running(exec.id, now)?;
         // Invoke the target — bounded by `execution_timeout` when set.
-        let dispatch_outcome = self.invoke_target(&job.target, job, &exec, occ);
+        // Hand the cancel token in so the callee's
+        // `InvocationContext.cancel` observes the same flag the
+        // registry raises on `cancel-execution`.
+        let dispatch_outcome =
+            self.invoke_target(&job.target, job, &exec, occ, token.clone());
         let attempt = exec.attempt_count;
 
         // Post-invoke cancellation check. If the flag was raised
@@ -859,9 +873,9 @@ impl Dispatcher {
         // failure outcome still routes to its normal terminal so the
         // recorded reason reflects the actual target error rather
         // than obscuring it behind Cancelled.
-        let cancelled_during_invoke = matches!(dispatch_outcome, DispatchOutcome::Success(_))
-            && self.cancellation.is_cancelled(exec.id);
-        let result = if cancelled_during_invoke {
+        let cancelled_during_invoke =
+            matches!(dispatch_outcome, DispatchOutcome::Success(_)) && token.is_cancelled();
+        if cancelled_during_invoke {
             self.record_cancelled(&exec, occ, now, report)
         } else {
             match dispatch_outcome {
@@ -897,11 +911,8 @@ impl Dispatcher {
                     self.handle_failure(&exec, occ, job, attempt, err, now, report)
                 }
             }
-        };
-        // End-of-execution — drop any signal on this id to keep the
-        // registry's HashSet bounded. Safe even if we didn't set one.
-        self.cancellation.clear(exec.id);
-        result
+        }
+        // `_unbind_guard` drops here → registry.unbind(exec.id).
     }
 
     /// Record a `Cancelled` terminal on both execution and
@@ -1013,6 +1024,7 @@ impl Dispatcher {
         job: &Job,
         exec: &crate::types::Execution,
         occ: &Occurrence,
+        cancel: CancelToken,
     ) -> DispatchOutcome {
         let service = match target {
             InvocationTarget::Service(s) => s,
@@ -1040,7 +1052,7 @@ impl Dispatcher {
         // S1: pass empty arguments. Argument decoding lands in S2.
         // The dispatched procedure sees no args regardless of the
         // target's argument_encoding.
-        let context = build_context(exec.id, occ.id);
+        let context = build_context(exec.id, occ.id, cancel);
         let schema = service.service.clone();
         let procedure = service.operation.clone();
         let dispatcher = self
@@ -1220,15 +1232,40 @@ fn derive_dispatch_capability(target: &InvocationTarget) -> String {
     }
 }
 
-fn build_context(exec_id: ExecutionId, occ_id: OccurrenceId) -> InvocationContext {
+fn build_context(
+    exec_id: ExecutionId,
+    occ_id: OccurrenceId,
+    cancel: CancelToken,
+) -> InvocationContext {
     // S1: no capability enforcement, so principal and capabilities
     // carry placeholder shapes. S2 populates them from the job's
     // execution-identity.
+    //
+    // The cancel token is the per-invocation one the dispatcher
+    // minted + bound into the registry — cloned in so the callee
+    // observes the same flag `cancel-execution` raises via the
+    // registry.
     InvocationContext {
         principal: "service:wasmos-chronos".into(),
         capabilities: vec![],
         correlation_id: format!("chronos:{exec_id}"),
         operation_id: Some(format!("chronos:{occ_id}")),
+        cancel,
+    }
+}
+
+/// RAII guard that unbinds an execution's cancel token from the
+/// registry on drop. Prevents entry leaks when the invocation path
+/// panics between `bind_token` and the normal end-of-execution
+/// cleanup — a panic inside `tokio::task::spawn_blocking` unwinds
+/// past the `let _guard = ...` binding and the `Drop` impl still runs.
+struct UnbindOnDrop {
+    registry: Arc<ChronosCancellationRegistry>,
+    id: ExecutionId,
+}
+impl Drop for UnbindOnDrop {
+    fn drop(&mut self) {
+        self.registry.unbind(self.id);
     }
 }
 
@@ -2313,6 +2350,127 @@ mod tests {
         let after_occ = inmem.get_occurrence(occ.id).unwrap().unwrap();
         assert_eq!(after_occ.state, OccurrenceState::Cancelled);
         // Clear happens end-of-execution, so the flag is not left set.
+        assert!(!registry.is_cancelled(exec.id));
+    }
+
+    /// Dispatcher whose `dispatch` polls `context.cancel` in a tight
+    /// loop and returns Ok as soon as the flag flips. Records how
+    /// many polls it did so tests can assert the callee actually saw
+    /// the flag change (rather than merely returning Ok before it
+    /// was raised). Models a cooperative long-running callee.
+    struct PollingCooperativeDispatcher {
+        polls: Mutex<usize>,
+        saw_cancel: Mutex<bool>,
+        max_iterations: usize,
+    }
+    impl PollingCooperativeDispatcher {
+        fn new(max_iterations: usize) -> Arc<Self> {
+            Arc::new(Self {
+                polls: Mutex::new(0),
+                saw_cancel: Mutex::new(false),
+                max_iterations,
+            })
+        }
+        fn poll_count(&self) -> usize {
+            *self.polls.lock().unwrap()
+        }
+        fn observed_cancel(&self) -> bool {
+            *self.saw_cancel.lock().unwrap()
+        }
+    }
+    impl ProcedureDispatcher for PollingCooperativeDispatcher {
+        fn dispatch(
+            &self,
+            _schema: &str,
+            _procedure: &str,
+            _arguments: &[SqlValue],
+            context: &InvocationContext,
+        ) -> Result<ProcedureResult, ProcedureError> {
+            for _ in 0..self.max_iterations {
+                *self.polls.lock().unwrap() += 1;
+                if context.cancel.is_cancelled() {
+                    *self.saw_cancel.lock().unwrap() = true;
+                    // Return Ok so the dispatcher's post-invoke
+                    // Success→Cancelled override fires — this is what
+                    // spec §15.3 documents as the safety net for
+                    // cooperative callees that opted in.
+                    return Ok(ProcedureResult::Void);
+                }
+                // Small sleep so a cancel-from-another-thread has a
+                // chance to land between polls.
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Ok(ProcedureResult::Void)
+        }
+    }
+
+    #[test]
+    fn callee_polling_context_cancel_observes_registry_signal_end_to_end() {
+        // Integration: the dispatcher must actually thread the same
+        // cancellation token into `InvocationContext.cancel` as it
+        // binds into the registry. A callee that polls
+        // `context.cancel` observes the flag as soon as the operator
+        // raises it via the registry — no matter which side of the
+        // token the raise happened on.
+        //
+        // Drive the cancel from a background thread so it lands
+        // during the callee's poll loop rather than pre-invocation.
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let registry = Arc::new(crate::cancel::ChronosCancellationRegistry::new());
+        let (_job, occ, exec) = seed_ready_execution_for_new_job(&inmem);
+
+        // Callee polls up to 500 times × ~2ms; the cancel arrives
+        // after ~25ms so the callee has entered the poll loop.
+        let poller = PollingCooperativeDispatcher::new(500);
+        let dis = Dispatcher::with_default_config(
+            inmem.clone() as Arc<dyn ChronosStore>,
+            vclock.clone() as Arc<dyn Clock>,
+            poller.clone() as Arc<dyn ProcedureDispatcher>,
+        )
+        .with_cancellation_registry(Arc::clone(&registry));
+
+        let registry_bg = Arc::clone(&registry);
+        let exec_id = exec.id;
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            registry_bg.mark_cancel(exec_id);
+        });
+
+        let report = dis.tick().unwrap();
+        canceller.join().unwrap();
+
+        // The callee observed the flag via `context.cancel` — this is
+        // THE property this test defends. Without token-through-context
+        // wiring, the callee would poll all 500 iterations and return
+        // Ok on its own.
+        assert!(
+            poller.observed_cancel(),
+            "callee must have observed cancel via context.cancel — the token \
+             was not threaded through the InvocationContext",
+        );
+        let polls = poller.poll_count();
+        assert!(
+            polls > 0 && polls < 500,
+            "callee should have polled some but not all iterations; got {polls}",
+        );
+
+        // Dispatcher's post-invoke override — the callee returned Ok
+        // (a Success outcome), but the token was raised. Chronos must
+        // record Cancelled, not Succeeded.
+        assert_eq!(report.executions_started, 1);
+        assert_eq!(
+            report.executions_succeeded, 0,
+            "post-invoke override must map the Success to Cancelled",
+        );
+        assert_eq!(report.executions_failed, 1);
+
+        let after_exec = inmem.get_execution(exec.id).unwrap().unwrap();
+        assert_eq!(after_exec.state, ExecutionState::Cancelled);
+        let after_occ = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(after_occ.state, OccurrenceState::Cancelled);
+        // End-of-execution unbind keeps the registry map bounded.
         assert!(!registry.is_cancelled(exec.id));
     }
 

@@ -353,6 +353,7 @@ fn direct_ctx() -> InvocationContext {
         capabilities: vec!["wasmos:capability-authority/admin".into()],
         correlation_id: "corr-int".into(),
         operation_id: None,
+        cancel: Default::default(),
     }
 }
 

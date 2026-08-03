@@ -553,6 +553,7 @@ mod tests {
             capabilities: vec!["wasmos:capability-authority/admin".into()],
             correlation_id: "corr-unit".into(),
             operation_id: None,
+            cancel: Default::default(),
         }
     }
 

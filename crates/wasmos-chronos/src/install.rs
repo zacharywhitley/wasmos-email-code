@@ -384,6 +384,7 @@ mod tests {
             capabilities: vec!["wasmos:chronos/admin".into()],
             correlation_id: "corr-install-test".into(),
             operation_id: None,
+            cancel: Default::default(),
         }
     }
 

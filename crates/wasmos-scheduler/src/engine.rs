@@ -754,6 +754,7 @@ fn run_dispatch(
         capabilities: vec![],
         correlation_id: workflow_id.clone(),
         operation_id: Some(workflow_id.clone()),
+        cancel: Default::default(),
     };
     let outcome = dispatcher.dispatch(&schema, &procedure, &arguments, &context);
     let completed_at = clock.now_ns();

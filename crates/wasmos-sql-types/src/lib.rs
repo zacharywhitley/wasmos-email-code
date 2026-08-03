@@ -39,10 +39,12 @@
 //! that want to speak SQL against the WasmOS catalog pick up this
 //! one dep and no more.
 
+pub mod cancel;
 pub mod dispatcher;
 pub mod procedures;
 pub mod projections;
 pub mod value;
 
+pub use cancel::CancelToken;
 pub use dispatcher::ProcedureDispatcher;
 pub use value::Value;
