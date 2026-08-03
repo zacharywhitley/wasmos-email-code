@@ -17,6 +17,7 @@
     "./resolve": "./src/resolve.ts",
     "./register-sw": "./src/register-sw.ts",
     "./sw": "./src/sw.ts",
+    "./snapshot-cache": "./src/snapshot-cache.ts",
     "./errors": "./src/errors.ts"
   },
   "scripts": {

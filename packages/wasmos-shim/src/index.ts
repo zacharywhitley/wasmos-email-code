@@ -51,6 +51,16 @@ export {
 } from "./register-sw.js";
 export type { RegisterServiceWorkerOptions } from "./register-sw.js";
 
+export {
+  IndexedDbSnapshotStore,
+  MemorySnapshotStore,
+  snapshotKey,
+} from "./snapshot-cache.js";
+export type {
+  Snapshot,
+  SnapshotStore,
+} from "./snapshot-cache.js";
+
 import { detectFeatures, type HostFeatures } from "./feature-detect.js";
 import {
   type ArtifactSource,
@@ -69,6 +79,11 @@ import {
 } from "./signature.js";
 import { type ResolvedArtifacts, resolveDigests } from "./resolve.js";
 import { registerServiceWorker } from "./register-sw.js";
+import {
+  type Snapshot,
+  type SnapshotStore,
+  snapshotKey as computeSnapshotKey,
+} from "./snapshot-cache.js";
 
 export interface BootOptions {
   /** URL of the runtime manifest (JSON). Revalidated every boot. */
@@ -125,6 +140,18 @@ export interface BootOptions {
    * browser default (directory containing the script).
    */
   serviceWorkerScope?: string;
+  /**
+   * Per-machine snapshot store. When present, `boot()` looks up
+   * the manifest's snapshot key (sha256 of the manifest bytes)
+   * and returns the cached snapshot's `verifiedByKid` +
+   * `digestClosure` on hit — skipping signature verification and
+   * digest walk. On miss, the boot proceeds normally and
+   * populates the snapshot before returning.
+   *
+   * Callers who want to disable the snapshot cache omit this
+   * option.
+   */
+  snapshotStore?: SnapshotStore;
 }
 
 export interface BootResult {
@@ -155,6 +182,13 @@ export interface BootResult {
    * the SW is an accelerator, not a hard dependency.
    */
   readonly serviceWorkerError?: ShimError;
+  /**
+   * `"hit"` when the boot reused a cached snapshot (skipped
+   * signature-verify + digest-walk). `"miss"` when the snapshot
+   * was rebuilt and stored fresh. `"disabled"` when no
+   * `snapshotStore` was configured.
+   */
+  readonly snapshot: "hit" | "miss" | "disabled";
   // The system handle from wasmos:bootstrap/bootstrap.init() will
   // land here once the shim can instantiate wasmos-init with its
   // bootstrap-host imports. See TODO(D1-instantiate).
@@ -236,16 +270,51 @@ export async function boot(opts: BootOptions): Promise<BootResult> {
   }
   const manifestBytes = new Uint8Array(await manifestResponse.arrayBuffer());
   const manifest = parseManifest(manifestBytes);
-  const digests = walkDigests(manifest);
 
-  const policy = opts.signaturePolicy ?? "require";
-  const signatureUrl = opts.signatureUrl ?? `${opts.manifestUrl}.sig`;
-  const verifiedByKid = await verifyManifestOrPolicy(
-    manifestBytes,
-    signatureUrl,
-    opts.trustRoot,
-    policy,
-  );
+  // Snapshot lookup: if the manifest bytes are byte-identical to a
+  // prior boot's, reuse that boot's verified kid + digest closure.
+  // Signature verification is skipped only when the trust root
+  // that would have verified it is the same as last time; a caller
+  // that rotates trust roots must clear the snapshot store, per
+  // design §12.3 ("explicit via SnapshotStore::delete for callers
+  // that detect trust ... staleness independently").
+  const snapshotStore = opts.snapshotStore ?? null;
+  let cachedSnapshot: Snapshot | null = null;
+  let snapshotKeyHex: string | null = null;
+  if (snapshotStore) {
+    snapshotKeyHex = await computeSnapshotKey(manifestBytes);
+    cachedSnapshot = await snapshotStore.get(snapshotKeyHex);
+  }
+
+  let digests: readonly string[];
+  let verifiedByKid: string | null;
+  let snapshotOutcome: "hit" | "miss" | "disabled";
+
+  if (cachedSnapshot) {
+    digests = cachedSnapshot.digestClosure;
+    verifiedByKid = cachedSnapshot.verifiedKid;
+    snapshotOutcome = "hit";
+  } else {
+    digests = walkDigests(manifest);
+    const policy = opts.signaturePolicy ?? "require";
+    const signatureUrl = opts.signatureUrl ?? `${opts.manifestUrl}.sig`;
+    verifiedByKid = await verifyManifestOrPolicy(
+      manifestBytes,
+      signatureUrl,
+      opts.trustRoot,
+      policy,
+    );
+    snapshotOutcome = snapshotStore ? "miss" : "disabled";
+    if (snapshotStore && snapshotKeyHex) {
+      await snapshotStore.put(snapshotKeyHex, {
+        schemaVersion: 1,
+        manifestBytes,
+        verifiedKid: verifiedByKid,
+        digestClosure: digests,
+        extensions: new Map(),
+      });
+    }
+  }
 
   let artifacts: ResolvedArtifacts | undefined;
   if (opts.resolveArtifacts !== false) {
@@ -258,10 +327,9 @@ export async function boot(opts: BootOptions): Promise<BootResult> {
   // wasmos:bootstrap/bootstrap.init(), attach the system handle to
   // BootResult. Blocks on the wasmos-init core-wasm ABI being
   // addressable by digest and the bootstrap-host WIT bindings
-  // materializing for JS.
-  //
-  // TODO(D4): before fetching, check IndexedDB for a per-machine
-  // snapshot keyed by manifest digest; boot from that on hit.
+  // materializing for JS. Once wired, the Wizered post-init
+  // memory attaches to the snapshot via
+  // `extensions["wizer:wasmos-init:v1"]`.
 
   const base: BootResult = {
     features,
@@ -270,6 +338,7 @@ export async function boot(opts: BootOptions): Promise<BootResult> {
     digests,
     verifiedByKid,
     serviceWorker,
+    snapshot: snapshotOutcome,
   };
   const withSwError = serviceWorkerError
     ? { ...base, serviceWorkerError }

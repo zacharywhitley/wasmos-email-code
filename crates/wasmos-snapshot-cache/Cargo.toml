@@ -1,0 +1,27 @@
+[package]
+name = "wasmos-snapshot-cache"
+version = "0.1.0"
+edition = "2021"
+description = "Phase D4 (provision side) of the WasmOS delivery layer (ADR-0017). Per-machine snapshot cache keyed by manifest digest. Stores what the delivery layer computed (parsed manifest bytes, verified signer kid, digest closure) so repeat boots skip re-parse and re-verify. An extensions slot lets higher layers (ADR-0006 resolver output, Wizered wasmos-init memory) attach their own snapshot bytes without a schema bump."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+blake3 = "1"
+hex = "0.4"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"
