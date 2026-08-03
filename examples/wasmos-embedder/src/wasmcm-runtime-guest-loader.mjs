@@ -1,8 +1,55 @@
-// Node-lane loader for the RAW `wasmcm_runtime_guest.wasm` core module.
+// Browser-lane loader for the RAW `wasmcm_runtime_guest.wasm` core module.
+//
+// # README-shaped comment: what this scaffold does
+//
+// This is the browser-side entry point of the wit-js-bindgen /
+// runtime-guest pattern. It gives a browser page the ability to:
+//
+//   1. Fetch `wasmcm_runtime_guest.wasm` — a plain core-Wasm blob —
+//      over HTTP, and instantiate it via `WebAssembly.instantiate`.
+//   2. Bind two host-side WIT interfaces (`wasmos:host/transport@0.1.0`
+//      and `wasmos:host/embedder-callbacks@0.1.0`) using the closure
+//      pattern that wit-js-bindgen prescribes — jco is NOT used.
+//   3. Drive the runtime-guest's raw C-ABI exports
+//      (`wasmcm_parse_v2`, `wasmcm_register_host_provider`,
+//      `wasmcm_instantiate_with_imports_v2`, `wasmcm_call_export_v2`)
+//      to run any componentized workload against the browser page.
+//
+// # How to use
+//
+//   import { bootRuntimeGuestFromUrl } from
+//     "@tegmentum/wasmos-browser/wasmcm-runtime-guest-loader";
+//
+//   const boot = await bootRuntimeGuestFromUrl(
+//     new URL("./wasmcm_runtime_guest.wasm", import.meta.url).toString(),
+//   );
+//   const providerHandle = boot.driver.registerHostProvider(
+//     "wasip2:host/primitives@0.1.0", /* funcCount */ 3,
+//   );
+//   embedderCallbacks.registerRouter(providerHandle, (funcIdx, args) => {
+//     // Route inbound calls to your provider's implementation.
+//   });
+//   const componentHandle = boot.driver.parseComponent(componentBytes);
+//   const instanceHandle = boot.driver.instantiateWithImports(
+//     componentHandle,
+//     [{ interfaceName: "wasip2:host/primitives@0.1.0", providerHandle }],
+//   );
+//   const resultFrame = boot.driver.callExport(instanceHandle, "your-export", args);
+//
+// # Difference from the Node lane
+//
+// This file is derived line-for-line from
+// `examples/wasmos-embedder/src/wasmcm-runtime-guest-loader.mjs`. The
+// only substantive divergence is the raw-bytes loader at the top: the
+// Node lane reads from disk via `fs/promises.readFile`; here we fetch
+// via the browser `fetch` API. Everything after boot — transport,
+// embedder-callbacks, resource tables, raw-C-ABI driver — is
+// byte-identical to the Node lane. If you touch either lane, keep
+// them in sync.
 //
 // # Shape parity with existing lanes
 //
-// This is the Node analog of three existing loaders:
+// This is the browser analog of three existing loaders:
 //
 //   * JVM Endive/Chicory —
 //     `~/git/wasm-cm/adapters/endive/src/main/java/…/WasmcmRuntimeGuestLoader.java`
@@ -56,9 +103,15 @@
 // (sandwich.component.wasm, etc.) flows through the runtime-guest's
 // own parser + instantiator — no per-component transpile step.
 
-import { readFile } from "node:fs/promises";
+// No Node imports — browser fetch and WebAssembly globals only.
 import * as t from "./transport-impl.mjs";
 import * as cb from "./embedder-callbacks-impl.mjs";
+
+// Re-export the transport's host-side pre-registration helper so
+// consumers can register a WebAssembly.Module via the loader's public
+// surface without reaching into `transport-impl.mjs` directly. See
+// `preRegisterPrecompiledModules` below for the intended flow.
+export { hostRegisterPrecompiledModule } from "./transport-impl.mjs";
 
 // -----------------------------------------------------------------
 // Error / capability constants (kept in sync with
@@ -152,15 +205,58 @@ function writeErrDisc(mem, retPtr, bodyOffset, err) {
   writeErrorRecord(mem, retPtr + bodyOffset, tag, msg, trapSub);
 }
 
-// result<u64, error> at ret_ptr (24 bytes)
-function writeResultU64(mem, retPtr, fn) {
+// Canonical-ABI ret-area layout for `result<T, error>` puts the ok /
+// err payload at `align_up(1, align_of(max(T, error)))`. The host
+// `error` record is `{ u32 tag, u32 msg_ptr, u32 msg_len, u32 trap_sub }`
+// — align 4, size 16. So the payload offset is:
+//
+//   * u8/u16/u32/f32 result → align 4 → offset 4, total size 20.
+//   * u64/f64/handle result → align 8 → offset 8, total size 24.
+//
+// This split matters. A prior version of this loader wrote every
+// scalar-result at offset 8 via `writeResultU64`, which corrupted the
+// discriminant for `result<u{8,16,32}, error>` — wit-bindgen reads
+// them at offset 4, so the wide write bled into the discriminant slot
+// and narrow readers picked up Rust's uninitialized-memory poison
+// (0xc0c0c0c0). Splitting per-width keeps every ok payload where
+// wit-bindgen looks for it.
+
+function writeScalarResult(mem, retPtr, bodyOffset, writeFn, fn) {
   try {
     const value = fn();
     writeOkDisc(mem, retPtr);
-    mem.view().setBigUint64(retPtr + 8, BigInt.asUintN(64, value), true);
+    writeFn(mem, retPtr + bodyOffset, value);
   } catch (err) {
-    writeErrDisc(mem, retPtr, 8, err);
+    writeErrDisc(mem, retPtr, bodyOffset, err);
   }
+}
+
+/** `result<u32, error>` — payload aligned to 4, disc at offset 0, ok at offset 4. */
+function writeResultU32(mem, retPtr, fn) {
+  writeScalarResult(mem, retPtr, 4, (m, p, v) => {
+    m.view().setUint32(p, (typeof v === "bigint" ? Number(v & 0xffff_ffffn) : v) >>> 0, true);
+  }, fn);
+}
+
+/** `result<u64, error>` — payload aligned to 8, disc at offset 0, ok at offset 8. */
+function writeResultU64(mem, retPtr, fn) {
+  writeScalarResult(mem, retPtr, 8, (m, p, v) => {
+    m.view().setBigUint64(p, BigInt.asUintN(64, v), true);
+  }, fn);
+}
+
+/** `result<f32, error>` — payload aligned to 4, disc at offset 0, ok at offset 4. */
+function writeResultF32(mem, retPtr, fn) {
+  writeScalarResult(mem, retPtr, 4, (m, p, v) => {
+    m.view().setFloat32(p, v, true);
+  }, fn);
+}
+
+/** `result<f64, error>` — payload aligned to 8, disc at offset 0, ok at offset 8. */
+function writeResultF64(mem, retPtr, fn) {
+  writeScalarResult(mem, retPtr, 8, (m, p, v) => {
+    m.view().setFloat64(p, v, true);
+  }, fn);
 }
 
 // result<_, error> at ret_ptr (20 bytes) — used by release-* + memory-write
@@ -257,12 +353,50 @@ function makeResourceTable() {
 // -----------------------------------------------------------------
 
 /**
- * Load the raw wasmcm_runtime_guest.wasm blob from disk.
- * @param {string} path
+ * Fetch the raw wasmcm_runtime_guest.wasm blob from a URL.
+ * @param {string | URL} url
  * @returns {Promise<Uint8Array>}
  */
-export async function readRuntimeGuestBytes(path) {
-  return await readFile(path);
+export async function readRuntimeGuestBytes(url) {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(
+      `readRuntimeGuestBytes: HTTP ${res.status} ${res.statusText} for ${url}`,
+    );
+  }
+  const buf = await res.arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+/**
+ * Detect the ambient JSPI capability. Chrome 137+ / Node 26 default /
+ * Node 22 with `--experimental-wasm-jspi` all expose these globals.
+ * Sync-mode consumers don't touch either constructor, so a missing
+ * capability degrades gracefully — only explicit `{ jspi: true }`
+ * throws.
+ *
+ * @returns {boolean}
+ */
+export function jspiAvailable() {
+  return (
+    typeof WebAssembly !== "undefined" &&
+    typeof WebAssembly.Suspending === "function" &&
+    typeof WebAssembly.promising === "function"
+  );
+}
+
+/**
+ * One-shot convenience — fetch the raw runtime-guest bytes from `url`
+ * and then boot the guest. Returns the same bundle as
+ * `bootRuntimeGuest(rawBytes)`.
+ *
+ * @param {string | URL} url
+ * @param {{ jspi?: boolean | "auto" }} [options]
+ * @returns {Promise<Awaited<ReturnType<typeof bootRuntimeGuest>>>}
+ */
+export async function bootRuntimeGuestFromUrl(url, options = {}) {
+  const bytes = await readRuntimeGuestBytes(url);
+  return await bootRuntimeGuest(bytes, options);
 }
 
 /**
@@ -273,9 +407,56 @@ export async function readRuntimeGuestBytes(path) {
  *   { instance, memory, ex, driver }
  *
  * where `driver` carries the raw-C-ABI helpers the harness uses.
+ *
+ * # `options.jspi` — async host-call trampoline
+ *
+ * `wasmos:host/embedder-callbacks::host-call` is invoked synchronously
+ * from the runtime-guest wasm. Routers registered via
+ * `embedder-callbacks-impl::registerRouter` therefore cannot await
+ * Promise-returning host work (onnxruntime-web `session.run`, `fetch`,
+ * anything that hits a Web API) — a Promise return traps with
+ * "sync host-call binding cannot await" or "trying to suspend without
+ * WebAssembly.promising".
+ *
+ * When JSPI is available (Chrome 137+, Node 26 default, Node 22 with
+ * `--experimental-wasm-jspi`) the loader can wrap the host-call
+ * closure in `new WebAssembly.Suspending(...)` and the driver's
+ * export-invoking methods in `WebAssembly.promising(...)`. That lets
+ * a router return a Promise; JSPI suspends the wasm stack until the
+ * Promise settles, then resumes. The driver's `callExport` /
+ * `instantiateWithImports` return Promises in JSPI mode.
+ *
+ * Modes:
+ *  - `{ jspi: true }`  — force JSPI. Throws if the runtime lacks it.
+ *  - `{ jspi: "auto" }` — enable when detected, else sync.
+ *  - `{ jspi: false }` / omitted — sync mode. Default so existing
+ *    consumers don't break.
+ *
+ * @param {Uint8Array | ArrayBuffer | WebAssembly.Module} rawBytes
+ * @param {{ jspi?: boolean | "auto" }} [options]
  */
-export async function bootRuntimeGuest(rawBytes) {
-  const module = await WebAssembly.compile(rawBytes);
+export async function bootRuntimeGuest(rawBytes, options = {}) {
+  const jspiRequested = options.jspi;
+  const jspiCap = jspiAvailable();
+  let jspi;
+  if (jspiRequested === true) {
+    if (!jspiCap) {
+      throw new Error(
+        "bootRuntimeGuest: options.jspi=true but WebAssembly.Suspending / " +
+          "WebAssembly.promising are not available. Requires Chrome 137+, " +
+          "Node 26 default, or Node 22 with --experimental-wasm-jspi.",
+      );
+    }
+    jspi = true;
+  } else if (jspiRequested === "auto") {
+    jspi = jspiCap;
+  } else {
+    jspi = false;
+  }
+
+  const module = rawBytes instanceof WebAssembly.Module
+    ? rawBytes
+    : await WebAssembly.compile(rawBytes);
 
   const hostProviderTable = makeResourceTable();
   const runtimeInstanceTable = makeResourceTable();
@@ -383,6 +564,11 @@ export async function bootRuntimeGuest(rawBytes) {
     "host-func-type-size": (fh) => t.hostFuncTypeSize(fh) >>> 0,
     // host-call: func(fh: u64, args: list<u8>) -> result<list<u8>, error>
     // wire: (i64 fh, i32 args_ptr, i32 args_len, i32 ret_ptr) — ret 20B
+    //
+    // In JSPI mode this binding is overwritten below with a
+    // `WebAssembly.Suspending`-wrapped async variant so the guest can
+    // suspend while `t.hostCall` awaits the (now promising-wrapped) CM
+    // dispatch chain. See the JSPI branch after the transport table.
     "host-call": (fh, argsPtr, argsLen, retPtr) => {
       writeResultListU8(mem, retPtr, () => {
         const args = mem.readBytes(argsPtr, argsLen >>> 0);
@@ -397,6 +583,18 @@ export async function bootRuntimeGuest(rawBytes) {
         return t.hostCreateHostFunc(cbId, ty);
       });
     },
+    // Wall-27b two-tier dispatch sibling — same wire, but the mint
+    // routes the resulting callable through the promising-wrapped CM
+    // dispatch entry so JSPI stack-walk can suspend across an
+    // eventual Suspending host-call.
+    "host-create-host-func-suspending": (cbId, tyPtr, tyLen, retPtr) => {
+      writeResultU64(mem, retPtr, () => {
+        const ty = mem.readBytes(tyPtr, tyLen >>> 0);
+        return typeof t.hostCreateHostFuncSuspending === "function"
+          ? t.hostCreateHostFuncSuspending(cbId, ty)
+          : t.hostCreateHostFunc(cbId, ty);
+      });
+    },
     // host-memory-type-of: func(mh: u64) -> list<u8>
     // wire: (i64 mh, i32 ret_ptr) — ret area 8B (ptr+len)
     "host-memory-type-of": (mh, retPtr) => {
@@ -409,6 +607,7 @@ export async function bootRuntimeGuest(rawBytes) {
     },
     "host-memory-size-pages": (mh) => t.hostMemorySizePages(mh),
     "host-memory-grow": (mh, deltaPages, retPtr) => {
+      // returns `result<u64, error>` per transport.wit — u64 payload at offset 8.
       writeResultU64(mem, retPtr, () => t.hostMemoryGrow(mh, deltaPages));
     },
     // host-memory-read: func(mh: u64, offset: u64, length: u64) -> result<list<u8>, error>
@@ -430,33 +629,27 @@ export async function bootRuntimeGuest(rawBytes) {
     // or writes result<_, error> at ret_ptr, per the WIT signature.
     // For read: `func(mh: u64, offset: u64) -> result<uN, error>`;
     // for write: `func(mh: u64, offset: u64, v: uN) -> result<_, error>`.
+    // The u{8,16,32} reads all return `result<u32, error>` — payload at
+    // offset 4 (align 4), not offset 8 (align 8) like handle results.
     "host-memory-read-u8": (mh, offset, retPtr) => {
-      writeResultU64(mem, retPtr, () => BigInt(t.hostMemoryReadU8(mh, offset)));
+      writeResultU32(mem, retPtr, () => t.hostMemoryReadU8(mh, offset));
     },
     "host-memory-read-u16": (mh, offset, retPtr) => {
-      writeResultU64(mem, retPtr, () => BigInt(t.hostMemoryReadU16(mh, offset)));
+      writeResultU32(mem, retPtr, () => t.hostMemoryReadU16(mh, offset));
     },
     "host-memory-read-u32": (mh, offset, retPtr) => {
-      writeResultU64(mem, retPtr, () => BigInt(t.hostMemoryReadU32(mh, offset)));
+      writeResultU32(mem, retPtr, () => t.hostMemoryReadU32(mh, offset));
     },
     "host-memory-read-u64": (mh, offset, retPtr) => {
       writeResultU64(mem, retPtr, () => t.hostMemoryReadU64(mh, offset));
     },
     "host-memory-read-f32": (mh, offset, retPtr) => {
-      writeResultU64(mem, retPtr, () => {
-        const v = t.hostMemoryReadF32(mh, offset);
-        const ab = new ArrayBuffer(4);
-        new DataView(ab).setFloat32(0, v, true);
-        return BigInt(new DataView(ab).getUint32(0, true));
-      });
+      // `result<f32, error>` — payload at offset 4.
+      writeResultF32(mem, retPtr, () => t.hostMemoryReadF32(mh, offset));
     },
     "host-memory-read-f64": (mh, offset, retPtr) => {
-      writeResultU64(mem, retPtr, () => {
-        const v = t.hostMemoryReadF64(mh, offset);
-        const ab = new ArrayBuffer(8);
-        new DataView(ab).setFloat64(0, v, true);
-        return new DataView(ab).getBigUint64(0, true);
-      });
+      // `result<f64, error>` — payload at offset 8.
+      writeResultF64(mem, retPtr, () => t.hostMemoryReadF64(mh, offset));
     },
     "host-memory-write-u8": (mh, offset, v, retPtr) => {
       writeResultUnit(mem, retPtr, () => t.hostMemoryWriteU8(mh, offset, v & 0xff));
@@ -495,7 +688,8 @@ export async function bootRuntimeGuest(rawBytes) {
     },
     "host-table-size": (th) => t.hostTableSize(th) >>> 0,
     "host-table-grow": (th, delta, initTag, initLo, initHi, retPtr) => {
-      writeResultU64(mem, retPtr, () => BigInt(t.hostTableGrow(th, delta, initTag, initLo, initHi)));
+      // returns `result<u32, error>` per transport.wit — payload at offset 4.
+      writeResultU32(mem, retPtr, () => t.hostTableGrow(th, delta, initTag, initLo, initHi));
     },
     "host-table-get": (th, index, retPtr) => {
       writeResultListU8(mem, retPtr, () => t.hostTableGet(th, index));
@@ -524,18 +718,91 @@ export async function bootRuntimeGuest(rawBytes) {
     "host-release-global": (h, retPtr) => writeResultUnit(mem, retPtr, () => t.hostReleaseGlobal(h)),
   };
 
+  // --------- transport::host-call — JSPI override --------
+  //
+  // The synchronous binding installed on the transport table above
+  // decodes args, calls `t.hostCall` synchronously, and lowers the
+  // result into the ret area. In JSPI mode `t.hostCall` may return a
+  // `Promise<Uint8Array>` — because the shim minted by
+  // `hostCreateHostFunc` routes through the (now promising-wrapped)
+  // CM `dispatch-host-callback` and therefore returns a Promise. The
+  // sync writer would happily lower the Promise object itself, which
+  // is meaningless to the guest.
+  //
+  // Wrap the binding in `WebAssembly.Suspending(async …)` so the guest
+  // wasm frame suspends across the awaited chain, and the guest resumes
+  // once we've decoded the result frame and written it into memory. We
+  // snapshot `argsFrame` before the first await so it survives any
+  // guest-memory grows that may happen while suspended.
+  if (jspi) {
+    const hostCallAsync = async (fh, argsPtr, argsLen, retPtr) => {
+      let argsSnapshot;
+      try {
+        argsSnapshot = mem.readBytes(argsPtr, argsLen >>> 0);
+      } catch (err) {
+        writeErrDisc(mem, retPtr, 4, err);
+        return;
+      }
+      try {
+        const bytes = await t.hostCall(fh, argsSnapshot);
+        const src = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? 0);
+        // Copy into guest FIRST (may grow memory), then write disc +
+        // ptr/len using a fresh DataView.
+        const ptr = mem.copyIntoGuest(src, 1);
+        const dv = mem.view();
+        dv.setUint32(retPtr, 0, true);
+        dv.setUint32(retPtr + 4, ptr, true);
+        dv.setUint32(retPtr + 8, src.length, true);
+      } catch (err) {
+        writeErrDisc(mem, retPtr, 4, err);
+      }
+    };
+    transport["host-call"] = new WebAssembly.Suspending(hostCallAsync);
+  }
+
   // --------- wasmos:host/embedder-callbacks@0.1.0 --------
-  const embedderCallbacks = {
-    // host-call: func(provider: u32, func: u32, args: list<u8>)
-    //   -> result<list<u8>, string>
-    // wire: (i32 provider, i32 func, i32 args_ptr, i32 args_len, i32 ret_ptr) — 12B ret
-    "host-call": (providerHandle, funcIdx, argsPtr, argsLen, retPtr) => {
+  // host-call: func(provider: u32, func: u32, args: list<u8>)
+  //   -> result<list<u8>, string>
+  // wire: (i32 provider, i32 func, i32 args_ptr, i32 args_len, i32 ret_ptr) — 12B ret
+  //
+  // Sync mode: the router callable must return a Uint8Array synchronously.
+  // JSPI mode: the router callable may return a Uint8Array OR a
+  //   Promise<Uint8Array>; the Suspending wrapper turns any Promise into
+  //   a suspension on the wasm stack. The retPtr write happens AFTER the
+  //   Promise settles so we re-view guest memory then in case a nested
+  //   host operation grew it in the meantime.
+  const embedderCallbacks = {};
+  if (jspi) {
+    const hostCallAsync = async (providerHandle, funcIdx, argsPtr, argsLen, retPtr) => {
+      try {
+        const argBytes = mem.readBytes(argsPtr, argsLen >>> 0);
+        const value = await cb.hostCall(providerHandle >>> 0, funcIdx >>> 0, argBytes);
+        const src = value instanceof Uint8Array ? value : new Uint8Array(value ?? 0);
+        // Copy into guest FIRST (may grow memory), then write disc + ptr/len
+        // using a fresh DataView so the writes land in the current buffer.
+        const ptr = mem.copyIntoGuest(src, 1);
+        const dv = mem.view();
+        dv.setUint32(retPtr, 0, true);
+        dv.setUint32(retPtr + 4, ptr, true);
+        dv.setUint32(retPtr + 8, src.length, true);
+      } catch (err) {
+        const msgStr = (err && err.message) ? String(err.message) : String(err ?? "");
+        const [ptr, len] = mem.writeString(msgStr);
+        const dv = mem.view();
+        dv.setUint32(retPtr, 1, true);
+        dv.setUint32(retPtr + 4, ptr, true);
+        dv.setUint32(retPtr + 8, len, true);
+      }
+    };
+    embedderCallbacks["host-call"] = new WebAssembly.Suspending(hostCallAsync);
+  } else {
+    embedderCallbacks["host-call"] = (providerHandle, funcIdx, argsPtr, argsLen, retPtr) => {
       writeResultListU8OrString(mem, retPtr, () => {
         const argBytes = mem.readBytes(argsPtr, argsLen >>> 0);
         return cb.hostCall(providerHandle >>> 0, funcIdx >>> 0, argBytes);
       });
-    },
-  };
+    };
+  }
 
   // Filter to only the imports the module actually declares so we
   // don't ship dead bindings.
@@ -614,19 +881,23 @@ export async function bootRuntimeGuest(rawBytes) {
   const dispatchCallbackPostName =
     "cabi_post_wasmos:host/embedder-api@0.1.0#dispatch-host-callback";
   if (typeof ex[dispatchCallbackName] === "function") {
-    const rawFn = ex[dispatchCallbackName];
+    const rawDispatchExport = ex[dispatchCallbackName];
+    // In JSPI mode wrap the CM dispatch export in `WebAssembly.promising`
+    // so it gains its own suspender. Without this the intermediate
+    // wasm frame (Wasm B: `dispatch-host-callback`) has no suspender of
+    // its own, and any inner `Suspending`-triggered suspension in the
+    // eventual embedder-callbacks host-call trips "trying to suspend JS
+    // frames" — the un-promised wasm-B frame blocks JSPI's stack walk.
+    // Wrapping here makes Wasm B suspendable in its own right; the
+    // outermost `wasmcm_call_export_v2` promising wrap in the driver
+    // stays untouched.
+    const rawFn = jspi
+      ? WebAssembly.promising(rawDispatchExport)
+      : rawDispatchExport;
     const postFn = typeof ex[dispatchCallbackPostName] === "function"
       ? ex[dispatchCallbackPostName]
       : null;
-    t.registerDispatchHostCallback((callbackId, argsFrame) => {
-      const argsPtr = argsFrame.length === 0
-        ? 0
-        : mem.copyIntoGuest(argsFrame, 4);
-      const retPtr = rawFn(
-        BigInt.asUintN(64, callbackId),
-        argsPtr,
-        argsFrame.length,
-      ) >>> 0;
+    const decodeRet = (retPtr) => {
       try {
         const dv = new DataView(memory.buffer);
         const disc = dv.getUint32(retPtr, true);
@@ -651,7 +922,66 @@ export async function bootRuntimeGuest(rawBytes) {
       } finally {
         if (postFn && retPtr !== 0) postFn(retPtr);
       }
-    });
+    };
+    if (jspi) {
+      // Wall-27b two-tier dispatch. §15.9 (session 6+) established
+      // that a `WebAssembly.promising`-wrapped dispatch export makes
+      // scalar canon ops (counter's [context-get-0]) coerce their
+      // returns via `Number(promise) → NaN → 0` and trip wit-
+      // bindgen's `assert!(!state.is_null())`. But the memory-mode
+      // trampolines (canon-lower over an indirect shim like
+      // `wit-component:shim.indirect-wasi:random/random@0.2.3-get-
+      // random-bytes`) reach a Suspending-flagged inner host-call —
+      // and without a suspender on the intermediate wasm frame the
+      // suspend trips "trying to suspend JS frames".
+      //
+      // Solution: register BOTH dispatch entries. The transport's
+      // `hostCreateHostFunc` mints callables that use the sync
+      // entry (below); its sibling `hostCreateHostFuncSuspending`
+      // (added on the wall-27b landing) mints callables that use
+      // the promising-wrapped entry. The runtime-guest picks the
+      // right mint per trampoline.
+      t.registerDispatchHostCallback((callbackId, argsFrame) => {
+        const argsPtr = argsFrame.length === 0
+          ? 0
+          : mem.copyIntoGuest(argsFrame, 4);
+        const retPtr = rawDispatchExport(
+          BigInt.asUintN(64, callbackId),
+          argsPtr,
+          argsFrame.length,
+        ) >>> 0;
+        return decodeRet(retPtr);
+      });
+      if (typeof t.registerDispatchHostCallbackSuspending === "function") {
+        t.registerDispatchHostCallbackSuspending(async (callbackId, argsFrame) => {
+          const argsPtr = argsFrame.length === 0
+            ? 0
+            : mem.copyIntoGuest(argsFrame, 4);
+          // rawFn is `WebAssembly.promising(rawDispatchExport)` — the
+          // return is a Promise<i32 retPtr>; awaiting inside the
+          // async wrapper gives us the concrete retPtr before we
+          // decode against the guest memory.
+          const retPtr = (await rawFn(
+            BigInt.asUintN(64, callbackId),
+            argsPtr,
+            argsFrame.length,
+          )) >>> 0;
+          return decodeRet(retPtr);
+        });
+      }
+    } else {
+      t.registerDispatchHostCallback((callbackId, argsFrame) => {
+        const argsPtr = argsFrame.length === 0
+          ? 0
+          : mem.copyIntoGuest(argsFrame, 4);
+        const retPtr = rawFn(
+          BigInt.asUintN(64, callbackId),
+          argsPtr,
+          argsFrame.length,
+        ) >>> 0;
+        return decodeRet(retPtr);
+      });
+    }
   }
 
   return {
@@ -659,8 +989,167 @@ export async function bootRuntimeGuest(rawBytes) {
     instance,
     memory,
     ex,
-    driver: new RuntimeGuestDriver(ex, mem),
+    driver: new RuntimeGuestDriver(ex, mem, { jspi }),
   };
+}
+
+// -----------------------------------------------------------------
+// Manifest-driven pre-registration of build-time-compiled core modules.
+//
+// Solves the "Wasm code generation disallowed by embedder" wall on
+// hosts that ban dynamic Wasm compilation (Cloudflare Workers being the
+// motivating case). Companion to the `wasmcm-decompose` build-time
+// tool in wasm-cm: the decomposer emits a manifest listing every core
+// module the component embeds, keyed by SHA-256; the host bundler
+// build-time-compiles each sidecar into a `WebAssembly.Module`; and
+// this helper stitches the two together at boot.
+// -----------------------------------------------------------------
+
+/**
+ * Register every module in the manifest with the runtime-guest so
+ * subsequent `host-compile` requests short-circuit against a pre-
+ * compiled `WebAssembly.Module`.
+ *
+ * # v2 stripping (manifest.version === 2)
+ *
+ * A v2 manifest asks the caller to hand over the raw module bytes
+ * (`bytesByHash`) in addition to the pre-compiled
+ * `WebAssembly.Module`s. The bytes are what the runtime-guest uses
+ * inside `wasmcm_parse_v2` to reconstruct a v2-stripped component's
+ * removed `ModuleSection`s before parsing — without them the parser
+ * sees a component whose declared indices reference wire slots the
+ * stripped file no longer carries.
+ *
+ * If `manifest.version === 2` but `bytesByHash` is omitted, this
+ * helper throws: the v2 code path is guaranteed to fail on the first
+ * `parseComponent(strippedBytes)` call, and failing at pre-register
+ * time is much easier to trace.
+ *
+ * For a v1 manifest (or a v2 manifest where the caller genuinely
+ * does not intend to feed stripped bytes — e.g. reconstructed
+ * offline), `bytesByHash` may be omitted; the compile short-circuit
+ * still works via the hash-of-incoming-bytes lookup.
+ *
+ * @param {RuntimeGuestDriver} driver  the driver returned from `bootRuntimeGuest`
+ * @param {{ version?: number, core_modules: Array<{ hash: string, path: string }> }} manifest
+ *   the JSON emitted by `wasmcm-decompose` (already parsed).
+ * @param {Map<string, WebAssembly.Module> | Record<string, WebAssembly.Module>} modulesByHash
+ *   pre-compiled `WebAssembly.Module`s keyed by the hex hash from the
+ *   manifest. On Cloudflare Workers, each value comes from a build-
+ *   time `CompiledWasm` import; in browsers, `WebAssembly.compile` at
+ *   startup is fine (this helper is opt-in — the browser path is not
+ *   forced through it).
+ * @param {Map<string, Uint8Array | ArrayBuffer> | Record<string, Uint8Array | ArrayBuffer>} [bytesByHash]
+ *   optional raw module bytes (Data-rule import) keyed by hex hash.
+ *   Required when `manifest.version >= 2` so the runtime-guest can
+ *   reconstruct the stripped component at parse time.
+ *
+ * Idempotent per hash — the guest's registry uses replace-semantics.
+ * Missing modules throw before any partial registration happens (early
+ * fail is more debuggable than a mid-boot half-registered state).
+ *
+ * @returns {number} the number of modules registered.
+ */
+export function preRegisterPrecompiledModules(driver, manifest, modulesByHash, bytesByHash) {
+  if (!driver || typeof driver.provideprecompiledModule !== "function") {
+    throw new Error(
+      "preRegisterPrecompiledModules: expected a RuntimeGuestDriver — call " +
+        "bootRuntimeGuest(...) first and pass the returned `boot.driver`.",
+    );
+  }
+  if (!manifest || !Array.isArray(manifest.core_modules)) {
+    throw new Error(
+      "preRegisterPrecompiledModules: manifest is missing the `core_modules` array — " +
+        "did you pass a `wasmcm-decompose`-emitted manifest.json?",
+    );
+  }
+  // Bytes are required for v2. The version field may legitimately be
+  // absent on very old (pre-schema) manifests; treat missing/undefined
+  // as v1.
+  const manifestVersion = typeof manifest.version === "number" ? manifest.version : 1;
+  const bytesRequired = manifestVersion >= 2;
+  const bytesPath = bytesRequired
+    && typeof driver.provideprecompiledModuleWithBytes !== "function";
+  if (bytesRequired && bytesByHash === undefined) {
+    throw new Error(
+      "preRegisterPrecompiledModules: manifest.version >= 2 requires `bytesByHash` " +
+        "(raw module bytes per hash) so the runtime-guest can reconstruct the stripped " +
+        "component at parse time — pass the fourth argument.",
+    );
+  }
+  if (bytesPath) {
+    throw new Error(
+      "preRegisterPrecompiledModules: runtime-guest is missing the " +
+        "`wasmcm_provide_precompiled_module_with_bytes` export — rebuild the " +
+        "runtime-guest wasm against wasm-cm's post-Task-95 branch to run a v2 manifest.",
+    );
+  }
+  const lookupModule = (hash) => {
+    if (modulesByHash instanceof Map) return modulesByHash.get(hash);
+    if (modulesByHash && typeof modulesByHash === "object") return modulesByHash[hash];
+    return undefined;
+  };
+  const lookupBytes = (hash) => {
+    if (!bytesByHash) return undefined;
+    if (bytesByHash instanceof Map) return bytesByHash.get(hash);
+    if (typeof bytesByHash === "object") return bytesByHash[hash];
+    return undefined;
+  };
+  // Fail-fast pass so we don't half-register the manifest before
+  // discovering a missing module.
+  for (const entry of manifest.core_modules) {
+    if (typeof entry.hash !== "string" || entry.hash.length !== 64) {
+      throw new Error(
+        `preRegisterPrecompiledModules: manifest entry has invalid hash '${entry.hash}' ` +
+          "(expected 64-char hex-encoded SHA-256)",
+      );
+    }
+    if (!(lookupModule(entry.hash) instanceof WebAssembly.Module)) {
+      throw new Error(
+        `preRegisterPrecompiledModules: no WebAssembly.Module supplied for ` +
+          `manifest hash ${entry.hash} (${entry.path ?? "unknown path"})`,
+      );
+    }
+    if (bytesRequired) {
+      const raw = lookupBytes(entry.hash);
+      if (!(raw instanceof Uint8Array) && !(raw instanceof ArrayBuffer)) {
+        throw new Error(
+          `preRegisterPrecompiledModules: manifest.version=${manifestVersion} needs raw ` +
+            `bytes for hash ${entry.hash} but bytesByHash[hash] is missing or of wrong ` +
+            "type (expected Uint8Array or ArrayBuffer).",
+        );
+      }
+    }
+  }
+  let count = 0;
+  for (const entry of manifest.core_modules) {
+    const module = lookupModule(entry.hash);
+    const hostHandle = t.hostRegisterPrecompiledModule(module);
+    if (bytesRequired) {
+      const raw = lookupBytes(entry.hash);
+      const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+      driver.provideprecompiledModuleWithBytes(hexToBytes(entry.hash), bytes, hostHandle);
+    } else {
+      driver.provideprecompiledModule(hexToBytes(entry.hash), hostHandle);
+    }
+    count += 1;
+  }
+  return count;
+}
+
+function hexToBytes(hex) {
+  if (typeof hex !== "string" || hex.length % 2 !== 0) {
+    throw new Error(`hexToBytes: expected even-length hex, got ${hex}`);
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    const byte = parseInt(hex.substr(i * 2, 2), 16);
+    if (Number.isNaN(byte)) {
+      throw new Error(`hexToBytes: bad hex nibble at offset ${i * 2}`);
+    }
+    out[i] = byte;
+  }
+  return out;
 }
 
 // -----------------------------------------------------------------
@@ -683,7 +1172,7 @@ export class RuntimeGuestError extends Error {
 }
 
 class RuntimeGuestDriver {
-  constructor(ex, mem) {
+  constructor(ex, mem, { jspi = false } = {}) {
     const need = [
       "wasmcm_alloc",
       "wasmcm_free",
@@ -700,6 +1189,23 @@ class RuntimeGuestDriver {
     }
     this.ex = ex;
     this.mem = mem;
+    this.jspi = jspi;
+    // In JSPI mode, the two entry exports that may re-enter the host
+    // (through embedder-callbacks::host-call) get wrapped in
+    // `WebAssembly.promising`. Everything else on the raw C-ABI is
+    // pure guest work — no host round-trip — so we leave those alone.
+    // Callers who invoke `callExport` or `instantiateWithImports` on
+    // a JSPI driver receive a Promise; sync-mode callers see the
+    // pre-JSPI sync return unchanged.
+    if (jspi) {
+      this._callExportRaw = WebAssembly.promising(ex.wasmcm_call_export_v2);
+      this._instantiateWithImportsRaw = WebAssembly.promising(
+        ex.wasmcm_instantiate_with_imports_v2,
+      );
+    } else {
+      this._callExportRaw = ex.wasmcm_call_export_v2;
+      this._instantiateWithImportsRaw = ex.wasmcm_instantiate_with_imports_v2;
+    }
   }
 
   alloc(size, align = 4) {
@@ -729,19 +1235,71 @@ class RuntimeGuestDriver {
     throw new RuntimeGuestError(site, tag, message, trapSub);
   }
 
+  /**
+   * Parse a raw component `.wasm` blob and register it with the
+   * runtime-guest. Returns an opaque component handle for use with
+   * {@link RuntimeGuestDriver#instantiateWithImports}.
+   *
+   * Auto-adapts to the runtime-guest's 64 KiB dispatch-scratch cap
+   * (see `wasm-cm/crates/wasmcm-runtime-guest/src/allocator.rs`
+   * `DISPATCH_STACK_BYTES`). The fast path — `wasmcm_alloc` — is a
+   * LIFO bump allocator sized for the small argument frames the WIT
+   * ABI passes back and forth. `cargo component build`-produced
+   * workloads are hundreds of KB, so any real component blows through
+   * the cap. When it does, `wasmcm_alloc` returns 0; we detect that
+   * and fall back to `cabi_realloc` (the wit-bindgen-installed Rust
+   * global allocator, which grows guest memory without a fixed cap).
+   * `wasmcm_parse_v2` reads the bytes via `core::slice::from_raw_parts`
+   * and does not care which allocator produced the pointer.
+   *
+   * @param {Uint8Array | ArrayBuffer} bytes  raw component `.wasm` blob
+   * @returns {number} component handle
+   */
   parseComponent(bytes) {
     const src = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    const bytesPtr = this.alloc(Math.max(src.length, 1), 1);
+    // Try dispatch-scratch first — cheap, LIFO, no memory growth. Any
+    // non-trivial cargo-component-produced workload trips the 64 KiB
+    // cap, in which case wasmcm_alloc returns 0 and we fall back to
+    // the cabi_realloc-backed heap. The 16 B err slot always fits.
+    let bytesPtr = src.length === 0
+      ? 0
+      : this.ex.wasmcm_alloc(src.length >>> 0, 1) >>> 0;
+    let usedCabiRealloc = false;
+    if (bytesPtr === 0 && src.length > 0) {
+      const cabiRealloc = this.ex.cabi_realloc;
+      if (typeof cabiRealloc !== "function") {
+        throw new Error(
+          `RuntimeGuestDriver.parseComponent: component is ${src.length} B ` +
+            "which exceeds the runtime-guest dispatch-scratch cap (64 KiB), " +
+            "and the runtime-guest exposes no cabi_realloc export to fall back on",
+        );
+      }
+      bytesPtr = cabiRealloc(0, 0, 1, src.length) >>> 0;
+      if (bytesPtr === 0) {
+        throw new Error(
+          `RuntimeGuestDriver.parseComponent: cabi_realloc failed to allocate ${src.length} B ` +
+            "for component bytes",
+        );
+      }
+      usedCabiRealloc = true;
+    }
     const errPtr = this.alloc(16, 4);
     try {
-      new Uint8Array(this.mem.memory.buffer, bytesPtr, src.length).set(src);
+      if (src.length > 0) {
+        new Uint8Array(this.mem.memory.buffer, bytesPtr, src.length).set(src);
+      }
       new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
       const handle = this.ex.wasmcm_parse_v2(bytesPtr, src.length, errPtr) >>> 0;
       if (handle === 0) this.#checkErr(errPtr, "wasmcm_parse_v2");
       return handle;
     } finally {
       this.free(errPtr, 16);
-      this.free(bytesPtr, src.length);
+      if (usedCabiRealloc) {
+        // cabi_realloc frees when `new_size` is zero.
+        this.ex.cabi_realloc(bytesPtr, src.length, 1, 0);
+      } else if (src.length > 0) {
+        this.free(bytesPtr, src.length);
+      }
     }
   }
 
@@ -769,16 +1327,27 @@ class RuntimeGuestDriver {
   /**
    * Drive wasmcm_instantiate_with_imports_v2.
    *
+   * In JSPI mode returns a Promise (the underlying export is wrapped in
+   * `WebAssembly.promising` so any host-call reached during
+   * instantiation can suspend on a Promise-returning router). In sync
+   * mode returns the handle directly, unchanged from pre-JSPI callers.
+   *
    * @param {number} componentHandle
    * @param {Array<{interfaceName: string, providerHandle: number}>} imports
+   * @returns {number | Promise<number>}
    */
   instantiateWithImports(componentHandle, imports) {
+    if (this.jspi) return this.#instantiateWithImportsAsync(componentHandle, imports);
+    return this.#instantiateWithImportsSync(componentHandle, imports);
+  }
+
+  #instantiateWithImportsSync(componentHandle, imports) {
     if (imports.length === 0) {
       // Fast path — no imports frame allocation.
       const errPtr = this.alloc(16, 4);
       try {
         new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
-        const h = this.ex.wasmcm_instantiate_with_imports_v2(
+        const h = this._instantiateWithImportsRaw(
           componentHandle >>> 0, 0, 0, errPtr,
         ) >>> 0;
         if (h === 0) this.#checkErr(errPtr, "wasmcm_instantiate_with_imports_v2");
@@ -809,7 +1378,7 @@ class RuntimeGuestDriver {
         dv2.setUint32(rowBase + 8, providerHandle >>> 0, true);
       }
       new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
-      const h = this.ex.wasmcm_instantiate_with_imports_v2(
+      const h = this._instantiateWithImportsRaw(
         componentHandle >>> 0,
         framePtr,
         frameLen,
@@ -827,12 +1396,243 @@ class RuntimeGuestDriver {
     }
   }
 
+  async #instantiateWithImportsAsync(componentHandle, imports) {
+    if (imports.length === 0) {
+      const errPtr = this.alloc(16, 4);
+      try {
+        new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+        const raw = await this._instantiateWithImportsRaw(
+          componentHandle >>> 0, 0, 0, errPtr,
+        );
+        const h = raw >>> 0;
+        if (h === 0) this.#checkErr(errPtr, "wasmcm_instantiate_with_imports_v2");
+        return h;
+      } finally {
+        this.free(errPtr, 16);
+      }
+    }
+    const namesAllocated = [];
+    const frameLen = 4 + 12 * imports.length;
+    const framePtr = this.alloc(frameLen, 4);
+    const errPtr = this.alloc(16, 4);
+    try {
+      const dv = new DataView(this.mem.memory.buffer);
+      dv.setUint32(framePtr, imports.length, true);
+      for (let i = 0; i < imports.length; i++) {
+        const { interfaceName, providerHandle } = imports[i];
+        const nameBytes = new TextEncoder().encode(interfaceName);
+        const np = this.alloc(Math.max(nameBytes.length, 1), 1);
+        namesAllocated.push([np, nameBytes.length]);
+        new Uint8Array(this.mem.memory.buffer, np, nameBytes.length).set(nameBytes);
+        const rowBase = framePtr + 4 + i * 12;
+        const dv2 = new DataView(this.mem.memory.buffer);
+        dv2.setUint32(rowBase, np, true);
+        dv2.setUint32(rowBase + 4, nameBytes.length, true);
+        dv2.setUint32(rowBase + 8, providerHandle >>> 0, true);
+      }
+      new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+      const raw = await this._instantiateWithImportsRaw(
+        componentHandle >>> 0,
+        framePtr,
+        frameLen,
+        errPtr,
+      );
+      const h = raw >>> 0;
+      if (h === 0) this.#checkErr(errPtr, "wasmcm_instantiate_with_imports_v2");
+      return h;
+    } finally {
+      this.free(errPtr, 16);
+      for (let j = namesAllocated.length - 1; j >= 0; j--) {
+        const [np, nl] = namesAllocated[j];
+        this.free(np, nl);
+      }
+      this.free(framePtr, frameLen);
+    }
+  }
+
+  /**
+   * Register a pre-compiled `WebAssembly.Module` with the runtime-guest
+   * keyed by content SHA-256, satisfying future `host-compile` calls
+   * for those exact bytes without ever routing through the
+   * (potentially banned) `new WebAssembly.Module` primitive.
+   *
+   * Companion to the `wasmcm-decompose` build-time tool in wasm-cm:
+   * the decomposer emits sidecar `.wasm` files keyed by SHA-256 + a
+   * manifest; the host bundler compiles each sidecar to a
+   * `WebAssembly.Module` at build time (e.g. Cloudflare Workers'
+   * `CompiledWasm` rule) and hands each one here at boot.
+   *
+   * Order matters: pre-register every module in the manifest BEFORE
+   * calling `instantiateWithImports` on any component that would
+   * embed them. Registration is a one-liner in the JS harness:
+   *
+   * ```js
+   * import * as t from "./transport-impl.mjs";
+   * for (const entry of manifest.core_modules) {
+   *   const module = precompiledModulesByHash.get(entry.hash);
+   *   const hostHandle = t.hostRegisterPrecompiledModule(module);
+   *   driver.provideprecompiledModule(hexToBytes(entry.hash), hostHandle);
+   * }
+   * ```
+   *
+   * The runtime-guest returns `1` on success. Any error routes through
+   * the standard err-slot protocol and surfaces as `RuntimeGuestError`.
+   *
+   * @param {Uint8Array} hash            32-byte SHA-256 digest
+   * @param {bigint | number} hostModuleHandle  opaque host module handle
+   *   returned by `hostRegisterPrecompiledModule` (or any other host
+   *   route that stashes a `WebAssembly.Module` in the transport's
+   *   handle table).
+   */
+  provideprecompiledModule(hash, hostModuleHandle) {
+    if (!(hash instanceof Uint8Array)) {
+      throw new Error(
+        "RuntimeGuestDriver.provideprecompiledModule: hash must be a Uint8Array",
+      );
+    }
+    if (hash.length !== 32) {
+      throw new Error(
+        `RuntimeGuestDriver.provideprecompiledModule: hash length ${hash.length} != 32 (SHA-256)`,
+      );
+    }
+    if (typeof this.ex.wasmcm_provide_precompiled_module !== "function") {
+      throw new Error(
+        "RuntimeGuestDriver.provideprecompiledModule: guest binary is missing " +
+          "the `wasmcm_provide_precompiled_module` export — rebuild the " +
+          "runtime-guest wasm against wasm-cm's decompose branch (post-Task-92)",
+      );
+    }
+    const handleBig = typeof hostModuleHandle === "bigint"
+      ? hostModuleHandle
+      : BigInt(hostModuleHandle);
+    const hashPtr = this.alloc(32, 1);
+    const errPtr = this.alloc(16, 4);
+    try {
+      new Uint8Array(this.mem.memory.buffer, hashPtr, 32).set(hash);
+      new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+      const rc = this.ex.wasmcm_provide_precompiled_module(
+        hashPtr,
+        32,
+        handleBig,
+        errPtr,
+      ) >>> 0;
+      if (rc !== 1) this.#checkErr(errPtr, "wasmcm_provide_precompiled_module");
+    } finally {
+      this.free(errPtr, 16);
+      this.free(hashPtr, 32);
+    }
+  }
+
+  /**
+   * Companion to {@link RuntimeGuestDriver#provideprecompiledModule}
+   * that ALSO hands the runtime-guest the module's raw bytes.
+   *
+   * A v2-stripped component (produced by `wasmcm-decompose` post-Task-94)
+   * removes each top-level `ModuleSection` from the wire; only the
+   * SHA-256 hashes survive, in the file's leading `wasmcm-decomposed-v1`
+   * custom section. `wasmcm_parse_v2` reconstructs the original
+   * component by splicing the pre-registered bytes back into those
+   * removed slots. That reconstruction path needs the bytes here —
+   * the compile-shortcut alone (just the handle) is not enough.
+   *
+   * @param {Uint8Array} hash            32-byte SHA-256 digest
+   * @param {Uint8Array} bytes           raw core-module bytes
+   * @param {bigint | number} hostModuleHandle  opaque host module handle
+   *   as documented on {@link RuntimeGuestDriver#provideprecompiledModule}.
+   */
+  provideprecompiledModuleWithBytes(hash, bytes, hostModuleHandle) {
+    if (!(hash instanceof Uint8Array)) {
+      throw new Error(
+        "RuntimeGuestDriver.provideprecompiledModuleWithBytes: hash must be a Uint8Array",
+      );
+    }
+    if (hash.length !== 32) {
+      throw new Error(
+        `RuntimeGuestDriver.provideprecompiledModuleWithBytes: hash length ${hash.length} != 32 (SHA-256)`,
+      );
+    }
+    if (!(bytes instanceof Uint8Array)) {
+      throw new Error(
+        "RuntimeGuestDriver.provideprecompiledModuleWithBytes: bytes must be a Uint8Array",
+      );
+    }
+    if (typeof this.ex.wasmcm_provide_precompiled_module_with_bytes !== "function") {
+      throw new Error(
+        "RuntimeGuestDriver.provideprecompiledModuleWithBytes: guest binary is missing " +
+          "the `wasmcm_provide_precompiled_module_with_bytes` export — rebuild the " +
+          "runtime-guest wasm against wasm-cm's post-Task-95 branch to run a v2 manifest.",
+      );
+    }
+    const handleBig = typeof hostModuleHandle === "bigint"
+      ? hostModuleHandle
+      : BigInt(hostModuleHandle);
+    // Allocate hash, bytes, and err slots on the runtime-guest's
+    // dispatch stack. The bytes buffer is the large one — the LIFO
+    // free order is reversed at the end so nested alloc/free pairs
+    // unwind cleanly.
+    const hashPtr = this.alloc(32, 1);
+    // The dispatch-scratch stack is 64 KiB, and any nontrivial
+    // core module is bigger than that (form-recovery's is ~430 KiB).
+    // Route bytes through `cabi_realloc` — the same fallback
+    // `parseComponent` uses.
+    let bytesPtr = 0;
+    if (bytes.length > 0) {
+      bytesPtr = this.alloc(bytes.length, 4);
+      if (bytesPtr === 0) {
+        bytesPtr = this.mem.realloc(0, 0, 4, bytes.length) >>> 0;
+      }
+      new Uint8Array(this.mem.memory.buffer, bytesPtr, bytes.length).set(bytes);
+    }
+    const errPtr = this.alloc(16, 4);
+    try {
+      new Uint8Array(this.mem.memory.buffer, hashPtr, 32).set(hash);
+      new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+      const rc = this.ex.wasmcm_provide_precompiled_module_with_bytes(
+        hashPtr,
+        32,
+        bytesPtr,
+        bytes.length >>> 0,
+        handleBig,
+        errPtr,
+      ) >>> 0;
+      if (rc !== 1) this.#checkErr(errPtr, "wasmcm_provide_precompiled_module_with_bytes");
+    } finally {
+      this.free(errPtr, 16);
+      // Only free the dispatch-scratch-owned bytes buffer. If it came
+      // from cabi_realloc (fallback path), the guest now owns the
+      // buffer via its Arc<[u8]> copy inside `insert_with_bytes` — but
+      // the wasm-side realloc slot is unreclaimed by the wasm-side
+      // allocator. Leaking it is a one-time-per-hash cost the guest
+      // recycles when the isolate is torn down; freeing it via
+      // `cabi_realloc(ptr, size, align, 0)` would be sound if the
+      // wit-bindgen allocator supports zero-new-size shrink. The
+      // dispatch-scratch path DOES need an explicit free so the LIFO
+      // invariant holds for subsequent allocs in this session.
+      if (bytesPtr !== 0 && bytes.length <= 65536) {
+        this.free(bytesPtr, bytes.length);
+      }
+      this.free(hashPtr, 32);
+    }
+  }
+
   /**
    * Drive wasmcm_call_export_v2.
    *
-   * @returns {Uint8Array} the raw result frame bytes (or empty)
+   * In JSPI mode returns a Promise<Uint8Array>. The underlying export
+   * is wrapped in `WebAssembly.promising` so a Suspending-wrapped
+   * embedder-callbacks router can await async host work (ort-web
+   * `session.run`, `fetch`, anything Promise-returning) mid-call and
+   * resume the wasm stack once it settles. Sync mode returns the frame
+   * directly, unchanged from pre-JSPI callers.
+   *
+   * @returns {Uint8Array | Promise<Uint8Array>} the raw result frame bytes (or empty)
    */
   callExport(instanceHandle, name, argFrame) {
+    if (this.jspi) return this.#callExportAsync(instanceHandle, name, argFrame);
+    return this.#callExportSync(instanceHandle, name, argFrame);
+  }
+
+  #callExportSync(instanceHandle, name, argFrame) {
     const args = argFrame instanceof Uint8Array ? argFrame : new Uint8Array(argFrame ?? 0);
     const nameBytes = new TextEncoder().encode(name);
     const namePtr = this.alloc(Math.max(nameBytes.length, 1), 1);
@@ -844,7 +1644,7 @@ class RuntimeGuestDriver {
         new Uint8Array(this.mem.memory.buffer, argsPtr, args.length).set(args);
       }
       new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
-      const resultPtr = this.ex.wasmcm_call_export_v2(
+      const resultPtr = this._callExportRaw(
         instanceHandle >>> 0,
         namePtr,
         nameBytes.length,
@@ -856,6 +1656,43 @@ class RuntimeGuestDriver {
       // codec returns 0 for a genuinely-empty result frame.
       this.#checkErr(errPtr, "wasmcm_call_export_v2");
       if (resultPtr === 0) return new Uint8Array(0);
+      const dv = new DataView(this.mem.memory.buffer);
+      const totalBytes = dv.getUint32(resultPtr, true);
+      const out = new Uint8Array(this.mem.memory.buffer, resultPtr, totalBytes).slice();
+      this.free(resultPtr, totalBytes);
+      return out;
+    } finally {
+      this.free(errPtr, 16);
+      if (argsPtr !== 0) this.free(argsPtr, args.length);
+      this.free(namePtr, nameBytes.length);
+    }
+  }
+
+  async #callExportAsync(instanceHandle, name, argFrame) {
+    const args = argFrame instanceof Uint8Array ? argFrame : new Uint8Array(argFrame ?? 0);
+    const nameBytes = new TextEncoder().encode(name);
+    const namePtr = this.alloc(Math.max(nameBytes.length, 1), 1);
+    const argsPtr = args.length > 0 ? this.alloc(args.length, 4) : 0;
+    const errPtr = this.alloc(16, 4);
+    try {
+      new Uint8Array(this.mem.memory.buffer, namePtr, nameBytes.length).set(nameBytes);
+      if (argsPtr !== 0) {
+        new Uint8Array(this.mem.memory.buffer, argsPtr, args.length).set(args);
+      }
+      new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+      const raw = await this._callExportRaw(
+        instanceHandle >>> 0,
+        namePtr,
+        nameBytes.length,
+        argsPtr,
+        args.length,
+        errPtr,
+      );
+      const resultPtr = raw >>> 0;
+      this.#checkErr(errPtr, "wasmcm_call_export_v2");
+      if (resultPtr === 0) return new Uint8Array(0);
+      // Refresh DataView post-await: any host-side allocation performed
+      // while the wasm stack was suspended may have grown guest memory.
       const dv = new DataView(this.mem.memory.buffer);
       const totalBytes = dv.getUint32(resultPtr, true);
       const out = new Uint8Array(this.mem.memory.buffer, resultPtr, totalBytes).slice();

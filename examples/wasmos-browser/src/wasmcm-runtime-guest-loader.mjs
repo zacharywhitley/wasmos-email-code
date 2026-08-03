@@ -583,6 +583,18 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
         return t.hostCreateHostFunc(cbId, ty);
       });
     },
+    // Wall-27b two-tier dispatch sibling — same wire, but the mint
+    // routes the resulting callable through the promising-wrapped CM
+    // dispatch entry so JSPI stack-walk can suspend across an
+    // eventual Suspending host-call.
+    "host-create-host-func-suspending": (cbId, tyPtr, tyLen, retPtr) => {
+      writeResultU64(mem, retPtr, () => {
+        const ty = mem.readBytes(tyPtr, tyLen >>> 0);
+        return typeof t.hostCreateHostFuncSuspending === "function"
+          ? t.hostCreateHostFuncSuspending(cbId, ty)
+          : t.hostCreateHostFunc(cbId, ty);
+      });
+    },
     // host-memory-type-of: func(mh: u64) -> list<u8>
     // wire: (i64 mh, i32 ret_ptr) — ret area 8B (ptr+len)
     "host-memory-type-of": (mh, retPtr) => {
@@ -912,17 +924,23 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
       }
     };
     if (jspi) {
-      // §15.9 wall (session 6+): the promising wrap on rawFn makes the
-      // return a Promise, which for the counter's [context-get-0]
-      // sync-i32 import coerces via `Number(promise)` → NaN → 0 and
-      // trips wit-bindgen's `assert!(!state.is_null())`. Use the raw
-      // (non-promising) sync export so scalar canon ops return
-      // sync values that wasm can coerce to i32 correctly. Ops that
-      // legitimately need to suspend (embedder-callbacks host-call,
-      // future.read blocking) still get the promising wrap via
-      // `embedderCallbacks["host-call"] = new WebAssembly.Suspending(...)`
-      // set up earlier in this loader; they don't route through
-      // dispatch-host-callback.
+      // Wall-27b two-tier dispatch. §15.9 (session 6+) established
+      // that a `WebAssembly.promising`-wrapped dispatch export makes
+      // scalar canon ops (counter's [context-get-0]) coerce their
+      // returns via `Number(promise) → NaN → 0` and trip wit-
+      // bindgen's `assert!(!state.is_null())`. But the memory-mode
+      // trampolines (canon-lower over an indirect shim like
+      // `wit-component:shim.indirect-wasi:random/random@0.2.3-get-
+      // random-bytes`) reach a Suspending-flagged inner host-call —
+      // and without a suspender on the intermediate wasm frame the
+      // suspend trips "trying to suspend JS frames".
+      //
+      // Solution: register BOTH dispatch entries. The transport's
+      // `hostCreateHostFunc` mints callables that use the sync
+      // entry (below); its sibling `hostCreateHostFuncSuspending`
+      // (added on the wall-27b landing) mints callables that use
+      // the promising-wrapped entry. The runtime-guest picks the
+      // right mint per trampoline.
       t.registerDispatchHostCallback((callbackId, argsFrame) => {
         const argsPtr = argsFrame.length === 0
           ? 0
@@ -934,6 +952,23 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
         ) >>> 0;
         return decodeRet(retPtr);
       });
+      if (typeof t.registerDispatchHostCallbackSuspending === "function") {
+        t.registerDispatchHostCallbackSuspending(async (callbackId, argsFrame) => {
+          const argsPtr = argsFrame.length === 0
+            ? 0
+            : mem.copyIntoGuest(argsFrame, 4);
+          // rawFn is `WebAssembly.promising(rawDispatchExport)` — the
+          // return is a Promise<i32 retPtr>; awaiting inside the
+          // async wrapper gives us the concrete retPtr before we
+          // decode against the guest memory.
+          const retPtr = (await rawFn(
+            BigInt.asUintN(64, callbackId),
+            argsPtr,
+            argsFrame.length,
+          )) >>> 0;
+          return decodeRet(retPtr);
+        });
+      }
     } else {
       t.registerDispatchHostCallback((callbackId, argsFrame) => {
         const argsPtr = argsFrame.length === 0

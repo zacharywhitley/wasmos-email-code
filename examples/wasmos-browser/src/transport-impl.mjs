@@ -844,7 +844,43 @@ export function registerDispatchHostCallback(fn) {
   dispatchHostCallbackCm = fn;
 }
 
+// Wall-27b two-tier dispatch: suspending variant. The loader wires
+// this to a `WebAssembly.promising`-wrapped dispatch entry so a wasm
+// frame reaching a Suspending-flagged host-call can yield. The sync
+// variant above stays untouched — scalar canon ops
+// (`[context-get-0]`, canon-resource trampolines) coerce their sync
+// i32 returns correctly through the sync export.
+let dispatchHostCallbackCmSuspending = null;
+export function registerDispatchHostCallbackSuspending(fn) {
+  if (typeof fn !== "function") {
+    throw new Error(
+      "registerDispatchHostCallbackSuspending: expected the " +
+        "WebAssembly.promising-wrapped dispatch-host-callback closure",
+    );
+  }
+  dispatchHostCallbackCmSuspending = fn;
+}
+
 function invokeViaCmDispatch(callbackId, argsFrame, paramTags, resultTags) {
+  return invokeViaCmDispatchInner(
+    dispatchHostCallbackCm,
+    callbackId,
+    argsFrame,
+    paramTags,
+    resultTags,
+  );
+}
+
+function invokeViaCmDispatchSuspending(callbackId, argsFrame, paramTags, resultTags) {
+  // Fall back to the sync entry when the loader has not registered a
+  // suspending variant (non-JSPI hosts, or embedders that ship a
+  // single dispatch channel). Behaviour is equivalent because the
+  // wasm frame doesn't yield in the first place.
+  const fn = dispatchHostCallbackCmSuspending ?? dispatchHostCallbackCm;
+  return invokeViaCmDispatchInner(fn, callbackId, argsFrame, paramTags, resultTags);
+}
+
+function invokeViaCmDispatchInner(fn, callbackId, argsFrame, paramTags, resultTags) {
   // The loader's Canonical-ABI wrapper surfaces the WIT `error`
   // record on `.payload` (best-effort). Normalise to a legible Error
   // carrying `code` + `message`.
@@ -870,10 +906,7 @@ function invokeViaCmDispatch(callbackId, argsFrame, paramTags, resultTags) {
   };
   let resultBytes;
   try {
-    resultBytes = dispatchHostCallbackCm(
-      BigInt.asUintN(64, callbackId),
-      argsFrame,
-    );
+    resultBytes = fn(BigInt.asUintN(64, callbackId), argsFrame);
   } catch (e) {
     throw wrapDispatchError(e);
   }
@@ -961,6 +994,22 @@ function invokeViaRawDispatch(callbackId, argsFrame, resultTags) {
 }
 
 export function hostCreateHostFunc(callbackId, ty) {
+  return createHostFuncCommon(callbackId, ty, /* suspending: */ false);
+}
+
+// Wall-27b two-tier dispatch: suspending sibling of
+// `hostCreateHostFunc`. The synthesised `callable` routes through the
+// promising-wrapped dispatch entry so a wasm caller reaching the
+// callback body can yield across a Suspending-flagged inner host-call
+// (transport::host-call, future.read, stream.read). Sync canon ops
+// (`[context-get-0]`, canon-resource trampolines) stay on
+// `hostCreateHostFunc` so their scalar returns coerce to i32
+// correctly (see loader's §15.9 note).
+export function hostCreateHostFuncSuspending(callbackId, ty) {
+  return createHostFuncCommon(callbackId, ty, /* suspending: */ true);
+}
+
+function createHostFuncCommon(callbackId, ty, suspending) {
   const { paramTags, resultTags } = decodeFuncType(ty);
   const callable = (...args) => {
     // Encode args frame — shape matches the guest-side decoder in
@@ -971,7 +1020,7 @@ export function hostCreateHostFunc(callbackId, ty) {
       jsValueToFrameSlot(v, paramTags[i] ?? HOST_VT_I32),
     );
     const argsFrame = encodeValueFrame(slots);
-    // JSPI note: in JSPI mode `invokeViaCmDispatch` returns a
+    // JSPI note: the suspending variant's dispatch call returns a
     // `Promise<...>` because the underlying CM dispatch-host-callback
     // export is wrapped in `WebAssembly.promising`. Propagating that
     // Promise here (rather than eagerly awaiting) lets the outer
@@ -979,8 +1028,10 @@ export function hostCreateHostFunc(callbackId, ty) {
     // (Suspending-wrapped in the loader) suspend the guest wasm frame
     // until the async chain settles. Sync-mode consumers get a
     // concrete result — identical to the pre-JSPI behaviour.
-    if (dispatchHostCallbackCm !== null) {
-      return invokeViaCmDispatch(callbackId, argsFrame, paramTags, resultTags);
+    if (dispatchHostCallbackCm !== null || dispatchHostCallbackCmSuspending !== null) {
+      return suspending
+        ? invokeViaCmDispatchSuspending(callbackId, argsFrame, paramTags, resultTags)
+        : invokeViaCmDispatch(callbackId, argsFrame, paramTags, resultTags);
     }
     return invokeViaRawDispatch(callbackId, argsFrame, resultTags);
   };
@@ -990,6 +1041,7 @@ export function hostCreateHostFunc(callbackId, ty) {
     paramTags,
     resultTags,
     callbackId,
+    suspending,
   };
   const handle = funcs.insert(funcRec);
   funcRecs.set(handle, funcRec);
