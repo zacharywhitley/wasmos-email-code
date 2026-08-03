@@ -42,26 +42,51 @@
 //!   this unconditional; a manual `bind`/`clear` two-arm shape
 //!   works too but is easier to get wrong.
 //!
-//! # Bind site (parked-but-ready)
+//! # Bind site (helpers landed; embedder call-site pending)
 //!
-//! No production runtime path in `wasmos-runtime` today invokes a
-//! wasm-guest export that transitively imports these interfaces —
-//! `wasmos-audit-provider` is the reference consumer, and its
-//! composition landing site (a service graph that plugs the
-//! provider into an audit-emitting guest and asks the runtime to
-//! invoke it) hasn't landed yet. The linker registration this
-//! module vends is wired into
+//! No production runtime path in `wasmos-runtime` itself invokes a
+//! wasm-guest export on `Store<HostState>` today — the crate is a
+//! library, so the outer invocation happens in the embedder (or in
+//! tests like `tests/e2e_smoke.rs`, which construct their own
+//! `Store<HostState>` and call `TypedFunc::call_async`). The two
+//! `call_async` sites in `src/lib.rs` (`HostWasmFunc::call` /
+//! `HostComponentFunc::call`) invoke *nested* wasm-core /
+//! -component funcs on a `Store<GuestStoreState>`, and the nested
+//! guest does not import `wasmos:host/invocation-context` (the
+//! `Host` trait impls in this module are wired for `HostState`,
+//! not `GuestStoreState`), so binding scope on the outer
+//! `HostState` around those nested calls would be a no-op and is
+//! deliberately not done.
+//!
+//! What DOES ship in this module for the eventual embedder site:
+//!
+//! - [`InvocationScopeGuard::install`] — RAII bind/clear for
+//!   synchronous scope shapes.
+//! - [`mint_invocation_scope`] — assemble an [`InvocationScope`]
+//!   from `(producer, tenant, capability_id)`; mints a v7 UUID
+//!   for `invocation_id` and computes `stream_id` via
+//!   [`crate::audit_boot::stream_id`] so the wasm-guest audit
+//!   path lands in the same `{tenant}:audit:{component-id}`
+//!   stream as the native `SecureLogSink` path.
+//! - [`invoke_with_scope`] — panic-safe async wrapper for the
+//!   `TypedFunc::call_async(&mut store, ...)` shape (the future
+//!   itself needs `&mut Store<HostState>`, which the RAII guard's
+//!   held `&mut HostState` conflicts with; the wrapper switches
+//!   to the manual bind/clear pair with `AssertUnwindSafe(...)
+//!   .catch_unwind()` on the inner future).
+//!
+//! The linker registration this module vends is wired into
 //! [`crate::add_all_to_linker`](super::add_all_to_linker) so any
-//! future embedder that composes such a guest resolves the
-//! imports cleanly; the *ambient binding* fires the moment a
-//! runtime consumer wraps a guest call with
-//! [`InvocationScopeGuard::install`] or an equivalent
-//! bind/clear pair.
+//! embedder that composes such a guest resolves the imports
+//! cleanly; the *ambient binding* fires the moment the embedder
+//! wraps the top-level `TypedFunc::call_async(&mut store, ...)`
+//! with [`invoke_with_scope`] (or the RAII pair when the borrow
+//! shape allows).
 //!
 //! The unit tests in this module exercise the binding through
-//! the `Host` trait directly (rather than through a live wasm
-//! guest) so the clear-on-panic invariant is testable without a
-//! full wasm harness.
+//! the `Host` trait directly + through the wrapper helper (rather
+//! than through a live wasm guest) so the clear-on-panic
+//! invariant is testable without a full wasm harness.
 
 use wasmtime::component::Linker;
 
@@ -294,6 +319,160 @@ pub fn add_to_linker<T: Send + 'static>(
     Ok(())
 }
 
+// -----------------------------------------------------------------
+// Runtime call-site helpers (ADR-0018 §Runtime obligation).
+//
+// Additive to the guard API — the ADR-0018 contract items
+// (`InvocationScope`, `InvocationScopeGuard`, `Host` impls) are
+// unchanged. These helpers exist so the eventual call-site (an
+// embedder that constructs `Store<HostState>` and invokes a
+// wasm-guest export on it) writes ONE line to bind + clear scope
+// with panic-safety, rather than reproducing the AssertUnwindSafe
+// dance at every site.
+//
+// # Why the helper set instead of wrapping an existing site
+//
+// The runtime library does not itself invoke a top-level wasm-guest
+// export on `Store<HostState>` today — that call happens in the
+// embedder (or in tests like `tests/e2e_smoke.rs`). The two
+// `call_async` sites in `src/lib.rs` (`HostWasmFunc::call` /
+// `HostComponentFunc::call`) invoke *nested* funcs on a
+// `Store<GuestStoreState>`, and the nested guest does not import
+// `wasmos:host/invocation-context` (the Host trait impls in this
+// module are wired for `HostState`, not `GuestStoreState`), so
+// binding scope on the outer `HostState` around those nested calls
+// is meaningless.
+//
+// The right integration point is the OUTER guest invocation, which
+// is embedder-owned. These helpers ship the wrapping shape ready to
+// be called from one line at that site the moment it lands.
+// -----------------------------------------------------------------
+
+/// Assemble an [`InvocationScope`] from the runtime's canonical
+/// per-invocation inputs. Mints a fresh v7 UUID for `invocation_id`
+/// (sortable / time-ordered, matches the ULID/UUIDv7 vocabulary
+/// Chronos uses for its own execution ids) and computes `stream_id`
+/// via [`crate::audit_boot::stream_id`] so the ADR-0016 stream
+/// identifier matches how native `SecureLogSink` construction
+/// derives it (see [`crate::audit_boot::scoped_sink`]).
+///
+/// Values-derivation policy:
+/// - **`producer`** — caller-supplied; the calling component's
+///   identity as the runtime knows it (typically the
+///   `LoadedComponent`'s canonical component-id, e.g.
+///   `manifest.name` or `manifest.name@version`).
+/// - **`invocation_id`** — a fresh UUIDv7 minted here; opaque to
+///   the guest. Deterministic-per-call because it's minted at the
+///   call boundary, not on each `current()` read (the ADR-0018
+///   §Trust model per-call-stability invariant is preserved by the
+///   guard, which snapshots the scope on `install`).
+/// - **`capability_id`** — caller-supplied; `Some(<grant-id>)` iff
+///   the invocation was authorized via a scoped ADR-0011 grant,
+///   `None` otherwise. The runtime's ADR-0011 check path does not
+///   yet thread the grant id back to this call site — pass `None`
+///   until that wiring lands, and record the follow-up.
+/// - **`stream_id`** — computed as
+///   `{tenant}:audit:{producer}` via [`crate::audit_boot::stream_id`].
+///   `tenant` typically comes from the boot-time
+///   [`crate::audit_boot::AuditWiring::tenant`] captured by the
+///   embedder alongside the audit sink.
+#[must_use]
+pub fn mint_invocation_scope(
+    producer: impl Into<String>,
+    tenant: &str,
+    capability_id: Option<String>,
+) -> InvocationScope {
+    let producer = producer.into();
+    let stream_id = crate::audit_boot::stream_id(tenant, &producer);
+    InvocationScope::new(
+        producer,
+        uuid::Uuid::now_v7().to_string(),
+        capability_id,
+        stream_id,
+    )
+}
+
+/// Invoke `body` with `scope` bound on `store.data_mut()`; clear
+/// the scope after `body` resolves — even if it returns `Err(_)`
+/// OR panics — per ADR-0018 §Runtime obligation.
+///
+/// Prefer [`InvocationScopeGuard`] when the borrow shape allows it
+/// (synchronous scope, no reborrow of the containing
+/// `Store<HostState>` needed). This wrapper covers the common
+/// wasmtime case where the guest export is called via
+/// `TypedFunc::call_async(&mut store, ...)` — the future itself
+/// wants `&mut store`, which conflicts with the guard's held
+/// `&mut HostState`, so the RAII shape does not compose. The
+/// wrapper switches to the manual bind/clear pair recommended in
+/// the ADR + module doc and wraps the inner future in
+/// `AssertUnwindSafe(...).catch_unwind()` (via
+/// [`futures::FutureExt`]) so a wasm-guest panic still runs the
+/// clear step before re-raising via
+/// [`std::panic::resume_unwind`].
+///
+/// Signature note: `body` takes `&mut Store<HostState>` and returns
+/// a future via [`AsyncFnOnce`]. Stable since Rust 1.85; the crate's
+/// current toolchain (`rustc 1.97`) covers it. The `Result<_, _>`
+/// return arm is generic over `E` so callers can thread whatever
+/// error type the underlying wasmtime call returns (typically
+/// [`wasmtime::Error`], but a guest binding's `Result<Result<_,
+/// GuestError>, wasmtime::Error>` shape also composes cleanly).
+///
+/// # Example
+///
+/// ```ignore
+/// use wasmos_runtime::host_invocation;
+///
+/// let scope = host_invocation::mint_invocation_scope(
+///     "wasmos.example",
+///     &audit_wiring.tenant,
+///     None, // ADR-0011 grant id — none in flight yet
+/// );
+/// let (result,) = host_invocation::invoke_with_scope(
+///     &mut store,
+///     scope,
+///     async |s| run.call_async(s, ()).await,
+/// )
+/// .await?;
+/// ```
+///
+/// # Errors
+/// Propagates `E` from `body`'s returned future. Panics are
+/// caught, the scope cleared, and then re-raised — the caller sees
+/// the panic on the outside of `invoke_with_scope` exactly as if
+/// the wrapper were absent.
+pub async fn invoke_with_scope<F, T, E>(
+    store: &mut wasmtime::Store<HostState>,
+    scope: InvocationScope,
+    body: F,
+) -> Result<T, E>
+where
+    F: AsyncFnOnce(&mut wasmtime::Store<HostState>) -> Result<T, E>,
+{
+    use futures::FutureExt;
+    use std::panic::AssertUnwindSafe;
+
+    store.data_mut().bind_invocation_scope(scope);
+    // Wrap the inner future in AssertUnwindSafe so a panic on the
+    // wasm-guest side unwinds through catch_unwind rather than
+    // aborting; then run the clear step unconditionally before
+    // re-raising. HostState is not UnwindSafe (holds ResourceTables
+    // etc.) but the clear step only touches `invocation_scope`,
+    // which is a plain `Option<InvocationScope>` — the assertion is
+    // safe for this specific mutation.
+    //
+    // `body(store)` uses the `AsyncFnOnce` call syntax stabilized in
+    // Rust 1.85 (the unstable `async_call_once` explicit method
+    // form is not required — direct call sugar delegates to it).
+    let fut = body(store);
+    let outcome = AssertUnwindSafe(fut).catch_unwind().await;
+    store.data_mut().clear_invocation_scope();
+    match outcome {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,5 +666,168 @@ mod tests {
         let engine = wasmtime::Engine::new(&config).expect("engine");
         let mut linker: Linker<HostState> = Linker::new(&engine);
         super::add_to_linker(&mut linker, |s| s).expect("linker registration");
+    }
+
+    // -----------------------------------------------------------------
+    // Runtime call-site helpers — mint_invocation_scope + invoke_with_scope.
+    //
+    // Covers the values-derivation policy (v7-UUID for invocation_id,
+    // stream_id via audit_boot::stream_id) and the panic-safe wrapping
+    // shape the future embedder call-site is expected to use.
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn mint_invocation_scope_uses_audit_boot_stream_id_format() {
+        // Values-derivation contract — stream_id MUST match
+        // `audit_boot::stream_id(tenant, producer)` so records sealed
+        // via the wasm-guest path land in the same
+        // `{tenant}:audit:{component-id}` stream as records sealed
+        // via the native SecureLogSink path.
+        let scope = super::mint_invocation_scope(
+            "wasmos.example",
+            "acme-prod",
+            Some("grant:0xdeadbeef".to_string()),
+        );
+        assert_eq!(scope.producer, "wasmos.example");
+        assert_eq!(scope.stream_id, "acme-prod:audit:wasmos.example");
+        assert_eq!(scope.capability_id.as_deref(), Some("grant:0xdeadbeef"));
+        // v7 UUID canonical form — 36 chars with 4 dashes.
+        assert_eq!(scope.invocation_id.len(), 36, "UUID canonical length");
+        assert_eq!(scope.invocation_id.matches('-').count(), 4);
+        let parsed = uuid::Uuid::parse_str(&scope.invocation_id)
+            .expect("mint_invocation_scope produces a valid UUID string");
+        assert_eq!(
+            parsed.get_version_num(),
+            7,
+            "mint uses UUIDv7 — sortable / time-ordered"
+        );
+    }
+
+    #[test]
+    fn mint_invocation_scope_preserves_capability_none() {
+        // Runtime's ADR-0011 check path does not yet thread the
+        // grant id back to the call site — until it does, the
+        // helper must round-trip None faithfully. `Some("")` would
+        // be a contract violation per ADR-0018 §Field semantics.
+        let scope = super::mint_invocation_scope("wasmos.example", "default", None);
+        assert!(scope.capability_id.is_none());
+    }
+
+    #[test]
+    fn mint_invocation_scope_generates_unique_ids_per_call() {
+        // v7 UUIDs are time-ordered but still unique on repeated
+        // calls (v7 packs a ns-resolution timestamp + random bits);
+        // two back-to-back mints must not collide.
+        let a = super::mint_invocation_scope("wasmos.example", "default", None);
+        let b = super::mint_invocation_scope("wasmos.example", "default", None);
+        assert_ne!(a.invocation_id, b.invocation_id);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn invoke_with_scope_binds_then_clears_on_ok() {
+        // Baseline happy path — scope is visible mid-body,
+        // cleared afterwards. Uses a Store<HostState> so the
+        // helper's real signature (not a HostState-only variant)
+        // is exercised.
+        let engine = engine_async();
+        let mut store = wasmtime::Store::new(&engine, HostState::new());
+        assert!(store.data().invocation_scope().is_none());
+
+        let observed = super::invoke_with_scope(
+            &mut store,
+            scope(),
+            async |s: &mut wasmtime::Store<HostState>| -> Result<String, wasmtime::Error> {
+                Ok(s.data().invocation_scope().unwrap().producer.clone())
+            },
+        )
+        .await
+        .expect("body returned Ok");
+        assert_eq!(observed, "wasmos.example");
+        assert!(
+            store.data().invocation_scope().is_none(),
+            "invoke_with_scope MUST clear scope after body returns"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn invoke_with_scope_clears_on_err() {
+        // Err path — clear MUST run even when body returns Err;
+        // the ADR-0018 §Runtime obligation phrase "even on error"
+        // is load-bearing (a runtime that clears only on success
+        // would leak scope after any trap).
+        let engine = engine_async();
+        let mut store = wasmtime::Store::new(&engine, HostState::new());
+        let result: Result<(), wasmtime::Error> = super::invoke_with_scope(
+            &mut store,
+            scope(),
+            async |_s: &mut wasmtime::Store<HostState>| Err(wasmtime::Error::msg("simulated trap")),
+        )
+        .await;
+        assert!(result.is_err(), "err propagates through wrapper");
+        assert!(
+            store.data().invocation_scope().is_none(),
+            "invoke_with_scope MUST clear scope after body returns Err"
+        );
+    }
+
+    #[test]
+    fn invoke_with_scope_clears_on_panic() {
+        // Panic path — the load-bearing invariant. A wasm-guest
+        // panic (trap) must NOT leak the previous call's identity
+        // into the next call. `catch_unwind` inside the wrapper
+        // proves clear runs on the unwind path; `resume_unwind` on
+        // the outside re-raises so the caller observes the panic
+        // as if the wrapper weren't there.
+        //
+        // Not a `#[tokio::test]` — the test itself calls
+        // `catch_unwind` around a `block_on(invoke_with_scope(...))`;
+        // wrapping a tokio-driven `block_on` inside another
+        // `#[tokio::test]` runtime trips the "Cannot start a
+        // runtime from within a runtime" guard. A plain `#[test]`
+        // owning its own runtime avoids that.
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let engine = engine_async();
+        let mut store = wasmtime::Store::new(&engine, HostState::new());
+        // Bind a sentinel scope so we can distinguish "cleared"
+        // from "was never bound".
+        store.data_mut().bind_invocation_scope(InvocationScope::new(
+            "previous.producer",
+            "previous-iid",
+            None,
+            "default:audit:previous.producer",
+        ));
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let store_ref = &mut store;
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            runtime.block_on(super::invoke_with_scope(
+                store_ref,
+                scope(),
+                async |_s: &mut wasmtime::Store<HostState>| -> Result<(), wasmtime::Error> {
+                    panic!("simulated guest trap");
+                },
+            ))
+        }));
+        assert!(outcome.is_err(), "panic must propagate to caller");
+        assert!(
+            store.data().invocation_scope().is_none(),
+            "invoke_with_scope MUST clear scope on the unwind path — leaking previous-call \
+             state (or, worse, the SIMULATED-scope we bound) into the next invocation is \
+             strictly worse than empty (ADR-0018 §Runtime obligation)"
+        );
+    }
+
+    // Helper — an async-enabled Engine for the wasmtime::Store<HostState>
+    // tests. `HostState` needs an engine on Store::new; the tests here
+    // don't instantiate anything on it, so a default async-support
+    // config is enough.
+    fn engine_async() -> wasmtime::Engine {
+        let mut config = wasmtime::Config::new();
+        config.async_support(true);
+        wasmtime::Engine::new(&config).expect("engine")
     }
 }
