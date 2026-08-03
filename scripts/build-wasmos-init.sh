@@ -47,8 +47,20 @@ BUILT_WASM="${TARGET_DIR}/wasmos_init.wasm"
 OUT_WASM="${DIST_DIR}/wasmos-init.wasm"
 OUT_CONFIG="${DIST_DIR}/wasmos-init.config.json"
 
+# --remap-path-prefix shortens the panic-location strings rustc bakes
+# into the binary via `Location::caller()`. The default paths are the
+# absolute build machine paths — `.../.rustup/toolchains/stable-<host>/lib/
+# rustlib/src/rust/library/…` — long enough that they eclipse the actual
+# error-message strings in the data section. Remapping the rustup sysroot
+# to `/rs` and the repo root to `.` shaves ~280 bytes of data section
+# without changing any semantics (the paths only appear in panic
+# messages, and are non-reproducible anyway across build machines).
+RUSTUP_SYSROOT="$(rustc --print sysroot)"
+RUSTUP_LIBRARY="${RUSTUP_SYSROOT}/lib/rustlib/src/rust/library"
+REMAP_FLAGS="--remap-path-prefix=${RUSTUP_LIBRARY}=/rs --remap-path-prefix=${REPO_ROOT}=."
+
 echo "[build-wasmos-init] cargo build -p wasmos-init --target ${WASM_TARGET} --profile ${CARGO_PROFILE}"
-(cd "${REPO_ROOT}" && cargo build -p wasmos-init --target "${WASM_TARGET}" --profile "${CARGO_PROFILE}")
+(cd "${REPO_ROOT}" && RUSTFLAGS="${REMAP_FLAGS}" cargo build -p wasmos-init --target "${WASM_TARGET}" --profile "${CARGO_PROFILE}")
 
 if [[ ! -f "${BUILT_WASM}" ]]; then
     echo "error: expected build output missing: ${BUILT_WASM}" >&2

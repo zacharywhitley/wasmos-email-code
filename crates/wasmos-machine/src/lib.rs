@@ -367,12 +367,29 @@ pub fn build_machine_graph<S: ProbeSource>(
             return Err(e);
         }
     };
+    // Per-feature log line. On host the message carries the specific
+    // feature name so tooling can grep for e.g. "simd supported"; on
+    // wasm32 the log is discarded when `init` returns and the caller
+    // reads only the numeric status code, so emitting `alloc::format!`
+    // here would pull the full `core::fmt::write` / `pad_integral` /
+    // `<WasmFeature as Display>::fmt` chain into `wasmos-init.wasm`
+    // (~2 KiB of dead-on-arrival code). Emit a static marker on wasm32
+    // and keep the rich message on host targets where tests assert on
+    // it.
     for feature in &caps.core_wasm_features {
-        use alloc::string::ToString;
-        let msg = alloc::format!("{feature} supported");
-        log.info("probe", msg.as_str());
-        // Cargo pedantic: intentional side-effect via ToString below.
-        let _ = feature.to_string();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use alloc::string::ToString;
+            let msg = alloc::format!("{feature} supported");
+            log.info("probe", msg.as_str());
+            // Cargo pedantic: intentional side-effect via ToString below.
+            let _ = feature.to_string();
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = feature;
+            log.info("probe", "feature supported");
+        }
     }
     let graph = MachineGraph::from_capabilities(runtime_name, runtime_version, &caps);
     log.info("probe", "FeatureCreature done");
