@@ -34,6 +34,34 @@ exclude = [
     # `cargo component build -p <crate>` is unchanged.)
 ]
 
+# Aggressive size profile for wasm artifacts we ship — wasmos-init and
+# any future core / component builds that land in `dist/`. Applied via
+# `cargo build --profile wasm-release`. Kept off `[profile.release]`
+# deliberately: `opt-level = "z"` and `lto = "fat"` hurt native-runtime
+# throughput for the wasmos-runtime dylib, and this repo's release
+# build is that dylib.
+#
+# The four knobs, ordered by effect on final byte count:
+#   opt-level = "z"     — smallest LLVM output for wasm; typically
+#                         5-15% smaller than the default `3`
+#   lto = "fat"         — cross-crate inlining lets the linker drop
+#                         unreached code that per-crate LTO can't
+#   codegen-units = 1   — one unit means one code layout — the linker
+#                         sees the whole graph and can dedup
+#   panic = "abort"     — removes unwinding tables (~2-5% for wasm)
+#   strip = "symbols"   — cargo strip; still keep `wasm-opt --strip-*`
+#                         separately in the build script for the
+#                         producers/target-features/name sections
+#                         cargo doesn't touch
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = false
+
 [package]
 name = "wasmos-runtime"
 version = "0.1.0"

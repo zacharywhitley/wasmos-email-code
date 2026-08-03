@@ -36,6 +36,7 @@ import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DIST = resolve(HERE, "dist");
@@ -92,11 +93,25 @@ async function writeArtifact(baseName, js, map) {
   await writeFile(resolve(DIST, hashedName), js);
   await writeFile(resolve(DIST, `${baseName}.js.map`), map);
 
+  // Brotli-precompressed variants. Serving `.br` alongside the plain
+  // file is what nginx / most CDNs will pick up via
+  // `Vary: Accept-Encoding`. Compressed at maximum quality — this is
+  // a build-time cost paid once, not a serving-time cost.
+  const brotli = brotliCompressSync(js, {
+    params: {
+      [zlibConstants.BROTLI_PARAM_QUALITY]: zlibConstants.BROTLI_MAX_QUALITY,
+      [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+    },
+  });
+  await writeFile(resolve(DIST, `${baseName}.js.br`), brotli);
+  await writeFile(resolve(DIST, `${hashedName}.br`), brotli);
+
   return {
     filename: hashedName,
     sha256: hex,
     sri: `sha256-${b64}`,
     bytes: js.length,
+    brotliBytes: brotli.length,
   };
 }
 
@@ -124,8 +139,8 @@ await writeFile(
 // eslint-disable-next-line no-console
 console.log(
   [
-    `[build] wrote dist/${shim.filename} (${shim.bytes} bytes, ${shim.sri})`,
-    `[build] wrote dist/${sw.filename} (${sw.bytes} bytes, ${sw.sri})`,
+    `[build] wrote dist/${shim.filename} (${shim.bytes} bytes, ${shim.brotliBytes} br, ${shim.sri})`,
+    `[build] wrote dist/${sw.filename} (${sw.bytes} bytes, ${sw.brotliBytes} br, ${sw.sri})`,
     `[build] build-info.json recorded both digests`,
   ].join("\n"),
 );

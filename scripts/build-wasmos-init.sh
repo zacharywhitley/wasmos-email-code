@@ -36,15 +36,19 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 WASM_TARGET="wasm32-unknown-unknown"
-TARGET_DIR="${REPO_ROOT}/target/${WASM_TARGET}/release"
+# The wasm-release profile is defined in the workspace Cargo.toml —
+# opt-level=z + fat LTO + codegen-units=1 + panic=abort + strip=symbols.
+# The `[profile.wasm-release]` output lands in `target/<triple>/wasm-release/`.
+CARGO_PROFILE="wasm-release"
+TARGET_DIR="${REPO_ROOT}/target/${WASM_TARGET}/${CARGO_PROFILE}"
 DIST_DIR="${REPO_ROOT}/dist"
 
 BUILT_WASM="${TARGET_DIR}/wasmos_init.wasm"
 OUT_WASM="${DIST_DIR}/wasmos-init.wasm"
 OUT_CONFIG="${DIST_DIR}/wasmos-init.config.json"
 
-echo "[build-wasmos-init] cargo build -p wasmos-init --target ${WASM_TARGET} --release"
-(cd "${REPO_ROOT}" && cargo build -p wasmos-init --target "${WASM_TARGET}" --release)
+echo "[build-wasmos-init] cargo build -p wasmos-init --target ${WASM_TARGET} --profile ${CARGO_PROFILE}"
+(cd "${REPO_ROOT}" && cargo build -p wasmos-init --target "${WASM_TARGET}" --profile "${CARGO_PROFILE}")
 
 if [[ ! -f "${BUILT_WASM}" ]]; then
     echo "error: expected build output missing: ${BUILT_WASM}" >&2
@@ -53,7 +57,38 @@ if [[ ! -f "${BUILT_WASM}" ]]; then
 fi
 
 mkdir -p "${DIST_DIR}"
-cp "${BUILT_WASM}" "${OUT_WASM}"
+
+# Optional wasm-opt pass — binaryen's -Oz plus stripping of the
+# custom sections cargo doesn't touch (producers, target-features,
+# name). Detected at runtime so CI environments without binaryen
+# still produce a valid (just larger) artifact. The un-optimized
+# size is reported alongside the final size so operators can see
+# what wasm-opt shaved off.
+BUILT_SIZE="$(wc -c < "${BUILT_WASM}" | tr -d ' ')"
+if command -v wasm-opt >/dev/null 2>&1; then
+    echo "[build-wasmos-init] wasm-opt -Oz --strip-debug --strip-producers --strip-target-features"
+    # rustc emits bulk-memory ops (memory.copy / memory.fill) by
+    # default since ~1.82. wasm-opt requires the feature enabled
+    # explicitly to validate + optimize; a version that predates
+    # the feature would refuse regardless. Enabling here matches
+    # what rustc emits — we're not asking binaryen to invent
+    # instructions, just to accept ones the input already contains.
+    wasm-opt \
+        -Oz \
+        --enable-bulk-memory \
+        --strip-debug \
+        --strip-producers \
+        --strip-target-features \
+        -o "${OUT_WASM}" \
+        "${BUILT_WASM}"
+    OPTIMIZED_SIZE="$(wc -c < "${OUT_WASM}" | tr -d ' ')"
+    SHAVED="$(( BUILT_SIZE - OPTIMIZED_SIZE ))"
+    PCT="$(( SHAVED * 100 / BUILT_SIZE ))"
+    echo "[build-wasmos-init] wasm-opt: ${BUILT_SIZE} → ${OPTIMIZED_SIZE} bytes (-${SHAVED}, -${PCT}%)"
+else
+    echo "[build-wasmos-init] wasm-opt not on PATH — publishing cargo output as-is"
+    cp "${BUILT_WASM}" "${OUT_WASM}"
+fi
 
 # Prefer `b3sum` (installed alongside cargo tooling in this workspace);
 # fall back to a Python one-liner using the stdlib-adjacent `blake3`
