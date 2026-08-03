@@ -46,6 +46,7 @@
 
 use std::sync::Arc;
 
+use wasmos_audit::{AuditSink, NullAuditSink};
 use wasmos_capability_authority::CapabilityAuthority;
 use wasmos_sql_types::dispatcher::ProcedureDispatcher;
 use wasmos_sql_types::procedures::ProcedureProvider;
@@ -99,6 +100,15 @@ pub struct ChronosHandles {
     /// slow retention pass cannot delay planner/dispatcher ticks
     /// (see [`crate::retention`] module docs).
     pub retention_driver: RetentionDriver,
+    /// Evidentiary audit sink — the same handle `install_all` wired
+    /// into the procedure provider and the dispatcher for
+    /// ADR-0015 §Consequences lifecycle emissions. Exposed so
+    /// callers can share the sink with additional Chronos-adjacent
+    /// components without re-plumbing it. If no sink was supplied
+    /// via [`InstallOptions::audit_sink`] this is a
+    /// [`NullAuditSink`] — see the field docs on the option for the
+    /// production posture per ADR-0016.
+    pub audit: Arc<dyn AuditSink>,
 }
 
 impl ChronosHandles {
@@ -152,6 +162,13 @@ pub struct InstallOptions {
     /// Retention compactor config (defaults to
     /// [`RetentionConfig::default`] — 1h per Chronos spec §42).
     pub retention: Option<RetentionConfig>,
+    /// Sink for evidentiary events (job lifecycle,
+    /// revocation-triggered-blocking). If `None`, a [`NullAuditSink`]
+    /// is wired with a WARN on first record — matches the pre-audit
+    /// shape but is not suitable for production per ADR-0016
+    /// §Fail-closed posture. Runtime bootstrap (Phase 3) supplies a
+    /// real sink at startup.
+    pub audit_sink: Option<Arc<dyn AuditSink>>,
 }
 
 impl std::fmt::Debug for InstallOptions {
@@ -166,6 +183,10 @@ impl std::fmt::Debug for InstallOptions {
                 &self.projection_authority.as_ref().map(|_| "<attached>"),
             )
             .field("retention", &self.retention)
+            .field(
+                "audit_sink",
+                &self.audit_sink.as_ref().map(|_| "<attached>"),
+            )
             .finish()
     }
 }
@@ -199,14 +220,25 @@ pub fn install_all(
 ) -> ChronosHandles {
     let cancellation = Arc::new(ChronosCancellationRegistry::new());
 
+    // Audit sink — caller-supplied or the [`NullAuditSink`] fallback
+    // per the field docs on [`InstallOptions::audit_sink`]. The same
+    // handle is threaded into the procedure provider (for job-
+    // lifecycle emissions) and the dispatcher (for the revocation-
+    // triggered-blocking emission) so every ADR-0015 §Consequences
+    // event routes through a single sink.
+    let audit: Arc<dyn AuditSink> = options
+        .audit_sink
+        .unwrap_or_else(|| Arc::new(NullAuditSink::new()));
+
     // Procedure provider — new_with_registry so it shares the
     // registry with the dispatcher, closing the cooperative-cancel
     // loop that a plain `new` would silently break.
     let procedure_provider: Arc<dyn ProcedureProvider> = Arc::new(
-        ChronosProcedureProvider::new_with_registry(
+        ChronosProcedureProvider::new_with_registry_and_audit(
             Arc::clone(&store),
             Arc::clone(&clock),
             Arc::clone(&cancellation),
+            Arc::clone(&audit),
         ),
     );
 
@@ -232,7 +264,8 @@ pub fn install_all(
         Arc::clone(&procedure_dispatcher_slot),
         options.dispatcher.unwrap_or_default(),
     )
-    .with_cancellation_registry(Arc::clone(&cancellation));
+    .with_cancellation_registry(Arc::clone(&cancellation))
+    .with_audit_sink(Arc::clone(&audit));
     if let Some(checker) = options.checker {
         dispatcher = dispatcher.with_checker(checker);
     }
@@ -273,6 +306,7 @@ pub fn install_all(
         cancellation,
         procedure_dispatcher_slot,
         retention_driver,
+        audit,
     }
 }
 

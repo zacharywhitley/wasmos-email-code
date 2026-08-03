@@ -39,6 +39,7 @@
 
 use std::sync::Arc;
 
+use wasmos_audit::{AuditEvent, AuditSink, NullAuditSink, Outcome};
 use wasmos_sql_types::procedures::{
     ExecutionClass, InvocationContext, ParameterDefinition, ProcedureDefinition, ProcedureError,
     ProcedureProvider, ProcedureResult, ReturnShape,
@@ -71,6 +72,14 @@ pub struct ChronosProcedureProvider {
     /// terminal state so the dispatcher's post-invoke check and any
     /// cooperating target can observe the intent.
     cancellation: Arc<ChronosCancellationRegistry>,
+    /// Evidentiary audit sink. Emits `wasmos.chronos.job.{create,
+    /// update,delete}` events at ADR-0015 §Consequences lifecycle
+    /// points. Defaults to [`NullAuditSink`] on constructors that
+    /// don't accept one; runtime bootstrap wires a real backend via
+    /// [`ChronosProcedureProvider::new_with_registry_and_audit`] or
+    /// through [`crate::install::install_all`] +
+    /// [`crate::install::InstallOptions::audit_sink`].
+    audit: Arc<dyn AuditSink>,
 }
 
 impl std::fmt::Debug for ChronosProcedureProvider {
@@ -102,16 +111,41 @@ impl ChronosProcedureProvider {
 
     /// Construct a provider with an externally-owned cancellation
     /// registry. Use this when wiring a matching dispatcher so both
-    /// sides observe the same signals.
+    /// sides observe the same signals. The audit sink defaults to
+    /// [`NullAuditSink`]; call
+    /// [`ChronosProcedureProvider::new_with_registry_and_audit`] to
+    /// wire a real backend (production).
     pub fn new_with_registry(
         store: Arc<dyn ChronosStore>,
         clock: Arc<dyn Clock>,
         cancellation: Arc<ChronosCancellationRegistry>,
     ) -> Self {
+        Self::new_with_registry_and_audit(
+            store,
+            clock,
+            cancellation,
+            Arc::new(NullAuditSink::new()),
+        )
+    }
+
+    /// Construct a provider with an externally-owned cancellation
+    /// registry AND an evidentiary audit sink. This is the shape
+    /// [`crate::install::install_all`] uses when a caller supplies
+    /// [`crate::install::InstallOptions::audit_sink`]; production
+    /// boot wires a real
+    /// [`wasmos_audit::AuditSink`] here so create/update/delete-job
+    /// emit into the secure-log substrate per ADR-0016.
+    pub fn new_with_registry_and_audit(
+        store: Arc<dyn ChronosStore>,
+        clock: Arc<dyn Clock>,
+        cancellation: Arc<ChronosCancellationRegistry>,
+        audit: Arc<dyn AuditSink>,
+    ) -> Self {
         Self {
             store,
             clock,
             cancellation,
+            audit,
         }
     }
 
@@ -141,6 +175,21 @@ impl ChronosProcedureProvider {
             id: context.principal.clone(),
         }
     }
+}
+
+/// Stringify a [`PrincipalRef`] into an audit `subject` per ADR-0016
+/// §Field conventions (e.g. `"service:wasmos-chronos"`,
+/// `"user:alice"`). Kept module-local; if another emitter site needs
+/// the same shape it lifts to a shared `types::PrincipalRef` method.
+fn principal_subject(p: &PrincipalRef) -> String {
+    let kind = match p.kind {
+        PrincipalKind::Boot => "boot",
+        PrincipalKind::Component => "component",
+        PrincipalKind::Session => "session",
+        PrincipalKind::Service => "service",
+        PrincipalKind::User => "user",
+    };
+    format!("{kind}:{}", p.id)
 }
 
 impl ProcedureProvider for ChronosProcedureProvider {
@@ -257,7 +306,7 @@ impl ProcedureProvider for ChronosProcedureProvider {
             "list-jobs" => self.invoke_list_jobs(arguments),
             "pause-job" => self.invoke_pause_job(arguments, context),
             "resume-job" => self.invoke_resume_job(arguments, context),
-            "delete-job" => self.invoke_delete_job(arguments),
+            "delete-job" => self.invoke_delete_job(arguments, context),
             "trigger-now" => self.invoke_trigger_now(arguments),
             "list-occurrences" => self.invoke_list_occurrences(arguments),
             "cancel-execution" => self.invoke_cancel_execution(arguments),
@@ -276,21 +325,108 @@ impl ChronosProcedureProvider {
         args: &[Value],
         context: &InvocationContext,
     ) -> Result<ProcedureResult, ProcedureError> {
-        let spec_json = expect_text(args, 0, "spec-json")?;
-        let spec: JobSpec = serde_json::from_str(spec_json)
-            .map_err(|e| ProcedureError::InvalidArgument(format!("spec-json: {e}")))?;
+        let created_by = Self::caller_principal(context);
+        let subject = principal_subject(&created_by);
+        // Argument-decode / schedule-validate failures are recorded as
+        // Outcome::Failure with a stable resource shape (we don't have
+        // a job id yet — the resource identifies the attempted target
+        // by `namespace/name` when parsable, `<unparsed>` otherwise).
+        let spec_json = match expect_text(args, 0, "spec-json") {
+            Ok(s) => s,
+            Err(e) => {
+                self.audit.record(
+                    AuditEvent::new(
+                        "wasmos.chronos.job.create",
+                        "create-job",
+                        Outcome::Failure,
+                    )
+                    .with_subject(subject.clone())
+                    .with_resource("job:<unparsed>")
+                    .with_field("error", format!("{e:?}")),
+                );
+                return Err(e);
+            }
+        };
+        let spec: JobSpec = match serde_json::from_str(spec_json) {
+            Ok(s) => s,
+            Err(e) => {
+                self.audit.record(
+                    AuditEvent::new(
+                        "wasmos.chronos.job.create",
+                        "create-job",
+                        Outcome::Failure,
+                    )
+                    .with_subject(subject.clone())
+                    .with_resource("job:<unparsed>")
+                    .with_field("error", format!("spec-json: {e}")),
+                );
+                return Err(ProcedureError::InvalidArgument(format!("spec-json: {e}")));
+            }
+        };
         // Validate the schedule by probing next_fire once. Rejects bad
         // cron expressions + unknown IANA timezones at create-job time
         // instead of failing later at planner tick.
         if let Err(e) = crate::calendar::next_fire(&spec.schedule, self.now(), self.now()) {
+            self.audit.record(
+                AuditEvent::new(
+                    "wasmos.chronos.job.create",
+                    "create-job",
+                    Outcome::Failure,
+                )
+                .with_subject(subject)
+                .with_resource(format!("job:{}/{}", spec.namespace, spec.name))
+                .with_field("error", format!("schedule: {e}")),
+            );
             return Err(ProcedureError::InvalidArgument(format!("schedule: {e}")));
         }
-        let created_by = Self::caller_principal(context);
-        let job = self
+        let attempted_resource = format!("job:{}/{}", spec.namespace, spec.name);
+        match self
             .store
-            .create_job(spec, created_by, self.now())
-            .map_err(scheduler_err_to_procedure_err)?;
-        Ok(ProcedureResult::Rows(vec![Value::String(job.id.to_string())]))
+            .create_job(spec, created_by.clone(), self.now())
+        {
+            Ok(job) => {
+                // Success — one event per successful lifecycle
+                // mutation, per ADR-0015 §Consequences. Fail-closed
+                // per ADR-0016 §Load-bearing invariants: if the sink
+                // cannot commit, its `record` panics/traps and this
+                // invocation fails with it. We do not swallow.
+                self.audit.record(
+                    AuditEvent::new(
+                        "wasmos.chronos.job.create",
+                        "create-job",
+                        Outcome::Success,
+                    )
+                    .with_subject(subject)
+                    .with_resource(format!("job:{}/{}", job.namespace, job.name))
+                    .with_field("job-id", job.id.to_string())
+                    .with_field("revision", job.revision.to_string()),
+                );
+                Ok(ProcedureResult::Rows(vec![Value::String(job.id.to_string())]))
+            }
+            Err(e) => {
+                let mapped = scheduler_err_to_procedure_err(e);
+                // Route Unauthorized to Outcome::Denied per ADR-0016
+                // — evidentiary distinction between "system tried and
+                // broke" and "policy said no" is exactly what
+                // auditors filter on.
+                let outcome = if matches!(mapped, ProcedureError::Unauthorized) {
+                    Outcome::Denied
+                } else {
+                    Outcome::Failure
+                };
+                self.audit.record(
+                    AuditEvent::new(
+                        "wasmos.chronos.job.create",
+                        "create-job",
+                        outcome,
+                    )
+                    .with_subject(subject)
+                    .with_resource(attempted_resource)
+                    .with_field("error", format!("{mapped:?}")),
+                );
+                Err(mapped)
+            }
+        }
     }
 
     fn invoke_update_job(
@@ -298,23 +434,136 @@ impl ChronosProcedureProvider {
         args: &[Value],
         context: &InvocationContext,
     ) -> Result<ProcedureResult, ProcedureError> {
-        let id = expect_uuid(args, 0, "job-id")?;
-        let expected_revision = expect_u64(args, 1, "expected-revision")?;
-        let spec_json = expect_text(args, 2, "spec-json")?;
-        let spec: JobSpec = serde_json::from_str(spec_json)
-            .map_err(|e| ProcedureError::InvalidArgument(format!("spec-json: {e}")))?;
+        let updated_by = Self::caller_principal(context);
+        let subject = principal_subject(&updated_by);
+        // Argument decoding: on failure, emit against a best-effort
+        // resource shape so auditors still see the attempt.
+        let id = match expect_uuid(args, 0, "job-id") {
+            Ok(v) => v,
+            Err(e) => {
+                self.audit.record(
+                    AuditEvent::new(
+                        "wasmos.chronos.job.update",
+                        "update-job",
+                        Outcome::Failure,
+                    )
+                    .with_subject(subject.clone())
+                    .with_resource("job:<unparsed>")
+                    .with_field("error", format!("{e:?}")),
+                );
+                return Err(e);
+            }
+        };
+        let expected_revision = match expect_u64(args, 1, "expected-revision") {
+            Ok(v) => v,
+            Err(e) => {
+                self.audit.record(
+                    AuditEvent::new(
+                        "wasmos.chronos.job.update",
+                        "update-job",
+                        Outcome::Failure,
+                    )
+                    .with_subject(subject.clone())
+                    .with_resource(format!("job:{id}"))
+                    .with_field("error", format!("{e:?}")),
+                );
+                return Err(e);
+            }
+        };
+        let spec_json = match expect_text(args, 2, "spec-json") {
+            Ok(v) => v,
+            Err(e) => {
+                self.audit.record(
+                    AuditEvent::new(
+                        "wasmos.chronos.job.update",
+                        "update-job",
+                        Outcome::Failure,
+                    )
+                    .with_subject(subject.clone())
+                    .with_resource(format!("job:{id}"))
+                    .with_field("expected-revision", expected_revision.to_string())
+                    .with_field("error", format!("{e:?}")),
+                );
+                return Err(e);
+            }
+        };
+        let spec: JobSpec = match serde_json::from_str(spec_json) {
+            Ok(v) => v,
+            Err(e) => {
+                self.audit.record(
+                    AuditEvent::new(
+                        "wasmos.chronos.job.update",
+                        "update-job",
+                        Outcome::Failure,
+                    )
+                    .with_subject(subject.clone())
+                    .with_resource(format!("job:{id}"))
+                    .with_field("expected-revision", expected_revision.to_string())
+                    .with_field("error", format!("spec-json: {e}")),
+                );
+                return Err(ProcedureError::InvalidArgument(format!("spec-json: {e}")));
+            }
+        };
         // Validate the schedule on the new spec — mirror the
         // create-job check so an update cannot slip a bad cron or
         // unknown timezone past the planner tick.
         if let Err(e) = crate::calendar::next_fire(&spec.schedule, self.now(), self.now()) {
+            self.audit.record(
+                AuditEvent::new(
+                    "wasmos.chronos.job.update",
+                    "update-job",
+                    Outcome::Failure,
+                )
+                .with_subject(subject)
+                .with_resource(format!("job:{}/{}", spec.namespace, spec.name))
+                .with_field("job-id", id.to_string())
+                .with_field("expected-revision", expected_revision.to_string())
+                .with_field("error", format!("schedule: {e}")),
+            );
             return Err(ProcedureError::InvalidArgument(format!("schedule: {e}")));
         }
-        let updated_by = Self::caller_principal(context);
-        let job = self
+        let attempted_resource = format!("job:{}/{}", spec.namespace, spec.name);
+        match self
             .store
-            .update_job(id, expected_revision, spec, updated_by, self.now())
-            .map_err(scheduler_err_to_procedure_err)?;
-        Ok(ProcedureResult::Rows(vec![Value::S64(job.revision as i64)]))
+            .update_job(id, expected_revision, spec, updated_by.clone(), self.now())
+        {
+            Ok(job) => {
+                self.audit.record(
+                    AuditEvent::new(
+                        "wasmos.chronos.job.update",
+                        "update-job",
+                        Outcome::Success,
+                    )
+                    .with_subject(subject)
+                    .with_resource(format!("job:{}/{}", job.namespace, job.name))
+                    .with_field("job-id", job.id.to_string())
+                    .with_field("expected-revision", expected_revision.to_string())
+                    .with_field("new-revision", job.revision.to_string()),
+                );
+                Ok(ProcedureResult::Rows(vec![Value::S64(job.revision as i64)]))
+            }
+            Err(e) => {
+                let mapped = scheduler_err_to_procedure_err(e);
+                let outcome = if matches!(mapped, ProcedureError::Unauthorized) {
+                    Outcome::Denied
+                } else {
+                    Outcome::Failure
+                };
+                self.audit.record(
+                    AuditEvent::new(
+                        "wasmos.chronos.job.update",
+                        "update-job",
+                        outcome,
+                    )
+                    .with_subject(subject)
+                    .with_resource(attempted_resource)
+                    .with_field("job-id", id.to_string())
+                    .with_field("expected-revision", expected_revision.to_string())
+                    .with_field("error", format!("{mapped:?}")),
+                );
+                Err(mapped)
+            }
+        }
     }
 
     fn invoke_get_job(&self, args: &[Value]) -> Result<ProcedureResult, ProcedureError> {
@@ -392,13 +641,87 @@ impl ChronosProcedureProvider {
         Ok(ProcedureResult::Rows(vec![Value::S64(job.revision as i64)]))
     }
 
-    fn invoke_delete_job(&self, args: &[Value]) -> Result<ProcedureResult, ProcedureError> {
-        let id = expect_uuid(args, 0, "job-id")?;
-        let expected_revision = expect_u64(args, 1, "expected-revision")?;
-        self.store
-            .delete_job(id, expected_revision)
-            .map_err(scheduler_err_to_procedure_err)?;
-        Ok(ProcedureResult::Void)
+    fn invoke_delete_job(
+        &self,
+        args: &[Value],
+        context: &InvocationContext,
+    ) -> Result<ProcedureResult, ProcedureError> {
+        let deleted_by = Self::caller_principal(context);
+        let subject = principal_subject(&deleted_by);
+        // Argument decoding: emit Failure and return.
+        let id = match expect_uuid(args, 0, "job-id") {
+            Ok(v) => v,
+            Err(e) => {
+                self.audit.record(
+                    AuditEvent::new(
+                        "wasmos.chronos.job.delete",
+                        "delete-job",
+                        Outcome::Failure,
+                    )
+                    .with_subject(subject.clone())
+                    .with_resource("job:<unparsed>")
+                    .with_field("error", format!("{e:?}")),
+                );
+                return Err(e);
+            }
+        };
+        let expected_revision = match expect_u64(args, 1, "expected-revision") {
+            Ok(v) => v,
+            Err(e) => {
+                self.audit.record(
+                    AuditEvent::new(
+                        "wasmos.chronos.job.delete",
+                        "delete-job",
+                        Outcome::Failure,
+                    )
+                    .with_subject(subject.clone())
+                    .with_resource(format!("job:{id}"))
+                    .with_field("error", format!("{e:?}")),
+                );
+                return Err(e);
+            }
+        };
+        // Note: namespace/name are unreadable after a successful
+        // delete, so `resource` uses `job:{id}` unconditionally here.
+        // ADR-0016 §Field conventions permits this — resource is
+        // application-defined.
+        match self.store.delete_job(id, expected_revision) {
+            Ok(()) => {
+                self.audit.record(
+                    AuditEvent::new(
+                        "wasmos.chronos.job.delete",
+                        "delete-job",
+                        Outcome::Success,
+                    )
+                    .with_subject(subject)
+                    .with_resource(format!("job:{id}"))
+                    .with_field("job-id", id.to_string())
+                    .with_field("expected-revision", expected_revision.to_string()),
+                );
+                Ok(ProcedureResult::Void)
+            }
+            Err(e) => {
+                let mapped = scheduler_err_to_procedure_err(e);
+                let outcome = if matches!(mapped, ProcedureError::Unauthorized) {
+                    Outcome::Denied
+                } else {
+                    Outcome::Failure
+                };
+                self.audit.record(
+                    AuditEvent::new(
+                        "wasmos.chronos.job.delete",
+                        "delete-job",
+                        outcome,
+                    )
+                    .with_subject(subject)
+                    .with_resource(format!("job:{id}"))
+                    .with_field("job-id", id.to_string())
+                    .with_field("expected-revision", expected_revision.to_string())
+                    .with_field("error", format!("{mapped:?}")),
+                );
+                Err(mapped)
+            }
+        }
     }
 
     fn invoke_trigger_now(&self, args: &[Value]) -> Result<ProcedureResult, ProcedureError> {
@@ -1192,5 +1515,238 @@ mod tests {
         // Provider's registry handle should point at the same
         // underlying set — sanity-check the accessor.
         assert!(provider.cancellation_registry().is_cancelled(exec.id));
+    }
+
+    // -----------------------------------------------------------------
+    // Audit emission — ADR-0015 §Consequences lifecycle events 1-3.
+    // Event 4 (execution.blocked) lives in `dispatcher.rs::tests`.
+    // -----------------------------------------------------------------
+
+    /// In-memory [`AuditSink`] that records every event it receives.
+    /// Used by the audit-emission tests to assert kind / action /
+    /// outcome / subject / resource / field shapes without pulling
+    /// the real secure-log backend.
+    #[derive(Debug, Default)]
+    struct RecorderSink(std::sync::Mutex<Vec<AuditEvent>>);
+
+    impl AuditSink for RecorderSink {
+        fn record(&self, event: AuditEvent) -> wasmos_audit::AuditId {
+            self.0.lock().unwrap().push(event);
+            vec![0u8; 32]
+        }
+    }
+
+    impl RecorderSink {
+        fn events(&self) -> Vec<AuditEvent> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    fn make_provider_with_audit() -> (
+        Arc<InMemoryStore>,
+        Arc<VirtualClock>,
+        Arc<RecorderSink>,
+        ChronosProcedureProvider,
+    ) {
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let sink = Arc::new(RecorderSink::default());
+        let provider = ChronosProcedureProvider::new_with_registry_and_audit(
+            inmem.clone() as Arc<dyn ChronosStore>,
+            vclock.clone() as Arc<dyn Clock>,
+            Arc::new(crate::cancel::ChronosCancellationRegistry::new()),
+            Arc::clone(&sink) as Arc<dyn AuditSink>,
+        );
+        (inmem, vclock, sink, provider)
+    }
+
+    #[test]
+    fn create_job_emits_success_audit_event_with_expected_shape() {
+        let (_, _, sink, provider) = make_provider_with_audit();
+        let spec = valid_spec();
+        let spec_json = serde_json::to_string(&spec).unwrap();
+        let result = provider
+            .invoke("create-job", &[Value::String(spec_json)], &ctx())
+            .unwrap();
+        let job_id_str = match result {
+            ProcedureResult::Rows(mut rows) => match rows.remove(0) {
+                Value::String(s) => s,
+                other => panic!("expected job id string, got {other:?}"),
+            },
+            other => panic!("expected Rows, got {other:?}"),
+        };
+
+        let events = sink.events();
+        assert_eq!(events.len(), 1, "one audit event per create-job success");
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.chronos.job.create");
+        assert_eq!(e.action, "create-job");
+        assert_eq!(e.outcome, Outcome::Success);
+        // Caller principal is stringified per ADR-0016 §Field
+        // conventions. `ctx()`'s principal is "operator" and Chronos
+        // lifts it to PrincipalKind::Service in S1.
+        assert_eq!(e.subject.as_deref(), Some("service:operator"));
+        assert_eq!(
+            e.resource.as_deref(),
+            Some("job:prod/nightly"),
+            "resource must be `job:{{namespace}}/{{name}}`",
+        );
+        // Required fields per the emission-site contract.
+        let job_id_field = e.fields.iter().find(|f| f.key == "job-id").unwrap();
+        assert_eq!(job_id_field.value, job_id_str);
+        let rev_field = e.fields.iter().find(|f| f.key == "revision").unwrap();
+        assert_eq!(rev_field.value, "1");
+    }
+
+    #[test]
+    fn update_job_on_nonexistent_emits_failure_audit_event() {
+        let (_, _, sink, provider) = make_provider_with_audit();
+        let bogus_id = uuid::Uuid::now_v7().to_string();
+        let spec_json = serde_json::to_string(&valid_spec()).unwrap();
+        let err = provider
+            .invoke(
+                "update-job",
+                &[
+                    Value::String(bogus_id.clone()),
+                    Value::S64(1),
+                    Value::String(spec_json),
+                ],
+                &ctx(),
+            )
+            .unwrap_err();
+        assert!(matches!(err, ProcedureError::NotFound));
+
+        let events = sink.events();
+        assert_eq!(events.len(), 1);
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.chronos.job.update");
+        assert_eq!(e.action, "update-job");
+        assert_eq!(
+            e.outcome,
+            Outcome::Failure,
+            "NotFound from the store is a system Failure, not a Denied — \
+             capability denial is a distinct outcome per ADR-0016",
+        );
+        assert_eq!(e.subject.as_deref(), Some("service:operator"));
+        assert_eq!(e.resource.as_deref(), Some("job:prod/nightly"));
+        let job_id_field = e.fields.iter().find(|f| f.key == "job-id").unwrap();
+        assert_eq!(job_id_field.value, bogus_id);
+        let exp = e
+            .fields
+            .iter()
+            .find(|f| f.key == "expected-revision")
+            .unwrap();
+        assert_eq!(exp.value, "1");
+    }
+
+    #[test]
+    fn update_job_success_emits_new_revision_field() {
+        // Ensures the update-job Success path records both
+        // `expected-revision` and `new-revision` fields for conflict
+        // debugging — the emission-site contract on
+        // `wasmos.chronos.job.update`.
+        let (_, _, sink, provider) = make_provider_with_audit();
+        let spec_json = serde_json::to_string(&valid_spec()).unwrap();
+        let created = provider
+            .invoke("create-job", &[Value::String(spec_json.clone())], &ctx())
+            .unwrap();
+        let job_id = match created {
+            ProcedureResult::Rows(mut rows) => match rows.remove(0) {
+                Value::String(s) => s,
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        // Clear the create event so we assert only the update.
+        sink.0.lock().unwrap().clear();
+
+        provider
+            .invoke(
+                "update-job",
+                &[
+                    Value::String(job_id.clone()),
+                    Value::S64(1),
+                    Value::String(spec_json),
+                ],
+                &ctx(),
+            )
+            .unwrap();
+
+        let events = sink.events();
+        assert_eq!(events.len(), 1);
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.chronos.job.update");
+        assert_eq!(e.outcome, Outcome::Success);
+        assert_eq!(
+            e.fields
+                .iter()
+                .find(|f| f.key == "expected-revision")
+                .unwrap()
+                .value,
+            "1",
+        );
+        assert_eq!(
+            e.fields.iter().find(|f| f.key == "new-revision").unwrap().value,
+            "2",
+            "successful update bumps revision by 1",
+        );
+    }
+
+    #[test]
+    fn delete_job_success_emits_audit_event_with_id_only_resource() {
+        // Delete records the resource as `job:{id}` since namespace/name
+        // are unreadable after a successful delete — matches the
+        // emission-site contract in the module docs.
+        let (_, _, sink, provider) = make_provider_with_audit();
+        let spec_json = serde_json::to_string(&valid_spec()).unwrap();
+        let created = provider
+            .invoke("create-job", &[Value::String(spec_json)], &ctx())
+            .unwrap();
+        let job_id = match created {
+            ProcedureResult::Rows(mut rows) => match rows.remove(0) {
+                Value::String(s) => s,
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        sink.0.lock().unwrap().clear();
+
+        provider
+            .invoke(
+                "delete-job",
+                &[Value::String(job_id.clone()), Value::S64(1)],
+                &ctx(),
+            )
+            .unwrap();
+
+        let events = sink.events();
+        assert_eq!(events.len(), 1);
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.chronos.job.delete");
+        assert_eq!(e.action, "delete-job");
+        assert_eq!(e.outcome, Outcome::Success);
+        assert_eq!(e.subject.as_deref(), Some("service:operator"));
+        assert_eq!(
+            e.resource.as_deref(),
+            Some(format!("job:{job_id}").as_str()),
+            "delete records id-only resource per the emission contract",
+        );
+        assert_eq!(
+            e.fields.iter().find(|f| f.key == "job-id").unwrap().value,
+            job_id,
+        );
+    }
+
+    #[test]
+    fn ten_procedures_still_present_after_audit_wiring() {
+        // Guardrail: the audit refactor must not have dropped any of
+        // the ten procedures — the S7 procedure_names test only asserts
+        // the count, but this file has its own equivalent
+        // (`procedures_returns_ten_definitions_under_wasmos_chronos_schema`)
+        // and we mirror the count here so a regression in
+        // `new_with_registry_and_audit` wiring is caught locally.
+        let (_, _, _, provider) = make_provider_with_audit();
+        assert_eq!(provider.procedures().len(), 10);
     }
 }
