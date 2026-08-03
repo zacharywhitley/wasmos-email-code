@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "Phase D1 (adopt side) of the WasmOS delivery layer (ADR-0017). Small JS entry point that feature-detects the host, fetches the runtime manifest, and satisfies the wasmos:bootstrap-host/artifact-source imports wasmos-init needs during boot. Delivered as a single content-addressed file; no runtime dependencies.",
+  "description": "Phase D1 (adopt side) of the WasmOS delivery layer (ADR-0017). Small JS entry point that feature-detects the host, fetches the runtime manifest, and satisfies the wasmos:bootstrap-host/artifact-source imports wasmos-init needs during boot. Delivered as a single content-addressed file; the only runtime dependency is @noble/hashes for the pure-JS blake3 verifier (bundled inline).",
   "license": "MIT OR Apache-2.0",
   "main": "src/index.ts",
   "types": "src/index.ts",
@@ -24,6 +24,9 @@
     "typecheck": "tsc --noEmit",
     "build": "node build.mjs",
     "test": "vitest run"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.2.0"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

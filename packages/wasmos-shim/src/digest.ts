@@ -5,11 +5,16 @@
  * and the same shape `host:artifact-fetch/fetch` accepts.
  *
  * Uses the platform SubtleCrypto for sha256. blake3 has no
- * SubtleCrypto counterpart; the shim expects the manifest to name
- * artifacts by sha256 for D1, or ships a small WebAssembly blake3
- * hasher alongside itself in D2. A blake3 digest fed to `verify()`
- * throws until the hasher lands.
+ * SubtleCrypto counterpart; the shim delegates to `@noble/hashes`'
+ * pure-JS blake3 via the `blake3.js` subpath export. Pure JS was
+ * picked over a bundled wasm hasher (e.g. `hash-wasm`) to keep the
+ * shipped bundle small enough for the Service Worker's tight size
+ * budget — inlining a wasm blob as base64 would blow the SW budget
+ * on its own. `@noble/hashes` runs identically in Node (for vitest)
+ * and in the browser / Service Worker.
  */
+
+import { blake3 as nobleBlake3 } from "@noble/hashes/blake3.js";
 
 import { ShimError } from "./errors.js";
 
@@ -115,13 +120,11 @@ async function computeHash(
     const hash = await crypto.subtle.digest("SHA-256", view);
     return new Uint8Array(hash);
   }
-  // blake3: SubtleCrypto has no implementation. D2 ships a small
-  // wasm blake3 hasher; until then, callers must use sha256 or
-  // provide the hasher through an injection point (out of D1 scope).
-  throw new ShimError(
-    "configuration-invalid",
-    "blake3 verification not yet available in the shim; use sha256 for D1",
-  );
+  // blake3: SubtleCrypto has no implementation. Delegate to
+  // `@noble/hashes` blake3 (pure JS, synchronous). The wrapping
+  // `Promise` on `computeHash` is preserved so the sha256 path can
+  // keep using SubtleCrypto's async API without a shape divergence.
+  return nobleBlake3(view);
 }
 
 /**

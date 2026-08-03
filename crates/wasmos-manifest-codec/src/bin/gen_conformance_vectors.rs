@@ -359,10 +359,10 @@ fn build_manifest_parse_cases() -> Value {
 // on the wire. Case names still name the arm.
 //
 // Verify uses base64 for content bytes — natural encoding for
-// arbitrary bytes in JSON. Blake3 verify runs on the Rust side only:
-// the JS shim documents (`digest.ts`) that a wasm blake3 hasher ships
-// later, so blake3 verify cases carry `skipJs: true` and the JS
-// driver skips them with a visible reason.
+// arbitrary bytes in JSON. Both codecs run every verify case: the JS
+// shim delegates blake3 to `@noble/hashes/blake3.js` (see
+// `packages/wasmos-shim/src/digest.ts`), so `skipJs` stays `false`
+// across the board and is kept as a field for future divergence.
 // ---------------------------------------------------------------------------
 
 fn digest_parse_ok(name: &str, description: &str, input: &str) -> Value {
@@ -455,19 +455,19 @@ fn build_digest_parse_cases() -> Value {
         },
         {
             "name": "blake3_verify_ok",
-            "description": "Content bytes hash to the declared blake3 digest. JS shim skips: `digest.ts` documents that a wasm blake3 hasher ships in D2; until then a blake3 verify call throws `configuration-invalid`.",
+            "description": "Content bytes hash to the declared blake3 digest.",
             "digest": format!("blake3:{blake3_of_content}"),
             "contentBase64": content_b64.clone(),
             "expected": { "verify": "ok" },
-            "skipJs": true,
+            "skipJs": false,
         },
         {
             "name": "blake3_verify_mismatch",
-            "description": "Declared blake3 digest is well-formed but names a different hash than the content actually produces. JS skips for the same reason as `blake3_verify_ok`.",
+            "description": "Declared blake3 digest is well-formed but names a different hash than the content actually produces.",
             "digest": format!("blake3:{}", "dd".repeat(32)),
             "contentBase64": content_b64,
             "expected": { "verify": "mismatch" },
-            "skipJs": true,
+            "skipJs": false,
         },
     ]);
 

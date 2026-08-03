@@ -93,23 +93,23 @@
     },
     {
       "contentBase64": "aGVsbG8gd2FzbW9z",
-      "description": "Content bytes hash to the declared blake3 digest. JS shim skips: `digest.ts` documents that a wasm blake3 hasher ships in D2; until then a blake3 verify call throws `configuration-invalid`.",
+      "description": "Content bytes hash to the declared blake3 digest.",
       "digest": "blake3:e6dbb8bb2885e30b4144f25db819d81a371292f0fcc223192fe6b18b5129103f",
       "expected": {
         "verify": "ok"
       },
       "name": "blake3_verify_ok",
-      "skipJs": true
+      "skipJs": false
     },
     {
       "contentBase64": "aGVsbG8gd2FzbW9z",
-      "description": "Declared blake3 digest is well-formed but names a different hash than the content actually produces. JS skips for the same reason as `blake3_verify_ok`.",
+      "description": "Declared blake3 digest is well-formed but names a different hash than the content actually produces.",
       "digest": "blake3:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
       "expected": {
         "verify": "mismatch"
       },
       "name": "blake3_verify_mismatch",
-      "skipJs": true
+      "skipJs": false
     }
   ]
 }

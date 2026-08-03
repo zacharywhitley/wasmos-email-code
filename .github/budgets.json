@@ -13,12 +13,12 @@
     "typical small changes don't force a budget bump on every PR. Bump",
     "deliberately when a feature legitimately grows an artifact.",
     "",
-    "Baseline sizes captured 2026-08-02:",
+    "Baseline sizes captured 2026-08-03 (after @noble/hashes blake3):",
     "  dist/wasmos-init.wasm                        20737 bytes",
-    "  packages/wasmos-shim/dist/wasmos-shim.js     12833 bytes",
-    "  packages/wasmos-shim/dist/wasmos-sw.js        3650 bytes",
-    "  packages/wasmos-shim/dist/wasmos-shim.js.br   4005 bytes",
-    "  packages/wasmos-shim/dist/wasmos-sw.js.br     1406 bytes"
+    "  packages/wasmos-shim/dist/wasmos-shim.js     24655 bytes",
+    "  packages/wasmos-shim/dist/wasmos-sw.js       11766 bytes",
+    "  packages/wasmos-shim/dist/wasmos-shim.js.br   7826 bytes",
+    "  packages/wasmos-shim/dist/wasmos-sw.js.br     4217 bytes"
   ],
   "artifacts": {
     "dist/wasmos-init.wasm": {
@@ -26,20 +26,20 @@
       "note": "~20% headroom over 20737 baseline. Bump on deliberate boot-path additions."
     },
     "packages/wasmos-shim/dist/wasmos-shim.js": {
-      "max_bytes": 16000,
-      "note": "~25% headroom over 12833 baseline. Minified ESM bundle."
+      "max_bytes": 31000,
+      "note": "~25% headroom over 24655 baseline. Minified ESM bundle; grew from 12833 with the @noble/hashes blake3 verifier."
     },
     "packages/wasmos-shim/dist/wasmos-sw.js": {
-      "max_bytes": 5000,
-      "note": "~37% headroom over 3650 baseline. Small Service Worker."
+      "max_bytes": 15000,
+      "note": "~27% headroom over 11766 baseline. Grew from 3650 when digest.ts started importing blake3 (SW inlines digest.ts)."
     },
     "packages/wasmos-shim/dist/wasmos-shim.js.br": {
-      "max_bytes": 6000,
-      "note": "~50% headroom over 4005 baseline. What the CDN actually ships."
+      "max_bytes": 10000,
+      "note": "~28% headroom over 7826 baseline. What the CDN actually ships."
     },
     "packages/wasmos-shim/dist/wasmos-sw.js.br": {
-      "max_bytes": 2500,
-      "note": "~78% headroom over 1406 baseline. Compressible worker plateau."
+      "max_bytes": 5500,
+      "note": "~30% headroom over 4217 baseline. Blake3 tables compress modestly."
     }
   }
 }
