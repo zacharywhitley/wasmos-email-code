@@ -425,6 +425,7 @@ fn err_of_runtime(e: &RuntimeError) -> (u32, String, u32) {
         | RuntimeError::Resource(_)
         | RuntimeError::Unsupported(_)
         | RuntimeError::UnknownResourceType { .. }
+        | RuntimeError::UnknownResourceId { .. }
         | RuntimeError::UnsatisfiedImport { .. }
         | RuntimeError::ImportedExportMissing { .. }
         // ADR-015 D-2 landings — the three reentrancy arms surface here

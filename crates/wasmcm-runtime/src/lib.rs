@@ -183,6 +183,22 @@ pub enum RuntimeError {
         type_idx: TypeIdx,
     },
 
+    /// A resource-canon op resolved a [`TypeIdx`] to a [`ResourceId`]
+    /// via the enclosing instance's map, but the shared registry has
+    /// no table under that id. In practice this only fires if a
+    /// caller reached the registry with an id its
+    /// [`InstanceResources`] does not cover — e.g. handing a nested
+    /// instance's [`ResourceId`] to the outer's registry without
+    /// having wired the table through
+    /// [`ParentInstantiationContext`]. Distinct from
+    /// [`Self::UnknownResourceType`] because the `TypeIdx` resolved
+    /// cleanly — the failure is table-side, not name-side.
+    #[error("resource id {id:?} has no live table in the shared resource registry")]
+    UnknownResourceId {
+        /// The offending resource id.
+        id: ResourceId,
+    },
+
     /// A component-level import declared by the component was not
     /// supplied by the caller's [`Runtime::instantiate_with_imports`]
     /// map (M7). The default [`Runtime::instantiate`] entry point
@@ -1548,7 +1564,8 @@ fn build_resource_id_index(
 /// lookups hit the outer's populated tables directly.
 pub(crate) struct ParentInstantiationContext<'a> {
     /// The outer's shared registry. The nested reuses this same
-    /// `Arc` for its own `resources` field.
+    /// `Arc` for its own `InstanceResources::registry` field so table
+    /// state flows through both sides of the composition.
     resources: SharedResourceRegistry,
     /// Import-name -> outer TypeIdx, for the subset of the nested
     /// component's imports that were satisfied by
@@ -1558,10 +1575,11 @@ pub(crate) struct ParentInstantiationContext<'a> {
     type_import_bindings: BTreeMap<String, TypeIdx>,
     /// Snapshot of the outer's `type_idx_to_id` at instantiate time,
     /// so the nested can resolve `type_import_bindings[name]` to a
-    /// `ResourceId` without acquiring the shared registry lock. The
-    /// outer's `type_idx_to_id` is only appended-to before nested
-    /// instantiation begins, so a snapshot is safe.
-    outer_type_idx_to_id: BTreeMap<u32, ResourceId>,
+    /// `ResourceId` without acquiring the shared registry lock.
+    /// Session-14 moved the map off the shared registry and made it
+    /// immutable-after-build per instance, so an `Arc` clone (not a
+    /// deep snapshot) is sufficient.
+    outer_type_idx_to_id: Arc<BTreeMap<u32, ResourceId>>,
     /// Reference to the parent's parsed component so we can walk the
     /// nested's imports by ordinal back to their wire name (the key
     /// into `type_import_bindings`).
@@ -2477,30 +2495,34 @@ impl<E: HostEngine> Runtime<E> {
                 }
             }
         }
-        let resources: SharedResourceRegistry = if let Some(parent) = parent_ctx {
-            // Session-13 fix (path #1): share the outer's registry
-            // with this nested instance. The wit-bindgen 0.60 shim-
-            // component's methods lower host-facing args using
-            // TypeIdxes in the shim's own space (e.g. TypeIdx 172 =
-            // `borrow<view-session>`), and their `type_idx_to_id`
-            // entries were computed to alias the outer's real
-            // `ResourceId`. Sharing the registry means those
-            // lookups hit the outer's already-populated `tables`
-            // (where the guest's `resource.new` wrote the rep).
+        // Session-14 (m12c follow-up, Option 2): the per-instance
+        // TypeIdx → ResourceId map is now owned by this
+        // RuntimeInstance via [`InstanceResources`] — no longer
+        // merged into the shared registry. This isolates outer and
+        // nested TypeIdx spaces structurally, so a shim TypeIdx that
+        // numerically collides with an outer TypeIdx can no longer
+        // silently overwrite the outer's mapping (the sharpness
+        // documented at commit 55ac6fc). Tables still share via the
+        // merge below when parent-sharing is active.
+        let type_idx_to_id: Arc<BTreeMap<u32, ResourceId>> =
+            Arc::new(initial_type_idx_to_id);
+        let registry: SharedResourceRegistry = if let Some(parent) = parent_ctx {
+            // Session-13 fix (path #1, still load-bearing): share
+            // the outer's registry with this nested instance so a
+            // wit-bindgen 0.60 shim's host-facing method call
+            // resolves its (locally-typed) `borrow<view-session>`
+            // self-arg to the outer's ResourceId (via this nested's
+            // own `type_idx_to_id`, seeded from
+            // [`ParentInstantiationContext`]) and finds the entry
+            // the outer's guest core wrote there through
+            // `resource.new`.
             //
-            // Merge the nested's freshly-computed `type_idx_to_id`
-            // and any new table shells into the shared registry.
-            // Shim TypeIdxes (~172+ for the counter case) don't
-            // collide with the outer's (~56 for the counter case).
-            // A colliding entry would silently overwrite; the
-            // present-day corpora don't reach that shape, but a
-            // future fix could key `type_idx_to_id` by
-            // `(component_id, type_idx)` to be robust.
+            // Merge any new table shells this nested built into the
+            // shared registry. `or_insert` keeps the outer's version
+            // when both sides address the same `ResourceId`, which
+            // is the shim/outer overlap for the driving case.
             {
                 let mut reg = parent.resources.lock();
-                for (k, id) in initial_type_idx_to_id {
-                    reg.type_idx_to_id.insert(k, id);
-                }
                 for (id, table) in initial_tables {
                     reg.tables.entry(id).or_insert(table);
                 }
@@ -2509,13 +2531,16 @@ impl<E: HostEngine> Runtime<E> {
         } else {
             Arc::new(nospin::Mutex::new(CanonResourceRegistry {
                 tables: initial_tables,
-                type_idx_to_id: initial_type_idx_to_id,
                 owner,
                 error_contexts: ErrorContextTable::new(),
                 futures: FutureTable::default(),
                 waitable_sets: WaitableSetTable::default(),
                 streams: StreamTable::default(),
             }))
+        };
+        let resources = InstanceResources {
+            registry,
+            type_idx_to_id,
         };
 
         let mut core_instances: Vec<RuntimeCoreInstance> =
@@ -3075,12 +3100,13 @@ impl<E: HostEngine> Runtime<E> {
                             type_import_bindings.insert(name.clone(), *type_idx);
                         }
                     }
-                    let outer_type_idx_to_id_snapshot = {
-                        let reg = resources.lock();
-                        reg.type_idx_to_id.clone()
-                    };
+                    // Session-14: the outer's map is `Arc`-shared and
+                    // immutable after build, so a cheap `Arc::clone`
+                    // replaces the pre-Session-14 snapshot-under-lock.
+                    let outer_type_idx_to_id_snapshot =
+                        Arc::clone(&resources.type_idx_to_id);
                     let parent_ctx = ParentInstantiationContext {
-                        resources: Arc::clone(&resources),
+                        resources: Arc::clone(&resources.registry),
                         type_import_bindings,
                         outer_type_idx_to_id: outer_type_idx_to_id_snapshot,
                         nested_component_marker: core::marker::PhantomData,
@@ -4038,7 +4064,7 @@ impl<E: HostEngine> Runtime<E> {
         core_instances: &[RuntimeCoreInstance],
         cache: &mut BTreeMap<u32, FuncHandle>,
         imports: &BTreeMap<String, RefImportSource<'_>>,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_func_entry = component
             .core_funcs
@@ -4161,7 +4187,7 @@ impl<E: HostEngine> Runtime<E> {
         component: &Arc<Component>,
         canon_ordinal: u32,
         imports: &BTreeMap<String, RefImportSource<'_>>,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
         // M12e-beta.3: consulted only when `Canon::Lower { opts, .. }`
         // declares `opts.callback = Some(_)`; the referenced
         // [`CoreFuncIdx`] is resolved against the currently-instantiating
@@ -5045,7 +5071,7 @@ impl<E: HostEngine> Runtime<E> {
         dispatch: HostCallbackDispatch,
         func_idx_in_interface: u32,
         num_funcs: u32,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
         // Holdout-3 memory-mode follow-up: caller threads through an
         // optional `HostCallbackMemory` so a memory-mode trampoline
         // (`string` / `list<T>` in the flat signature) can reach
@@ -5205,7 +5231,7 @@ impl<E: HostEngine> Runtime<E> {
         };
         // Capture what the trampoline needs at call time.
         let dispatch_captured = dispatch;
-        let resources_captured = alloc::sync::Arc::clone(resources);
+        let resources_captured = resources.clone();
         let component_captured: Arc<Component> = Arc::clone(component);
         let param_shapes_captured = param_shapes;
         let result_shape_captured = result_shape;
@@ -5250,7 +5276,7 @@ impl<E: HostEngine> Runtime<E> {
                 // `marshal::ResourceCtx` for the invariant.
                 let cm_args: Vec<ComponentValue> = {
                     let mut resources_ctx = marshal::ResourceCtx {
-                        registry: &resources_captured,
+                        resources: &resources_captured,
                         local_to_outer_res: l2o_ref,
                     };
                     let mut out: Vec<ComponentValue> =
@@ -5355,7 +5381,7 @@ impl<E: HostEngine> Runtime<E> {
                         // Wall 27: build the ctx unguarded — leaf ops
                         // lock briefly via `with_registry`.
                         let mut resources_ctx = marshal::ResourceCtx {
-                            registry: &resources_captured,
+                            resources: &resources_captured,
                             local_to_outer_res: l2o_ref,
                         };
                         let local_ref: Option<&[Option<TypeDef>]> =
@@ -5573,7 +5599,7 @@ impl<E: HostEngine> Runtime<E> {
         // needed (spilled result OR memory-mode params), this
         // refuses cleanly at synth time.
         outer_opts: Option<ResolvedCanonOpts>,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         // Coverage check: bail out early on shapes the walker
         // doesn't yet materialise. Each refusal names the specific
@@ -5715,7 +5741,7 @@ impl<E: HostEngine> Runtime<E> {
         let param_vts: Vec<ValType> =
             func_ty.params.iter().map(|(_, vt)| vt.clone()).collect();
         // Capture everything the trampoline needs at call time.
-        let resources_captured = alloc::sync::Arc::clone(resources);
+        let resources_captured = resources.clone();
         let component_captured: Arc<Component> = Arc::clone(component);
         let param_shapes_captured = param_shapes;
         let result_shape_captured = result_shape;
@@ -5802,7 +5828,7 @@ impl<E: HostEngine> Runtime<E> {
                             Some(&local_to_outer_res_captured)
                         };
                     let mut resources_ctx = marshal::ResourceCtx {
-                        registry: &resources_captured,
+                        resources: &resources_captured,
                         local_to_outer_res: l2o_ref,
                     };
                     let mut cm_params: Vec<ComponentValue> =
@@ -5949,7 +5975,7 @@ impl<E: HostEngine> Runtime<E> {
                         Some(&local_to_outer_res_captured)
                     };
                 let mut resources_ctx = marshal::ResourceCtx {
-                    registry: &resources_captured,
+                    resources: &resources_captured,
                     local_to_outer_res: l2o_ref,
                 };
                 let lifted = marshal::load_value_at_dyn(
@@ -6005,7 +6031,7 @@ impl<E: HostEngine> Runtime<E> {
         result_shape: Option<ValShape>,
         dispatch: HostCallbackDispatch,
         func_idx_in_interface: u32,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
         local_types: &[Option<TypeDef>],
         // Wall 20: see the docstring on
         // [`Self::mint_host_callback_handle_with_local`]'s
@@ -6065,7 +6091,7 @@ impl<E: HostEngine> Runtime<E> {
         };
         // Capture what the trampoline needs at call time.
         let dispatch_captured = dispatch;
-        let resources_captured = alloc::sync::Arc::clone(resources);
+        let resources_captured = resources.clone();
         let component_captured: Arc<Component> = Arc::clone(component);
         let param_shapes_captured = param_shapes;
         let result_shape_captured = result_shape;
@@ -6139,7 +6165,7 @@ impl<E: HostEngine> Runtime<E> {
                     // Wall 27: build the ctx unguarded — leaf ops
                     // lock briefly via `with_registry`.
                     let mut resources_ctx = marshal::ResourceCtx {
-                        registry: &resources_captured,
+                        resources: &resources_captured,
                         local_to_outer_res: l2o_ref,
                     };
                     let mut out: Vec<ComponentValue> =
@@ -6266,7 +6292,7 @@ impl<E: HostEngine> Runtime<E> {
                     // Wall 27: build the ctx unguarded — leaf ops
                     // lock briefly via `with_registry`.
                     let mut resources_ctx = marshal::ResourceCtx {
-                        registry: &resources_captured,
+                        resources: &resources_captured,
                         local_to_outer_res: l2o_ref,
                     };
                     marshal::store_value_at_dyn(
@@ -6300,7 +6326,7 @@ impl<E: HostEngine> Runtime<E> {
                         // Wall 27: build the ctx unguarded — leaf ops
                         // lock briefly via `with_registry`.
                         let mut resources_ctx = marshal::ResourceCtx {
-                            registry: &resources_captured,
+                            resources: &resources_captured,
                             local_to_outer_res: l2o_ref,
                         };
                         let cvs = marshal::lower_flat_component_value_memfree(
@@ -6329,7 +6355,7 @@ impl<E: HostEngine> Runtime<E> {
                         // Wall 27: build the ctx unguarded — leaf ops
                         // lock briefly via `with_registry`.
                         let mut resources_ctx = marshal::ResourceCtx {
-                            registry: &resources_captured,
+                            resources: &resources_captured,
                             local_to_outer_res: l2o_ref,
                         };
                         let cvs = marshal::lower_flat_component_value_memfull(
@@ -6422,7 +6448,7 @@ impl<E: HostEngine> Runtime<E> {
         result_shape: Option<ValShape>,
         dispatch: HostCallbackDispatch,
         func_idx_in_interface: u32,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
         component: &Arc<Component>,
         local_types: &[Option<TypeDef>],
         // Wall 20: parallels
@@ -6467,7 +6493,7 @@ impl<E: HostEngine> Runtime<E> {
         };
         // Capture what the trampoline needs at call time.
         let dispatch_captured = dispatch;
-        let resources_captured = alloc::sync::Arc::clone(resources);
+        let resources_captured = resources.clone();
         let component_captured: Arc<Component> = Arc::clone(component);
         let param_shapes_captured = param_shapes;
         let result_shape_captured = result_shape;
@@ -6513,7 +6539,7 @@ impl<E: HostEngine> Runtime<E> {
                     // Wall 27: build the ctx unguarded — leaf ops
                     // lock briefly via `with_registry`.
                     let mut resources_ctx = marshal::ResourceCtx {
-                        registry: &resources_captured,
+                        resources: &resources_captured,
                         local_to_outer_res: l2o_ref,
                     };
                     let mut out: Vec<ComponentValue> =
@@ -6606,7 +6632,7 @@ impl<E: HostEngine> Runtime<E> {
                         // Wall 27: build the ctx unguarded — leaf ops
                         // lock briefly via `with_registry`.
                         let mut resources_ctx = marshal::ResourceCtx {
-                            registry: &resources_captured,
+                            resources: &resources_captured,
                             local_to_outer_res: l2o_ref,
                         };
                         let cvs = marshal::lower_flat_component_value_memfree(
@@ -6719,14 +6745,21 @@ impl<E: HostEngine> Runtime<E> {
         &mut self,
         component: &Component,
         target: TypeIdx,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let rep_ty = resource_rep_core_ty(component, target)?;
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![rep_ty],
             results: alloc::vec![wasmcm_host_api::ValType::I32],
         };
-        let registry = Arc::clone(resources);
+        // Session-14: resolve `target` to a `ResourceId` at synth
+        // time via THIS instance's own map. Capturing the id (not the
+        // TypeIdx) means the closure never consults `type_idx_to_id`
+        // at all — and a nested shim's trampoline lands in the
+        // outer's shared table without ever going through a
+        // registry-scoped TypeIdx map.
+        let id = resources.resource_id(target)?;
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let rep_u64 = read_rep_arg(args, rep_ty).map_err(wasmcm_host_api::Error::Invalid)?;
@@ -6742,7 +6775,7 @@ impl<E: HostEngine> Runtime<E> {
                         ),
                     ))
                 })?;
-                let handle = reg.new_own(target, rep_u64).map_err(|e| {
+                let handle = reg.new_own(id, rep_u64).map_err(|e| {
                     wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
                         "canon resource.new trampoline: {e}"
                     )))
@@ -6779,13 +6812,19 @@ impl<E: HostEngine> Runtime<E> {
         &mut self,
         _component: &Component,
         target: TypeIdx,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32],
             results: Vec::new(),
         };
-        let registry = Arc::clone(resources);
+        // Session-14: resolve `target` at synth time via THIS
+        // instance's own map. Capturing the id shields the closure
+        // from cross-instance TypeIdx collisions in a parent-shared
+        // registry composition. See the synth-time resolution note
+        // on `synthesize_resource_new_trampoline`.
+        let id = resources.resource_id(target)?;
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let handle = read_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
@@ -6800,7 +6839,7 @@ impl<E: HostEngine> Runtime<E> {
                         ),
                     ))
                 })?;
-                match reg.drop_own(target, handle) {
+                match reg.drop_own(id, handle) {
                     Ok(_) => {}
                     // Wall 15: `SlotOutOfBounds` on canon.resource.drop
                     // is the wac-composed shim stack's borrow-cleanup
@@ -6832,13 +6871,12 @@ impl<E: HostEngine> Runtime<E> {
                         wasmcm_resources::ResourceError::SlotOutOfBounds { .. },
                     )) => {}
                     Err(e) => {
-                        let live = reg.live_count(target).unwrap_or(0);
+                        let live = reg.live_count(id);
                         let raw = handle.as_u32();
-                        let id_opt = reg.type_idx_to_id.get(&target.0).copied();
                         return Err(wasmcm_host_api::Error::Trap(
                             wasmcm_host_api::TrapCode::Other(alloc::format!(
                                 "canon resource.drop trampoline: {e} \
-                                 (target=type_idx#{ti}, resource_id={id_opt:?}, \
+                                 (target=type_idx#{ti}, resource_id={id:?}, \
                                  handle_raw={raw}, live_before={live})",
                                 ti = target.0,
                             )),
@@ -6863,14 +6901,19 @@ impl<E: HostEngine> Runtime<E> {
         &mut self,
         component: &Component,
         target: TypeIdx,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let rep_ty = resource_rep_core_ty(component, target)?;
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32],
             results: alloc::vec![rep_ty],
         };
-        let registry = Arc::clone(resources);
+        // Session-14: same rationale as
+        // `synthesize_resource_new_trampoline` — resolve at synth
+        // time so the closure only touches the shared tables via a
+        // known-good id.
+        let id = resources.resource_id(target)?;
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let handle = read_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
@@ -6885,7 +6928,7 @@ impl<E: HostEngine> Runtime<E> {
                         ),
                     ))
                 })?;
-                let rep = reg.rep(target, handle).map_err(|e| {
+                let rep = reg.rep(id, handle).map_err(|e| {
                     wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
                         "canon resource.rep trampoline: {e}"
                     )))
@@ -6926,7 +6969,7 @@ impl<E: HostEngine> Runtime<E> {
     /// guest that never populated the payload would see.
     fn synthesize_error_context_new_trampoline(
         &mut self,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![
@@ -6935,7 +6978,7 @@ impl<E: HostEngine> Runtime<E> {
             ],
             results: alloc::vec![wasmcm_host_api::ValType::I32],
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let (_msg_ptr, _msg_len) = read_ptr_len_args(args)
@@ -6978,7 +7021,7 @@ impl<E: HostEngine> Runtime<E> {
     /// would see once the payload wire lands.
     fn synthesize_error_context_debug_message_trampoline(
         &mut self,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![
@@ -6987,7 +7030,7 @@ impl<E: HostEngine> Runtime<E> {
             ],
             results: Vec::new(),
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let (handle, _out_ptr) = read_ptr_len_args(args)
@@ -7027,13 +7070,13 @@ impl<E: HostEngine> Runtime<E> {
     /// the shared error-context table.
     fn synthesize_error_context_drop_trampoline(
         &mut self,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32],
             results: Vec::new(),
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let handle = read_handle_u32_arg(args)
@@ -7089,13 +7132,13 @@ impl<E: HostEngine> Runtime<E> {
     fn synthesize_future_new_trampoline(
         &mut self,
         target: TypeIdx,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: Vec::new(),
             results: alloc::vec![wasmcm_host_api::ValType::I64],
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
@@ -7137,13 +7180,13 @@ impl<E: HostEngine> Runtime<E> {
     fn synthesize_future_read_trampoline(
         &mut self,
         _target: TypeIdx,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32, wasmcm_host_api::ValType::I32],
             results: alloc::vec![wasmcm_host_api::ValType::I32],
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let (raw_handle, _addr) = read_future_read_write_args(args)
@@ -7192,7 +7235,7 @@ impl<E: HostEngine> Runtime<E> {
     fn synthesize_future_write_trampoline(
         &mut self,
         _target: TypeIdx,
-        _resources: &SharedResourceRegistry,
+        _resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32, wasmcm_host_api::ValType::I32],
@@ -7223,13 +7266,13 @@ impl<E: HostEngine> Runtime<E> {
     fn synthesize_future_cancel_read_trampoline(
         &mut self,
         _target: TypeIdx,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32],
             results: alloc::vec![wasmcm_host_api::ValType::I32],
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let raw = read_future_handle_arg(args)
@@ -7261,13 +7304,13 @@ impl<E: HostEngine> Runtime<E> {
     fn synthesize_future_cancel_write_trampoline(
         &mut self,
         _target: TypeIdx,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32],
             results: alloc::vec![wasmcm_host_api::ValType::I32],
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let raw = read_future_handle_arg(args)
@@ -7301,13 +7344,13 @@ impl<E: HostEngine> Runtime<E> {
     fn synthesize_future_drop_readable_trampoline(
         &mut self,
         _target: TypeIdx,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32],
             results: Vec::new(),
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let raw = read_future_handle_arg(args)
@@ -7339,13 +7382,13 @@ impl<E: HostEngine> Runtime<E> {
     fn synthesize_future_drop_writable_trampoline(
         &mut self,
         _target: TypeIdx,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32],
             results: Vec::new(),
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let raw = read_future_handle_arg(args)
@@ -7400,13 +7443,13 @@ impl<E: HostEngine> Runtime<E> {
     /// waitable set; return its handle.
     fn synthesize_waitable_set_new_trampoline(
         &mut self,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: Vec::new(),
             results: alloc::vec![wasmcm_host_api::ValType::I32],
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 // Diagnostic entry — op=10 (waitable-set.new).
@@ -7438,13 +7481,13 @@ impl<E: HostEngine> Runtime<E> {
     /// wakes the set.
     fn synthesize_waitable_join_trampoline(
         &mut self,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32, wasmcm_host_api::ValType::I32],
             results: Vec::new(),
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let (waitable, set) = read_waitable_join_args(args)
@@ -7487,13 +7530,13 @@ impl<E: HostEngine> Runtime<E> {
     /// is wired into the table itself.
     fn synthesize_waitable_set_poll_trampoline(
         &mut self,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32, wasmcm_host_api::ValType::I32],
             results: alloc::vec![wasmcm_host_api::ValType::I32],
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let (set, _addr) = read_waitable_set_mem_args(args)
@@ -7555,13 +7598,13 @@ impl<E: HostEngine> Runtime<E> {
     /// scheduler on the stack.
     fn synthesize_waitable_set_wait_trampoline(
         &mut self,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32, wasmcm_host_api::ValType::I32],
             results: alloc::vec![wasmcm_host_api::ValType::I32],
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let (set, _addr) = read_waitable_set_mem_args(args)
@@ -7624,13 +7667,13 @@ impl<E: HostEngine> Runtime<E> {
     /// alpha refuses non-empty sets.
     fn synthesize_waitable_set_drop_trampoline(
         &mut self,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32],
             results: Vec::new(),
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let handle = read_waitable_set_handle_arg(args)
@@ -7828,13 +7871,13 @@ impl<E: HostEngine> Runtime<E> {
     fn synthesize_stream_new_trampoline(
         &mut self,
         target: TypeIdx,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: Vec::new(),
             results: alloc::vec![wasmcm_host_api::ValType::I64],
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 // Diagnostic entry — op=16 (stream.new).
@@ -7884,7 +7927,7 @@ impl<E: HostEngine> Runtime<E> {
     fn synthesize_stream_read_trampoline(
         &mut self,
         _target: TypeIdx,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![
@@ -7894,7 +7937,7 @@ impl<E: HostEngine> Runtime<E> {
             ],
             results: alloc::vec![wasmcm_host_api::ValType::I32],
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let (raw_handle, _buf_ptr, _buf_len) =
@@ -7966,7 +8009,7 @@ impl<E: HostEngine> Runtime<E> {
         opts: &wasmcm_ir::CanonOpts,
         component: &Arc<Component>,
         core_instances: &[RuntimeCoreInstance],
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         // Task-#18 (M12d tier A guest-side write): resolve the caller's
         // linear memory once at synth time so the callback can lift
@@ -7988,7 +8031,7 @@ impl<E: HostEngine> Runtime<E> {
             ],
             results: alloc::vec![wasmcm_host_api::ValType::I32],
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         // Route through `create_host_func_ext` so the callback body
         // has `&dyn HostEngine` access for `memory_read`. The pre-#18
         // signature relied on the narrow `HostFuncCallback` (no engine
@@ -8077,13 +8120,13 @@ impl<E: HostEngine> Runtime<E> {
     fn synthesize_stream_cancel_read_trampoline(
         &mut self,
         _target: TypeIdx,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32],
             results: alloc::vec![wasmcm_host_api::ValType::I32],
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let raw = read_stream_handle_arg(args)
@@ -8118,13 +8161,13 @@ impl<E: HostEngine> Runtime<E> {
     fn synthesize_stream_cancel_write_trampoline(
         &mut self,
         _target: TypeIdx,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32],
             results: alloc::vec![wasmcm_host_api::ValType::I32],
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let raw = read_stream_handle_arg(args)
@@ -8161,13 +8204,13 @@ impl<E: HostEngine> Runtime<E> {
     fn synthesize_stream_drop_readable_trampoline(
         &mut self,
         _target: TypeIdx,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32],
             results: Vec::new(),
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let raw = read_stream_handle_arg(args)
@@ -8201,13 +8244,13 @@ impl<E: HostEngine> Runtime<E> {
     fn synthesize_stream_drop_writable_trampoline(
         &mut self,
         _target: TypeIdx,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32],
             results: Vec::new(),
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let raw = read_stream_handle_arg(args)
@@ -8267,7 +8310,7 @@ impl<E: HostEngine> Runtime<E> {
         result: Option<wasmcm_ir::ValType>,
         opts: &wasmcm_ir::CanonOpts,
         core_instances: &[RuntimeCoreInstance],
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         // M12c memory-mode follow-up: derive HostCallbackMemory from
         // the task.return's own canonical opts, adapted from the
@@ -8366,7 +8409,13 @@ impl<E: HostEngine> Runtime<E> {
             params,
             results: Vec::new(),
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
+        // Session-14: capture the full [`InstanceResources`] so the
+        // `ResourceCtx` this trampoline builds resolves TypeIdx via
+        // THIS instance's own map — same isolation the m12c follow-up
+        // gives the Resource* trampolines by pre-resolving at synth
+        // time.
+        let resources_captured = resources.clone();
         let async_task = Arc::clone(&self.async_task);
         let component_captured: Arc<Component> = Arc::clone(component);
         let result_shape_captured = result_shape;
@@ -8418,7 +8467,7 @@ impl<E: HostEngine> Runtime<E> {
                         // Wall 27: build the ctx unguarded — leaf ops
                         // lock briefly via `with_registry`.
                         let mut resources_ctx = marshal::ResourceCtx {
-                            registry: &registry,
+                            resources: &resources_captured,
                             local_to_outer_res: None,
                         };
                         let core_vals = marshal::from_host_values(args).map_err(|e| {
@@ -8458,7 +8507,7 @@ impl<E: HostEngine> Runtime<E> {
                         // Wall 27: build the ctx unguarded — leaf ops
                         // lock briefly via `with_registry`.
                         let mut resources_ctx = marshal::ResourceCtx {
-                            registry: &registry,
+                            resources: &resources_captured,
                             local_to_outer_res: None,
                         };
                         let core_vals = marshal::from_host_values(args).map_err(|e| {
@@ -8519,14 +8568,14 @@ impl<E: HostEngine> Runtime<E> {
         &mut self,
         ty: wasmcm_ir::ContextValType,
         slot: u32,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let host_ty = context_valtype_to_host(ty);
         let core_ty = wasmcm_host_api::FuncType {
             params: Vec::new(),
             results: alloc::vec![host_ty],
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let async_task = Arc::clone(&self.async_task);
         let callback: HostFuncCallback = Arc::new(
             move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
@@ -8572,14 +8621,14 @@ impl<E: HostEngine> Runtime<E> {
         &mut self,
         ty: wasmcm_ir::ContextValType,
         slot: u32,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let host_ty = context_valtype_to_host(ty);
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![host_ty],
             results: Vec::new(),
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let async_task = Arc::clone(&self.async_task);
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
@@ -8631,13 +8680,13 @@ impl<E: HostEngine> Runtime<E> {
     /// scheduler consults it in M12c single-task mode.
     fn synthesize_backpressure_inc_trampoline(
         &mut self,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: Vec::new(),
             results: Vec::new(),
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let async_task = Arc::clone(&self.async_task);
         let callback: HostFuncCallback = Arc::new(
             move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
@@ -8668,13 +8717,13 @@ impl<E: HostEngine> Runtime<E> {
     /// treats an over-decrement as a benign bookkeeping race.
     fn synthesize_backpressure_dec_trampoline(
         &mut self,
-        resources: &SharedResourceRegistry,
+        resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: Vec::new(),
             results: Vec::new(),
         };
-        let registry = Arc::clone(resources);
+        let registry = resources.registry.clone();
         let async_task = Arc::clone(&self.async_task);
         let callback: HostFuncCallback = Arc::new(
             move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
@@ -11940,12 +11989,20 @@ impl StreamTable {
 pub(crate) struct CanonResourceRegistry {
     /// One table per component-defined resource type, keyed by the
     /// definition-time [`ResourceId`]. Re-projected resource typeidx
-    /// slots share the same table via [`Self::type_idx_to_id`].
+    /// slots share the same table via the per-instance
+    /// [`InstanceResources::type_idx_to_id`] map.
+    ///
+    /// Session-14 (m12c follow-up, Option 2): the TypeIdx →
+    /// [`ResourceId`] map used to live here too, but a parent-shared
+    /// registry then silently merged a nested component's shim
+    /// TypeIdx entries into the outer's TypeIdx space (see the
+    /// sharpness note removed from `instantiate_with_ref_imports`
+    /// at that landing). The map now lives per-instance on
+    /// [`InstanceResources`] so shim / outer TypeIdx spaces are
+    /// structurally isolated — table sharing (the property the m12c
+    /// fix actually needs) stays intact via the shared `tables`
+    /// field here.
     pub(crate) tables: BTreeMap<ResourceId, ResourceTable>,
-    /// Reverse index: `typeidx` slot ordinal -> [`ResourceId`]. Built
-    /// once at instantiate time and consulted on every `own<T>` /
-    /// `borrow<T>` lift, lower, or canon-resource op.
-    pub(crate) type_idx_to_id: BTreeMap<u32, ResourceId>,
     /// Identity of the owning [`RuntimeInstance`]. Stamped on every
     /// handle minted through this registry so cross-instance drops
     /// surface as [`ResourceError::WrongOwner`].
@@ -11993,50 +12050,36 @@ pub(crate) struct CanonResourceRegistry {
 }
 
 impl CanonResourceRegistry {
-    /// Resolve a component-level [`TypeIdx`] to the [`ResourceId`] of
-    /// the resource type it names.
-    fn resource_id(&self, type_idx: TypeIdx) -> Result<ResourceId, RuntimeError> {
-        self.type_idx_to_id
-            .get(&type_idx.0)
-            .copied()
-            .ok_or(RuntimeError::UnknownResourceType { type_idx })
-    }
-
     /// Number of currently-live handles in the resource table backing
-    /// `type_idx`.
-    fn live_count(&self, type_idx: TypeIdx) -> Result<usize, RuntimeError> {
-        let id = self.resource_id(type_idx)?;
-        Ok(self.tables.get(&id).map_or(0, ResourceTable::live_count))
+    /// `id`.
+    fn live_count(&self, id: ResourceId) -> usize {
+        self.tables.get(&id).map_or(0, ResourceTable::live_count)
     }
 
     /// Mint a fresh owning handle stamped with this registry's
     /// [`InstanceOwner`]. Feeds the canon `resource.new T` trampoline
-    /// and the M6 lift path.
+    /// and the M6 lift path. Callers resolve their `TypeIdx` to a
+    /// `ResourceId` via [`InstanceResources::resource_id`] before
+    /// entering the registry.
     fn new_own(
         &mut self,
-        type_idx: TypeIdx,
+        id: ResourceId,
         rep_value: u64,
     ) -> Result<ResourceHandle, RuntimeError> {
-        let id = self.resource_id(type_idx)?;
         let table = self
             .tables
             .get_mut(&id)
-            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+            .ok_or(RuntimeError::UnknownResourceId { id })?;
         Ok(table.new_own(rep_value)?)
     }
 
     /// Read a handle's `rep_value` without consuming it. Feeds the
     /// canon `resource.rep T` trampoline.
-    fn rep(
-        &self,
-        type_idx: TypeIdx,
-        handle: ResourceHandle,
-    ) -> Result<u64, RuntimeError> {
-        let id = self.resource_id(type_idx)?;
+    fn rep(&self, id: ResourceId, handle: ResourceHandle) -> Result<u64, RuntimeError> {
         let table = self
             .tables
             .get(&id)
-            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+            .ok_or(RuntimeError::UnknownResourceId { id })?;
         Ok(table.rep(handle)?)
     }
 
@@ -12053,14 +12096,13 @@ impl CanonResourceRegistry {
     /// before delegating to this inner method.
     fn drop_own(
         &mut self,
-        type_idx: TypeIdx,
+        id: ResourceId,
         handle: ResourceHandle,
     ) -> Result<u64, RuntimeError> {
-        let id = self.resource_id(type_idx)?;
         let table = self
             .tables
             .get_mut(&id)
-            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+            .ok_or(RuntimeError::UnknownResourceId { id })?;
         let caller = self.owner;
         Ok(table.drop_own_by(handle, caller)?)
     }
@@ -12068,28 +12110,26 @@ impl CanonResourceRegistry {
     /// Ownership-checked borrow start.
     fn begin_borrow(
         &mut self,
-        type_idx: TypeIdx,
+        id: ResourceId,
         handle: ResourceHandle,
     ) -> Result<u64, RuntimeError> {
-        let id = self.resource_id(type_idx)?;
         let table = self
             .tables
             .get_mut(&id)
-            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+            .ok_or(RuntimeError::UnknownResourceId { id })?;
         Ok(table.begin_lend(handle, self.owner)?)
     }
 
     /// Borrow-lease release.
     fn end_borrow(
         &mut self,
-        type_idx: TypeIdx,
+        id: ResourceId,
         handle: ResourceHandle,
     ) -> Result<(), RuntimeError> {
-        let id = self.resource_id(type_idx)?;
         let table = self
             .tables
             .get_mut(&id)
-            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+            .ok_or(RuntimeError::UnknownResourceId { id })?;
         Ok(table.end_lend(handle)?)
     }
 }
@@ -12669,6 +12709,53 @@ impl AsyncTaskTable {
 /// Shorthand for the `Arc<Mutex<...>>` shape the trampolines capture.
 pub(crate) type SharedResourceRegistry = Arc<nospin::Mutex<CanonResourceRegistry>>;
 
+/// Per-instance resource-side context passed into synth functions,
+/// trampolines, and marshalling walkers.
+///
+/// Bundles the (potentially parent-shared) [`SharedResourceRegistry`]
+/// with this instance's own `TypeIdx` → [`ResourceId`] map. See
+/// [`ParentInstantiationContext`] for the parent/nested sharing story:
+///
+/// - `registry` is `Arc::clone`d from the parent when a nested
+///   composition shares tables (wit-bindgen 0.60 shim-component case),
+///   so `resource.new` in either side writes to the same tables.
+/// - `type_idx_to_id` is per-instance so shim / outer TypeIdx spaces
+///   are structurally isolated. Pre Session-14 the map lived on the
+///   shared registry and a nested's TypeIdx entry could silently
+///   overwrite the outer's under the same key. That collision cannot
+///   occur here — a lookup uses the caller's own map.
+///
+/// Cheap to clone (two `Arc::clone`s). Trampoline closures capture a
+/// clone; per-call marshalling paths borrow `&InstanceResources`.
+#[derive(Clone, Debug)]
+pub(crate) struct InstanceResources {
+    /// The shared registry — tables, error-contexts, futures,
+    /// streams, waitable-sets, owner. See [`CanonResourceRegistry`]
+    /// for the lock discipline.
+    pub(crate) registry: SharedResourceRegistry,
+    /// This instance's own `TypeIdx` → [`ResourceId`] map. Built once
+    /// at [`Runtime::instantiate_with_ref_imports`] time by
+    /// [`build_resource_id_index`], immutable thereafter. `Arc`-shared
+    /// so closures can capture without cloning the map contents.
+    pub(crate) type_idx_to_id: Arc<BTreeMap<u32, ResourceId>>,
+}
+
+impl InstanceResources {
+    /// Resolve a component-level [`TypeIdx`] to the [`ResourceId`] of
+    /// the resource type it names via this instance's own map.
+    ///
+    /// The failure surface preserves the pre-Session-14 shape:
+    /// [`RuntimeError::UnknownResourceType`] with the offending
+    /// `TypeIdx`, so tests and diagnostics continue to see the
+    /// caller-facing type name rather than an internal id.
+    pub(crate) fn resource_id(&self, type_idx: TypeIdx) -> Result<ResourceId, RuntimeError> {
+        self.type_idx_to_id
+            .get(&type_idx.0)
+            .copied()
+            .ok_or(RuntimeError::UnknownResourceType { type_idx })
+    }
+}
+
 /// §15.7 (option A): per-Runtime async-task table shared across every
 /// [`RuntimeInstance`] the runtime produces — outer + nested alike.
 ///
@@ -12740,10 +12827,12 @@ pub struct RuntimeInstance {
     /// path can read both sides' identities without acquiring either
     /// mutex.
     owner: InstanceOwner,
-    /// Shared resource-table registry. See [`CanonResourceRegistry`]
-    /// for the lock discipline and the reason the two access paths
-    /// share one `Arc`.
-    pub(crate) resources: SharedResourceRegistry,
+    /// Per-instance resource-side context — the (potentially
+    /// parent-shared) [`SharedResourceRegistry`] paired with this
+    /// instance's own [`TypeIdx`] → [`ResourceId`] map. See
+    /// [`InstanceResources`] for the sharing / isolation split and
+    /// [`CanonResourceRegistry`] for the registry's lock discipline.
+    pub(crate) resources: InstanceResources,
     /// §15.7 (option A): the runtime-scoped async-task table. Clone
     /// of [`Runtime::async_task`] threaded through the composition
     /// path so every RuntimeInstance in a runtime — outer + nested —
@@ -13108,8 +13197,9 @@ impl RuntimeInstance {
     /// [`RuntimeError::UnknownResourceType`] if `type_idx` does not
     /// name a component-defined resource type.
     pub fn resource_live_count(&self, type_idx: TypeIdx) -> Result<usize, RuntimeError> {
-        let reg = self.resources.lock();
-        reg.live_count(type_idx)
+        let id = self.resources.resource_id(type_idx)?;
+        let reg = self.resources.registry.lock();
+        Ok(reg.live_count(id))
     }
 
     // ------------------------------------------------------------------
@@ -13131,7 +13221,7 @@ impl RuntimeInstance {
     /// distinguishable only by the slot-vacant check inside
     /// [`Self::error_context_debug_message`] / [`Self::drop_error_context`].
     pub fn new_error_context(&mut self, msg: String) -> u32 {
-        let mut reg = self.resources.lock();
+        let mut reg = self.resources.registry.lock();
         reg.error_contexts.insert(Some(msg))
     }
 
@@ -13145,7 +13235,7 @@ impl RuntimeInstance {
     /// [`RuntimeError::Unsupported`] with a "out of range" or "already
     /// dropped" detail if `handle` does not name a live slot.
     pub fn error_context_debug_message(&self, handle: u32) -> Result<String, RuntimeError> {
-        let reg = self.resources.lock();
+        let reg = self.resources.registry.lock();
         reg.error_contexts.debug_message(handle)
     }
 
@@ -13157,7 +13247,7 @@ impl RuntimeInstance {
     /// [`RuntimeError::Unsupported`] on an out-of-range or
     /// already-dropped handle.
     pub fn drop_error_context(&mut self, handle: u32) -> Result<(), RuntimeError> {
-        let mut reg = self.resources.lock();
+        let mut reg = self.resources.registry.lock();
         reg.error_contexts.drop_handle(handle)
     }
 
@@ -13166,7 +13256,7 @@ impl RuntimeInstance {
     /// arithmetic.
     #[must_use]
     pub fn error_context_live_count(&self) -> usize {
-        let reg = self.resources.lock();
+        let reg = self.resources.registry.lock();
         reg.error_contexts.live_count()
     }
 
@@ -13190,7 +13280,7 @@ impl RuntimeInstance {
     /// treat the ty as opaque metadata.
     #[must_use]
     pub fn future_new_pair(&mut self, ty: TypeIdx) -> (FutureHandle, FutureHandle) {
-        let mut reg = self.resources.lock();
+        let mut reg = self.resources.registry.lock();
         let (r, w) = reg.futures.allocate(ty);
         (FutureHandle::new(r), FutureHandle::new(w))
     }
@@ -13223,7 +13313,7 @@ impl RuntimeInstance {
         // FutureTable packs low-bit=is_writer; readable = writer & !1.
         let reader_handle = writer.as_u32() & !1;
         let subscribed_sets = {
-            let mut reg = self.resources.lock();
+            let mut reg = self.resources.registry.lock();
             reg.futures
                 .write(writer.as_u32(), value)
                 .map_err(|e| RuntimeError::Unsupported(alloc::format!("future_resolve: {e}")))?;
@@ -13349,7 +13439,7 @@ impl RuntimeInstance {
         &mut self,
         reader: FutureHandle,
     ) -> Result<ComponentValue, RuntimeError> {
-        let mut reg = self.resources.lock();
+        let mut reg = self.resources.registry.lock();
         reg.futures
             .read(reader.as_u32())
             .map_err(|e| RuntimeError::Unsupported(alloc::format!("future_take_ready: {e}")))
@@ -13367,7 +13457,7 @@ impl RuntimeInstance {
         &mut self,
         reader: FutureHandle,
     ) -> Result<(), RuntimeError> {
-        let mut reg = self.resources.lock();
+        let mut reg = self.resources.registry.lock();
         reg.futures
             .drop_end(reader.as_u32(), true)
             .map_err(|e| RuntimeError::Unsupported(alloc::format!("future_drop_reader: {e}")))
@@ -13383,7 +13473,7 @@ impl RuntimeInstance {
         &mut self,
         writer: FutureHandle,
     ) -> Result<(), RuntimeError> {
-        let mut reg = self.resources.lock();
+        let mut reg = self.resources.registry.lock();
         reg.futures
             .drop_end(writer.as_u32(), false)
             .map_err(|e| RuntimeError::Unsupported(alloc::format!("future_drop_writer: {e}")))
@@ -13393,7 +13483,7 @@ impl RuntimeInstance {
     /// both ends have dropped). Exposed for tests + observability.
     #[must_use]
     pub fn future_live_count(&self) -> usize {
-        let reg = self.resources.lock();
+        let reg = self.resources.registry.lock();
         reg.futures.live_count()
     }
 
@@ -13416,7 +13506,7 @@ impl RuntimeInstance {
     /// handle.
     #[must_use]
     pub fn waitable_set_new(&mut self) -> WaitableSetHandle {
-        let mut reg = self.resources.lock();
+        let mut reg = self.resources.registry.lock();
         WaitableSetHandle::new(reg.waitable_sets.allocate())
     }
 
@@ -13431,7 +13521,7 @@ impl RuntimeInstance {
         set: WaitableSetHandle,
         waitable: u32,
     ) -> Result<(), RuntimeError> {
-        let mut reg = self.resources.lock();
+        let mut reg = self.resources.registry.lock();
         reg.waitable_sets
             .join(set.as_u32(), waitable)
             .map_err(|e| RuntimeError::Unsupported(alloc::format!("waitable_set_join: {e}")))
@@ -13448,7 +13538,7 @@ impl RuntimeInstance {
         &self,
         set: WaitableSetHandle,
     ) -> Result<Option<(u32, u32)>, RuntimeError> {
-        let reg = self.resources.lock();
+        let reg = self.resources.registry.lock();
         reg.waitable_sets
             .poll(set.as_u32())
             .map_err(|e| RuntimeError::Unsupported(alloc::format!("waitable_set_poll: {e}")))
@@ -13477,7 +13567,7 @@ impl RuntimeInstance {
         // Handle validation first so a stale handle surfaces its own
         // crisp diagnostic regardless of scheduler context.
         {
-            let reg = self.resources.lock();
+            let reg = self.resources.registry.lock();
             if !reg.waitable_sets.is_live(set.as_u32()) {
                 return Err(RuntimeError::Unsupported(alloc::format!(
                     "waitable_set_wait: {}",
@@ -13506,7 +13596,7 @@ impl RuntimeInstance {
         &mut self,
         set: WaitableSetHandle,
     ) -> Result<(), RuntimeError> {
-        let mut reg = self.resources.lock();
+        let mut reg = self.resources.registry.lock();
         reg.waitable_sets
             .drop_set(set.as_u32())
             .map_err(|e| RuntimeError::Unsupported(alloc::format!("waitable_set_drop: {e}")))
@@ -13516,7 +13606,7 @@ impl RuntimeInstance {
     /// Exposed for tests + observability.
     #[must_use]
     pub fn waitable_set_live_count(&self) -> usize {
-        let reg = self.resources.lock();
+        let reg = self.resources.registry.lock();
         reg.waitable_sets.live_count()
     }
 
@@ -13529,7 +13619,7 @@ impl RuntimeInstance {
         &self,
         set: WaitableSetHandle,
     ) -> Result<usize, RuntimeError> {
-        let reg = self.resources.lock();
+        let reg = self.resources.registry.lock();
         reg.waitable_sets
             .joined_count(set.as_u32())
             .map_err(|e| RuntimeError::Unsupported(alloc::format!("waitable_set_joined_count: {e}")))
@@ -13554,7 +13644,7 @@ impl RuntimeInstance {
     /// [`StreamHandle`] pair.
     #[must_use]
     pub fn stream_new_pair(&mut self, ty: TypeIdx) -> (StreamHandle, StreamHandle) {
-        let mut reg = self.resources.lock();
+        let mut reg = self.resources.registry.lock();
         let (r, w) = reg.streams.allocate(ty);
         (StreamHandle::new(r), StreamHandle::new(w))
     }
@@ -13568,7 +13658,7 @@ impl RuntimeInstance {
         ty: TypeIdx,
         capacity: usize,
     ) -> (StreamHandle, StreamHandle) {
-        let mut reg = self.resources.lock();
+        let mut reg = self.resources.registry.lock();
         let (r, w) = reg.streams.allocate_with_capacity(ty, capacity);
         (StreamHandle::new(r), StreamHandle::new(w))
     }
@@ -13594,7 +13684,7 @@ impl RuntimeInstance {
     ) -> Result<usize, RuntimeError> {
         let reader_handle = writer.as_u32() & !1;
         let (accepted, subscribed_sets) = {
-            let mut reg = self.resources.lock();
+            let mut reg = self.resources.registry.lock();
             let accepted = reg
                 .streams
                 .push(writer.as_u32(), items)
@@ -13625,7 +13715,7 @@ impl RuntimeInstance {
         reader: StreamHandle,
         max: usize,
     ) -> Result<Vec<ComponentValue>, RuntimeError> {
-        let mut reg = self.resources.lock();
+        let mut reg = self.resources.registry.lock();
         reg.streams
             .pop(reader.as_u32(), max)
             .map_err(|e| RuntimeError::Unsupported(alloc::format!("stream_read_host: {e}")))
@@ -13642,7 +13732,7 @@ impl RuntimeInstance {
         &mut self,
         reader: StreamHandle,
     ) -> Result<(), RuntimeError> {
-        let mut reg = self.resources.lock();
+        let mut reg = self.resources.registry.lock();
         reg.streams
             .drop_end(reader.as_u32(), true)
             .map_err(|e| RuntimeError::Unsupported(alloc::format!("stream_drop_reader: {e}")))
@@ -13669,7 +13759,7 @@ impl RuntimeInstance {
     ) -> Result<(), RuntimeError> {
         let reader_handle = writer.as_u32() & !1;
         let subscribed_sets = {
-            let mut reg = self.resources.lock();
+            let mut reg = self.resources.registry.lock();
             reg.streams
                 .drop_end(writer.as_u32(), false)
                 .map_err(|e| RuntimeError::Unsupported(alloc::format!("stream_drop_writer: {e}")))?;
@@ -13686,7 +13776,7 @@ impl RuntimeInstance {
     /// with [`Self::stream_live_count`].
     #[must_use]
     pub fn stream_is_closed(&self, reader: StreamHandle) -> bool {
-        let reg = self.resources.lock();
+        let reg = self.resources.registry.lock();
         let (slot_idx, _) = StreamTable::unpack(reader.as_u32());
         reg.streams
             .slots
@@ -13700,7 +13790,7 @@ impl RuntimeInstance {
     /// tier-A guest-memory copy were wired.
     #[must_use]
     pub fn stream_buffered_count(&self, handle: StreamHandle) -> usize {
-        let reg = self.resources.lock();
+        let reg = self.resources.registry.lock();
         reg.streams.buffered_count(handle.as_u32())
     }
 
@@ -13708,7 +13798,7 @@ impl RuntimeInstance {
     /// both ends have dropped). Exposed for tests + observability.
     #[must_use]
     pub fn stream_live_count(&self) -> usize {
-        let reg = self.resources.lock();
+        let reg = self.resources.registry.lock();
         reg.streams.live_count()
     }
 
@@ -13827,13 +13917,15 @@ impl RuntimeInstance {
         // the dtor path — the dtor's side-effects must not fire on
         // a rejected drop.
         let caller = self.owner;
+        // Session-14: resolve TypeIdx via THIS instance's own map
+        // before touching the shared registry.
+        let id = self.resources.resource_id(type_idx)?;
         let (rep, dtor) = {
-            let mut reg = self.resources.lock();
-            let id = reg.resource_id(type_idx)?;
+            let mut reg = self.resources.registry.lock();
             let table = reg
                 .tables
                 .get_mut(&id)
-                .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+                .ok_or(RuntimeError::UnknownResourceId { id })?;
             let entry_owner = table.owning_instance_of(handle)?;
             if entry_owner != caller {
                 let (slot, _) = wasmcm_resources::unpack_handle(handle);
@@ -13867,8 +13959,8 @@ impl RuntimeInstance {
             let arg = Value::I32((rep as u32) as i32);
             let _ = engine.call(dtor_handle, &[arg])?;
         }
-        let mut reg = self.resources.lock();
-        reg.drop_own(type_idx, handle)
+        let mut reg = self.resources.registry.lock();
+        reg.drop_own(id, handle)
     }
 
     /// M6 cross-component: begin a borrow lease on a handle this
@@ -13893,8 +13985,10 @@ impl RuntimeInstance {
         type_idx: TypeIdx,
         handle: ResourceHandle,
     ) -> Result<u64, RuntimeError> {
-        let mut reg = self.resources.lock();
-        reg.begin_borrow(type_idx, handle)
+        // Session-14: resolve via THIS instance's own map.
+        let id = self.resources.resource_id(type_idx)?;
+        let mut reg = self.resources.registry.lock();
+        reg.begin_borrow(id, handle)
     }
 
     /// M6 cross-component: release a borrow lease taken out via
@@ -13912,8 +14006,10 @@ impl RuntimeInstance {
         type_idx: TypeIdx,
         handle: ResourceHandle,
     ) -> Result<(), RuntimeError> {
-        let mut reg = self.resources.lock();
-        reg.end_borrow(type_idx, handle)
+        // Session-14: resolve via THIS instance's own map.
+        let id = self.resources.resource_id(type_idx)?;
+        let mut reg = self.resources.registry.lock();
+        reg.end_borrow(id, handle)
     }
 
     /// M6 cross-component: transfer an `own<T>` handle from this
@@ -13957,19 +14053,24 @@ impl RuntimeInstance {
         // Consume the source handle via the ownership-checked drop.
         // This also refuses on outstanding borrows — a transferred
         // handle cannot leave live borrows behind on the sender.
-        let (rep, src_id) = {
-            let mut src_reg = self.resources.lock();
-            let src_id = src_reg.resource_id(type_idx)?;
-            let rep = src_reg.drop_own(type_idx, handle)?;
-            (rep, src_id)
+        //
+        // Session-14: resolve both TypeIdxes via each instance's own
+        // map. The identity check below still compares
+        // `src_id == dst_id`, which is exactly the invariant that
+        // both instances (regardless of composition) name the same
+        // underlying resource type.
+        let src_id = self.resources.resource_id(type_idx)?;
+        let rep = {
+            let mut src_reg = self.resources.registry.lock();
+            src_reg.drop_own(src_id, handle)?
         };
         // Cross-instance identity check must run against the
         // destination's registry to catch the case where `other`
         // knows the same `TypeIdx` under a different `ResourceId`
         // (or does not know it at all).
+        let dst_id = other.resources.resource_id(other_type_idx)?;
         let dst_handle = {
-            let mut dst_reg = other.resources.lock();
-            let dst_id = dst_reg.resource_id(other_type_idx)?;
+            let mut dst_reg = other.resources.registry.lock();
             if src_id != dst_id {
                 return Err(RuntimeError::UnknownResourceType {
                     type_idx: other_type_idx,
@@ -13980,7 +14081,7 @@ impl RuntimeInstance {
             // `ResourceTable::new_own`) so a subsequent drop by
             // `self` would fail WrongOwner even if the caller kept
             // a reference-typed copy.
-            dst_reg.new_own(other_type_idx, rep)?
+            dst_reg.new_own(dst_id, rep)?
         };
         Ok(dst_handle)
     }
@@ -13998,8 +14099,10 @@ impl RuntimeInstance {
         type_idx: TypeIdx,
         handle: ResourceHandle,
     ) -> Result<u64, RuntimeError> {
-        let reg = self.resources.lock();
-        reg.rep(type_idx, handle)
+        // Session-14: resolve via THIS instance's own map.
+        let id = self.resources.resource_id(type_idx)?;
+        let reg = self.resources.registry.lock();
+        reg.rep(id, handle)
     }
 
     /// Call a scalar-signatured component-model export by name.
@@ -14592,7 +14695,7 @@ impl RuntimeInstance {
         // `engine.call` can safely lock the same registry mid-call.
         let host_args: Vec<Value> = {
             let mut resources = marshal::ResourceCtx {
-                registry: &self.resources,
+                resources: &self.resources,
                 local_to_outer_res: None,
             };
             match params_mode {
@@ -14689,7 +14792,7 @@ impl RuntimeInstance {
         // inside `with_registry`.
         let out: Vec<ComponentValue> = {
             let mut resources = marshal::ResourceCtx {
-                registry: &self.resources,
+                resources: &self.resources,
                 local_to_outer_res: None,
             };
             match (&result_ty, results_mode) {
@@ -14902,7 +15005,7 @@ impl RuntimeInstance {
 
         let host_args: Vec<Value> = {
             let mut resources = marshal::ResourceCtx {
-                registry: &self.resources,
+                resources: &self.resources,
                 local_to_outer_res: None,
             };
             match params_mode {

@@ -63,7 +63,9 @@ use wasmcm_ir::{
     Component, DefValType, PrimValType, RecordField, ResourceId, ResourceType, TypeDef, TypeIdx,
     ValType, VariantCase,
 };
-use crate::{CanonResourceRegistry, RuntimeError, SharedResourceRegistry};
+use crate::{CanonResourceRegistry, RuntimeError};
+#[cfg(test)]
+use crate::SharedResourceRegistry;
 
 /// M6 resource-lift/lower bag threaded through every recursive
 /// marshalling call. Holds a shared reference to the per-instance
@@ -121,11 +123,13 @@ use crate::{CanonResourceRegistry, RuntimeError, SharedResourceRegistry};
 /// hand-authorable — the full guest-side canon-builtin import wiring
 /// lands with the M7 cross-component transfer round.
 pub(crate) struct ResourceCtx<'a> {
-    /// Shared per-instance registry — locked in tight scopes via
-    /// [`Self::with_registry`] on every leaf handle op. See the type-
-    /// level Wall 27 doc for why this replaced the previous
-    /// long-lived borrowed guard.
-    pub(crate) registry: &'a SharedResourceRegistry,
+    /// Per-instance resource-side context — shared registry (locked
+    /// in tight scopes via [`Self::with_registry`]) plus this
+    /// instance's own `TypeIdx` → [`ResourceId`] map. Session-14
+    /// moved the map off the shared registry so shim / outer TypeIdx
+    /// spaces are structurally isolated across a parent-shared
+    /// composition (see [`InstanceResources`]).
+    pub(crate) resources: &'a crate::InstanceResources,
     /// Wall 12: interface-local slot → outer [`TypeIdx`] preimage. See
     /// the type-level doc for the wac-composed shim shape that
     /// motivates it. `None` (the historical shape) short-circuits
@@ -150,59 +154,27 @@ impl ResourceCtx<'_> {
     where
         F: FnOnce(&mut CanonResourceRegistry) -> R,
     {
-        let mut guard = self.registry.lock();
+        let mut guard = self.resources.registry.lock();
         f(&mut *guard)
     }
 
+    /// Resolve a `TypeIdx` against this instance's own map. No lock
+    /// needed — Session-14 moved the map out of the shared registry
+    /// and made it immutable-after-build.
     fn resource_id(&self, ty: TypeIdx) -> Result<ResourceId, RuntimeError> {
-        self.with_registry(|reg| Self::resource_id_locked(reg, ty))
-    }
-
-    fn resource_id_locked(
-        reg: &CanonResourceRegistry,
-        ty: TypeIdx,
-    ) -> Result<ResourceId, RuntimeError> {
-        reg.type_idx_to_id
-            .get(&ty.0)
-            .copied()
-            .ok_or(RuntimeError::UnknownResourceType { type_idx: ty })
+        self.resources.resource_id(ty)
     }
 
     #[allow(dead_code)]
     fn new_own(&self, ty: TypeIdx, rep_value: u64) -> Result<ResourceHandle, RuntimeError> {
-        self.with_registry(|reg| Self::new_own_locked(reg, ty, rep_value))
-    }
-
-    #[allow(dead_code)]
-    fn new_own_locked(
-        reg: &mut CanonResourceRegistry,
-        ty: TypeIdx,
-        rep_value: u64,
-    ) -> Result<ResourceHandle, RuntimeError> {
-        let id = Self::resource_id_locked(reg, ty)?;
-        let table = reg
-            .tables
-            .get_mut(&id)
-            .ok_or(RuntimeError::UnknownResourceType { type_idx: ty })?;
-        Ok(table.new_own(rep_value)?)
+        let id = self.resource_id(ty)?;
+        self.with_registry(|reg| Self::new_own_by_id_locked(reg, id, rep_value))
     }
 
     #[allow(dead_code)]
     fn rep_of(&self, ty: TypeIdx, handle: ResourceHandle) -> Result<u64, RuntimeError> {
-        self.with_registry(|reg| Self::rep_of_locked(reg, ty, handle))
-    }
-
-    fn rep_of_locked(
-        reg: &CanonResourceRegistry,
-        ty: TypeIdx,
-        handle: ResourceHandle,
-    ) -> Result<u64, RuntimeError> {
-        let id = Self::resource_id_locked(reg, ty)?;
-        let table = reg
-            .tables
-            .get(&id)
-            .ok_or(RuntimeError::UnknownResourceType { type_idx: ty })?;
-        Ok(table.rep(handle)?)
+        let id = self.resource_id(ty)?;
+        self.with_registry(|reg| Self::rep_of_by_id_locked(reg, id, handle))
     }
 
     /// Wall 12 (interface-local resource resolution): mint an owning
@@ -421,11 +393,12 @@ impl ResourceCtx<'_> {
         ty: TypeIdx,
         raw: u32,
     ) -> Result<ResourceHandle, RuntimeError> {
-        // Resolve the type ordinal under the same guard scope as the
-        // adopt op so a concurrent registry mutation from a sibling
-        // trampoline cannot race the two halves apart.
+        // Session-14: the `TypeIdx` → `ResourceId` map is per-instance
+        // and immutable-after-build, so resolving outside the lock
+        // scope loses no race window relative to the pre-Session-14
+        // form (which held one lock across both halves).
+        let id = self.resource_id(ty)?;
         self.with_registry(|reg| {
-            let id = Self::resource_id_locked(reg, ty)?;
             if Self::is_imported_resource(id) {
                 return Ok(ResourceHandle::new(raw));
             }
@@ -514,8 +487,10 @@ impl ResourceCtx<'_> {
         ty: TypeIdx,
         handle: ResourceHandle,
     ) -> Result<u32, RuntimeError> {
+        // Session-14: resolve outside the guard — the per-instance
+        // map is immutable-after-build.
+        let id = self.resource_id(ty)?;
         self.with_registry(|reg| {
-            let id = Self::resource_id_locked(reg, ty)?;
             if Self::is_imported_resource(id) {
                 // §15.9 session-11 diag: report n_tables in this
                 // registry. Trace evidence: n_tables=1, but the ONE
@@ -549,7 +524,7 @@ impl ResourceCtx<'_> {
             // guest maintains its own handle→rep table internally
             // via wit-bindgen; wasm-cm's wire must carry the rep so
             // the guest can materialize the actual object.
-            let rep = Self::rep_of_locked(reg, ty, handle)?;
+            let rep = Self::rep_of_by_id_locked(reg, id, handle)?;
             // §15.9 diag op 23: wire_of returning — task=ty.0,
             // slot=input handle, value=rep we're returning.
             crate::trace_record(23, ty.0, handle.as_u32(), rep);
@@ -5729,23 +5704,28 @@ mod wall_12_layout_tests {
         let local_types: Vec<Option<TypeDef>> = alloc::vec![None];
         let local_to_outer: Vec<Option<TypeIdx>> = alloc::vec![Some(TypeIdx(7))];
         let outer_res_id = wasmcm_ir::ResourceId::new(comp.resource_scope, 42);
-        let mut type_idx_to_id = alloc::collections::BTreeMap::new();
-        type_idx_to_id.insert(7u32, outer_res_id);
-        // Wall 27: ResourceCtx now holds a &SharedResourceRegistry
-        // rather than borrowed guard fields. Build a minimal registry
-        // populated with just the outer preimage entry the test needs.
+        let mut type_idx_to_id_map = alloc::collections::BTreeMap::new();
+        type_idx_to_id_map.insert(7u32, outer_res_id);
+        // Session-14: the TypeIdx → ResourceId map lives on
+        // `InstanceResources` (per-instance) rather than on the
+        // shared `CanonResourceRegistry`. Build a minimal
+        // InstanceResources with an empty tables registry — the
+        // resolver reads only the per-instance map.
         let registry: SharedResourceRegistry =
             alloc::sync::Arc::new(crate::nospin::Mutex::new(CanonResourceRegistry {
                 tables: alloc::collections::BTreeMap::new(),
-                type_idx_to_id,
                 owner: wasmcm_resources::InstanceOwner::new(0),
                 error_contexts: crate::ErrorContextTable::new(),
                 futures: crate::FutureTable::default(),
                 waitable_sets: crate::WaitableSetTable::default(),
                 streams: crate::StreamTable::default(),
             }));
+        let resources = crate::InstanceResources {
+            registry,
+            type_idx_to_id: alloc::sync::Arc::new(type_idx_to_id_map),
+        };
         let ctx = ResourceCtx {
-            registry: &registry,
+            resources: &resources,
             local_to_outer_res: Some(&local_to_outer),
         };
         // Target the local abstract slot; the preimage vec directs us
