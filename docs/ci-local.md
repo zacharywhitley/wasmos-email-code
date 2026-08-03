@@ -30,15 +30,22 @@ explains the mechanics.
 
 ```sh
 make ci
+# or, equivalently:
+just ci
 ```
 
-That expands to:
+Both expand to the same command:
 
 ```sh
 act push \
   --eventpath .github/act-event.json \
   --workflows .github/workflows/ci.yml
 ```
+
+The `justfile` mirror was added so `just ci*` and `make ci*` are
+interchangeable — pick whichever recipe surface the rest of your
+session is using. `justfile` is kept in lockstep with the `ci*`
+targets in `Makefile`; if either drifts the pair is a bug.
 
 with the defaults in `.actrc` — pinned image, forced amd64
 architecture, `--reuse` for warm containers across runs.

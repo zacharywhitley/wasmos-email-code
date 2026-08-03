@@ -160,6 +160,65 @@ wasmos-init:
 size *ARGS:
     cargo run -q --release -p wasmos-size-report -- --dir dist packages/wasmos-shim/dist {{ARGS}}
 
+# ---------------------------------------------------------------------
+# Local CI via nektos/act — mirrors of the `make ci*` targets, kept in
+# lockstep so contributors picking either `just` or `make` get the same
+# behaviour. See docs/ci-local.md for the full mechanic.
+#
+# The remote-side minute-burn gate (`if: github.event.repository.private
+# != true` on every job in .github/workflows/*.yml) means these `just
+# ci*` recipes are the only path that actually executes any CI while
+# `tegmentum/wasmos` is private. `.github/act-event.json` fabricates a
+# `push` event with `repository.private = false` so the gate evaluates
+# to false locally under `act`. When the repo flips public, the same
+# workflows run on GitHub-hosted runners with the free public-repo
+# allowance, and these recipes remain the local-parity path.
+# ---------------------------------------------------------------------
+
+_ACT_EVENT := ".github/act-event.json"
+_ACT_ARGS := "--eventpath " + _ACT_EVENT + " --workflows .github/workflows/ci.yml"
+
+# Run every gated ci.yml job under act.
+ci:
+    act {{_ACT_ARGS}} push
+
+# List what act would run — no jobs actually execute.
+ci-list:
+    act {{_ACT_ARGS}} push --list
+
+# fmt + clippy only.
+ci-fmt:
+    act {{_ACT_ARGS}} push -j fmt-clippy
+
+# cargo check (default + no-default-features).
+ci-check:
+    act {{_ACT_ARGS}} push -j check
+
+# cargo test.
+ci-test:
+    act {{_ACT_ARGS}} push -j test
+
+# The build-guests matrix (one shard per crate).
+ci-build-guests:
+    act {{_ACT_ARGS}} push -j build-guests
+
+# scripts/check-prefixes.mjs — direct invocation (no runner needed).
+# Use `just ci-prefix-scan-act` if you want the act sandbox.
+ci-prefix-scan:
+    node scripts/check-prefixes.mjs
+
+ci-prefix-scan-act:
+    act {{_ACT_ARGS}} push -j prefix-scan
+
+# e2e-triangle needs credentials for sibling private repos.
+ci-triangle:
+    act --eventpath {{_ACT_EVENT}} --workflows .github/workflows/e2e-triangle.yml push -j triangle
+
+# Drop act containers + the pinned image to force a clean run.
+ci-clean:
+    -docker ps -a --filter 'name=act-' -q | xargs -r docker rm -f
+    -docker images 'catthehacker/ubuntu' -q | xargs -r docker rmi -f
+
 # Continuity counter guest — cargo-component build of the WIT counter
 # workload in examples/guest-continuity-counter/. Exports
 # wasmos:continuity/{safe-point, freeze, restore, counter}; imports
