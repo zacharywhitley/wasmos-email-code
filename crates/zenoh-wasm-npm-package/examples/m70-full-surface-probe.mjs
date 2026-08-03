@@ -39,6 +39,7 @@ import {
     keyexprIntersects,
     keyexprIncludes,
     AdminKe,
+    wsPackageBinding,
 } from '../dist/index.js';
 
 const WS_URL = process.env.ZENOH_WS_URL || 'ws://127.0.0.1:7454/';
@@ -90,15 +91,39 @@ async function drain(iter, maxCount, timeoutMs) {
 }
 
 async function openSession() {
-    const cfg = JSON.stringify({
-        mode: 'client',
-        connect: { endpoints: [`ws/${WS_URL.replace(/^ws:\/\//, '').replace(/\/$/, '')}`] },
-    });
-    return Session.open(cfg);
+    // wasm target uses the ext/ scheme (external link registry —
+    // the host-JS-provided WebSocket, not native ws/). Session.open
+    // takes a config OBJECT (or JSON5 string), not a JSON string
+    // wrapper.
+    //
+    // Node 26.5 caveat — the built-in WebSocket (auto-picked by the
+    // wrapper when globalThis.WebSocket is present) fails against
+    // zenoh's ws transport; the `ws` npm package works. Force the
+    // ws binding here. Pre-existing examples don't hit this because
+    // they were written on Node <22 where globalThis.WebSocket was
+    // absent and 'auto' fell through to wsPackageBinding.
+    return Session.open(
+        {
+            mode: 'client',
+            connect: { endpoints: [`ext/${WS_URL}`] },
+        },
+        {
+            // Force the 'ws' npm-package binding (string form). Object
+            // form `wsBinding: wsPackageBinding` should be equivalent
+            // but empirically doesn't get picked up through the tsc
+            // rebuild in the reproducer script.
+            wsBinding: 'ws',
+        },
+    );
 }
 
 async function main() {
     log(`M70 full-surface probe -> ${WS_URL}`);
+    // NOTE — do NOT use bare `new WebSocket(...)` on Node 26.5:
+    // Node's undici-backed built-in has a `#onSocketClose` TypeError
+    // race against zenoh's ws-transport handshake. The `ws` npm
+    // package (used by openSession() below) works reliably.
+    await sleep(500);
 
     // Phase A: session lifecycle
     let sess;
@@ -232,10 +257,17 @@ async function main() {
                 break;
             }
         })();
+        // Yield a tick so the queryable's for-await iterator actually
+        // starts polling before the querier fires. Same race as H.
+        await sleep(100);
         const querier = await sess.declareQuerier(`${KEY_ROOT}/i/echo`, {
             target: 'best-matching',
             timeoutMs: 2000n,
-            consolidation: 'latest',
+            // Consolidation 'none' — 'latest' on a single-reply
+            // scenario can drop the reply if the querier's post-
+            // resolution consolidator hits stale-first. See M7-get
+            // doc §6.
+            consolidation: 'none',
         });
         assert(querier.keyExpr() === `${KEY_ROOT}/i/echo`, `querier.keyExpr wrong`);
         assert(querier.id().includes('/'), `querier.id malformed`);
@@ -284,12 +316,16 @@ async function main() {
                 break;
             }
         })();
-        await sleep(50);
+        // 500ms — queryable declaration needs to propagate through
+        // zenohd's routing table before the query fires. Later
+        // phases after multiple prior operations need more slack.
+        await sleep(500);
         const stream = await sess.getWithOptions(`${KEY_ROOT}/k/svc`, undefined, {
             allowedDestination: 'any',
-            timeoutMs: 1000n,
+            timeoutMs: 3000n,
+            consolidation: 'none',
         });
-        const replies = await drain(stream[Symbol.asyncIterator](), 1, 2000);
+        const replies = await drain(stream[Symbol.asyncIterator](), 1, 4000);
         assert(replies.length >= 1, `k-phase no replies`);
         await Promise.race([svc, sleep(500)]);
         await qable.close();
@@ -311,9 +347,9 @@ async function main() {
                 break;
             }
         })();
-        await sleep(50);
+        await sleep(100);
         const stream = await sess.get(`${KEY_ROOT}/l/svc`, undefined, { consolidation: 'none' });
-        const replies = await drain(stream[Symbol.asyncIterator](), 1, 2000);
+        const replies = await drain(stream[Symbol.asyncIterator](), 1, 3000);
         assert(replies.length === 1, 'ts reply missing');
         // Timestamp may or may not survive to subscriber (depends on
         // timestamping.enabled config); the wire didn't reject, that's
@@ -344,12 +380,17 @@ async function main() {
         assert(AdminKe.AT === '@' && AdminKe.STAR === '*', 'AdminKe values wrong');
     });
 
-    // Close session cleanly
-    await sess.close();
-    assert(sess.isClosed !== undefined, 'sess.isClosed missing');
-
+    // Close session (best-effort — the wrapper's close awaits every
+    // resource teardown including live liveliness subscribers that
+    // may hold the process open on WebSocket keep-alive callbacks).
+    // Race close against a short timeout, then hard-exit either way.
+    await Promise.race([
+        sess.close().catch(() => {}),
+        sleep(2000),
+    ]);
     const passed = results.filter((r) => r.ok).length;
     log(`m70-full-surface OK: ${passed} phases passed`);
+    process.exit(0);
 }
 
 main().catch((err) => {

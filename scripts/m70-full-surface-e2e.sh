@@ -78,20 +78,28 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# Wait until zenohd accepts WS connections.
-for _ in {1..30}; do
-    if grep -q "Zenoh listening on:.*ws" "$ZENOHD_LOG" 2>/dev/null \
-        || grep -q "Listening on: ws" "$ZENOHD_LOG" 2>/dev/null \
-        || nc -z 127.0.0.1 "$ZENOH_WS_PORT" 2>/dev/null; then
+# Wait until zenohd's log emits "Zenoh can be reached at: ws/..." then
+# yield a short settle so the accept loop is warm.
+#
+# DO NOT `nc -z` the port — zenoh 1.9.0's ws unicast listener
+# self-disables after the first stray TCP connect that doesn't
+# complete a WebSocket upgrade handshake. `nc -z` opens a TCP
+# connection then closes without upgrading, and zenohd stops
+# listening. Painful to debug; confirmed via debug-level upstream
+# logs. Log-file grep + sleep is the reliable readiness signal.
+for _ in {1..50}; do
+    if grep -q "Zenoh can be reached at:" "$ZENOHD_LOG" 2>/dev/null; then
         break
     fi
     sleep 0.2
 done
-if ! nc -z 127.0.0.1 "$ZENOH_WS_PORT" 2>/dev/null; then
-    echo "  FAIL: zenohd not ready on port $ZENOH_WS_PORT" >&2
+if ! grep -q "Zenoh can be reached at:" "$ZENOHD_LOG" 2>/dev/null; then
+    echo "  FAIL: zenohd startup timeout" >&2
     tail -20 "$ZENOHD_LOG" >&2
     exit 3
 fi
+# Small settle for the accept loop.
+sleep 1
 echo "[m70-e2e]   zenohd ready"
 
 # ---- (4) run probe ----

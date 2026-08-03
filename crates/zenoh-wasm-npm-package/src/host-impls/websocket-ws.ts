@@ -17,10 +17,21 @@
 
 import type { WebSocketBinding, WebSocketLike } from './websocket-web.js';
 
+// Cached ws-package ctor from prepare(). Kept in closure so connect()
+// always uses it, even on Node 22+ where globalThis.WebSocket exists.
+// The pre-M70 version of this module read globalThis.WebSocket at
+// connect() time — that falls back to Node's undici built-in WebSocket
+// (which has a `#onSocketClose` TypeError race against zenoh's
+// ws-transport handshake on Node ≥ 22.4). Explicit `wsBinding: 'ws'`
+// must therefore reach the `ws` package unconditionally.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let cachedWsCtor: (new (url: string, protocols?: string | string[]) => WebSocketLike) | undefined;
+
 /** Backing binding: `ws` npm package. */
 export const wsPackageBinding: WebSocketBinding = {
     name: 'ws',
     async prepare(): Promise<void> {
+        if (cachedWsCtor) return;
         let mod: { WebSocket?: unknown; default?: unknown };
         try {
             // Dynamic-import with a computed specifier so TS does not
@@ -47,10 +58,14 @@ export const wsPackageBinding: WebSocketBinding = {
                     'Package version mismatch? Expected `ws@^8` or later.',
             );
         }
-        // Polyfill globalThis.WebSocket so the vendored host-impl can
-        // reference `WebSocket.OPEN` via the instance's `.constructor`
-        // (see runtime/host-impl/websocket.js `send`). We only patch
-        // if unset — a browser/Deno/modern-Node global takes precedence.
+        cachedWsCtor = WsCtor;
+        // Polyfill globalThis.WebSocket ONLY when nothing else has set
+        // it — this keeps the vendored host-impl's `WebSocket.OPEN`
+        // reference working when consumers use the built-in browser
+        // WebSocket. When globalThis.WebSocket already exists (Node
+        // 22+), we deliberately don't override it — but we still use
+        // OUR cached WsCtor in connect() below, so `wsBinding: 'ws'`
+        // reaches the `ws` package regardless.
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const g = globalThis as any;
         if (typeof g.WebSocket !== 'function') {
@@ -58,11 +73,12 @@ export const wsPackageBinding: WebSocketBinding = {
         }
     },
     connect(url: string, protocols?: string | string[]): WebSocketLike {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const Ctor = (globalThis as any).WebSocket as new (
-            url: string,
-            protocols?: string | string[],
-        ) => WebSocketLike;
-        return new Ctor(url, protocols);
+        if (!cachedWsCtor) {
+            throw new Error(
+                '[@tegmentum/zenoh-wasm] wsPackageBinding.connect() called before prepare(). ' +
+                    'This is a wrapper bug — file an issue.',
+            );
+        }
+        return new cachedWsCtor(url, protocols);
     },
 };
