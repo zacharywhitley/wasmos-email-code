@@ -161,6 +161,23 @@ clean-adapter-wasm-cm:
 wasmos-init:
     bash scripts/build-wasmos-init.sh
 
+# wasmos-init Wizered variant — build wasmos-init with the opt-in
+# `wizer` Cargo feature (adds a nullary `wizer_initialize` export that
+# walks Phase 1-4 with a canned no-op config) and pre-execute it with
+# Bytecode Alliance's Wizer. The resulting artifact
+# `dist/wasmos-init-wizered.wasm` has its linear memory frozen at the
+# post-Phase-4 snapshot. Emits a matching `.config.json` sidecar with
+# the recomputed blake3 digest so the snapshot-cache extension key
+# `wizer:wasmos-init:v1` in wasmos-snapshot-cache can bind to it.
+#
+# See `docs/design/wasmos-delivery.md` §12.4 for the observed size
+# delta on the current tree and the analysis of why the win is
+# modest (or negative).
+#
+# Requires `wizer` on PATH — install with `cargo install wizer`.
+wasmos-init-wizered:
+    bash scripts/build-wasmos-init-wizered.sh
+
 # Report the on-disk footprint of every shippable WasmOS artifact
 # under dist/ and packages/wasmos-shim/dist/, with brotli-compressed
 # sizes and per-wasm-section breakdowns. See ADR-0017 D5. Uses the
