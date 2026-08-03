@@ -142,6 +142,18 @@ pub trait SecureLogBackend: Send + Sync + std::fmt::Debug {
     fn append(&self, req: AppendRequest) -> Result<Vec<u8>, BackendError>;
 }
 
+/// Transparent forwarding impl so callers can share one backend
+/// across many `SecureLogSink` instances by handing out
+/// `Arc<dyn SecureLogBackend>` clones instead of moving a concrete
+/// backend into each sink. Load-bearing for the runtime's per-
+/// consumer sink shape (`stream = {tenant}:audit:{component-id}`
+/// varies per consumer, backend does not).
+impl<T: SecureLogBackend + ?Sized> SecureLogBackend for std::sync::Arc<T> {
+    fn append(&self, req: AppendRequest) -> Result<Vec<u8>, BackendError> {
+        (**self).append(req)
+    }
+}
+
 /// The real [`AuditSink`](crate::AuditSink) implementation per
 /// ADR-0016. Composes canonical CBOR + a [`SecureLogBackend`].
 ///

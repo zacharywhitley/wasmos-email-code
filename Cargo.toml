@@ -132,6 +132,17 @@ wasmos-chronos = { path = "crates/wasmos-chronos" }
 # dev-dep back-arrow, matching the wasmos-time / wasmos-sql-types
 # shape.
 wasmos-audit = { path = "crates/wasmos-audit" }
+# ADR-0016 Phase 3 (adapter landing) — the concrete SecureLog backend
+# that `SecureLogSink` composes over. `secure-log` is the native Rust
+# `SecureLog` trait + `NativeSecureLog` composition; `secure-log-sqlite`
+# is the SQLite-backed `SecureLogStore` impl `NativeSecureLog` sits
+# on top of. The `audit_secure_log` module adapts these to
+# `wasmos_audit::SecureLogBackend`, and `audit_boot::build_audit_wiring`
+# now wires a live `SecureLogSink` when `[audit].storage_path` is
+# configured. `wasmos-audit` still does NOT take these as deps
+# (they are runtime-composition concerns; wasmos-audit stays lean).
+secure-log = { path = "../secure-log/crates/secure-log" }
+secure-log-sqlite = { path = "../secure-log/crates/secure-log-sqlite" }
 # `Clock` trait + `SystemClock` — Chronos accepts an
 # `Arc<dyn wasmos_time::Clock>` at install_all; bootstrap constructs
 # `SystemClock` directly rather than reaching through wasmos-chronos.

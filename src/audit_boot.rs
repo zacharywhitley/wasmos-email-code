@@ -125,8 +125,9 @@
 
 use std::sync::Arc;
 
-use wasmos_audit::{AuditSink, NullAuditSink, ScopedAuditSink};
+use wasmos_audit::{AuditSink, NullAuditSink, ScopedAuditSink, SecureLogBackend, SecureLogSink};
 
+use crate::audit_secure_log::SecureLogAdapter;
 use crate::configuration::SystemConfiguration;
 
 /// Env var carrying the audit-substrate storage path when the
@@ -260,20 +261,28 @@ pub fn load_audit_tenant(cfg: &SystemConfiguration) -> String {
         .unwrap_or_else(|| DEFAULT_AUDIT_TENANT.to_string())
 }
 
-/// Why bootstrap ended up with a [`NullAuditSink`] on this boot.
-/// Distinct arms so the boot event's payload records the drift an
-/// operator sees in the log ("provider pending" is a temporary
-/// state until Phase 2b lands; "no config" is an operator-owned
-/// permissive-boot posture).
+/// Why bootstrap ended up with a specific audit-sink shape on this
+/// boot. Distinct arms so the boot event's payload records the
+/// drift an operator sees in the log; each is a distinct
+/// operational state that ops runbooks branch on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuditSinkSource {
     /// `audit.storage_path` was absent — permissive boot on
-    /// operator's choice. NullAuditSink wired with a warning.
+    /// operator's choice. `NullAuditSink` wired with a warning.
     NullNoConfig,
-    /// `audit.storage_path` was present but Phase 2b's
-    /// `SecureLogSink` isn't wired yet. NullAuditSink is a stand-in
-    /// until the provider lands; the warning names the deferral.
-    NullSecureLogPending,
+    /// `audit.storage_path` was present and the SQLite-backed
+    /// `SecureLogSink` opened successfully. Real evidentiary
+    /// events flow. Per-consumer sinks handed out by
+    /// [`scoped_sink`] are `SecureLogSink` instances bound to
+    /// `{tenant}:audit:{component-id}`.
+    SecureLogSqlite,
+    /// `audit.storage_path` was present but opening the
+    /// SQLite-backed [`SecureLogAdapter`](crate::audit_secure_log::SecureLogAdapter)
+    /// failed (bad path, sqlite driver failure, migration failure).
+    /// `NullAuditSink` wired with an operator-visible warning
+    /// naming the underlying error; a follow-up commit is expected
+    /// to reconfigure and reboot.
+    NullSecureLogInitFailed(String),
 }
 
 impl AuditSinkSource {
@@ -282,7 +291,8 @@ impl AuditSinkSource {
     pub fn label(&self) -> &'static str {
         match self {
             Self::NullNoConfig => "null-no-config",
-            Self::NullSecureLogPending => "null-secure-log-pending",
+            Self::SecureLogSqlite => "secure-log-sqlite",
+            Self::NullSecureLogInitFailed(_) => "null-secure-log-init-failed",
         }
     }
 }
@@ -292,12 +302,22 @@ impl AuditSinkSource {
 /// path decisions the runtime resolved, and the source label the
 /// boot event reads.
 pub struct AuditWiring {
-    /// Base sink handed to every [`ScopedAuditSink`] the runtime
-    /// vends via [`scoped_sink`]. Shared across consumers — the
-    /// per-consumer producer stamping happens in the scope wrapper
-    /// so the underlying sink stays a single [`Arc`] the whole
-    /// system observes.
+    /// Base sink handed out when the runtime has no
+    /// per-consumer-stream backend. On [`AuditSinkSource::NullNoConfig`]
+    /// and [`AuditSinkSource::NullSecureLogInitFailed`] this is a
+    /// live [`NullAuditSink`] and [`scoped_sink`] returns a
+    /// [`ScopedAuditSink`] over it (the pre-adapter shape). On
+    /// [`AuditSinkSource::SecureLogSqlite`] this is a
+    /// [`NullAuditSink`] placeholder — real consumers get a live
+    /// [`SecureLogSink`] via [`scoped_sink`], which uses
+    /// [`AuditWiring::backend`] instead.
     pub base_sink: Arc<dyn AuditSink>,
+    /// When present, [`scoped_sink`] constructs a per-consumer
+    /// [`SecureLogSink`] bound to `{tenant}:audit:{component_id}`
+    /// over this shared backend. Absent when audit is running in
+    /// permissive null-sink mode (either by config or because the
+    /// backend failed to open).
+    pub backend: Option<Arc<dyn SecureLogBackend>>,
     /// Resolved tenant string (never empty — falls back to
     /// [`DEFAULT_AUDIT_TENANT`]).
     pub tenant: String,
@@ -312,30 +332,70 @@ pub struct AuditWiring {
 /// Construct the process-wide [`AuditWiring`] from the selected
 /// configuration.
 ///
-/// Today always wires [`NullAuditSink`] with an operator-visible
-/// warning; the branch under `Some(_)` is the Phase-2b landing
-/// point for `SecureLogSink` construction.
+/// - No `[audit].storage_path`: wires [`NullAuditSink`] with a
+///   warning. Permissive boot; audit records are discarded.
+/// - `[audit].storage_path` present + [`SecureLogAdapter::open`]
+///   succeeds: wires the shared adapter into `backend`; per-
+///   consumer sinks handed out by [`scoped_sink`] are real
+///   [`SecureLogSink`] instances bound to
+///   `{tenant}:audit:{component-id}`.
+/// - `[audit].storage_path` present + open fails: falls back to
+///   [`NullAuditSink`] with an operator-visible warning naming
+///   the underlying error; the boot event carries
+///   [`AuditSinkSource::NullSecureLogInitFailed`] so ops can
+///   detect the drift without grepping logs.
 ///
 /// # Panics
 ///
-/// Never — construction of [`NullAuditSink`] is infallible.
+/// Never — every error branch degrades to a [`NullAuditSink`]. A
+/// production deployment that requires audit sealing MUST monitor
+/// the [`AuditSinkSource`] variant emitted in the boot event and
+/// refuse to serve on `Null*` after a warm-up grace period.
 #[must_use]
 pub fn build_audit_wiring(cfg: &SystemConfiguration) -> AuditWiring {
     let tenant = load_audit_tenant(cfg);
     let storage_path = load_audit_storage_path(cfg);
-    let (sink, source): (Arc<dyn AuditSink>, AuditSinkSource) = match &storage_path {
-        Some(path) => {
-            log::warn!(
-                "audit: [audit].storage_path = {path} present, but the \
-                 SecureLogSink provider is not yet available — using \
-                 NullAuditSink. Records will be discarded until the \
-                 Phase 2b SecureLogSink lands. (ADR-0016)"
-            );
-            (
-                Arc::new(NullAuditSink::new()),
-                AuditSinkSource::NullSecureLogPending,
-            )
-        }
+    let (base_sink, backend, source): (
+        Arc<dyn AuditSink>,
+        Option<Arc<dyn SecureLogBackend>>,
+        AuditSinkSource,
+    ) = match &storage_path {
+        Some(path) => match SecureLogAdapter::open(path) {
+            Ok(adapter) => {
+                log::info!(
+                    "audit: opened SecureLog SQLite backend at {path}. \
+                     Per-consumer streams: {tenant}:audit:<component-id>. \
+                     (ADR-0016)",
+                    tenant = tenant,
+                );
+                (
+                    // Base sink is unused on this branch — scoped_sink
+                    // constructs per-consumer SecureLogSink instances
+                    // over `backend`. NullAuditSink is a safe
+                    // placeholder for any caller that reads base_sink
+                    // directly (they get a WARN + a discarded record,
+                    // matching the pre-adapter shape).
+                    Arc::new(NullAuditSink::new()),
+                    Some(Arc::new(adapter) as Arc<dyn SecureLogBackend>),
+                    AuditSinkSource::SecureLogSqlite,
+                )
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                log::warn!(
+                    "audit: [audit].storage_path = {path} configured but \
+                     SecureLogAdapter open failed: {msg}. Falling back to \
+                     NullAuditSink. Audit records will be discarded until \
+                     the operator resolves the storage-path issue and \
+                     reboots. (ADR-0016)"
+                );
+                (
+                    Arc::new(NullAuditSink::new()),
+                    None,
+                    AuditSinkSource::NullSecureLogInitFailed(msg),
+                )
+            }
+        },
         None => {
             log::warn!(
                 "audit: no [audit].storage_path configured, using \
@@ -346,12 +406,14 @@ pub fn build_audit_wiring(cfg: &SystemConfiguration) -> AuditWiring {
             );
             (
                 Arc::new(NullAuditSink::new()),
+                None,
                 AuditSinkSource::NullNoConfig,
             )
         }
     };
     AuditWiring {
-        base_sink: sink,
+        base_sink,
+        backend,
         tenant,
         storage_path,
         source,
@@ -369,10 +431,33 @@ pub fn build_audit_wiring(cfg: &SystemConfiguration) -> AuditWiring {
 /// `SecureLogSink` deriving the `secure-log:log` stream name).
 #[must_use]
 pub fn scoped_sink(wiring: &AuditWiring, component_id: &str) -> Arc<dyn AuditSink> {
-    Arc::new(ScopedAuditSink::new(
-        Arc::clone(&wiring.base_sink),
-        component_id.to_string(),
-    ))
+    match &wiring.backend {
+        // Real SecureLog backend configured — hand out a live
+        // per-consumer SecureLogSink bound to the ADR-0016
+        // {tenant}:audit:{component-id} stream. The producer field
+        // is the same component-id, so ScopedAuditSink is
+        // unnecessary here (SecureLogSink stamps producer itself
+        // from its constructor argument). The blanket
+        // `impl SecureLogBackend for Arc<T>` in wasmos-audit lets
+        // multiple sinks share a single backend handle without
+        // moving the concrete backend into each sink.
+        Some(backend) => Arc::new(SecureLogSink::new(
+            Arc::clone(backend),
+            wiring.tenant.clone(),
+            stream_id(&wiring.tenant, component_id),
+            component_id.to_string(),
+        )),
+        // No backend — wrap the shared NullAuditSink in a
+        // ScopedAuditSink for producer-field consistency with the
+        // real-backend branch. Records are discarded either way,
+        // but the wrapper keeps the emitted `producer` shape
+        // stable across boot modes for any downstream that
+        // reflects on it.
+        None => Arc::new(ScopedAuditSink::new(
+            Arc::clone(&wiring.base_sink),
+            component_id.to_string(),
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -467,18 +552,69 @@ mod tests {
     }
 
     #[test]
-    fn build_audit_wiring_with_storage_path_wires_null_secure_log_pending() {
+    fn build_audit_wiring_with_storage_path_wires_secure_log_sqlite() {
+        // Use tempdir + the fresh path so we exercise the real
+        // SecureLogAdapter::open path (creates parent, runs
+        // migrations) rather than colliding with a stale file.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("audit.sqlite3");
+        let body = format!(
+            r#"{{"audit":{{"storage_path":"{}","tenant":"acme"}}}}"#,
+            path.display()
+        );
+        let cfg = cfg_with_body(&body, "application/json");
+        let wiring = build_audit_wiring(&cfg);
+        assert_eq!(wiring.source, AuditSinkSource::SecureLogSqlite);
+        assert!(wiring.backend.is_some(), "backend must be present");
+        assert_eq!(wiring.storage_path.as_deref(), Some(path.to_str().unwrap()));
+        assert_eq!(wiring.tenant, "acme");
+    }
+
+    #[test]
+    fn build_audit_wiring_with_bad_storage_path_falls_back_to_null_init_failed() {
+        // Path with a nonexistent, unwritable parent chain the
+        // sqlite driver cannot create. The adapter reports the
+        // underlying error and audit degrades to NullAuditSink so
+        // boot still succeeds — operators watch the source label
+        // on the boot event.
         let cfg = cfg_with_body(
-            r#"{"audit":{"storage_path":"/var/lib/wasmos/audit.sqlite3","tenant":"acme"}}"#,
+            r#"{"audit":{"storage_path":"/nonexistent-root-only-dir/wasmos-audit-should-fail/audit.sqlite3"}}"#,
             "application/json",
         );
         let wiring = build_audit_wiring(&cfg);
-        assert_eq!(wiring.source, AuditSinkSource::NullSecureLogPending);
-        assert_eq!(
-            wiring.storage_path.as_deref(),
-            Some("/var/lib/wasmos/audit.sqlite3")
+        assert!(matches!(
+            wiring.source,
+            AuditSinkSource::NullSecureLogInitFailed(_)
+        ));
+        assert!(wiring.backend.is_none());
+        // The label the boot event carries is the stable variant
+        // string, not the underlying error text.
+        assert_eq!(wiring.source.label(), "null-secure-log-init-failed");
+    }
+
+    #[test]
+    fn scoped_sink_with_backend_records_through_to_secure_log() {
+        // End-to-end: build the wiring against a real in-memory
+        // SqliteSecureLogStore (via a tempdir file — the adapter's
+        // open uses on-disk sqlite by way of SqliteSecureLogStore::open),
+        // then call record and assert we got a 32-byte content-
+        // addressed id back (all-zero is only produced by
+        // NullAuditSink).
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("audit.sqlite3");
+        let body = format!(
+            r#"{{"audit":{{"storage_path":"{}"}}}}"#,
+            path.display()
         );
-        assert_eq!(wiring.tenant, "acme");
+        let cfg = cfg_with_body(&body, "application/json");
+        let wiring = build_audit_wiring(&cfg);
+        let sink = scoped_sink(&wiring, CHRONOS_COMPONENT_ID);
+        let id = sink.record(
+            AuditEvent::new("wasmos.chronos.job.create", "create-job", Outcome::Success)
+                .with_field("job-id", "test"),
+        );
+        assert_eq!(id.len(), 32, "SHA-256 entry_hash length");
+        assert_ne!(id, vec![0u8; 32], "must not be NullAuditSink zeros");
     }
 
     #[test]
@@ -499,9 +635,10 @@ mod tests {
     #[test]
     fn audit_sink_source_label_is_stable() {
         assert_eq!(AuditSinkSource::NullNoConfig.label(), "null-no-config");
+        assert_eq!(AuditSinkSource::SecureLogSqlite.label(), "secure-log-sqlite");
         assert_eq!(
-            AuditSinkSource::NullSecureLogPending.label(),
-            "null-secure-log-pending"
+            AuditSinkSource::NullSecureLogInitFailed("any".into()).label(),
+            "null-secure-log-init-failed"
         );
     }
 }

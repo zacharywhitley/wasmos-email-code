@@ -153,6 +153,16 @@ pub mod chronos_boot;
 /// shared-stream alternative.
 pub mod audit_boot;
 
+/// Concrete [`wasmos_audit::SecureLogBackend`] wiring — composes
+/// the native `~/git/secure-log/` Rust API
+/// ([`secure_log::NativeSecureLog`] over
+/// [`secure_log_sqlite::SqliteSecureLogStore`] with
+/// [`secure_log::encoder::CborEncoder`]) under a `Mutex`. Consumed
+/// by [`audit_boot::build_audit_wiring`] when
+/// `[audit].storage_path` is configured. See the module docstring
+/// for the composition diagram and the fail-closed error mapping.
+pub mod audit_secure_log;
+
 /// Zero-argument WasmOS bootstrap — slice 5 of the arc. Public
 /// `init()` entry point returns a [`bootstrap::System`] handle
 /// carrying the boot record + a live SqlService with the catalog
