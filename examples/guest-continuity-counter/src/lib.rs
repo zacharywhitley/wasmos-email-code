@@ -269,6 +269,14 @@ impl FreezeGuest for Component {
             graph_id: None,
             logical_state: canonical::LogicalState {
                 encoding: canonical::LogicalEncoding::Json,
+                // Match `wasm_continuity::LogicalState::new` — which the
+                // host's WIT->native converter uses to reconstruct this
+                // record — so the field appears in the canonical bytes
+                // both sides hash over. Without this, native's
+                // `verify_integrity` recomputes over a body that has
+                // `"version":1` inside `"logical_state"` while the guest
+                // hashed one that omitted the field entirely.
+                version: canonical::LogicalState::DEFAULT_VERSION,
                 bytes: logical_bytes,
             },
             resource_state: vec![canonical::ResourceState {

@@ -15,7 +15,14 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const ENVELOPE_VERSION: u32 = 1;
+// Envelope-schema version we stamp on the wire. Matches the source-of-truth
+// `wasm-continuity` crate: v2 added the workload-owned
+// [`LogicalState::version`] field below. A guest that hashes without that
+// field mismatches a native destination that recomputes with it — the
+// `logical_state.version` key is the only byte-level difference and it is
+// enough to trip `verify_integrity` because native's canonical form always
+// emits the field (no `skip_serializing_if`).
+pub const ENVELOPE_VERSION: u32 = 2;
 pub const PROFILE_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -65,7 +72,29 @@ pub enum LogicalEncoding {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LogicalState {
     pub encoding: LogicalEncoding,
+    /// Workload-owned schema version — mirrors
+    /// `wasm_continuity::LogicalState::version` byte-for-byte, including
+    /// the serde `default` attribute (matches native so v1 blobs
+    /// deserialise). Native's serialisation always emits this field
+    /// (no `skip_serializing_if`), so the guest's canonical form must
+    /// too or `verify_integrity` fails with `IntegrityMismatch`. See
+    /// the module-level doc for why we mirror the crate exactly.
+    #[serde(default = "LogicalState::default_version")]
+    pub version: u32,
     pub bytes: Vec<u8>,
+}
+
+impl LogicalState {
+    /// Default schema version stamped on any `LogicalState` a workload
+    /// has not explicitly versioned — matches
+    /// `wasm_continuity::LogicalState::DEFAULT_VERSION`.
+    pub const DEFAULT_VERSION: u32 = 1;
+
+    // Named function rather than a closure so `#[serde(default = ...)]`
+    // can spell the path — same as the native crate.
+    fn default_version() -> u32 {
+        Self::DEFAULT_VERSION
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -312,6 +341,7 @@ mod tests {
             graph_id: None,
             logical_state: LogicalState {
                 encoding: LogicalEncoding::Json,
+                version: LogicalState::DEFAULT_VERSION,
                 bytes: b"{\"value\":0,\"pending\":null}".to_vec(),
             },
             resource_state: vec![],
