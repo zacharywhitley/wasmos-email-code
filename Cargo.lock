@@ -4936,6 +4936,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "uuid",
+ "wasmos-audit",
  "wasmos-capability",
  "wasmos-runtime",
  "wasmos-sql-types",

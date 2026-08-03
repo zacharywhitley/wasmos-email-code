@@ -46,6 +46,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use uuid::Uuid;
+use wasmos_audit::{AuditEvent, AuditSink, NullAuditSink, Outcome};
 use wasmos_capability::CapabilityId;
 use wasmos_sql_types::procedures::{
     ExecutionClass, ParameterDefinition, ProcedureDefinition, ReturnShape,
@@ -297,6 +298,12 @@ pub struct SweepReport {
 pub struct CapabilityAuthority {
     store: Arc<dyn GrantStore>,
     clock: Arc<dyn Clock>,
+    /// ADR-0016 audit sink. Every grant / revoke / sweep mutation
+    /// emits an [`AuditEvent`] against this handle. Fail-closed per
+    /// ADR-0016 §Load-bearing invariants — a real backend that cannot
+    /// commit MUST panic and this crate does NOT catch that panic;
+    /// see the emission-site notes in [`crate::procedures`].
+    audit: Arc<dyn AuditSink>,
     pub(crate) index: Mutex<GrantIndex>,
     pub(crate) definitions: Vec<ProcedureDefinition>,
 }
@@ -306,6 +313,7 @@ impl std::fmt::Debug for CapabilityAuthority {
         f.debug_struct("CapabilityAuthority")
             .field("store", &"<dyn GrantStore>")
             .field("clock", &"<dyn Clock>")
+            .field("audit", &"<dyn AuditSink>")
             .field("definitions_len", &self.definitions.len())
             .finish()
     }
@@ -329,7 +337,12 @@ impl CapabilityAuthority {
         store: Arc<dyn GrantStore>,
         genesis: GenesisPolicy,
     ) -> Result<Self, AuthorityError> {
-        Self::open_with_clock(store, genesis, Arc::new(SystemClock))
+        Self::open_with_clock_and_audit(
+            store,
+            genesis,
+            Arc::new(SystemClock),
+            default_null_audit_sink(),
+        )
     }
 
     /// Same as [`Self::open`] but takes an explicit [`Clock`]. Tests
@@ -346,6 +359,47 @@ impl CapabilityAuthority {
         store: Arc<dyn GrantStore>,
         genesis: GenesisPolicy,
         clock: Arc<dyn Clock>,
+    ) -> Result<Self, AuthorityError> {
+        Self::open_with_clock_and_audit(store, genesis, clock, default_null_audit_sink())
+    }
+
+    /// Same as [`Self::open`] but takes an explicit [`AuditSink`] —
+    /// bootstrap wiring passes the runtime-installed sink through here
+    /// so grant / revoke / sweep mutations emit against the real
+    /// backend (secure-log) instead of the [`NullAuditSink`] default.
+    ///
+    /// Prefer this over [`Self::open`] in any callsite that has an
+    /// audit sink handy (i.e. the runtime bootstrap once ADR-0016
+    /// wiring lands). Tests that want to observe emitted events use
+    /// [`Self::open_with_clock_and_audit`] with a mock sink.
+    ///
+    /// # Errors
+    ///
+    /// Wraps [`StoreError`]s from genesis replay / initial index
+    /// sweep.
+    pub fn open_with_audit(
+        store: Arc<dyn GrantStore>,
+        genesis: GenesisPolicy,
+        audit: Arc<dyn AuditSink>,
+    ) -> Result<Self, AuthorityError> {
+        Self::open_with_clock_and_audit(store, genesis, Arc::new(SystemClock), audit)
+    }
+
+    /// Full-fidelity constructor — takes both an explicit [`Clock`]
+    /// and an explicit [`AuditSink`]. The other three constructors
+    /// funnel through this one; tests that want to observe emitted
+    /// audit events *and* pin the clock (e.g. sweep-expired coverage)
+    /// call this directly.
+    ///
+    /// # Errors
+    ///
+    /// Wraps [`StoreError`]s from genesis replay / initial index
+    /// sweep.
+    pub fn open_with_clock_and_audit(
+        store: Arc<dyn GrantStore>,
+        genesis: GenesisPolicy,
+        clock: Arc<dyn Clock>,
+        audit: Arc<dyn AuditSink>,
     ) -> Result<Self, AuthorityError> {
         // Apply genesis first so the seeded rows land in the store
         // before the index sweep picks them up.
@@ -376,6 +430,7 @@ impl CapabilityAuthority {
         Ok(Self {
             store,
             clock,
+            audit,
             index: Mutex::new(index),
             definitions,
         })
@@ -395,6 +450,16 @@ impl CapabilityAuthority {
     /// the `check` CALL's expiry filter both read the same clock.
     pub(crate) fn clock(&self) -> &Arc<dyn Clock> {
         &self.clock
+    }
+
+    /// Handle to the audit sink — exposed so [`crate::procedures`]
+    /// can emit at grant / revoke boundaries against the same sink
+    /// this handle's [`Self::sweep_expired`] uses. Fail-closed per
+    /// ADR-0016: consumers MUST NOT wrap `record` in a `catch_unwind`
+    /// or a swallowing log; a failed audit is a failed authorization
+    /// operation.
+    pub(crate) fn audit(&self) -> &Arc<dyn AuditSink> {
+        &self.audit
     }
 
     /// Bootstrap-paradox seed — is `(principal, capability)` one of
@@ -589,10 +654,32 @@ impl CapabilityAuthority {
     /// mutex surfaces as [`AuthorityError::SweepPoisoned`].
     pub fn sweep_expired(&self) -> Result<SweepReport, AuthorityError> {
         let at_unix = self.clock.now_unix();
-        let expired = self
-            .store
-            .list_expired(at_unix)
-            .map_err(AuthorityError::Sweep)?;
+        // One event per pass (not per swept grant): the sweep runs on
+        // a schedule with potentially thousands of expired rows to
+        // action per invocation; per-grant emission would swamp the
+        // secure-log with rows an operator cannot practically browse.
+        // Individual grant lifecycle is already covered by the
+        // `grant.create` event a grant carries + its `expires_at`
+        // field (the sweep is the mechanical extension of check-time
+        // expiry, not a fresh policy decision).
+        let expired = match self.store.list_expired(at_unix) {
+            Ok(v) => v,
+            Err(e) => {
+                let err_str = format!("{e:?}");
+                self.audit.record(
+                    AuditEvent::new(
+                        "wasmos.capabilities.grant.sweep",
+                        "sweep-expired",
+                        Outcome::Failure,
+                    )
+                    .with_subject("wasmos.capability-authority.sweep")
+                    .with_field("swept-count", "0")
+                    .with_field("now-ns", at_unix.to_string())
+                    .with_field("error", err_str),
+                );
+                return Err(AuthorityError::Sweep(e));
+            }
+        };
         let mut swept: u32 = 0;
         for id in expired {
             // Soft-delete via the same code path revoke() uses.
@@ -604,22 +691,80 @@ impl CapabilityAuthority {
                     // equivalent: the grant is no longer live).
                     continue;
                 }
-                Err(other) => return Err(AuthorityError::Sweep(other)),
+                Err(other) => {
+                    let err_str = format!("{other:?}");
+                    self.audit.record(
+                        AuditEvent::new(
+                            "wasmos.capabilities.grant.sweep",
+                            "sweep-expired",
+                            Outcome::Failure,
+                        )
+                        .with_subject("wasmos.capability-authority.sweep")
+                        .with_field("swept-count", swept.to_string())
+                        .with_field("now-ns", at_unix.to_string())
+                        .with_field("error", err_str),
+                    );
+                    return Err(AuthorityError::Sweep(other));
+                }
             }
             // Mirror into the in-memory index so check() stops
             // permitting immediately (index is the fast path).
-            let mut idx = self
-                .index
-                .lock()
-                .map_err(|_| AuthorityError::SweepPoisoned)?;
+            let mut idx = match self.index.lock() {
+                Ok(g) => g,
+                Err(_) => {
+                    self.audit.record(
+                        AuditEvent::new(
+                            "wasmos.capabilities.grant.sweep",
+                            "sweep-expired",
+                            Outcome::Failure,
+                        )
+                        .with_subject("wasmos.capability-authority.sweep")
+                        .with_field("swept-count", swept.to_string())
+                        .with_field("now-ns", at_unix.to_string())
+                        .with_field("error", "index-mutex-poisoned"),
+                    );
+                    return Err(AuthorityError::SweepPoisoned);
+                }
+            };
             idx.revoke(id, at_unix);
             // Saturate at u32::MAX rather than panic on an unusually
             // large sweep — the counter is observational, not
             // load-bearing for the sweep's correctness.
             swept = swept.saturating_add(1);
         }
+        self.audit.record(
+            AuditEvent::new(
+                "wasmos.capabilities.grant.sweep",
+                "sweep-expired",
+                Outcome::Success,
+            )
+            .with_subject("wasmos.capability-authority.sweep")
+            .with_field("swept-count", swept.to_string())
+            .with_field("now-ns", at_unix.to_string()),
+        );
         Ok(SweepReport { swept, at_unix })
     }
+}
+
+/// Construct a [`NullAuditSink`]-backed handle for the default
+/// constructor path, emitting a WARN so operators see the drift.
+///
+/// [`NullAuditSink`] itself also emits a WARN on its first
+/// [`AuditSink::record`] call — the two are complementary. This warn
+/// fires at construction so the operator sees the default even on
+/// authorities that never emit a single event; the record-time warn
+/// on `NullAuditSink` fires when something is actually being dropped
+/// on the floor. Both are gated on the log crate being initialized;
+/// unit tests without env_logger init see neither.
+fn default_null_audit_sink() -> Arc<dyn AuditSink> {
+    log::warn!(
+        target: "wasmos::capability_authority",
+        "no AuditSink configured — defaulting to NullAuditSink. \
+         grant/revoke/sweep-expired mutations will not be recorded. \
+         Wire a real backend via CapabilityAuthority::open_with_audit \
+         (see ADR-0016)."
+    );
+    Arc::new(NullAuditSink::new())
 }
 
 /// Compact `kind:id` renderer for [`Decision::Deny`] messages.
