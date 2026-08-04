@@ -42,14 +42,28 @@
 //! Each provider carries a [`ProviderTrust`] set that pins §18's
 //! trust vocabulary onto the concrete backend:
 //!
-//! | Provider          | Provenance         | Trust                                                                |
-//! |-------------------|--------------------|----------------------------------------------------------------------|
-//! | `citadel-tpm2`    | `HardwareBacked`   | `HardwareBacked + NonExtractableKey + Attestable + Persistent`       |
-//! | `citadel-vtpm`    | `SoftwareFallback` | `SoftwareBacked + NonExtractableKey + Attestable + Persistent`       |
-//! | `citadel-mock-tpm`| `SoftwareFallback` | `SoftwareBacked + ExtractableKey + Ephemeral`                        |
-//! | `fc-pkcs11`       | `HostInterface`    | `HardwareBacked + NonExtractableKey + Persistent`                    |
-//! | `fc-signer-sw`    | `SoftwareFallback` | `SoftwareBacked + ExtractableKey + Ephemeral`                        |
-//! | `wasmos-audit-log`| `WasmosService`    | `Persistent` (audit chain persists; trust inherits from its signer)  |
+//! | Provider                 | Provenance         | Trust                                                                |
+//! |--------------------------|--------------------|----------------------------------------------------------------------|
+//! | `citadel-tpm2`           | `HardwareBacked`   | `HardwareBacked + NonExtractableKey + Attestable + Persistent`       |
+//! | `citadel-tpm2-nanos-crb` | `HardwareBacked`   | `HardwareBacked + NonExtractableKey + Attestable + Persistent`       |
+//! | `citadel-vtpm`           | `SoftwareFallback` | `SoftwareBacked + NonExtractableKey + Attestable + Persistent`       |
+//! | `citadel-mock-tpm`       | `SoftwareFallback` | `SoftwareBacked + ExtractableKey + Ephemeral`                        |
+//! | `fc-pkcs11`              | `HostInterface`    | `HardwareBacked + NonExtractableKey + Persistent`                    |
+//! | `fc-signer-sw`           | `SoftwareFallback` | `SoftwareBacked + ExtractableKey + Ephemeral`                        |
+//! | `wasmos-audit-log`       | `WasmosService`    | `Persistent` (audit chain persists; trust inherits from its signer)  |
+//!
+//! The `citadel-tpm2` and `fc-pkcs11` rows are emitted by this crate
+//! itself — `citadel-tpm2` from a `SecurityProbe` inspecting
+//! `/dev/tpmrm0`, `fc-pkcs11` from a probe reporting fortunecookie's
+//! FC-0022 fetcher pair. The `citadel-tpm2-nanos-crb` row is emitted
+//! by the sibling `wasmos-platform-nanos` crate (ADR-0019 Phase N3),
+//! which wraps the Nanos-kernel TPM 2.0 CRB syscall into the same
+//! `Provider` shape so the resolver picks it interchangeably with the
+//! other `citadel-*` rows on a Nanos node. On a swtpm-backed dev node
+//! that crate demotes the emitted row's provenance to
+//! `SoftwareFallback` (trust set unchanged) so the resolver's rank
+//! pass keeps a real hardware TPM above the dev backing when both
+//! are visible.
 //!
 //! Software fallback is always present. TPM and PKCS#11 rows appear
 //! only when the probe reports presence — no fake success.

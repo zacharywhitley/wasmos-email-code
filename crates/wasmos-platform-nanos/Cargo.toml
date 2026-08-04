@@ -1,0 +1,44 @@
+[package]
+name = "wasmos-platform-nanos"
+version = "0.1.0"
+edition = "2021"
+description = "Phase N3 of ADR-0019 — Nanos-side TPM 2.0 CRB SecurityProbe. Wraps the Nanos-kernel `nanos_sys_tpm_command` / `nanos_sys_tpm_status` syscalls (Phase N2) into a `wasmos-security` provider catalogue row (`citadel-tpm2-nanos-crb`) so guests continue to import `crypto.random` / `crypto.sign` / `crypto.attestation` without any `tpm.*` capability namespace being introduced. Deliberately minimal dep graph — no wasmtime, no serde, no heavy transport crates."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Phase 4 types (Provider / ProviderId / ProviderProvenance /
+# ProviderTrust / TrustProperty) — the entire integration surface for
+# every wasmos-security-shaped catalogue row.
+wasmos-capability = { path = "../wasmos-capability" }
+# Phase 7 catalogue — reuses the `caps::*` capability id vocabulary
+# (`crypto.random`, `crypto.sign`, `crypto.attestation`, …) so the
+# emitted row grammar matches the sibling `citadel-*` rows exactly.
+wasmos-security = { path = "../wasmos-security" }
+# Raw syscall / errno constants. The Nanos ABI is documented in
+# `docs/design/nanos-tpm-crb-transport.md` §5 and re-exported through
+# libc's platform-generic errno numbers. Only the errno constants and
+# integer typedefs are consumed; the syscall itself is invoked through
+# an unsafe extern "C" declaration under `#[cfg(target_os = "nanos")]`,
+# with a not-supported fallback on every other target so the crate
+# `cargo check`s cleanly on the host.
+libc = "0.2"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Same allow-set the sibling wasmos-* crates carry; keeps the family
+# consistent and stops pedantic from flagging brand nouns / by-design
+# module names.
+module_name_repetitions = "allow"
+doc_markdown = "allow"
+
+[lints.rust]
+# `target_os = "nanos"` is not (yet) in rustc's built-in cfg table — the
+# Nanos target ships out-of-tree with the tegmentum/nanos fork
+# (see `deploy/nanos/patches/README.md`). Register it here so the
+# `#[cfg(target_os = "nanos")]` gate in `syscall.rs` does not warn on
+# every workspace check; remove this once the target lands upstream in
+# rustc.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("nanos"))'] }
