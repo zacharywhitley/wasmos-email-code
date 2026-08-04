@@ -1,6 +1,14 @@
 [workspace]
 resolver = "2"
-members = ["guest", "s3-adapter", "stdfs-consumer", "fshost-consumer", "zerofs-host", "zerofs-cli"]
+members = [
+    "guest",
+    "s3-adapter",
+    "stdfs-consumer",
+    "fshost-consumer",
+    "zerofs-host",
+    "zerofs-cli",
+    "crates/fs-mux",
+]
 
 # `cargo build` / `cargo test` at the root only touch the native crates. The
 # guest components are built explicitly with `cargo component build -p <name>
