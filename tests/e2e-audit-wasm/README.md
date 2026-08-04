@@ -15,12 +15,8 @@ run once" operator flow.
 
 ## Status
 
-**Verified end-to-end on 2026-08-03.** The `#[test]` runs by
-default and asserts on the sealed-record contents when
-`fixtures/composed.wasm` is present, and prints a diagnostic
-`skipping ...` line + returns cleanly on fresh checkouts (no
-`~/git/secure-log/dist/secure-log-file.wasm` available). All
-prerequisites below are resolved.
+**Scaffolded; one operator prerequisite + one known compat gap
+remain before the `#[ignore]`-gated `#[test]` starts asserting.**
 
 | Prerequisite                                                                                     | Status                            |
 |--------------------------------------------------------------------------------------------------|-----------------------------------|
@@ -30,8 +26,8 @@ prerequisites below are resolved.
 | `secure-log-component` world exports `secure-log:log/{log,encoder}@0.1.0`                        | verified (see design doc)         |
 | Prebuilt `~/git/secure-log/dist/secure-log-file.wasm` exists                                     | verified (2026-08-03)             |
 | Guest cdylib `cargo build --target wasm32-wasip2` succeeds                                       | **operator, per change**          |
-| `wac compose` composed fixture at `fixtures/composed.wasm`                                       | **operator, per change** (below)  |
-| WASI-version alignment across the three components                                               | resolved — audit-provider on 0.2.9 |
+| `wac plug` composed fixture at `fixtures/composed.wasm`                                          | **operator, per change** (below)  |
+| WASI-version alignment across the three components (0.2.0 vs 0.2.9)                              | **known gap** (see design doc)    |
 
 ## Layout
 
@@ -72,69 +68,67 @@ tests/e2e-audit-wasm/
   `sqlite:extension/*` and would need the sqlink SQLite engine composed
   in — out of scope for the initial smoke.
 
-### 1. Build the audit-provider
-
-The wasm32-wasip2 target emits a component directly — no separate
-`wasm-tools component new` step is needed.
+### 1. Build the audit-provider cdylib and componentize
 
 ```sh
+cd /Users/zacharywhitley/git/wasmos-wt-audit-e2e-wasm
+
 cargo build \
     --manifest-path crates/wasmos-audit-provider/Cargo.toml \
     --target wasm32-wasip2 \
     --release
+
+wasm-tools component new \
+    crates/wasmos-audit-provider/target/wasm32-wasip2/release/wasmos_audit_provider.wasm \
+    -o crates/wasmos-audit-provider/target/wasm32-wasip2/release/wasmos_audit_provider.component.wasm
 ```
 
-### 2. Build the guest (per change)
+### 2. Build the guest cdylib and componentize (per change)
 
 ```sh
 cargo build \
     --manifest-path tests/e2e-audit-wasm/guest/Cargo.toml \
     --target wasm32-wasip2 \
     --release
+
+wasm-tools component new \
+    tests/e2e-audit-wasm/guest/target/wasm32-wasip2/release/wasmos_audit_e2e_wasm_guest.wasm \
+    -o tests/e2e-audit-wasm/guest/target/wasm32-wasip2/release/wasmos_audit_e2e_wasm_guest.component.wasm
 ```
 
 ### 3. Compose with the audit-provider and secure-log runtime
 
 ```sh
-wac compose \
-    -d secure-log:file=$HOME/git/secure-log/dist/secure-log-file.wasm \
-    -d wasmos:provider=crates/wasmos-audit-provider/target/wasm32-wasip2/release/wasmos_audit_provider.wasm \
-    -d wasmos:guest=tests/e2e-audit-wasm/guest/target/wasm32-wasip2/release/wasmos_audit_e2e_wasm_guest.wasm \
-    -o tests/e2e-audit-wasm/fixtures/composed.wasm \
-    tests/e2e-audit-wasm/fixtures/compose.wac
+wac plug \
+    --plug crates/wasmos-audit-provider/target/wasm32-wasip2/release/wasmos_audit_provider.component.wasm \
+    --plug ~/git/secure-log/dist/secure-log-file.wasm \
+    tests/e2e-audit-wasm/guest/target/wasm32-wasip2/release/wasmos_audit_e2e_wasm_guest.component.wasm \
+    -o tests/e2e-audit-wasm/fixtures/composed.wasm
 ```
 
-`wac compose` (rather than `wac plug`) is required because the
-guest and the audit-provider BOTH import `secure-log:log/log` — a
-single `wac plug` would instantiate `secure-log-file` twice, and
-the guest's `log.open()` call would land on a different store than
-the one the audit-provider forwards `log.append()` into. The
-recipe file `fixtures/compose.wac` names one shared `secure-log`
-instance and wires it into both consumers.
-
-The composed component:
+`wac plug` order: plugs are applied left-to-right; `wac` resolves
+transitive imports (audit-provider's `secure-log:log/*` imports get
+satisfied by the second plug). The composed component:
 
 - **Exports** `wasmos:audit-e2e-wasm-guest/smoke.run() -> result<string, string>`
 - **Imports** `wasi:*` + `wasmos:host/invocation-context@0.1.0` +
-  `wasmos:host/audit-scope@0.1.0` (all satisfied at wasmtime
-  linker time — WASI via `wasmtime_wasi::p2::add_to_linker_async`,
-  the two `wasmos:host` interfaces via
-  `wasmos_runtime::host_invocation::add_to_linker`)
+  `wasmos:host/audit-scope@0.1.0` (both satisfied at wasmtime linker
+  time via `wasmos_runtime::host_invocation::add_to_linker`)
 
 ### 4. Run the smoke
 
 ```sh
 cargo test \
     --manifest-path tests/e2e-audit-wasm/host/Cargo.toml \
-    smoke_wasm_audit_roundtrip
+    -- --ignored smoke_wasm_audit_roundtrip
 ```
 
-No `--ignored` flag needed. The test runs by default and asserts
-on the sealed record contents when `fixtures/composed.wasm` is
-present. On a fresh checkout without the fixture, it prints
-`skipping smoke_wasm_audit_roundtrip: <recipe>` and returns
-cleanly so CI passes without requiring the operator prerequisites
-from steps 0-3 above.
+The `#[ignore]` is there because the composed fixture is not
+guaranteed to exist on a clean checkout. Without `--ignored`, plain
+`cargo test` runs the harness with zero tests (intentional — CI
+doesn't fail on missing prerequisites; the `--ignored` invocation is
+a positive opt-in that says "the fixture is here, please assert on
+it").
 
 ## What the smoke actually asserts
 
@@ -153,14 +147,8 @@ secure-log-file):
    - `kv.key.delete` with `outcome = denied`
 
    Each call flows guest → audit-provider → CBOR-encode ADR-0016
-   envelope → forward to `secure-log:log/log.append`. The CBOR
-   bytes carry the `wasmos-audit-cbor-v1` schema (see
-   `crates/wasmos-audit-provider/src/encoding.rs`
-   `PAYLOAD_ENCODING_TAG`); secure-log-file stores each record
-   with its backend-default `payload_encoding = "cbor"` tag
-   because `secure-log:log/log.append@0.1.0` does not currently
-   accept a per-record payload-encoding parameter. See "Follow-up
-   for the payload-encoding tag" below.
+   envelope → forward to `secure-log:log/log.append` with
+   `payload_encoding = "wasmos-audit-cbor-v1"`.
 
 3. Guest returns `Ok("audit ok: 3 events sealed")`.
 
@@ -168,40 +156,27 @@ The native host then:
 
 4. Asserts `smoke.run()` returned `Ok(_)` starting with `"audit ok:"`.
 5. Asserts the JSONL file at `<tempdir>/audit.log` exists.
-6. Asserts the JSONL contains ≥3 records carrying our ADR-0018
-   producer (`"producer":"wasmos.audit-e2e-wasm.guest"`, stamped
-   by the runtime, not the guest — proves the invocation-scope
-   handoff worked) AND exactly the three expected `event_type`s
-   (proves all three outcome arms round-tripped).
+6. Asserts the file contains at least 3 occurrences of the
+   `wasmos-audit-cbor-v1` payload-encoding tag (one per sealed
+   record).
 
-## Follow-up for the payload-encoding tag
+## Known compatibility gap
 
-The `wasmos-audit-provider` crate's canonical CBOR encoder tags
-its output with `wasmos-audit-cbor-v1`
-(`crates/wasmos-audit-provider/src/encoding.rs`
-`PAYLOAD_ENCODING_TAG`), but the `secure-log:log/log.append`
-v0.1.0 API (see
-`crates/wasmos-audit-provider/wit/deps/secure-log/log.wit`
-line 167) does not accept `payload-encoding` as an argument — it
-only takes `stream-id`, `event-type`, `severity`, `producer`, and
-`payload`. secure-log-file therefore records each entry with its
-backend-default `payload_encoding = "cbor"` tag, not the
-wasmos-audit v1 tag. The smoke's stretch assertion keys off the
-runtime-stamped `producer` field and the guest-supplied
-`event_type` values, both of which uniquely identify our records.
+The `wasmos-audit-provider` crate vendors `wasi:random@0.2.0`
+(`crates/wasmos-audit-provider/wit/deps/wasi-random/random.wit`
+line 1: `package wasi:random@0.2.0;`) while
+`secure-log-file.wasm` was built against `wasi:*@0.2.9`
+(verified via `wasm-tools component wit`). `wac plug` may reject
+the graph on version-mismatch grounds even though the interface
+shapes are identical between minor versions.
 
-Wiring the wasmos-audit tag through requires either:
+Two follow-ups:
 
-- Extending `secure-log:log/log.append` with an optional
-  `payload-encoding` argument and rebuilding secure-log-file
-  against the updated WIT — a small change scoped to the
-  secure-log crate; or
-- Composing an intermediate WIT-adapter that shims the
-  audit-provider's outbound `log.append` call into
-  `encoder.encode-entry` with a hand-populated entry-fields
-  record (which does carry `payload-encoding`).
-
-Both are out of scope for this smoke; tracked in the design doc.
+- **Preferred**: re-vendor `wasi:random` in the audit-provider under
+  version `0.2.9`, matching the rest of the secure-log stack. A
+  one-line package header edit + a smoke re-run.
+- **Fallback**: land a WIT-adapter pass that lifts audit-provider's
+  wasi:random imports to 0.2.9 without touching the crate itself.
 
 ## Native-only checks that don't need the fixture
 

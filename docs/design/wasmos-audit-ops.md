@@ -123,54 +123,46 @@ Track `SELECT MAX(seqno), MAX(stream_id) FROM secure_log` growth to know when ro
 ## 6. Reading sealed records
 
 The sealed rows are exposed via the wasmos admin control plane
-(`wit/deps/wasmos-secure-log/control.wit`, graduated by ADR-0020),
-now satisfied by the `crates/wasmos-secure-log-admin` cdylib
-provider. The in-workspace `wasmosctl` CLI (`crates/wasmosctl/`)
-drives it. Two supported ways to inspect, plus one fallback:
+(`wit/deps/wasmos-secure-log/control.wit`, graduated by ADR-0020). The
+in-workspace `wasmosctl` CLI (`crates/wasmosctl/`) is the reference
+consumer. Two supported ways to inspect, plus one fallback:
 
-**(a) `wasmosctl audit` (preferred).** Compose the provider under
-a `secure-log:log/{log, encoder, checkpoint}` backend once, then
-hand the composed `.wasm` to `wasmosctl audit --provider ...`:
+**(a) `wasmosctl audit` (preferred, once the provider component is
+available).** The CLI loads a composed
+`wasmos-secure-log-admin.wasm` component supplied via
+`--provider <path.wasm>` (or the `WASMOS_SECURE_LOG_ADMIN` env var)
+and drives the ADR-0020 control-plane interface with typed arguments:
 
 ```sh
-# One-time: build the provider and compose it with a secure-log backend.
-cargo build \
-    --manifest-path crates/wasmos-secure-log-admin/Cargo.toml \
-    --target wasm32-wasip2 --release
+# Highest seqno in a stream.
+wasmosctl audit head --tenant=acme-prod --stream=audit:wasmos.chronos
 
-wac plug \
-    --plug ~/git/secure-log/dist/secure-log-file.component.wasm \
-    crates/wasmos-secure-log-admin/target/wasm32-wasip2/release/wasmos_secure_log_admin.wasm \
-    -o dist/wasmos-secure-log-admin.composed.wasm
+# Last 20 entries, pretty-printed with hashes in hex.
+wasmosctl audit tail --tenant=acme-prod --stream=audit:wasmos.chronos --count=20
 
-# Operator use — every subcommand takes --provider + --store-config.
-wasmosctl audit --provider dist/wasmos-secure-log-admin.composed.wasm \
-    --store-config /var/lib/wasmos/audit.sqlite3 \
-    head --tenant=acme-prod --stream=audit:wasmos.chronos
-
-wasmosctl audit --provider ... --store-config ... \
-    tail --tenant=acme-prod --stream=audit:wasmos.chronos --count=20
-
-wasmosctl audit --provider ... --store-config ... \
-    read --tenant=acme-prod --stream=audit:wasmos.chronos --seqno=1234
+# One entry by seqno.
+wasmosctl audit read --tenant=acme-prod --stream=audit:wasmos.chronos --seqno=1234
 
 # Chain integrity check across a range. Non-zero exit on tamper
 # (distinct exit code 3 for AuditError::IntegrityViolation — batch
 # scripts can branch on chain-broke vs generic operator error).
-wasmosctl audit --provider ... --store-config ... \
-    verify --tenant=acme-prod --stream=audit:wasmos.chronos --from=1 --to=1000
+wasmosctl audit verify --tenant=acme-prod --stream=audit:wasmos.chronos --from=1 --to=1000
+
+# Enumerate streams under a tenant.
+wasmosctl audit list-streams --tenant=acme-prod
 ```
 
-The `--store-config` flag (or `WASMOS_SECURE_LOG_CONFIG` env var)
-is passed verbatim to `control.open(config)` so the CLI's ordering
-matches the WIT contract's "MUST be called once before any other
-operation" invariant without operators having to construct it by
-hand. See ADR-0020 for the WIT surface + `crates/wasmosctl/README.md`
-for the full subcommand set + `crates/wasmos-secure-log-admin/README.md`
-for the composition prerequisites and the three operations
-(`create-stream` / `list-streams` / `deprecate-stream`) that degrade
-to `invalid("stream lifecycle not exposed via secure-log:log
-interface at v0.1")` pending a substrate-side stream-lifecycle grow.
+The `--store-config /var/lib/wasmos/audit.sqlite3` flag (or
+`WASMOS_SECURE_LOG_CONFIG`) is passed verbatim to `control.open(config)`
+so the CLI's ordering matches the WIT contract's "MUST be called once
+before any other operation" invariant without operators having to
+construct it by hand. See ADR-0020 for the WIT surface + `crates/wasmosctl/README.md`
+for the full subcommand set.
+
+The `wasmos-secure-log-admin.wasm` component itself is a separate
+follow-up — until it lands, `wasmosctl audit ...` exits with a
+`ProviderMissing` error (exit code 2) and a pointer to ADR-0020.
+Use the fallbacks below in the interim.
 
 **(b) Direct SQL (fallback).** The schema is stable per ADR-0016:
 
@@ -188,7 +180,7 @@ decodes it and prints human-readable fields. Prefer (a) for anything
 past a "does the row exist" check.
 
 **(c) `secure-log` Rust API (rescue path).** In a rescue tool or a
-temp binary, when the composed provider is unavailable and the
+temp binary, when the provider component is unavailable and the
 CBOR envelope must be decoded programmatically:
 
 ```rust
@@ -258,7 +250,7 @@ Existing procedure invocations from before the migration have no audit records �
 Two operator concerns the ADR explicitly punts to follow-ups; both affect what this runbook can promise:
 
 - **`wasmos:audit@0.1.0/provider` wasm-component variant.** When Chronos runs as a wasm-guest (ADR-0015 §Rollout S3), it will emit audit through the WIT surface rather than through the native `SecureLogAdapter`. The operator surface stays the same — the runtime picks the substrate. When that ships, this runbook grows a §10 for the wasm-guest path.
-- **`wasmos:secure-log@0.1.0` admin control plane (ADR-0020, landed).** WIT graduated to `wit/deps/wasmos-secure-log/control.wit`. `crates/wasmos-secure-log-admin` composes with a `secure-log:log/{log, encoder, checkpoint}` backend under `wac plug`; `wasmosctl audit` (`crates/wasmosctl/`) is the reference consumer, wired against the composed `.wasm` via `--provider`. `close-segment` for §5 rotation and `list-segments` for retention inventory both flow through this stack. Three operations (`create-stream` / `list-streams` / `deprecate-stream`) degrade to `invalid("stream lifecycle not exposed via secure-log:log interface at v0.1")` today — the substrate needs a stream-lifecycle grow first. Direct-SQL / rescue-binary paths (§6b, §6c) stay as fallback.
+- **`wasmos:secure-log@0.1.0` admin control plane (ADR-0020, landed).** The WIT graduated from `wit/drafts/` to `wit/deps/wasmos-secure-log/control.wit`. `wasmosctl audit` (`crates/wasmosctl/`) is the reference consumer, wired against a composed `wasmos-secure-log-admin.wasm` provider component supplied via `--provider <path.wasm>`. The provider component itself is a follow-up landing — see ADR-0020 §Consequences; until it ships, `wasmosctl audit ...` prints a helpful `ProviderMissing` error and the direct-SQL fallback (§6b) covers the read path.
 
 ---
 
