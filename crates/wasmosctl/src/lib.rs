@@ -83,6 +83,14 @@ mod bindings {
 pub use bindings::AuditClient as AuditClientBindings;
 pub use bindings::exports::wasmos::secure_log as secure_log_exports;
 
+// Native backend — direct in-process access to secure-log's Rust API
+// bypassing the wasm provider component. Used when the CLI is invoked
+// without `--provider <path.wasm>`; see the module docs for the trust
+// posture (this backend does NOT enforce capability grants, that's the
+// composed-provider path's job).
+pub mod native_backend;
+pub use native_backend::{lift_secure_log_error, NativeBackend};
+
 // -----------------------------------------------------------------
 // Typed error surface.
 //
@@ -153,13 +161,82 @@ pub enum AuditError {
 
 impl From<secure_log_exports::types::ControlError> for AuditError {
     fn from(e: secure_log_exports::types::ControlError) -> Self {
+        // Route through the native `ControlError` mirror below so both
+        // backends land in the same Rust-side taxonomy before lifting
+        // to `AuditError`. Cheap — the wasm-backend enum and the
+        // native enum are variant-for-variant equivalent.
+        ControlError::from(e).into()
+    }
+}
+
+// -----------------------------------------------------------------
+// Native mirror of the WIT `control-error` variant.
+//
+// The bindgen expansion produces `secure_log_exports::types::ControlError`
+// scoped to the loaded `.wasm` provider component — it's the type that
+// crosses the wasmtime boundary. `NativeBackend` (see native_backend.rs)
+// does NOT go through wasmtime; it needs a first-class Rust enum with
+// the same variant shape so the `LogError → ControlError` lift the
+// composed provider would apply lives in normal Rust code.
+//
+// This is the type ADR-0020 §Vendored substrate documents the 11-arm
+// `SecureLogError → ControlError` mapping against; the lift lives in
+// `native_backend::lift_secure_log_error`.
+
+/// Rust-side mirror of `wasmos:secure-log@0.1.0/types.control-error`.
+///
+/// Variant-for-variant equivalent to `secure_log_exports::types::ControlError`
+/// (the bindgen expansion of the same WIT variant), but not tied to a
+/// loaded `.wasm` component. Used by the native backend so a
+/// `wasmosctl audit ...` invocation without `--provider <path.wasm>`
+/// still produces the same structured error taxonomy as the
+/// composed-provider path.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum ControlError {
+    /// Grant does not permit the requested op / stream / tenant.
+    /// Never produced by the native backend — capability enforcement
+    /// happens upstream of the substrate; a `--native` invocation
+    /// bypasses tenant scoping entirely. See `NativeBackend`'s module
+    /// docs for the trust posture.
+    #[error("not authorized: {0}")]
+    NotAuthorized(String),
+    /// Named stream / segment / seqno does not exist.
+    #[error("not found: {0}")]
+    NotFound(String),
+    /// Hash chain, inclusion proof, or checkpoint signature did not
+    /// verify — evidence of tampering or bit-rot. MUST NOT be
+    /// swallowed (ADR-0016 §Load-bearing invariants #4).
+    #[error("integrity violation: {0}")]
+    IntegrityViolation(String),
+    /// Backend surfaced a diagnostic. Backend-specific.
+    #[error("backend: {0}")]
+    Backend(String),
+    /// Request itself was malformed.
+    #[error("invalid: {0}")]
+    Invalid(String),
+}
+
+impl From<secure_log_exports::types::ControlError> for ControlError {
+    fn from(e: secure_log_exports::types::ControlError) -> Self {
         use secure_log_exports::types::ControlError as W;
         match e {
-            W::NotAuthorized(s) => AuditError::NotAuthorized(s),
-            W::NotFound(s) => AuditError::NotFound(s),
-            W::IntegrityViolation(s) => AuditError::IntegrityViolation(s),
-            W::Backend(s) => AuditError::Backend(s),
-            W::Invalid(s) => AuditError::Invalid(s),
+            W::NotAuthorized(s) => ControlError::NotAuthorized(s),
+            W::NotFound(s) => ControlError::NotFound(s),
+            W::IntegrityViolation(s) => ControlError::IntegrityViolation(s),
+            W::Backend(s) => ControlError::Backend(s),
+            W::Invalid(s) => ControlError::Invalid(s),
+        }
+    }
+}
+
+impl From<ControlError> for AuditError {
+    fn from(e: ControlError) -> Self {
+        match e {
+            ControlError::NotAuthorized(s) => AuditError::NotAuthorized(s),
+            ControlError::NotFound(s) => AuditError::NotFound(s),
+            ControlError::IntegrityViolation(s) => AuditError::IntegrityViolation(s),
+            ControlError::Backend(s) => AuditError::Backend(s),
+            ControlError::Invalid(s) => AuditError::Invalid(s),
         }
     }
 }

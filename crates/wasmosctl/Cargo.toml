@@ -99,6 +99,24 @@ tokio = { version = "1", default-features = false, features = [
     "macros",
 ] }
 
+# Native backend — direct in-process access to the secure-log Rust API
+# (`NativeSecureLog` over `SqliteSecureLogStore`). Used when the CLI is
+# invoked without `--provider <path.wasm>`; makes `wasmosctl audit ...`
+# work out-of-box against a local sqlite audit store without waiting
+# for a composed provider `.wasm` to materialize. This backend does
+# NOT enforce capability grants — the composed-wasm path stays as the
+# tenant-scoping / grant-enforcement mode. See ADR-0020 §Vendored
+# substrate for the `LogError → ControlError` mapping the native
+# backend materializes.
+#
+# `secure-log-sqlite` pulls in sqlink's `sqlite-component-core` which
+# pins `libsqlite3-sys 0.38 (bundled)` — no `links = "sqlite3"`
+# conflict here because `wasmosctl` doesn't otherwise link SQLite;
+# same substrate the workspace-side `wasmos-runtime` uses via the
+# audit-boot wiring.
+secure-log = { path = "../../../secure-log/crates/secure-log" }
+secure-log-sqlite = { path = "../../../secure-log/crates/secure-log-sqlite" }
+
 [dev-dependencies]
 # Multi-thread flavor for the (single) integration test — same
 # rationale as wasmos-chronos-admin-client's dev-dep.

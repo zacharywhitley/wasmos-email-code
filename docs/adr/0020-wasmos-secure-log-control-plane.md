@@ -193,8 +193,8 @@ The vendored `log.wit` now returns `result<T, log-error>` on every
 `log`/`encoder`/`checkpoint` function (upstream landed the structured
 variant to replace the prior bare-string diagnostics). The
 `wasmos-secure-log-admin` provider bridge maps `log-error` variants to
-`control-error` arms directly — no substring matching. Recommended
-mapping (each `log-error` arm → the `control-error` arm it lands in):
+`control-error` arms directly — no substring matching. The mapping
+(each `log-error` arm → the `control-error` arm it lands in):
 
 - `entry-not-found`, `stream-not-found`, `segment-not-found`,
   `empty-segment` → `control-error::not-found(msg)`
@@ -207,6 +207,15 @@ mapping (each `log-error` arm → the `control-error` arm it lands in):
   arm is populated by the provider's own capability check before it
   ever reaches the substrate.
 
+The mapping is materialized in
+`crates/wasmosctl/src/native_backend.rs::lift_secure_log_error` — the
+CLI's native backend uses it directly (rescue path, no composed
+provider), and the eventual composed `wasmos-secure-log-admin.wasm`
+provider will apply the same 11-arm → 4-arm shape at the WIT
+boundary. Kept in one Rust file so the mapping has a single
+authoritative home rather than being scattered across the two
+consumers.
+
 ### What this ADR does NOT decide
 
 - **Provider component implementation.** `world admin-provider` is a shape,
@@ -214,9 +223,14 @@ mapping (each `log-error` arm → the `control-error` arm it lands in):
   not yet exist; it will compose `secure-log:log/{log, encoder, checkpoint}`
   underneath and apply the wasmos policy layer (tenant binding, capability
   grant scoping) before forwarding to the primitive. Deferred to a
-  follow-up landing; the CLI's `--provider <path.wasm>` flag surfaces a
-  clean `AuditError::ProviderMissing` error with an ADR-0020 pointer until
-  the component ships.
+  follow-up landing; in the interim, `wasmosctl audit ...` defaults to a
+  native backend (see `crates/wasmosctl/src/native_backend.rs`) that reads
+  the same sqlite store directly — no capability enforcement, but the
+  same subcommand surface, so operator tooling and rescue paths work
+  today. Passing `--provider <path.wasm>` opts into the composed-provider
+  path once that component ships; passing a path that cannot be loaded
+  surfaces a clean `AuditError::ProviderMissing` error with an ADR-0020
+  pointer.
 - **AEAD-encrypted read path.** `secure-log:log` supports
   `append_encrypted` under a master KEK; the wasmos control surface does
   not expose a `read-entry-decrypted` symmetric op in v0.1. Adding one is a
