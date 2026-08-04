@@ -406,3 +406,58 @@ change on top of a fully-landed authority.
   girder-clustered deployment shape lands.
 - **Active TTL sweep.** Honoured on `check`, not swept. S8
   follow-up; not blocking the enforcement flip.
+
+## Tenant-constraint convention
+
+Added by ADR 0021's landing — the mechanism this section documents is
+the pre-existing generic `Constraint` shape (no code change to the
+authority); it is documented here so providers that emerge alongside
+ADR 0021 use one convention for tenant scoping rather than
+reinventing per-crate keys.
+
+**Shape.** A `Constraint { key: "tenant", value: json(tenant) }`
+attached to a grant restricts the grant to operations targeting that
+tenant. On the wire (both the authority's serialized store and the
+ADR 0021 `wasmos:host/capability-authority.constraint` record), the
+`value` field carries a JSON-encoded scalar — for a string tenant
+identifier, this is a JSON string literal:
+
+```
+Constraint { key: "tenant", value: "\"acme-prod\"" }
+```
+
+**Producer side (grant creation).** Operators create tenant-scoped
+grants through the standard `CALL wasmos.capabilities.grant(...)`
+surface with the constraints JSON carrying a `{"tenant":"acme-prod"}`
+object. The authority's parse step converts each `{key: value}` pair
+into a `Constraint { key, value: value.to_string() }` — the JSON
+serialization of the value goes on the wire as-is, matching the
+`constraints_satisfy` byte-exact equality check the S3 landing pins.
+
+**Consumer side (provider components).** A provider that operates
+against tenant-scoped resources derives the target tenant from its
+operation's input (typically an ADR 0020-shaped
+`stream-id { tenant, name }` record, but any operation whose target
+carries a tenant field fits the same convention) and passes it as a
+`constraint { key: "tenant", value: json(tenant) }` on the ADR 0021
+`check(cap, constraints)` call. The authority's existing
+`constraints_satisfy` shape (`crates/wasmos-capability-authority/
+src/authority.rs`) already enforces the equality: a grant whose
+`tenant` constraint matches permits; a grant with a different tenant
+(or no `tenant` binding at all when the request supplies one) fails
+the check. A caller that holds an unscoped grant (no `tenant`
+constraint) satisfies any tenant request — the request's constraint
+list "impose no filter beyond what's cited" per the same S3 rule.
+
+**Non-goals for the convention.** No wildcard tenants (`"*"` is a
+literal, not a shorthand); no tenant-tree semantics (`"acme.prod"`
+does not imply match on `"acme"`); no per-op override via a
+grant-side "any-tenant" toggle. Any of those become typed-constraint
+shapes when Slice-12+ lands and both native + WIT-guest paths gain
+richer matchers.
+
+**Consumers.** `wasmos-secure-log-admin` reads the tenant from each
+control-op's `stream-id.tenant` and passes it through as documented.
+Future providers (`wasmos-chronos-admin`, `wasmos-sql-service-admin`)
+adopt the same shape when they emerge; no per-provider grammar for
+tenant scoping.

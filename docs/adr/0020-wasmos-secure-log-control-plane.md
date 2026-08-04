@@ -222,18 +222,22 @@ consumers.
   not a build. **Shape baseline landed** at
   `crates/wasmos-secure-log-admin/` (this landing) — a wasm32-wasip2 cdylib
   that composes `secure-log:log/{log, encoder, checkpoint}` underneath and
-  exposes `wasmos:secure-log/{types, control}` on top. **No policy layer
-  today** — every op is a direct pass-through to the substrate; capability
-  enforcement / tenant scoping / `control-error::not-authorized` fabrication
-  are deferred to a follow-up commit (proposed ADR-0021 for a
-  `wasmos:host/capability-authority` sibling interface the provider would
-  import). Functionally equivalent to `wasmosctl`'s native backend today,
-  but via the composed-wasm sandbox path — the point of the shape-baseline
-  landing is that composition itself is a supply-chain boundary and gives
-  the future policy layer a fixed seam to slot into. See
-  `crates/wasmos-secure-log-admin/src/lib.rs` crate rustdoc for the extended
-  trust posture, and `tests/e2e-wasmosctl-composed/` for the e2e smoke that
-  drives the composed provider through `wasmosctl::AuditClient`.
+  exposes `wasmos:secure-log/{types, control}` on top. **Policy layer
+  landed at ADR-0021** — the provider now imports
+  `wasmos:host/{invocation-context, capability-authority}` and prefaces
+  every control-op with a `require(cap, constraints)?` gate against the
+  runtime's `CapabilityAuthority::check` path (ADR-0011).
+  `control-error::not-authorized` — dead in the shape-baseline landing —
+  now fires for any grant that does not cover the requested op. The
+  composed-wasm path is now BOTH a supply-chain boundary AND a
+  policy-enforcement boundary; the native backend
+  (`crates/wasmosctl/src/native_backend.rs`) is neither and stays that
+  way (rescue-tool posture). See `crates/wasmos-secure-log-admin/src/lib.rs`
+  crate rustdoc for the extended trust posture, ADR-0021 for the WIT
+  interface pinned, and `tests/e2e-wasmosctl-composed/` for the e2e
+  smoke that drives the composed provider through
+  `wasmosctl::AuditClient` (the smoke `#[ignore]`s until the runtime
+  landing supplies host-side impls of the two new imports).
   `wasmosctl audit ...` still defaults to the native backend today; passing
   `--provider <path.wasm>` opts into the composed-wasm path against a `wac
   plug`-composed graph of this crate + a real `secure-log:log` runtime
@@ -378,13 +382,16 @@ Follow-up (landed separately, unblocked by this ADR):
   `wasmosctl audit --provider <path.wasm>` loads today; the smoke at
   `tests/e2e-wasmosctl-composed/` drives it through
   `wasmosctl::AuditClient` end-to-end.
-- **Policy-layer follow-up (proposed ADR-0021).** The
+- **Policy-layer follow-up (landed at ADR-0021).** The
   `wasmos:host/capability-authority` sibling WIT interface the provider
-  would import to gate each control-op. The wrapper world at
-  `crates/wasmos-secure-log-admin/wit/world.wit` grows one extra `import`
-  line; `src/lib.rs` grows a `check_grant(...)` gate at the front of each
-  op; the composed graph stays byte-compatible modulo the new import.
-  Downstream CLI + client callers see no change.
+  imports to gate each control-op. The wrapper world at
+  `crates/wasmos-secure-log-admin/wit/world.wit` now imports both
+  `wasmos:host/invocation-context@0.1.0` (ADR-0018) and
+  `wasmos:host/capability-authority@0.1.0` (ADR-0021); `src/lib.rs`
+  prefaces every control-op with a `require(cap, constraints)?`
+  helper. Downstream CLI + client callers see no change to the
+  `wasmos:secure-log/control` WIT surface — the composed `.wasm`
+  gains two host imports the loader linker must satisfy.
 - **Audit-review guest component** (optional). A wasm-guest that binds
   against `admin-client` and presents a projection of sealed records as a
   wasmos SQL surface, so `SELECT * FROM "wasmos.audit.streams.*"` becomes

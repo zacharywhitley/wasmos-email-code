@@ -9,25 +9,46 @@
 //     `~/git/secure-log/crates/secure-log/`)
 //   - exports `wasmos:secure-log/{types, control}@0.1.0`
 //
-// This wrapper `include`s that world verbatim. No additional imports
-// or exports today — the ADR-0020 shape-baseline landing is intentionally
-// a straight pass-through (see the `src/lib.rs` crate rustdoc for the
-// "no policy layer" contract). When the follow-up ADR-0021
-// capability-authority landing lands, this file grows an extra import
-// (e.g. `import wasmos:host/capability-authority@0.1.0`) and the impl
-// gains a gate at the front of each control-op — the composed graph
-// otherwise stays byte-compatible.
+// This wrapper `include`s that world verbatim, then additionally imports
+// the ADR-0018 + ADR-0021 wasmos-host interfaces the provider consults on
+// every control-op to enforce ADR-0011 grants:
+//
+//   - `wasmos:host/invocation-context@0.1.0` (ADR-0018) — the ambient
+//     principal `wasmos:host/capability-authority.check(...)` runs
+//     against. The provider itself does not read this interface directly
+//     (the host does, on the check side) but the import is here so the
+//     composed graph's runtime obligation is one-stop: any linker wiring
+//     the capability-authority side is also expected to wire the
+//     invocation-context side, and satisfying both is one runtime
+//     landing.
+//   - `wasmos:host/capability-authority@0.1.0` (ADR-0021) — the
+//     `require(cap, constraints)?` gate at the front of every control-op
+//     dispatches to `check(...)` on this import. `Decision::Permit`
+//     lets the op proceed to the substrate; `Decision::Deny(reason)`
+//     short-circuits with `control-error::not-authorized(reason)`.
 //
 // The `include` keeps the interface paths (`wasmos:secure-log/types`,
 // `wasmos:secure-log/control`, `secure-log:log/log`, ...) intact — the
 // emitted bindings satisfy the upstream `admin-provider` world verbatim
 // and a downstream `wac plug` can substitute the produced component
-// wherever the upstream world is expected.
+// wherever the upstream world is expected. The extra imports are
+// additive; a composition satisfying only the base substrate imports
+// would fail at link time (fail-closed by construction — you cannot
+// accidentally instantiate the policy-layered provider without a host-
+// side capability-authority impl and get shape-baseline behavior back).
 //
-// Same shape `crates/wasmos-audit-provider/wit/world.wit` uses to wrap
-// the `wasmos:audit@0.1.0/provider` world.
+// Same shape `crates/wasmos-audit-provider/wit/world.wit` uses for its
+// own ADR-0018 host imports.
 package wasmos:secure-log-admin-impl@0.1.0;
 
 world admin-provider-impl {
     include wasmos:secure-log/admin-provider@0.1.0;
+    // ADR-0018 — runtime-attested per-invocation identity. Referenced
+    // for composition-graph completeness; the host resolves the
+    // ambient principal on the capability-authority side.
+    import wasmos:host/invocation-context@0.1.0;
+    // ADR-0021 — runtime-attested grant checks. Every control-op
+    // gates on `check(cap, constraints)` before dispatching to the
+    // substrate.
+    import wasmos:host/capability-authority@0.1.0;
 }

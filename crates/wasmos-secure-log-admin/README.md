@@ -1,43 +1,51 @@
 # wasmos-secure-log-admin
 
 wasm32-wasip2 `cdylib` satisfying the
-`wasmos:secure-log@0.1.0/admin-provider` WIT world (ADR-0020). Imports
-`secure-log:log/{log,encoder,checkpoint}@0.1.0`; exports
-`wasmos:secure-log/{types,control}@0.1.0`. Every one of the 14
-`control` operations is a direct pass-through to the substrate.
+`wasmos:secure-log@0.1.0/admin-provider` WIT world (ADR-0020), with
+the ADR-0021 policy layer wired in. Imports
+`secure-log:log/{log,encoder,checkpoint}@0.1.0` (substrate) plus
+`wasmos:host/{invocation-context,capability-authority}@0.1.0`
+(runtime policy); exports `wasmos:secure-log/{types,control}@0.1.0`.
+Every one of the 14 `control` operations prefaces its substrate
+call with a `require(cap, constraints)?` gate that dispatches to
+`wasmos:host/capability-authority.check(...)`.
 
 See ADR-0020 (`docs/adr/0020-wasmos-secure-log-control-plane.md`) for
-the WIT contract and the LogError→ControlError bridge shape. See
-`src/lib.rs`'s module rustdoc for the "no policy layer today" trust
-posture.
+the WIT contract and the LogError→ControlError bridge shape, and
+ADR-0021 (`docs/adr/0021-wasmos-host-capability-authority.md`) for
+the policy-layer landing. See `src/lib.rs`'s module rustdoc for the
+"reads gate on `wasmos:secure-log/read`, mutations on
+`wasmos:secure-log/admin`" convention.
 
-## Shape baseline (per ADR-0020 §Rollout)
+## Policy layer (per ADR-0021)
 
-There is NO policy layer today — every op dispatches directly to
-`secure-log:log/*`. That means:
+Every control-op runs through a `require(cap, constraints)?` helper
+that dispatches to `wasmos:host/capability-authority.check(cap,
+constraints)`:
 
-- `create-stream` / `list-streams` / `deprecate-stream` bypass tenant
-  scoping — a caller with a grant for tenant A can create or read
-  streams under tenant B by supplying the appropriate `stream-id
-  { tenant, name }` record.
-- `control-error::not-authorized` is never produced today. That arm
-  activates in a follow-up commit when the capability-authority WIT
-  lands (proposed ADR-0021).
+- **Read ops** (`list-streams`, `stream-head`, `read-entry`,
+  `read-range`, `list-segments`, `read-segment`, `verify-chain`,
+  `build-inclusion-proof`, `verify-inclusion-proof`,
+  `verify-segment-signature`, `verify-checkpoint-chain`) gate on
+  `wasmos:secure-log/read`.
+- **Admin ops** (`open`, `create-stream`, `deprecate-stream`,
+  `close-segment`, `sign-segment`) gate on
+  `wasmos:secure-log/admin`.
 
-Functionally equivalent to `wasmosctl`'s native backend today
-(`crates/wasmosctl/src/native_backend.rs`), but via the composed-wasm
-sandbox path. Value:
+Ops that name a tenant-scoped resource (via `stream-id { tenant,
+name }`) additionally pass the tenant through as a constraint —
+`{ key: "tenant", value: json(tenant) }` — per the ADR-0011
+tenant-constraint convention. A grant scoped to
+`{ tenant: "acme-prod" }` covers every control-op the caller runs
+against streams in that tenant and nothing else. Ops that name no
+stream (`open`, `read-entry(seqno)`, `read-segment(segment-id)`,
+proof helpers, signing helpers) pass an empty constraint list — the
+grant scoping for those falls on the capability id alone.
 
-1. **Composition is a supply-chain boundary** — one wasm-sandbox seam
-   between the operator surface and the substrate's on-disk store.
-2. **Integration tests can exercise the wac-plug path** — see
-   [`tests/e2e-wasmosctl-composed/`](../../tests/e2e-wasmosctl-composed/)
-   for the smoke that composes this provider with `secure-log-file`
-   and drives it through `wasmosctl::AuditClient`.
-3. **The future policy layer has a fixed target to slot into** — the
-   WIT surface is pinned, the substrate mapping is pinned, and the
-   code path this crate materializes is the exact seam the policy
-   check would sit at.
+On `Decision::Deny(reason)` from the check, the op short-circuits
+with `ControlError::NotAuthorized(reason)`. That variant — dead in
+the shape-baseline landing (see the git history) — is now populated
+exclusively by the `require(...)` helper (never by the substrate).
 
 ## Why re-materialize?
 
@@ -72,8 +80,13 @@ wasm-tools component wit \
 ```
 
 It should import `secure-log:log/{log,encoder,checkpoint}@0.1.0`
+and `wasmos:host/{invocation-context,capability-authority}@0.1.0`
 (plus standard wasi-preview2 baggage) and export
-`wasmos:secure-log/{types,control}@0.1.0`.
+`wasmos:secure-log/{types,control}@0.1.0`. The two `wasmos:host`
+imports are the ADR-0021 policy layer — the composed `.wasm`
+needs a linker that wires host-side impls of both (the runtime
+landing wired alongside `wasmos-runtime`'s existing ADR-0018
+`caps::host_invocation` registration).
 
 ## Compose with a secure-log runtime component
 
@@ -131,26 +144,31 @@ The composed-wasm path (this crate + `secure-log-file.wasm` +
 
 - **Sandbox-boundary.** The operator's binary loads a `.wasm` and
   never touches the substrate's storage directly.
-- **The seam for the future policy layer.** When capability-authority
-  lands as a `wasmos:host` sibling WIT interface (proposed ADR-0021),
-  the wrapper world here grows the import, `src/lib.rs` inserts a
-  gate at the front of each `control-*` op, and the composed graph
-  stays byte-compatible. Downstream callers see the same WIT surface.
+- **Policy-enforcing** (per ADR-0021). The wrapper world imports
+  `wasmos:host/capability-authority` and `src/lib.rs` prefaces every
+  `control-*` op with a `require(cap, constraints)?` gate that
+  dispatches to `check(...)` on that import. `Decision::Deny` short-
+  circuits with `ControlError::NotAuthorized(reason)` — the arm
+  the native backend never produces.
 
 Both paths land the same LogError→ControlError bridge (see the
 "canonical mapping" note at the top of ADR-0020 §Vendored substrate).
-Diagnostic strings are byte-identical across the two paths so operator
-tooling that greps on error text works the same way against either
-backend.
+Substrate-side diagnostic strings are byte-identical across the two
+paths so operator tooling that greps on error text works the same
+way against either backend; the `NotAuthorized` arm is unique to
+the composed path.
 
-## What's deferred (proposed ADR-0021)
+## What's deferred
 
-- **Policy layer.** Tenant scoping, grant enforcement,
-  `control-error::not-authorized` fabrication. Requires a companion
-  `wasmos:host/capability-authority` WIT interface the provider
-  imports and the runtime satisfies.
 - **AEAD-encrypted read path.** `secure-log:log` supports
   `append_encrypted` under a master KEK; the control surface does not
   expose a `read-entry-decrypted` symmetric op in v0.1. Adding one is
   a v0.2 shape decision — see ADR-0020 §What this ADR does NOT
   decide.
+- **Entry-level tenant secondary check.** `read-entry(seqno)` and
+  `read-segment(segment-id)` name no tenant at the request boundary
+  (the tenant of the resulting row is not known until after the
+  fetch). Today those gate on `wasmos:secure-log/read` alone; a v0.2
+  landing may add a post-fetch check against the row's stream tenant
+  when the substrate exposes a way to peek without materializing
+  bytes.
