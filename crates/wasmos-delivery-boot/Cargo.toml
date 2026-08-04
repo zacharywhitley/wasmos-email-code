@@ -2,8 +2,12 @@
 name = "wasmos-delivery-boot"
 version = "0.1.0"
 edition = "2021"
-description = "Native embedder CLI for the WasmOS delivery layer (ADR-0017). Composes wasmos-artifact-cache + wasmos-artifact-cache-http + wasmos-manifest-codec + wasmos-artifact-resolver + wasmos-snapshot-cache into a working provision-mode boot: fetch a manifest, verify its signature, walk its digests, resolve each through a Composed(FsCache, HttpSource) chain, populate/consult a filesystem snapshot cache, print a JSON summary. The Rust counterpart to the JS shim's boot()."
+description = "Native embedder pipeline for the WasmOS delivery layer (ADR-0017). Composes wasmos-artifact-cache + wasmos-artifact-cache-http + wasmos-manifest-codec + wasmos-artifact-resolver + wasmos-snapshot-cache into a working provision-mode boot: fetch a manifest, verify its signature, walk its digests, resolve each through a Composed(FsCache, HttpSource) chain, populate/consult a filesystem snapshot cache. Ships as (a) a library exposing run_boot() so downstream embedders (wasmos-nanos-node, custom hosts) drive the same pipeline, and (b) the `wasmos-boot` CLI — the Rust counterpart to the JS shim's boot()."
 license = "MIT OR Apache-2.0"
+
+[lib]
+name = "wasmos_delivery_boot"
+path = "src/lib.rs"
 
 [[bin]]
 name = "wasmos-boot"

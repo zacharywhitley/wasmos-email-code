@@ -316,3 +316,39 @@ build-continuity-counter:
 validate-continuity-counter: build-continuity-counter
     @out="${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/wasm-release/guest_continuity_counter.wasm"; \
     wasm-tools validate "$out" && wasm-tools component wit "$out" | head -60
+
+# ---------------------------------------------------------------------
+# ADR-0019 Phase N1 — WasmOS as a Nanos unikernel application.
+# See `crates/wasmos-nanos-node/README.md` and `deploy/nanos/README.md`.
+# ---------------------------------------------------------------------
+
+# Build the wasmos-nanos-node release ELF. Enables the
+# `wasmtime-engine` feature so the Wasmtime-backed RuntimeProvider
+# from Phase 11 (`wasmos-runtime-provider`) is available — Phase N1's
+# pinned engine. Fast rebuild after the first pass; the first pass
+# compiles wasmtime and is slow (multi-minute) on any host that
+# hasn't built wasmtime yet.
+build-nanos-node:
+    cargo build --release -p wasmos-nanos-node --features wasmtime-engine
+    @echo
+    @echo "artefact:"
+    @ls -la target/release/wasmos-nanos-node
+
+# Build the ELF, build the Nanos disk image via `ops`, and launch it
+# under QEMU (no TPM at N1 — TPM support lands in Phase N2 kernel
+# work + Phase N3 wasmos-security provider row). Fails with a
+# pointer to https://ops.city/getting-started if `ops` isn't
+# installed.
+dev-nanos-node: build-nanos-node
+    @if ! command -v ops >/dev/null 2>&1; then \
+        echo "error: \`ops\` is not on PATH." >&2; \
+        echo "" >&2; \
+        echo "wasmos-nanos-node ships as a Nanos ELF; Ops is Nanos's" >&2; \
+        echo "disk-image builder. Install with:" >&2; \
+        echo "" >&2; \
+        echo "    curl https://ops.city/get.sh -sSfL | sh" >&2; \
+        echo "" >&2; \
+        echo "Getting-started: https://ops.city/getting-started" >&2; \
+        exit 2; \
+    fi
+    bash deploy/nanos/scripts/qemu-launch.sh

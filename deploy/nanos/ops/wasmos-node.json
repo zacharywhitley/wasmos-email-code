@@ -1,0 +1,73 @@
+{
+    "_comment": [
+        "Ops disk-image config for wasmos-nanos-node — ADR-0019 Phase N1.",
+        "",
+        "This file follows the Ops config reference at",
+        "https://docs.ops.city/ops/configuration.",
+        "",
+        "The `Program` field is a placeholder: the qemu-launch.sh wrapper",
+        "in ../scripts/ overrides it with the actual release-built ELF",
+        "path (`target/release/wasmos-nanos-node`) at invocation time so",
+        "the workspace's build output lands in the image without a copy",
+        "step. Keep the placeholder here for shape/parseability.",
+        "",
+        "Env values marked <fill-in> MUST be replaced by the operator",
+        "before running under `ops`. Ops does not error on unset",
+        "manifest/CAS URLs — the ELF will exit 1 with a config-error",
+        "diagnostic on the serial console.",
+        "",
+        "MapDirs binds the on-host state directory to /wasmos inside",
+        "the guest so the CAS cache and snapshot cache survive reboots.",
+        "The Volumes entry pins that state to a labeled persistent",
+        "volume so re-running the image against a re-built ELF keeps",
+        "warm caches — a proxy for the 'persistent-state disk' the ADR",
+        "asks for.",
+        "",
+        "RunConfig.Ports and NetworkPolicy are conservative defaults;",
+        "add the workload-specific ports here (e.g. the port a resolved",
+        "control-plane component listens on). The default 8080 is a",
+        "placeholder for the phase-N5 e2e recipe.",
+        "",
+        "No TPM at N1 — Phase N3 layers `-device tpm-crb` on via the",
+        "qemu-launch.sh sibling script; the Ops config itself stays",
+        "TPM-agnostic because Ops doesn't yet know about the CRB device."
+    ],
+    "Program": "target/release/wasmos-nanos-node",
+    "Args": [],
+    "Env": {
+        "WASMOS_MANIFEST_URL": "<fill-in>",
+        "WASMOS_CAS_ORIGIN": "<fill-in>",
+        "WASMOS_CACHE_DIR": "/wasmos/cas",
+        "WASMOS_SNAPSHOT_DIR": "/wasmos/snapshots",
+        "WASMOS_TRUST_KID": "",
+        "WASMOS_ALLOW_UNSIGNED": "0"
+    },
+    "Dirs": [
+        "/wasmos"
+    ],
+    "MapDirs": {
+        "./state": "/wasmos"
+    },
+    "Mounts": {
+        "wasmos-state": "/wasmos"
+    },
+    "Volumes": {
+        "wasmos-state": {
+            "size": "1g",
+            "typeof": "persistent"
+        }
+    },
+    "RunConfig": {
+        "Memory": "512M",
+        "CPUs": 2,
+        "Ports": [
+            "8080"
+        ],
+        "Debug": false,
+        "Verbose": false,
+        "GdbPort": 0
+    },
+    "BaseVolumeSz": "512m",
+    "NoTrace": [],
+    "Version": "wasmos-nanos-node-0.1.0"
+}

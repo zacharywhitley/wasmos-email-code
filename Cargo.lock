@@ -5556,6 +5556,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-nanos-node"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "hex",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "wasmos-artifact-cache",
+ "wasmos-delivery-boot",
+ "wasmos-machine",
+ "wasmos-manifest-codec",
+ "wasmos-runtime-provider",
+]
+
+[[package]]
 name = "wasmos-observability-provider"
 version = "0.1.0"
 dependencies = [
