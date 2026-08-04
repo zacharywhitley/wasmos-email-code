@@ -2,9 +2,8 @@
 
 Operator control-plane CLI for wasmos. The first subcommand set is
 `wasmosctl audit ...`, which drives the `wasmos:secure-log@0.1.0`
-control interface (ADR-0020) either against the native
-`secure-log`/`secure-log-sqlite` Rust API OR against a caller-supplied
-`wasmos-secure-log-admin` `.wasm` component (see [Backends](#backends)).
+control interface (ADR-0020) against a caller-supplied
+`wasmos-secure-log-admin` `.wasm` component.
 
 ## When to use this crate
 
@@ -41,52 +40,16 @@ the exports of the upstream `wasmos:secure-log/admin-provider` world,
 assuming a pre-composed input (all `secure-log:log/*` imports already
 satisfied inside the loaded `.wasm`).
 
-## Backends
-
-`wasmosctl audit` runs against one of two backends, selected implicitly
-by whether `--provider <path.wasm>` (or `WASMOS_SECURE_LOG_ADMIN`) is
-present:
-
-| Selector                       | Backend                     | Trust posture                                                                                              |
-| ------------------------------ | --------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `--provider` **absent**        | **native** (default)        | Direct in-process access to `NativeSecureLog<SqliteSecureLogStore>`. **Capability grants NOT enforced.**   |
-| `--provider <path.wasm>`       | **wasm** (composed provider) | Loads the `.wasm` via wasmtime; every op goes through the provider's tenant scoping + grant enforcement. |
-
-**Native backend — when to use it.**
-
-- Local operator tooling: inventory / verify / read a sqlite audit
-  store on the same host, no other moving parts.
-- Rescue path: when the composed `wasmos-secure-log-admin.wasm` is
-  unavailable, wedged, or does not yet exist (the case today — see
-  ADR-0020 §Consequences).
-
-The native path bypasses tenant scoping — an operator invocation reads
-sealed rows directly from the SQLite file, no capability check. That
-is the correct posture for a rescue tool but not for anything
-downstream. See `crates/wasmosctl/src/native_backend.rs` for the trust
-posture in detail.
-
-Two operations are unavailable on the native backend and error with a
-`Backend` diagnostic pointing at the composed-provider path:
-`verify-segment-signature` and `verify-checkpoint-chain` (both require
-a `CheckpointSigner` identity resolver only the composed provider
-wires).
-
-**Wasm backend — when to use it.**
-
-- Production operator tooling once the composed
-  `wasmos-secure-log-admin.wasm` ships: real tenant scoping, real
-  capability enforcement, decoded CBOR envelopes.
-- Any workflow where the operator's grant should NOT permit
-  cross-tenant reads.
+## Prerequisite: a real wasmos-secure-log-admin `.wasm` component
 
 The `wasmos-secure-log-admin.wasm` component that satisfies
-`world admin-provider` does not yet exist in this workspace (see
-ADR-0020 §Consequences). Passing `--provider <bad-path>` surfaces
-`AuditError::ProviderMissing` (exit code 2) with a note on how to
-recover. Callers that want the wasm path today can build the
-component; callers that just want a working `wasmosctl audit ...`
-against a local audit store should use the native default.
+`world admin-provider` does not yet exist in this workspace. Until
+it lands, every subcommand exits with `AuditError::ProviderMissing`
+(exit code 2) and a pointer to ADR-0020. This crate ships the
+bindgen expansion + typed wrappers so the CLI shape is committed and
+reviewed, and every future caller (control-plane services,
+integration test harnesses, additional operator tools) targets the
+same public surface once the provider component ships.
 
 ## Subcommands
 
@@ -108,14 +71,12 @@ Global flags (any `audit` subcommand):
 
 | Flag | Env override | Meaning |
 | ---- | ------------ | ------- |
-| `--provider <path.wasm>` | `WASMOS_SECURE_LOG_ADMIN` | Fully-composed `wasmos-secure-log-admin.wasm`. **Optional** — when absent, the CLI uses the native backend (see [Backends](#backends)). |
-| `--store-config <str>`   | `WASMOS_SECURE_LOG_CONFIG`| Secure-log store locator (typically the SQLite path, or `":memory:"` for tests). Required for the native backend; passed verbatim to `control.open(config)` for the wasm backend. |
+| `--provider <path.wasm>` | `WASMOS_SECURE_LOG_ADMIN` | Fully-composed `wasmos-secure-log-admin.wasm`. Required. |
+| `--store-config <str>`   | `WASMOS_SECURE_LOG_CONFIG`| Secure-log store locator (typically the SQLite path). Passed verbatim to `control.open(config)`. |
 
-For the wasm backend, `--store-config` is applied implicitly before
-each subcommand so operators don't need to construct the ADR-0020
-"MUST be called once before any other operation" ordering by hand.
-For the native backend, `--store-config` is required and is the
-sqlite path opened up front.
+`--store-config` is applied implicitly before each subcommand so
+operators don't need to construct the ADR-0020 "MUST be called once
+before any other operation" ordering by hand.
 
 Exit codes:
 
@@ -146,33 +107,28 @@ isolation rationale as `crates/wasmos-chronos-admin-client/`.
 
 ## Example
 
-**Native backend (day-one workflow — no provider component required):**
-
 ```sh
 # Inventory streams under acme-prod.
-wasmosctl audit \
-  --store-config /var/lib/wasmos/audit.sqlite3 \
-  list-streams --tenant=acme-prod
-
-# Verify the last 1000 entries of the chronos stream.
-wasmosctl audit \
-  --store-config /var/lib/wasmos/audit.sqlite3 \
-  verify --tenant=acme-prod --stream=audit:wasmos.chronos --from=1 --to=1000
-
-# Read one entry pretty-printed.
-wasmosctl audit \
-  --store-config /var/lib/wasmos/audit.sqlite3 \
-  read --tenant=acme-prod --stream=audit:wasmos.chronos --seqno=1234
-```
-
-**Wasm backend (once the composed provider component exists):**
-
-```sh
-# Same commands, plus --provider for the composed-provider path.
 wasmosctl audit \
   --provider /opt/wasmos/wasmos-secure-log-admin.wasm \
   --store-config /var/lib/wasmos/audit.sqlite3 \
   list-streams --tenant=acme-prod
+
+# Verify the last 1000 entries of the chronos stream.
+wasmosctl audit verify \
+  --provider /opt/wasmos/wasmos-secure-log-admin.wasm \
+  --store-config /var/lib/wasmos/audit.sqlite3 \
+  --tenant=acme-prod \
+  --stream=audit:wasmos.chronos \
+  --from=1 --to=1000
+
+# Read one entry pretty-printed.
+wasmosctl audit read \
+  --provider /opt/wasmos/wasmos-secure-log-admin.wasm \
+  --store-config /var/lib/wasmos/audit.sqlite3 \
+  --tenant=acme-prod \
+  --stream=audit:wasmos.chronos \
+  --seqno=1234
 ```
 
 ## Related

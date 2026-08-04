@@ -1,21 +1,9 @@
 //! `wasmosctl` — the operator control-plane CLI. First subcommand
 //! set is `audit ...`, driving the ADR-0020 `wasmos:secure-log`
-//! control interface either against a caller-supplied `.wasm`
-//! provider component OR directly against the native
-//! `secure-log`/`secure-log-sqlite` Rust API. See
-//! `crates/wasmosctl/src/lib.rs` for the wasm-side client wrapper and
-//! `crates/wasmosctl/src/native_backend.rs` for the native one; this
-//! file is the clap surface + human-oriented output formatting +
-//! backend dispatch.
-//!
-//! # Backend selection (implicit)
-//!
-//! - `--provider <path.wasm>` present (or `WASMOS_SECURE_LOG_ADMIN`)
-//!   → wasm backend (composed-provider path, capability enforcement,
-//!   tenant scoping).
-//! - `--provider` absent → native backend (direct in-process access
-//!   to secure-log's Rust API; does NOT enforce capability grants —
-//!   see `native_backend.rs` for the trust posture).
+//! control interface against a caller-supplied `.wasm` provider
+//! component. See `crates/wasmosctl/src/lib.rs` for the client
+//! wrapper; this file is the clap surface + human-oriented output
+//! formatting.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -24,10 +12,8 @@ use anyhow::Context;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use wasmosctl::{
-    new_store, AuditClient, AuditError, EntryFields, NativeBackend, SegmentInfo, StreamId,
-    StreamPolicy, Tier,
+    new_store, AuditClient, AuditError, EntryFields, SegmentInfo, StreamId, StreamPolicy, Tier,
 };
-use wasmtime::Store;
 
 /// Root CLI. `wasmosctl` grows subcommand sets over time; `audit` is
 /// the first, backing the ADR-0020 control-plane surface.
@@ -37,9 +23,8 @@ use wasmtime::Store;
     version,
     about = "wasmos operator control-plane CLI",
     long_about = "wasmos operator control-plane CLI. The `audit` subcommand set drives the \
-                  wasmos:secure-log@0.1.0/control interface (ADR-0020). By default it opens the \
-                  native secure-log store directly; passing `--provider <path.wasm>` switches to \
-                  the composed wasm provider path (capability enforcement + tenant scoping)."
+                  wasmos:secure-log@0.1.0/control interface (ADR-0020) against a caller-supplied \
+                  wasmos-secure-log-admin `.wasm` component."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -59,26 +44,18 @@ struct AuditArgs {
     /// satisfied inside the composed graph — the CLI does not wire
     /// host impls for the primitive substrate.
     ///
-    /// When present, wasmosctl uses the wasm backend (composed
-    /// provider path — capability enforcement, tenant scoping).
-    /// When absent, wasmosctl uses the native backend (direct
-    /// in-process access to the secure-log Rust API; NO capability
-    /// enforcement — see `crates/wasmosctl/src/native_backend.rs` for
-    /// the trust posture).
-    ///
     /// Falls back to the `WASMOS_SECURE_LOG_ADMIN` env var when the
     /// flag is not passed.
     #[arg(long, global = true, env = "WASMOS_SECURE_LOG_ADMIN")]
     provider: Option<PathBuf>,
 
-    /// Secure-log store locator. For the wasm backend, passed
-    /// verbatim to `control.open(config)`. For the native backend,
-    /// the SQLite path (or `":memory:"` for an in-memory store). See
-    /// `docs/design/wasmos-audit-ops.md` §4.
-    ///
-    /// Required for the native backend; optional at the CLI level
-    /// for the wasm backend because a future provider might carry an
-    /// implicit backend.
+    /// Secure-log store locator passed verbatim to
+    /// `control.open(config)`. For the SQLite backend this is the
+    /// filesystem path to the sqlite file (see
+    /// `docs/design/wasmos-audit-ops.md` §4). Optional at the CLI
+    /// level so subcommands that don't touch the backend
+    /// (e.g. `verify-inclusion-proof`) can run without it; every
+    /// backend-touching subcommand errors if it is absent.
     #[arg(long, global = true, env = "WASMOS_SECURE_LOG_CONFIG")]
     store_config: Option<String>,
 
@@ -148,19 +125,12 @@ enum AuditCommand {
     DeprecateStream(StreamRef),
     /// Verify one segment's stored signature against its recomputed
     /// checkpoint hash. Prints the hash on success.
-    ///
-    /// Not supported by the native backend — signing requires a
-    /// CheckpointSigner identity resolver that only the composed
-    /// wasm provider path wires. Run with `--provider <path.wasm>`.
     VerifySegmentSignature {
         #[arg(long)]
         segment_id: u64,
     },
     /// Verify a stream's whole signed-checkpoint chain from genesis
     /// to head. Prints the count of signed segments walked.
-    ///
-    /// Not supported by the native backend — same rationale as
-    /// `verify-segment-signature`.
     VerifyCheckpointChain(StreamRef),
 }
 
@@ -208,122 +178,6 @@ impl From<TierArg> for Tier {
     }
 }
 
-// -----------------------------------------------------------------
-// Backend dispatch.
-//
-// Two backends land in the same CLI subcommand set:
-//
-// - `Backend::Wasm` — loads a composed provider `.wasm` and drives
-//   its wasmos:secure-log/control exports via wasmtime. Async under
-//   the hood (bindgen returns `call_*` async wrappers).
-// - `Backend::Native` — direct in-process access to the secure-log
-//   Rust API. Sync under the hood.
-//
-// The `Backend` enum hides the shape difference so the subcommand
-// match in `run(...)` doesn't repeat itself. Every method is `async`
-// so both arms compose cleanly with the tokio runtime; the native
-// arm's body is a sync call inside the async fn, which is what a
-// CLI wants (short-lived, no benefit to spawn_blocking).
-
-enum Backend {
-    Native(NativeBackend),
-    Wasm {
-        client: AuditClient,
-        store: Store<()>,
-    },
-}
-
-impl Backend {
-    async fn list_streams(&mut self, tenant: Option<&str>) -> Result<Vec<StreamId>, AuditError> {
-        match self {
-            Backend::Native(b) => b.list_streams(tenant),
-            Backend::Wasm { client, store } => client.list_streams(store, tenant).await,
-        }
-    }
-
-    async fn stream_head(&mut self, id: &StreamId) -> Result<Option<u64>, AuditError> {
-        match self {
-            Backend::Native(b) => b.stream_head(id),
-            Backend::Wasm { client, store } => client.stream_head(store, id).await,
-        }
-    }
-
-    async fn read_range(
-        &mut self,
-        id: &StreamId,
-        from: u64,
-        to: u64,
-    ) -> Result<Vec<EntryFields>, AuditError> {
-        match self {
-            Backend::Native(b) => b.read_range(id, from, to),
-            Backend::Wasm { client, store } => client.read_range(store, id, from, to).await,
-        }
-    }
-
-    async fn read_entry(&mut self, seqno: u64) -> Result<EntryFields, AuditError> {
-        match self {
-            Backend::Native(b) => b.read_entry(seqno),
-            Backend::Wasm { client, store } => client.read_entry(store, seqno).await,
-        }
-    }
-
-    async fn verify_chain(
-        &mut self,
-        id: &StreamId,
-        from: u64,
-        to: u64,
-    ) -> Result<(), AuditError> {
-        match self {
-            Backend::Native(b) => b.verify_chain(id, from, to),
-            Backend::Wasm { client, store } => client.verify_chain(store, id, from, to).await,
-        }
-    }
-
-    async fn close_segment(&mut self, id: &StreamId) -> Result<SegmentInfo, AuditError> {
-        match self {
-            Backend::Native(b) => b.close_segment(id),
-            Backend::Wasm { client, store } => client.close_segment(store, id).await,
-        }
-    }
-
-    async fn list_segments(&mut self, id: &StreamId) -> Result<Vec<SegmentInfo>, AuditError> {
-        match self {
-            Backend::Native(b) => b.list_segments(id),
-            Backend::Wasm { client, store } => client.list_segments(store, id).await,
-        }
-    }
-
-    async fn create_stream(&mut self, policy: &StreamPolicy) -> Result<(), AuditError> {
-        match self {
-            Backend::Native(b) => b.create_stream(policy),
-            Backend::Wasm { client, store } => client.create_stream(store, policy).await,
-        }
-    }
-
-    async fn deprecate_stream(&mut self, id: &StreamId) -> Result<(), AuditError> {
-        match self {
-            Backend::Native(b) => b.deprecate_stream(id),
-            Backend::Wasm { client, store } => client.deprecate_stream(store, id).await,
-        }
-    }
-
-    async fn verify_segment_signature(&mut self, segment_id: u64) -> Result<Vec<u8>, AuditError> {
-        match self {
-            Backend::Native(b) => b.verify_segment_signature(segment_id),
-            Backend::Wasm { client, store } => {
-                client.verify_segment_signature(store, segment_id).await
-            }
-        }
-    }
-
-    async fn verify_checkpoint_chain(&mut self, id: &StreamId) -> Result<u32, AuditError> {
-        match self {
-            Backend::Native(b) => b.verify_checkpoint_chain(id),
-            Backend::Wasm { client, store } => client.verify_checkpoint_chain(store, id).await,
-        }
-    }
-}
-
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -340,11 +194,11 @@ async fn main() -> ExitCode {
             }
             if let Some(AuditError::ProviderMissing { .. }) = e.downcast_ref::<AuditError>() {
                 eprintln!(
-                    "\nnote: `--provider <path.wasm>` was set but the wasm component \
-                     could not be loaded. Either fix the path, unset --provider (or \
-                     WASMOS_SECURE_LOG_ADMIN) to fall back to the native backend, or \
-                     see ADR-0020 §Consequences for how the composed provider is \
-                     built."
+                    "\nnote: `wasmosctl audit` requires a composed \
+                     `wasmos-secure-log-admin.wasm` component (see \
+                     ADR-0020 §Consequences). Provide the path via \
+                     --provider <path.wasm> or the \
+                     WASMOS_SECURE_LOG_ADMIN env var."
                 );
                 return ExitCode::from(2);
             }
@@ -355,58 +209,38 @@ async fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
     let TopCommand::Audit(args) = cli.command;
+    let provider = args
+        .provider
+        .clone()
+        .context("--provider <path.wasm> (or WASMOS_SECURE_LOG_ADMIN) required")?;
+    let client = AuditClient::from_provider_path(&provider)?;
+    let mut store = new_store(&client);
 
-    // ----- Backend selection (implicit) -----
-    //
-    // --provider present → wasm backend; absent → native backend.
-    // Matches the "just works" ergonomic expectation for a CLI: an
-    // operator with just a sqlite audit file gets a working
-    // `wasmosctl audit ...` today; an operator with a composed
-    // provider `.wasm` gets the tenant-scoping / grant-enforcement
-    // path by opting in.
-    let mut backend = if let Some(provider) = args.provider.clone() {
-        let client = AuditClient::from_provider_path(&provider)?;
-        let mut store = new_store(&client);
-        // Every backend-touching subcommand needs `open(config)` first.
-        // The CLI keeps this implicit rather than making the operator
-        // remember it — the WIT contract enshrines the "MUST be called
-        // once before any other operation" invariant, and there's no
-        // reason to expose that ordering here.
-        if let Some(cfg) = args.store_config.as_deref() {
-            client.open(&mut store, cfg).await?;
-        } else {
-            eprintln!(
-                "wasmosctl: warning: no --store-config / \
-                 WASMOS_SECURE_LOG_CONFIG set; the loaded provider must \
-                 already have an implicit backend (unusual)."
-            );
-        }
-        Backend::Wasm { client, store }
+    // Every backend-touching subcommand needs `open(config)` first.
+    // The CLI keeps this implicit rather than making the operator
+    // remember it — the WIT contract enshrines the "MUST be called
+    // once before any other operation" invariant, and there's no
+    // reason to expose that ordering here.
+    if let Some(cfg) = args.store_config.as_deref() {
+        client.open(&mut store, cfg).await?;
     } else {
-        // Native backend REQUIRES --store-config; without it there is
-        // no backing store to open.
-        let cfg = args
-            .store_config
-            .as_deref()
-            .context(
-                "--store-config <path> (or WASMOS_SECURE_LOG_CONFIG) required for the \
-                 native backend; pass --provider <path.wasm> to use the composed wasm \
-                 backend instead",
-            )?;
-        // Loud one-liner so an operator running a rescue op knows
-        // they are NOT in the grant-enforcing path. See
-        // `crates/wasmosctl/src/native_backend.rs` module docs for
-        // the trust posture.
+        // Not fatal on its own — some future subcommand
+        // (e.g. verify-inclusion-proof) might be pure. Every
+        // subcommand shipped today touches the backend, so a missing
+        // --store-config surfaces as a `NotAuthorized` / `Backend`
+        // error from the provider. Print a friendly hint.
         eprintln!(
-            "wasmosctl: native backend (no --provider) — direct sqlite access, \
-             capability grants NOT enforced"
+            "wasmosctl: warning: no --store-config / \
+             WASMOS_SECURE_LOG_CONFIG set; the loaded provider must \
+             already have an implicit backend (unusual)."
         );
-        Backend::Native(NativeBackend::open(cfg)?)
-    };
+    }
 
     match args.command {
         AuditCommand::ListStreams { tenant } => {
-            let streams = backend.list_streams(tenant.as_deref()).await?;
+            let streams = client
+                .list_streams(&mut store, tenant.as_deref())
+                .await?;
             if streams.is_empty() {
                 println!("<no streams>");
             } else {
@@ -417,20 +251,20 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         AuditCommand::Head(sref) => {
             let id = sref.to_wit();
-            match backend.stream_head(&id).await? {
+            match client.stream_head(&mut store, &id).await? {
                 Some(h) => println!("{h}"),
                 None => println!("<empty>"),
             }
         }
         AuditCommand::Tail { stream, count } => {
             let id = stream.to_wit();
-            let head = backend.stream_head(&id).await?;
+            let head = client.stream_head(&mut store, &id).await?;
             let Some(head) = head else {
                 println!("<empty>");
                 return Ok(());
             };
             let from = head.saturating_sub(count.saturating_sub(1));
-            let entries = backend.read_range(&id, from, head).await?;
+            let entries = client.read_range(&mut store, &id, from, head).await?;
             for e in entries {
                 print_entry(&e);
             }
@@ -439,22 +273,22 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             // `read-entry` is globally-scoped on seqno in the WIT
             // contract; the stream ref is accepted for symmetry
             // with the other subcommands but not passed through.
-            let entry = backend.read_entry(seqno).await?;
+            let entry = client.read_entry(&mut store, seqno).await?;
             print_entry(&entry);
         }
         AuditCommand::Verify { stream, from, to } => {
             let id = stream.to_wit();
-            backend.verify_chain(&id, from, to).await?;
+            client.verify_chain(&mut store, &id, from, to).await?;
             println!("chain verified: {}..={} on {}:{}", from, to, id.tenant, id.name);
         }
         AuditCommand::CloseSegment(sref) => {
             let id = sref.to_wit();
-            let info = backend.close_segment(&id).await?;
+            let info = client.close_segment(&mut store, &id).await?;
             print_segment(&info);
         }
         AuditCommand::ListSegments(sref) => {
             let id = sref.to_wit();
-            let segs = backend.list_segments(&id).await?;
+            let segs = client.list_segments(&mut store, &id).await?;
             if segs.is_empty() {
                 println!("<no segments>");
             } else {
@@ -477,21 +311,21 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 tier: tier.into(),
                 description,
             };
-            backend.create_stream(&policy).await?;
+            client.create_stream(&mut store, &policy).await?;
             println!("created stream {tenant}:{name}");
         }
         AuditCommand::DeprecateStream(sref) => {
             let id = sref.to_wit();
-            backend.deprecate_stream(&id).await?;
+            client.deprecate_stream(&mut store, &id).await?;
             println!("deprecated stream {}:{}", id.tenant, id.name);
         }
         AuditCommand::VerifySegmentSignature { segment_id } => {
-            let hash = backend.verify_segment_signature(segment_id).await?;
+            let hash = client.verify_segment_signature(&mut store, segment_id).await?;
             println!("segment {segment_id} checkpoint-hash: {}", hex(&hash));
         }
         AuditCommand::VerifyCheckpointChain(sref) => {
             let id = sref.to_wit();
-            let n = backend.verify_checkpoint_chain(&id).await?;
+            let n = client.verify_checkpoint_chain(&mut store, &id).await?;
             println!("verified {n} signed segments on {}:{}", id.tenant, id.name);
         }
     }
