@@ -770,6 +770,17 @@ mod wasm32_wrappers {
             args,
         ) {
             Ok(bytes) => {
+                // Wall-27c fix: explicitly write HOST_OK to the err
+                // slot on the success path. Callers zero it before the
+                // call but under JSPI the scratch region can be
+                // clobbered between the zero and the read (observed
+                // tag=0x6F5F2074 garbage). Writing HOST_OK explicitly
+                // makes the success wire self-describing regardless
+                // of what happens to the slot's underlying bytes
+                // during the extern call.
+                if out_err_ptr != 0 {
+                    core::ptr::write_unaligned(out_err_ptr as *mut u32, HOST_OK);
+                }
                 let len = bytes.len();
                 if len == 0 {
                     core::ptr::write_unaligned(out_results_ptr as *mut u32, 0);
