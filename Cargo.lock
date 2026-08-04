@@ -5579,6 +5579,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-platform-nanos"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "wasmos-capability",
+ "wasmos-security",
+]
+
+[[package]]
 name = "wasmos-resolver"
 version = "0.1.0"
 dependencies = [

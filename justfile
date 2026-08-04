@@ -352,3 +352,15 @@ dev-nanos-node: build-nanos-node
         exit 2; \
     fi
     bash deploy/nanos/scripts/qemu-launch.sh
+
+# ADR-0019 Phase N3 — `wasmos-platform-nanos` compile check.
+# The Nanos-side kernel integration (Phase N2, tegmentum/nanos fork)
+# has not landed yet, so the syscall wrappers report
+# `TpmSyscallError::NotSupported` on every non-Nanos host. This recipe
+# is the wasmos-side smoke test that the crate composes cleanly against
+# `wasmos-security` + `wasmos-capability`; the end-to-end validation
+# (`just dev-nanos-node --with-tpm` → randoms + signatures via
+# `crypto.*` from a swtpm-backed CRB device) blocks on the Phase N2
+# kernel work.
+check-nanos-platform:
+    cargo check -p wasmos-platform-nanos
