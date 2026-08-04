@@ -5,7 +5,25 @@ infrastructure (Fulcio + Rekor) composes with FC-0006's COSE-based
 signature envelope, what FC already reserves for this integration, and
 what needs to be built.
 
-**Date:** 2026-07-25
+**Date:** 2026-07-25 (item 1 landed 2026-08-04)
+
+## Implementation status
+
+- **Item 1 (`fc-sign-sigstore` crate) — landed.** See
+  `runtime/crates/fc-sign-sigstore/`. Provides a `SigstoreSigner`
+  that implements `fc_issuer::Signer`, a `FulcioClient`, a
+  `RekorClient`, and a `fc-sign-sigstore` CLI binary. Ships with
+  `x5chain` + `rekor-inclusion` evidence attachment through the
+  `fc_issuer::Signer::additional_protected_headers` extension
+  point (a default-impl method added to the `Signer` trait — all
+  existing signers work unchanged). Round-trip is covered by
+  `tests/roundtrip.rs`: SigstoreSigner → `fc_issuer::issue` →
+  `fc_verify::Verifier` under a Shape-1 (`did:key`) trust list,
+  with both evidence entries verified end-to-end using a mocked
+  Fulcio + Rekor.
+- **Items 2–5** — not yet built. Item 2 (`examples/sigstore-cookie/`)
+  is the natural next step; the library surface item 1 shipped is
+  sufficient to write it.
 
 **Related:**
 - FC-0006 §Registered evidence labels (reserves `x5chain` and
