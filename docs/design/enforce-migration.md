@@ -226,6 +226,56 @@ three actions applies:
    flip lands — the shadow row is telling you the caller is already
    probing.
 
+#### Reading component-manager rows
+
+Shadow rows keyed on `wasmos:component-manager/*` capabilities
+(`.../read`, `.../load`, `.../unload`, `.../instantiate`,
+`.../stop`, `.../start`) surface CALLs to `wasmos.components.*`
+that would deny under `enforce = true`. Provision the missing
+grant with the same shape as Step 1 — e.g.:
+
+```sql
+CALL wasmos.capabilities.grant(
+  'service:component-manager-operator',
+  'wasmos:component-manager/load',
+  '[]'
+);
+```
+
+When Step 5 flips `enforce = true`, these rows transition from
+`mode = 'shadow'` to `mode = 'live'` and the underlying audit
+event kind changes from
+`wasmos.sql-service.call.shadow-denied` to
+`wasmos.sql-service.call.denied` (dashboards that alert on
+`WHERE mode = 'live'` will start picking up the live rows on the
+next `refresh()`).
+
+Note on the two enforcement layers for component-manager: the
+`TODO(audit-denial-emission)` markers in
+`crates/wasmos-component-manager/src/procedures.rs` refer to a
+DIFFERENT enforcement layer than the SqlService central check
+this runbook covers. That handler-internal layer (per-component
+ACLs, resource-scoped caps) is a follow-up to the Step 5 flip
+and activates independently:
+
+| Layer | Audit event kind | Activated by |
+|---|---|---|
+| SqlService central check | `wasmos.sql-service.call.{shadow-,}denied` | `enforce = true` (this runbook) |
+| Handler-internal (cm) | `wasmos.components.component.{load,remove}` with `outcome = denied` | Handler-internal enforcement follow-up |
+
+Operators reading the audit stream after Step 5 see events from
+the SqlService layer only. When the handler-internal layer lands,
+a second class of denied events appears with the cm-owned event
+kinds above — filter by kind to distinguish which layer refused
+each CALL. Coverage for both layers today:
+
+- Shadow (SqlService, cm procedures):
+  `tests/component_manager_shadow_denial.rs`.
+- Handler-internal wiring (cm-internal `emit_load_failure`
+  helper): unit test
+  `emit_load_failure_denied_outcome_routes_to_denied_and_bumps`
+  in `crates/wasmos-component-manager/src/procedures.rs`.
+
 ### Step 4. Verify shadow count trends to zero
 
 After each round of reconciliation, refresh and re-query:
