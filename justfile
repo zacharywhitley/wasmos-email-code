@@ -342,23 +342,72 @@ build-nanos-node *ARGS:
 # Cross-build the Nanos node ELF for x86_64 Linux from any host
 # (typically an aarch64 macOS dev laptop). Nanos's `pc` platform runs
 # x86_64 Linux binaries, so a host-native macOS aarch64 build is not
-# consumable by the Nanos loader — the ELF must be
-# x86_64-unknown-linux-gnu.
+# consumable by the Nanos loader — the ELF must be an x86_64-linux
+# ELF, statically linked against a libc that Nanos's syscall shim
+# understands.
 #
 # Uses cargo-zigbuild + zig 0.16+ to short-circuit the usual C-cross
 # toolchain dance. Install:
 #     cargo install cargo-zigbuild
 #     brew install zig  # or your platform's zig 0.16+ package
 #
-# Pin the glibc baseline to 2.17 so the resulting ELF runs against
-# Nanos's older-glibc-compatible runtime, not a bleeding-edge one.
+# Host-selected libc target:
+#   - Linux host  → x86_64-unknown-linux-gnu (glibc 2.17 baseline,
+#     matches the historical Nanos operator workflow).
+#   - macOS host  → x86_64-unknown-linux-musl. Ops's glibc cross-build
+#     env is fetched at build time from
+#     storage.googleapis.com/nanos-build-envs, which currently returns
+#     403 for macOS clients (the bucket appears retired). Musl-static
+#     PIE builds via zigbuild + the messense/macos-cross-toolchains
+#     musl compiler (install: `brew tap messense/macos-cross-toolchains
+#     && brew install FiloSottile/musl-cross/musl-cross`) work
+#     end-to-end without the ops env dependency.
+#
+# The sibling recipe `build-nanos-node-x86_64-musl` builds the musl
+# target explicitly regardless of host — use it in CI when you want a
+# host-independent artefact.
 build-nanos-node-x86_64-linux *ARGS:
-    rustup target add x86_64-unknown-linux-gnu 2>/dev/null || true
-    cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.17 \
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "$(uname -s)" in
+        Darwin)
+            echo "note: macOS host detected — targeting musl (see recipe comment for rationale)." >&2
+            rustup target add x86_64-unknown-linux-musl 2>/dev/null || true
+            cargo zigbuild --release --target x86_64-unknown-linux-musl \
+                -p wasmos-nanos-node --features "wasmtime-engine,nanos-tpm" {{ARGS}}
+            echo
+            echo "artefact:"
+            ls -la target/x86_64-unknown-linux-musl/release/wasmos-nanos-node
+            ;;
+        *)
+            rustup target add x86_64-unknown-linux-gnu 2>/dev/null || true
+            cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.17 \
+                -p wasmos-nanos-node --features "wasmtime-engine,nanos-tpm" {{ARGS}}
+            echo
+            echo "artefact:"
+            ls -la target/x86_64-unknown-linux-gnu/release/wasmos-nanos-node
+            ;;
+    esac
+
+# Explicit musl cross-build — always targets x86_64-unknown-linux-musl
+# regardless of host. Prefer this recipe on macOS (where the glibc
+# cross-env download from storage.googleapis.com/nanos-build-envs
+# currently returns 403) and in CI when you want a host-independent
+# artefact. Static-PIE musl ELFs run under Nanos's pc platform without
+# an interpreter dependency.
+#
+# Install prerequisites:
+#     cargo install cargo-zigbuild
+#     brew install zig
+#     brew tap messense/macos-cross-toolchains
+#     brew install FiloSottile/musl-cross/musl-cross
+build-nanos-node-x86_64-musl *ARGS:
+    rustup target add x86_64-unknown-linux-musl 2>/dev/null || true
+    cargo zigbuild --release --target x86_64-unknown-linux-musl \
         -p wasmos-nanos-node --features "wasmtime-engine,nanos-tpm" {{ARGS}}
     @echo
     @echo "artefact:"
-    @ls -la target/x86_64-unknown-linux-gnu/release/wasmos-nanos-node
+    @ls -la target/x86_64-unknown-linux-musl/release/wasmos-nanos-node
 
 # Build the ELF, build the Nanos disk image via `ops`, and launch it
 # under QEMU (no TPM at N1 — TPM support lands in Phase N2 kernel
