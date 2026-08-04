@@ -109,6 +109,7 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
                     projection: cfg.projection,
                     parameters: paramsToWire(cfg.parameters),
                     continuation: undefined,
+                    instanceName: undefined,
                 };
                 const session = (await handle.mountView(req)) as ViewConnection;
                 this.#session = session;

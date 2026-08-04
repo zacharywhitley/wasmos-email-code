@@ -90,6 +90,7 @@ export function useWasmOSSession(
                     projection: config.projection,
                     parameters: paramsToWire(config.parameters),
                     continuation: undefined,
+                    instanceName: undefined,
                 };
                 // D-005: idempotent mount coalesces StrictMode's
                 // double-invoke + HMR + route re-mount onto one

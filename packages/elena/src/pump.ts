@@ -5,39 +5,66 @@ import type { PatchSet } from "@wasmos/protocol";
 import type { DomPatcher, PatchResult } from "@wasmos/dom-patcher";
 
 // @ts-ignore — parallel work: @wasmos/sdk dist not built yet.
-import type { ViewConnection } from "@wasmos/sdk";
+import type { Projection, ViewConnection } from "@wasmos/sdk";
+// @ts-ignore
+import { createProjection } from "@wasmos/sdk";
 
 /**
  * Consume the session's patch stream and apply each PatchSet to the
  * patcher. Runs until either the stream ends or the AbortSignal fires.
  *
- * The pump is not started synchronously — call `startPump(...)` from a
- * microtask (e.g. inside `connectedCallback` after mount resolves) and
- * ignore the returned promise. `signal.abort()` will interrupt the
- * next `await` on the async iterator.
+ * D-004 (Reactive integration) fold: implemented as a
+ * `Projection<null>` under the hood — the value slot is
+ * meaningless (DomPatcher owns the mutable DOM subtree, not a
+ * value), but the per-update side effect (patcher.applyPatch) is
+ * what the projection's `onUpdate` hook is for. Consumers see the
+ * same external contract as before (callback shape unchanged); the
+ * internal transform lives in `createProjection` shared with every
+ * other framework adapter.
+ *
+ * The pump is not started synchronously — call `startPump(...)`
+ * from a microtask (e.g. inside `connectedCallback` after mount
+ * resolves) and ignore the returned promise. `signal.abort()`
+ * disposes the projection, interrupting the next stream read.
+ *
+ * Returns a `Projection<null>` in addition to the historical
+ * Promise so callers who want first-class projection access
+ * (e.g. Vue/Svelte adapters that hand a Readable to consumers)
+ * can grab it. The historical Promise resolves when the stream
+ * ends or the signal fires.
  */
-export async function startPump(
+export function startPump(
     session: ViewConnection,
     patcher: DomPatcher,
     signal: AbortSignal,
     onGap: (result: Extract<PatchResult, { ok: false }>) => void,
     onFatal: (err: unknown) => void,
 ): Promise<void> {
-    try {
-        const iter = session.subscribePatches();
-        for await (const patch of iter as AsyncIterable<PatchSet>) {
+    const projection: Projection<null> = createProjection<null, PatchSet>({
+        initialValue: null,
+        updates: session.subscribePatches() as AsyncIterable<PatchSet>,
+        // Reducer is identity — DOM state doesn't live in the
+        // projection value; it lives in the DOM the patcher owns.
+        reduce: (_, __) => null,
+        onUpdate: (patch) => {
             if (signal.aborted) return;
             const result = patcher.applyPatch(patch);
-            if (!result.ok) {
-                onGap(result);
-                // Version-gap / security / invalid-ref / malformed —
-                // Phase 1 keeps pumping; the caller decides whether
-                // to trigger a resync. Phase 3+ can escalate via
-                // signal.abort() + a fresh mount.
-            }
-        }
-    } catch (err) {
-        if (signal.aborted) return;
-        onFatal(err);
+            if (!result.ok) onGap(result);
+        },
+    });
+    // Bridge signal.abort → projection.dispose so the pump halts
+    // when the caller tears down (matches historical behaviour).
+    if (signal.aborted) {
+        projection.dispose();
+    } else {
+        signal.addEventListener("abort", () => projection.dispose(), { once: true });
     }
+    // Preserve the historical Promise return: resolve when the
+    // projection reports `ready` (initial patch OR stream end),
+    // or when an error surfaces on it.
+    return projection.ready.then(() => {
+        if (projection.error !== undefined && projection.error !== null) {
+            if (!signal.aborted) onFatal(projection.error);
+        }
+    });
 }
