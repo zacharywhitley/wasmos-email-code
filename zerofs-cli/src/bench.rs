@@ -11,7 +11,8 @@ use wasmtime::Store;
 
 use zerofs_host::bindings::exports;
 use zerofs_host::{
-    build_engine, build_linker, AtomicStatsObserver, StateBuilder, ZerofsComponent,
+    build_engine, build_linker, build_linker_with_ro_preopens, AtomicStatsObserver, StateBuilder,
+    ZerofsComponent,
 };
 
 use crate::mount_config::{self, MountedBackend};
@@ -39,7 +40,12 @@ pub async fn run(
         .map_err(anyhow::Error::from)
         .with_context(|| format!("loading component from {}", args.guest_wasm))?;
 
-    let linker = build_linker::<AtomicStatsObserver>(&engine)?;
+    let use_ro = mount_config::has_ro_backend(mounts);
+    let linker = if use_ro {
+        build_linker_with_ro_preopens::<AtomicStatsObserver>(&engine)?
+    } else {
+        build_linker::<AtomicStatsObserver>(&engine)?
+    };
 
     // Iterate all registered preopens for visibility, then pick one to bench
     // against. The zerofs guest exports a single wasi:filesystem/preopens;
@@ -62,7 +68,8 @@ pub async fn run(
         "[bench] driving mount[{}] backend: {backend} | N={} files x {} bytes",
         picked.spec.mount, args.n, args.file_size
     );
-    let state = StateBuilder::new().build_with(store, stats.clone());
+    let mut state = StateBuilder::new().build_with(store, stats.clone());
+    mount_config::register_all(mounts, &mut state)?;
     let mut store = Store::new(&engine, state);
 
     let bindings = ZerofsComponent::instantiate_async(&mut store, &component, &linker)

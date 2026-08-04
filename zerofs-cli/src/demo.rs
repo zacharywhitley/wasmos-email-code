@@ -8,7 +8,9 @@ use wasmtime::component::Component;
 use wasmtime::Store;
 
 use zerofs_host::bindings::exports;
-use zerofs_host::{build_engine, build_linker, StateBuilder, ZerofsComponent};
+use zerofs_host::{
+    build_engine, build_linker, build_linker_with_ro_preopens, StateBuilder, ZerofsComponent,
+};
 
 use crate::mount_config::{self, MountedBackend};
 
@@ -29,7 +31,15 @@ pub async fn run(
         .map_err(anyhow::Error::from)
         .with_context(|| format!("loading component from {}", args.guest_wasm))?;
 
-    let linker = build_linker(&engine)?;
+    // Any s3ro backend registered => swap in the native read-only
+    // wasi:filesystem shim; its preopens serve those mounts alongside the
+    // zerofs guest's own exported preopen.
+    let use_ro = mount_config::has_ro_backend(mounts);
+    let linker = if use_ro {
+        build_linker_with_ro_preopens(&engine)?
+    } else {
+        build_linker(&engine)?
+    };
 
     // Iterate all registered preopens for visibility, then pick one to drive
     // the guest instance. The zerofs guest exports a single
@@ -52,7 +62,11 @@ pub async fn run(
         picked.spec.mount, backend_label
     );
     let store_backend = picked.backend.object_store();
-    let state = StateBuilder::new().build(store_backend);
+    let mut state = StateBuilder::new().build(store_backend);
+    // Register the RO mounts into state.ro_fs BEFORE instantiation -- the
+    // preopens handler enumerates that field the moment the composed
+    // component calls get-directories. Zerofs mounts are a no-op here.
+    mount_config::register_all(mounts, &mut state)?;
     let mut store = Store::new(&engine, state);
 
     let bindings = ZerofsComponent::instantiate_async(&mut store, &component, &linker)

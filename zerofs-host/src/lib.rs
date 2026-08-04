@@ -26,7 +26,7 @@ pub use backends::{
     WriteTrappingObjectStore,
 };
 pub use bindings::ZerofsComponent;
-pub use engine::{build_engine, build_linker};
+pub use engine::{build_engine, build_linker, build_linker_with_ro_preopens};
 pub use state::{HostState, StateBuilder};
 pub use stats::{AtomicStatsObserver, NoopObserver, ObjectStoreObserver, OpKind, StatsSnapshot};
 

@@ -10,7 +10,10 @@ use wasmtime::component::Component;
 use wasmtime::Store;
 use wasmtime_wasi::p2::bindings::Command;
 
-use zerofs_host::{build_engine, build_linker, HostState, StateBuilder, ZerofsComponent};
+use zerofs_host::{
+    build_engine, build_linker, build_linker_with_ro_preopens, HostState, StateBuilder,
+    ZerofsComponent,
+};
 
 use crate::mount_config::{self, MountedBackend};
 
@@ -24,12 +27,19 @@ pub struct Args {
     verify_with: Option<String>,
 }
 
-fn new_state(store: Arc<dyn object_store::ObjectStore>) -> HostState {
-    StateBuilder::new()
+fn new_state(
+    store: Arc<dyn object_store::ObjectStore>,
+    mounts: &[MountedBackend],
+) -> Result<HostState> {
+    let mut state = StateBuilder::new()
         .inherit_stdin(true)
         .inherit_env(true)
         .args(&["stdfs-consumer"])
-        .build(store)
+        .build(store);
+    // Populate the RO preopens registry so the custom
+    // wasi:filesystem/preopens handler enumerates the s3ro mounts.
+    mount_config::register_all(mounts, &mut state)?;
+    Ok(state)
 }
 
 pub async fn run(
@@ -42,7 +52,12 @@ pub async fn run(
         .map_err(anyhow::Error::from)
         .with_context(|| format!("loading composed component from {}", args.composed_wasm))?;
 
-    let linker = build_linker(&engine)?;
+    let use_ro = mount_config::has_ro_backend(mounts);
+    let linker = if use_ro {
+        build_linker_with_ro_preopens(&engine)?
+    } else {
+        build_linker(&engine)?
+    };
 
     let picked = mount_config::pick(mounts, preopen_name)?;
     let backend = picked.store_label.clone();
@@ -53,7 +68,7 @@ pub async fn run(
     );
 
     // 1) Run the composed std::fs command component through wasi:cli/run.
-    let mut store_cell = Store::new(&engine, new_state(store.clone()));
+    let mut store_cell = Store::new(&engine, new_state(store.clone(), mounts)?);
     let command = Command::instantiate_async(&mut store_cell, &component, &linker)
         .await
         .map_err(anyhow::Error::from)
@@ -81,7 +96,7 @@ pub async fn run(
     let guest = Component::from_file(&engine, &guest_path)
         .map_err(anyhow::Error::from)
         .with_context(|| format!("loading plain guest from {guest_path}"))?;
-    let mut verify_store = Store::new(&engine, new_state(store));
+    let mut verify_store = Store::new(&engine, new_state(store, mounts)?);
     let zerofs = ZerofsComponent::instantiate_async(&mut verify_store, &guest, &linker)
         .await
         .map_err(anyhow::Error::from)

@@ -79,6 +79,39 @@ pub fn pick<'a>(
         })
 }
 
+/// True when any registered mount uses `s3ro` -- signals the caller to build
+/// the linker via `zerofs_host::build_linker_with_ro_preopens` (which swaps
+/// in the native read-only wasi:filesystem shim for those mounts) instead of
+/// `zerofs_host::build_linker` (wasmtime-wasi's full stack).
+pub fn has_ro_backend(mounts: &[MountedBackend]) -> bool {
+    mounts
+        .iter()
+        .any(|m| m.spec.kind == zerofs_host::PreopenKind::S3Ro)
+}
+
+/// Push every `Backend::ReadOnlyObjectStore` mount into `state.ro_fs` so
+/// `build_linker_with_ro_preopens`'s preopens handler can enumerate them.
+/// Zerofs mounts are a no-op here (their preopen surface is served by the
+/// guest export, not this registry).
+pub fn register_all<O: zerofs_host::ObjectStoreObserver>(
+    mounts: &[MountedBackend],
+    state: &mut zerofs_host::HostState<O>,
+) -> Result<()> {
+    // The current `Backend::register` signature takes both a WasiCtxBuilder
+    // and the ro_fs registry, but only the RO variant touches the registry
+    // and neither variant touches the builder we pass here. We use a scratch
+    // builder that gets dropped -- WasiCtx is already inside `state.wasi`.
+    let mut scratch = wasmtime_wasi::WasiCtxBuilder::new();
+    for m in mounts {
+        m.backend
+            .register(&mut scratch, &mut state.ro_fs, &m.spec.mount)
+            .with_context(|| {
+                format!("registering {} preopen at {:?}", m.spec.kind.as_str(), m.spec.mount)
+            })?;
+    }
+    Ok(())
+}
+
 /// Log-friendly summary of every registered mount.
 pub fn print_summary(prefix: &str, mounts: &[MountedBackend]) {
     for (i, m) in mounts.iter().enumerate() {

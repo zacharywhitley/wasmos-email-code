@@ -24,7 +24,6 @@ use std::sync::Arc;
 use object_store::path::Path as OsPath;
 use object_store::{GetOptions, GetRange, ObjectStore, ObjectStoreExt};
 use wasmtime::component::Resource;
-use wasmtime::component::ResourceTable;
 
 use super::read_only::WriteTrappingObjectStore;
 
@@ -95,14 +94,10 @@ pub struct RoDirStream {
     pub entries: std::cell::RefCell<std::collections::VecDeque<wt::DirectoryEntry>>,
 }
 
-/// Host state slot for the read-only preopens. Every consumer of the
-/// generated `Host` traits needs a way to reach the registered mounts + a
-/// mutable `ResourceTable` for push/get/delete of the descriptor / dir-stream
-/// resources.
-///
-/// Concrete `HostState` types (e.g. `crate::state::HostState<O>`) hold one of
-/// these and forward the trait impls through an accessor -- see
-/// `RoFsAccess`.
+/// Host-state slot for the read-only preopens. The concrete `HostState`
+/// (see `crate::state::HostState`) owns one of these; the `Host` trait
+/// impls in this file reach it via a direct field access -- no accessor
+/// trait, since the impls are already scoped to `HostState<O>`.
 #[derive(Default, Clone)]
 pub struct RoFsRegistry {
     pub mounts: Vec<Arc<RoMount>>,
@@ -120,35 +115,6 @@ impl RoFsRegistry {
     pub fn is_empty(&self) -> bool {
         self.mounts.is_empty()
     }
-}
-
-/// Sidecar accessor for anything that wants to implement the `Host` traits.
-/// A HostState provides `&mut self.table` and `&self.ro_registry` through
-/// this trait so the impls in this file can be blanket-implemented against it.
-pub trait RoFsAccess {
-    fn table(&mut self) -> &mut ResourceTable;
-    fn ro_registry(&self) -> &RoFsRegistry;
-}
-
-// Helper: full ObjectStore path for a descriptor's subpath.
-fn full_os_path(desc: &RoDescriptor, extra: &[&str]) -> OsPath {
-    let mut p = String::new();
-    if let Some(pre) = desc.mount.prefix.as_ref() {
-        p.push_str(pre.as_ref());
-    }
-    for c in &desc.sub_components {
-        if !p.is_empty() {
-            p.push('/');
-        }
-        p.push_str(c);
-    }
-    for c in extra {
-        if !p.is_empty() {
-            p.push('/');
-        }
-        p.push_str(c);
-    }
-    OsPath::from(p)
 }
 
 // Normalize a relative-to-descriptor path into subpath components under the
@@ -227,9 +193,11 @@ fn meta_to_dt(m: &object_store::ObjectMeta) -> wt::Datetime {
     }
 }
 
-// Blanket impls for anything that grants us `RoFsAccess`. Concrete HostState
-// types (e.g. `crate::state::HostState<O>`) implement `RoFsAccess` and then
-// the `wt::Host*` / `wp::Host` trait impls come for free.
+// Concrete `Host` trait impls on `crate::state::HostState<O>`. Blanket impls
+// via an accessor trait collide with wasmtime's own `impl<T> Host for &mut T`
+// bindgen output, so we stay concrete: the RO shim only serves ObjectStore-
+// backed preopens; direct field access to `self.table` and `self.ro_fs` keeps
+// the trait dispatch straightforward.
 
 impl<O: crate::stats::ObjectStoreObserver> wp::Host for crate::state::HostState<O> {
     async fn get_directories(&mut self) -> Vec<(Resource<RoDescriptor>, String)> {
