@@ -339,6 +339,27 @@ build-nanos-node *ARGS:
     @echo "artefact:"
     @ls -la target/release/wasmos-nanos-node
 
+# Cross-build the Nanos node ELF for x86_64 Linux from any host
+# (typically an aarch64 macOS dev laptop). Nanos's `pc` platform runs
+# x86_64 Linux binaries, so a host-native macOS aarch64 build is not
+# consumable by the Nanos loader — the ELF must be
+# x86_64-unknown-linux-gnu.
+#
+# Uses cargo-zigbuild + zig 0.16+ to short-circuit the usual C-cross
+# toolchain dance. Install:
+#     cargo install cargo-zigbuild
+#     brew install zig  # or your platform's zig 0.16+ package
+#
+# Pin the glibc baseline to 2.17 so the resulting ELF runs against
+# Nanos's older-glibc-compatible runtime, not a bleeding-edge one.
+build-nanos-node-x86_64-linux *ARGS:
+    rustup target add x86_64-unknown-linux-gnu 2>/dev/null || true
+    cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.17 \
+        -p wasmos-nanos-node --features "wasmtime-engine,nanos-tpm" {{ARGS}}
+    @echo
+    @echo "artefact:"
+    @ls -la target/x86_64-unknown-linux-gnu/release/wasmos-nanos-node
+
 # Build the ELF, build the Nanos disk image via `ops`, and launch it
 # under QEMU (no TPM at N1 — TPM support lands in Phase N2 kernel
 # work + Phase N3 wasmos-security provider row). Fails with a
