@@ -82,24 +82,6 @@ pub const CAPABILITY_AUTHORITY_GENESIS_ENV_VAR: &str =
 pub const CAPABILITY_AUTHORITY_ENFORCE_ENV_VAR: &str =
     "WASMOS_CAPABILITY_AUTHORITY_ENFORCE";
 
-/// Env-var override for the ADR-0011 §Rollout S7 migration-runway
-/// shadow-enforcement flag. Falsy values (`"false"` / `"0"`, case-
-/// insensitive) turn the shadow observability layer off when the
-/// configuration-provider body does not carry
-/// `capability_authority.shadow_enforce`; anything else (including
-/// unset) keeps the default ON so operators start inventorying
-/// "what would deny under enforce=true" immediately without touching
-/// a knob.
-///
-/// Semantics — the shadow layer only fires when `enforce = false`.
-/// Flipping this off in a deployment that has NOT set `enforce = true`
-/// means giving up the migration inventory; only appropriate for
-/// deployments that have already flipped enforce or for tests that
-/// don't care about the observability. See
-/// [`load_shadow_enforce_flag`] for the resolution order.
-pub const CAPABILITY_AUTHORITY_SHADOW_ENFORCE_ENV_VAR: &str =
-    "WASMOS_CAPABILITY_AUTHORITY_SHADOW_ENFORCE";
-
 /// Parse the `capability_authority.genesis_grants` array out of a
 /// configuration-provider JSON body.
 ///
@@ -326,91 +308,6 @@ pub fn load_enforce_flag(cfg: &SystemConfiguration) -> bool {
     parse_enforce_from_env()
 }
 
-/// Parse the `capability_authority.shadow_enforce` boolean out of a
-/// configuration-provider JSON body.
-///
-/// Returns `None` when the key is absent, when the body is not JSON,
-/// when the JSON is malformed, or when the key exists but is not a
-/// boolean. `None` means "no opinion from the config body" — the
-/// caller falls through to the env-var source (and ultimately to
-/// the `true` default).
-///
-/// The JSON shape (informal, ADR-0011 §Rollout S7 migration-runway):
-///
-/// ```json
-/// { "capability_authority": { "shadow_enforce": false } }
-/// ```
-///
-/// Coexists with the sibling `genesis_grants` array and `enforce`
-/// scalar under the same `capability_authority` key so a
-/// deployment's authority posture lives in one JSON subtree.
-#[must_use]
-pub fn parse_shadow_enforce_from_body(
-    body: &[u8],
-    content_type: &str,
-) -> Option<bool> {
-    if content_type != "application/json" {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
-    value
-        .get("capability_authority")?
-        .get("shadow_enforce")?
-        .as_bool()
-}
-
-/// Parse the `WASMOS_CAPABILITY_AUTHORITY_SHADOW_ENFORCE` env-var
-/// into an override.
-///
-/// Return semantics differ from [`parse_enforce_from_env`] because
-/// the default here is `true`, not `false`:
-///
-/// - `Some(false)` when the var is set to `"false"` / `"0"` (case-
-///   insensitive) — an explicit opt-out.
-/// - `Some(true)` when the var is set to `"true"` / `"1"` (case-
-///   insensitive) — an explicit opt-in (redundant with the default
-///   but supports config-symmetric flows).
-/// - `None` when the var is unset or carries an unrecognized value
-///   — the caller falls through to the default.
-#[must_use]
-pub fn parse_shadow_enforce_from_env() -> Option<bool> {
-    let raw = std::env::var(CAPABILITY_AUTHORITY_SHADOW_ENFORCE_ENV_VAR).ok()?;
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "false" | "0" => Some(false),
-        "true" | "1" => Some(true),
-        _ => None,
-    }
-}
-
-/// Resolve the S7 migration-runway shadow-enforcement flag for a
-/// given [`SystemConfiguration`].
-///
-/// Preference order (matches [`load_enforce_flag`], with the addition
-/// of a `true` default because the shadow layer is opt-out, not
-/// opt-in):
-///
-/// 1. Configuration-provider body via
-///    [`parse_shadow_enforce_from_body`] — the declared posture an
-///    operator ships in the config. Wins unconditionally when present.
-/// 2. Env-var via [`parse_shadow_enforce_from_env`] — the fallback
-///    for operators who cannot (or don't want to) edit the config.
-///    Only overrides when set to a recognized value.
-/// 3. `true` — the default. The shadow layer is on until an operator
-///    explicitly opts out (or flips `enforce = true`, which makes
-///    the shadow flag inert).
-#[must_use]
-pub fn load_shadow_enforce_flag(cfg: &SystemConfiguration) -> bool {
-    if let Some(v) =
-        parse_shadow_enforce_from_body(&cfg.body, &cfg.body_content_type)
-    {
-        return v;
-    }
-    if let Some(v) = parse_shadow_enforce_from_env() {
-        return v;
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,70 +461,5 @@ mod tests {
     fn enforce_from_body_returns_none_on_non_json_or_malformed() {
         assert!(parse_enforce_from_body(b"true", "text/plain").is_none());
         assert!(parse_enforce_from_body(b"{not-json", "application/json").is_none());
-    }
-
-    // ---- shadow-enforce parse tests (ADR-0011 §Rollout S7 runway) ----
-
-    #[test]
-    fn shadow_enforce_from_body_reads_boolean() {
-        let body = br#"{"capability_authority":{"shadow_enforce":true}}"#;
-        assert_eq!(
-            parse_shadow_enforce_from_body(body, "application/json"),
-            Some(true)
-        );
-        let body = br#"{"capability_authority":{"shadow_enforce":false}}"#;
-        assert_eq!(
-            parse_shadow_enforce_from_body(body, "application/json"),
-            Some(false)
-        );
-    }
-
-    #[test]
-    fn shadow_enforce_from_body_returns_none_on_missing_or_non_bool() {
-        assert!(parse_shadow_enforce_from_body(b"{}", "application/json").is_none());
-        // Sibling `enforce` key present but `shadow_enforce` absent.
-        assert!(parse_shadow_enforce_from_body(
-            br#"{"capability_authority":{"enforce":true}}"#,
-            "application/json"
-        )
-        .is_none());
-        assert!(parse_shadow_enforce_from_body(
-            br#"{"capability_authority":{"shadow_enforce":"false"}}"#,
-            "application/json"
-        )
-        .is_none());
-    }
-
-    #[test]
-    fn shadow_enforce_from_body_returns_none_on_non_json_or_malformed() {
-        assert!(parse_shadow_enforce_from_body(b"true", "text/plain").is_none());
-        assert!(
-            parse_shadow_enforce_from_body(b"{not-json", "application/json").is_none()
-        );
-    }
-
-    #[test]
-    fn load_shadow_enforce_flag_defaults_true_when_unset() {
-        // With no config-body key and no env override, the migration-
-        // runway posture is ON by default. Guards against a future
-        // refactor that silently drops the "shadow layer is opt-out"
-        // contract.
-        let cfg = SystemConfiguration {
-            configuration_id: "test-cfg".into(),
-            version: "1.0.0".into(),
-            digest: "sha256:test".into(),
-            body_content_type: "application/json".into(),
-            body: br#"{}"#.to_vec(),
-            provenance: Vec::new(),
-        };
-        // Remove any inherited env override so the default path fires.
-        // A concurrent test setting the var would race, but this crate's
-        // test binary is single-threaded per test binary and the var is
-        // scoped to bootstrap tests that own their own guard.
-        let _ = std::env::var(CAPABILITY_AUTHORITY_SHADOW_ENFORCE_ENV_VAR).ok();
-        // Actively unset for the duration of this test to avoid a
-        // leaked var from a sibling test flipping the assertion.
-        std::env::remove_var(CAPABILITY_AUTHORITY_SHADOW_ENFORCE_ENV_VAR);
-        assert!(load_shadow_enforce_flag(&cfg));
     }
 }
