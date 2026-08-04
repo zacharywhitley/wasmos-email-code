@@ -6,17 +6,10 @@
 //! grant catalog and chronos surfaces use:
 //!
 //! ```text
-//! SELECT mode, kind, tenant, capability, subject_kind, count
+//! SELECT kind, tenant, capability, subject_kind, count
 //! FROM "wasmos.system.metrics.denials"
 //! WHERE tenant = 'default'
 //! ORDER BY count DESC;
-//!
-//! -- ADR-0011 §Rollout S7 inventory: what would enforce=true reject?
-//! SELECT tenant, capability, subject_kind, SUM(count) AS n
-//! FROM "wasmos.system.metrics.denials"
-//! WHERE mode = 'shadow'
-//! GROUP BY tenant, capability, subject_kind
-//! ORDER BY n DESC;
 //! ```
 //!
 //! Row grain is one row per distinct
@@ -29,18 +22,11 @@
 //!
 //! | Column | Type | Nullable | Semantics |
 //! |---|---|---|---|
-//! | `mode` | String | no | `"live"` (enforce=true denial) or `"shadow"` (enforce=false "would have denied" observation, per [`crate::SHADOW_KIND_PREFIX`]) |
-//! | `kind` | String | no | Dotted event kind (matches audit `kind`) — carries the [`crate::SHADOW_KIND_PREFIX`] on shadow rows |
+//! | `kind` | String | no | Dotted event kind (matches audit `kind`) |
 //! | `tenant` | String | no | Runtime-owned tenant string |
 //! | `capability` | String | no | ADR-0012 grammar capability |
 //! | `subject_kind` | String | yes | `"boot"` \| `"service"` \| ... or NULL when the site did not derive one |
 //! | `count` | S64 | no | Bumps observed since boot (saturating on overflow) |
-//!
-//! The `mode` column is derived from the `kind` prefix at scan time,
-//! not stored on the [`crate::DenialKey`] — keeps the counter field
-//! set small (a re-key across every stored counter is expensive on
-//! rolling deployments) while still letting operators
-//! `WHERE mode = 'shadow'` for the ADR-0011 §Rollout S7 inventory.
 //!
 //! # Cycle-avoidance
 //!
@@ -58,7 +44,7 @@ use wasmos_sql_types::projections::{
 };
 use wasmos_sql_types::Value;
 
-use crate::{DenialSnapshotProvider, SHADOW_KIND_PREFIX};
+use crate::DenialSnapshotProvider;
 
 /// Schema name the [`DenialsProjection`] publishes under. Fully-
 /// qualified SQL identifier is `"wasmos.system.metrics.denials"`
@@ -67,32 +53,6 @@ use crate::{DenialSnapshotProvider, SHADOW_KIND_PREFIX};
 pub const SCHEMA_METRICS: &str = "wasmos.system.metrics";
 /// Relation name under [`SCHEMA_METRICS`].
 pub const RELATION_DENIALS: &str = "denials";
-
-/// `mode` column value for real denials (the check refused the CALL
-/// and enforce=true stopped it). Kinds without the
-/// [`crate::SHADOW_KIND_PREFIX`] project to this value.
-pub const MODE_LIVE: &str = "live";
-/// `mode` column value for shadow observations (enforce=false, the
-/// CALL succeeded, but the same check under enforce=true WOULD have
-/// denied). Kinds that start with [`crate::SHADOW_KIND_PREFIX`]
-/// project to this value.
-pub const MODE_SHADOW: &str = "shadow";
-
-/// Classify a `DenialKey.kind` string into the projection's `mode`
-/// column value.
-///
-/// Exposed so downstream consumers (a future push-exporter, an ops
-/// diagnostic tool) share one classifier with the projection. Kept
-/// as a free function — the mode is a pure function of the kind
-/// prefix and does not need to touch the counter map.
-#[must_use]
-pub fn denial_mode_for_kind(kind: &str) -> &'static str {
-    if kind.starts_with(SHADOW_KIND_PREFIX) {
-        MODE_SHADOW
-    } else {
-        MODE_LIVE
-    }
-}
 
 /// [`ProjectionProvider`] over a shared [`DenialSnapshotProvider`].
 ///
@@ -125,32 +85,23 @@ impl DenialsProjection {
         self.source
             .snapshot()
             .into_iter()
-            .map(|(k, count)| {
-                // `mode` derives from the kind prefix at scan time —
-                // shadow denials carry `SHADOW_KIND_PREFIX` on their
-                // kind, live denials do not. Keeping mode off the
-                // key set (avoiding a re-key on every stored counter)
-                // is deliberate; see the module doc.
-                let mode = denial_mode_for_kind(&k.kind);
-                Row {
-                    columns: vec![
-                        Value::String(mode.to_string()),
-                        Value::String(k.kind),
-                        Value::String(k.tenant),
-                        Value::String(k.capability),
-                        match k.subject_kind {
-                            Some(s) => Value::String(s),
-                            None => Value::Null,
-                        },
-                        // Saturate on the u64 → i64 boundary rather than
-                        // wrap; a metric counter that reaches i64::MAX is
-                        // pathological (about 292 years at 1 kHz), and
-                        // capping is friendlier to a `WHERE count >
-                        // threshold` operator query than wrapping into
-                        // negatives.
-                        Value::S64(i64::try_from(count).unwrap_or(i64::MAX)),
-                    ],
-                }
+            .map(|(k, count)| Row {
+                columns: vec![
+                    Value::String(k.kind),
+                    Value::String(k.tenant),
+                    Value::String(k.capability),
+                    match k.subject_kind {
+                        Some(s) => Value::String(s),
+                        None => Value::Null,
+                    },
+                    // Saturate on the u64 → i64 boundary rather than
+                    // wrap; a metric counter that reaches i64::MAX is
+                    // pathological (about 292 years at 1 kHz), and
+                    // capping is friendlier to a `WHERE count >
+                    // threshold` operator query than wrapping into
+                    // negatives.
+                    Value::S64(i64::try_from(count).unwrap_or(i64::MAX)),
+                ],
             })
             .collect()
     }
@@ -163,12 +114,6 @@ impl ProjectionProvider for DenialsProjection {
             relations: vec![RelationDefinition {
                 relation_name: RELATION_DENIALS.into(),
                 columns: vec![
-                    // `mode` FIRST — ADR-0011 §Rollout S7 inventory is
-                    // the most common filter shape (`WHERE mode =
-                    // 'shadow'`); putting it first also makes a bare
-                    // `SELECT *` scan surface it as the leading
-                    // column an operator eyeballs before drilling in.
-                    ColumnDefinition::required("mode", ColumnType::String),
                     ColumnDefinition::required("kind", ColumnType::String),
                     ColumnDefinition::required("tenant", ColumnType::String),
                     ColumnDefinition::required("capability", ColumnType::String),
@@ -212,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn schemas_advertise_one_snapshot_relation_with_six_columns() {
+    fn schemas_advertise_one_snapshot_relation_with_five_columns() {
         let counter = Arc::new(InMemoryDenialCounter::new());
         let projection = DenialsProjection::new(counter as Arc<dyn DenialSnapshotProvider>);
         let schemas = projection.schemas();
@@ -230,7 +175,6 @@ mod tests {
         assert_eq!(
             cols,
             vec![
-                ("mode", ColumnType::String, false),
                 ("kind", ColumnType::String, false),
                 ("tenant", ColumnType::String, false),
                 ("capability", ColumnType::String, false),
@@ -276,75 +220,19 @@ mod tests {
         assert_eq!(out.rows.len(), 2);
         // Sorted by (kind, tenant, capability, subject_kind).
         // "wasmos.capabilities..." < "wasmos.chronos..." lexicographically.
-        // Column order (post S7 shadow-mode landing): mode, kind,
-        // tenant, capability, subject_kind, count.
         let r0 = &out.rows[0];
-        assert!(matches!(&r0.columns[0], Value::String(s) if s == MODE_LIVE));
         assert!(matches!(
-            &r0.columns[1], Value::String(s) if s == "wasmos.capabilities.check.denied"
+            &r0.columns[0], Value::String(s) if s == "wasmos.capabilities.check.denied"
         ));
-        assert!(matches!(&r0.columns[4], Value::Null));
-        assert!(matches!(&r0.columns[5], Value::S64(1)));
+        assert!(matches!(&r0.columns[3], Value::Null));
+        assert!(matches!(&r0.columns[4], Value::S64(1)));
 
         let r1 = &out.rows[1];
-        assert!(matches!(&r1.columns[0], Value::String(s) if s == MODE_LIVE));
         assert!(matches!(
-            &r1.columns[1], Value::String(s) if s == "wasmos.chronos.execution.blocked"
+            &r1.columns[0], Value::String(s) if s == "wasmos.chronos.execution.blocked"
         ));
-        assert!(matches!(&r1.columns[4], Value::String(s) if s == "service"));
-        assert!(matches!(&r1.columns[5], Value::S64(2)));
-    }
-
-    #[test]
-    fn scan_projects_shadow_kind_as_mode_shadow_row() {
-        // ADR-0011 §Rollout S7 — a kind carrying `SHADOW_KIND_PREFIX`
-        // must project as `mode = 'shadow'`; a bare (non-prefixed)
-        // kind projects as `mode = 'live'`. Both variants coexist in
-        // one snapshot so `WHERE mode = 'shadow'` filters cleanly.
-        let counter = Arc::new(InMemoryDenialCounter::new());
-        counter.bump(DenialKey::new(
-            format!("{SHADOW_KIND_PREFIX}wasmos.sql-service.call.denied"),
-            "acme",
-            "wasmos:component-manager/load",
-            Some("user".into()),
-        ));
-        counter.bump(DenialKey::new(
-            "wasmos.sql-service.call.denied",
-            "acme",
-            "wasmos:component-manager/load",
-            Some("user".into()),
-        ));
-        let projection = DenialsProjection::new(
-            Arc::clone(&counter) as Arc<dyn DenialSnapshotProvider>,
-        );
-        let out = projection.scan(&scan_denials()).expect("scan");
-        assert_eq!(out.rows.len(), 2);
-        // Sorted by kind lexicographically → `shadow.*` < `wasmos.*`.
-        let r0 = &out.rows[0];
-        assert!(matches!(&r0.columns[0], Value::String(s) if s == MODE_SHADOW));
-        assert!(matches!(
-            &r0.columns[1], Value::String(s)
-                if s == "shadow.wasmos.sql-service.call.denied"
-        ));
-        let r1 = &out.rows[1];
-        assert!(matches!(&r1.columns[0], Value::String(s) if s == MODE_LIVE));
-        assert!(matches!(
-            &r1.columns[1], Value::String(s) if s == "wasmos.sql-service.call.denied"
-        ));
-    }
-
-    #[test]
-    fn denial_mode_for_kind_classifier() {
-        assert_eq!(denial_mode_for_kind("wasmos.capabilities.check.denied"), MODE_LIVE);
-        assert_eq!(
-            denial_mode_for_kind("shadow.wasmos.sql-service.call.denied"),
-            MODE_SHADOW,
-        );
-        // Bare "shadow." with no suffix is legal shape-wise and still
-        // reads as shadow — the prefix carries the meaning.
-        assert_eq!(denial_mode_for_kind("shadow."), MODE_SHADOW);
-        // Something that merely contains "shadow" mid-string is live.
-        assert_eq!(denial_mode_for_kind("wasmos.shadow.denied"), MODE_LIVE);
+        assert!(matches!(&r1.columns[3], Value::String(s) if s == "service"));
+        assert!(matches!(&r1.columns[4], Value::S64(2)));
     }
 
     #[test]
