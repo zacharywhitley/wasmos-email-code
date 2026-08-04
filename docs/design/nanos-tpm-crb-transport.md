@@ -426,10 +426,26 @@ Three options:
 - Pro: no fork burden
 - Con: schedule dependency on external maintainers
 
-**Recommendation for Phase N2: Option A.** Patches are visible in
-the repo, easy to rebase, and don't inflate git history with a
-full Nanos snapshot. Move to Option B if patch rot becomes real.
-Move to Option C when upstream signals interest.
+**Phase N2 implements Option A.** The scaffold lives at
+[`deploy/nanos/patches/`](../../deploy/nanos/patches/):
+
+- `0001-tpm-crb-driver.patch` — CRB driver per §4.
+- `0002-tpm-syscall-abi.patch` — syscall ABI per §5.
+- `tests/` — driver + syscall unit test skeletons per §8.1, wired
+  through a fake-MMIO shim so tests never touch real hardware.
+- `deploy/nanos/scripts/{swtpm-launch,qemu-launch-with-tpm,integration-test}.sh`
+  — swtpm dev environment per §7 and integration-test scaffold
+  per §8.2.
+
+See [`deploy/nanos/patches/README.md`](../../deploy/nanos/patches/README.md)
+for the apply recipe and the Nanos-fork-specific integration steps
+(Makefile / syscall-table / init-order wiring) the patches
+deliberately leave to the integrator.
+
+Move to Option B if patch rot becomes real. Move to Option C when
+upstream signals interest — the patches are structured
+(`kernel/tpm/` self-contained, no cross-tree touches) to make an
+upstream PR straightforward.
 
 ## 10. Ops (disk-image builder) integration
 
