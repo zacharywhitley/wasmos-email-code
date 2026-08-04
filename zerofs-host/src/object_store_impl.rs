@@ -343,4 +343,34 @@ impl<O: ObjectStoreObserver> ObjectStoreHost for HostState<O> {
             .map(|p| do_delete(store.clone(), obs.clone(), p));
         futures::future::join_all(futs).await
     }
+
+    async fn list_many(
+        &mut self,
+        prefixes: Vec<Option<String>>,
+    ) -> Vec<Result<Vec<ObjectMeta>, StoreError>> {
+        self.observer.batch_call(OpKind::List, prefixes.len());
+        let store = self.store.clone();
+        let obs = self.observer.clone();
+        let futs = prefixes.into_iter().map(|p| {
+            let store = store.clone();
+            let obs = obs.clone();
+            async move {
+                obs.enter(OpKind::List);
+                let t = Instant::now();
+                let prefix = p.map(OsPath::from);
+                let res = async {
+                    let mut stream = store.list(prefix.as_ref());
+                    let mut out = Vec::new();
+                    while let Some(m) = stream.next().await {
+                        out.push(to_meta(m.map_err(oe)?));
+                    }
+                    Ok(out)
+                }
+                .await;
+                obs.leave(OpKind::List, t.elapsed().as_nanos() as u64, 0, 0);
+                res
+            }
+        });
+        futures::future::join_all(futs).await
+    }
 }

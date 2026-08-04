@@ -300,6 +300,26 @@ impl BatchObjectStore for HostObjectStore {
             .map(|(res, p)| res.map(to_object_meta).map_err(|e| map_err(p.as_ref(), e)))
             .collect()
     }
+
+    async fn list_many(
+        &self,
+        prefixes: &[Option<Path>],
+    ) -> Vec<object_store::Result<Vec<ObjectMeta>>> {
+        // Pre-materialize both string-form (for the WIT call) and Path-form
+        // (for the per-item error mapping) so ownership is straightforward.
+        let prefix_strs: Vec<Option<String>> = prefixes
+            .iter()
+            .map(|p| p.as_ref().map(|p| p.as_ref().to_string()))
+            .collect();
+        imp::list_many(&prefix_strs)
+            .into_iter()
+            .zip(prefix_strs.iter())
+            .map(|(res, prefix)| {
+                res.map(|metas| metas.into_iter().map(to_object_meta).collect())
+                    .map_err(|e| map_err(prefix.as_deref().unwrap_or(""), e))
+            })
+            .collect()
+    }
 }
 
 /// Buffering multipart upload: accumulate parts, flush with one `put`.

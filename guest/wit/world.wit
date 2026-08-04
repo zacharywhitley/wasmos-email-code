@@ -100,6 +100,14 @@ interface object-store {
 
     /// Batch `delete`. Positional. Absent items succeed (matches `delete`).
     delete-many: func(paths: list<string>) -> list<result<_, store-error>>;
+
+    /// Batch `list-objects`: run N listings concurrently on the host, one per
+    /// input prefix. Each entry is that prefix's fully-materialized listing
+    /// (drained from the underlying object-store stream). Positional, per-item
+    /// errors. Wraps ZeroFS's segment-store fan-out over its 256 shard
+    /// prefixes into one WIT hop.
+    list-many: func(prefixes: list<option<string>>)
+        -> list<result<list<object-meta>, store-error>>;
 }
 
 world zerofs-component {
