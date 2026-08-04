@@ -37,6 +37,7 @@ gen-protocol:
     }
     rm -rf packages/protocol/src/generated
     {{WIT_JS_BINDGEN}} wit --world browser-ui --role consumer,implementer \
+        --typed-client \
         --out packages/protocol/src/generated
     for f in packages/protocol/src/generated/*.d.ts; do \
         mv "$f" "${f%.d.ts}.d.mts"; \
