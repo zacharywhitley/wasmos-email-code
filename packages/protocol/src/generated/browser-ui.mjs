@@ -946,6 +946,23 @@ function _lower_anon49(m, r, p, v) {
     }
 }
 
+const _size_anon50 = 8;
+const _align_anon50 = 4;
+const _elemSize_anon50 = 8;
+const _elemAlign_anon50 = 4;
+const _readElem_anon50 = (m, p) => _readString(m, _readU32(m, p), _readU32(m, (p) + 4));
+const _writeElem_anon50 = (m, r, p, v) => { { const _s = _writeString(m, r, v); _writeU32(m, p, _s[0]); _writeU32(m, (p) + 4, _s[1]); }; };
+function _lift_anon50(m, p) {
+    const ptr = _readU32(m, p);
+    const len = _readU32(m, p + 4);
+    return _readList(m, ptr, len, _elemSize_anon50, _elemAlign_anon50, _readElem_anon50);
+}
+function _lower_anon50(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon50, _elemAlign_anon50, _writeElem_anon50);
+    _writeU32(m, p, ptr);
+    _writeU32(m, p + 4, len);
+}
+
 export async function instantiate(module, imports = {}, extraImports = {}) {
     module = _resolveModule(module);
     if (module && typeof module.then === "function") module = await module;
@@ -1017,6 +1034,11 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
         const _retPtr = _realloc(0, 0, _align_anon49, _size_anon49);
         _instance.exports["wasmos:ui/reactive-view@0.1.0#mount"](_argPtr0, _retPtr);
         return _lift_anon49(_memory, _retPtr);
+    };
+    _exports["wasmos:ui/reactive-view@0.1.0"]["list-instances"] = (...args) => {
+        const _retPtr = _realloc(0, 0, _align_anon50, _size_anon50);
+        _instance.exports["wasmos:ui/reactive-view@0.1.0#list-instances"](_retPtr);
+        return _lift_anon50(_memory, _retPtr);
     };
     Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;

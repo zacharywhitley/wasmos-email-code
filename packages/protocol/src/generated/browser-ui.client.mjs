@@ -932,3 +932,13 @@ export async function mount(live, request) {
     return { tag: "err", val: _decode_view_error(_v.payload) };
 }
 
+export async function listInstances(live) {
+    const _args = encodeFrame([
+    ]);
+    const _raw = await live.callTopLevel("list-instances", _args);
+    const _vs = decodeFrame(_raw);
+    if (_vs.length !== 1) throw new Error("typed-client: expected 1 return, got " + _vs.length);
+    const _v = _vs[0];
+    return _asList(_v).map(((_v) => _asString(_v)));
+}
+

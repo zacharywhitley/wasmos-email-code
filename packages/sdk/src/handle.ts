@@ -29,6 +29,21 @@ export interface ResumeViewRequest {
 }
 
 export interface WasmOSHandle {
+  /**
+   * Mount a fresh view session against the guest.
+   *
+   * D-006: pass `req.instanceName` to route to a named capsule-side
+   * instance (first caller creates, subsequent callers on the same
+   * name share state via broadcast — see the counter guest's
+   * registry for the shape). Omit `instanceName` (or leave it
+   * `undefined`) for a fresh anonymous instance — the capsule
+   * mints an auto-generated name (`anon-N` in the counter guest)
+   * for its own bookkeeping; the caller never sees it.
+   *
+   * For adapters that want mount-request idempotency across React
+   * StrictMode / HMR / route re-mount, use `mountViewIdempotent`
+   * instead — it coalesces repeat mounts on the same key.
+   */
   mountView(req: MountRequest): Promise<ViewConnection>;
   /**
    * D-005: coalesces concurrent and repeat mounts on the same key.

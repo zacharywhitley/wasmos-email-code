@@ -45,6 +45,15 @@ mod component {
     impl ProviderGuest for Counter {
         type ViewSession = CounterSession;
 
+        /// D-006 diagnostic: list every logical instance-name the
+        /// counter has registered under the current scope. Anonymous
+        /// instances (mounted without an explicit `instance-name`)
+        /// are surfaced with their auto-generated `anon-N` names so
+        /// operators can see the total live-instance count.
+        fn list_instances() -> Vec<String> {
+            REGISTRY.with(|r| r.borrow().keys().cloned().collect())
+        }
+
         async fn mount(request: MountRequest) -> Result<ExportedViewSession, ViewError> {
             if request.projection != "counter" {
                 return Err(ViewError::ProjectionNotFound(request.projection));

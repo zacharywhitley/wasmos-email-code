@@ -183,3 +183,4 @@ export class ViewSession {
 }
 
 export function mount(live: LiveInstance, request: MountRequest): Promise<{ tag: "ok", val: ViewSession } | { tag: "err", val: ViewError }>;
+export function listInstances(live: LiveInstance): Promise<string[]>;

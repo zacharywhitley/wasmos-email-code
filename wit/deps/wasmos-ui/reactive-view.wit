@@ -424,4 +424,14 @@ interface reactive-view {
     /// `async` because mount may resolve capabilities, load a
     /// component, or (in Phase 4+) restore continuity state.
     mount: async func(request: mount-request) -> result<view-session, view-error>;
+
+    /// D-006 diagnostic: list every logical instance-name the
+    /// capsule currently has registered under the caller's
+    /// security scope. Empty list if no named instances exist
+    /// (only anonymous ones). Order is unspecified.
+    ///
+    /// Behind a diagnostic capability per D-006's "capsule
+    /// internals belong behind a diagnostic capability" — Phase 1
+    /// grants it unconditionally; Phase 3+ will gate it.
+    list-instances: func() -> list<string>;
 }

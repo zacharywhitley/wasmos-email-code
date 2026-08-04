@@ -185,6 +185,7 @@ export interface ViewSessionConstructor {
 export interface WasmosUiReactiveView {
     ViewSession: ViewSessionConstructor;
     mount: (request: MountRequest) => Promise<{ tag: "ok", val: ViewSession } | { tag: "err", val: ViewError }>;
+    listInstances: () => string[];
 }
 
 export interface Impls {

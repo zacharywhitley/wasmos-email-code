@@ -180,6 +180,7 @@ export class ViewSession {
 export interface WasmosUiReactiveView {
     ViewSession: typeof ViewSession;
     mount: (request: MountRequest) => Promise<{ tag: "ok", val: ViewSession } | { tag: "err", val: ViewError }>;
+    listInstances: () => string[];
 }
 
 export type Imports = Record<string, never>;

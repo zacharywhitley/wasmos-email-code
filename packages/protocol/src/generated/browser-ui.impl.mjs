@@ -947,6 +947,23 @@ function _lower_anon49(m, r, p, v) {
     }
 }
 
+const _size_anon50 = 8;
+const _align_anon50 = 4;
+const _elemSize_anon50 = 8;
+const _elemAlign_anon50 = 4;
+const _readElem_anon50 = (m, p) => _readString(m, _readU32(m, p), _readU32(m, (p) + 4));
+const _writeElem_anon50 = (m, r, p, v) => { { const _s = _writeString(m, r, v); _writeU32(m, p, _s[0]); _writeU32(m, (p) + 4, _s[1]); }; };
+function _lift_anon50(m, p) {
+    const ptr = _readU32(m, p);
+    const len = _readU32(m, p + 4);
+    return _readList(m, ptr, len, _elemSize_anon50, _elemAlign_anon50, _readElem_anon50);
+}
+function _lower_anon50(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon50, _elemAlign_anon50, _writeElem_anon50);
+    _writeU32(m, p, ptr);
+    _writeU32(m, p + 4, len);
+}
+
 export function createImportBag(impls = {}, memoryProvider) {
     if (!memoryProvider || typeof memoryProvider.memory !== "function" || typeof memoryProvider.realloc !== "function") {
         throw new Error("createImportBag: memoryProvider must have .memory() and .realloc()");
@@ -959,6 +976,11 @@ export function createImportBag(impls = {}, memoryProvider) {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
         const _r = (((impls["wasmos:ui/reactive-view@0.1.0"] ?? {})["mount"]) ?? (() => { throw new Error("missing import: wasmos:ui/reactive-view@0.1.0.mount"); }))(_lift_MountRequest(_memory, args[0]));
         _lower_anon49(_memory, _realloc, args[1], _r);
+    };
+    _wasmImports["wasmos:ui/reactive-view@0.1.0"]["list-instances"] = (...args) => {
+        const _memory = _mp.memory(); const _realloc = _mp.realloc;
+        const _r = (((impls["wasmos:ui/reactive-view@0.1.0"] ?? {})["list-instances"]) ?? (() => { throw new Error("missing import: wasmos:ui/reactive-view@0.1.0.list-instances"); }))();
+        _lower_anon50(_memory, _realloc, args[0], _r);
     };
     _wasmImports["wasmos:ui/reactive-view@0.1.0"]["[method]view-session.command"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
