@@ -1,0 +1,30 @@
+package wasmos:continuity@0.1.0;
+
+/// Guest-exported thaw — the "resume-in-place" companion to freeze.
+///
+/// Distinct from `restore` (which the substrate calls on a FRESH
+/// destination instance built from envelope bytes). `thaw` is called
+/// on the SAME instance whose `freeze` just returned, in the
+/// checkpoint-in-place path: substrate captured the envelope, kept
+/// the workload alive, and now releases it. The workload may take
+/// this opportunity to invalidate caches, requeue in-flight work,
+/// etc. A no-op body is a valid implementation for workloads with no
+/// snapshot-visible derived state.
+///
+/// # Why a sibling interface
+///
+/// Sibling to `freeze` / `restore` / `safe-point` rather than folded
+/// into any of them, so a workload that has nothing to do at thaw
+/// can implement it as a no-op without carrying restore's error
+/// path, and so a future substrate can advertise thaw-awareness
+/// independently of the other verbs. Every workload world that
+/// wants the checkpoint-in-place path exports this alongside the
+/// existing verbs.
+interface thaw {
+    /// Called after a freeze whose snapshot bytes are being retained
+    /// (checkpoint-in-place) — workload continues in the SAME
+    /// instance. The workload may take this opportunity to
+    /// invalidate caches, requeue in-flight work, etc. No-op is
+    /// a valid implementation.
+    thaw: func();
+}

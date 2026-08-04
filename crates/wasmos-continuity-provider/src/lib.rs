@@ -9,6 +9,7 @@
 //!
 //! * `wasmos:continuity/safe-point@0.1.0` — guest-exported safe-point cooperation.
 //! * `wasmos:continuity/freeze@0.1.0`     — guest-exported freeze entry point.
+//! * `wasmos:continuity/thaw@0.1.0`       — guest-exported checkpoint-in-place hook.
 //! * `wasmos:continuity/restore@0.1.0`    — guest-exported restore entry point.
 //! * `wasmos:continuity/substrate@0.1.0`  — host-imported audit / fence surface.
 //! * `wasmos:continuity/kv@0.1.0`         — continuity-KV Layer-2 profile.
@@ -92,6 +93,7 @@ pub const CONTINUITY_VERSION: &str = "0.1.0";
 pub const CONTINUITY_INTERFACES: &[&str] = &[
     "wasmos:continuity/safe-point@0.1.0",
     "wasmos:continuity/freeze@0.1.0",
+    "wasmos:continuity/thaw@0.1.0",
     "wasmos:continuity/restore@0.1.0",
     "wasmos:continuity/substrate@0.1.0",
     "wasmos:continuity/kv@0.1.0",
@@ -156,7 +158,7 @@ pub fn wasmos_continuity_provider() -> Provider {
 
 const _: () = {
     assert!(
-        CONTINUITY_INTERFACES.len() >= 6,
+        CONTINUITY_INTERFACES.len() >= 7,
         "CONTINUITY_INTERFACES lost an entry; confirm the WIT tree under \
          wit/deps/wasmos-continuity/ actually dropped an interface before \
          shrinking this list",
@@ -194,6 +196,21 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id.as_str(), CONTINUITY_PROVIDER_ID);
         assert!(reg.has_provider_for(&cap(CONTINUITY)));
+    }
+
+    #[test]
+    fn provider_advertises_thaw_interface() {
+        // Regression pin: the `thaw` verb was added late (task #72), so
+        // this test guards against a future edit that silently drops it
+        // from the advertised set. Named separately from the
+        // `advertises_all_wit_interfaces` test so a failure names the
+        // specific interface that regressed.
+        let p = wasmos_continuity_provider();
+        let provided: Vec<&str> = p.provides.iter().map(CapabilityId::as_str).collect();
+        assert!(
+            provided.contains(&"wasmos:continuity/thaw@0.1.0"),
+            "provider must advertise wasmos:continuity/thaw — got: {provided:?}",
+        );
     }
 
     #[test]

@@ -25,5 +25,6 @@ world workload {
 
     export safe-point;
     export freeze;
+    export thaw;
     export restore;
 }

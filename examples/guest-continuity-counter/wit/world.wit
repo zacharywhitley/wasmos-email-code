@@ -11,6 +11,7 @@ world counter-guest {
 
     export wasmos:continuity/safe-point@0.1.0;
     export wasmos:continuity/freeze@0.1.0;
+    export wasmos:continuity/thaw@0.1.0;
     export wasmos:continuity/restore@0.1.0;
     export wasmos:continuity/counter@0.1.0;
 }

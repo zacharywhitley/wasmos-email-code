@@ -49,6 +49,7 @@ use bindings::exports::wasmos::continuity::counter::Guest as CounterGuest;
 use bindings::exports::wasmos::continuity::freeze::{FreezeContext, Guest as FreezeGuest};
 use bindings::exports::wasmos::continuity::restore::Guest as RestoreGuest;
 use bindings::exports::wasmos::continuity::safe_point::Guest as SafePointGuest;
+use bindings::exports::wasmos::continuity::thaw::Guest as ThawGuest;
 use bindings::wasmos::continuity::kv as host_kv;
 use bindings::wasmos::continuity::substrate as host_substrate;
 use bindings::wasmos::continuity::types::{
@@ -276,7 +277,7 @@ impl FreezeGuest for Component {
                 // `verify_integrity` recomputes over a body that has
                 // `"version":1` inside `"logical_state"` while the guest
                 // hashed one that omitted the field entirely.
-                version: canonical::LogicalState::DEFAULT_VERSION,
+                version: canonical::LOGICAL_STATE_DEFAULT_VERSION,
                 bytes: logical_bytes,
             },
             resource_state: vec![canonical::ResourceState {
@@ -310,6 +311,16 @@ impl FreezeGuest for Component {
             body: wit_body,
             integrity: Integrity::Blake3(digest.to_vec()),
         })
+    }
+}
+
+impl ThawGuest for Component {
+    fn thaw() {
+        // Checkpoint-in-place hook. This counter has no cached
+        // derivatives to invalidate and no in-flight work to
+        // requeue, so the body is a no-op. Mirrors the reference
+        // guest in the sibling wasm-continuity repo
+        // (`wasm-continuity-example-girder-counter::thaw`).
     }
 }
 
