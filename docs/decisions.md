@@ -204,6 +204,17 @@ Adapters are then a few lines each:
 - `@wasmos/react`'s `WasmOSView` (`packages/react/src/index.tsx:127`) is the pattern this decision generalizes. Under D-004 the component becomes `<Projection projection={p} render={dom => …}/>` (or similar) and the effect body loses the pump-management responsibility.
 - `@wasmos/elena`'s `startPump` (`packages/elena/src/pump.ts:19`) stays as the DOM-patcher specialization; it just moves behind the `Projection<T>` interface.
 
+### Amendment (2026-08-04): fault-surfacing ergonomics
+
+The initial design routed faults only through `.error` inspection after a subscriber notification. Refactoring `@wasmos/elena`'s mixin onto `createProjection` surfaced the rough edge: mid-stream faults (after `.ready` resolves) were reachable only by re-inspecting `.error` inside every subscriber callback, and `ready.then` missed anything that faulted post-first-update.
+
+Two additions close the gap without changing the primary contract:
+
+- `createProjection({ ..., onError: (err) => ... })` — construction-side callback that fires once when the stream throws, before subscribers are notified. Callback-shaped counterpart to `onUpdate`; the natural home for adapters that already have an ambient error-routing sink (React `useWasmOSSession`'s `setState({ error })`, Elena mixin's `setError(host)`).
+- `projection.faulted: Promise<unknown>` — resolves ONCE with the error value if the stream throws; stays pending on clean end. Promise-shaped counterpart to `.ready`; consumers who want to await either outcome do `Promise.race([faulted, ready])` and then inspect `.error` to disambiguate.
+
+Both are additive — old consumers keep working. `startPump` (packages/elena/src/pump.ts) and the mixin (packages/elena/src/mixin.ts) now use `onError` and no longer close over the projection to check `.error` in a `ready.then` continuation.
+
 ---
 
 ## D-005 — Component lifecycle: idempotent session keys with refcounted release

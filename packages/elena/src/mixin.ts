@@ -161,6 +161,18 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
                             setError(host, `patch: ${result.kind}`);
                         }
                     },
+                    // Fault-surfacing via createProjection's onError
+                    // callback — fires at most once, before any
+                    // subscriber is notified. Catches faults at any
+                    // point in the stream (initial or mid-flight),
+                    // fixing the "only first-update fault is
+                    // observable" limitation earlier versions of
+                    // this mixin worked around by inspecting
+                    // .error inside ready.then.
+                    onError: (err) => {
+                        if (!this.#connected) return;
+                        setError(host, describeError(err));
+                    },
                 });
                 this.#projection = projection;
                 // Subscribe once to satisfy the "trigger UI updates on
@@ -171,19 +183,6 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
                 // inside `subscribe`'s continuation, not in the
                 // per-update body).
                 this.#projectionUnsub = projection.subscribe(() => {});
-                // Fault surfacing mirrors what `startPump` did: watch
-                // `ready` (settles on first update, stream end, or
-                // fault) and forward `.error` to `wasmos-error`. Note:
-                // this only catches faults up to first-update parity
-                // with startPump; a mid-stream fault after first
-                // update is a known limitation of the current
-                // Projection<T> contract (see report).
-                void projection.ready.then(() => {
-                    if (!this.#connected) return;
-                    if (projection.error !== undefined && projection.error !== null) {
-                        setError(host, describeError(projection.error));
-                    }
-                });
 
                 // NOTE: `installEventDelegation` is intentionally
                 // unaware of the projection. Commands flow OUT via

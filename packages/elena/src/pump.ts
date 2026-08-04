@@ -51,6 +51,14 @@ export function startPump(
             const result = patcher.applyPatch(patch);
             if (!result.ok) onGap(result);
         },
+        // Route faults straight to onFatal via the projection's
+        // dedicated callback — covers mid-stream faults that the
+        // pre-onError design could only observe by checking
+        // `.error` after ready.then, missing anything that
+        // faulted post-first-update.
+        onError: (err) => {
+            if (!signal.aborted) onFatal(err);
+        },
     });
     // Bridge signal.abort → projection.dispose so the pump halts
     // when the caller tears down (matches historical behaviour).
@@ -59,12 +67,9 @@ export function startPump(
     } else {
         signal.addEventListener("abort", () => projection.dispose(), { once: true });
     }
-    // Preserve the historical Promise return: resolve when the
-    // projection reports `ready` (initial patch OR stream end),
-    // or when an error surfaces on it.
-    return projection.ready.then(() => {
-        if (projection.error !== undefined && projection.error !== null) {
-            if (!signal.aborted) onFatal(projection.error);
-        }
-    });
+    // Historical Promise contract: resolve when the projection
+    // reports `ready` (initial patch OR stream end OR fault).
+    // The onError callback above owns fault routing; ready.then
+    // just needs to resolve.
+    return projection.ready;
 }
