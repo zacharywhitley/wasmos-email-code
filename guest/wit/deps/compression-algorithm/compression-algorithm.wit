@@ -24,16 +24,6 @@ interface compression-provider {
 
         /// Reset the compressor state
         reset: func();
-
-        /// Set algorithm-specific configuration options
-        /// Returns error if option is not supported
-        set-option: func(key: string, value: option-value) -> result<_, error-code>;
-
-        /// Get current value of an algorithm-specific option
-        get-option: func(key: string) -> result<option-value, error-code>;
-
-        /// Get list of all supported configuration options
-        list-options: func() -> list<option-descriptor>;
     }
 
     /// Decompression algorithm instance
@@ -53,15 +43,6 @@ interface compression-provider {
 
         /// Reset the decompressor state
         reset: func();
-
-        /// Set algorithm-specific configuration options
-        set-option: func(key: string, value: option-value) -> result<_, error-code>;
-
-        /// Get current value of an algorithm-specific option
-        get-option: func(key: string) -> result<option-value, error-code>;
-
-        /// Get list of all supported configuration options
-        list-options: func() -> list<option-descriptor>;
     }
 
     /// Error codes for compression operations
@@ -78,58 +59,16 @@ interface compression-provider {
         compression-failed,
         /// Internal decompression error
         decompression-failed,
-        /// Option not supported by this algorithm
-        unsupported-option,
-        /// Invalid option value
-        invalid-option-value,
     }
 
-    /// Value types for algorithm-specific options
-    variant option-value {
-        /// Boolean value (on/off, enable/disable) -- named `bool-val` because
-        /// `bool` is a reserved WIT keyword.
-        %bool(bool),
-        /// Integer value (buffer sizes, thread counts, etc.)
-        int(s64),
-        /// Unsigned integer value
-        uint(u64),
-        /// Floating point value (ratios, thresholds)
-        float(f64),
-        /// String value (presets, modes) -- `%` escapes the keyword.
-        %string(string),
-        /// Binary data (dictionaries, tables)
-        bytes(list<u8>),
-    }
-
-    /// Description of a configuration option
-    record option-descriptor {
-        /// Option key name
-        key: string,
-        /// Human-readable description
-        description: string,
-        /// Type of value this option accepts
-        value-type: option-type,
-        /// Default value
-        default-value: option-value,
-        /// Example values
-        examples: list<option-value>,
-    }
-
-    /// Type of configuration option value. `%` escapes reserved keywords.
-    enum option-type {
-        %bool,
-        int,
-        uint,
-        float,
-        %string,
-        bytes,
-    }
-
-    /// Get information about this compression algorithm
+    /// Get basic information about this compression algorithm
     get-info: func() -> algorithm-info;
 
-    /// Get performance characteristics for algorithm selection
+    /// Get performance characteristics of this algorithm
     get-performance-profile: func() -> performance-profile;
+
+    /// Get capabilities supported by this algorithm
+    get-capabilities: func() -> capabilities;
 
     /// Information about a compression algorithm
     record algorithm-info {
@@ -147,62 +86,70 @@ interface compression-provider {
         supports-streaming: bool,
     }
 
-    /// Performance characteristics for runtime algorithm selection
+    /// Performance characteristics for algorithm selection
     record performance-profile {
-        /// Relative compression speed (1-10, 10=fastest)
+        /// Compression speed (1-10, where 10 is fastest)
         compression-speed: u8,
-        /// Relative decompression speed (1-10, 10=fastest)
+        /// Decompression speed (1-10, where 10 is fastest)
         decompression-speed: u8,
-        /// Typical compression ratio (1-10, 10=best ratio)
+        /// Compression ratio (1-10, where 10 is best compression)
         compression-ratio: u8,
-        /// Memory usage during compression in KB (typical at default level)
+        /// Typical memory usage during compression (in KB)
         compression-memory-kb: u32,
-        /// Memory usage during decompression in KB
+        /// Typical memory usage during decompression (in KB)
         decompression-memory-kb: u32,
-        /// Best use cases for this algorithm
+    }
+
+    /// Algorithm capabilities and features
+    record capabilities {
+        /// Whether dictionary pre-loading is supported
+        supports-dictionary: bool,
+        /// Whether parallel compression is supported
+        supports-parallel: bool,
+        /// Maximum block size for optimal compression (in bytes, 0 = unlimited)
+        optimal-block-size: u64,
+        /// Recommended use cases for this algorithm
         use-cases: list<use-case>,
-        /// Data types this algorithm excels at
+        /// Data types this algorithm works best with
         best-for-data-types: list<data-type>,
     }
 
-    /// Common use cases for compression algorithms
+    /// Recommended use cases for compression algorithms
     enum use-case {
-        /// General-purpose compression (balanced)
+        /// General-purpose compression
         general-purpose,
-        /// Real-time compression (speed critical)
-        real-time,
-        /// Archive storage (ratio critical)
-        archival,
-        /// Network transfer (bandwidth sensitive)
+        /// Network transfer (balance of speed and size)
         network-transfer,
-        /// Database storage (random access needed)
-        database,
-        /// Log files (append-only)
-        log-files,
-        /// Configuration files (small size)
+        /// Long-term archival (prioritize compression ratio)
+        archival,
+        /// Backup storage
+        backup-storage,
+        /// Configuration files
         config-files,
-        /// Media files (already compressed)
-        media-files,
+        /// Real-time streaming
+        real-time-streaming,
+        /// Log file compression
+        log-files,
     }
 
-    /// Data types that benefit from specific algorithms
+    /// Data types that benefit from specific compression algorithms
     enum data-type {
-        /// Text files (code, documents, logs)
+        /// Plain text
         text,
-        /// Structured data (JSON, XML, CSV)
+        /// Structured data (JSON, XML, etc.)
         structured-data,
-        /// Binary data (executables, images)
-        binary,
-        /// Repetitive data (backups, databases)
+        /// Binary executable code
+        executable,
+        /// Multimedia (already compressed, may not benefit)
+        multimedia,
+        /// Repetitive data
         repetitive,
-        /// Random data (encrypted, already compressed)
+        /// Random data
         random,
-        /// Sparse data (lots of zeros)
-        sparse,
     }
 }
 
-/// World for compression algorithm components (DEFLATE, BZIP2, ZSTD, etc.)
-world compression-algorithm {
+/// World for DEFLATE compression algorithm component
+world deflate-compression {
     export compression-provider;
 }

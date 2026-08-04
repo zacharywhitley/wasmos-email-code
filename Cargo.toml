@@ -25,3 +25,11 @@ repository = "https://github.com/zacharywhitley/zerofs-wasm"
 slatedb = { path = "../slatedb/slatedb" }
 slatedb-common = { path = "../slatedb/slatedb-common" }
 slatedb-txn-obj = { path = "../slatedb/slatedb-txn-obj" }
+
+# --- EXPERIMENT: size-reduction tuning (revert if not adopted) ---
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+opt-level = "z"
+panic = "abort"

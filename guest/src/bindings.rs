@@ -879,10 +879,6 @@ pub mod tegmentum {
                 CompressionFailed,
                 /// Internal decompression error
                 DecompressionFailed,
-                /// Option not supported by this algorithm
-                UnsupportedOption,
-                /// Invalid option value
-                InvalidOptionValue,
             }
             impl ErrorCode {
                 pub fn name(&self) -> &'static str {
@@ -893,8 +889,6 @@ pub mod tegmentum {
                         ErrorCode::InvalidLevel => "invalid-level",
                         ErrorCode::CompressionFailed => "compression-failed",
                         ErrorCode::DecompressionFailed => "decompression-failed",
-                        ErrorCode::UnsupportedOption => "unsupported-option",
-                        ErrorCode::InvalidOptionValue => "invalid-option-value",
                     }
                 }
                 pub fn message(&self) -> &'static str {
@@ -905,10 +899,6 @@ pub mod tegmentum {
                         ErrorCode::InvalidLevel => "Unsupported compression level",
                         ErrorCode::CompressionFailed => "Internal compression error",
                         ErrorCode::DecompressionFailed => "Internal decompression error",
-                        ErrorCode::UnsupportedOption => {
-                            "Option not supported by this algorithm"
-                        }
-                        ErrorCode::InvalidOptionValue => "Invalid option value",
                     }
                 }
             }
@@ -946,127 +936,8 @@ pub mod tegmentum {
                         3 => ErrorCode::InvalidLevel,
                         4 => ErrorCode::CompressionFailed,
                         5 => ErrorCode::DecompressionFailed,
-                        6 => ErrorCode::UnsupportedOption,
-                        7 => ErrorCode::InvalidOptionValue,
                         _ => panic!("invalid enum discriminant"),
                     }
-                }
-            }
-            /// Value types for algorithm-specific options
-            #[derive(Clone)]
-            pub enum OptionValue {
-                /// Boolean value (on/off, enable/disable) -- named `bool-val` because
-                /// `bool` is a reserved WIT keyword.
-                Bool(bool),
-                /// Integer value (buffer sizes, thread counts, etc.)
-                Int(i64),
-                /// Unsigned integer value
-                Uint(u64),
-                /// Floating point value (ratios, thresholds)
-                Float(f64),
-                /// String value (presets, modes) -- `%` escapes the keyword.
-                String(_rt::String),
-                /// Binary data (dictionaries, tables)
-                Bytes(_rt::Vec<u8>),
-            }
-            impl ::core::fmt::Debug for OptionValue {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    match self {
-                        OptionValue::Bool(e) => {
-                            f.debug_tuple("OptionValue::Bool").field(e).finish()
-                        }
-                        OptionValue::Int(e) => {
-                            f.debug_tuple("OptionValue::Int").field(e).finish()
-                        }
-                        OptionValue::Uint(e) => {
-                            f.debug_tuple("OptionValue::Uint").field(e).finish()
-                        }
-                        OptionValue::Float(e) => {
-                            f.debug_tuple("OptionValue::Float").field(e).finish()
-                        }
-                        OptionValue::String(e) => {
-                            f.debug_tuple("OptionValue::String").field(e).finish()
-                        }
-                        OptionValue::Bytes(e) => {
-                            f.debug_tuple("OptionValue::Bytes").field(e).finish()
-                        }
-                    }
-                }
-            }
-            /// Type of configuration option value. `%` escapes reserved keywords.
-            #[repr(u8)]
-            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-            pub enum OptionType {
-                Bool,
-                Int,
-                Uint,
-                Float,
-                String,
-                Bytes,
-            }
-            impl ::core::fmt::Debug for OptionType {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    match self {
-                        OptionType::Bool => f.debug_tuple("OptionType::Bool").finish(),
-                        OptionType::Int => f.debug_tuple("OptionType::Int").finish(),
-                        OptionType::Uint => f.debug_tuple("OptionType::Uint").finish(),
-                        OptionType::Float => f.debug_tuple("OptionType::Float").finish(),
-                        OptionType::String => {
-                            f.debug_tuple("OptionType::String").finish()
-                        }
-                        OptionType::Bytes => f.debug_tuple("OptionType::Bytes").finish(),
-                    }
-                }
-            }
-            impl OptionType {
-                #[doc(hidden)]
-                pub unsafe fn _lift(val: u8) -> OptionType {
-                    if !cfg!(debug_assertions) {
-                        return ::core::mem::transmute(val);
-                    }
-                    match val {
-                        0 => OptionType::Bool,
-                        1 => OptionType::Int,
-                        2 => OptionType::Uint,
-                        3 => OptionType::Float,
-                        4 => OptionType::String,
-                        5 => OptionType::Bytes,
-                        _ => panic!("invalid enum discriminant"),
-                    }
-                }
-            }
-            /// Description of a configuration option
-            #[derive(Clone)]
-            pub struct OptionDescriptor {
-                /// Option key name
-                pub key: _rt::String,
-                /// Human-readable description
-                pub description: _rt::String,
-                /// Type of value this option accepts
-                pub value_type: OptionType,
-                /// Default value
-                pub default_value: OptionValue,
-                /// Example values
-                pub examples: _rt::Vec<OptionValue>,
-            }
-            impl ::core::fmt::Debug for OptionDescriptor {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("OptionDescriptor")
-                        .field("key", &self.key)
-                        .field("description", &self.description)
-                        .field("value-type", &self.value_type)
-                        .field("default-value", &self.default_value)
-                        .field("examples", &self.examples)
-                        .finish()
                 }
             }
             /// Information about a compression algorithm
@@ -1100,141 +971,20 @@ pub mod tegmentum {
                         .finish()
                 }
             }
-            /// Common use cases for compression algorithms
-            #[repr(u8)]
-            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-            pub enum UseCase {
-                /// General-purpose compression (balanced)
-                GeneralPurpose,
-                /// Real-time compression (speed critical)
-                RealTime,
-                /// Archive storage (ratio critical)
-                Archival,
-                /// Network transfer (bandwidth sensitive)
-                NetworkTransfer,
-                /// Database storage (random access needed)
-                Database,
-                /// Log files (append-only)
-                LogFiles,
-                /// Configuration files (small size)
-                ConfigFiles,
-                /// Media files (already compressed)
-                MediaFiles,
-            }
-            impl ::core::fmt::Debug for UseCase {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    match self {
-                        UseCase::GeneralPurpose => {
-                            f.debug_tuple("UseCase::GeneralPurpose").finish()
-                        }
-                        UseCase::RealTime => f.debug_tuple("UseCase::RealTime").finish(),
-                        UseCase::Archival => f.debug_tuple("UseCase::Archival").finish(),
-                        UseCase::NetworkTransfer => {
-                            f.debug_tuple("UseCase::NetworkTransfer").finish()
-                        }
-                        UseCase::Database => f.debug_tuple("UseCase::Database").finish(),
-                        UseCase::LogFiles => f.debug_tuple("UseCase::LogFiles").finish(),
-                        UseCase::ConfigFiles => {
-                            f.debug_tuple("UseCase::ConfigFiles").finish()
-                        }
-                        UseCase::MediaFiles => {
-                            f.debug_tuple("UseCase::MediaFiles").finish()
-                        }
-                    }
-                }
-            }
-            impl UseCase {
-                #[doc(hidden)]
-                pub unsafe fn _lift(val: u8) -> UseCase {
-                    if !cfg!(debug_assertions) {
-                        return ::core::mem::transmute(val);
-                    }
-                    match val {
-                        0 => UseCase::GeneralPurpose,
-                        1 => UseCase::RealTime,
-                        2 => UseCase::Archival,
-                        3 => UseCase::NetworkTransfer,
-                        4 => UseCase::Database,
-                        5 => UseCase::LogFiles,
-                        6 => UseCase::ConfigFiles,
-                        7 => UseCase::MediaFiles,
-                        _ => panic!("invalid enum discriminant"),
-                    }
-                }
-            }
-            /// Data types that benefit from specific algorithms
-            #[repr(u8)]
-            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-            pub enum DataType {
-                /// Text files (code, documents, logs)
-                Text,
-                /// Structured data (JSON, XML, CSV)
-                StructuredData,
-                /// Binary data (executables, images)
-                Binary,
-                /// Repetitive data (backups, databases)
-                Repetitive,
-                /// Random data (encrypted, already compressed)
-                Random,
-                /// Sparse data (lots of zeros)
-                Sparse,
-            }
-            impl ::core::fmt::Debug for DataType {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    match self {
-                        DataType::Text => f.debug_tuple("DataType::Text").finish(),
-                        DataType::StructuredData => {
-                            f.debug_tuple("DataType::StructuredData").finish()
-                        }
-                        DataType::Binary => f.debug_tuple("DataType::Binary").finish(),
-                        DataType::Repetitive => {
-                            f.debug_tuple("DataType::Repetitive").finish()
-                        }
-                        DataType::Random => f.debug_tuple("DataType::Random").finish(),
-                        DataType::Sparse => f.debug_tuple("DataType::Sparse").finish(),
-                    }
-                }
-            }
-            impl DataType {
-                #[doc(hidden)]
-                pub unsafe fn _lift(val: u8) -> DataType {
-                    if !cfg!(debug_assertions) {
-                        return ::core::mem::transmute(val);
-                    }
-                    match val {
-                        0 => DataType::Text,
-                        1 => DataType::StructuredData,
-                        2 => DataType::Binary,
-                        3 => DataType::Repetitive,
-                        4 => DataType::Random,
-                        5 => DataType::Sparse,
-                        _ => panic!("invalid enum discriminant"),
-                    }
-                }
-            }
-            /// Performance characteristics for runtime algorithm selection
-            #[derive(Clone)]
+            /// Performance characteristics for algorithm selection
+            #[repr(C)]
+            #[derive(Clone, Copy)]
             pub struct PerformanceProfile {
-                /// Relative compression speed (1-10, 10=fastest)
+                /// Compression speed (1-10, where 10 is fastest)
                 pub compression_speed: u8,
-                /// Relative decompression speed (1-10, 10=fastest)
+                /// Decompression speed (1-10, where 10 is fastest)
                 pub decompression_speed: u8,
-                /// Typical compression ratio (1-10, 10=best ratio)
+                /// Compression ratio (1-10, where 10 is best compression)
                 pub compression_ratio: u8,
-                /// Memory usage during compression in KB (typical at default level)
+                /// Typical memory usage during compression (in KB)
                 pub compression_memory_kb: u32,
-                /// Memory usage during decompression in KB
+                /// Typical memory usage during decompression (in KB)
                 pub decompression_memory_kb: u32,
-                /// Best use cases for this algorithm
-                pub use_cases: _rt::Vec<UseCase>,
-                /// Data types this algorithm excels at
-                pub best_for_data_types: _rt::Vec<DataType>,
             }
             impl ::core::fmt::Debug for PerformanceProfile {
                 fn fmt(
@@ -1247,6 +997,152 @@ pub mod tegmentum {
                         .field("compression-ratio", &self.compression_ratio)
                         .field("compression-memory-kb", &self.compression_memory_kb)
                         .field("decompression-memory-kb", &self.decompression_memory_kb)
+                        .finish()
+                }
+            }
+            /// Recommended use cases for compression algorithms
+            #[repr(u8)]
+            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+            pub enum UseCase {
+                /// General-purpose compression
+                GeneralPurpose,
+                /// Network transfer (balance of speed and size)
+                NetworkTransfer,
+                /// Long-term archival (prioritize compression ratio)
+                Archival,
+                /// Backup storage
+                BackupStorage,
+                /// Configuration files
+                ConfigFiles,
+                /// Real-time streaming
+                RealTimeStreaming,
+                /// Log file compression
+                LogFiles,
+            }
+            impl ::core::fmt::Debug for UseCase {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    match self {
+                        UseCase::GeneralPurpose => {
+                            f.debug_tuple("UseCase::GeneralPurpose").finish()
+                        }
+                        UseCase::NetworkTransfer => {
+                            f.debug_tuple("UseCase::NetworkTransfer").finish()
+                        }
+                        UseCase::Archival => f.debug_tuple("UseCase::Archival").finish(),
+                        UseCase::BackupStorage => {
+                            f.debug_tuple("UseCase::BackupStorage").finish()
+                        }
+                        UseCase::ConfigFiles => {
+                            f.debug_tuple("UseCase::ConfigFiles").finish()
+                        }
+                        UseCase::RealTimeStreaming => {
+                            f.debug_tuple("UseCase::RealTimeStreaming").finish()
+                        }
+                        UseCase::LogFiles => f.debug_tuple("UseCase::LogFiles").finish(),
+                    }
+                }
+            }
+            impl UseCase {
+                #[doc(hidden)]
+                pub unsafe fn _lift(val: u8) -> UseCase {
+                    if !cfg!(debug_assertions) {
+                        return ::core::mem::transmute(val);
+                    }
+                    match val {
+                        0 => UseCase::GeneralPurpose,
+                        1 => UseCase::NetworkTransfer,
+                        2 => UseCase::Archival,
+                        3 => UseCase::BackupStorage,
+                        4 => UseCase::ConfigFiles,
+                        5 => UseCase::RealTimeStreaming,
+                        6 => UseCase::LogFiles,
+                        _ => panic!("invalid enum discriminant"),
+                    }
+                }
+            }
+            /// Data types that benefit from specific compression algorithms
+            #[repr(u8)]
+            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+            pub enum DataType {
+                /// Plain text
+                Text,
+                /// Structured data (JSON, XML, etc.)
+                StructuredData,
+                /// Binary executable code
+                Executable,
+                /// Multimedia (already compressed, may not benefit)
+                Multimedia,
+                /// Repetitive data
+                Repetitive,
+                /// Random data
+                Random,
+            }
+            impl ::core::fmt::Debug for DataType {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    match self {
+                        DataType::Text => f.debug_tuple("DataType::Text").finish(),
+                        DataType::StructuredData => {
+                            f.debug_tuple("DataType::StructuredData").finish()
+                        }
+                        DataType::Executable => {
+                            f.debug_tuple("DataType::Executable").finish()
+                        }
+                        DataType::Multimedia => {
+                            f.debug_tuple("DataType::Multimedia").finish()
+                        }
+                        DataType::Repetitive => {
+                            f.debug_tuple("DataType::Repetitive").finish()
+                        }
+                        DataType::Random => f.debug_tuple("DataType::Random").finish(),
+                    }
+                }
+            }
+            impl DataType {
+                #[doc(hidden)]
+                pub unsafe fn _lift(val: u8) -> DataType {
+                    if !cfg!(debug_assertions) {
+                        return ::core::mem::transmute(val);
+                    }
+                    match val {
+                        0 => DataType::Text,
+                        1 => DataType::StructuredData,
+                        2 => DataType::Executable,
+                        3 => DataType::Multimedia,
+                        4 => DataType::Repetitive,
+                        5 => DataType::Random,
+                        _ => panic!("invalid enum discriminant"),
+                    }
+                }
+            }
+            /// Algorithm capabilities and features
+            #[derive(Clone)]
+            pub struct Capabilities {
+                /// Whether dictionary pre-loading is supported
+                pub supports_dictionary: bool,
+                /// Whether parallel compression is supported
+                pub supports_parallel: bool,
+                /// Maximum block size for optimal compression (in bytes, 0 = unlimited)
+                pub optimal_block_size: u64,
+                /// Recommended use cases for this algorithm
+                pub use_cases: _rt::Vec<UseCase>,
+                /// Data types this algorithm works best with
+                pub best_for_data_types: _rt::Vec<DataType>,
+            }
+            impl ::core::fmt::Debug for Capabilities {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("Capabilities")
+                        .field("supports-dictionary", &self.supports_dictionary)
+                        .field("supports-parallel", &self.supports_parallel)
+                        .field("optimal-block-size", &self.optimal_block_size)
                         .field("use-cases", &self.use_cases)
                         .field("best-for-data-types", &self.best_for_data_types)
                         .finish()
@@ -1463,520 +1359,6 @@ pub mod tegmentum {
                     }
                 }
             }
-            impl Compressor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Set algorithm-specific configuration options
-                /// Returns error if option is not supported
-                pub fn set_option(
-                    &self,
-                    key: &str,
-                    value: &OptionValue,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let vec0 = key;
-                        let ptr0 = vec0.as_ptr().cast::<u8>();
-                        let len0 = vec0.len();
-                        let (result3_0, result3_1, result3_2) = match value {
-                            OptionValue::Bool(e) => {
-                                (
-                                    0i32,
-                                    ::core::mem::MaybeUninit::new(
-                                        i64::from(
-                                            match e {
-                                                true => 1,
-                                                false => 0,
-                                            },
-                                        ) as u64,
-                                    ),
-                                    0usize,
-                                )
-                            }
-                            OptionValue::Int(e) => {
-                                (
-                                    1i32,
-                                    ::core::mem::MaybeUninit::new(_rt::as_i64(e) as u64),
-                                    0usize,
-                                )
-                            }
-                            OptionValue::Uint(e) => {
-                                (
-                                    2i32,
-                                    ::core::mem::MaybeUninit::new(_rt::as_i64(e) as u64),
-                                    0usize,
-                                )
-                            }
-                            OptionValue::Float(e) => {
-                                (
-                                    3i32,
-                                    ::core::mem::MaybeUninit::new(
-                                        (_rt::as_f64(e)).to_bits() as i64 as u64,
-                                    ),
-                                    0usize,
-                                )
-                            }
-                            OptionValue::String(e) => {
-                                let vec1 = e;
-                                let ptr1 = vec1.as_ptr().cast::<u8>();
-                                let len1 = vec1.len();
-                                (
-                                    4i32,
-                                    {
-                                        let mut t = ::core::mem::MaybeUninit::<u64>::uninit();
-                                        t.as_mut_ptr().cast::<*mut u8>().write(ptr1.cast_mut());
-                                        t
-                                    },
-                                    len1,
-                                )
-                            }
-                            OptionValue::Bytes(e) => {
-                                let vec2 = e;
-                                let ptr2 = vec2.as_ptr().cast::<u8>();
-                                let len2 = vec2.len();
-                                (
-                                    5i32,
-                                    {
-                                        let mut t = ::core::mem::MaybeUninit::<u64>::uninit();
-                                        t.as_mut_ptr().cast::<*mut u8>().write(ptr2.cast_mut());
-                                        t
-                                    },
-                                    len2,
-                                )
-                            }
-                        };
-                        let ptr4 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(
-                            wasm_import_module = "tegmentum:compression-algorithm/compression-provider@0.1.0"
-                        )]
-                        unsafe extern "C" {
-                            #[link_name = "[method]compressor.set-option"]
-                            fn wit_import5(
-                                _: i32,
-                                _: *mut u8,
-                                _: usize,
-                                _: i32,
-                                _: ::core::mem::MaybeUninit<u64>,
-                                _: usize,
-                                _: *mut u8,
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import5(
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: i32,
-                            _: ::core::mem::MaybeUninit<u64>,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import5(
-                                (self).handle() as i32,
-                                ptr0.cast_mut(),
-                                len0,
-                                result3_0,
-                                result3_1,
-                                result3_2,
-                                ptr4,
-                            )
-                        };
-                        let l6 = i32::from(*ptr4.add(0).cast::<u8>());
-                        let result8 = match l6 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l7 = i32::from(*ptr4.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l7 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result8
-                    }
-                }
-            }
-            impl Compressor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Get current value of an algorithm-specific option
-                pub fn get_option(&self, key: &str) -> Result<OptionValue, ErrorCode> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea(
-                            [::core::mem::MaybeUninit<
-                                u8,
-                            >; 16 + 2 * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16
-                                + 2 * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let vec0 = key;
-                        let ptr0 = vec0.as_ptr().cast::<u8>();
-                        let len0 = vec0.len();
-                        let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(
-                            wasm_import_module = "tegmentum:compression-algorithm/compression-provider@0.1.0"
-                        )]
-                        unsafe extern "C" {
-                            #[link_name = "[method]compressor.get-option"]
-                            fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import2(
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import2(
-                                (self).handle() as i32,
-                                ptr0.cast_mut(),
-                                len0,
-                                ptr1,
-                            )
-                        };
-                        let l3 = i32::from(*ptr1.add(0).cast::<u8>());
-                        let result17 = match l3 {
-                            0 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr1.add(8).cast::<u8>());
-                                    let v15 = match l4 {
-                                        0 => {
-                                            let e15 = {
-                                                let l5 = i32::from(*ptr1.add(16).cast::<u8>());
-                                                _rt::bool_lift(l5 as u8)
-                                            };
-                                            OptionValue::Bool(e15)
-                                        }
-                                        1 => {
-                                            let e15 = {
-                                                let l6 = *ptr1.add(16).cast::<i64>();
-                                                l6
-                                            };
-                                            OptionValue::Int(e15)
-                                        }
-                                        2 => {
-                                            let e15 = {
-                                                let l7 = *ptr1.add(16).cast::<i64>();
-                                                l7 as u64
-                                            };
-                                            OptionValue::Uint(e15)
-                                        }
-                                        3 => {
-                                            let e15 = {
-                                                let l8 = *ptr1.add(16).cast::<f64>();
-                                                l8
-                                            };
-                                            OptionValue::Float(e15)
-                                        }
-                                        4 => {
-                                            let e15 = {
-                                                let l9 = *ptr1.add(16).cast::<*mut u8>();
-                                                let l10 = *ptr1
-                                                    .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<usize>();
-                                                let len11 = l10;
-                                                let bytes11 = _rt::Vec::from_raw_parts(
-                                                    l9.cast(),
-                                                    len11,
-                                                    len11,
-                                                );
-                                                _rt::string_lift(bytes11)
-                                            };
-                                            OptionValue::String(e15)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 5, "invalid enum discriminant");
-                                            let e15 = {
-                                                let l12 = *ptr1.add(16).cast::<*mut u8>();
-                                                let l13 = *ptr1
-                                                    .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<usize>();
-                                                let len14 = l13;
-                                                _rt::Vec::from_raw_parts(l12.cast(), len14, len14)
-                                            };
-                                            OptionValue::Bytes(e15)
-                                        }
-                                    };
-                                    v15
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l16 = i32::from(*ptr1.add(8).cast::<u8>());
-                                    ErrorCode::_lift(l16 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result17
-                    }
-                }
-            }
-            impl Compressor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Get list of all supported configuration options
-                pub fn list_options(&self) -> _rt::Vec<OptionDescriptor> {
-                    unsafe {
-                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                        struct RetArea(
-                            [::core::mem::MaybeUninit<
-                                u8,
-                            >; 2 * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2
-                                * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(
-                            wasm_import_module = "tegmentum:compression-algorithm/compression-provider@0.1.0"
-                        )]
-                        unsafe extern "C" {
-                            #[link_name = "[method]compressor.list-options"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = *ptr0.add(0).cast::<*mut u8>();
-                        let l3 = *ptr0
-                            .add(::core::mem::size_of::<*const u8>())
-                            .cast::<usize>();
-                        let base38 = l2;
-                        let len38 = l3;
-                        let mut result38 = _rt::Vec::with_capacity(len38);
-                        for i in 0..len38 {
-                            let base = base38
-                                .add(i * (16 + 8 * ::core::mem::size_of::<*const u8>()));
-                            let e38 = {
-                                let l4 = *base.add(0).cast::<*mut u8>();
-                                let l5 = *base
-                                    .add(::core::mem::size_of::<*const u8>())
-                                    .cast::<usize>();
-                                let len6 = l5;
-                                let bytes6 = _rt::Vec::from_raw_parts(
-                                    l4.cast(),
-                                    len6,
-                                    len6,
-                                );
-                                let l7 = *base
-                                    .add(2 * ::core::mem::size_of::<*const u8>())
-                                    .cast::<*mut u8>();
-                                let l8 = *base
-                                    .add(3 * ::core::mem::size_of::<*const u8>())
-                                    .cast::<usize>();
-                                let len9 = l8;
-                                let bytes9 = _rt::Vec::from_raw_parts(
-                                    l7.cast(),
-                                    len9,
-                                    len9,
-                                );
-                                let l10 = i32::from(
-                                    *base
-                                        .add(4 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>(),
-                                );
-                                let l11 = i32::from(
-                                    *base
-                                        .add(8 + 4 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>(),
-                                );
-                                let v22 = match l11 {
-                                    0 => {
-                                        let e22 = {
-                                            let l12 = i32::from(
-                                                *base
-                                                    .add(16 + 4 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u8>(),
-                                            );
-                                            _rt::bool_lift(l12 as u8)
-                                        };
-                                        OptionValue::Bool(e22)
-                                    }
-                                    1 => {
-                                        let e22 = {
-                                            let l13 = *base
-                                                .add(16 + 4 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<i64>();
-                                            l13
-                                        };
-                                        OptionValue::Int(e22)
-                                    }
-                                    2 => {
-                                        let e22 = {
-                                            let l14 = *base
-                                                .add(16 + 4 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<i64>();
-                                            l14 as u64
-                                        };
-                                        OptionValue::Uint(e22)
-                                    }
-                                    3 => {
-                                        let e22 = {
-                                            let l15 = *base
-                                                .add(16 + 4 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<f64>();
-                                            l15
-                                        };
-                                        OptionValue::Float(e22)
-                                    }
-                                    4 => {
-                                        let e22 = {
-                                            let l16 = *base
-                                                .add(16 + 4 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<*mut u8>();
-                                            let l17 = *base
-                                                .add(16 + 5 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<usize>();
-                                            let len18 = l17;
-                                            let bytes18 = _rt::Vec::from_raw_parts(
-                                                l16.cast(),
-                                                len18,
-                                                len18,
-                                            );
-                                            _rt::string_lift(bytes18)
-                                        };
-                                        OptionValue::String(e22)
-                                    }
-                                    n => {
-                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
-                                        let e22 = {
-                                            let l19 = *base
-                                                .add(16 + 4 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<*mut u8>();
-                                            let l20 = *base
-                                                .add(16 + 5 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<usize>();
-                                            let len21 = l20;
-                                            _rt::Vec::from_raw_parts(l19.cast(), len21, len21)
-                                        };
-                                        OptionValue::Bytes(e22)
-                                    }
-                                };
-                                let l23 = *base
-                                    .add(16 + 6 * ::core::mem::size_of::<*const u8>())
-                                    .cast::<*mut u8>();
-                                let l24 = *base
-                                    .add(16 + 7 * ::core::mem::size_of::<*const u8>())
-                                    .cast::<usize>();
-                                let base37 = l23;
-                                let len37 = l24;
-                                let mut result37 = _rt::Vec::with_capacity(len37);
-                                for i in 0..len37 {
-                                    let base = base37
-                                        .add(i * (8 + 2 * ::core::mem::size_of::<*const u8>()));
-                                    let e37 = {
-                                        let l25 = i32::from(*base.add(0).cast::<u8>());
-                                        let v36 = match l25 {
-                                            0 => {
-                                                let e36 = {
-                                                    let l26 = i32::from(*base.add(8).cast::<u8>());
-                                                    _rt::bool_lift(l26 as u8)
-                                                };
-                                                OptionValue::Bool(e36)
-                                            }
-                                            1 => {
-                                                let e36 = {
-                                                    let l27 = *base.add(8).cast::<i64>();
-                                                    l27
-                                                };
-                                                OptionValue::Int(e36)
-                                            }
-                                            2 => {
-                                                let e36 = {
-                                                    let l28 = *base.add(8).cast::<i64>();
-                                                    l28 as u64
-                                                };
-                                                OptionValue::Uint(e36)
-                                            }
-                                            3 => {
-                                                let e36 = {
-                                                    let l29 = *base.add(8).cast::<f64>();
-                                                    l29
-                                                };
-                                                OptionValue::Float(e36)
-                                            }
-                                            4 => {
-                                                let e36 = {
-                                                    let l30 = *base.add(8).cast::<*mut u8>();
-                                                    let l31 = *base
-                                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                                                        .cast::<usize>();
-                                                    let len32 = l31;
-                                                    let bytes32 = _rt::Vec::from_raw_parts(
-                                                        l30.cast(),
-                                                        len32,
-                                                        len32,
-                                                    );
-                                                    _rt::string_lift(bytes32)
-                                                };
-                                                OptionValue::String(e36)
-                                            }
-                                            n => {
-                                                debug_assert_eq!(n, 5, "invalid enum discriminant");
-                                                let e36 = {
-                                                    let l33 = *base.add(8).cast::<*mut u8>();
-                                                    let l34 = *base
-                                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                                                        .cast::<usize>();
-                                                    let len35 = l34;
-                                                    _rt::Vec::from_raw_parts(l33.cast(), len35, len35)
-                                                };
-                                                OptionValue::Bytes(e36)
-                                            }
-                                        };
-                                        v36
-                                    };
-                                    result37.push(e37);
-                                }
-                                _rt::cabi_dealloc(
-                                    base37,
-                                    len37 * (8 + 2 * ::core::mem::size_of::<*const u8>()),
-                                    8,
-                                );
-                                OptionDescriptor {
-                                    key: _rt::string_lift(bytes6),
-                                    description: _rt::string_lift(bytes9),
-                                    value_type: OptionType::_lift(l10 as u8),
-                                    default_value: v22,
-                                    examples: result37,
-                                }
-                            };
-                            result38.push(e38);
-                        }
-                        _rt::cabi_dealloc(
-                            base38,
-                            len38 * (16 + 8 * ::core::mem::size_of::<*const u8>()),
-                            8,
-                        );
-                        let result39 = result38;
-                        result39
-                    }
-                }
-            }
             impl Decompressor {
                 #[allow(unused_unsafe, clippy::all)]
                 /// Create a new decompressor
@@ -2189,521 +1571,8 @@ pub mod tegmentum {
                     }
                 }
             }
-            impl Decompressor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Set algorithm-specific configuration options
-                pub fn set_option(
-                    &self,
-                    key: &str,
-                    value: &OptionValue,
-                ) -> Result<(), ErrorCode> {
-                    unsafe {
-                        #[repr(align(1))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2],
-                        );
-                        let vec0 = key;
-                        let ptr0 = vec0.as_ptr().cast::<u8>();
-                        let len0 = vec0.len();
-                        let (result3_0, result3_1, result3_2) = match value {
-                            OptionValue::Bool(e) => {
-                                (
-                                    0i32,
-                                    ::core::mem::MaybeUninit::new(
-                                        i64::from(
-                                            match e {
-                                                true => 1,
-                                                false => 0,
-                                            },
-                                        ) as u64,
-                                    ),
-                                    0usize,
-                                )
-                            }
-                            OptionValue::Int(e) => {
-                                (
-                                    1i32,
-                                    ::core::mem::MaybeUninit::new(_rt::as_i64(e) as u64),
-                                    0usize,
-                                )
-                            }
-                            OptionValue::Uint(e) => {
-                                (
-                                    2i32,
-                                    ::core::mem::MaybeUninit::new(_rt::as_i64(e) as u64),
-                                    0usize,
-                                )
-                            }
-                            OptionValue::Float(e) => {
-                                (
-                                    3i32,
-                                    ::core::mem::MaybeUninit::new(
-                                        (_rt::as_f64(e)).to_bits() as i64 as u64,
-                                    ),
-                                    0usize,
-                                )
-                            }
-                            OptionValue::String(e) => {
-                                let vec1 = e;
-                                let ptr1 = vec1.as_ptr().cast::<u8>();
-                                let len1 = vec1.len();
-                                (
-                                    4i32,
-                                    {
-                                        let mut t = ::core::mem::MaybeUninit::<u64>::uninit();
-                                        t.as_mut_ptr().cast::<*mut u8>().write(ptr1.cast_mut());
-                                        t
-                                    },
-                                    len1,
-                                )
-                            }
-                            OptionValue::Bytes(e) => {
-                                let vec2 = e;
-                                let ptr2 = vec2.as_ptr().cast::<u8>();
-                                let len2 = vec2.len();
-                                (
-                                    5i32,
-                                    {
-                                        let mut t = ::core::mem::MaybeUninit::<u64>::uninit();
-                                        t.as_mut_ptr().cast::<*mut u8>().write(ptr2.cast_mut());
-                                        t
-                                    },
-                                    len2,
-                                )
-                            }
-                        };
-                        let ptr4 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(
-                            wasm_import_module = "tegmentum:compression-algorithm/compression-provider@0.1.0"
-                        )]
-                        unsafe extern "C" {
-                            #[link_name = "[method]decompressor.set-option"]
-                            fn wit_import5(
-                                _: i32,
-                                _: *mut u8,
-                                _: usize,
-                                _: i32,
-                                _: ::core::mem::MaybeUninit<u64>,
-                                _: usize,
-                                _: *mut u8,
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import5(
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: i32,
-                            _: ::core::mem::MaybeUninit<u64>,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import5(
-                                (self).handle() as i32,
-                                ptr0.cast_mut(),
-                                len0,
-                                result3_0,
-                                result3_1,
-                                result3_2,
-                                ptr4,
-                            )
-                        };
-                        let l6 = i32::from(*ptr4.add(0).cast::<u8>());
-                        let result8 = match l6 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l7 = i32::from(*ptr4.add(1).cast::<u8>());
-                                    ErrorCode::_lift(l7 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result8
-                    }
-                }
-            }
-            impl Decompressor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Get current value of an algorithm-specific option
-                pub fn get_option(&self, key: &str) -> Result<OptionValue, ErrorCode> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea(
-                            [::core::mem::MaybeUninit<
-                                u8,
-                            >; 16 + 2 * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16
-                                + 2 * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let vec0 = key;
-                        let ptr0 = vec0.as_ptr().cast::<u8>();
-                        let len0 = vec0.len();
-                        let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(
-                            wasm_import_module = "tegmentum:compression-algorithm/compression-provider@0.1.0"
-                        )]
-                        unsafe extern "C" {
-                            #[link_name = "[method]decompressor.get-option"]
-                            fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import2(
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import2(
-                                (self).handle() as i32,
-                                ptr0.cast_mut(),
-                                len0,
-                                ptr1,
-                            )
-                        };
-                        let l3 = i32::from(*ptr1.add(0).cast::<u8>());
-                        let result17 = match l3 {
-                            0 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr1.add(8).cast::<u8>());
-                                    let v15 = match l4 {
-                                        0 => {
-                                            let e15 = {
-                                                let l5 = i32::from(*ptr1.add(16).cast::<u8>());
-                                                _rt::bool_lift(l5 as u8)
-                                            };
-                                            OptionValue::Bool(e15)
-                                        }
-                                        1 => {
-                                            let e15 = {
-                                                let l6 = *ptr1.add(16).cast::<i64>();
-                                                l6
-                                            };
-                                            OptionValue::Int(e15)
-                                        }
-                                        2 => {
-                                            let e15 = {
-                                                let l7 = *ptr1.add(16).cast::<i64>();
-                                                l7 as u64
-                                            };
-                                            OptionValue::Uint(e15)
-                                        }
-                                        3 => {
-                                            let e15 = {
-                                                let l8 = *ptr1.add(16).cast::<f64>();
-                                                l8
-                                            };
-                                            OptionValue::Float(e15)
-                                        }
-                                        4 => {
-                                            let e15 = {
-                                                let l9 = *ptr1.add(16).cast::<*mut u8>();
-                                                let l10 = *ptr1
-                                                    .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<usize>();
-                                                let len11 = l10;
-                                                let bytes11 = _rt::Vec::from_raw_parts(
-                                                    l9.cast(),
-                                                    len11,
-                                                    len11,
-                                                );
-                                                _rt::string_lift(bytes11)
-                                            };
-                                            OptionValue::String(e15)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 5, "invalid enum discriminant");
-                                            let e15 = {
-                                                let l12 = *ptr1.add(16).cast::<*mut u8>();
-                                                let l13 = *ptr1
-                                                    .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<usize>();
-                                                let len14 = l13;
-                                                _rt::Vec::from_raw_parts(l12.cast(), len14, len14)
-                                            };
-                                            OptionValue::Bytes(e15)
-                                        }
-                                    };
-                                    v15
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l16 = i32::from(*ptr1.add(8).cast::<u8>());
-                                    ErrorCode::_lift(l16 as u8)
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result17
-                    }
-                }
-            }
-            impl Decompressor {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Get list of all supported configuration options
-                pub fn list_options(&self) -> _rt::Vec<OptionDescriptor> {
-                    unsafe {
-                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                        struct RetArea(
-                            [::core::mem::MaybeUninit<
-                                u8,
-                            >; 2 * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2
-                                * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(
-                            wasm_import_module = "tegmentum:compression-algorithm/compression-provider@0.1.0"
-                        )]
-                        unsafe extern "C" {
-                            #[link_name = "[method]decompressor.list-options"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = *ptr0.add(0).cast::<*mut u8>();
-                        let l3 = *ptr0
-                            .add(::core::mem::size_of::<*const u8>())
-                            .cast::<usize>();
-                        let base38 = l2;
-                        let len38 = l3;
-                        let mut result38 = _rt::Vec::with_capacity(len38);
-                        for i in 0..len38 {
-                            let base = base38
-                                .add(i * (16 + 8 * ::core::mem::size_of::<*const u8>()));
-                            let e38 = {
-                                let l4 = *base.add(0).cast::<*mut u8>();
-                                let l5 = *base
-                                    .add(::core::mem::size_of::<*const u8>())
-                                    .cast::<usize>();
-                                let len6 = l5;
-                                let bytes6 = _rt::Vec::from_raw_parts(
-                                    l4.cast(),
-                                    len6,
-                                    len6,
-                                );
-                                let l7 = *base
-                                    .add(2 * ::core::mem::size_of::<*const u8>())
-                                    .cast::<*mut u8>();
-                                let l8 = *base
-                                    .add(3 * ::core::mem::size_of::<*const u8>())
-                                    .cast::<usize>();
-                                let len9 = l8;
-                                let bytes9 = _rt::Vec::from_raw_parts(
-                                    l7.cast(),
-                                    len9,
-                                    len9,
-                                );
-                                let l10 = i32::from(
-                                    *base
-                                        .add(4 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>(),
-                                );
-                                let l11 = i32::from(
-                                    *base
-                                        .add(8 + 4 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>(),
-                                );
-                                let v22 = match l11 {
-                                    0 => {
-                                        let e22 = {
-                                            let l12 = i32::from(
-                                                *base
-                                                    .add(16 + 4 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<u8>(),
-                                            );
-                                            _rt::bool_lift(l12 as u8)
-                                        };
-                                        OptionValue::Bool(e22)
-                                    }
-                                    1 => {
-                                        let e22 = {
-                                            let l13 = *base
-                                                .add(16 + 4 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<i64>();
-                                            l13
-                                        };
-                                        OptionValue::Int(e22)
-                                    }
-                                    2 => {
-                                        let e22 = {
-                                            let l14 = *base
-                                                .add(16 + 4 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<i64>();
-                                            l14 as u64
-                                        };
-                                        OptionValue::Uint(e22)
-                                    }
-                                    3 => {
-                                        let e22 = {
-                                            let l15 = *base
-                                                .add(16 + 4 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<f64>();
-                                            l15
-                                        };
-                                        OptionValue::Float(e22)
-                                    }
-                                    4 => {
-                                        let e22 = {
-                                            let l16 = *base
-                                                .add(16 + 4 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<*mut u8>();
-                                            let l17 = *base
-                                                .add(16 + 5 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<usize>();
-                                            let len18 = l17;
-                                            let bytes18 = _rt::Vec::from_raw_parts(
-                                                l16.cast(),
-                                                len18,
-                                                len18,
-                                            );
-                                            _rt::string_lift(bytes18)
-                                        };
-                                        OptionValue::String(e22)
-                                    }
-                                    n => {
-                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
-                                        let e22 = {
-                                            let l19 = *base
-                                                .add(16 + 4 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<*mut u8>();
-                                            let l20 = *base
-                                                .add(16 + 5 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<usize>();
-                                            let len21 = l20;
-                                            _rt::Vec::from_raw_parts(l19.cast(), len21, len21)
-                                        };
-                                        OptionValue::Bytes(e22)
-                                    }
-                                };
-                                let l23 = *base
-                                    .add(16 + 6 * ::core::mem::size_of::<*const u8>())
-                                    .cast::<*mut u8>();
-                                let l24 = *base
-                                    .add(16 + 7 * ::core::mem::size_of::<*const u8>())
-                                    .cast::<usize>();
-                                let base37 = l23;
-                                let len37 = l24;
-                                let mut result37 = _rt::Vec::with_capacity(len37);
-                                for i in 0..len37 {
-                                    let base = base37
-                                        .add(i * (8 + 2 * ::core::mem::size_of::<*const u8>()));
-                                    let e37 = {
-                                        let l25 = i32::from(*base.add(0).cast::<u8>());
-                                        let v36 = match l25 {
-                                            0 => {
-                                                let e36 = {
-                                                    let l26 = i32::from(*base.add(8).cast::<u8>());
-                                                    _rt::bool_lift(l26 as u8)
-                                                };
-                                                OptionValue::Bool(e36)
-                                            }
-                                            1 => {
-                                                let e36 = {
-                                                    let l27 = *base.add(8).cast::<i64>();
-                                                    l27
-                                                };
-                                                OptionValue::Int(e36)
-                                            }
-                                            2 => {
-                                                let e36 = {
-                                                    let l28 = *base.add(8).cast::<i64>();
-                                                    l28 as u64
-                                                };
-                                                OptionValue::Uint(e36)
-                                            }
-                                            3 => {
-                                                let e36 = {
-                                                    let l29 = *base.add(8).cast::<f64>();
-                                                    l29
-                                                };
-                                                OptionValue::Float(e36)
-                                            }
-                                            4 => {
-                                                let e36 = {
-                                                    let l30 = *base.add(8).cast::<*mut u8>();
-                                                    let l31 = *base
-                                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                                                        .cast::<usize>();
-                                                    let len32 = l31;
-                                                    let bytes32 = _rt::Vec::from_raw_parts(
-                                                        l30.cast(),
-                                                        len32,
-                                                        len32,
-                                                    );
-                                                    _rt::string_lift(bytes32)
-                                                };
-                                                OptionValue::String(e36)
-                                            }
-                                            n => {
-                                                debug_assert_eq!(n, 5, "invalid enum discriminant");
-                                                let e36 = {
-                                                    let l33 = *base.add(8).cast::<*mut u8>();
-                                                    let l34 = *base
-                                                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                                                        .cast::<usize>();
-                                                    let len35 = l34;
-                                                    _rt::Vec::from_raw_parts(l33.cast(), len35, len35)
-                                                };
-                                                OptionValue::Bytes(e36)
-                                            }
-                                        };
-                                        v36
-                                    };
-                                    result37.push(e37);
-                                }
-                                _rt::cabi_dealloc(
-                                    base37,
-                                    len37 * (8 + 2 * ::core::mem::size_of::<*const u8>()),
-                                    8,
-                                );
-                                OptionDescriptor {
-                                    key: _rt::string_lift(bytes6),
-                                    description: _rt::string_lift(bytes9),
-                                    value_type: OptionType::_lift(l10 as u8),
-                                    default_value: v22,
-                                    examples: result37,
-                                }
-                            };
-                            result38.push(e38);
-                        }
-                        _rt::cabi_dealloc(
-                            base38,
-                            len38 * (16 + 8 * ::core::mem::size_of::<*const u8>()),
-                            8,
-                        );
-                        let result39 = result38;
-                        result39
-                    }
-                }
-            }
             #[allow(unused_unsafe, clippy::all)]
-            /// Get information about this compression algorithm
+            /// Get basic information about this compression algorithm
             pub fn get_info() -> AlgorithmInfo {
                 unsafe {
                     #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
@@ -2775,20 +1644,12 @@ pub mod tegmentum {
                 }
             }
             #[allow(unused_unsafe, clippy::all)]
-            /// Get performance characteristics for algorithm selection
+            /// Get performance characteristics of this algorithm
             pub fn get_performance_profile() -> PerformanceProfile {
                 unsafe {
-                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                    struct RetArea(
-                        [::core::mem::MaybeUninit<
-                            u8,
-                        >; 8 + 5 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let mut ret_area = RetArea(
-                        [::core::mem::MaybeUninit::uninit(); 8
-                            + 5 * ::core::mem::size_of::<*const u8>()],
-                    );
+                    #[repr(align(4))]
+                    struct RetArea([::core::mem::MaybeUninit<u8>; 12]);
+                    let mut ret_area = RetArea([::core::mem::MaybeUninit::uninit(); 12]);
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
                     #[link(
@@ -2808,52 +1669,89 @@ pub mod tegmentum {
                     let l4 = i32::from(*ptr0.add(2).cast::<u8>());
                     let l5 = *ptr0.add(4).cast::<i32>();
                     let l6 = *ptr0.add(8).cast::<i32>();
-                    let l7 = *ptr0
-                        .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                        .cast::<*mut u8>();
-                    let l8 = *ptr0
-                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
-                        .cast::<usize>();
-                    let base10 = l7;
-                    let len10 = l8;
-                    let mut result10 = _rt::Vec::with_capacity(len10);
-                    for i in 0..len10 {
-                        let base = base10.add(i * 1);
-                        let e10 = {
-                            let l9 = i32::from(*base.add(0).cast::<u8>());
-                            UseCase::_lift(l9 as u8)
-                        };
-                        result10.push(e10);
-                    }
-                    _rt::cabi_dealloc(base10, len10 * 1, 1);
-                    let l11 = *ptr0
-                        .add(8 + 3 * ::core::mem::size_of::<*const u8>())
-                        .cast::<*mut u8>();
-                    let l12 = *ptr0
-                        .add(8 + 4 * ::core::mem::size_of::<*const u8>())
-                        .cast::<usize>();
-                    let base14 = l11;
-                    let len14 = l12;
-                    let mut result14 = _rt::Vec::with_capacity(len14);
-                    for i in 0..len14 {
-                        let base = base14.add(i * 1);
-                        let e14 = {
-                            let l13 = i32::from(*base.add(0).cast::<u8>());
-                            DataType::_lift(l13 as u8)
-                        };
-                        result14.push(e14);
-                    }
-                    _rt::cabi_dealloc(base14, len14 * 1, 1);
-                    let result15 = PerformanceProfile {
+                    let result7 = PerformanceProfile {
                         compression_speed: l2 as u8,
                         decompression_speed: l3 as u8,
                         compression_ratio: l4 as u8,
                         compression_memory_kb: l5 as u32,
                         decompression_memory_kb: l6 as u32,
-                        use_cases: result10,
-                        best_for_data_types: result14,
                     };
-                    result15
+                    result7
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Get capabilities supported by this algorithm
+            pub fn get_capabilities() -> Capabilities {
+                unsafe {
+                    #[repr(align(8))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 16 + 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 16
+                            + 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(
+                        wasm_import_module = "tegmentum:compression-algorithm/compression-provider@0.1.0"
+                    )]
+                    unsafe extern "C" {
+                        #[link_name = "get-capabilities"]
+                        fn wit_import1(_: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let l3 = i32::from(*ptr0.add(1).cast::<u8>());
+                    let l4 = *ptr0.add(8).cast::<i64>();
+                    let l5 = *ptr0.add(16).cast::<*mut u8>();
+                    let l6 = *ptr0
+                        .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let base8 = l5;
+                    let len8 = l6;
+                    let mut result8 = _rt::Vec::with_capacity(len8);
+                    for i in 0..len8 {
+                        let base = base8.add(i * 1);
+                        let e8 = {
+                            let l7 = i32::from(*base.add(0).cast::<u8>());
+                            UseCase::_lift(l7 as u8)
+                        };
+                        result8.push(e8);
+                    }
+                    _rt::cabi_dealloc(base8, len8 * 1, 1);
+                    let l9 = *ptr0
+                        .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l10 = *ptr0
+                        .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let base12 = l9;
+                    let len12 = l10;
+                    let mut result12 = _rt::Vec::with_capacity(len12);
+                    for i in 0..len12 {
+                        let base = base12.add(i * 1);
+                        let e12 = {
+                            let l11 = i32::from(*base.add(0).cast::<u8>());
+                            DataType::_lift(l11 as u8)
+                        };
+                        result12.push(e12);
+                    }
+                    _rt::cabi_dealloc(base12, len12 * 1, 1);
+                    let result13 = Capabilities {
+                        supports_dictionary: _rt::bool_lift(l2 as u8),
+                        supports_parallel: _rt::bool_lift(l3 as u8),
+                        optimal_block_size: l4 as u64,
+                        use_cases: result8,
+                        best_for_data_types: result12,
+                    };
+                    result13
                 }
             }
         }
@@ -14424,23 +13322,6 @@ mod _rt {
             self as i32
         }
     }
-    pub fn as_f64<T: AsF64>(t: T) -> f64 {
-        t.as_f64()
-    }
-    pub trait AsF64 {
-        fn as_f64(self) -> f64;
-    }
-    impl<'a, T: Copy + AsF64> AsF64 for &'a T {
-        fn as_f64(self) -> f64 {
-            (*self).as_f64()
-        }
-    }
-    impl AsF64 for f64 {
-        #[inline]
-        fn as_f64(self) -> f64 {
-            self as f64
-        }
-    }
     pub unsafe fn bool_lift(val: u8) -> bool {
         if cfg!(debug_assertions) {
             match val {
@@ -14543,8 +13424,8 @@ pub(crate) use __export_zerofs_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 10852] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xddS\x01A\x02\x01A^\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 10394] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x93P\x01A\x02\x01A^\x01\
 B:\x01ks\x01r\x05\x08locations\x04sizew\x10last-modified-nsx\x05e-tag\0\x07versi\
 on\0\x04\0\x0bobject-meta\x03\0\x01\x01r\x02\x05e-tag\0\x07version\0\x04\0\x0cpr\
 econdition\x03\0\x03\x01q\x03\x09overwrite\0\0\x06create\0\0\x06update\x01\x04\0\
@@ -14570,203 +13451,194 @@ e@0.1.0\x05\0\x01B\x0a\x01r\x05\x04names\x07versions\x08key-sizey\x0anonce-sizey
 ey\x02\x05nonce\x02\x03aad\x02\x09plaintext\x02\0\x03\x04\0\x04seal\x01\x04\x01@\
 \x04\x03key\x02\x05nonce\x02\x03aad\x02\x0aciphertext\x02\0\x03\x04\0\x04open\x01\
 \x05\x01@\0\0\x01\x04\0\x08get-info\x01\x06\x03\0.tegmentum:aead-algorithm/ciphe\
-r-provider@0.1.0\x05\x01\x01B>\x04\0\x0acompressor\x03\x01\x04\0\x0cdecompressor\
-\x03\x01\x01m\x08\x0dinvalid-input\x0ecorrupted-data\x10buffer-too-small\x0dinva\
-lid-level\x12compression-failed\x14decompression-failed\x12unsupported-option\x14\
-invalid-option-value\x04\0\x0aerror-code\x03\0\x02\x01p}\x01q\x06\x04bool\x01\x7f\
-\0\x03int\x01x\0\x04uint\x01w\0\x05float\x01u\0\x06string\x01s\0\x05bytes\x01\x04\
-\0\x04\0\x0coption-value\x03\0\x05\x01m\x06\x04bool\x03int\x04uint\x05float\x06s\
-tring\x05bytes\x04\0\x0boption-type\x03\0\x07\x01p\x06\x01r\x05\x03keys\x0bdescr\
-iptions\x0avalue-type\x08\x0ddefault-value\x06\x08examples\x09\x04\0\x11option-d\
-escriptor\x03\0\x0a\x01r\x06\x04names\x07versions\x09min-level}\x09max-level}\x0d\
-default-level}\x12supports-streaming\x7f\x04\0\x0ealgorithm-info\x03\0\x0c\x01m\x08\
-\x0fgeneral-purpose\x09real-time\x08archival\x10network-transfer\x08database\x09\
-log-files\x0cconfig-files\x0bmedia-files\x04\0\x08use-case\x03\0\x0e\x01m\x06\x04\
-text\x0fstructured-data\x06binary\x0arepetitive\x06random\x06sparse\x04\0\x09dat\
-a-type\x03\0\x10\x01p\x0f\x01p\x11\x01r\x07\x11compression-speed}\x13decompressi\
-on-speed}\x11compression-ratio}\x15compression-memory-kby\x17decompression-memor\
-y-kby\x09use-cases\x12\x13best-for-data-types\x13\x04\0\x13performance-profile\x03\
-\0\x14\x01i\0\x01@\x01\x05level}\0\x16\x04\0\x17[constructor]compressor\x01\x17\x01\
-h\0\x01j\x01\x04\x01\x03\x01@\x02\x04self\x18\x05input\x04\0\x19\x04\0\x1b[metho\
-d]compressor.compress\x01\x1a\x01@\x03\x04self\x18\x05input\x04\x08is-final\x7f\0\
-\x19\x04\0![method]compressor.compress-chunk\x01\x1b\x01@\x01\x04self\x18\x01\0\x04\
-\0\x18[method]compressor.reset\x01\x1c\x01j\0\x01\x03\x01@\x03\x04self\x18\x03ke\
-ys\x05value\x06\0\x1d\x04\0\x1d[method]compressor.set-option\x01\x1e\x01j\x01\x06\
-\x01\x03\x01@\x02\x04self\x18\x03keys\0\x1f\x04\0\x1d[method]compressor.get-opti\
-on\x01\x20\x01p\x0b\x01@\x01\x04self\x18\0!\x04\0\x1f[method]compressor.list-opt\
-ions\x01\"\x01i\x01\x01@\0\0#\x04\0\x19[constructor]decompressor\x01$\x01h\x01\x01\
-@\x02\x04self%\x05input\x04\0\x19\x04\0\x1f[method]decompressor.decompress\x01&\x01\
-@\x03\x04self%\x05input\x04\x08is-final\x7f\0\x19\x04\0%[method]decompressor.dec\
-ompress-chunk\x01'\x01@\x01\x04self%\x01\0\x04\0\x1a[method]decompressor.reset\x01\
-(\x01@\x03\x04self%\x03keys\x05value\x06\0\x1d\x04\0\x1f[method]decompressor.set\
--option\x01)\x01@\x02\x04self%\x03keys\0\x1f\x04\0\x1f[method]decompressor.get-o\
-ption\x01*\x01@\x01\x04self%\0!\x04\0![method]decompressor.list-options\x01+\x01\
-@\0\0\x0d\x04\0\x08get-info\x01,\x01@\0\0\x15\x04\0\x17get-performance-profile\x01\
--\x03\0:tegmentum:compression-algorithm/compression-provider@0.1.0\x05\x02\x01B\x05\
-\x01r\x02\x07secondsw\x0bnanosecondsy\x04\0\x08datetime\x03\0\0\x01@\0\0\x01\x04\
-\0\x03now\x01\x02\x04\0\x0aresolution\x01\x02\x03\0\x1dwasi:clocks/wall-clock@0.\
-2.12\x05\x03\x01B\x04\x04\0\x05error\x03\x01\x01h\0\x01@\x01\x04self\x01\0s\x04\0\
-\x1d[method]error.to-debug-string\x01\x02\x03\0\x14wasi:io/error@0.2.12\x05\x04\x01\
-B\x0a\x04\0\x08pollable\x03\x01\x01h\0\x01@\x01\x04self\x01\0\x7f\x04\0\x16[meth\
-od]pollable.ready\x01\x02\x01@\x01\x04self\x01\x01\0\x04\0\x16[method]pollable.b\
-lock\x01\x03\x01p\x01\x01py\x01@\x01\x02in\x04\0\x05\x04\0\x04poll\x01\x06\x03\0\
-\x13wasi:io/poll@0.2.12\x05\x05\x02\x03\0\x04\x05error\x02\x03\0\x05\x08pollable\
-\x01B(\x02\x03\x02\x01\x06\x04\0\x05error\x03\0\0\x02\x03\x02\x01\x07\x04\0\x08p\
-ollable\x03\0\x02\x01i\x01\x01q\x02\x15last-operation-failed\x01\x04\0\x06closed\
-\0\0\x04\0\x0cstream-error\x03\0\x05\x04\0\x0cinput-stream\x03\x01\x04\0\x0doutp\
-ut-stream\x03\x01\x01h\x07\x01p}\x01j\x01\x0a\x01\x06\x01@\x02\x04self\x09\x03le\
-nw\0\x0b\x04\0\x19[method]input-stream.read\x01\x0c\x04\0\"[method]input-stream.\
-blocking-read\x01\x0c\x01j\x01w\x01\x06\x01@\x02\x04self\x09\x03lenw\0\x0d\x04\0\
-\x19[method]input-stream.skip\x01\x0e\x04\0\"[method]input-stream.blocking-skip\x01\
-\x0e\x01i\x03\x01@\x01\x04self\x09\0\x0f\x04\0\x1e[method]input-stream.subscribe\
-\x01\x10\x01h\x08\x01@\x01\x04self\x11\0\x0d\x04\0![method]output-stream.check-w\
-rite\x01\x12\x01j\0\x01\x06\x01@\x02\x04self\x11\x08contents\x0a\0\x13\x04\0\x1b\
-[method]output-stream.write\x01\x14\x04\0.[method]output-stream.blocking-write-a\
-nd-flush\x01\x14\x01@\x01\x04self\x11\0\x13\x04\0\x1b[method]output-stream.flush\
-\x01\x15\x04\0$[method]output-stream.blocking-flush\x01\x15\x01@\x01\x04self\x11\
-\0\x0f\x04\0\x1f[method]output-stream.subscribe\x01\x16\x01@\x02\x04self\x11\x03\
-lenw\0\x13\x04\0\"[method]output-stream.write-zeroes\x01\x17\x04\05[method]outpu\
-t-stream.blocking-write-zeroes-and-flush\x01\x17\x01@\x03\x04self\x11\x03src\x09\
-\x03lenw\0\x0d\x04\0\x1c[method]output-stream.splice\x01\x18\x04\0%[method]outpu\
-t-stream.blocking-splice\x01\x18\x03\0\x16wasi:io/streams@0.2.12\x05\x08\x02\x03\
-\0\x06\x0cinput-stream\x01B\x05\x02\x03\x02\x01\x09\x04\0\x0cinput-stream\x03\0\0\
-\x01i\x01\x01@\0\0\x02\x04\0\x09get-stdin\x01\x03\x03\0\x15wasi:cli/stdin@0.2.12\
-\x05\x0a\x02\x03\0\x06\x0doutput-stream\x01B\x05\x02\x03\x02\x01\x0b\x04\0\x0dou\
-tput-stream\x03\0\0\x01i\x01\x01@\0\0\x02\x04\0\x0aget-stdout\x01\x03\x03\0\x16w\
-asi:cli/stdout@0.2.12\x05\x0c\x01B\x05\x02\x03\x02\x01\x0b\x04\0\x0doutput-strea\
-m\x03\0\0\x01i\x01\x01@\0\0\x02\x04\0\x0aget-stderr\x01\x03\x03\0\x16wasi:cli/st\
-derr@0.2.12\x05\x0d\x01B\x0a\x01o\x02ss\x01p\0\x01@\0\0\x01\x04\0\x0fget-environ\
-ment\x01\x02\x01ps\x01@\0\0\x03\x04\0\x0dget-arguments\x01\x04\x01ks\x01@\0\0\x05\
-\x04\0\x0binitial-cwd\x01\x06\x03\0\x1bwasi:cli/environment@0.2.12\x05\x0e\x01B\x05\
-\x01j\0\0\x01@\x01\x06status\0\x01\0\x04\0\x04exit\x01\x01\x01@\x01\x0bstatus-co\
-de}\x01\0\x04\0\x0eexit-with-code\x01\x02\x03\0\x14wasi:cli/exit@0.2.12\x05\x0f\x01\
-B\x0f\x02\x03\x02\x01\x07\x04\0\x08pollable\x03\0\0\x01w\x04\0\x07instant\x03\0\x02\
-\x01w\x04\0\x08duration\x03\0\x04\x01@\0\0\x03\x04\0\x03now\x01\x06\x01@\0\0\x05\
-\x04\0\x0aresolution\x01\x07\x01i\x01\x01@\x01\x04when\x03\0\x08\x04\0\x11subscr\
-ibe-instant\x01\x09\x01@\x01\x04when\x05\0\x08\x04\0\x12subscribe-duration\x01\x0a\
-\x03\0\"wasi:clocks/monotonic-clock@0.2.12\x05\x10\x01B\x05\x01p}\x01@\x01\x03le\
-nw\0\0\x04\0\x10get-random-bytes\x01\x01\x01@\0\0w\x04\0\x0eget-random-u64\x01\x02\
-\x03\0\x19wasi:random/random@0.2.12\x05\x11\x01@\0\0s\x04\0\x07version\x01\x12\x01\
-j\0\x01s\x01@\0\0\x13\x04\0\x05mount\x01\x14\x01@\x01\x04paths\0\x13\x04\0\x08ma\
-ke-dir\x01\x15\x01p}\x01@\x02\x04paths\x04data\x16\0\x13\x04\0\x0awrite-file\x01\
-\x17\x01j\x01\x16\x01s\x01@\x01\x04paths\0\x18\x04\0\x09read-file\x01\x19\x01ps\x01\
-j\x01\x1a\x01s\x01@\x01\x04paths\0\x1b\x04\0\x08list-dir\x01\x1c\x04\0\x04sync\x01\
-\x14\x01j\x01y\x01s\x01@\0\0\x1d\x04\0\x13probe-list-segments\x01\x1e\x01B\x04\x04\
-\0\x05error\x03\x01\x01h\0\x01@\x01\x04self\x01\0s\x04\0\x1d[method]error.to-deb\
-ug-string\x01\x02\x04\0\x14wasi:io/error@0.2.12\x05\x1f\x01B\x0a\x04\0\x08pollab\
-le\x03\x01\x01h\0\x01@\x01\x04self\x01\0\x7f\x04\0\x16[method]pollable.ready\x01\
-\x02\x01@\x01\x04self\x01\x01\0\x04\0\x16[method]pollable.block\x01\x03\x01p\x01\
-\x01py\x01@\x01\x02in\x04\0\x05\x04\0\x04poll\x01\x06\x04\0\x13wasi:io/poll@0.2.\
-12\x05\x20\x01B(\x02\x03\x02\x01\x06\x04\0\x05error\x03\0\0\x02\x03\x02\x01\x07\x04\
-\0\x08pollable\x03\0\x02\x01i\x01\x01q\x02\x15last-operation-failed\x01\x04\0\x06\
-closed\0\0\x04\0\x0cstream-error\x03\0\x05\x04\0\x0cinput-stream\x03\x01\x04\0\x0d\
-output-stream\x03\x01\x01h\x07\x01p}\x01j\x01\x0a\x01\x06\x01@\x02\x04self\x09\x03\
-lenw\0\x0b\x04\0\x19[method]input-stream.read\x01\x0c\x04\0\"[method]input-strea\
-m.blocking-read\x01\x0c\x01j\x01w\x01\x06\x01@\x02\x04self\x09\x03lenw\0\x0d\x04\
-\0\x19[method]input-stream.skip\x01\x0e\x04\0\"[method]input-stream.blocking-ski\
-p\x01\x0e\x01i\x03\x01@\x01\x04self\x09\0\x0f\x04\0\x1e[method]input-stream.subs\
-cribe\x01\x10\x01h\x08\x01@\x01\x04self\x11\0\x0d\x04\0![method]output-stream.ch\
-eck-write\x01\x12\x01j\0\x01\x06\x01@\x02\x04self\x11\x08contents\x0a\0\x13\x04\0\
-\x1b[method]output-stream.write\x01\x14\x04\0.[method]output-stream.blocking-wri\
-te-and-flush\x01\x14\x01@\x01\x04self\x11\0\x13\x04\0\x1b[method]output-stream.f\
-lush\x01\x15\x04\0$[method]output-stream.blocking-flush\x01\x15\x01@\x01\x04self\
-\x11\0\x0f\x04\0\x1f[method]output-stream.subscribe\x01\x16\x01@\x02\x04self\x11\
-\x03lenw\0\x13\x04\0\"[method]output-stream.write-zeroes\x01\x17\x04\05[method]o\
-utput-stream.blocking-write-zeroes-and-flush\x01\x17\x01@\x03\x04self\x11\x03src\
-\x09\x03lenw\0\x0d\x04\0\x1c[method]output-stream.splice\x01\x18\x04\0%[method]o\
-utput-stream.blocking-splice\x01\x18\x04\0\x16wasi:io/streams@0.2.12\x05!\x01B\x05\
-\x01r\x02\x07secondsw\x0bnanosecondsy\x04\0\x08datetime\x03\0\0\x01@\0\0\x01\x04\
-\0\x03now\x01\x02\x04\0\x0aresolution\x01\x02\x04\0\x1dwasi:clocks/wall-clock@0.\
-2.12\x05\"\x02\x03\0\x10\x05error\x02\x03\0\x11\x08datetime\x01Br\x02\x03\x02\x01\
-\x09\x04\0\x0cinput-stream\x03\0\0\x02\x03\x02\x01\x0b\x04\0\x0doutput-stream\x03\
-\0\x02\x02\x03\x02\x01#\x04\0\x05error\x03\0\x04\x02\x03\x02\x01$\x04\0\x08datet\
-ime\x03\0\x06\x01w\x04\0\x08filesize\x03\0\x08\x01m\x08\x07unknown\x0cblock-devi\
-ce\x10character-device\x09directory\x04fifo\x0dsymbolic-link\x0cregular-file\x06\
-socket\x04\0\x0fdescriptor-type\x03\0\x0a\x01n\x06\x04read\x05write\x13file-inte\
-grity-sync\x13data-integrity-sync\x14requested-write-sync\x10mutate-directory\x04\
-\0\x10descriptor-flags\x03\0\x0c\x01n\x01\x0esymlink-follow\x04\0\x0apath-flags\x03\
-\0\x0e\x01n\x04\x06create\x09directory\x09exclusive\x08truncate\x04\0\x0aopen-fl\
-ags\x03\0\x10\x01w\x04\0\x0alink-count\x03\0\x12\x01k\x07\x01r\x06\x04type\x0b\x0a\
-link-count\x13\x04size\x09\x15data-access-timestamp\x14\x1bdata-modification-tim\
-estamp\x14\x17status-change-timestamp\x14\x04\0\x0fdescriptor-stat\x03\0\x15\x01\
-q\x03\x09no-change\0\0\x03now\0\0\x09timestamp\x01\x07\0\x04\0\x0dnew-timestamp\x03\
-\0\x17\x01r\x02\x04type\x0b\x04names\x04\0\x0fdirectory-entry\x03\0\x19\x01m%\x06\
-access\x0bwould-block\x07already\x0ebad-descriptor\x04busy\x08deadlock\x05quota\x05\
-exist\x0efile-too-large\x15illegal-byte-sequence\x0bin-progress\x0binterrupted\x07\
-invalid\x02io\x0cis-directory\x04loop\x0etoo-many-links\x0cmessage-size\x0dname-\
-too-long\x09no-device\x08no-entry\x07no-lock\x13insufficient-memory\x12insuffici\
-ent-space\x0dnot-directory\x09not-empty\x0fnot-recoverable\x0bunsupported\x06no-\
-tty\x0eno-such-device\x08overflow\x0dnot-permitted\x04pipe\x09read-only\x0cinval\
-id-seek\x0etext-file-busy\x0ccross-device\x04\0\x0aerror-code\x03\0\x1b\x01m\x06\
-\x06normal\x0asequential\x06random\x09will-need\x09dont-need\x08no-reuse\x04\0\x06\
-advice\x03\0\x1d\x01r\x02\x05lowerw\x05upperw\x04\0\x13metadata-hash-value\x03\0\
-\x1f\x04\0\x0adescriptor\x03\x01\x04\0\x16directory-entry-stream\x03\x01\x01h!\x01\
-i\x01\x01j\x01$\x01\x1c\x01@\x02\x04self#\x06offset\x09\0%\x04\0\"[method]descri\
-ptor.read-via-stream\x01&\x01i\x03\x01j\x01'\x01\x1c\x01@\x02\x04self#\x06offset\
-\x09\0(\x04\0#[method]descriptor.write-via-stream\x01)\x01@\x01\x04self#\0(\x04\0\
-$[method]descriptor.append-via-stream\x01*\x01j\0\x01\x1c\x01@\x04\x04self#\x06o\
-ffset\x09\x06length\x09\x06advice\x1e\0+\x04\0\x19[method]descriptor.advise\x01,\
-\x01@\x01\x04self#\0+\x04\0\x1c[method]descriptor.sync-data\x01-\x01j\x01\x0d\x01\
-\x1c\x01@\x01\x04self#\0.\x04\0\x1c[method]descriptor.get-flags\x01/\x01j\x01\x0b\
-\x01\x1c\x01@\x01\x04self#\00\x04\0\x1b[method]descriptor.get-type\x011\x01@\x02\
-\x04self#\x04size\x09\0+\x04\0\x1b[method]descriptor.set-size\x012\x01@\x03\x04s\
-elf#\x15data-access-timestamp\x18\x1bdata-modification-timestamp\x18\0+\x04\0\x1c\
-[method]descriptor.set-times\x013\x01p}\x01o\x024\x7f\x01j\x015\x01\x1c\x01@\x03\
-\x04self#\x06length\x09\x06offset\x09\06\x04\0\x17[method]descriptor.read\x017\x01\
-j\x01\x09\x01\x1c\x01@\x03\x04self#\x06buffer4\x06offset\x09\08\x04\0\x18[method\
-]descriptor.write\x019\x01i\"\x01j\x01:\x01\x1c\x01@\x01\x04self#\0;\x04\0![meth\
-od]descriptor.read-directory\x01<\x04\0\x17[method]descriptor.sync\x01-\x01@\x02\
-\x04self#\x04paths\0+\x04\0&[method]descriptor.create-directory-at\x01=\x01j\x01\
-\x16\x01\x1c\x01@\x01\x04self#\0>\x04\0\x17[method]descriptor.stat\x01?\x01@\x03\
-\x04self#\x0apath-flags\x0f\x04paths\0>\x04\0\x1a[method]descriptor.stat-at\x01@\
-\x01@\x05\x04self#\x0apath-flags\x0f\x04paths\x15data-access-timestamp\x18\x1bda\
-ta-modification-timestamp\x18\0+\x04\0\x1f[method]descriptor.set-times-at\x01A\x01\
-@\x05\x04self#\x0eold-path-flags\x0f\x08old-paths\x0enew-descriptor#\x08new-path\
-s\0+\x04\0\x1a[method]descriptor.link-at\x01B\x01i!\x01j\x01\xc3\0\x01\x1c\x01@\x05\
-\x04self#\x0apath-flags\x0f\x04paths\x0aopen-flags\x11\x05flags\x0d\0\xc4\0\x04\0\
-\x1a[method]descriptor.open-at\x01E\x01j\x01s\x01\x1c\x01@\x02\x04self#\x04paths\
-\0\xc6\0\x04\0\x1e[method]descriptor.readlink-at\x01G\x04\0&[method]descriptor.r\
-emove-directory-at\x01=\x01@\x04\x04self#\x08old-paths\x0enew-descriptor#\x08new\
--paths\0+\x04\0\x1c[method]descriptor.rename-at\x01H\x01@\x03\x04self#\x08old-pa\
-ths\x08new-paths\0+\x04\0\x1d[method]descriptor.symlink-at\x01I\x04\0![method]de\
-scriptor.unlink-file-at\x01=\x01@\x02\x04self#\x05other#\0\x7f\x04\0![method]des\
-criptor.is-same-object\x01J\x01j\x01\x20\x01\x1c\x01@\x01\x04self#\0\xcb\0\x04\0\
-\x20[method]descriptor.metadata-hash\x01L\x01@\x03\x04self#\x0apath-flags\x0f\x04\
-paths\0\xcb\0\x04\0#[method]descriptor.metadata-hash-at\x01M\x01h\"\x01k\x1a\x01\
-j\x01\xcf\0\x01\x1c\x01@\x01\x04self\xce\0\0\xd0\0\x04\03[method]directory-entry\
--stream.read-directory-entry\x01Q\x01h\x05\x01k\x1c\x01@\x01\x03err\xd2\0\0\xd3\0\
-\x04\0\x15filesystem-error-code\x01T\x04\0\x1cwasi:filesystem/types@0.2.12\x05%\x02\
-\x03\0\x12\x0adescriptor\x01B\x07\x02\x03\x02\x01&\x04\0\x0adescriptor\x03\0\0\x01\
-i\x01\x01o\x02\x02s\x01p\x03\x01@\0\0\x04\x04\0\x0fget-directories\x01\x05\x04\0\
-\x1fwasi:filesystem/preopens@0.2.12\x05'\x01B\x05\x02\x03\x02\x01\x09\x04\0\x0ci\
-nput-stream\x03\0\0\x01i\x01\x01@\0\0\x02\x04\0\x09get-stdin\x01\x03\x04\0\x15wa\
-si:cli/stdin@0.2.12\x05(\x01B\x05\x02\x03\x02\x01\x0b\x04\0\x0doutput-stream\x03\
-\0\0\x01i\x01\x01@\0\0\x02\x04\0\x0aget-stdout\x01\x03\x04\0\x16wasi:cli/stdout@\
-0.2.12\x05)\x01B\x05\x02\x03\x02\x01\x0b\x04\0\x0doutput-stream\x03\0\0\x01i\x01\
-\x01@\0\0\x02\x04\0\x0aget-stderr\x01\x03\x04\0\x16wasi:cli/stderr@0.2.12\x05*\x01\
-B\x0a\x01o\x02ss\x01p\0\x01@\0\0\x01\x04\0\x0fget-environment\x01\x02\x01ps\x01@\
-\0\0\x03\x04\0\x0dget-arguments\x01\x04\x01ks\x01@\0\0\x05\x04\0\x0binitial-cwd\x01\
-\x06\x04\0\x1bwasi:cli/environment@0.2.12\x05+\x01B\x05\x01j\0\0\x01@\x01\x06sta\
-tus\0\x01\0\x04\0\x04exit\x01\x01\x01@\x01\x0bstatus-code}\x01\0\x04\0\x0eexit-w\
-ith-code\x01\x02\x04\0\x14wasi:cli/exit@0.2.12\x05,\x01B\x01\x04\0\x0eterminal-i\
-nput\x03\x01\x04\0\x1ewasi:cli/terminal-input@0.2.12\x05-\x01B\x01\x04\0\x0fterm\
-inal-output\x03\x01\x04\0\x1fwasi:cli/terminal-output@0.2.12\x05.\x02\x03\0\x19\x0e\
-terminal-input\x01B\x06\x02\x03\x02\x01/\x04\0\x0eterminal-input\x03\0\0\x01i\x01\
-\x01k\x02\x01@\0\0\x03\x04\0\x12get-terminal-stdin\x01\x04\x04\0\x1ewasi:cli/ter\
-minal-stdin@0.2.12\x050\x02\x03\0\x1a\x0fterminal-output\x01B\x06\x02\x03\x02\x01\
-1\x04\0\x0fterminal-output\x03\0\0\x01i\x01\x01k\x02\x01@\0\0\x03\x04\0\x13get-t\
-erminal-stdout\x01\x04\x04\0\x1fwasi:cli/terminal-stdout@0.2.12\x052\x01B\x06\x02\
-\x03\x02\x011\x04\0\x0fterminal-output\x03\0\0\x01i\x01\x01k\x02\x01@\0\0\x03\x04\
-\0\x13get-terminal-stderr\x01\x04\x04\0\x1fwasi:cli/terminal-stderr@0.2.12\x053\x01\
-B\x0f\x02\x03\x02\x01\x07\x04\0\x08pollable\x03\0\0\x01w\x04\0\x07instant\x03\0\x02\
-\x01w\x04\0\x08duration\x03\0\x04\x01@\0\0\x03\x04\0\x03now\x01\x06\x01@\0\0\x05\
-\x04\0\x0aresolution\x01\x07\x01i\x01\x01@\x01\x04when\x03\0\x08\x04\0\x11subscr\
-ibe-instant\x01\x09\x01@\x01\x04when\x05\0\x08\x04\0\x12subscribe-duration\x01\x0a\
-\x04\0\"wasi:clocks/monotonic-clock@0.2.12\x054\x01B\x05\x01p}\x01@\x01\x03lenw\0\
-\0\x04\0\x10get-random-bytes\x01\x01\x01@\0\0w\x04\0\x0eget-random-u64\x01\x02\x04\
-\0\x19wasi:random/random@0.2.12\x055\x04\0'zerofs:component/zerofs-component@0.1\
-.0\x04\0\x0b\x16\x01\0\x10zerofs-component\x03\0\0\0G\x09producers\x01\x0cproces\
-sed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+r-provider@0.1.0\x05\x01\x01B,\x04\0\x0acompressor\x03\x01\x04\0\x0cdecompressor\
+\x03\x01\x01m\x06\x0dinvalid-input\x0ecorrupted-data\x10buffer-too-small\x0dinva\
+lid-level\x12compression-failed\x14decompression-failed\x04\0\x0aerror-code\x03\0\
+\x02\x01r\x06\x04names\x07versions\x09min-level}\x09max-level}\x0ddefault-level}\
+\x12supports-streaming\x7f\x04\0\x0ealgorithm-info\x03\0\x04\x01r\x05\x11compres\
+sion-speed}\x13decompression-speed}\x11compression-ratio}\x15compression-memory-\
+kby\x17decompression-memory-kby\x04\0\x13performance-profile\x03\0\x06\x01m\x07\x0f\
+general-purpose\x10network-transfer\x08archival\x0ebackup-storage\x0cconfig-file\
+s\x13real-time-streaming\x09log-files\x04\0\x08use-case\x03\0\x08\x01m\x06\x04te\
+xt\x0fstructured-data\x0aexecutable\x0amultimedia\x0arepetitive\x06random\x04\0\x09\
+data-type\x03\0\x0a\x01p\x09\x01p\x0b\x01r\x05\x13supports-dictionary\x7f\x11sup\
+ports-parallel\x7f\x12optimal-block-sizew\x09use-cases\x0c\x13best-for-data-type\
+s\x0d\x04\0\x0ccapabilities\x03\0\x0e\x01i\0\x01@\x01\x05level}\0\x10\x04\0\x17[\
+constructor]compressor\x01\x11\x01h\0\x01p}\x01j\x01\x13\x01\x03\x01@\x02\x04sel\
+f\x12\x05input\x13\0\x14\x04\0\x1b[method]compressor.compress\x01\x15\x01@\x03\x04\
+self\x12\x05input\x13\x08is-final\x7f\0\x14\x04\0![method]compressor.compress-ch\
+unk\x01\x16\x01@\x01\x04self\x12\x01\0\x04\0\x18[method]compressor.reset\x01\x17\
+\x01i\x01\x01@\0\0\x18\x04\0\x19[constructor]decompressor\x01\x19\x01h\x01\x01@\x02\
+\x04self\x1a\x05input\x13\0\x14\x04\0\x1f[method]decompressor.decompress\x01\x1b\
+\x01@\x03\x04self\x1a\x05input\x13\x08is-final\x7f\0\x14\x04\0%[method]decompres\
+sor.decompress-chunk\x01\x1c\x01@\x01\x04self\x1a\x01\0\x04\0\x1a[method]decompr\
+essor.reset\x01\x1d\x01@\0\0\x05\x04\0\x08get-info\x01\x1e\x01@\0\0\x07\x04\0\x17\
+get-performance-profile\x01\x1f\x01@\0\0\x0f\x04\0\x10get-capabilities\x01\x20\x03\
+\0:tegmentum:compression-algorithm/compression-provider@0.1.0\x05\x02\x01B\x05\x01\
+r\x02\x07secondsw\x0bnanosecondsy\x04\0\x08datetime\x03\0\0\x01@\0\0\x01\x04\0\x03\
+now\x01\x02\x04\0\x0aresolution\x01\x02\x03\0\x1dwasi:clocks/wall-clock@0.2.12\x05\
+\x03\x01B\x04\x04\0\x05error\x03\x01\x01h\0\x01@\x01\x04self\x01\0s\x04\0\x1d[me\
+thod]error.to-debug-string\x01\x02\x03\0\x14wasi:io/error@0.2.12\x05\x04\x01B\x0a\
+\x04\0\x08pollable\x03\x01\x01h\0\x01@\x01\x04self\x01\0\x7f\x04\0\x16[method]po\
+llable.ready\x01\x02\x01@\x01\x04self\x01\x01\0\x04\0\x16[method]pollable.block\x01\
+\x03\x01p\x01\x01py\x01@\x01\x02in\x04\0\x05\x04\0\x04poll\x01\x06\x03\0\x13wasi\
+:io/poll@0.2.12\x05\x05\x02\x03\0\x04\x05error\x02\x03\0\x05\x08pollable\x01B(\x02\
+\x03\x02\x01\x06\x04\0\x05error\x03\0\0\x02\x03\x02\x01\x07\x04\0\x08pollable\x03\
+\0\x02\x01i\x01\x01q\x02\x15last-operation-failed\x01\x04\0\x06closed\0\0\x04\0\x0c\
+stream-error\x03\0\x05\x04\0\x0cinput-stream\x03\x01\x04\0\x0doutput-stream\x03\x01\
+\x01h\x07\x01p}\x01j\x01\x0a\x01\x06\x01@\x02\x04self\x09\x03lenw\0\x0b\x04\0\x19\
+[method]input-stream.read\x01\x0c\x04\0\"[method]input-stream.blocking-read\x01\x0c\
+\x01j\x01w\x01\x06\x01@\x02\x04self\x09\x03lenw\0\x0d\x04\0\x19[method]input-str\
+eam.skip\x01\x0e\x04\0\"[method]input-stream.blocking-skip\x01\x0e\x01i\x03\x01@\
+\x01\x04self\x09\0\x0f\x04\0\x1e[method]input-stream.subscribe\x01\x10\x01h\x08\x01\
+@\x01\x04self\x11\0\x0d\x04\0![method]output-stream.check-write\x01\x12\x01j\0\x01\
+\x06\x01@\x02\x04self\x11\x08contents\x0a\0\x13\x04\0\x1b[method]output-stream.w\
+rite\x01\x14\x04\0.[method]output-stream.blocking-write-and-flush\x01\x14\x01@\x01\
+\x04self\x11\0\x13\x04\0\x1b[method]output-stream.flush\x01\x15\x04\0$[method]ou\
+tput-stream.blocking-flush\x01\x15\x01@\x01\x04self\x11\0\x0f\x04\0\x1f[method]o\
+utput-stream.subscribe\x01\x16\x01@\x02\x04self\x11\x03lenw\0\x13\x04\0\"[method\
+]output-stream.write-zeroes\x01\x17\x04\05[method]output-stream.blocking-write-z\
+eroes-and-flush\x01\x17\x01@\x03\x04self\x11\x03src\x09\x03lenw\0\x0d\x04\0\x1c[\
+method]output-stream.splice\x01\x18\x04\0%[method]output-stream.blocking-splice\x01\
+\x18\x03\0\x16wasi:io/streams@0.2.12\x05\x08\x02\x03\0\x06\x0cinput-stream\x01B\x05\
+\x02\x03\x02\x01\x09\x04\0\x0cinput-stream\x03\0\0\x01i\x01\x01@\0\0\x02\x04\0\x09\
+get-stdin\x01\x03\x03\0\x15wasi:cli/stdin@0.2.12\x05\x0a\x02\x03\0\x06\x0doutput\
+-stream\x01B\x05\x02\x03\x02\x01\x0b\x04\0\x0doutput-stream\x03\0\0\x01i\x01\x01\
+@\0\0\x02\x04\0\x0aget-stdout\x01\x03\x03\0\x16wasi:cli/stdout@0.2.12\x05\x0c\x01\
+B\x05\x02\x03\x02\x01\x0b\x04\0\x0doutput-stream\x03\0\0\x01i\x01\x01@\0\0\x02\x04\
+\0\x0aget-stderr\x01\x03\x03\0\x16wasi:cli/stderr@0.2.12\x05\x0d\x01B\x0a\x01o\x02\
+ss\x01p\0\x01@\0\0\x01\x04\0\x0fget-environment\x01\x02\x01ps\x01@\0\0\x03\x04\0\
+\x0dget-arguments\x01\x04\x01ks\x01@\0\0\x05\x04\0\x0binitial-cwd\x01\x06\x03\0\x1b\
+wasi:cli/environment@0.2.12\x05\x0e\x01B\x05\x01j\0\0\x01@\x01\x06status\0\x01\0\
+\x04\0\x04exit\x01\x01\x01@\x01\x0bstatus-code}\x01\0\x04\0\x0eexit-with-code\x01\
+\x02\x03\0\x14wasi:cli/exit@0.2.12\x05\x0f\x01B\x0f\x02\x03\x02\x01\x07\x04\0\x08\
+pollable\x03\0\0\x01w\x04\0\x07instant\x03\0\x02\x01w\x04\0\x08duration\x03\0\x04\
+\x01@\0\0\x03\x04\0\x03now\x01\x06\x01@\0\0\x05\x04\0\x0aresolution\x01\x07\x01i\
+\x01\x01@\x01\x04when\x03\0\x08\x04\0\x11subscribe-instant\x01\x09\x01@\x01\x04w\
+hen\x05\0\x08\x04\0\x12subscribe-duration\x01\x0a\x03\0\"wasi:clocks/monotonic-c\
+lock@0.2.12\x05\x10\x01B\x05\x01p}\x01@\x01\x03lenw\0\0\x04\0\x10get-random-byte\
+s\x01\x01\x01@\0\0w\x04\0\x0eget-random-u64\x01\x02\x03\0\x19wasi:random/random@\
+0.2.12\x05\x11\x01@\0\0s\x04\0\x07version\x01\x12\x01j\0\x01s\x01@\0\0\x13\x04\0\
+\x05mount\x01\x14\x01@\x01\x04paths\0\x13\x04\0\x08make-dir\x01\x15\x01p}\x01@\x02\
+\x04paths\x04data\x16\0\x13\x04\0\x0awrite-file\x01\x17\x01j\x01\x16\x01s\x01@\x01\
+\x04paths\0\x18\x04\0\x09read-file\x01\x19\x01ps\x01j\x01\x1a\x01s\x01@\x01\x04p\
+aths\0\x1b\x04\0\x08list-dir\x01\x1c\x04\0\x04sync\x01\x14\x01j\x01y\x01s\x01@\0\
+\0\x1d\x04\0\x13probe-list-segments\x01\x1e\x01B\x04\x04\0\x05error\x03\x01\x01h\
+\0\x01@\x01\x04self\x01\0s\x04\0\x1d[method]error.to-debug-string\x01\x02\x04\0\x14\
+wasi:io/error@0.2.12\x05\x1f\x01B\x0a\x04\0\x08pollable\x03\x01\x01h\0\x01@\x01\x04\
+self\x01\0\x7f\x04\0\x16[method]pollable.ready\x01\x02\x01@\x01\x04self\x01\x01\0\
+\x04\0\x16[method]pollable.block\x01\x03\x01p\x01\x01py\x01@\x01\x02in\x04\0\x05\
+\x04\0\x04poll\x01\x06\x04\0\x13wasi:io/poll@0.2.12\x05\x20\x01B(\x02\x03\x02\x01\
+\x06\x04\0\x05error\x03\0\0\x02\x03\x02\x01\x07\x04\0\x08pollable\x03\0\x02\x01i\
+\x01\x01q\x02\x15last-operation-failed\x01\x04\0\x06closed\0\0\x04\0\x0cstream-e\
+rror\x03\0\x05\x04\0\x0cinput-stream\x03\x01\x04\0\x0doutput-stream\x03\x01\x01h\
+\x07\x01p}\x01j\x01\x0a\x01\x06\x01@\x02\x04self\x09\x03lenw\0\x0b\x04\0\x19[met\
+hod]input-stream.read\x01\x0c\x04\0\"[method]input-stream.blocking-read\x01\x0c\x01\
+j\x01w\x01\x06\x01@\x02\x04self\x09\x03lenw\0\x0d\x04\0\x19[method]input-stream.\
+skip\x01\x0e\x04\0\"[method]input-stream.blocking-skip\x01\x0e\x01i\x03\x01@\x01\
+\x04self\x09\0\x0f\x04\0\x1e[method]input-stream.subscribe\x01\x10\x01h\x08\x01@\
+\x01\x04self\x11\0\x0d\x04\0![method]output-stream.check-write\x01\x12\x01j\0\x01\
+\x06\x01@\x02\x04self\x11\x08contents\x0a\0\x13\x04\0\x1b[method]output-stream.w\
+rite\x01\x14\x04\0.[method]output-stream.blocking-write-and-flush\x01\x14\x01@\x01\
+\x04self\x11\0\x13\x04\0\x1b[method]output-stream.flush\x01\x15\x04\0$[method]ou\
+tput-stream.blocking-flush\x01\x15\x01@\x01\x04self\x11\0\x0f\x04\0\x1f[method]o\
+utput-stream.subscribe\x01\x16\x01@\x02\x04self\x11\x03lenw\0\x13\x04\0\"[method\
+]output-stream.write-zeroes\x01\x17\x04\05[method]output-stream.blocking-write-z\
+eroes-and-flush\x01\x17\x01@\x03\x04self\x11\x03src\x09\x03lenw\0\x0d\x04\0\x1c[\
+method]output-stream.splice\x01\x18\x04\0%[method]output-stream.blocking-splice\x01\
+\x18\x04\0\x16wasi:io/streams@0.2.12\x05!\x01B\x05\x01r\x02\x07secondsw\x0bnanos\
+econdsy\x04\0\x08datetime\x03\0\0\x01@\0\0\x01\x04\0\x03now\x01\x02\x04\0\x0ares\
+olution\x01\x02\x04\0\x1dwasi:clocks/wall-clock@0.2.12\x05\"\x02\x03\0\x10\x05er\
+ror\x02\x03\0\x11\x08datetime\x01Br\x02\x03\x02\x01\x09\x04\0\x0cinput-stream\x03\
+\0\0\x02\x03\x02\x01\x0b\x04\0\x0doutput-stream\x03\0\x02\x02\x03\x02\x01#\x04\0\
+\x05error\x03\0\x04\x02\x03\x02\x01$\x04\0\x08datetime\x03\0\x06\x01w\x04\0\x08f\
+ilesize\x03\0\x08\x01m\x08\x07unknown\x0cblock-device\x10character-device\x09dir\
+ectory\x04fifo\x0dsymbolic-link\x0cregular-file\x06socket\x04\0\x0fdescriptor-ty\
+pe\x03\0\x0a\x01n\x06\x04read\x05write\x13file-integrity-sync\x13data-integrity-\
+sync\x14requested-write-sync\x10mutate-directory\x04\0\x10descriptor-flags\x03\0\
+\x0c\x01n\x01\x0esymlink-follow\x04\0\x0apath-flags\x03\0\x0e\x01n\x04\x06create\
+\x09directory\x09exclusive\x08truncate\x04\0\x0aopen-flags\x03\0\x10\x01w\x04\0\x0a\
+link-count\x03\0\x12\x01k\x07\x01r\x06\x04type\x0b\x0alink-count\x13\x04size\x09\
+\x15data-access-timestamp\x14\x1bdata-modification-timestamp\x14\x17status-chang\
+e-timestamp\x14\x04\0\x0fdescriptor-stat\x03\0\x15\x01q\x03\x09no-change\0\0\x03\
+now\0\0\x09timestamp\x01\x07\0\x04\0\x0dnew-timestamp\x03\0\x17\x01r\x02\x04type\
+\x0b\x04names\x04\0\x0fdirectory-entry\x03\0\x19\x01m%\x06access\x0bwould-block\x07\
+already\x0ebad-descriptor\x04busy\x08deadlock\x05quota\x05exist\x0efile-too-larg\
+e\x15illegal-byte-sequence\x0bin-progress\x0binterrupted\x07invalid\x02io\x0cis-\
+directory\x04loop\x0etoo-many-links\x0cmessage-size\x0dname-too-long\x09no-devic\
+e\x08no-entry\x07no-lock\x13insufficient-memory\x12insufficient-space\x0dnot-dir\
+ectory\x09not-empty\x0fnot-recoverable\x0bunsupported\x06no-tty\x0eno-such-devic\
+e\x08overflow\x0dnot-permitted\x04pipe\x09read-only\x0cinvalid-seek\x0etext-file\
+-busy\x0ccross-device\x04\0\x0aerror-code\x03\0\x1b\x01m\x06\x06normal\x0asequen\
+tial\x06random\x09will-need\x09dont-need\x08no-reuse\x04\0\x06advice\x03\0\x1d\x01\
+r\x02\x05lowerw\x05upperw\x04\0\x13metadata-hash-value\x03\0\x1f\x04\0\x0adescri\
+ptor\x03\x01\x04\0\x16directory-entry-stream\x03\x01\x01h!\x01i\x01\x01j\x01$\x01\
+\x1c\x01@\x02\x04self#\x06offset\x09\0%\x04\0\"[method]descriptor.read-via-strea\
+m\x01&\x01i\x03\x01j\x01'\x01\x1c\x01@\x02\x04self#\x06offset\x09\0(\x04\0#[meth\
+od]descriptor.write-via-stream\x01)\x01@\x01\x04self#\0(\x04\0$[method]descripto\
+r.append-via-stream\x01*\x01j\0\x01\x1c\x01@\x04\x04self#\x06offset\x09\x06lengt\
+h\x09\x06advice\x1e\0+\x04\0\x19[method]descriptor.advise\x01,\x01@\x01\x04self#\
+\0+\x04\0\x1c[method]descriptor.sync-data\x01-\x01j\x01\x0d\x01\x1c\x01@\x01\x04\
+self#\0.\x04\0\x1c[method]descriptor.get-flags\x01/\x01j\x01\x0b\x01\x1c\x01@\x01\
+\x04self#\00\x04\0\x1b[method]descriptor.get-type\x011\x01@\x02\x04self#\x04size\
+\x09\0+\x04\0\x1b[method]descriptor.set-size\x012\x01@\x03\x04self#\x15data-acce\
+ss-timestamp\x18\x1bdata-modification-timestamp\x18\0+\x04\0\x1c[method]descript\
+or.set-times\x013\x01p}\x01o\x024\x7f\x01j\x015\x01\x1c\x01@\x03\x04self#\x06len\
+gth\x09\x06offset\x09\06\x04\0\x17[method]descriptor.read\x017\x01j\x01\x09\x01\x1c\
+\x01@\x03\x04self#\x06buffer4\x06offset\x09\08\x04\0\x18[method]descriptor.write\
+\x019\x01i\"\x01j\x01:\x01\x1c\x01@\x01\x04self#\0;\x04\0![method]descriptor.rea\
+d-directory\x01<\x04\0\x17[method]descriptor.sync\x01-\x01@\x02\x04self#\x04path\
+s\0+\x04\0&[method]descriptor.create-directory-at\x01=\x01j\x01\x16\x01\x1c\x01@\
+\x01\x04self#\0>\x04\0\x17[method]descriptor.stat\x01?\x01@\x03\x04self#\x0apath\
+-flags\x0f\x04paths\0>\x04\0\x1a[method]descriptor.stat-at\x01@\x01@\x05\x04self\
+#\x0apath-flags\x0f\x04paths\x15data-access-timestamp\x18\x1bdata-modification-t\
+imestamp\x18\0+\x04\0\x1f[method]descriptor.set-times-at\x01A\x01@\x05\x04self#\x0e\
+old-path-flags\x0f\x08old-paths\x0enew-descriptor#\x08new-paths\0+\x04\0\x1a[met\
+hod]descriptor.link-at\x01B\x01i!\x01j\x01\xc3\0\x01\x1c\x01@\x05\x04self#\x0apa\
+th-flags\x0f\x04paths\x0aopen-flags\x11\x05flags\x0d\0\xc4\0\x04\0\x1a[method]de\
+scriptor.open-at\x01E\x01j\x01s\x01\x1c\x01@\x02\x04self#\x04paths\0\xc6\0\x04\0\
+\x1e[method]descriptor.readlink-at\x01G\x04\0&[method]descriptor.remove-director\
+y-at\x01=\x01@\x04\x04self#\x08old-paths\x0enew-descriptor#\x08new-paths\0+\x04\0\
+\x1c[method]descriptor.rename-at\x01H\x01@\x03\x04self#\x08old-paths\x08new-path\
+s\0+\x04\0\x1d[method]descriptor.symlink-at\x01I\x04\0![method]descriptor.unlink\
+-file-at\x01=\x01@\x02\x04self#\x05other#\0\x7f\x04\0![method]descriptor.is-same\
+-object\x01J\x01j\x01\x20\x01\x1c\x01@\x01\x04self#\0\xcb\0\x04\0\x20[method]des\
+criptor.metadata-hash\x01L\x01@\x03\x04self#\x0apath-flags\x0f\x04paths\0\xcb\0\x04\
+\0#[method]descriptor.metadata-hash-at\x01M\x01h\"\x01k\x1a\x01j\x01\xcf\0\x01\x1c\
+\x01@\x01\x04self\xce\0\0\xd0\0\x04\03[method]directory-entry-stream.read-direct\
+ory-entry\x01Q\x01h\x05\x01k\x1c\x01@\x01\x03err\xd2\0\0\xd3\0\x04\0\x15filesyst\
+em-error-code\x01T\x04\0\x1cwasi:filesystem/types@0.2.12\x05%\x02\x03\0\x12\x0ad\
+escriptor\x01B\x07\x02\x03\x02\x01&\x04\0\x0adescriptor\x03\0\0\x01i\x01\x01o\x02\
+\x02s\x01p\x03\x01@\0\0\x04\x04\0\x0fget-directories\x01\x05\x04\0\x1fwasi:files\
+ystem/preopens@0.2.12\x05'\x01B\x05\x02\x03\x02\x01\x09\x04\0\x0cinput-stream\x03\
+\0\0\x01i\x01\x01@\0\0\x02\x04\0\x09get-stdin\x01\x03\x04\0\x15wasi:cli/stdin@0.\
+2.12\x05(\x01B\x05\x02\x03\x02\x01\x0b\x04\0\x0doutput-stream\x03\0\0\x01i\x01\x01\
+@\0\0\x02\x04\0\x0aget-stdout\x01\x03\x04\0\x16wasi:cli/stdout@0.2.12\x05)\x01B\x05\
+\x02\x03\x02\x01\x0b\x04\0\x0doutput-stream\x03\0\0\x01i\x01\x01@\0\0\x02\x04\0\x0a\
+get-stderr\x01\x03\x04\0\x16wasi:cli/stderr@0.2.12\x05*\x01B\x0a\x01o\x02ss\x01p\
+\0\x01@\0\0\x01\x04\0\x0fget-environment\x01\x02\x01ps\x01@\0\0\x03\x04\0\x0dget\
+-arguments\x01\x04\x01ks\x01@\0\0\x05\x04\0\x0binitial-cwd\x01\x06\x04\0\x1bwasi\
+:cli/environment@0.2.12\x05+\x01B\x05\x01j\0\0\x01@\x01\x06status\0\x01\0\x04\0\x04\
+exit\x01\x01\x01@\x01\x0bstatus-code}\x01\0\x04\0\x0eexit-with-code\x01\x02\x04\0\
+\x14wasi:cli/exit@0.2.12\x05,\x01B\x01\x04\0\x0eterminal-input\x03\x01\x04\0\x1e\
+wasi:cli/terminal-input@0.2.12\x05-\x01B\x01\x04\0\x0fterminal-output\x03\x01\x04\
+\0\x1fwasi:cli/terminal-output@0.2.12\x05.\x02\x03\0\x19\x0eterminal-input\x01B\x06\
+\x02\x03\x02\x01/\x04\0\x0eterminal-input\x03\0\0\x01i\x01\x01k\x02\x01@\0\0\x03\
+\x04\0\x12get-terminal-stdin\x01\x04\x04\0\x1ewasi:cli/terminal-stdin@0.2.12\x05\
+0\x02\x03\0\x1a\x0fterminal-output\x01B\x06\x02\x03\x02\x011\x04\0\x0fterminal-o\
+utput\x03\0\0\x01i\x01\x01k\x02\x01@\0\0\x03\x04\0\x13get-terminal-stdout\x01\x04\
+\x04\0\x1fwasi:cli/terminal-stdout@0.2.12\x052\x01B\x06\x02\x03\x02\x011\x04\0\x0f\
+terminal-output\x03\0\0\x01i\x01\x01k\x02\x01@\0\0\x03\x04\0\x13get-terminal-std\
+err\x01\x04\x04\0\x1fwasi:cli/terminal-stderr@0.2.12\x053\x01B\x0f\x02\x03\x02\x01\
+\x07\x04\0\x08pollable\x03\0\0\x01w\x04\0\x07instant\x03\0\x02\x01w\x04\0\x08dur\
+ation\x03\0\x04\x01@\0\0\x03\x04\0\x03now\x01\x06\x01@\0\0\x05\x04\0\x0aresoluti\
+on\x01\x07\x01i\x01\x01@\x01\x04when\x03\0\x08\x04\0\x11subscribe-instant\x01\x09\
+\x01@\x01\x04when\x05\0\x08\x04\0\x12subscribe-duration\x01\x0a\x04\0\"wasi:cloc\
+ks/monotonic-clock@0.2.12\x054\x01B\x05\x01p}\x01@\x01\x03lenw\0\0\x04\0\x10get-\
+random-bytes\x01\x01\x01@\0\0w\x04\0\x0eget-random-u64\x01\x02\x04\0\x19wasi:ran\
+dom/random@0.2.12\x055\x04\0'zerofs:component/zerofs-component@0.1.0\x04\0\x0b\x16\
+\x01\0\x10zerofs-component\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwi\
+t-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {
