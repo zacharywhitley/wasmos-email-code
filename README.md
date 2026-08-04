@@ -33,18 +33,27 @@ specific backend. Three adapters ship in `crates/`:
 | `adapter-wamr` | WAMR | Rust — `crates/host-wamr` | Stub adapter + host bindings |
 | `adapter-js` | V8 / browser / workerd | JS — [`@tegmentum/wasmos-host-js`](https://github.com/tegmentum/wasmos-host-js) | Shipped |
 
-The JS side is consumed by two loaders:
+The JS side is consumed by the wit-js-bindgen browser scaffold:
 
-- [`@tegmentum/wasmbrowsers`](https://github.com/tegmentum/wasmbrowsers)
-  — browser (chromium / firefox / webkit) loader, Playwright-tested.
-- [`@tegmentum/wasmworkers`](https://github.com/tegmentum/wasmworkers)
-  — Cloudflare Workers (workerd) loader, `vitest-pool-workers`-tested.
+- [`@tegmentum/wasmos-browser`](https://github.com/tegmentum/wit-js-bindgen/tree/main/examples/wasmos-browser)
+  — the current wit-js-bindgen browser scaffold. Runs the wasm-cm
+  runtime-guest under any Web-standard host (browsers, Deno). See
+  [`wasm-continuity/examples/deploy-deno`](https://github.com/tegmentum/wasm-continuity/tree/main/examples/deploy-deno)
+  for a live consumer.
+- The Cloudflare Workers deploy shape lives at
+  [`wasm-continuity/examples/deploy-cloudflare-workers`](https://github.com/tegmentum/wasm-continuity/tree/main/examples/deploy-cloudflare-workers)
+  — workerd disallows dynamic `WebAssembly.Module(bytes)`, so the
+  Workers lane consumes a pre-decomposed component via
+  `wasmcm-decompose` rather than the browser scaffold directly.
 
-Both loaders import `@tegmentum/wasmos-host-js` for the shared
+The scaffold imports `@tegmentum/wasmos-host-js` for the shared
 `host:js` implementation (resource classes, cap gating, marshalling,
-WASI plumbing). The three JS repos deliberately stay separate so the
-browser and workerd deploy shapes can diverge on transpilation and
-bundling without touching the host implementation.
+WASI plumbing).
+
+*(The separate `@tegmentum/wasmbrowsers` and `@tegmentum/wasmworkers`
+loader repos are deprecated — their responsibilities collapsed into
+the wit-js-bindgen scaffold above and the per-deploy examples in
+`wasm-continuity/examples/`.)*
 
 ## Architecture
 
@@ -65,7 +74,7 @@ flowchart TB
 
   subgraph HOST["JS host (browser or workerd)"]
     HOSTJS["@tegmentum/wasmos-host-js<br/>host:js impl + caps + marshal + wasi-plumbing"]
-    LOADERS["@tegmentum/wasmbrowsers  ·  @tegmentum/wasmworkers"]
+    LOADERS["@tegmentum/wasmos-browser (wit-js-bindgen scaffold)<br/>+ wasm-continuity deploy examples (Workers, Deno)"]
     POLYFILL["@tegmentum/wasi-polyfill<br/>WASI 0.2"]
     V8["V8 isolate<br/>(browser / workerd)"]
     LOADERS -- "consumes" --> HOSTJS
@@ -343,10 +352,12 @@ is a WASM component with declared caps.
 components with typed, versioned host surfaces.
 
 **Browser / edge workloads.** Same portable control plane, same
-capability vocabulary, running in Chromium/Firefox/WebKit via
-`@tegmentum/wasmbrowsers` or on Cloudflare Workers via
-`@tegmentum/wasmworkers` — no separate "browser-flavored" runtime
-API. Adapter swap + JS host is all it takes.
+capability vocabulary, running under any Web-standard JS host
+(browsers, Deno) via `@tegmentum/wasmos-browser` (the wit-js-bindgen
+scaffold), or on Cloudflare Workers via the pre-decomposed shape at
+`wasm-continuity/examples/deploy-cloudflare-workers` — no separate
+"browser-flavored" runtime API. Adapter swap + JS host is all it
+takes.
 
 The common shape: **the native (or JS) embedder shrinks to trivial
 (create runtime + hand it the control plane), and everything
@@ -370,14 +381,20 @@ cargo install cargo-component
 
 For the JS-side end-to-end demos:
 
-- [wasmbrowsers demo](https://github.com/tegmentum/wasmbrowsers) —
-  `npm run demo:prep && npm run demo`
-- [wasmworkers demo](https://github.com/tegmentum/wasmworkers) —
-  `npm run prep && npm run dev`
+- [`@tegmentum/wasmos-browser` scaffold](https://github.com/tegmentum/wit-js-bindgen/tree/main/examples/wasmos-browser)
+  — the wit-js-bindgen browser runtime-guest boot path, consumable
+  from any Web-standard host.
+- [Deno deploy demo](https://github.com/tegmentum/wasm-continuity/tree/main/examples/deploy-deno)
+  — long-running `Deno.serve` consuming the scaffold above, with
+  envelope-to-file persistence surviving a `pkill` + restart.
+- [Cloudflare Workers deploy demo](https://github.com/tegmentum/wasm-continuity/tree/main/examples/deploy-cloudflare-workers)
+  — workerd-flavoured shape via `wasmcm-decompose` (the workerd
+  isolate disallows dynamic Wasm compile, so components ship
+  pre-decomposed).
 
-Both take a local checkout of this repo as their upstream, run
+Each demo takes a local checkout of this repo as its upstream, runs
 `cargo-component` + `wac plug` to build the composed component, and
-launch a local dev server.
+launches a local dev server.
 
 ## The capability model
 
@@ -607,8 +624,8 @@ Ten repos, one concern each:
 | [`tegmentum/browser-wit`](https://github.com/tegmentum/browser-wit) | WIT contracts for cross-browser Web platform capabilities (fetch, crypto, time, console, …) |
 | [`tegmentum/wasmjs`](https://github.com/tegmentum/wasmjs) | Ergonomic JS API — three layers (WebAssembly-mirror + `launch()` + fluent builder) composing the whole stack |
 | [`tegmentum/wasmos-host-js`](https://github.com/tegmentum/wasmos-host-js) | Shared JS host runtime — `host:js` implementation, cap system, wasi-plumbing |
-| [`tegmentum/wasmbrowsers`](https://github.com/tegmentum/wasmbrowsers) | WasmOS on browsers — deploy target, Playwright cross-browser tests |
-| [`tegmentum/wasmworkers`](https://github.com/tegmentum/wasmworkers) | WasmOS on Cloudflare Workers — deploy target, workerd tests |
+| ~~`tegmentum/wasmbrowsers`~~ | *Deprecated — superseded by the wit-js-bindgen browser scaffold [`@tegmentum/wasmos-browser`](https://github.com/tegmentum/wit-js-bindgen/tree/main/examples/wasmos-browser).* |
+| ~~`tegmentum/wasmworkers`~~ | *Deprecated — the Cloudflare Workers deploy shape lives at [`wasm-continuity/examples/deploy-cloudflare-workers`](https://github.com/tegmentum/wasm-continuity/tree/main/examples/deploy-cloudflare-workers) (workerd requires a pre-decomposed component).* |
 | [`tegmentum/wasi-rs`](https://github.com/tegmentum/wasi-rs) | Portable Rust WASI 0.2 — wasm-cm's ADR-001 pattern applied to WASI; adapters for Endive (Java) and browser (JS) |
 | [`tegmentum/wasi-polyfill`](https://github.com/tegmentum/wasi-polyfill) | WASI 0.2 surface for JS runtimes (migrating to modular wasm components) |
 
