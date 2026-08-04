@@ -23,6 +23,9 @@ dist/
 /test-results/
 /playwright-report/
 /blob-report/
+tests/**/test-results/
+tests/**/playwright-report/
+tests/**/blob-report/
 
 # Claude Code agent worktree scratch space
 /.claude/
