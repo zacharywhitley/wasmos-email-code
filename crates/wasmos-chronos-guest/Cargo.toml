@@ -40,11 +40,13 @@ ADR-0015 §Rollout S3 downstream wasm-component for Chronos: a
 wasm32-wasip2 cdylib satisfying `wasmos:chronos/chronos-admin@0.1.0`.
 Exports `wasmos:sql-procedure/provider@1.0.0` and forwards to the
 native `wasmos-chronos` crate's `ChronosProcedureProvider` via
-target-gated glue (WitSqliteStore + wit-imported sqlink on wasm32).
-Shape baseline — persistence uses the in-memory Chronos store and
-`NullAuditSink`; downstream compositions supply a real SQLite +
-audit backing through the `wac plug` step. See the crate README
-for the composition recipe.
+target-gated glue. Persistence goes through `WitSqliteStore` over
+the imported `sqlink:wasm/high-level` (path from
+`WASMOS_CHRONOS_STORE_PATH` env var; `:memory:` fallback); audit
+events forward through `WitAuditSink` to the imported
+`wasmos:audit/audit.append`. Capability enforcement at the
+dispatch boundary remains deferred until a guest-facing check
+surface ships. See the crate README for the composition recipe.
 """
 
 [lib]
@@ -86,10 +88,14 @@ wasmos-sql-types = { path = "../wasmos-sql-types" }
 # native install site verbatim.
 wasmos-time = { path = "../wasmos-time" }
 
-# `AuditSink` trait + `NullAuditSink`. The shape baseline wires
-# `NullAuditSink`; a follow-up landing composes this cdylib with the
-# `wasmos-audit-provider` cdylib so the world's `wasmos:audit/audit`
-# import routes real events into the secure-log substrate.
+# `AuditSink` trait + `AuditEvent` / `Outcome` / `Field` types. The
+# guest wires a `WitAuditSink` (in `src/lib.rs`) that forwards every
+# recorded event through the imported `wasmos:audit/audit.append` WIT
+# function — composing this cdylib with the `wasmos-audit-provider`
+# cdylib via `wac plug` routes real events into the secure-log
+# substrate. The type mirror between `wasmos_audit::AuditEvent` and
+# the WIT `event` record is intentional per ADR-0016 (native mirror
+# lives in this crate; WIT is the wasm-guest surface).
 wasmos-audit = { path = "../wasmos-audit" }
 
 [profile.release]

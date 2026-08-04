@@ -9,25 +9,47 @@
 //! (`CALL wasmos.chronos.*(...)`) stays byte-identical across the
 //! native → wasm swap because the provider surface is the contract.
 //!
-//! # Shape baseline
+//! # Shape + wiring status
 //!
-//! This landing is the S3 endpoint: the crate + WIT wiring are in
-//! place, the emitted cdylib is compose-able against the world's
-//! four imports (`wasmcm:host/core-engine`, `wasmos:host/timers`,
-//! `sqlink:wasm/high-level`, `wasmos:audit/audit`), and the exported
-//! provider trait delegates fully to `ChronosProcedureProvider`.
-//! Persistence is the in-memory `InMemoryStore`; audit is
-//! [`NullAuditSink`]. A follow-up landing wires:
+//! The crate + WIT wiring are in place, the emitted cdylib is
+//! compose-able against the world's four upstream imports
+//! (`wasmcm:host/core-engine`, `wasmos:host/timers`,
+//! `sqlink:wasm/high-level`, `wasmos:audit/audit`) plus one additive
+//! wrapper import (`wasi:cli/environment@0.2.0` — used only to read
+//! the store-path env var), and the exported provider trait delegates
+//! fully to `ChronosProcedureProvider`.
 //!
-//! - The persistent [`store_sqlite_wit::WitSqliteStore`] behind a
-//!   config knob (opening a `sqlink:wasm/high-level` connection at
-//!   guest init).
-//! - The real audit-provider composition via `wac plug` so
-//!   `wasmos:audit/audit.append` reaches the secure-log substrate.
-//! - A `CapabilityChecker` reaching through
-//!   `wasmos:capability-authority` for dispatch-time enforcement.
+//! Two of the three follow-ups the shape-baseline landing (`e09bf88`)
+//! documented as deferred are wired here:
 //!
-//! [`store_sqlite_wit::WitSqliteStore`]: wasmos_chronos::store_sqlite_wit::WitSqliteStore
+//! - **Persistence.** [`WitSqliteStore`] replaces `InMemoryStore`.
+//!   The store path is read from the `WASMOS_CHRONOS_STORE_PATH`
+//!   env var via `wasi:cli/environment.get-environment()`; when
+//!   unset (tests, unconfigured composes) the guest falls back to
+//!   `":memory:"` — same behavior surface as the pre-swap baseline
+//!   for callers who never set the var, without paying the
+//!   ephemeral cost in production compositions that do.
+//! - **Audit.** [`WitAuditSink`] replaces `NullAuditSink` and
+//!   forwards every recorded event to the imported
+//!   `wasmos:audit/audit.append`. Composing a real audit-provider
+//!   underneath (via `wac plug`) routes Chronos lifecycle events
+//!   (create-job / update-job / delete-job / revocation-triggered-
+//!   blocking) into the secure-log substrate per ADR-0015
+//!   §Consequences.
+//!
+//! The third — `CapabilityChecker` reaching through
+//! `wasmos:host/capability-authority` for dispatch-time enforcement
+//! — remains deferred. The WIT interface that landing depends on
+//! (ADR-0021's `wasmos:host/capability-authority.check(...)`) was
+//! unwound in `38175cd` alongside the wasmos-secure-log-admin
+//! removal; there is no upstream WIT to vendor for it today. When
+//! ADR-0021 re-lands (or an equivalent guest-facing check surface
+//! ships), a `WitCapabilityChecker` slots into `install_all`'s
+//! `checker` option and calls through to it. Until then every
+//! dispatch passes the (missing) gate — same posture as the
+//! shape-baseline landing.
+//!
+//! [`WitSqliteStore`]: wasmos_chronos::store_sqlite_wit::WitSqliteStore
 //!
 //! # What this guest does NOT run
 //!
@@ -60,9 +82,12 @@
 mod component {
     use std::sync::{Arc, OnceLock};
 
-    use wasmos_audit::NullAuditSink;
+    use wasmos_audit::{
+        AuditEvent as NativeAuditEvent, AuditId as NativeAuditId, AuditSink,
+        Field as NativeAuditField, Outcome as NativeAuditOutcome,
+    };
     use wasmos_chronos::procedures::ChronosProcedureProvider;
-    use wasmos_chronos::store::InMemoryStore;
+    use wasmos_chronos::store_sqlite_wit::WitSqliteStore;
     use wasmos_sql_types::procedures::{
         ExecutionClass as NativeExecClass, InvocationContext as NativeInvocationContext,
         ProcedureError as NativeProcedureError, ProcedureProvider,
@@ -87,8 +112,10 @@ mod component {
     // cdylib without a symbol collision. The Rust `Connection`
     // resource type ends up defined twice (once per generate!)
     // under different module paths — that's fine because neither
-    // side hands its `Connection` to the other in the shape
-    // baseline (the guest uses `InMemoryStore`).
+    // side hands its `Connection` to the other: `WitSqliteStore`
+    // opens + owns a `Connection` from its own bindings module
+    // internally, and the guest never round-trips one through the
+    // exported provider surface.
     wit_bindgen::generate!({
         path: "wit",
         world: "chronos-guest-impl",
@@ -115,22 +142,109 @@ mod component {
     };
     use wasmos::relational_projection::types::Value as WitValue;
 
+    // Imported audit-sink surface. `wasmos:audit/audit.append` accepts
+    // the WIT `event` record and returns the sealed `audit-id` (SHA-256
+    // entry-hash). `Field` + `Outcome` live in the sibling `types`
+    // interface — they're not re-exported via the `audit` interface's
+    // `use` clause. We alias every WIT-generated identifier to a
+    // `WitAudit*` name so the native ↔ WIT conversion helpers below
+    // don't shadow the native mirrors from `wasmos_audit`.
+    use wasmos::audit::audit::{append as wit_audit_append, Event as WitAuditEvent};
+    use wasmos::audit::types::{Field as WitAuditField, Outcome as WitAuditOutcome};
+
+    /// Env var the guest reads at first-invoke to pick the SQLite
+    /// database `WitSqliteStore` opens. Producers set this on the
+    /// component instance's environment before invoking any exported
+    /// provider call. Unset → `":memory:"` (see [`DEFAULT_STORE_PATH`]),
+    /// matching the pre-swap `InMemoryStore` shape for test compositions
+    /// that never configure persistence.
+    const STORE_PATH_ENV: &str = "WASMOS_CHRONOS_STORE_PATH";
+
+    /// Fallback store path when [`STORE_PATH_ENV`] is unset. `:memory:`
+    /// is a SQLite-native identifier `sqlink:wasm/high-level.new`
+    /// interprets as "open a fresh in-memory database bound to this
+    /// component instance's lifetime". The behavior surface matches
+    /// the pre-swap `InMemoryStore` — data lives only for the current
+    /// wasm instance and vanishes on shutdown.
+    const DEFAULT_STORE_PATH: &str = ":memory:";
+
+    /// Read the store path from the ambient environment via
+    /// `wasi:cli/environment.get-environment()`. Returns the first
+    /// `WASMOS_CHRONOS_STORE_PATH` entry when present; otherwise
+    /// [`DEFAULT_STORE_PATH`].
+    ///
+    /// `get_environment` is a value-import per WASI Preview 2 §env — it
+    /// returns the same vector every call, so we can call it lazily at
+    /// first-invoke without worrying about racing a mutation.
+    fn store_path_from_env() -> String {
+        wasi::cli::environment::get_environment()
+            .into_iter()
+            .find_map(|(k, v)| (k == STORE_PATH_ENV).then_some(v))
+            .unwrap_or_else(|| DEFAULT_STORE_PATH.to_string())
+    }
+
+    /// `AuditSink` that forwards every native `AuditEvent` through the
+    /// imported `wasmos:audit/audit.append` WIT function. Held by
+    /// `ChronosProcedureProvider` (via `new_with_registry_and_audit`)
+    /// so every lifecycle emission (create-job / update-job /
+    /// delete-job / revocation-triggered-blocking, per ADR-0015
+    /// §Consequences) reaches whatever audit-provider composition
+    /// the outer `wac plug` graph substitutes underneath.
+    ///
+    /// # Fail-closed inheritance
+    ///
+    /// The imported `append` function's return type is `audit-id`
+    /// unconditionally per ADR-0016; the underlying wasmos-audit-
+    /// provider traps the calling instance on secure-log commit
+    /// failure, which surfaces to Chronos as a guest trap — the same
+    /// fail-closed posture ADR-0016 §Load-bearing invariants #4
+    /// mandates for every real `AuditSink`. This sink itself never
+    /// panics on the guest side: any failure short-circuits through
+    /// the wit-bindgen call boundary as a trap the runtime observes.
+    ///
+    /// Zero-sized — Send + Sync + Debug fall out for free.
+    #[derive(Debug, Default)]
+    struct WitAuditSink;
+
+    impl AuditSink for WitAuditSink {
+        fn record(&self, event: NativeAuditEvent) -> NativeAuditId {
+            wit_audit_append(&native_audit_event_to_wit(event))
+        }
+    }
+
     /// One-time initialized provider. Static so every exported
-    /// `provider` call resolves to the same in-memory Chronos state
-    /// for the wasm instance's lifetime. `OnceLock` gives us the
+    /// `provider` call resolves to the same Chronos state for the
+    /// wasm instance's lifetime. `OnceLock` gives us the
     /// wasm-single-threaded equivalent of a lazy static without
     /// pulling `once_cell`.
+    ///
+    /// # Init failure posture
+    ///
+    /// `WitSqliteStore::open` returning `Err` at first-invoke traps
+    /// the calling instance via `expect`. This is deliberate: an
+    /// unopenable store makes every downstream procedure invocation
+    /// meaningless, and a trap surfaces the misconfiguration
+    /// (missing wasi:filesystem preopen, malformed
+    /// `WASMOS_CHRONOS_STORE_PATH`, sqlink-backend permission error)
+    /// as a first-invoke failure the runtime can log with context.
     static PROVIDER: OnceLock<Arc<ChronosProcedureProvider>> = OnceLock::new();
 
     fn provider() -> &'static Arc<ChronosProcedureProvider> {
         PROVIDER.get_or_init(|| {
-            let store = Arc::new(InMemoryStore::new());
+            let path = store_path_from_env();
+            let store = Arc::new(WitSqliteStore::open(&path).unwrap_or_else(|e| {
+                panic!(
+                    "wasmos-chronos-guest: WitSqliteStore::open({path:?}) failed: {e:?}. \
+                     Check the WASMOS_CHRONOS_STORE_PATH env var + the sqlink:wasm/high-level \
+                     composition's filesystem preopens.",
+                )
+            }));
             let clock = Arc::new(SystemClock);
             Arc::new(ChronosProcedureProvider::new_with_registry_and_audit(
                 store,
                 clock,
                 Arc::new(wasmos_chronos::cancel::ChronosCancellationRegistry::new()),
-                Arc::new(NullAuditSink::new()),
+                Arc::new(WitAuditSink),
             ))
         })
     }
@@ -259,6 +373,41 @@ mod component {
             NativeProcedureError::InvalidArgument(s) => WitProcedureError::InvalidArgument(s),
             NativeProcedureError::Conflict(s) => WitProcedureError::Conflict(s),
             NativeProcedureError::Internal(s) => WitProcedureError::Internal(s),
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Native `AuditEvent` → WIT `wasmos:audit/audit.event` mirror.
+    //
+    // Fields map 1:1 with the WIT record — the native `AuditEvent`
+    // shape in `wasmos-audit` is the Rust mirror of that WIT record
+    // per ADR-0016, so the conversion is a straight field move + one
+    // enum arm per outcome variant. No fallible arms.
+    // ---------------------------------------------------------------
+
+    fn native_audit_event_to_wit(e: NativeAuditEvent) -> WitAuditEvent {
+        WitAuditEvent {
+            kind: e.kind,
+            action: e.action,
+            outcome: native_audit_outcome_to_wit(e.outcome),
+            subject: e.subject,
+            resource: e.resource,
+            fields: e.fields.into_iter().map(native_audit_field_to_wit).collect(),
+        }
+    }
+
+    fn native_audit_field_to_wit(f: NativeAuditField) -> WitAuditField {
+        WitAuditField {
+            key: f.key,
+            value: f.value,
+        }
+    }
+
+    const fn native_audit_outcome_to_wit(o: NativeAuditOutcome) -> WitAuditOutcome {
+        match o {
+            NativeAuditOutcome::Success => WitAuditOutcome::Success,
+            NativeAuditOutcome::Failure => WitAuditOutcome::Failure,
+            NativeAuditOutcome::Denied => WitAuditOutcome::Denied,
         }
     }
 }

@@ -1,0 +1,23 @@
+package wasi:cli@0.2.0;
+
+/// Minimal vendored copy of wasi:cli@0.2.0's `environment` interface.
+/// Sufficient for the chronos-guest to read `WASMOS_CHRONOS_STORE_PATH`
+/// out of the ambient environment set by the host that instantiates
+/// the composed component — the deferred-item-1 config knob per the
+/// crate README. The full `wasi:cli@0.2.0` package also carries
+/// `run` / `exit` / `stdio` / `terminal-input` / `terminal-output` /
+/// `imports` interfaces which the chronos-guest does not consume.
+interface environment {
+    /// Get the POSIX-style environment variables.
+    ///
+    /// Each environment variable is provided as a pair of string
+    /// variable name and string value.
+    get-environment: func() -> list<tuple<string, string>>;
+
+    /// Get the POSIX-style arguments to the program.
+    get-arguments: func() -> list<string>;
+
+    /// Return a path that programs should use as their initial current
+    /// working directory, interpreting `.` as shorthand for this.
+    initial-cwd: func() -> option<string>;
+}

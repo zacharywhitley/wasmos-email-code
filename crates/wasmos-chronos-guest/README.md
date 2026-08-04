@@ -7,7 +7,11 @@ Ships a `wasm32-wasip2` cdylib that satisfies the
 (`wit/deps/wasmos-chronos/chronos-admin.wit` at the repo root):
 exports `wasmos:sql-procedure/provider@1.0.0`, imports
 `wasmcm:host/core-engine`, `wasmos:host/timers`,
-`sqlink:wasm/high-level`, and `wasmos:audit/audit`.
+`sqlink:wasm/high-level`, and `wasmos:audit/audit`. The wrapper
+world additionally imports `wasi:cli/environment@0.2.0` — used only
+to read the store-path env var described under
+[Configuration](#configuration). Every wasi-preview2 host ships
+`wasi:cli/environment` so this is not a real composition burden.
 
 The exported provider trait forwards every call to the same
 `ChronosProcedureProvider` the in-process boot path registers on
@@ -37,15 +41,16 @@ wasm-tools component new \
 
 ## Composition
 
-The world's four imports must be supplied by peer components in the
+The world's imports must be supplied by peer components in the
 final composition graph:
 
 | Import | Producer |
 |---|---|
 | `wasmcm:host/core-engine@0.1.0` | Runtime host (native adapter — `crates/adapter-wasm-cm/`) |
 | `wasmos:host/timers@0.1.0` | Runtime host (`src/lib.rs` timers Host impl) |
-| `sqlink:wasm/high-level@0.1.0` | `../sqlink/sqlite-wasm/lib/` component (WAL-less on wasm32 per `docs/design/chronos-wasm32-status.md`) |
-| `wasmos:audit/audit@0.1.0` | `crates/wasmos-audit-provider/` cdylib composed via `wac plug` |
+| `sqlink:wasm/high-level@0.1.0` | `../sqlink/sqlite-wasm/lib/` component (WAL-less on wasm32 per `docs/design/chronos-wasm32-status.md`). Actively consumed by `WitSqliteStore` — an unopenable database traps the first invocation. |
+| `wasmos:audit/audit@0.1.0` | `crates/wasmos-audit-provider/` cdylib composed via `wac plug`. Actively consumed by `WitAuditSink` on every ADR-0015 §Consequences lifecycle emission. |
+| `wasi:cli/environment@0.2.0` | Runtime host (standard WASI Preview 2 interface). Read once at first-invoke for `WASMOS_CHRONOS_STORE_PATH`; an empty environment collapses to the `:memory:` default. |
 
 Example composition sketch (illustrative — actual invocation lives
 in the downstream runtime bootstrap):
@@ -58,27 +63,52 @@ wac plug \
 # Then plug sqlink, timers, core-engine similarly.
 ```
 
-## Shape baseline
+## Configuration
 
-This landing is the S3 endpoint per ADR-0015 §Rollout — the crate +
-WIT wiring are in place and the emitted cdylib is compose-able. The
-following are deliberately deferred to follow-up landings:
+The guest reads one env var at first-invoke to pick its SQLite
+database:
 
-- **Persistence.** The provider is constructed against
-  `wasmos_chronos::store::InMemoryStore`. `WitSqliteStore` (the
-  `sqlink:wasm/high-level`-backed persistent store, already built
-  and target-gated in the parent `wasmos-chronos` crate) drops in
-  behind a config knob in a follow-up. The `sqlink:wasm/high-level`
-  import is declared on the world today so the composition contract
-  is already in place; the guest just doesn't consume it yet.
-- **Audit.** Wired to `NullAuditSink`. A follow-up composes the
-  `wasmos-audit-provider` cdylib via `wac plug` so
-  `wasmos:audit/audit.append` reaches the secure-log substrate for
-  the four ADR-0015 §Consequences lifecycle points (create, update,
-  delete, revocation-triggered blocking).
+| Variable | Default | Meaning |
+|---|---|---|
+| `WASMOS_CHRONOS_STORE_PATH` | `:memory:` | Path handed to `sqlink:wasm/high-level.new` when opening the store. `:memory:` produces a fresh in-memory database bound to this component instance's lifetime — same behavior surface as the pre-swap `InMemoryStore` for tests + unconfigured composes. Any other value is interpreted per the sqlink runtime's filesystem semantics; production compositions typically point this at a `wasi:filesystem`-preopened path so state survives instance restarts. |
+
+Value-import semantics per WASI Preview 2 §env — the guest calls
+`wasi:cli/environment.get-environment()` once at first-invoke and
+never again. The host must have the env var set on the component
+instance *before* the first exported provider call.
+
+## Wiring status
+
+Two of the three shape-baseline deferrals (see git log for the
+`e09bf88` landing) are closed here:
+
+- **Persistence.** `WitSqliteStore` replaces `InMemoryStore` — see
+  the [Configuration](#configuration) section above for the env-var
+  contract. The `sqlink:wasm/high-level` import wired at the
+  shape-baseline landing is now consumed end-to-end; a composition
+  that supplies a real sqlink backend (with a filesystem preopen)
+  gets a persistent store across instantiations.
+- **Audit.** `WitAuditSink` replaces `NullAuditSink`. Every audit
+  event `ChronosProcedureProvider` records — the four ADR-0015
+  §Consequences lifecycle points (create-job, update-job, delete-job,
+  revocation-triggered blocking) — forwards through the imported
+  `wasmos:audit/audit.append`. A `wac plug` graph that supplies the
+  `wasmos-audit-provider` cdylib routes those records into the
+  secure-log substrate; a graph that leaves the audit import
+  unsatisfied fails at compose time (never at first-invoke).
+
+Deliberately still deferred:
+
 - **Capability enforcement.** `CapabilityChecker` unset — every
-  dispatch passes the (missing) gate. Real enforcement wires through
-  a `wasmos:capability-authority` host import in a follow-up.
+  dispatch passes the (missing) gate. The WIT interface this
+  landing depends on (ADR-0021's
+  `wasmos:host/capability-authority.check(...)`) was unwound in
+  `38175cd` alongside the wasmos-secure-log-admin removal, so there
+  is no upstream WIT to vendor for it today. When ADR-0021 re-lands
+  (or an equivalent guest-facing check surface ships), a
+  `WitCapabilityChecker` slots into `install_all`'s `checker`
+  option and calls through to it. Until then the guest matches the
+  shape-baseline posture at the enforcement seam.
 - **Firing driver.** `install_all` in `wasmos-chronos` spawns a
   planner + dispatcher + retention compactor on tokio. The
   wasm-guest form does not run those — an ambient runtime driving

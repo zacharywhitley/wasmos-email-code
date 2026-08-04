@@ -21,8 +21,27 @@
 //
 // See `docs/adr/0015-chronos-scheduler.md` §Rollout S3 for the
 // upstream world's rationale.
+//
+// # Additive imports beyond the upstream world
+//
+// The `chronos-admin` world defines the four ambient imports
+// (`wasmcm:host/core-engine`, `wasmos:host/timers`,
+// `sqlink:wasm/high-level`, `wasmos:audit/audit`). This wrapper
+// additionally imports `wasi:cli/environment@0.2.0` so the guest can
+// read `WASMOS_CHRONOS_STORE_PATH` — the config knob that selects
+// which SQLite database `WitSqliteStore::open` targets. When the env
+// var is unset the guest falls back to `":memory:"`, matching the
+// pre-swap `InMemoryStore` behavior for tests + unconfigured compose
+// graphs. See `README.md` §Configuration and the guest lib.rs
+// `store_path_from_env()` helper for the exact contract.
+//
+// A composition that satisfies the base four imports still resolves
+// (the additive import is optional-to-satisfy — wasi:cli/environment
+// is a standard interface every wasi-preview2 host ships). Any host
+// that leaves the env vector empty gets the `:memory:` fallback.
 package wasmos:chronos-guest-impl@0.1.0;
 
 world chronos-guest-impl {
     include wasmos:chronos/chronos-admin@0.1.0;
+    import wasi:cli/environment@0.2.0;
 }
