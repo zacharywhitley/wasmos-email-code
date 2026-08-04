@@ -116,8 +116,38 @@ example-counter-svelte: build-counter
 example-counter-multi-view: build-counter
     cd examples/counter-multi-view && pnpm start
 
-# Playwright browser matrix — depends on both example builds so all
-# specs' dev servers have components to serve. First run needs
-# `pnpm --dir tests/browser exec playwright install chromium` once.
-test-browser: build-counter build-terminal
+# Path to the sibling wasm-continuity checkout, used by the
+# continuity-browser example + its build recipe. Overridable so
+# out-of-tree checkouts work; defaults match run-demo.sh.
+WASM_CONTINUITY_DIR := env_var_or_default("WASM_CONTINUITY_DIR", env_var("HOME") + "/git/wasm-continuity")
+
+# Build the wasm-bindgen restore shim in the sibling wasm-continuity
+# checkout. Produces the `pkg/` directory the continuity-browser
+# example serves at `/pkg/*`. Requires wasm-pack + rustup's
+# wasm32-unknown-unknown target.
+build-continuity-restore-wasm:
+    @test -d {{WASM_CONTINUITY_DIR}} || { \
+        echo "error: WASM_CONTINUITY_DIR={{WASM_CONTINUITY_DIR}} does not exist." >&2; \
+        echo "Clone https://github.com/wasmos/wasm-continuity or set WASM_CONTINUITY_DIR." >&2; \
+        exit 1; \
+    }
+    @command -v wasm-pack >/dev/null 2>&1 || { \
+        echo "error: wasm-pack not on PATH; install from https://rustwasm.github.io/wasm-pack/installer/" >&2; \
+        exit 1; \
+    }
+    cd {{WASM_CONTINUITY_DIR}}/crates/wasm-continuity-example-counter-wasm && \
+        wasm-pack build --target web --release
+
+# One-command spin-up for the continuity-browser demo: builds the
+# wasm-bindgen restore shim from the sibling wasm-continuity
+# checkout, then launches the Vite dev server on
+# http://127.0.0.1:5185.
+example-continuity-browser: build-continuity-restore-wasm
+    cd examples/continuity-browser && pnpm start
+
+# Playwright browser matrix — depends on every example's build
+# artifacts so each spec's dev server has what it needs to serve.
+# First run needs `pnpm --dir tests/browser exec playwright install
+# chromium` once.
+test-browser: build-counter build-terminal build-continuity-restore-wasm
     cd tests/browser && pnpm test

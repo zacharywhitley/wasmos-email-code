@@ -1,0 +1,17 @@
+{
+  "name": "@wasmos-examples/continuity-browser",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Continuity ladder step 3 — restore in the browser. Loads a pre-computed ContinuityEnvelope produced by the native wasm-continuity-example-counter freeze binary, hands the bytes to a wasm-bindgen shim that drives Substrate::restore + Counter::hydrate on wasm32-unknown-unknown, and displays the restored counter value. Companion to docs/continuity-demo.md and examples/continuity/run-demo.sh; this is the deliverable that closes the wasmtime -> browser gap.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}
