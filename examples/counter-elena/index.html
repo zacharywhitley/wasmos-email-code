@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>WasmOS Counter (Elena mixin)</title>
+        <style>
+            :root {
+                color-scheme: light dark;
+                font-family: system-ui, -apple-system, sans-serif;
+            }
+            body {
+                max-width: 40rem;
+                margin: 2rem auto;
+                padding: 0 1rem;
+                line-height: 1.5;
+            }
+            counter-mixin {
+                display: inline-flex;
+                gap: 0.5rem;
+                align-items: baseline;
+                font-size: 1.5rem;
+                padding: 0.75rem 1rem;
+                border: 1px solid currentColor;
+                border-radius: 0.375rem;
+                min-width: 6rem;
+            }
+            counter-mixin:not(:defined) {
+                opacity: 0;
+            }
+            counter-mixin[wasmos-pending] {
+                opacity: 0.5;
+            }
+            .controls {
+                margin-top: 1rem;
+                display: flex;
+                gap: 0.5rem;
+            }
+            button {
+                font: inherit;
+                padding: 0.5rem 1rem;
+                cursor: pointer;
+            }
+            #status {
+                margin-top: 1rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                white-space: pre-wrap;
+                min-height: 1.2em;
+            }
+            dl {
+                display: grid;
+                grid-template-columns: max-content 1fr;
+                gap: 0.25rem 1rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.875rem;
+            }
+            dt {
+                color: gray;
+            }
+            dd {
+                margin: 0;
+            }
+        </style>
+    </head>
+    <body>
+        <h1>WasmOS counter — Elena mixin</h1>
+        <p>
+            The <code>&lt;counter-mixin&gt;</code> below is an Elena custom
+            element wired by <code>@wasmos/elena</code>'s
+            <code>WasmOSView</code> mixin. Mounting the element attaches a
+            view session; removing it releases the session but D-005's
+            retain-after-detach window holds the wire-level session live so
+            re-mounting within ~30&nbsp;s reuses it.
+        </p>
+
+        <div id="mixin-slot" data-testid="mixin-slot">
+            <counter-mixin data-testid="mixin-instance"></counter-mixin>
+        </div>
+
+        <div class="controls">
+            <button id="btn-unmount" data-testid="btn-unmount">
+                Remove element
+            </button>
+            <button id="btn-remount" data-testid="btn-remount">
+                Re-insert element
+            </button>
+        </div>
+
+        <dl>
+            <dt>last mount viewId</dt>
+            <dd id="last-view-id" data-testid="last-view-id"></dd>
+            <dt>mountViewIdempotent calls</dt>
+            <dd id="mount-calls" data-testid="mount-calls">0</dd>
+            <dt>capsule instances</dt>
+            <dd id="instance-count" data-testid="instance-count"></dd>
+        </dl>
+
+        <p id="status" data-testid="status">booting…</p>
+
+        <script type="module" src="/src/main.mjs"></script>
+    </body>
+</html>

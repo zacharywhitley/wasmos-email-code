@@ -64,8 +64,13 @@ interface WasmOSHost extends HTMLElement {
  * - Delegates configured event types on the host, translating
  *   `[data-wasmos-command]` clicks into typed commands.
  * - Applies patches from the session stream via `DomPatcher`.
- * - Does NOT detach the session on disconnect (O5 policy is `detach`
- *   — the runtime keeps the session addressable, sweeper handles GC).
+ * - Mounts via `mountViewIdempotent` (D-005): a stable key derived
+ *   from the static config coalesces connect→disconnect→reconnect
+ *   within the retain-after-detach window (~30s) onto one
+ *   wire-level session. Disconnect calls `session.detach()` so the
+ *   D-005 refcount drops; the SDK cache holds the underlying
+ *   session during the window and short-circuits a reconnect back
+ *   to the same viewId with no re-mount cost.
  * - Does NOT call `.define()` — the consumer class does that.
  */
 export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
@@ -121,14 +126,35 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
                     continuation: undefined,
                     instanceName: undefined,
                 };
-                const session = (await handle.mountView(req)) as ViewConnection;
+                // D-005 / D-006: mountViewIdempotent coalesces
+                // concurrent + repeat mounts on the same key onto a
+                // single wire-level session. The key is derived from
+                // the static wasmos config (same shape React's
+                // useWasmOSSession uses) so a disconnect→reconnect
+                // pair within the retain-after-detach window
+                // short-circuits back to the cached session — same
+                // viewId, no re-mount cost, no capsule-side instance
+                // churn. The key also becomes the D-006 instance-name
+                // (via mountViewIdempotent's `req.instanceName ??
+                // key` fallback), so the browser-shell cache and the
+                // capsule registry stay coherent for the same-tab
+                // case.
+                const key = mountKeyFor(cfg);
+                const session = (await handle.mountViewIdempotent(
+                    key,
+                    req,
+                )) as ViewConnection;
                 this.#session = session;
 
                 if (!this.#connected) {
                     // Same race — session established but we're gone.
-                    // TODO(phase1-followup): drop the session
-                    // explicitly if the sweeper's default retention is
-                    // too long for hot navigation churn.
+                    // Release the refcount slot we just claimed so
+                    // the SDK's delayed-teardown sweep can fire.
+                    // Idempotent: detach() flips the wrapper's
+                    // `released` bit and is safe to call from any
+                    // teardown path.
+                    void session.detach();
+                    this.#session = null;
                     return;
                 }
 
@@ -224,12 +250,25 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
             this.#patcher?.teardown();
             this.#patcher = null;
 
-            // O5 policy = `detach`: leave the session addressable on
-            // the runtime side. Do NOT call session.detach() here —
-            // the runtime's sweeper reaps after retain_after_detach.
-            // A cached #session reference is kept for a future resume
-            // hook (Phase 4+); the current code path never re-attaches
-            // within a single element instance's lifetime.
+            // D-005: release our refcount on the shared session. The
+            // wrapped detach() decrements the SDK-side refcount and,
+            // if we were the last holder, schedules a delayed
+            // underlying detach (retain_after_detach ~30s by default).
+            // A `connectedCallback` reattach within that window will
+            // call `mountViewIdempotent` with the same key and hit
+            // the cached session — same viewId, no wire cost, no
+            // capsule-side instance churn. After the window elapses
+            // with refcount still at zero the SDK issues the real
+            // detach and the runtime-side sweeper reaps.
+            //
+            // Null out the pointer so a subsequent reconnect's
+            // mountViewIdempotent result gets stored fresh — the
+            // wrapper it returns carries its own per-caller release
+            // hook that the NEXT disconnectedCallback needs to trip.
+            if (this.#session) {
+                void this.#session.detach();
+                this.#session = null;
+            }
 
             const host = this as unknown as HTMLElement;
             host.removeAttribute("wasmos-connected");
@@ -263,6 +302,31 @@ function readConfig(ctor: unknown): WasmOSViewConfig {
 function paramsToWire(params: Record<string, string> | undefined): ViewParameter[] {
     if (!params) return [];
     return Object.entries(params).map(([name, value]) => ({ name, value }));
+}
+
+/**
+ * D-005 mount-key derivation.
+ *
+ * Same-config elements dedupe onto one wire-level session, which is
+ * what enables connect→disconnect→reconnect reuse. The key must be
+ * stable across an element's own remount and identical across
+ * sibling elements that want the same capsule-side instance —
+ * matching @wasmos/react's `configKey = JSON.stringify(config)`.
+ *
+ * Parameter order comes from the config as authored; two configs
+ * that spell the same parameters in a different insertion order
+ * will not dedupe. This mirrors the React adapter's behaviour and
+ * keeps the key deterministic without an extra sort/canonicalise
+ * pass. If cross-adapter-shape sharing ever becomes a requirement,
+ * we lift the canonicalisation into a shared @wasmos/sdk helper
+ * rather than diverging here.
+ */
+function mountKeyFor(cfg: WasmOSViewConfig): string {
+    return JSON.stringify({
+        component: cfg.component,
+        projection: cfg.projection,
+        parameters: cfg.parameters ?? null,
+    });
 }
 
 function describeError(err: unknown): string {
