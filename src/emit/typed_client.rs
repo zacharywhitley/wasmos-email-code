@@ -57,7 +57,10 @@ fn emit_js(ctx: &Ctx<'_>) -> Result<String> {
     writeln!(out)?;
     writeln!(out, "// The generated code marshals through the wasm-cm value-frame codec.")?;
     writeln!(out, "// Callers pass in a `LiveInstance` (from `@wasmos/sdk`) on every entry point.")?;
-    writeln!(out, "import {{ encodeFrame, decodeFrame }} from \"@wasmos/sdk\";")?;
+    writeln!(out, "// The codec itself lives in `@wasmos/codec` — extracted from @wasmos/sdk")?;
+    writeln!(out, "// so this generated client can consume it without cycling back through")?;
+    writeln!(out, "// the SDK (see docs/decisions.md#d-003 for the typed-client story).")?;
+    writeln!(out, "import {{ encodeFrame, decodeFrame }} from \"@wasmos/codec\";")?;
     writeln!(out)?;
 
     emit_runtime_helpers(&mut out)?;
