@@ -1,8 +1,10 @@
 // One booted runtime-guest + its mounted view sessions.
 
 import type { MountRequest } from "@wasmos/protocol";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore — generated .mjs; typed via .d.mts sibling
+import { mount } from "@wasmos/protocol/client";
 
-import { decodeFrame, encodeFrame } from "@wasmos/codec";
 import { WasmOSError } from "./errors.js";
 import type { ComponentFetcher, LiveInstance } from "./instantiate.js";
 import {
@@ -13,7 +15,6 @@ import {
 } from "./instantiate.js";
 import type { ViewConnection } from "./connection.js";
 import { ViewConnectionImpl } from "./connection.js";
-import { decodeMountReturn, encodeMountRequest } from "./schema.js";
 
 const INTERFACE = "wasmos:ui/reactive-view@0.1.0";
 
@@ -110,26 +111,25 @@ class WasmOSHandleImpl implements WasmOSHandle {
   async mountView(req: MountRequest): Promise<ViewConnection> {
     this.ensureAlive("mountView");
     const live = await this.liveFor(req.component);
-    const args = encodeFrame([encodeMountRequest(req)]);
-    const raw = await live.callTopLevel("mount", args);
-    const values = decodeFrame(raw);
-    if (values.length !== 1) {
+    const result = await mount(live, req);
+    if (result.tag === "err") {
+      const err = result.val;
       throw new WasmOSError(
-        `wasmos-browser: mount expected 1 return value, got ${values.length}`,
+        `wasmos-browser: mount rejected by guest: ${err.tag}` +
+          ("val" in err ? ` — ${JSON.stringify(err.val)}` : ""),
+        { cause: err },
       );
     }
-    const result = decodeMountReturn(values[0]!);
-    if (!result.ok) {
-      throw new WasmOSError(
-        `wasmos-browser: mount rejected by guest: ${result.error.tag}` +
-          ("val" in result.error ? ` — ${JSON.stringify(result.error.val)}` : ""),
-        { cause: result.error },
-      );
-    }
-    // Fetch metadata to know the view-id assigned by the guest.
-    const conn = new ViewConnectionImpl(live, result.handle, "");
-    const meta = await conn.metadata();
-    return new ViewConnectionImpl(live, result.handle, meta.id);
+    // Fetch metadata to know the view-id assigned by the guest. We
+    // reuse the ViewSession the generated `mount` returned for that
+    // single lookup, then rewrap its handle in a ViewConnectionImpl
+    // that carries the discovered view-id. The throwaway session is
+    // GC'd without dispose — the handle it wraps is now owned by the
+    // returned ViewConnectionImpl's own ViewSession, so there's no
+    // double-drop.
+    const session = result.val;
+    const meta = await session.metadata();
+    return new ViewConnectionImpl(live, session.__handle, meta.id);
   }
 
   async mountViewIdempotent(
