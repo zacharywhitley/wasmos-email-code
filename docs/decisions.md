@@ -85,3 +85,69 @@ Both sides compile to Wasm components at runtime; each side is instantiated in i
 
 - **`@wasmos/sdk` shape ([D-003](#d-003)) has to speak both sides.** UI-side components call other UI components (parent embeds child); UI-side components call capsule-side components (through `counter.wit`). Both crossings use the same async-first surface, but the SDK needs primitives that distinguish "invoke a peer UI component" from "invoke your capsule side."
 - **Registry lookup path.** When `<DataTable source="customers"/>` is imported, the toolchain resolves it as a Vela component directory, produces both Wasm artifacts, and generates JS bindings the app instantiates. Concrete registry mechanism is a Phase-2 concern; near-term "components import each other via filesystem path" is enough.
+
+---
+
+## D-003 — `@wasmos/sdk` API shape: WIT-generated typed clients + convenience root
+
+**Status:** accepted, 2026-08-03
+**Affects:** [vela-framework.md](./vela-framework.md), [wasmos-ecosystem-strategy.md](./wasmos-ecosystem-strategy.md)
+**Depends on:** [D-001](#d-001), [D-002](#d-002)
+
+### Decision
+
+The primary developer surface is **WIT-generated typed clients per component**. `@wasmos/sdk` provides boot + the primitives that generated clients use to reach the runtime. A convenience root object wraps generated clients for discoverability.
+
+**Public surface:**
+
+```javascript
+// The typed-client path — primary for real applications
+import { boot } from "@wasmos/sdk";
+import { Counter } from "@my-app/generated/counter.js";  // from counter.wit
+import { Db } from "@wasmos/generated/services/db.js";   // from wasmos:services/db
+
+await boot({ capsule: "auto" });
+const counter = await Counter.attach("counter-1");
+const cur = await counter.getValue();
+await counter.increment({ by: 3 });
+
+const db = await Db.attach();
+const rows = await db.query("select * from users");
+```
+
+**Convenience root** (for prototyping, exploration, discoverability):
+
+```javascript
+import { wasmos } from "@wasmos/sdk";
+await wasmos.boot({ capsule: "auto" });
+
+const counter = await wasmos.components.counter.attach("counter-1");
+const rows = await wasmos.services.db.query("select * from users");
+```
+
+`wasmos.components.<name>` is a dynamic proxy over `attach()` that surfaces registered component clients; `wasmos.services.<name>` is the same over WasmOS-provided service clients.
+
+### Closed alternatives
+
+- **Shape 1 (namespaced root as primary).** Rejected as primary because it makes the SDK grow unboundedly as components are added — every app's SDK becomes a mega-object. Kept as the convenience wrapper because discoverability matters.
+- **Shape 2 (flat `invoke(component, method, args)` primitives).** Rejected. Loses the WIT's type information at the JS boundary. Given D-002 makes WIT the single wire, throwing away its type shape at the API surface is self-inflicted. `invoke()` still exists inside the SDK as the primitive generated clients marshal onto, but it's not the public surface.
+
+### Consequences
+
+- **Every crossing is async.** UI→UI and UI→capsule both go through generated typed clients whose methods return Promises. Consistent with the async-first decision from [D-001](#d-001).
+- **Sync surfaces read from in-memory projections.** Reactive layers (Elena signals, React state) subscribe to typed streams on generated clients and expose sync reads over the resulting local projection. The stream mechanism (`subscribePatches` today, generic once the codec has TAG_STREAM) is the load-bearing piece — see [packages/browser/src/connection.ts:127](../packages/browser/src/connection.ts).
+- **Framework adapters become thin.** A React `useComponent(Counter, "counter-1")` hook wraps `Counter.attach()` plus a subscription. Vue's `useCounter()` composable does the same. Adapters don't reimplement the wire — they wrap the typed client.
+- **Generator extends `wit-js-bindgen`.** The `.attach()` factory + typed-methods pattern is a new codegen target on top of the existing wit-js-bindgen consumer role. Not a new toolchain.
+- **Package boundaries take their final shape.** `@wasmos/sdk` = boot + primitives + convenience root + reactive helpers. `@wasmos/generated/*` = generated service clients (db, session, files, actors, ...). `@my-app/generated/*` = generated per-application-component clients. `@wasmos/react`, `@wasmos/vue`, `@wasmos/svelte` = framework adapters (each wraps typed clients into the framework's idiom).
+
+### Consequences for what's already built
+
+- Today's `@wasmos/browser` (`WasmOSHandle` / `ViewConnection` / `mountView` / `callMethod`) is the raw-primitive layer that `@wasmos/sdk` will sit on top of. `Counter.attach()` internally calls `wasmos-browser`-style `mountView` + `callMethod`, wraps the handles into a typed client.
+- Today's `@wasmos/protocol` generates JS bindings from WIT already — that's the codegen path the new typed-client generator extends.
+- `@wasmos/dom-patcher` and `@wasmos/elena` stay unchanged in function; they get renamed/repositioned as framework adapters (`@wasmos/elena` = the first-party adapter) rather than "the framework."
+
+### Follows-from
+
+- **Reactive integration is D-004** (or later). How Elena signals / React `useState` bind to a component's exposed stream. Not blocking; can be designed once the typed-client generator ships its stream shape.
+- **Component lifecycle is D-005** (or later). When browser-side UI component instances get created and destroyed. Resolved by routing design.
+- **Instance identity is D-006** (or later). How `Counter.attach("counter-1")` maps an instance ID to a capsule-side instance. Session-scoped registry maintained by the capsule; SDK asks the capsule.
