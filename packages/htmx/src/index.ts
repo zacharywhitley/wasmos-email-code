@@ -28,8 +28,9 @@
 //     session directly. Returns a handle with a `dispose()` method.
 //
 // Per docs/wasmos-ecosystem-strategy.md: WasmOS is the platform,
-// React/Vue/Svelte/Angular/HTMX/Datastar are peer adapters over
-// @wasmos/sdk. See D-004 (Projection<T>) + D-005 (mountViewIdempotent).
+// React/Vue/Svelte/Angular/HTMX are peer adapters over @wasmos/sdk.
+// See D-004 (Projection<T>) + D-005 (mountViewIdempotent). D-007 records
+// why some frameworks (e.g. Datastar) get no adapter.
 
 import type { MountRequest, PayloadField, ViewParameter } from "@wasmos/protocol";
 import type { ViewConnection } from "@wasmos/sdk";

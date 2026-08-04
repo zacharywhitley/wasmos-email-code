@@ -98,31 +98,6 @@ importers:
         specifier: ^6.4.3
         version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)
 
-  examples/counter-datastar:
-    dependencies:
-      '@starfederation/datastar':
-        specifier: '>=1.0.0-beta || ^1.0.0'
-        version: 1.0.0-beta.11
-      '@tegmentum/wasmos-browser':
-        specifier: link:../../../wit-js-bindgen/examples/wasmos-browser
-        version: link:../../../wit-js-bindgen/examples/wasmos-browser
-      '@wasmos/datastar':
-        specifier: workspace:*
-        version: link:../../packages/datastar
-      '@wasmos/dom-patcher':
-        specifier: workspace:*
-        version: link:../../packages/dom-patcher
-      '@wasmos/elena':
-        specifier: workspace:*
-        version: link:../../packages/elena
-      '@wasmos/sdk':
-        specifier: workspace:*
-        version: link:../../packages/sdk
-    devDependencies:
-      vite:
-        specifier: ^6.4.3
-        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)
-
   examples/counter-elena:
     dependencies:
       '@elenajs/core':
@@ -336,24 +311,6 @@ importers:
         version: link:../sdk
 
   packages/codec: {}
-
-  packages/datastar:
-    dependencies:
-      '@starfederation/datastar':
-        specifier: '>=1.0.0-beta || ^1.0.0'
-        version: 1.0.0-beta.11
-      '@wasmos/dom-patcher':
-        specifier: workspace:*
-        version: link:../dom-patcher
-      '@wasmos/elena':
-        specifier: workspace:*
-        version: link:../elena
-      '@wasmos/protocol':
-        specifier: workspace:*
-        version: link:../protocol
-      '@wasmos/sdk':
-        specifier: workspace:*
-        version: link:../sdk
 
   packages/dom-patcher:
     dependencies:
@@ -1593,10 +1550,6 @@ packages:
     resolution: {integrity: sha512-zD6NdeWEByGE9QF9vCrlJ5YQB4oq9q91kPZS37Jwj5hOkvR1lTBSpsKhKDw4IJtbQ35LsTS1HD9DZYGKIshU1Q==}
     cpu: [x64]
     os: [win32]
-
-  '@starfederation/datastar@1.0.0-beta.11':
-    resolution: {integrity: sha512-62TtP/Rm8HVnWxZm1rqhZo+0F57V7A6bKE0FMFMP+1ZeRoDd3lBqYUEdcbSPtIYf9fjoPEUd4TU3bgWS0CGy9w==}
-    deprecated: Package no longer supported. Contact Support at https://www.npmjs.com/support for more info.
 
   '@sveltejs/acorn-typescript@1.0.11':
     resolution: {integrity: sha512-LFuZUkjJ9iF7JZye/aG5XM0SFcQ5VyL0oVX4WJ9dc0Va3R3s0OauX1BESVCb+YN/ol8TAfqGDDAQsTG627Y5kw==}
@@ -3303,8 +3256,6 @@ snapshots:
 
   '@rollup/rollup-win32-x64-msvc@4.62.4':
     optional: true
-
-  '@starfederation/datastar@1.0.0-beta.11': {}
 
   '@sveltejs/acorn-typescript@1.0.11(acorn@8.18.0)':
     dependencies:

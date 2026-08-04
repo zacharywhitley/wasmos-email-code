@@ -305,15 +305,15 @@ Semantics:
 
 ---
 
-## D-007 — Framework adapter fit tiers: clean / partial / shim
+## D-007 — Framework adapter fit tiers: clean / contested / shim
 
-**Status:** accepted, 2026-08-04
-**Affects:** [wasmos-ecosystem-strategy.md](./wasmos-ecosystem-strategy.md), [vela-framework.md](./vela-framework.md), [packages/angular/](../packages/angular/), [packages/htmx/](../packages/htmx/), [packages/datastar/](../packages/datastar/)
+**Status:** accepted, 2026-08-04 (revised 2026-08-04 — Datastar removed; Tier 2 reframed as "not shipped")
+**Affects:** [wasmos-ecosystem-strategy.md](./wasmos-ecosystem-strategy.md), [vela-framework.md](./vela-framework.md), [packages/angular/](../packages/angular/), [packages/htmx/](../packages/htmx/)
 **Depends on:** [D-003](#d-003), [D-004](#d-004)
 
 ### Decision
 
-Peer-framework adapters over `@wasmos/sdk` sort into **three fit tiers** based on how cleanly the framework's reactive primitive and DOM-ownership model map onto `Projection<T>` + `DomPatcher`. The tier is a property of the framework, not a quality bar on the adapter — a shim-tier adapter is expected to ship, it just ships as a shim honestly labelled.
+Peer-framework adapters over `@wasmos/sdk` sort into **three fit tiers** based on how cleanly the framework's reactive primitive and DOM-ownership model map onto `Projection<T>` + `DomPatcher`. The tier is a property of the framework, not a quality bar on the adapter. Tiers 1 and 3 ship; Tier 2 does not — a framework that lands there gets no adapter, and the reason gets recorded so consumers understand the mismatch.
 
 **Tier 1 — Clean fit.** React, Vue, Svelte, Elena, Angular.
 - Framework's reactive primitive maps 1:1 onto `Projection<T>`: `useSyncExternalStore` (React), `customRef` (Vue), `Readable` (Svelte), Elena signal, Angular `signal()`.
@@ -321,40 +321,41 @@ Peer-framework adapters over `@wasmos/sdk` sort into **three fit tiers** based o
 - Adapter is thin: `useProjection(view)` / `projectionSignal(view)` / `projectionAsStore(view)` — a handful of lines each.
 - The generic pattern from [D-004](#d-004) works verbatim; the only per-framework bit is the reactivity-primitive constructor.
 
-**Tier 2 — Partial fit.** Datastar (today's canonical example).
-- Reactive primitive still maps well onto `Projection<T>` — Datastar signals are structurally close to what D-004 prescribes, `projectionToSignal(p, { signal? })` bridges cleanly.
-- **But** the framework's DOM binders (`data-text`, `data-bind`, `data-on-*`) expect to own the template that `DomPatcher` already owns. The mount root is contested.
-- Ship a bridge + document the conflict explicitly. Consumers keep `DomPatcher` authoritative over the wasmos-owned subtree, and use Datastar's binders on **sibling** elements to track side-channel state.
-- No attempt to force the framework's binders onto patcher-owned nodes; that path is a compatibility trap.
+**Tier 2 — Contested fit; NOT SHIPPED.** *No current occupants.* Datastar was evaluated here and dropped.
+- The failure mode: framework's reactive primitive maps well onto `Projection<T>` (Datastar signals are structurally close to what D-004 prescribes) **but** its DOM binders (`data-text`, `data-bind`, `data-on-*`) expect to own the template that `DomPatcher` already owns.
+- The mount root is contested. Any adapter must either (a) cede DOM authority to the framework's binders — at which point wasmos is a state backend, not a UI substrate, and DomPatcher is bypassed entirely — or (b) confine the framework to sibling elements outside the patched subtree, at which point consumers get none of the declarative binders they picked the framework for.
+- Neither compromise is honest. Ship no adapter; a future framework that lands here gets the same answer until either the framework grows a mount-region opt-out or we decide to expose a signal-source mode as a separate substrate strategy (not an adapter).
+- **Datastar specifically:** shipped in `eea37b8` as a partial-fit adapter, evaluated, and removed. The declarative binders on the mount root are the reason consumers pick Datastar; a "siblings only" workaround cedes that. See the removal commit for the write-off.
 
 **Tier 3 — Shim fit.** HTMX (today's canonical example).
-- No shared reactive primitive: HTMX's model is "server sends HTML fragments over HTTP on user event," which doesn't map onto a client-side projection stream at all.
+- No shared reactive primitive: HTMX's model is "server sends HTML fragments over HTTP on user event," which doesn't map onto a client-side projection stream at all — and therefore doesn't contest the mount subtree either.
 - Ship a **pragmatic** extension (`hx-ext="wasmos"` + `hx-wasmos-component/projection/param:*/command/arg:*`) that reuses HTMX's declarative attribute ergonomics, plus an imperative `mountWasmosView(root, config)` escape hatch. The transport is `@wasmos/sdk`, not HTTP — `DomPatcher` owns the subtree, HTMX contributes attribute vocabulary and event delegation.
 - Do **not** attempt to translate `hx-get` → `UiCommand`. That would force HTMX consumers to author WIT components instead of server routes, defeating the reason they picked HTMX. A partial impedance-match adapter is honest; a fake first-class adapter is not.
+- Why Tier 3 ships and Tier 2 doesn't: HTMX's substrate is orthogonal to ours, so there's no compromise — its shim contributes vocabulary without displacing anything. A Tier-2 framework's substrate overlaps ours, which is precisely why every integration path requires giving something up.
 
 ### Closed alternatives
 
-- **Uniform "first-class adapter" bar.** Rejected. Ship the framework-native surface consumers already expect, or refuse to ship. In practice this means either (a) refusing HTMX and Datastar entirely — cedes the "one substrate drives any adapter" claim from [wasmos-ecosystem-strategy.md](./wasmos-ecosystem-strategy.md) for two of the most-asked ecosystems, or (b) building a full translation layer for each — significant work whose consumers would then have to unlearn their framework's usual idioms. Neither is worth it.
-- **Only ship where the fit is clean; skip HTMX / Datastar.** Rejected. Consumers arrive with existing framework choices; a "your framework isn't good enough" answer is worse than a shim that says "the fit is partial, here's the workaround, use it if that fits." The strategy doc's "one substrate drives any adapter" is a stronger claim if the taxonomy admits partial fits than if it silently drops them.
-- **Publish the taxonomy in a strategy doc rather than as a decision.** Rejected as the wrong home. The rule "audit fit before promising deep integration" is a design constraint on future adapters — same shape as D-004's "reactive integration lives in one place" — and belongs where PRs go for existing patterns. Strategy docs describe direction; decisions bind future work.
+- **Uniform "first-class adapter" bar.** Rejected. Ship the framework-native surface consumers already expect, or refuse to ship. Building a full translation layer for every framework is significant work whose consumers would then have to unlearn their framework's usual idioms.
+- **Ship contested-tier adapters anyway with the workaround documented.** *Previously the accepted position, now rejected.* Shipped and validated with Datastar; the "siblings-only" workaround turned out to cede exactly the ergonomic that motivates picking that framework. Consumers who read the README and used the adapter got a lesser Datastar than they'd get standalone; consumers who didn't read it hit the mount-root contest silently. Both failure modes are worse than "no adapter, here's why."
+- **Publish the taxonomy in a strategy doc rather than as a decision.** Rejected as the wrong home. The rule "audit fit before promising deep integration" is a design constraint on future adapters — same shape as D-004's "reactive integration lives in one place" — and belongs where PRs go for existing patterns.
 
 ### Consequences
 
-- **Fit-tier audit is required before any new adapter lands.** Two questions, in order: (1) does the framework's reactive primitive map onto `Projection<T>` without adapter-side pumping? (2) does the framework compete with `DomPatcher` for the mount subtree? First "no" → Tier 2; both "no" → Tier 3; both "yes" → Tier 1. The answer determines the adapter's shape *and* what the README must say about it. Skipping the audit and shipping a "first-class" wrapper over a Tier-3 framework is the failure mode this decision prevents.
-- **Partial- and shim-tier packages MUST document their tier in the package `README.md`.** The tier, the specific conflict, and the workaround pattern (Datastar: siblings only; HTMX: no `hx-get` translation, use `hx-wasmos-*`) are load-bearing information — consumers who miss them build against a false premise and get bitten by the impedance-match at the boundary. Clean-fit packages MAY document the tier for symmetry but are not required to; the load-bearing part is naming the wart, and clean fits don't have one.
-- **No public API changes.** This decision is a taxonomy over adapters that already shipped in `eea37b8`. `Projection<T>` and `DomPatcher` are unchanged; `@wasmos/sdk`'s surface is unchanged. Future adapters get their shape from their tier; the substrate under them is the same.
-- **The strategy claim "one substrate drives any adapter" gains a caveat, not a retraction.** [wasmos-ecosystem-strategy.md](./wasmos-ecosystem-strategy.md) still holds: every adapter — Tier 1, 2, or 3 — consumes the same `@wasmos/sdk` primitives. What varies is how far the framework meets the substrate. The claim was never "every framework maps identically"; D-007 makes the actual shape explicit.
-- **Angular wart: JIT-at-runtime.** `@wasmos/angular` ships plain tsc-compiled decorator metadata rather than ng-packagr AOT output, so consumers must `import "@angular/compiler";` in their `main.ts` for Angular to instantiate any `@Injectable` from the shipped bytes. This is a build-pipeline shortcut, not a design choice — Angular is a clean Tier-1 fit at the adapter level. Documented inline in [examples/counter-angular/src/main.ts](../examples/counter-angular/src/main.ts) and required in [packages/angular/README.md](../packages/angular/README.md). Revisiting the AOT pass is a future package-build concern, not a decision-level one.
+- **Fit-tier audit is required before any new adapter lands.** Two questions, in order: (1) does the framework's reactive primitive map onto `Projection<T>` without adapter-side pumping? (2) does the framework compete with `DomPatcher` for the mount subtree? Both "yes" → Tier 1, ship. First "yes" + second "yes" → Tier 2, do not ship. First "no" → Tier 3, ship as a shim. The tier determines whether an adapter exists at all and, if so, what shape it takes.
+- **Shim-tier packages MUST document their tier in the package `README.md`.** The tier, the substrate-level reason for the shim shape, and the workaround pattern (HTMX: no `hx-get` translation, use `hx-wasmos-*`) are load-bearing — consumers who miss them build against a false premise. Clean-fit packages MAY document the tier for symmetry but are not required to.
+- **No public API changes.** `Projection<T>` and `DomPatcher` are unchanged; `@wasmos/sdk`'s surface is unchanged. Future adapters get their shape from their tier; the substrate under them is the same.
+- **Strategy claim narrowed, not retracted.** [wasmos-ecosystem-strategy.md](./wasmos-ecosystem-strategy.md)'s "one substrate drives any adapter" holds for frameworks that don't contest the mount subtree. Frameworks that do contest it aren't served by an adapter at all — the substrate is available directly through `@wasmos/sdk` for consumers who want to hand-roll an integration, but no first-party wrapper ships.
+- **Angular wart: JIT-at-runtime.** `@wasmos/angular` ships plain tsc-compiled decorator metadata rather than ng-packagr AOT output, so consumers must `import "@angular/compiler";` in their `main.ts` for Angular to instantiate any `@Injectable` from the shipped bytes. This is a build-pipeline shortcut, not a design choice — Angular is a clean Tier-1 fit at the adapter level.
 
 ### Consequences for what's already built
 
 - [packages/react/src/index.tsx](../packages/react/src/index.tsx), [packages/vue/src/index.ts](../packages/vue/src/index.ts), [packages/svelte/src/index.ts](../packages/svelte/src/index.ts), [packages/elena/src/index.ts](../packages/elena/src/index.ts), [packages/angular/src/index.ts](../packages/angular/src/index.ts) — Tier 1. Nothing to change; the thin wrapper shape is exactly what the tier prescribes.
-- [packages/datastar/src/index.ts](../packages/datastar/src/index.ts) — Tier 2. The SCOPE / FIT block at the top of the file already names the conflict and prescribes the workaround; the new `packages/datastar/README.md` restates it for consumers who don't read source.
-- [packages/htmx/src/index.ts](../packages/htmx/src/index.ts) — Tier 3. The SCOPE / FIT block already spells out why `hx-get → UiCommand` was rejected; the new `packages/htmx/README.md` restates it and links here.
-- [examples/counter-angular/src/main.ts](../examples/counter-angular/src/main.ts) — the `import "@angular/compiler";` comment stays; `packages/angular/README.md` now documents it as a known wart.
+- `packages/datastar/` — **removed.** Shipped as Tier 2 in `eea37b8`, evaluated against the fit-tier audit, and dropped in the revision commit. The removal is the follow-through on this decision's "Tier 2 does not ship" rule.
+- [packages/htmx/src/index.ts](../packages/htmx/src/index.ts) — Tier 3. The SCOPE / FIT block already spells out why `hx-get → UiCommand` was rejected; [packages/htmx/README.md](../packages/htmx/README.md) restates it and links here.
+- [examples/counter-angular/src/main.ts](../examples/counter-angular/src/main.ts) — the `import "@angular/compiler";` comment stays; `packages/angular/README.md` documents it as a known wart.
 
 ### Follows-from
 
 - **Adapter-shape reviews reference this decision.** A PR that adds `@wasmos/<framework>` is expected to state its tier in the PR description; reviewers check the tier against the two audit questions before accepting.
-- **Tier upgrades are possible.** An adapter that ships as Tier 2/3 can graduate to Tier 1 later if the framework itself gains a compatible reactive primitive or the adapter finds a non-contested integration point. The tier is a snapshot of today's fit, not a permanent judgment.
-- **Documentation lives in the package, not the decision doc.** Future partial-/shim-tier adapters add their own `README.md` referencing D-007; this file doesn't grow a per-adapter section for each new one.
+- **Tier upgrades and demotions are possible.** A Tier-3 adapter can graduate to Tier 1 if the framework grows a compatible reactive primitive. A Tier-1 adapter can be demoted to Tier 2 (and dropped) if the framework's DOM model changes to contest the mount subtree. Datastar's own history — Tier 2 shipped, Tier 2 dropped — is the template for how a reevaluation flows.
+- **Documentation lives in the package, not the decision doc.** Future shim-tier adapters add their own `README.md` referencing D-007; this file doesn't grow a per-adapter section for each new one.

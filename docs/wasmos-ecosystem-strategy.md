@@ -56,7 +56,7 @@ This is analogous to choosing SwiftUI on Apple platforms or ASP.NET on .NET.
 
 ### Existing frameworks remain first-class citizens.
 
-React, Vue, Svelte, Angular, HTMX, Datastar, Web Components, and future frameworks should all be able to consume WasmOS capabilities.
+React, Vue, Svelte, Angular, HTMX, Web Components, and future frameworks whose DOM model doesn't contest the mount subtree should all be able to consume WasmOS capabilities. Frameworks that DO contest it (Datastar, evaluated and dropped — see [D-007](./decisions.md#d-007--framework-adapter-fit-tiers-clean--contested--shim)) get no first-party adapter; the substrate remains available via `@wasmos/sdk` for consumers who want to hand-roll an integration.
 
 The message is intentionally simple:
 

@@ -1,10 +1,10 @@
 # @wasmos/htmx
 
-HTMX adapter for WasmOS. Peer to `@wasmos/react`, `@wasmos/vue`, `@wasmos/svelte`, `@wasmos/angular`, `@wasmos/datastar`, `@wasmos/elena`. Same substrate (`@wasmos/sdk` primitives, `@wasmos/dom-patcher` patch pump, `subscribePatches` stream); HTMX contributes attribute vocabulary and event delegation.
+HTMX adapter for WasmOS. Peer to `@wasmos/react`, `@wasmos/vue`, `@wasmos/svelte`, `@wasmos/angular`, `@wasmos/elena`. Same substrate (`@wasmos/sdk` primitives, `@wasmos/dom-patcher` patch pump, `subscribePatches` stream); HTMX contributes attribute vocabulary and event delegation.
 
 ## Fit tier
 
-**Tier 3 — Shim fit** (per [D-007](../../docs/decisions.md#d-007--framework-adapter-fit-tiers-clean--partial--shim)).
+**Tier 3 — Shim fit** (per [D-007](../../docs/decisions.md#d-007--framework-adapter-fit-tiers-clean--contested--shim)).
 
 HTMX's model is "server sends HTML fragments over HTTP on user event." WasmOS's model is "guest sends a patch stream over a subscription, driven by `UiCommand`s." These aren't the same primitive — there's no shared reactive substrate to bridge. This adapter is a pragmatic shim: HTMX's declarative attribute ergonomics survive, the transport swaps HTTP for `@wasmos/sdk`, and `DomPatcher` remains authoritative over the wasmos-owned subtree.
 
