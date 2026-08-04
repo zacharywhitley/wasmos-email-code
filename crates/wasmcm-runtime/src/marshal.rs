@@ -4304,6 +4304,25 @@ pub(crate) fn load_value_at_dyn(
             let handle = resources.adopt_wire_handle(id, raw)?;
             Ok(ComponentValue::Borrow(handle))
         }
+        // Path B (M12d follow-up): stream/future handle stored as a
+        // single-slot i32 in memory. No resource-table adoption;
+        // the handle indexes StreamTable/FutureTable directly.
+        // Used by the async-lift return path when a WIT method
+        // returns `stream<T>` / `future<T>`.
+        DefValType::Stream(_) => {
+            let bytes = engine
+                .memory_read(memory, u64::from(offset), 4)
+                .map_err(RuntimeError::Engine)?;
+            let raw = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            Ok(ComponentValue::Stream(raw))
+        }
+        DefValType::Future(_) => {
+            let bytes = engine
+                .memory_read(memory, u64::from(offset), 4)
+                .map_err(RuntimeError::Engine)?;
+            let raw = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            Ok(ComponentValue::Future(raw))
+        }
         other => Err(RuntimeError::Unsupported(format!(
             "memory-mode load_value_at_dyn: unsupported shape {}",
             def_kind_str(other)
@@ -5254,6 +5273,17 @@ pub(crate) fn lift_flat_component_value_memfull(
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
             let handle = resources.adopt_wire_handle(id, raw)?;
             Ok(ComponentValue::Borrow(handle))
+        }
+        // Path B: stream/future handles ride the same single-slot i32
+        // wire in memfull lift too. Handle indexes StreamTable/
+        // FutureTable directly, no resource-table adoption.
+        DefValType::Stream(_) => {
+            let raw = handle_slot_i32(slice)?;
+            Ok(ComponentValue::Stream(raw))
+        }
+        DefValType::Future(_) => {
+            let raw = handle_slot_i32(slice)?;
+            Ok(ComponentValue::Future(raw))
         }
         other => Err(RuntimeError::Unsupported(format!(
             "memory-mode lift: unsupported shape {}",
