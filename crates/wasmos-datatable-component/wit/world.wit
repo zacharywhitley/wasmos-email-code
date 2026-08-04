@@ -1,0 +1,20 @@
+package elena-wasm:datatable-worlds@0.1.0;
+
+/// World the data-table component implements. Exports both surfaces
+/// the strategy doc's `<DataTable source="customers"/>` pitch needs:
+///
+///   * `wasmos:data-table/data-table` — the domain query interface
+///     (rows, column-schema, sort-by, add-filter). Callers ask for
+///     data; the capsule decides what to return.
+///
+///   * `wasmos:ui/reactive-view` — the rendered surface the browser
+///     example drives via `mount` / `snapshot` / `subscribe-patches`.
+///     Sort/filter commands issued through `command` mutate the same
+///     underlying state visible from the data-table interface.
+///
+/// One component, both interfaces, shared state — that's the
+/// concrete form of "capsule owns activity."
+world datatable {
+    export wasmos:ui/reactive-view@0.1.0;
+    export wasmos:data-table/data-table@0.1.0;
+}

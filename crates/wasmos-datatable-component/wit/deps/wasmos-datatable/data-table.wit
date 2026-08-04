@@ -1,0 +1,83 @@
+package wasmos:data-table@0.1.0;
+
+/// A tabular dataset the capsule owns end-to-end.
+///
+/// The strategy doc's `<DataTable source="customers"/>` pitch is that
+/// query, sort, filter, cache, and permissions all live inside one
+/// component — no REST layer, no client-side state machine wiring, no
+/// pagination round-trips a frontend has to orchestrate. This
+/// interface is the wire that expresses that pitch: callers ask for
+/// rows, the capsule decides what to return.
+///
+/// The demo implementation (`wasmos-datatable-component`) also
+/// exports `wasmos:ui/reactive-view` — sort/filter commands from the
+/// browser side flow through the reactive-view `command` surface and
+/// mutate the same underlying state visible via `rows` here. Keeping
+/// both interfaces on one component is the tangible form of "the
+/// component owns query AND rendering."
+interface data-table {
+    /// Direction for `sort-by`.
+    variant sort-dir {
+        ascending,
+        descending,
+    }
+
+    /// One cell's typed value. Rendering-neutral — the reactive-view
+    /// side turns these into strings for the DOM; a native adapter
+    /// would keep them typed.
+    variant cell-value {
+        text(string),
+        integer(s64),
+        number(f64),
+    }
+
+    /// One column in the dataset. `key` is the sort key AND the
+    /// filter target; `label` is the display heading.
+    record column {
+        key:   string,
+        label: string,
+    }
+
+    /// One row. `cells` is positionally aligned with the list
+    /// returned by `column-schema()`.
+    record row {
+        id:    string,
+        cells: list<cell-value>,
+    }
+
+    /// One active filter. Single column, exact string match — the
+    /// demo is about the boundary, not the query engine.
+    record filter {
+        column: string,
+        value:  string,
+    }
+
+    /// Columns in display order. Stable across a session.
+    column-schema: func() -> list<column>;
+
+    /// Row count after filters (pre-pagination).
+    row-count: func() -> u32;
+
+    /// Fetch a slice of the current view (post filter + sort). Out-
+    /// of-range slices return the empty list, not an error.
+    rows: func(offset: u32, limit: u32) -> list<row>;
+
+    /// Currently-applied sort, if any.
+    current-sort: func() -> option<tuple<string, sort-dir>>;
+
+    /// Filters currently narrowing the view. Empty means no filter.
+    current-filters: func() -> list<filter>;
+
+    /// Sort by column key. Silently no-ops if `column` doesn't match
+    /// any known column key.
+    sort-by: func(column: string, dir: sort-dir);
+
+    /// Drop any sort — restore natural ordering.
+    clear-sort: func();
+
+    /// Add one filter. Multiple filters compose with AND.
+    add-filter: func(f: filter);
+
+    /// Drop every filter.
+    clear-filters: func();
+}

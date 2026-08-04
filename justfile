@@ -116,8 +116,29 @@ example-counter-svelte: build-counter
 example-counter-multi-view: build-counter
     cd examples/counter-multi-view && pnpm start
 
-# Playwright browser matrix — depends on both example builds so all
-# specs' dev servers have components to serve. First run needs
-# `pnpm --dir tests/browser exec playwright install chromium` once.
-test-browser: build-counter build-terminal
+# Build the data-table guest wasm component (mirrors build-counter /
+# build-terminal). Exposes both `wasmos:ui/reactive-view` and
+# `wasmos:data-table/data-table`; drives the strategy doc's
+# `<DataTable source="customers"/>` demo.
+build-datatable:
+    cargo build -p wasmos-datatable-component --target wasm32-unknown-unknown --release
+    @command -v wasm-tools >/dev/null 2>&1 || { \
+        echo "error: wasm-tools not on PATH; install from https://github.com/bytecodealliance/wasm-tools" >&2; \
+        exit 1; \
+    }
+    wasm-tools component new \
+        target/wasm32-unknown-unknown/release/wasmos_datatable_component.wasm \
+        -o target/wasm32-unknown-unknown/release/datatable.component.wasm
+
+# One-command spin-up for the data-table demo: builds the wasm
+# component, then launches the Vite dev server on
+# http://127.0.0.1:5184.
+example-data-table: build-datatable
+    cd examples/data-table && pnpm start
+
+# Playwright browser matrix — depends on every example's component
+# build so all specs' dev servers have components to serve. First
+# run needs `pnpm --dir tests/browser exec playwright install
+# chromium` once.
+test-browser: build-counter build-terminal build-datatable
     cd tests/browser && pnpm test
