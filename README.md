@@ -104,14 +104,21 @@ exported `wasi:filesystem`, and durability via `fsync`. Other subcommands:
 
 ### Real S3 (MinIO)
 
+Under colima (macOS): `docker` lives in `/opt/homebrew/opt/docker/bin/` and the
+socket is `unix:///Users/$USER/.colima/default/docker.sock`. Either add both to
+your shell rc, or prefix the run:
+
 ```sh
-docker run -d --name minio -p 9000:9000 \
+export PATH=/opt/homebrew/opt/docker/bin:$PATH
+export DOCKER_HOST=unix:///Users/$USER/.colima/default/docker.sock
+
+docker run -d --name minio -p 9002:9000 \
   -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
   minio/minio server /data
 AWS_ACCESS_KEY_ID=minioadmin AWS_SECRET_ACCESS_KEY=minioadmin \
-  aws --endpoint-url http://localhost:9000 s3api create-bucket --bucket zerofs
+  aws --endpoint-url http://localhost:9002 s3api create-bucket --bucket zerofs
 
-ZEROFS_S3_BUCKET=zerofs ZEROFS_S3_ENDPOINT=http://localhost:9000 \
+ZEROFS_S3_BUCKET=zerofs ZEROFS_S3_ENDPOINT=http://localhost:9002 \
 ZEROFS_S3_REGION=us-east-1 AWS_ACCESS_KEY_ID=minioadmin \
 AWS_SECRET_ACCESS_KEY=minioadmin \
   cargo run --bin zerofs -- demo
@@ -119,6 +126,18 @@ AWS_SECRET_ACCESS_KEY=minioadmin \
 Run it repeatedly — the persisted run-counter climbs across fresh processes,
 proving durability to S3. The bucket ends up holding slatedb's manifests/WAL/
 compaction objects and ZeroFS's encrypted segments.
+
+Swap `demo` for `bench` to see batch-surface metrics against real S3
+(WAL frontier probe on DB open collapses `ROUND_SIZE=8` HEADs into 1 WIT hop;
+the RMW-BATCH probe reports one batch WIT call carrying 2 sub-ops).
+
+### Simulated S3 latency without a container
+
+For quick batch-surface work without spinning up MinIO, set
+`ZEROFS_SIM_LATENCY_MS=<N>` to wrap the chosen backend in
+`object_store::throttle::ThrottledStore` (real `tokio::time::sleep` before
+each op). Under this shim `join_all` sub-futures interleave exactly as they
+do on S3, so `max-in-flight` reflects the true batch size.
 
 ### A `std::fs` program backed by ZeroFS
 
