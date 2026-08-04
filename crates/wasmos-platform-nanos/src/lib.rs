@@ -86,12 +86,14 @@
 // sibling `wasmos-security`).
 extern crate alloc;
 
+pub mod capability;
 pub mod security;
 pub mod syscall;
 
-// The two headline types callers touch directly. Re-exported at the
-// crate root so downstream code can write `wasmos_platform_nanos::NanosTpmStatus`
-// instead of chasing the two modules.
+// The headline types callers touch directly. Re-exported at the crate
+// root so downstream code can write `wasmos_platform_nanos::NanosTpmStatus`
+// instead of chasing the individual modules.
+pub use capability::{probe_manufacturer, TpmCapabilityError};
 pub use security::{discover_providers, NanosSecurityProbe};
 pub use syscall::{NanosTpmStatus, TpmSyscallError};
 

@@ -34,24 +34,24 @@
 //!
 //! ## Provenance discrimination
 //!
-//! Phase N3 leans on the kernel-reported
-//! [`crate::syscall::DiscoverySource`] as a coarse proxy for
-//! provenance until the TPM-command path is wired end to end and the
-//! probe can issue a `TPM_GetCapability(TPM_PT_MANUFACTURER)` for a
-//! definitive vendor tag:
+//! Phase N3 uses two signals to classify each row:
 //!
-//! * `QemuFixed` (kernel fell back to the fixed `0xfed40000` MMIO
-//!   region because no ACPI TPM2 table was present) → the deployment
-//!   is unambiguously the swtpm-under-QEMU dev stack, so the row's
-//!   provenance is demoted to [`ProviderProvenance::SoftwareFallback`].
-//! * Any other discovery source (`Acpi`, `Platform`, `Manifest`) could
-//!   still be swtpm-under-QEMU with an emulated ACPI TPM2 table OR real
-//!   hardware. Phase N3 conservatively stamps
-//!   [`ProviderProvenance::SoftwareFallback`] in that case too — better
-//!   to under-rank a real TPM until we can identify it than to falsely
-//!   claim hardware backing on a swtpm dev node. The follow-up captured
-//!   inside [`provenance_for`] hooks the definitive discriminator once
-//!   the `TPM_GetCapability` path lands.
+//! * The kernel-reported [`crate::syscall::DiscoverySource`] — a
+//!   `QemuFixed` fallback is unambiguously the swtpm-under-QEMU dev
+//!   stack (only that stack ever exposes the fixed `0xfed40000` MMIO
+//!   region without an ACPI TPM2 table).
+//! * The vendor tag read via
+//!   `TPM_GetCapability(TPM_PT_MANUFACTURER)` — see
+//!   [`crate::capability`]. `"SW"` / `"IBM"` identify swtpm; any other
+//!   tag (`"STM"`, `"IFX"`, `"NTC"`, …) identifies real hardware.
+//!
+//! [`provenance_for`] combines the two:
+//!
+//! * `QemuFixed` OR manufacturer matches a known-swtpm prefix →
+//!   [`ProviderProvenance::SoftwareFallback`].
+//! * Otherwise (real vendor tag on a discovered source, OR unknown
+//!   manufacturer where we trust the discovery source) →
+//!   [`ProviderProvenance::HardwareBacked`].
 //!
 //! Trust properties do NOT change with provenance — swtpm still exposes
 //! non-extractable-key + attestation semantics end to end through the
@@ -65,12 +65,14 @@
 //! [`NanosSecurityProbe::probe`] entry point wires it to the real
 //! `tpm_status()`.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 use wasmos_capability::{
     CapabilityId, Provider, ProviderId, ProviderProvenance, ProviderTrust, TrustProperty,
 };
 use wasmos_security::caps;
 
+use crate::capability;
 use crate::syscall::{self, DiscoverySource, NanosTpmStatus, TpmSyscallError};
 
 /// Stable provider id for the Nanos-CRB row — the new entry ADR-0019
@@ -90,11 +92,13 @@ pub const PROVIDER_VERSION: &str = "nanos-crb-abi-v1";
 pub mod config_keys {
     /// `crb` / `tis` / `unknown-N` — the transport backing the TPM.
     pub const INTERFACE: &str = "interface";
-    /// Vendor tag for the TPM chip. Stamped as `"unknown"` in Phase N3
-    /// — the kernel status snapshot no longer carries a manufacturer
-    /// field, and the definitive vendor read (via
-    /// `TPM_GetCapability(TPM_PT_MANUFACTURER)`) waits on the TPM
-    /// command path landing. Follow-up tracked as ADR-0019 Phase N4.
+    /// Vendor tag for the TPM chip, read via
+    /// `TPM_GetCapability(TPM_PT_MANUFACTURER)` at probe time and
+    /// normalised through [`crate::capability::parse_manufacturer_response`].
+    /// Known values include `"SW"` / `"IBM"` (swtpm variants), `"STM"`
+    /// (STMicro), `"IFX"` (Infineon), `"NTC"` (Nuvoton). Callers that
+    /// fail to read a tag stamp [`super::MANUFACTURER_UNKNOWN`] here
+    /// rather than dropping the row.
     pub const MANUFACTURER: &str = "manufacturer";
     /// Kernel-reported discovery source, decoded from
     /// [`crate::syscall::DiscoverySource`]:
@@ -109,12 +113,21 @@ pub mod config_keys {
     pub const TIER: &str = "tier";
 }
 
-/// Placeholder value stamped into the `manufacturer` configuration bag
-/// entry. Phase N3 has no reliable manufacturer readout — the kernel
-/// snapshot dropped the field and the definitive `TPM_GetCapability`
-/// path is not wired yet — so the operator-visible tag stays honest:
-/// `"unknown"` rather than a fabricated vendor string.
+/// Fallback value stamped into the `manufacturer` configuration bag
+/// entry when the [`capability::probe_manufacturer`] read fails
+/// (transport error, unexpected TPM_RC, malformed response). Keeping
+/// the row with `"unknown"` — rather than dropping it — preserves the
+/// operator's ability to see the CRB device exists even when the
+/// vendor read failed.
 pub const MANUFACTURER_UNKNOWN: &str = "unknown";
+
+/// Manufacturer prefixes recognised as software-TPM (swtpm-family).
+/// A trimmed-case-insensitive prefix match against this set demotes a
+/// row's provenance to [`ProviderProvenance::SoftwareFallback`] even
+/// when the discovery source (ACPI/Platform/Manifest) would otherwise
+/// suggest hardware. Kept public so downstream tooling can share the
+/// exact identification rule.
+pub const SWTPM_MANUFACTURER_TAGS: &[&str] = &["SW", "IBM"];
 
 /// The Nanos-CRB `SecurityProbe`.
 ///
@@ -150,12 +163,25 @@ impl NanosSecurityProbe {
     ///
     /// * Ready + recognisable status → one row per capability listed
     ///   in [`nanos_crb_capabilities`], all carrying the same
-    ///   `citadel-tpm2-nanos-crb` id.
+    ///   `citadel-tpm2-nanos-crb` id. The vendor tag stamped into each
+    ///   row's `manufacturer` configuration entry comes from a
+    ///   [`capability::probe_manufacturer`] round-trip; a failed vendor
+    ///   read falls back to [`MANUFACTURER_UNKNOWN`] but does NOT drop
+    ///   the row.
     /// * Anything else → empty vector; the caller's resolver falls
     ///   through to the sibling `crypto.*` rows.
     #[must_use]
     pub fn probe(&self) -> Vec<Provider> {
-        probe_from_status(syscall::tpm_status())
+        let status = syscall::tpm_status();
+        // Only probe the manufacturer when the status snapshot already
+        // said "Ready" — otherwise the row set will be empty and the
+        // vendor read would just add wall-clock cost.
+        let manufacturer = match &status {
+            Ok(s) if s.state.is_ready() => capability::probe_manufacturer()
+                .unwrap_or_else(|_| String::from(MANUFACTURER_UNKNOWN)),
+            _ => String::from(MANUFACTURER_UNKNOWN),
+        };
+        probe_from_status(status, &manufacturer)
     }
 }
 
@@ -195,46 +221,42 @@ pub fn nanos_crb_trust() -> ProviderTrust {
         .with(TrustProperty::Persistent)
 }
 
-/// Discovery-source → provenance discriminator per
+/// Discovery-source + manufacturer → provenance discriminator per
 /// `docs/design/nanos-tpm-crb-transport.md` §6.
 ///
-/// Phase N3 uses the kernel's discovery-source tag as a coarse proxy
-/// for provenance. The kernel status snapshot no longer carries a
-/// manufacturer field (that lives in `TPM_GetCapability(TPM_PT_MANUFACTURER)`,
-/// reachable only once the command path is wired end to end), so the
-/// probe cannot yet cleanly distinguish real hardware from swtpm-under-
-/// QEMU with an emulated ACPI TPM2 table. To keep the operator UX
-/// honest we err on the side of `SoftwareFallback`:
+/// Phase N3 combines two signals to classify each row:
 ///
-/// * `QemuFixed` — unambiguous swtpm-under-QEMU (only the swtpm stack
-///   ever exposes the fixed `0xfed40000` MMIO region without an ACPI
-///   table). SoftwareFallback.
-/// * `Acpi` / `Platform` / `Manifest` — could be either. SoftwareFallback
-///   for now; the definitive discriminator is a
-///   `TPM_GetCapability(TPM_PT_MANUFACTURER)` read once the TPM command
-///   path is available.
-/// * `None` / `Unknown` — no discovered TPM (the probe should not be
-///   emitting rows in this branch at all; kept complete for exhaustiveness).
-///   SoftwareFallback.
+/// * `QemuFixed` discovery — unambiguous swtpm-under-QEMU (only that
+///   stack ever exposes the fixed `0xfed40000` MMIO region without an
+///   ACPI table). Always demotes to
+///   [`ProviderProvenance::SoftwareFallback`], regardless of the vendor
+///   tag the software TPM reports.
+/// * Manufacturer tag matches [`SWTPM_MANUFACTURER_TAGS`]
+///   (case-insensitive trimmed prefix — `"SW"` / `"IBM"`) — a
+///   software TPM answered our GetCapability round-trip. Also
+///   [`ProviderProvenance::SoftwareFallback`].
+/// * Any other combination — real vendor tag (`"STM"`, `"IFX"`,
+///   `"NTC"`, …) OR unknown tag on a real discovery source — earns
+///   [`ProviderProvenance::HardwareBacked`]. When the vendor read
+///   failed we trust the discovery source (`Acpi` / `Platform` /
+///   `Manifest`), because a working ACPI TPM2 table is a fairly strong
+///   proxy for hardware in itself.
 ///
 /// Trust properties are unchanged — swtpm still exposes the full
 /// non-extractable-key + attestation semantics through the CRB
 /// transport; only the operator-UX provenance stamp flips.
-///
-/// TODO: discover manufacturer via `TPM_GetCapability(TPM_PT_MANUFACTURER)`
-/// once the command path is wired, and lift the `Acpi` / `Platform` /
-/// `Manifest` branches back to `HardwareBacked` when the vendor tag
-/// identifies a real chip.
 #[must_use]
-pub fn provenance_for(source: DiscoverySource) -> ProviderProvenance {
-    match source {
-        DiscoverySource::QemuFixed
-        | DiscoverySource::Acpi
-        | DiscoverySource::Platform
-        | DiscoverySource::Manifest
-        | DiscoverySource::None
-        | DiscoverySource::Unknown(_) => ProviderProvenance::SoftwareFallback,
+pub fn provenance_for(source: DiscoverySource, manufacturer: &str) -> ProviderProvenance {
+    if matches!(source, DiscoverySource::QemuFixed) {
+        return ProviderProvenance::SoftwareFallback;
     }
+    let normalized = manufacturer.trim();
+    for tag in SWTPM_MANUFACTURER_TAGS {
+        if normalized.eq_ignore_ascii_case(tag) {
+            return ProviderProvenance::SoftwareFallback;
+        }
+    }
+    ProviderProvenance::HardwareBacked
 }
 
 /// Human-readable tag for a discovery source, stamped into the
@@ -257,10 +279,10 @@ pub fn discovery_source_tag(source: DiscoverySource) -> &'static str {
 /// the full capability set. Kept public so the Phase N4
 /// attestation-graph work can synthesise rows for its own tests.
 ///
-/// The manufacturer configuration entry is stamped with
-/// [`MANUFACTURER_UNKNOWN`] — Phase N3 has no reliable manufacturer
-/// readout (the kernel snapshot dropped the field). Operators wanting
-/// the vendor tag will need to wait for the TPM-command path.
+/// The `manufacturer` argument stamps [`config_keys::MANUFACTURER`]
+/// directly — callers with a real vendor tag (from
+/// [`capability::probe_manufacturer`]) pass it through; callers with a
+/// failed vendor read pass [`MANUFACTURER_UNKNOWN`].
 #[must_use]
 pub fn build_row(
     id: &ProviderId,
@@ -269,13 +291,14 @@ pub fn build_row(
     provenance: ProviderProvenance,
     interface_str: &str,
     discovery_source_str: &str,
+    manufacturer: &str,
 ) -> Provider {
     let mut p = Provider::new(id.clone(), primary.clone(), provenance)
         .with_trust(nanos_crb_trust())
         .with_version(PROVIDER_VERSION)
         .with_configuration(config_keys::TIER, "nanos-crb")
         .with_configuration(config_keys::INTERFACE, interface_str)
-        .with_configuration(config_keys::MANUFACTURER, MANUFACTURER_UNKNOWN)
+        .with_configuration(config_keys::MANUFACTURER, manufacturer)
         .with_configuration(config_keys::DISCOVERY_SOURCE, discovery_source_str);
     for extra in all_caps {
         if extra != primary {
@@ -308,7 +331,10 @@ pub fn build_row(
 /// `wasmos-capability` / `wasmos-security` test suites and not
 /// runtime-reachable.
 #[must_use]
-pub fn probe_from_status(status: Result<NanosTpmStatus, TpmSyscallError>) -> Vec<Provider> {
+pub fn probe_from_status(
+    status: Result<NanosTpmStatus, TpmSyscallError>,
+    manufacturer: &str,
+) -> Vec<Provider> {
     let Ok(status) = status else {
         return Vec::new();
     };
@@ -317,11 +343,21 @@ pub fn probe_from_status(status: Result<NanosTpmStatus, TpmSyscallError>) -> Vec
     }
     let id = ProviderId::new(PROVIDER_ID).expect("static provider id");
     let caps = nanos_crb_capabilities();
-    let provenance = provenance_for(status.discovery_source);
+    let provenance = provenance_for(status.discovery_source, manufacturer);
     let interface_str = interface_tag(&status);
     let discovery_str = discovery_source_tag(status.discovery_source);
     caps.iter()
-        .map(|primary| build_row(&id, primary, &caps, provenance, interface_str, discovery_str))
+        .map(|primary| {
+            build_row(
+                &id,
+                primary,
+                &caps,
+                provenance,
+                interface_str,
+                discovery_str,
+                manufacturer,
+            )
+        })
         .collect()
 }
 
@@ -383,7 +419,7 @@ mod tests {
             TpmSyscallError::InvalidArgument,
             TpmSyscallError::Unknown(-999),
         ] {
-            let rows = probe_from_status(Err(err.clone()));
+            let rows = probe_from_status(Err(err.clone()), MANUFACTURER_UNKNOWN);
             assert!(rows.is_empty(), "err={err:?} must produce no rows");
         }
     }
@@ -399,34 +435,36 @@ mod tests {
             TpmState::Shutdown,
             TpmState::Unknown(42),
         ] {
-            let rows = probe_from_status(Ok(status(state, DiscoverySource::Acpi)));
+            let rows = probe_from_status(
+                Ok(status(state, DiscoverySource::Acpi)),
+                MANUFACTURER_UNKNOWN,
+            );
             assert!(rows.is_empty(), "state={state:?} must produce no rows");
         }
     }
 
     #[test]
     fn ready_acpi_discovery_emits_rows_with_stable_configuration() {
-        let rows = probe_from_status(Ok(status(TpmState::Ready, DiscoverySource::Acpi)));
+        // "STM" — a real vendor tag on an ACPI-discovered TPM — is the
+        // canonical hardware case now.
+        let rows = probe_from_status(
+            Ok(status(TpmState::Ready, DiscoverySource::Acpi)),
+            "STM",
+        );
         assert!(!rows.is_empty(), "ready state must emit rows");
 
-        // Every row carries the pinned id and version.
         for r in &rows {
             assert_eq!(r.id.as_str(), PROVIDER_ID);
             assert_eq!(r.version.as_deref(), Some(PROVIDER_VERSION));
-            // Phase N3 conservatively stamps SoftwareFallback for ACPI
-            // discovery — see `provenance_for`'s doc for the TODO to
-            // lift this once TPM_GetCapability(MANUFACTURER) lands.
-            assert_eq!(r.provenance, ProviderProvenance::SoftwareFallback);
+            // Real vendor tag on an ACPI-discovered TPM → HardwareBacked.
+            assert_eq!(r.provenance, ProviderProvenance::HardwareBacked);
             // Trust set matches the sibling `citadel-tpm2` row and does
-            // NOT change with provenance — swtpm still exposes the full
-            // TPM 2.0 semantics through CRB.
+            // NOT change with provenance.
             assert!(r.trust.contains(TrustProperty::HardwareBacked));
             assert!(r.trust.contains(TrustProperty::NonExtractableKey));
             assert!(r.trust.contains(TrustProperty::Attestable));
             assert!(r.trust.contains(TrustProperty::Persistent));
             assert!(!r.trust.contains(TrustProperty::ExtractableKey));
-            // Interface, discovery source, and (placeholder) manufacturer
-            // stamped on the configuration bag.
             assert_eq!(
                 r.configuration.get(config_keys::INTERFACE).map(String::as_str),
                 Some("crb"),
@@ -437,7 +475,7 @@ mod tests {
             );
             assert_eq!(
                 r.configuration.get(config_keys::MANUFACTURER).map(String::as_str),
-                Some(MANUFACTURER_UNKNOWN),
+                Some("STM"),
             );
             assert_eq!(
                 r.configuration.get(config_keys::TIER).map(String::as_str),
@@ -448,7 +486,12 @@ mod tests {
 
     #[test]
     fn ready_qemu_fixed_discovery_stays_software_fallback() {
-        let rows = probe_from_status(Ok(status(TpmState::Ready, DiscoverySource::QemuFixed)));
+        // Even with a `"STM"` vendor tag on the wire, QemuFixed is
+        // dispositive: only the swtpm fallback ever lands there.
+        let rows = probe_from_status(
+            Ok(status(TpmState::Ready, DiscoverySource::QemuFixed)),
+            "STM",
+        );
         assert!(!rows.is_empty());
         for r in &rows {
             assert_eq!(r.provenance, ProviderProvenance::SoftwareFallback);
@@ -461,7 +504,10 @@ mod tests {
 
     #[test]
     fn row_set_covers_every_declared_capability_once() {
-        let rows = probe_from_status(Ok(status(TpmState::Ready, DiscoverySource::Acpi)));
+        let rows = probe_from_status(
+            Ok(status(TpmState::Ready, DiscoverySource::Acpi)),
+            "STM",
+        );
         let expected = nanos_crb_capabilities();
         assert_eq!(rows.len(), expected.len());
         for cap in &expected {
@@ -479,12 +525,13 @@ mod tests {
 
     #[test]
     fn every_row_cross_lists_the_other_capabilities_as_provides() {
-        let rows = probe_from_status(Ok(status(TpmState::Ready, DiscoverySource::Acpi)));
+        let rows = probe_from_status(
+            Ok(status(TpmState::Ready, DiscoverySource::Acpi)),
+            "STM",
+        );
         let expected = nanos_crb_capabilities();
         for r in &rows {
-            // provides always contains the primary (from Provider::new)
             assert!(r.provides.contains(&r.capability));
-            // ...plus every other capability the row-set claims.
             for cap in &expected {
                 if cap != &r.capability {
                     assert!(
@@ -502,33 +549,102 @@ mod tests {
     fn discover_providers_top_level_calls_probe() {
         // Every current host is not Nanos, so the real syscall reports
         // NotSupported and `discover_providers` yields an empty vec.
-        // This asserts the top-level entry is wired through — not
-        // that the empty result is universal.
         let rows = discover_providers();
         assert!(rows.is_empty());
     }
 
     #[test]
-    fn provenance_for_stays_conservative_across_every_source() {
-        // Phase N3: every discovery source yields SoftwareFallback
-        // until the TPM_GetCapability(MANUFACTURER) path lands. This
-        // test pins that conservative default so a future edit that
-        // lifts one branch back to HardwareBacked ships together with
-        // the manufacturer readout that justifies it.
-        for src in [
-            DiscoverySource::None,
-            DiscoverySource::Acpi,
-            DiscoverySource::Platform,
-            DiscoverySource::Manifest,
-            DiscoverySource::QemuFixed,
-            DiscoverySource::Unknown(99),
-        ] {
+    fn probe_from_status_uses_manufacturer_for_provenance() {
+        // Same source + status, only the manufacturer differs — the
+        // provenance stamp flips.
+        let hw = probe_from_status(
+            Ok(status(TpmState::Ready, DiscoverySource::Acpi)),
+            "STM",
+        );
+        let sw = probe_from_status(
+            Ok(status(TpmState::Ready, DiscoverySource::Acpi)),
+            "SW",
+        );
+        assert!(!hw.is_empty() && !sw.is_empty());
+        for r in &hw {
+            assert_eq!(r.provenance, ProviderProvenance::HardwareBacked);
             assert_eq!(
-                provenance_for(src),
-                ProviderProvenance::SoftwareFallback,
-                "src={src:?} must be SoftwareFallback in Phase N3",
+                r.configuration.get(config_keys::MANUFACTURER).map(String::as_str),
+                Some("STM"),
             );
         }
+        for r in &sw {
+            assert_eq!(r.provenance, ProviderProvenance::SoftwareFallback);
+            assert_eq!(
+                r.configuration.get(config_keys::MANUFACTURER).map(String::as_str),
+                Some("SW"),
+            );
+        }
+    }
+
+    #[test]
+    fn provenance_for_swtpm_is_software_fallback() {
+        assert_eq!(
+            provenance_for(DiscoverySource::Acpi, "SW"),
+            ProviderProvenance::SoftwareFallback,
+        );
+    }
+
+    #[test]
+    fn provenance_for_ibm_swtpm_is_software_fallback() {
+        assert_eq!(
+            provenance_for(DiscoverySource::Acpi, "IBM"),
+            ProviderProvenance::SoftwareFallback,
+        );
+    }
+
+    #[test]
+    fn provenance_for_real_hardware_is_hardware_backed() {
+        assert_eq!(
+            provenance_for(DiscoverySource::Acpi, "STM"),
+            ProviderProvenance::HardwareBacked,
+        );
+    }
+
+    #[test]
+    fn provenance_for_qemu_fixed_always_software_fallback() {
+        // QemuFixed is dispositive — even a spoofed real vendor tag
+        // stays SoftwareFallback.
+        assert_eq!(
+            provenance_for(DiscoverySource::QemuFixed, "STM"),
+            ProviderProvenance::SoftwareFallback,
+        );
+    }
+
+    #[test]
+    fn provenance_for_unknown_manufacturer_with_real_source_is_hardware_backed() {
+        // Vendor read failed but we trust the discovery source.
+        assert_eq!(
+            provenance_for(DiscoverySource::Acpi, MANUFACTURER_UNKNOWN),
+            ProviderProvenance::HardwareBacked,
+        );
+    }
+
+    #[test]
+    fn provenance_for_swtpm_tag_is_case_insensitive() {
+        assert_eq!(
+            provenance_for(DiscoverySource::Acpi, "sw"),
+            ProviderProvenance::SoftwareFallback,
+        );
+        assert_eq!(
+            provenance_for(DiscoverySource::Acpi, "ibm"),
+            ProviderProvenance::SoftwareFallback,
+        );
+    }
+
+    #[test]
+    fn provenance_for_trims_whitespace_around_manufacturer() {
+        // A tag that arrived space-padded on the wire and got trimmed
+        // upstream still round-trips through case-insensitive match.
+        assert_eq!(
+            provenance_for(DiscoverySource::Acpi, "  SW  "),
+            ProviderProvenance::SoftwareFallback,
+        );
     }
 
     #[test]
