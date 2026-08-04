@@ -109,52 +109,42 @@ impl core::fmt::Display for TpmSyscallError {
 impl std::error::Error for TpmSyscallError {}
 
 /// Health snapshot mirroring the `struct nanos_tpm_status_abi` from
-/// `docs/design/nanos-tpm-crb-transport.md` §5.3.
+/// `docs/design/nanos-tpm-crb-transport.md` §5.3 and the kernel header
+/// `src/tpm/tpm_syscall.h`.
 ///
 /// Reproduced as `#[repr(C)]` so a raw-pointer read from the kernel
 /// lands directly into this Rust struct with no serialisation step.
-///
-/// The leading `abi_version` field is an addition on top of §5.3's
-/// documented shape — a two-byte version prefix keeps the wire ABI
-/// self-describing across future extensions (adding a field, changing
-/// the state enum, etc.), so `wasmos-platform-nanos` can refuse a
-/// mismatched kernel loudly rather than reading garbage. The
-/// Nanos-side integration MUST expose a matching field at offset zero.
+/// The field order and widths MUST stay byte-for-byte compatible with
+/// the kernel definition — the wasmos-side wire ABI is pinned by the
+/// kernel, not this crate.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NanosTpmStatusAbi {
-    /// ABI version — see [`NanosTpmStatusAbi::CURRENT_ABI_VERSION`].
-    pub abi_version: u32,
     /// TPM driver state, encoded per the `tpm_state` enum from §4.1.
+    /// (offset 0)
     pub state: u32,
     /// Interface transport type — 1 = CRB, 2 = TIS (future).
+    /// (offset 4)
     pub interface_type: u32,
     /// Monotonic timestamp of the last successful command in
-    /// nanoseconds since driver init.
+    /// nanoseconds since driver init. (offset 8)
     pub last_success_ns: u64,
     /// Kernel-side error classification of the most recent failure.
     /// Interpretation is Nanos-specific; wasmos-side code carries it
-    /// through opaquely for diagnostics.
+    /// through opaquely for diagnostics. (offset 16)
     pub last_error_class: u32,
     /// Maximum command size the driver accepts, read from CRB
-    /// capabilities at discovery time.
+    /// capabilities at discovery time. (offset 20)
     pub max_command_size: u32,
-    /// Maximum response size the driver returns, ditto.
+    /// Maximum response size the driver returns, ditto. (offset 24)
     pub max_response_size: u32,
-    /// Manufacturer identifier bytes (typically ASCII, right-padded).
-    /// The Nanos-side design doc §6 notes that the deployment
-    /// distinguishes swtpm-backed dev (SoftwareFallback provenance)
-    /// from real hardware by inspecting this field. Only the low four
-    /// bytes are inspected today; the full 16 are reserved so future
-    /// TPM firmware/vendor tags can be surfaced without an ABI break.
-    pub manufacturer: [u8; 16],
-}
-
-impl NanosTpmStatusAbi {
-    /// Current wire-ABI version. Bumped when the layout of this struct
-    /// changes; wasmos-side code refuses to interpret an unfamiliar
-    /// version rather than reading garbage.
-    pub const CURRENT_ABI_VERSION: u32 = 1;
+    /// How the kernel located the TPM MMIO region — mirrors the
+    /// `tpm_discovery_source` enum in `src/tpm/tpm_crb.h`. Decoded
+    /// into [`DiscoverySource`] on the Rust side. (offset 28)
+    pub discovery_source: u32,
+    /// Explicit trailing padding so the struct stays 8-byte-aligned
+    /// (matches `struct nanos_tpm_status_abi::_reserved`). (offset 32)
+    pub _reserved: u32,
 }
 
 /// Kernel-reported driver state, per the `tpm_state` enum from §4.1
@@ -232,9 +222,54 @@ impl InterfaceType {
     }
 }
 
+/// How the kernel located the TPM MMIO region — mirrors the
+/// `tpm_discovery_source` enum in `src/tpm/tpm_crb.h`.
+///
+/// Phase N3 uses this as a proxy for provenance discrimination in the
+/// absence of a manufacturer readout: a `QemuFixed` discovery is a
+/// dead-giveaway software fallback (only the swtpm-under-QEMU stack
+/// ever exposes the fixed 0xfed40000 region without an ACPI table),
+/// while `Acpi` / `Platform` / `Manifest` sources may back either
+/// real hardware or a swtpm-under-QEMU with an emulated ACPI TPM2
+/// table. Callers wanting a definitive discriminator will need the
+/// vendor tag from `TPM_GetCapability` once the command path is wired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoverySource {
+    /// `TPM_DISCOVERY_NONE` (0) — no TPM located.
+    None,
+    /// `TPM_DISCOVERY_ACPI` (1) — preferred; ACPI TPM2 table.
+    Acpi,
+    /// `TPM_DISCOVERY_PLATFORM` (2) — platform-provided device desc.
+    Platform,
+    /// `TPM_DISCOVERY_MANIFEST` (3) — Nanos boot manifest.
+    Manifest,
+    /// `TPM_DISCOVERY_QEMU_FIXED` (4) — fallback to the fixed
+    /// `0xfed40000` MMIO region. Always signals a swtpm-under-QEMU
+    /// deployment (real hardware exposes an ACPI TPM2 table).
+    QemuFixed,
+    /// Kernel reported a discovery source this ABI does not name.
+    Unknown(u32),
+}
+
+impl DiscoverySource {
+    /// Decode a raw `u32` discovery-source tag into the typed enum.
+    #[must_use]
+    pub const fn from_raw(raw: u32) -> Self {
+        match raw {
+            0 => Self::None,
+            1 => Self::Acpi,
+            2 => Self::Platform,
+            3 => Self::Manifest,
+            4 => Self::QemuFixed,
+            other => Self::Unknown(other),
+        }
+    }
+}
+
 /// Rust-friendly projection of [`NanosTpmStatusAbi`] with the raw
-/// fields decoded into the typed [`TpmState`] / [`InterfaceType`]
-/// enums. This is what [`tpm_status`] hands callers back.
+/// fields decoded into the typed [`TpmState`] / [`InterfaceType`] /
+/// [`DiscoverySource`] enums. This is what [`tpm_status`] hands callers
+/// back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NanosTpmStatus {
     /// Decoded driver state.
@@ -251,29 +286,28 @@ pub struct NanosTpmStatus {
     pub max_command_size: u32,
     /// Maximum response size the driver returns.
     pub max_response_size: u32,
-    /// Manufacturer identifier bytes verbatim from the kernel — the
-    /// deployment discriminator between hardware and swtpm-backed
-    /// per `nanos-tpm-crb-transport.md` §6.
-    pub manufacturer: [u8; 16],
+    /// How the kernel located the TPM MMIO region. Used as the
+    /// Phase-N3 provenance proxy in the absence of a manufacturer
+    /// readout — see [`DiscoverySource`] for the discrimination rules.
+    pub discovery_source: DiscoverySource,
 }
 
 impl NanosTpmStatus {
     /// Construct from the raw C ABI struct. Kept public so the test
     /// module can synthesise fixtures without invoking the real
-    /// syscall. Returns an error if the ABI version does not match
-    /// what this crate was built against.
+    /// syscall.
+    ///
+    /// Every syscall return is by definition the current wire layout —
+    /// the kernel header pins the shape and Nanos does not ship
+    /// multiple ABIs concurrently — so this is an infallible decode.
+    /// The `Result` return is kept for source-compatibility with
+    /// downstream callers; today it only ever yields `Ok`.
     ///
     /// # Errors
     ///
-    /// [`TpmSyscallError::Unknown`] wrapping the observed ABI version
-    /// if it does not match [`NanosTpmStatusAbi::CURRENT_ABI_VERSION`]
-    /// — wasmos-side code refuses to reinterpret a mismatched wire
-    /// struct rather than reading garbage into `state` /
-    /// `interface_type` / etc.
+    /// Never; reserved for future layout-migration windows where the
+    /// kernel might briefly expose two wire ABIs in parallel.
     pub fn from_abi(raw: NanosTpmStatusAbi) -> Result<Self, TpmSyscallError> {
-        if raw.abi_version != NanosTpmStatusAbi::CURRENT_ABI_VERSION {
-            return Err(TpmSyscallError::Unknown(i64::from(raw.abi_version)));
-        }
         Ok(Self {
             state: TpmState::from_raw(raw.state),
             interface: InterfaceType::from_raw(raw.interface_type),
@@ -281,26 +315,8 @@ impl NanosTpmStatus {
             last_error_class: raw.last_error_class,
             max_command_size: raw.max_command_size,
             max_response_size: raw.max_response_size,
-            manufacturer: raw.manufacturer,
+            discovery_source: DiscoverySource::from_raw(raw.discovery_source),
         })
-    }
-
-    /// Manufacturer bytes rendered as an ASCII string with trailing
-    /// zeros / non-printables stripped. Used for the swtpm-vs-hardware
-    /// discrimination per `nanos-tpm-crb-transport.md` §6 — swtpm
-    /// stamps a recognisable tag (`"SWTPM"`, `"IBM SWTPM"`) that lets
-    /// the SecurityProbe downgrade provenance from `HardwareBacked` to
-    /// `SoftwareFallback`.
-    #[must_use]
-    pub fn manufacturer_str(&self) -> &str {
-        let end = self
-            .manufacturer
-            .iter()
-            .position(|b| !b.is_ascii_graphic() && *b != b' ')
-            .unwrap_or(self.manufacturer.len());
-        // SAFETY: bytes 0..end are ASCII graphic / space by the check
-        // above, so the slice is valid UTF-8.
-        core::str::from_utf8(&self.manufacturer[..end]).unwrap_or("")
     }
 }
 
@@ -526,65 +542,71 @@ mod tests {
     }
 
     #[test]
-    fn from_abi_rejects_mismatched_version() {
-        // A wire snapshot carrying an ABI version this build does not
-        // recognise must NOT be silently reinterpreted — the wire
-        // fields would otherwise be read at whatever offsets a future
-        // struct layout picked.
-        let raw = NanosTpmStatusAbi {
-            abi_version: NanosTpmStatusAbi::CURRENT_ABI_VERSION + 1,
-            state: 3, // would decode to Ready if reinterpreted
-            ..NanosTpmStatusAbi::default()
-        };
-        let err = NanosTpmStatus::from_abi(raw).expect_err("mismatched version must error");
-        match err {
-            TpmSyscallError::Unknown(v) => {
-                assert_eq!(v, i64::from(NanosTpmStatusAbi::CURRENT_ABI_VERSION + 1));
-            }
-            other => panic!("expected Unknown(version), got {other:?}"),
-        }
+    fn discovery_source_decoder_covers_every_documented_variant() {
+        assert_eq!(DiscoverySource::from_raw(0), DiscoverySource::None);
+        assert_eq!(DiscoverySource::from_raw(1), DiscoverySource::Acpi);
+        assert_eq!(DiscoverySource::from_raw(2), DiscoverySource::Platform);
+        assert_eq!(DiscoverySource::from_raw(3), DiscoverySource::Manifest);
+        assert_eq!(DiscoverySource::from_raw(4), DiscoverySource::QemuFixed);
+        assert_eq!(DiscoverySource::from_raw(42), DiscoverySource::Unknown(42));
     }
 
     #[test]
-    fn from_abi_decodes_current_version_fields() {
-        let mut manufacturer = [0u8; 16];
-        manufacturer[..5].copy_from_slice(b"SWTPM");
+    fn from_abi_decodes_the_six_field_kernel_layout() {
+        // The kernel `struct nanos_tpm_status_abi` layout — this is the
+        // exact byte shape the syscall writes into user memory. Every
+        // field must round-trip into the typed projection.
         let raw = NanosTpmStatusAbi {
-            abi_version: NanosTpmStatusAbi::CURRENT_ABI_VERSION,
-            state: 3,
-            interface_type: 1,
+            state: 3,          // Ready
+            interface_type: 1, // CRB
             last_success_ns: 42_000,
             last_error_class: 7,
             max_command_size: 4096,
             max_response_size: 4096,
-            manufacturer,
+            discovery_source: 1, // Acpi
+            _reserved: 0,
         };
 
-        let s = NanosTpmStatus::from_abi(raw).expect("current version decodes");
+        let s = NanosTpmStatus::from_abi(raw).expect("wire layout decodes");
         assert_eq!(s.state, TpmState::Ready);
         assert_eq!(s.interface, InterfaceType::Crb);
         assert_eq!(s.last_success, Duration::from_micros(42));
         assert_eq!(s.last_error_class, 7);
         assert_eq!(s.max_command_size, 4096);
         assert_eq!(s.max_response_size, 4096);
-        assert_eq!(s.manufacturer_str(), "SWTPM");
+        assert_eq!(s.discovery_source, DiscoverySource::Acpi);
     }
 
     #[test]
-    fn manufacturer_str_stops_at_first_non_printable() {
-        // "IBM" followed by garbage bytes — the accessor must NOT
-        // leak the garbage.
-        let mut manufacturer = [0u8; 16];
-        manufacturer[..3].copy_from_slice(b"IBM");
-        manufacturer[3] = 0x00;
-        manufacturer[4] = 0xff;
+    fn from_abi_preserves_qemu_fixed_discovery_source() {
+        // swtpm-under-QEMU deployments without an emulated ACPI TPM2
+        // table land on the fixed-MMIO fallback path. The Rust probe
+        // needs to see that through so provenance discrimination works.
         let raw = NanosTpmStatusAbi {
-            abi_version: NanosTpmStatusAbi::CURRENT_ABI_VERSION,
-            manufacturer,
+            state: 3,
+            discovery_source: 4,
             ..NanosTpmStatusAbi::default()
         };
         let s = NanosTpmStatus::from_abi(raw).unwrap();
-        assert_eq!(s.manufacturer_str(), "IBM");
+        assert_eq!(s.discovery_source, DiscoverySource::QemuFixed);
+    }
+
+    #[test]
+    fn abi_struct_layout_matches_kernel_offsets() {
+        // Guard against the drift that motivated this whole fix: the
+        // kernel's `struct nanos_tpm_status_abi` starts with `state`
+        // at offset 0, not any Rust-only version prefix.
+        use core::mem::{offset_of, size_of};
+        assert_eq!(offset_of!(NanosTpmStatusAbi, state), 0);
+        assert_eq!(offset_of!(NanosTpmStatusAbi, interface_type), 4);
+        assert_eq!(offset_of!(NanosTpmStatusAbi, last_success_ns), 8);
+        assert_eq!(offset_of!(NanosTpmStatusAbi, last_error_class), 16);
+        assert_eq!(offset_of!(NanosTpmStatusAbi, max_command_size), 20);
+        assert_eq!(offset_of!(NanosTpmStatusAbi, max_response_size), 24);
+        assert_eq!(offset_of!(NanosTpmStatusAbi, discovery_source), 28);
+        assert_eq!(offset_of!(NanosTpmStatusAbi, _reserved), 32);
+        // 36 explicit bytes + u64-alignment tail padding → 40.
+        assert_eq!(size_of::<NanosTpmStatusAbi>(), 40);
     }
 
     #[test]
