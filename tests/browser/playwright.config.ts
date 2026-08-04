@@ -1,8 +1,8 @@
 // Playwright config for the Phase 1 browser matrix.
 //
-// The `webServer` block starts the counter example's Vite dev server
-// on the same port (5178) the config's `baseURL` points at. Playwright
-// waits for the port to open before executing the specs.
+// Two example dev servers run in parallel (5178 counter, 5179
+// terminal); each spec targets its own port explicitly rather than
+// relying on a global baseURL.
 //
 // JSPI note: @tegmentum/wasmos-browser prefers JSPI when the browser
 // supports it (Chrome 137+). Playwright ships a recent chromium so
@@ -14,7 +14,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const EXAMPLE_DIR = resolve(HERE, "..", "..", "examples", "counter");
+const COUNTER_DIR = resolve(HERE, "..", "..", "examples", "counter");
+const TERMINAL_DIR = resolve(HERE, "..", "..", "examples", "terminal");
 
 export default defineConfig({
     testDir: HERE,
@@ -23,7 +24,6 @@ export default defineConfig({
     workers: 1,
     reporter: [["list"]],
     use: {
-        baseURL: "http://127.0.0.1:5178",
         trace: "retain-on-failure",
         video: "retain-on-failure",
     },
@@ -33,16 +33,22 @@ export default defineConfig({
             use: { ...devices["Desktop Chrome"] },
         },
     ],
-    webServer: {
-        // `pnpm --dir ...` runs the counter example's dev server
-        // inside its own workspace context. `--strictPort` (in
-        // vite.config.mjs) prevents a stale process from redirecting
-        // Playwright to a different port.
-        command: `pnpm --dir ${EXAMPLE_DIR} start`,
-        url: "http://127.0.0.1:5178",
-        reuseExistingServer: !process.env["CI"],
-        timeout: 120_000,
-        stdout: "pipe",
-        stderr: "pipe",
-    },
+    webServer: [
+        {
+            command: `pnpm --dir ${COUNTER_DIR} start`,
+            url: "http://127.0.0.1:5178",
+            reuseExistingServer: !process.env["CI"],
+            timeout: 120_000,
+            stdout: "pipe",
+            stderr: "pipe",
+        },
+        {
+            command: `pnpm --dir ${TERMINAL_DIR} start`,
+            url: "http://127.0.0.1:5179",
+            reuseExistingServer: !process.env["CI"],
+            timeout: 120_000,
+            stdout: "pipe",
+            stderr: "pipe",
+        },
+    ],
 });

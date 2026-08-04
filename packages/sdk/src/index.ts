@@ -15,6 +15,27 @@ export type { ViewConnection } from "./connection.js";
 
 export { WasmOSError } from "./errors.js";
 
+// Low-level surface for non-reactive-view WIT interfaces. Example:
+// `bootAndLoad({ ..., interfaceName: "wasmos:terminal/terminal@0.1.0" })`
+// returns a LiveInstance the caller drives via callTopLevel /
+// callMethod / streamRead / streamIsClosed with hand-authored value
+// frames. This is what an "SDK for any WIT interface" looks like
+// pre-D-003-typed-clients — for now it's a raw pipe.
+export { bootAndLoad, LiveInstance } from "./instantiate.js";
+export type { ComponentFetcher } from "./instantiate.js";
+
+// Value-frame codec primitives — required to build/read frames
+// against arbitrary WIT interfaces via the raw LiveInstance path.
+export {
+  decodeFrame,
+  encodeFrame,
+  TAG_STREAM,
+  TAG_FUTURE,
+  TAG_OWN,
+  TAG_BORROW,
+} from "./codec.js";
+export type { ComponentValue } from "./codec.js";
+
 // Re-export the WIT wire types so callers get one import for both
 // the transport handle and the shapes they'll build/consume.
 export type {

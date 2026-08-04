@@ -1,0 +1,85 @@
+package wasmos:terminal@0.1.0;
+
+/// A terminal component. Owns an in-memory filesystem + command
+/// dispatch. Exists to demonstrate the "capsule owns activity" story
+/// from `docs/vela-capsules.md`: the terminal has a working directory,
+/// a filesystem, and dispatch state — all of which persist across
+/// command invocations without any external session store.
+///
+/// Not a real shell — no processes, no globbing, no piping. Ten
+/// built-in commands, all pure over the component's own state.
+interface terminal {
+    /// One chunk of terminal output. `data` is exactly what to render
+    /// (no interpretation beyond ANSI passthrough); no trailing
+    /// newline is added — the component decides.
+    record output-chunk {
+        /// Which stream the chunk targets. Renderers may style
+        /// stderr differently. Field named `%stream` to avoid the
+        /// reserved keyword.
+        %stream: output-stream,
+        /// Payload bytes as UTF-8. May be empty (some commands emit
+        /// only a `done` marker with an empty chunk).
+        data: string,
+    }
+
+    variant output-stream {
+        /// Normal command output.
+        stdout,
+        /// Error output. Renderers should style distinctly.
+        stderr,
+        /// End-of-command marker — data field is empty. Emitted
+        /// after each command's real output so subscribers can
+        /// scope terminals per-command (e.g. reset backoff, render
+        /// a new prompt).
+        end-of-command,
+    }
+
+    /// A live terminal session. Constructor is invoked once via
+    /// `open`; every subsequent interaction goes through this
+    /// resource's methods so the working directory, filesystem, and
+    /// command history stick around.
+    resource session {
+        /// Current working directory, as displayed in the prompt.
+        cwd: func() -> string;
+
+        /// Suggested prompt for the caller to render before the next
+        /// input line. Includes the cwd; renderers can wrap or
+        /// colorize.
+        prompt: func() -> string;
+
+        /// Sync accessor for the session's output stream reader.
+        /// Called ONCE per session (a second call returns an empty
+        /// stream). The reader stays open for the lifetime of the
+        /// session; each `execute` push chunks into it, terminating
+        /// each command's output with a `done`-marked chunk so the
+        /// caller knows one command has finished.
+        ///
+        /// Split from `execute` because wit-bindgen 0.60's async
+        /// lift wrapper interacts badly with returning a
+        /// `StreamReader` from an `async fn` — the write completes
+        /// but the reader handle never makes it back through JSPI.
+        /// Counter uses the same split (`subscribe-patches` sync +
+        /// `command` async).
+        output: func() -> stream<output-chunk>;
+
+        /// Run one command line. Async because the guest awaits its
+        /// own `stream.write` to `output`'s writer before returning.
+        /// Emits an `end-of-command` chunk after the command's real
+        /// output so subscribers know the command has finished.
+        ///
+        /// Returns `bool` (always `true`) because wit-bindgen 0.60's
+        /// async lift wrapper always calls `task.return` with a
+        /// value — declaring no result trips a producer-side type
+        /// mismatch at runtime. See execute impl for the rationale.
+        ///
+        /// The full command surface: help, echo <...>, date, pwd,
+        /// cd <path>, ls [path], cat <path>, mkdir <path>, touch
+        /// <path>, rm <path>, clear (client interprets), history.
+        execute: async func(line: string) -> bool;
+    }
+
+    /// Open a fresh session. `initial-cwd` sets the starting working
+    /// directory; the in-memory filesystem seeds with a `/README`
+    /// file so `cat /README` works out of the box.
+    open: func(initial-cwd: string) -> session;
+}

@@ -26,7 +26,7 @@ test.describe("counter example — golden path", () => {
             consoleErrors.push(text);
         });
 
-        await page.goto("/");
+        await page.goto("http://127.0.0.1:5178/");
 
         // Boot completes when main.mjs stamps this attribute. Time out
         // generously — first load compiles both wasm modules.
@@ -129,7 +129,7 @@ test.describe("counter example — golden path", () => {
     });
 
     test("decrement + reset commands round-trip", async ({ page }) => {
-        await page.goto("/");
+        await page.goto("http://127.0.0.1:5178/");
         await expect(page.locator("html")).toHaveAttribute(
             "data-wasmos-ready",
             "",

@@ -34,6 +34,22 @@ importers:
         specifier: ^6.4.3
         version: 6.4.3(@types/node@22.20.1)
 
+  examples/terminal:
+    dependencies:
+      '@tegmentum/wasmos-browser':
+        specifier: link:../../../wit-js-bindgen/examples/wasmos-browser
+        version: link:../../../wit-js-bindgen/examples/wasmos-browser
+      '@wasmos/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@xterm/xterm':
+        specifier: ^5.5.0
+        version: 5.5.0
+    devDependencies:
+      vite:
+        specifier: ^6.4.3
+        version: 6.4.3(@types/node@22.20.1)
+
   packages/dom-patcher:
     dependencies:
       '@wasmos/protocol':
@@ -387,6 +403,9 @@ packages:
   '@types/node@22.20.1':
     resolution: {integrity: sha512-EANqOCF9QFyra+4pfxUcX9STKJpCLjMbObVzljIJomAWSnuSIEAvyzEU53GaajbXJEgdh0iEcPL+DGvpUd4k1Q==}
 
+  '@xterm/xterm@5.5.0':
+    resolution: {integrity: sha512-hqJHYaQb5OptNunnyAnkHyM8aCjZ1MEIDTQu1iIbbTD/xops91NB5yq1ZK/dC2JDbVWtF23zUtl9JE2NqwT87A==}
+
   esbuild@0.25.12:
     resolution: {integrity: sha512-bbPBYYrtZbkt6Os6FiTLCTFxvq4tt3JKall1vRwshA3fdVztsLAatFaZobhkBC8/BrPetoa0oksYoKXoG4ryJg==}
     engines: {node: '>=18'}
@@ -667,6 +686,8 @@ snapshots:
   '@types/node@22.20.1':
     dependencies:
       undici-types: 6.21.0
+
+  '@xterm/xterm@5.5.0': {}
 
   esbuild@0.25.12:
     optionalDependencies:

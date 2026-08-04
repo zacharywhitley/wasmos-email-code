@@ -1,0 +1,22 @@
+{
+  "name": "@wasmos-examples/terminal",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Terminal-in-the-browser demo. xterm.js wired to a wasm-cm component that owns an in-memory filesystem and dispatches ~10 commands. Every command runs entirely inside the wasm component — no host filesystem access — which is the demo's whole point.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/sdk": "workspace:*",
+    "@xterm/xterm": "^5.5.0"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

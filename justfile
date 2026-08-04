@@ -79,8 +79,26 @@ example NAME:
 example-counter: build-counter
     cd examples/counter && pnpm start
 
-# Playwright browser matrix — depends on build-counter so the example's
-# dev server has a component to serve. First run needs
+# Build the terminal guest wasm component (same recipe shape as
+# build-counter — cargo build + wasm-tools component new).
+build-terminal:
+    cargo build -p wasmos-terminal-component --target wasm32-unknown-unknown --release
+    @command -v wasm-tools >/dev/null 2>&1 || { \
+        echo "error: wasm-tools not on PATH; install from https://github.com/bytecodealliance/wasm-tools" >&2; \
+        exit 1; \
+    }
+    wasm-tools component new \
+        target/wasm32-unknown-unknown/release/wasmos_terminal_component.wasm \
+        -o target/wasm32-unknown-unknown/release/terminal.component.wasm
+
+# One-command spin-up for the terminal demo: builds the wasm
+# component, then launches the Vite dev server on
+# http://127.0.0.1:5179.
+example-terminal: build-terminal
+    cd examples/terminal && pnpm start
+
+# Playwright browser matrix — depends on both example builds so all
+# specs' dev servers have components to serve. First run needs
 # `pnpm --dir tests/browser exec playwright install chromium` once.
-test-browser: build-counter
+test-browser: build-counter build-terminal
     cd tests/browser && pnpm test
