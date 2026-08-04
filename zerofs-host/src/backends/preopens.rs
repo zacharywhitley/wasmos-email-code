@@ -92,18 +92,25 @@ impl Backend {
         }
     }
 
-    /// Register this backend as a wasi preopen at `mount_path` on `builder`.
+    /// Register this backend as a wasi preopen at `mount_path`.
     ///
     /// See the module-level docs for the per-variant materialization
     /// strategy. In particular:
     ///
-    /// * `Zerofs` is a no-op on `WasiCtxBuilder` -- the guest itself exports
-    ///   `wasi:filesystem/preopens`, so the preopen surface is served
-    ///   through the composed guest, not through wasmtime's WasiCtx.
-    /// * `ReadOnlyObjectStore` currently returns an error: the
-    ///   ObjectStore-layer half is done (see [`WriteTrappingObjectStore`])
-    ///   but the wasi:filesystem preopen shim is deferred.
-    pub fn register(&self, _builder: &mut WasiCtxBuilder, mount_path: &str) -> Result<()> {
+    /// * `Zerofs` is a no-op on both `WasiCtxBuilder` and `RoFsRegistry` --
+    ///   the guest itself exports `wasi:filesystem/preopens`, so the
+    ///   preopen surface is served through the composed guest.
+    /// * `ReadOnlyObjectStore` pushes a mount onto `ro_registry`; when the
+    ///   linker is built via
+    ///   [`crate::engine::build_linker_with_ro_preopens`], that mount
+    ///   becomes a wasi preopen served by the native RO shim
+    ///   ([`crate::backends::wasi_fs_ro`]).
+    pub fn register(
+        &self,
+        _builder: &mut WasiCtxBuilder,
+        ro_registry: &mut super::wasi_fs_ro::RoFsRegistry,
+        mount_path: &str,
+    ) -> Result<()> {
         if mount_path.is_empty() {
             return Err(anyhow!("mount_path must be non-empty"));
         }
@@ -113,30 +120,18 @@ impl Backend {
                 // itself (see `guest/wit/world.wit`). "Registering" the
                 // Zerofs preopen means wiring the object store into
                 // HostState; the preopen surface is served by the guest.
-                // Nothing to add to WasiCtxBuilder.
                 Ok(())
             }
-            Backend::ReadOnlyObjectStore { .. } => {
-                // TODO(multi-backend): materialize as a wasi preopen.
-                //
-                // Options:
-                //   (a) Ship a minimal native `impl wasi:filesystem` in Rust
-                //       (a small linker-registered custom impl) that
-                //       dispatches to the wrapped ObjectStore.
-                //   (b) Extend the zerofs guest with a read-only mode marker
-                //       that returns EROFS on every write op; register a
-                //       second instance of that guest under the mount path.
-                //
-                // Neither is achievable in the scope of this landing. The
-                // ObjectStore-layer read-only enforcement
-                // (WriteTrappingObjectStore) is ready; this is the
-                // remaining piece.
-                Err(anyhow!(
-                    "ReadOnlyObjectStore wasi preopen wiring pending (mount {mount_path:?}): \
-                     needs either a native wasi:filesystem shim over ObjectStore or a \
-                     read-only-mode variant of the zerofs guest. \
-                     WriteTrappingObjectStore is already in place."
-                ))
+            Backend::ReadOnlyObjectStore {
+                object_store,
+                prefix,
+            } => {
+                ro_registry.register(super::wasi_fs_ro::RoMount {
+                    mount_path: mount_path.to_string(),
+                    store: object_store.clone(),
+                    prefix: prefix.clone(),
+                });
+                Ok(())
             }
         }
     }
@@ -342,30 +337,26 @@ mod tests {
     // ---- Backend::register ------------------------------------------------
 
     #[test]
-    fn register_zerofs_is_noop_on_builder() {
-        // We can't observe WasiCtxBuilder internals, but we can assert
-        // that registration succeeds (the Zerofs variant is intentionally
-        // a no-op here: its preopen is served by the guest export).
+    fn register_zerofs_is_noop_on_builder_and_registry() {
         let inner: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let backend = Backend::zerofs(inner);
         let mut b = WasiCtxBuilder::new();
-        backend.register(&mut b, "/").expect("zerofs register");
+        let mut ro = super::super::wasi_fs_ro::RoFsRegistry::new();
+        backend.register(&mut b, &mut ro, "/").expect("zerofs register");
+        assert!(ro.is_empty(), "zerofs must not push to the RO registry");
     }
 
     #[test]
-    fn register_readonly_returns_todo_error() {
+    fn register_readonly_pushes_ro_mount() {
         let inner: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let backend = Backend::read_only_object_store(inner, None);
         let mut b = WasiCtxBuilder::new();
-        let e = backend
-            .register(&mut b, "/mnt/ro")
-            .expect_err("ReadOnlyObjectStore should return the TODO diagnostic");
-        let msg = format!("{e}");
-        assert!(msg.contains("pending"), "expected TODO diagnostic, got {msg}");
-        assert!(
-            msg.contains("WriteTrappingObjectStore"),
-            "diagnostic should mention the wrapper landed"
-        );
+        let mut ro = super::super::wasi_fs_ro::RoFsRegistry::new();
+        backend
+            .register(&mut b, &mut ro, "/mnt/ro")
+            .expect("readonly register");
+        assert_eq!(ro.mounts.len(), 1);
+        assert_eq!(ro.mounts[0].mount_path, "/mnt/ro");
     }
 
     #[test]
@@ -373,7 +364,8 @@ mod tests {
         let inner: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let backend = Backend::zerofs(inner);
         let mut b = WasiCtxBuilder::new();
-        let e = backend.register(&mut b, "").unwrap_err();
+        let mut ro = super::super::wasi_fs_ro::RoFsRegistry::new();
+        let e = backend.register(&mut b, &mut ro, "").unwrap_err();
         assert!(format!("{e}").contains("non-empty"));
     }
 }

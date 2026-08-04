@@ -18,6 +18,12 @@ pub struct HostState<O: ObjectStoreObserver = NoopObserver> {
     pub table: ResourceTable,
     pub store: Arc<dyn ObjectStore>,
     pub observer: Arc<O>,
+    /// Read-only s3ro preopen mounts. Empty when no `--preopen s3ro:...`
+    /// is registered; each entry becomes one wasi preopened directory when
+    /// the linker is built via
+    /// [`crate::engine::build_linker_with_ro_preopens`]. See
+    /// [`crate::backends::wasi_fs_ro`].
+    pub ro_fs: crate::backends::wasi_fs_ro::RoFsRegistry,
 }
 
 impl<O: ObjectStoreObserver> WasiView for HostState<O> {
@@ -26,6 +32,12 @@ impl<O: ObjectStoreObserver> WasiView for HostState<O> {
             ctx: &mut self.wasi,
             table: &mut self.table,
         }
+    }
+}
+
+impl<O: ObjectStoreObserver> wasmtime_wasi_io::IoView for HostState<O> {
+    fn table(&mut self) -> &mut ResourceTable {
+        &mut self.table
     }
 }
 
@@ -104,6 +116,7 @@ impl StateBuilder {
             table: ResourceTable::new(),
             store,
             observer,
+            ro_fs: crate::backends::wasi_fs_ro::RoFsRegistry::new(),
         }
     }
 }

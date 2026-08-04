@@ -19,6 +19,10 @@
 pub mod config;
 pub mod preopens;
 pub mod read_only;
+pub mod wasi_fs_ro;
+
+#[cfg(test)]
+mod wasi_fs_ro_tests;
 
 pub use config::ObjectStoreConfig;
 pub use preopens::{parse_preopen_spec, Backend, PreopenKind, PreopenSpec};

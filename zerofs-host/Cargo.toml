@@ -27,6 +27,11 @@ native-zerofs = ["dep:zerofs", "dep:slatedb"]
 [dependencies]
 wasmtime = "=47.0.2"
 wasmtime-wasi = "=47.0.2"
+# The `add_to_linker_async` fn for the wasi:io subset -- needed by
+# `build_linker_with_ro_preopens` which composes wasi:filesystem out of our
+# custom shim + wasmtime-wasi's everything-else. wasmtime-wasi's own
+# `add_to_linker_async` bundles filesystem, so we build the linker piecewise.
+wasmtime-wasi-io = "=47.0.2"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 anyhow = "1"
 object_store = { version = "0.14" }
