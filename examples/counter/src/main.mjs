@@ -2,29 +2,23 @@
 // the counter component, and wires the Increment/Decrement/Reset
 // buttons.
 //
-// Why we don't use the @wasmos/elena WasmOSView mixin here yet:
-// `ViewConnection.subscribePatches()` currently returns an empty
-// AsyncIterable (see the TODO on packages/sdk/src/connection.ts:127
-// — wasm-cm's runtime-guest has no stream-read API today, so the
-// PatchSet stream from the guest can't be surfaced to JS). The mixin's
-// patch pump would therefore never see the SetText patch the guest
-// emits. Until stream-read lands (or a companion `poll-patch` sync
-// export is added), we drive updates by:
+// This example drives updates through the REAL stream returned by
+// `session.subscribePatches()` — no re-snapshot bridge. Path B of
+// D-003 (see docs/decisions.md) landed:
 //
-//   1. Rendering the initial `snapshot()` into `#counter-root` with
-//      `DomPatcher.mount()` — same call the mixin makes.
-//   2. On each button click, calling `session.command(...)`, then
-//      re-`snapshot()`ing to read the guest's authoritative new
-//      display value.
-//   3. Handing the resulting change to `DomPatcher.applyPatch()` as
-//      a synthetic `set-text` PatchSet — the exact `PatchOperation`
-//      shape the counter guest produces in
-//      wasmos-ui-test-components/src/lib.rs::command.
+//   1. wasm-cm's canonical layer gained TAG_STREAM/TAG_FUTURE and
+//      element-typed memory-mode lifting inside the stream.write
+//      trampoline, so records / variants published to a stream lift
+//      into ComponentValue::Record values in the ring buffer.
+//   2. wasmcm-runtime-guest exposes `wasmcm_stream_read` +
+//      `wasmcm_stream_is_closed` to JS.
+//   3. @wasmos/sdk's subscribePatches() gets the stream handle from
+//      the WIT method's return, then polls the primitives and yields
+//      typed PatchSet objects.
 //
-// The DOM-patcher path (validate → resolve → rAF-batch → mutate) is
-// exercised end-to-end; only the transport for the patch is
-// short-circuited. Swapping in `session.subscribePatches()` once it
-// works is a one-line change.
+// The example still doesn't use @wasmos/elena's WasmOSView mixin —
+// that's an integration on top of subscribePatches, tracked
+// separately.
 
 import { init } from "@wasmos/sdk";
 import { DomPatcher } from "@wasmos/dom-patcher";
@@ -45,16 +39,6 @@ const lastCmdEl = el("last-command");
 
 function setStatus(text) {
     statusEl.textContent = text;
-}
-function findDisplayText(snap) {
-    for (const node of snap.tree.nodes) {
-        if (node.tag === "text" && node.val.id === "counter:display:text") {
-            return node.val.value;
-        }
-    }
-    throw new Error(
-        "counter example: snapshot missing 'counter:display:text' text node",
-    );
 }
 
 async function boot() {
@@ -89,9 +73,43 @@ async function boot() {
     const patcher = DomPatcher.mount(rootEl, snapshot);
 
     let currentVersion = snapshot.version;
+    let lastLabel = null;
+    let lastCommandId = null;
     viewIdEl.textContent = session.viewId;
     versionEl.textContent = String(currentVersion);
     setStatus("ready");
+
+    // Start the patch pump. Runs for the session's lifetime; the
+    // async iterator returns when the guest drops the stream writer
+    // (i.e. on detach).
+    (async () => {
+        try {
+            for await (const patch of session.subscribePatches()) {
+                const applyResult = patcher.applyPatch(patch);
+                patcher.flush();
+                if (!applyResult.ok) {
+                    setStatus(`patch rejected: ${applyResult.kind}`);
+                    continue;
+                }
+                currentVersion = patch.toVersion;
+                versionEl.textContent = String(currentVersion);
+                if (lastLabel !== null) {
+                    const displayVal = rootEl.querySelector(
+                        '[data-wasmos-node="counter:display"]',
+                    )?.textContent ?? "?";
+                    lastCmdEl.textContent = `${lastLabel} → ${displayVal}` +
+                        (lastCommandId ? ` (cmd=${lastCommandId})` : "");
+                    lastLabel = null;
+                    lastCommandId = null;
+                }
+                setStatus("ready");
+            }
+        } catch (err) {
+            setStatus(
+                `patch pump error: ${err && err.message ? err.message : String(err)}`,
+            );
+        }
+    })();
 
     async function dispatch(name, payload, label) {
         try {
@@ -110,32 +128,10 @@ async function boot() {
                 );
                 return;
             }
-            const snap = await session.snapshot();
-            const value = findDisplayText(snap);
-            const applyResult = patcher.applyPatch({
-                view: session.viewId,
-                fromVersion: currentVersion,
-                toVersion: snap.version,
-                operations: [
-                    {
-                        tag: "set-text",
-                        val: { node: "counter:display:text", value },
-                    },
-                ],
-            });
-            // Drain synchronously so the next click's fromVersion
-            // check sees a stable committedVersion. Browser callers
-            // that don't need this determinism can drop `flush()`
-            // and let rAF batch.
-            patcher.flush();
-            if (!applyResult.ok) {
-                setStatus(`patch rejected: ${applyResult.kind}`);
-                return;
-            }
-            currentVersion = snap.version;
-            versionEl.textContent = String(currentVersion);
-            lastCmdEl.textContent = `${label} → ${value} (cmd=${result.val.commandId})`;
-            setStatus("ready");
+            // Remember what to label the next patch with — the patch
+            // pump updates the UI when the stream fires.
+            lastLabel = label;
+            lastCommandId = result.val.commandId;
         } catch (err) {
             setStatus(
                 `dispatch error: ${err && err.message ? err.message : String(err)}`,

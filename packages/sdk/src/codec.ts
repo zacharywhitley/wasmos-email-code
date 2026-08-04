@@ -37,6 +37,11 @@ export const TAG_FLAGS = 19;
 export const TAG_ENUM = 20;
 export const TAG_OWN = 21;
 export const TAG_BORROW = 22;
+// Path B: stream/future carry only a u32 handle into the runtime's
+// StreamTable/FutureTable. Element type is out-of-band; JS drives
+// reads via a separate runtime-guest export.
+export const TAG_STREAM = 23;
+export const TAG_FUTURE = 24;
 
 // A ComponentValue is the JS-side mirror of the guest's ComponentValue
 // enum — the intermediate representation between typed JS objects and
@@ -70,7 +75,9 @@ export type ComponentValue =
   | { tag: "flags"; labels: string[] }
   | { tag: "enum"; caseIndex: number; caseName: string }
   | { tag: "own"; handle: number }
-  | { tag: "borrow"; handle: number };
+  | { tag: "borrow"; handle: number }
+  | { tag: "stream"; handle: number }
+  | { tag: "future"; handle: number };
 
 // Growable buffer with LE writers. Encoders push into one instance
 // per frame; the final `.toBytes()` materialises a single Uint8Array.
@@ -406,6 +413,14 @@ export function encodeValue(w: Writer, v: ComponentValue): void {
       w.writeU32(TAG_BORROW);
       w.writeU32(v.handle);
       return;
+    case "stream":
+      w.writeU32(TAG_STREAM);
+      w.writeU32(v.handle);
+      return;
+    case "future":
+      w.writeU32(TAG_FUTURE);
+      w.writeU32(v.handle);
+      return;
   }
   const exhaustive: never = v;
   throw new Error(
@@ -497,6 +512,10 @@ export function decodeValue(r: Reader): ComponentValue {
       return { tag: "own", handle: r.readU32() };
     case TAG_BORROW:
       return { tag: "borrow", handle: r.readU32() };
+    case TAG_STREAM:
+      return { tag: "stream", handle: r.readU32() };
+    case TAG_FUTURE:
+      return { tag: "future", handle: r.readU32() };
     default:
       throw new RangeError(
         `wasmos-browser codec: unknown TAG at offset ${r.offset() - 4}: ${tag}`,

@@ -18,6 +18,7 @@ import type { LiveInstance } from "./instantiate.js";
 import {
   borrowSession,
   decodeCommandResult,
+  decodePatchSet,
   decodeViewMetadata,
   decodeViewSnapshot,
   encodeUiCommand,
@@ -145,15 +146,59 @@ export class ViewConnectionImpl implements ViewConnection {
    * automatically once this iterator produces them.
    */
   subscribePatches(): AsyncIterable<PatchSet> {
-    return {
-      [Symbol.asyncIterator](): AsyncIterator<PatchSet> {
-        return {
-          next(): Promise<IteratorResult<PatchSet>> {
-            return Promise.resolve({ value: undefined, done: true });
-          },
-        };
-      },
-    };
+    const live = this.live;
+    const ensureAlive = (): void => this.ensureAlive("subscribePatches");
+    ensureAlive();
+
+    // Path B (per D-003): call the WIT method once to obtain the
+    // stream handle; then drive `wasmcm_stream_read` /
+    // `wasmcm_stream_is_closed` from JS via the runtime-guest
+    // primitives. Poll interval doubles on empty reads up to a
+    // ceiling; wakes on any observable command by the caller are
+    // deferred (a real edge signal from the runtime is a Path A
+    // follow-up).
+    const args = encodeFrame([borrowSession(this.handle)]);
+    const handlePromise = live
+      .callMethod(RESOURCE, "subscribe-patches", args)
+      .then((out) => {
+        const values = decodeFrame(out);
+        if (values.length !== 1 || values[0]?.tag !== "stream") {
+          throw new WasmOSError(
+            `subscribe-patches: expected [stream], got ${JSON.stringify(values)}`,
+          );
+        }
+        return values[0].handle;
+      });
+
+    async function* iter(): AsyncGenerator<PatchSet> {
+      const streamHandle = await handlePromise;
+      let delay = 4;
+      const MAX_DELAY = 128;
+      const buffered: PatchSet[] = [];
+      // eslint-disable-next-line no-constant-condition
+      while (true) {
+        ensureAlive();
+        // Flush anything we've already buffered before polling
+        // again — keeps the iterator responsive across bursts.
+        while (buffered.length > 0) {
+          yield buffered.shift()!;
+        }
+        const frame = live.streamRead(streamHandle, 16);
+        if (frame.length > 0) {
+          const values = decodeFrame(frame);
+          for (const v of values) buffered.push(decodePatchSet(v));
+          if (buffered.length > 0) {
+            delay = 4;
+            continue;
+          }
+        }
+        if (live.streamIsClosed(streamHandle)) return;
+        await new Promise((r) => setTimeout(r, delay));
+        delay = Math.min(delay * 2, MAX_DELAY);
+      }
+    }
+
+    return { [Symbol.asyncIterator]: () => iter() };
   }
 
   [Symbol.dispose](): void {

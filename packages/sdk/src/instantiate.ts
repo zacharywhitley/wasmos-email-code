@@ -19,6 +19,8 @@ type Driver = {
     argFrame: Uint8Array,
   ): Promise<Uint8Array> | Uint8Array;
   registerHostProvider(interfaceName: string, numFuncs: number): number;
+  streamRead(instanceHandle: number, streamHandle: number, max: number): Uint8Array;
+  streamIsClosed(instanceHandle: number, streamHandle: number): boolean;
   jspi: boolean;
 };
 
@@ -133,6 +135,21 @@ export class LiveInstance {
       `${this.interfaceName}#[method]${resource}.${method}`,
       argFrame,
     );
+  }
+
+  /**
+   * Path B: drain up to `max` items from a lifted `stream<T>` reader
+   * handle. Returns the raw value frame bytes (empty when no items
+   * are buffered right now). Combine with `streamIsClosed` to know
+   * when the writer has dropped and no more items are coming.
+   */
+  streamRead(streamHandle: number, max: number): Uint8Array {
+    return this.driver.streamRead(this.instanceHandle, streamHandle, max);
+  }
+
+  /** Path B: writer dropped AND buffer empty on this reader handle. */
+  streamIsClosed(streamHandle: number): boolean {
+    return this.driver.streamIsClosed(this.instanceHandle, streamHandle);
   }
 
   /**
