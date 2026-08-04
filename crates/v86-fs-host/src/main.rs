@@ -17,7 +17,12 @@
 //! Object store: in-memory by default, real S3 (AmazonS3) when `ZEROFS_S3_*`
 //! env is set -- same wiring as `host/src/main.rs`.
 
+mod preload;
+mod router;
 mod streams;
+
+use crate::preload::{ensure_dir, preload, preload_symlinks};
+use crate::router::{resolve, Router};
 
 use std::path::{Path as StdPath, PathBuf};
 
@@ -62,9 +67,9 @@ wasmtime::component::bindgen!({
 use wasi::filesystem::preopens as wp;
 use wasi::filesystem::types as wt;
 
-const ROOT: InodeId = 0;
+pub(crate) const ROOT: InodeId = 0;
 
-fn auth() -> AuthContext {
+pub(crate) fn auth() -> AuthContext {
     AuthContext {
         uid: 0,
         gid: 0,
@@ -72,7 +77,7 @@ fn auth() -> AuthContext {
     }
 }
 
-fn creds() -> Credentials {
+pub(crate) fn creds() -> Credentials {
     Credentials {
         uid: 0,
         gid: 0,
@@ -81,7 +86,7 @@ fn creds() -> Credentials {
     }
 }
 
-fn components(path: &str) -> Vec<&str> {
+pub(crate) fn components(path: &str) -> Vec<&str> {
     path.split('/').filter(|c| !c.is_empty()).collect()
 }
 
@@ -178,69 +183,6 @@ pub struct FsDescriptor {
 /// A snapshot of a directory's entries, consumed one at a time.
 pub struct ZfsDirStream {
     entries: std::cell::RefCell<std::collections::VecDeque<wt::DirectoryEntry>>,
-}
-
-/// Routing policy: a fast host-backed base, with one guest-path subtree served
-/// from ZeroFS.
-#[derive(Clone)]
-struct Router {
-    /// The real host directory serving everything OUTSIDE the ZeroFS subtree.
-    /// `None` = legacy all-ZeroFS mode (`V86_FS_HOST_ROOT` unset): every path is
-    /// ZeroFS-backed and the guest root maps to ZeroFS inode 0.
-    host_root: Option<PathBuf>,
-    /// Guest-path components of the ZeroFS-backed subtree prefix (e.g.
-    /// `["workspace"]`). Only meaningful when `host_root` is `Some`.
-    zerofs_prefix: Vec<String>,
-}
-
-impl Router {
-    /// True if `guest_path` is at or below the ZeroFS subtree prefix.
-    fn is_zerofs(&self, guest_path: &[String]) -> bool {
-        if self.host_root.is_none() {
-            return true; // legacy: everything is ZeroFS
-        }
-        let p = &self.zerofs_prefix;
-        guest_path.len() >= p.len() && guest_path[..p.len()] == p[..]
-    }
-
-    /// The ZeroFS-relative path of `guest_path` (strips the subtree prefix). In
-    /// legacy mode there is no prefix, so the whole guest path is returned.
-    fn zerofs_subpath<'a>(&self, guest_path: &'a [String]) -> &'a [String] {
-        if self.host_root.is_none() {
-            guest_path
-        } else {
-            &guest_path[self.zerofs_prefix.len()..]
-        }
-    }
-
-    /// The real OS path for a host-backed `guest_path`.
-    fn host_os_path(&self, guest_path: &[String]) -> PathBuf {
-        let mut p = self.host_root.clone().unwrap_or_default();
-        for c in guest_path {
-            p.push(c);
-        }
-        p
-    }
-}
-
-/// Normalize a base guest path + a relative path into guest-absolute
-/// components, resolving `.`/`..` (`..` cannot escape the guest root).
-fn resolve(base: &[String], path: &str) -> Vec<String> {
-    let mut out: Vec<String> = if path.starts_with('/') {
-        Vec::new()
-    } else {
-        base.to_vec()
-    };
-    for comp in path.split('/') {
-        match comp {
-            "" | "." => {}
-            ".." => {
-                out.pop();
-            }
-            c => out.push(c.to_string()),
-        }
-    }
-    out
 }
 
 struct HostState {
@@ -1284,159 +1226,13 @@ fn add_wasi_except_filesystem(linker: &mut Linker<HostState>) -> Result<()> {
     Ok(())
 }
 
-/// Ensure a directory exists at `path` (guest-absolute), creating every missing
-/// component. Returns the directory's inode. Idempotent.
-async fn ensure_dir(fs: &zerofs::fs::ZeroFS, path: &str) -> Result<InodeId, FsError> {
-    let c = creds();
-    let mut dir = ROOT;
-    for comp in components(path) {
-        dir = match fs.lookup(&c, dir, comp.as_bytes()).await {
-            Ok(id) => id,
-            Err(_) => {
-                fs.mkdir(&c, dir, comp.as_bytes(), &SetAttributes::default())
-                    .await?
-                    .0
-            }
-        };
-    }
-    Ok(dir)
-}
-
-/// Write `data` to the guest-absolute file `path`, creating parent directories
-/// and the file as needed, then truncating+overwriting. Used to seed ZeroFS with
-/// the kernel bzImage + busybox before booting v86.
-async fn write_file(fs: &zerofs::fs::ZeroFS, path: &str, data: &[u8]) -> Result<(), FsError> {
-    let c = creds();
-    let comps: Vec<String> = components(path).into_iter().map(String::from).collect();
-    let (name, parents) = comps.split_last().ok_or(FsError::InvalidArgument)?;
-    let parent_path = format!("/{}", parents.join("/"));
-    let dir = ensure_dir(fs, &parent_path).await?;
-    let inode = match fs.lookup(&c, dir, name.as_bytes()).await {
-        Ok(id) => {
-            let sa = SetAttributes {
-                size: SetSize::Set(0),
-                ..Default::default()
-            };
-            fs.setattr(&c, id, &sa).await?;
-            id
-        }
-        Err(_) => {
-            fs.create(&c, dir, name.as_bytes(), &SetAttributes::default())
-                .await?
-                .0
-        }
-    };
-    // Write in chunks; ZeroFS buffers until fsync.
-    let mut off = 0u64;
-    for chunk in data.chunks(1 << 20) {
-        fs.write(&auth(), inode, off, &Bytes::copy_from_slice(chunk))
-            .await?;
-        off += chunk.len() as u64;
-    }
-    Ok(())
-}
-
-/// Create a symlink at guest-absolute `link` pointing to `target` (the link's
-/// text contents), creating parent directories as needed. Idempotent-ish:
-/// replaces an existing entry of the same name.
-async fn make_symlink(fs: &zerofs::fs::ZeroFS, link: &str, target: &str) -> Result<(), FsError> {
-    let c = creds();
-    let comps: Vec<String> = components(link).into_iter().map(String::from).collect();
-    let (name, parents) = comps.split_last().ok_or(FsError::InvalidArgument)?;
-    let parent_path = format!("/{}", parents.join("/"));
-    let dir = ensure_dir(fs, &parent_path).await?;
-    if fs.lookup(&c, dir, name.as_bytes()).await.is_ok() {
-        let _ = fs.remove(&auth(), dir, name.as_bytes()).await;
-    }
-    fs.symlink(
-        &c,
-        dir,
-        name.as_bytes(),
-        target.as_bytes(),
-        &SetAttributes::default(),
-    )
-    .await
-    .map(|_| ())
-}
-
-/// Seed ZeroFS with busybox symlinks under `V86_FS_SYMLINK`, a `;`-separated
-/// list of `link->target` pairs. v86's virtio-fs device does NOT implement the
-/// FUSE_SYMLINK opcode, so `busybox --install -s` inside the guest silently
-/// fails to create /bin/sh etc.; we must pre-seed them host-side (ZeroFS DOES
-/// support symlinks) so init's `exec sh` resolves.
-fn preload_symlinks(zfs: &ZfsHandle, spec: &str) -> Result<()> {
-    let mut links: Vec<(String, String)> = Vec::new();
-    for pair in spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-        let (link, target) = pair
-            .split_once("->")
-            .with_context(|| format!("bad V86_FS_SYMLINK entry {pair:?} (want link->target)"))?;
-        links.push((link.trim().to_string(), target.trim().to_string()));
-    }
-    if links.is_empty() {
-        return Ok(());
-    }
-    let n = links.len();
-    zfs.block(move |fs| async move {
-        for (link, target) in &links {
-            make_symlink(&fs, link, target)
-                .await
-                .map_err(|e| format!("symlink {link} -> {target}: {e:?}"))?;
-        }
-        fs.client_fsync()
-            .await
-            .map_err(|e| format!("fsync: {e:?}"))?;
-        Ok::<(), String>(())
-    })
-    .map_err(|e| anyhow::anyhow!("preload symlinks into ZeroFS failed: {e}"))?;
-    println!("[v86-fs-host] preloaded {n} symlink(s) + fsynced");
-    Ok(())
-}
-
-/// Copy native host files into ZeroFS at the paths v86 will read them from, then
-/// fsync so everything is durable in the object store. Spec is a `;`-separated
-/// list of `host_path=guest_path` pairs from `V86_FS_PRELOAD`.
-fn preload(zfs: &ZfsHandle, spec: &str) -> Result<()> {
-    let mut jobs: Vec<(String, Vec<u8>)> = Vec::new();
-    for pair in spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-        let (host, guest) = pair
-            .split_once('=')
-            .with_context(|| format!("bad V86_FS_PRELOAD entry {pair:?} (want host=guest)"))?;
-        let data = std::fs::read(host).with_context(|| format!("reading preload file {host}"))?;
-        println!(
-            "[v86-fs-host] preload {} -> {} ({} bytes)",
-            host,
-            guest,
-            data.len()
-        );
-        jobs.push((guest.to_string(), data));
-    }
-    if jobs.is_empty() {
-        return Ok(());
-    }
-    zfs.block(move |fs| async move {
-        for (guest, data) in &jobs {
-            write_file(&fs, guest, data)
-                .await
-                .map_err(|e| format!("write {guest}: {e:?}"))?;
-        }
-        fs.client_fsync()
-            .await
-            .map_err(|e| format!("fsync: {e:?}"))?;
-        Ok::<(), String>(())
-    })
-    .map_err(|e| anyhow::anyhow!("preload into ZeroFS failed: {e}"))?;
-    println!("[v86-fs-host] preload complete + fsynced");
-    Ok(())
-}
-
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let wasm_path = std::env::args()
         .nth(1)
         .context("usage: v86-fs-host <consumer.wasm>")?;
 
-    let mut config = Config::new();
-    config.async_support(true);
+    let config = Config::new();
     let engine = Engine::new(&config)?;
     let component = Component::from_file(&engine, &wasm_path)
         .map_err(anyhow::Error::from)
