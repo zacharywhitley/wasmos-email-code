@@ -26,6 +26,20 @@ wasmos-security = { path = "../wasmos-security" }
 # `cargo check`s cleanly on the host.
 libc = "0.2"
 
+[features]
+default = []
+# Emit the raw `nanos_sys_tpm_{command,status}` syscalls. Off by
+# default so `cargo check` on any host builds a stub-only crate
+# (`tpm_status()` returns `NotSupported`), matching what test /
+# CI environments need.
+#
+# **Deployment builds MUST enable this** — Nanos loads standard
+# x86_64-linux ELFs, so `target_os` reports `linux` at the ELF
+# level and a `#[cfg(target_os = "nanos")]` gate never fires.
+# Consumers (wasmos-nanos-node) opt in via their own feature that
+# forwards `wasmos-platform-nanos/nanos-syscall`.
+nanos-syscall = []
+
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 # Same allow-set the sibling wasmos-* crates carry; keeps the family

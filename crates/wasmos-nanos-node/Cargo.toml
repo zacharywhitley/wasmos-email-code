@@ -65,7 +65,7 @@ wasmtime-engine = ["wasmos-runtime-provider/wasmtime"]
 # Off in the scaffold `cargo check` path so `wasmos-platform-nanos`
 # does not get pulled unnecessarily; on for every `just build-nanos-node`
 # release build so operators watching the console see the row.
-nanos-tpm = ["dep:wasmos-platform-nanos"]
+nanos-tpm = ["dep:wasmos-platform-nanos", "wasmos-platform-nanos/nanos-syscall"]
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

@@ -24,15 +24,23 @@
 //! `SYSCALL_TPM_STATUS` constants and the companion
 //! `deploy/nanos/patches/README.md`.
 //!
-//! ## Non-Nanos targets
+//! ## Non-Nanos targets & the `nanos-syscall` feature
 //!
-//! Every current host in this repo (Linux / macOS CI, developer
-//! laptops) is not Nanos, so the syscalls do not exist. On any target
-//! other than `target_os = "nanos"` both entry points return
-//! [`TpmSyscallError::NotSupported`] unconditionally without invoking
-//! any FFI — the crate stays link-clean and `cargo check` on the host
-//! succeeds. This is deliberate: `wasmos-platform-nanos` is a Nanos
-//! platform adapter, not a portable TPM library.
+//! Nanos loads standard `x86_64-unknown-linux-{gnu,musl}` ELFs — the
+//! ELF's `target_os` reports `linux`, not `nanos` — so a
+//! `#[cfg(target_os = "nanos")]` gate never fires. This crate
+//! therefore feature-gates the raw FFI + real syscall path under
+//! `nanos-syscall` instead. Off by default so `cargo check` /
+//! `cargo test` on any host builds a stub-only crate whose
+//! entry points return [`TpmSyscallError::NotSupported`].
+//!
+//! **Deployment builds MUST enable `nanos-syscall`** — the deployment
+//! opt-in flows through `wasmos-nanos-node`'s `nanos-tpm` feature,
+//! which forwards `wasmos-platform-nanos/nanos-syscall`. Under a
+//! non-Nanos runtime, an enabled `nanos-syscall` will simply return
+//! `ENOSYS` at runtime (mapped to `TpmSyscallError::NotSupported`),
+//! so a Linux CI build with the feature on stays safe — the syscall
+//! numbers do not collide with anything on real Linux at 500/501.
 
 #![allow(clippy::cast_possible_truncation)]
 #![allow(clippy::cast_sign_loss)]
@@ -43,13 +51,13 @@ use core::time::Duration;
 /// `src/x86_64/unix_syscalls.h::SYS_nanos_tpm_command` on branch
 /// `wasmos/tpm-crb-transport` (tegmentum/nanos PR #1). Update in
 /// lockstep if the number ever shifts on the Nanos side.
-#[cfg(target_os = "nanos")]
+#[cfg(feature = "nanos-syscall")]
 const SYSCALL_TPM_COMMAND: libc::c_long = 500;
 
 /// `nanos_sys_tpm_status` — pinned by the Nanos-side integration in
 /// `src/x86_64/unix_syscalls.h::SYS_nanos_tpm_status` (tegmentum/nanos
 /// PR #1). See [`SYSCALL_TPM_COMMAND`] for the coupling.
-#[cfg(target_os = "nanos")]
+#[cfg(feature = "nanos-syscall")]
 const SYSCALL_TPM_STATUS: libc::c_long = 501;
 
 // ---------------------------------------------------------------------
@@ -333,7 +341,7 @@ fn errno_to_error(raw: libc::c_long) -> TpmSyscallError {
 // Nanos-only extern declaration + syscall glue
 // ---------------------------------------------------------------------
 
-#[cfg(target_os = "nanos")]
+#[cfg(feature = "nanos-syscall")]
 mod imp {
     use super::{
         errno_to_error, NanosTpmStatusAbi, TpmSyscallError, SYSCALL_TPM_COMMAND,
@@ -342,42 +350,19 @@ mod imp {
     use core::time::Duration;
 
     // The Nanos kernel exposes its TPM syscalls under two dedicated
-    // numbers (see the placeholder constants above). We invoke them
-    // via a direct wrapper here rather than a `syscall!()` macro
-    // because the crate is deliberately minimal-dep: no `syscalls`
-    // crate is pulled in.
+    // numbers. We invoke them via `libc::syscall(nr, ...)` — a raw
+    // syscall gate that dispatches by number — rather than
+    // `extern "C"` symbol imports because Nanos loads standard
+    // x86_64-linux ELFs and `nanos_sys_tpm_command` /
+    // `nanos_sys_tpm_status` are not real symbols the Linux dynamic
+    // linker can resolve. Dispatching by syscall number means:
     //
-    // The extern block matches the C prototypes from
-    // `docs/design/nanos-tpm-crb-transport.md` §5.2 and §5.3.
-    unsafe extern "C" {
-        fn nanos_sys_tpm_command(
-            command: *const u8,
-            command_length: usize,
-            response: *mut u8,
-            response_capacity: usize,
-            response_length: *mut usize,
-            timeout_ns: u64,
-        ) -> libc::c_long;
-
-        fn nanos_sys_tpm_status(out: *mut NanosTpmStatusAbi) -> libc::c_long;
-
-        // Keep the syscall numbers "used" from the compiler's PoV so
-        // they show up in the ELF's symbol table for the linker — the
-        // Nanos-side integration is what pins the actual dispatch.
-        // Referenced through a static so a future switch to a
-        // `syscall(nr, ...)` shape has an obvious insertion point.
-    }
-
-    // Silence the "constant is never used" warning on hosts where
-    // the syscall-number constants are set but the fn does not
-    // invoke `syscall(nr, ...)`. When the integration lands, the
-    // wrapper below switches to invoking the two syscalls by number
-    // through a shared `syscall!` and these `_ = ...` bindings go
-    // away.
-    #[allow(dead_code)]
-    const _COMMAND_NR_HANDLE: libc::c_long = SYSCALL_TPM_COMMAND;
-    #[allow(dead_code)]
-    const _STATUS_NR_HANDLE: libc::c_long = SYSCALL_TPM_STATUS;
+    // - On Nanos: hits the kernel's dispatch table at slots 500/501
+    //   (`register_tpm_syscalls` in `src/unix/unix.c` per the
+    //   tegmentum/nanos wasmos/tpm-crb-transport branch).
+    // - On real Linux with feature enabled: kernel returns
+    //   `-ENOSYS` for these numbers, which we map to
+    //   `TpmSyscallError::NotSupported`. Safe.
 
     pub(super) fn tpm_command_raw(
         command: &[u8],
@@ -385,17 +370,18 @@ mod imp {
         timeout: Duration,
     ) -> Result<usize, TpmSyscallError> {
         let mut response_length: usize = 0;
-        // SAFETY: we hand the kernel valid pointer / length pairs and
-        // a valid `&mut usize`; the kernel is contracted (per §5.2) to
-        // clamp response writes to `response_capacity`, so no OOB
-        // write into `response` is possible.
+        // SAFETY: we hand the kernel valid pointer / length pairs
+        // and a valid `&mut usize`; the kernel is contracted (per
+        // §5.2) to clamp response writes to `response_capacity`, so
+        // no OOB write into `response` is possible.
         let raw = unsafe {
-            nanos_sys_tpm_command(
+            libc::syscall(
+                SYSCALL_TPM_COMMAND,
                 command.as_ptr(),
                 command.len(),
                 response.as_mut_ptr(),
                 response.len(),
-                &mut response_length,
+                &mut response_length as *mut usize,
                 timeout.as_nanos().min(u64::MAX as u128) as u64,
             )
         };
@@ -410,7 +396,9 @@ mod imp {
         let mut out = NanosTpmStatusAbi::default();
         // SAFETY: `out` is a valid `&mut` local; the kernel writes
         // exactly one `NanosTpmStatusAbi` and returns.
-        let raw = unsafe { nanos_sys_tpm_status(&mut out) };
+        let raw = unsafe {
+            libc::syscall(SYSCALL_TPM_STATUS, &mut out as *mut NanosTpmStatusAbi)
+        };
         if raw < 0 {
             Err(errno_to_error(raw))
         } else {
@@ -419,7 +407,7 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "nanos"))]
+#[cfg(not(feature = "nanos-syscall"))]
 mod imp {
     //! Non-Nanos fallback. Every syscall reports NotSupported so the
     //! caller (typically `security::NanosSecurityProbe::probe`) emits
