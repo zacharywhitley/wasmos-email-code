@@ -248,6 +248,20 @@ pub fn fsync() -> Result<(), FsError> {
     run(|fs| async move { fs.client_fsync().await })
 }
 
+/// Diagnostic: enumerate every segment (via ZeroFS's 256-shard listing
+/// fan-out through `BatchObjectStore::list_many`) and return the count.
+/// Used by the bench probe to verify the list-many batch surface.
+pub fn probe_list_segments() -> Result<u32, String> {
+    with_fs(|fs| async move {
+        let segids = fs
+            .extent_store
+            .list_segments()
+            .await
+            .map_err(|e| format!("list_segments: {e:?}"))?;
+        Ok(u32::try_from(segids.len()).unwrap_or(u32::MAX))
+    })
+}
+
 pub fn list_dir(path: &str) -> Result<Vec<String>, String> {
     with_fs(|fs| async move {
         let comps = components(path);

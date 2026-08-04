@@ -316,6 +316,45 @@ pub unsafe fn __post_return_sync<T: Guest>(arg0: *mut u8) {
         }
     }
 }
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn _export_probe_list_segments_cabi<T: Guest>() -> *mut u8 {
+    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+    let result0 = T::probe_list_segments();
+    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+    match result0 {
+        Ok(e) => {
+            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+            *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
+                e,
+            );
+        }
+        Err(e) => {
+            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+            let vec2 = (e.into_bytes()).into_boxed_slice();
+            let ptr2 = vec2.as_ptr().cast::<u8>();
+            let len2 = vec2.len();
+            ::core::mem::forget(vec2);
+            *ptr1.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len2;
+            *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr2
+                .cast_mut();
+        }
+    };
+    ptr1
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn __post_return_probe_list_segments<T: Guest>(arg0: *mut u8) {
+    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+    match l0 {
+        0 => {}
+        _ => {
+            let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l2 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            _rt::cabi_dealloc(l1, l2, 1);
+        }
+    }
+}
 pub trait Guest {
     /// Names a ZeroFS type; proves the fs-core library is linked.
     fn version() -> _rt::String;
@@ -334,6 +373,11 @@ pub trait Guest {
     /// Durability barrier: flush pending writes so they survive process exit
     /// (commits slatedb's memtable to the object store).
     fn sync() -> Result<(), _rt::String>;
+    /// Diagnostic probe: enumerate every segment object (via ZeroFS's 256-shard
+    /// listing fan-out, which routes through `BatchObjectStore::list_many` when
+    /// a batch reader is registered). Returns the segment count. Used by
+    /// `zerofs bench` to exercise the list-many batch surface end-to-end.
+    fn probe_list_segments() -> Result<u32, _rt::String>;
 }
 #[doc(hidden)]
 macro_rules! __export_world_zerofs_component_cabi {
@@ -371,7 +415,13 @@ macro_rules! __export_world_zerofs_component_cabi {
         #[unsafe (export_name = "sync")] unsafe extern "C" fn export_sync() -> * mut u8 {
         unsafe { $($path_to_types)*:: _export_sync_cabi::<$ty > () } } #[unsafe
         (export_name = "cabi_post_sync")] unsafe extern "C" fn _post_return_sync(arg0 : *
-        mut u8,) { unsafe { $($path_to_types)*:: __post_return_sync::<$ty > (arg0) } } };
+        mut u8,) { unsafe { $($path_to_types)*:: __post_return_sync::<$ty > (arg0) } }
+        #[unsafe (export_name = "probe-list-segments")] unsafe extern "C" fn
+        export_probe_list_segments() -> * mut u8 { unsafe { $($path_to_types)*::
+        _export_probe_list_segments_cabi::<$ty > () } } #[unsafe (export_name =
+        "cabi_post_probe-list-segments")] unsafe extern "C" fn
+        _post_return_probe_list_segments(arg0 : * mut u8,) { unsafe {
+        $($path_to_types)*:: __post_return_probe_list_segments::<$ty > (arg0) } } };
     };
 }
 #[doc(hidden)]
@@ -12049,8 +12099,8 @@ pub(crate) use __export_zerofs_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 8869] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x9eD\x01A\x02\x01AW\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 8904] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xc1D\x01A\x02\x01AZ\x01\
 B:\x01ks\x01r\x05\x08locations\x04sizew\x10last-modified-nsx\x05e-tag\0\x07versi\
 on\0\x04\0\x0bobject-meta\x03\0\x01\x01r\x02\x05e-tag\0\x07version\0\x04\0\x0cpr\
 econdition\x03\0\x03\x01q\x03\x09overwrite\0\0\x06create\0\0\x06update\x01\x04\0\
@@ -12119,122 +12169,123 @@ j\0\x01s\x01@\0\0\x11\x04\0\x05mount\x01\x12\x01@\x01\x04paths\0\x11\x04\0\x08ma
 ke-dir\x01\x13\x01p}\x01@\x02\x04paths\x04data\x14\0\x11\x04\0\x0awrite-file\x01\
 \x15\x01j\x01\x14\x01s\x01@\x01\x04paths\0\x16\x04\0\x09read-file\x01\x17\x01ps\x01\
 j\x01\x18\x01s\x01@\x01\x04paths\0\x19\x04\0\x08list-dir\x01\x1a\x04\0\x04sync\x01\
-\x12\x01B\x04\x04\0\x05error\x03\x01\x01h\0\x01@\x01\x04self\x01\0s\x04\0\x1d[me\
-thod]error.to-debug-string\x01\x02\x04\0\x14wasi:io/error@0.2.12\x05\x1b\x01B\x0a\
-\x04\0\x08pollable\x03\x01\x01h\0\x01@\x01\x04self\x01\0\x7f\x04\0\x16[method]po\
-llable.ready\x01\x02\x01@\x01\x04self\x01\x01\0\x04\0\x16[method]pollable.block\x01\
-\x03\x01p\x01\x01py\x01@\x01\x02in\x04\0\x05\x04\0\x04poll\x01\x06\x04\0\x13wasi\
-:io/poll@0.2.12\x05\x1c\x01B(\x02\x03\x02\x01\x04\x04\0\x05error\x03\0\0\x02\x03\
-\x02\x01\x05\x04\0\x08pollable\x03\0\x02\x01i\x01\x01q\x02\x15last-operation-fai\
-led\x01\x04\0\x06closed\0\0\x04\0\x0cstream-error\x03\0\x05\x04\0\x0cinput-strea\
-m\x03\x01\x04\0\x0doutput-stream\x03\x01\x01h\x07\x01p}\x01j\x01\x0a\x01\x06\x01\
-@\x02\x04self\x09\x03lenw\0\x0b\x04\0\x19[method]input-stream.read\x01\x0c\x04\0\
-\"[method]input-stream.blocking-read\x01\x0c\x01j\x01w\x01\x06\x01@\x02\x04self\x09\
-\x03lenw\0\x0d\x04\0\x19[method]input-stream.skip\x01\x0e\x04\0\"[method]input-s\
-tream.blocking-skip\x01\x0e\x01i\x03\x01@\x01\x04self\x09\0\x0f\x04\0\x1e[method\
-]input-stream.subscribe\x01\x10\x01h\x08\x01@\x01\x04self\x11\0\x0d\x04\0![metho\
-d]output-stream.check-write\x01\x12\x01j\0\x01\x06\x01@\x02\x04self\x11\x08conte\
-nts\x0a\0\x13\x04\0\x1b[method]output-stream.write\x01\x14\x04\0.[method]output-\
-stream.blocking-write-and-flush\x01\x14\x01@\x01\x04self\x11\0\x13\x04\0\x1b[met\
-hod]output-stream.flush\x01\x15\x04\0$[method]output-stream.blocking-flush\x01\x15\
-\x01@\x01\x04self\x11\0\x0f\x04\0\x1f[method]output-stream.subscribe\x01\x16\x01\
-@\x02\x04self\x11\x03lenw\0\x13\x04\0\"[method]output-stream.write-zeroes\x01\x17\
-\x04\05[method]output-stream.blocking-write-zeroes-and-flush\x01\x17\x01@\x03\x04\
-self\x11\x03src\x09\x03lenw\0\x0d\x04\0\x1c[method]output-stream.splice\x01\x18\x04\
-\0%[method]output-stream.blocking-splice\x01\x18\x04\0\x16wasi:io/streams@0.2.12\
-\x05\x1d\x01B\x05\x01r\x02\x07secondsw\x0bnanosecondsy\x04\0\x08datetime\x03\0\0\
-\x01@\0\0\x01\x04\0\x03now\x01\x02\x04\0\x0aresolution\x01\x02\x04\0\x1dwasi:clo\
-cks/wall-clock@0.2.12\x05\x1e\x02\x03\0\x0e\x05error\x02\x03\0\x0f\x08datetime\x01\
-Br\x02\x03\x02\x01\x07\x04\0\x0cinput-stream\x03\0\0\x02\x03\x02\x01\x09\x04\0\x0d\
-output-stream\x03\0\x02\x02\x03\x02\x01\x1f\x04\0\x05error\x03\0\x04\x02\x03\x02\
-\x01\x20\x04\0\x08datetime\x03\0\x06\x01w\x04\0\x08filesize\x03\0\x08\x01m\x08\x07\
-unknown\x0cblock-device\x10character-device\x09directory\x04fifo\x0dsymbolic-lin\
-k\x0cregular-file\x06socket\x04\0\x0fdescriptor-type\x03\0\x0a\x01n\x06\x04read\x05\
-write\x13file-integrity-sync\x13data-integrity-sync\x14requested-write-sync\x10m\
-utate-directory\x04\0\x10descriptor-flags\x03\0\x0c\x01n\x01\x0esymlink-follow\x04\
-\0\x0apath-flags\x03\0\x0e\x01n\x04\x06create\x09directory\x09exclusive\x08trunc\
-ate\x04\0\x0aopen-flags\x03\0\x10\x01w\x04\0\x0alink-count\x03\0\x12\x01k\x07\x01\
-r\x06\x04type\x0b\x0alink-count\x13\x04size\x09\x15data-access-timestamp\x14\x1b\
-data-modification-timestamp\x14\x17status-change-timestamp\x14\x04\0\x0fdescript\
-or-stat\x03\0\x15\x01q\x03\x09no-change\0\0\x03now\0\0\x09timestamp\x01\x07\0\x04\
-\0\x0dnew-timestamp\x03\0\x17\x01r\x02\x04type\x0b\x04names\x04\0\x0fdirectory-e\
-ntry\x03\0\x19\x01m%\x06access\x0bwould-block\x07already\x0ebad-descriptor\x04bu\
-sy\x08deadlock\x05quota\x05exist\x0efile-too-large\x15illegal-byte-sequence\x0bi\
-n-progress\x0binterrupted\x07invalid\x02io\x0cis-directory\x04loop\x0etoo-many-l\
-inks\x0cmessage-size\x0dname-too-long\x09no-device\x08no-entry\x07no-lock\x13ins\
-ufficient-memory\x12insufficient-space\x0dnot-directory\x09not-empty\x0fnot-reco\
-verable\x0bunsupported\x06no-tty\x0eno-such-device\x08overflow\x0dnot-permitted\x04\
-pipe\x09read-only\x0cinvalid-seek\x0etext-file-busy\x0ccross-device\x04\0\x0aerr\
-or-code\x03\0\x1b\x01m\x06\x06normal\x0asequential\x06random\x09will-need\x09don\
-t-need\x08no-reuse\x04\0\x06advice\x03\0\x1d\x01r\x02\x05lowerw\x05upperw\x04\0\x13\
-metadata-hash-value\x03\0\x1f\x04\0\x0adescriptor\x03\x01\x04\0\x16directory-ent\
-ry-stream\x03\x01\x01h!\x01i\x01\x01j\x01$\x01\x1c\x01@\x02\x04self#\x06offset\x09\
-\0%\x04\0\"[method]descriptor.read-via-stream\x01&\x01i\x03\x01j\x01'\x01\x1c\x01\
-@\x02\x04self#\x06offset\x09\0(\x04\0#[method]descriptor.write-via-stream\x01)\x01\
-@\x01\x04self#\0(\x04\0$[method]descriptor.append-via-stream\x01*\x01j\0\x01\x1c\
-\x01@\x04\x04self#\x06offset\x09\x06length\x09\x06advice\x1e\0+\x04\0\x19[method\
-]descriptor.advise\x01,\x01@\x01\x04self#\0+\x04\0\x1c[method]descriptor.sync-da\
-ta\x01-\x01j\x01\x0d\x01\x1c\x01@\x01\x04self#\0.\x04\0\x1c[method]descriptor.ge\
-t-flags\x01/\x01j\x01\x0b\x01\x1c\x01@\x01\x04self#\00\x04\0\x1b[method]descript\
-or.get-type\x011\x01@\x02\x04self#\x04size\x09\0+\x04\0\x1b[method]descriptor.se\
-t-size\x012\x01@\x03\x04self#\x15data-access-timestamp\x18\x1bdata-modification-\
-timestamp\x18\0+\x04\0\x1c[method]descriptor.set-times\x013\x01p}\x01o\x024\x7f\x01\
-j\x015\x01\x1c\x01@\x03\x04self#\x06length\x09\x06offset\x09\06\x04\0\x17[method\
-]descriptor.read\x017\x01j\x01\x09\x01\x1c\x01@\x03\x04self#\x06buffer4\x06offse\
-t\x09\08\x04\0\x18[method]descriptor.write\x019\x01i\"\x01j\x01:\x01\x1c\x01@\x01\
-\x04self#\0;\x04\0![method]descriptor.read-directory\x01<\x04\0\x17[method]descr\
-iptor.sync\x01-\x01@\x02\x04self#\x04paths\0+\x04\0&[method]descriptor.create-di\
-rectory-at\x01=\x01j\x01\x16\x01\x1c\x01@\x01\x04self#\0>\x04\0\x17[method]descr\
-iptor.stat\x01?\x01@\x03\x04self#\x0apath-flags\x0f\x04paths\0>\x04\0\x1a[method\
-]descriptor.stat-at\x01@\x01@\x05\x04self#\x0apath-flags\x0f\x04paths\x15data-ac\
-cess-timestamp\x18\x1bdata-modification-timestamp\x18\0+\x04\0\x1f[method]descri\
-ptor.set-times-at\x01A\x01@\x05\x04self#\x0eold-path-flags\x0f\x08old-paths\x0en\
-ew-descriptor#\x08new-paths\0+\x04\0\x1a[method]descriptor.link-at\x01B\x01i!\x01\
-j\x01\xc3\0\x01\x1c\x01@\x05\x04self#\x0apath-flags\x0f\x04paths\x0aopen-flags\x11\
-\x05flags\x0d\0\xc4\0\x04\0\x1a[method]descriptor.open-at\x01E\x01j\x01s\x01\x1c\
-\x01@\x02\x04self#\x04paths\0\xc6\0\x04\0\x1e[method]descriptor.readlink-at\x01G\
-\x04\0&[method]descriptor.remove-directory-at\x01=\x01@\x04\x04self#\x08old-path\
-s\x0enew-descriptor#\x08new-paths\0+\x04\0\x1c[method]descriptor.rename-at\x01H\x01\
-@\x03\x04self#\x08old-paths\x08new-paths\0+\x04\0\x1d[method]descriptor.symlink-\
-at\x01I\x04\0![method]descriptor.unlink-file-at\x01=\x01@\x02\x04self#\x05other#\
-\0\x7f\x04\0![method]descriptor.is-same-object\x01J\x01j\x01\x20\x01\x1c\x01@\x01\
-\x04self#\0\xcb\0\x04\0\x20[method]descriptor.metadata-hash\x01L\x01@\x03\x04sel\
-f#\x0apath-flags\x0f\x04paths\0\xcb\0\x04\0#[method]descriptor.metadata-hash-at\x01\
-M\x01h\"\x01k\x1a\x01j\x01\xcf\0\x01\x1c\x01@\x01\x04self\xce\0\0\xd0\0\x04\03[m\
-ethod]directory-entry-stream.read-directory-entry\x01Q\x01h\x05\x01k\x1c\x01@\x01\
-\x03err\xd2\0\0\xd3\0\x04\0\x15filesystem-error-code\x01T\x04\0\x1cwasi:filesyst\
-em/types@0.2.12\x05!\x02\x03\0\x10\x0adescriptor\x01B\x07\x02\x03\x02\x01\"\x04\0\
-\x0adescriptor\x03\0\0\x01i\x01\x01o\x02\x02s\x01p\x03\x01@\0\0\x04\x04\0\x0fget\
--directories\x01\x05\x04\0\x1fwasi:filesystem/preopens@0.2.12\x05#\x01B\x05\x02\x03\
-\x02\x01\x07\x04\0\x0cinput-stream\x03\0\0\x01i\x01\x01@\0\0\x02\x04\0\x09get-st\
-din\x01\x03\x04\0\x15wasi:cli/stdin@0.2.12\x05$\x01B\x05\x02\x03\x02\x01\x09\x04\
-\0\x0doutput-stream\x03\0\0\x01i\x01\x01@\0\0\x02\x04\0\x0aget-stdout\x01\x03\x04\
-\0\x16wasi:cli/stdout@0.2.12\x05%\x01B\x05\x02\x03\x02\x01\x09\x04\0\x0doutput-s\
-tream\x03\0\0\x01i\x01\x01@\0\0\x02\x04\0\x0aget-stderr\x01\x03\x04\0\x16wasi:cl\
-i/stderr@0.2.12\x05&\x01B\x0a\x01o\x02ss\x01p\0\x01@\0\0\x01\x04\0\x0fget-enviro\
-nment\x01\x02\x01ps\x01@\0\0\x03\x04\0\x0dget-arguments\x01\x04\x01ks\x01@\0\0\x05\
-\x04\0\x0binitial-cwd\x01\x06\x04\0\x1bwasi:cli/environment@0.2.12\x05'\x01B\x05\
-\x01j\0\0\x01@\x01\x06status\0\x01\0\x04\0\x04exit\x01\x01\x01@\x01\x0bstatus-co\
-de}\x01\0\x04\0\x0eexit-with-code\x01\x02\x04\0\x14wasi:cli/exit@0.2.12\x05(\x01\
-B\x01\x04\0\x0eterminal-input\x03\x01\x04\0\x1ewasi:cli/terminal-input@0.2.12\x05\
-)\x01B\x01\x04\0\x0fterminal-output\x03\x01\x04\0\x1fwasi:cli/terminal-output@0.\
-2.12\x05*\x02\x03\0\x17\x0eterminal-input\x01B\x06\x02\x03\x02\x01+\x04\0\x0eter\
-minal-input\x03\0\0\x01i\x01\x01k\x02\x01@\0\0\x03\x04\0\x12get-terminal-stdin\x01\
-\x04\x04\0\x1ewasi:cli/terminal-stdin@0.2.12\x05,\x02\x03\0\x18\x0fterminal-outp\
-ut\x01B\x06\x02\x03\x02\x01-\x04\0\x0fterminal-output\x03\0\0\x01i\x01\x01k\x02\x01\
-@\0\0\x03\x04\0\x13get-terminal-stdout\x01\x04\x04\0\x1fwasi:cli/terminal-stdout\
-@0.2.12\x05.\x01B\x06\x02\x03\x02\x01-\x04\0\x0fterminal-output\x03\0\0\x01i\x01\
-\x01k\x02\x01@\0\0\x03\x04\0\x13get-terminal-stderr\x01\x04\x04\0\x1fwasi:cli/te\
-rminal-stderr@0.2.12\x05/\x01B\x0f\x02\x03\x02\x01\x05\x04\0\x08pollable\x03\0\0\
-\x01w\x04\0\x07instant\x03\0\x02\x01w\x04\0\x08duration\x03\0\x04\x01@\0\0\x03\x04\
-\0\x03now\x01\x06\x01@\0\0\x05\x04\0\x0aresolution\x01\x07\x01i\x01\x01@\x01\x04\
-when\x03\0\x08\x04\0\x11subscribe-instant\x01\x09\x01@\x01\x04when\x05\0\x08\x04\
-\0\x12subscribe-duration\x01\x0a\x04\0\"wasi:clocks/monotonic-clock@0.2.12\x050\x01\
-B\x05\x01p}\x01@\x01\x03lenw\0\0\x04\0\x10get-random-bytes\x01\x01\x01@\0\0w\x04\
-\0\x0eget-random-u64\x01\x02\x04\0\x19wasi:random/random@0.2.12\x051\x04\0'zerof\
-s:component/zerofs-component@0.1.0\x04\0\x0b\x16\x01\0\x10zerofs-component\x03\0\
-\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bi\
-ndgen-rust\x060.41.0";
+\x12\x01j\x01y\x01s\x01@\0\0\x1b\x04\0\x13probe-list-segments\x01\x1c\x01B\x04\x04\
+\0\x05error\x03\x01\x01h\0\x01@\x01\x04self\x01\0s\x04\0\x1d[method]error.to-deb\
+ug-string\x01\x02\x04\0\x14wasi:io/error@0.2.12\x05\x1d\x01B\x0a\x04\0\x08pollab\
+le\x03\x01\x01h\0\x01@\x01\x04self\x01\0\x7f\x04\0\x16[method]pollable.ready\x01\
+\x02\x01@\x01\x04self\x01\x01\0\x04\0\x16[method]pollable.block\x01\x03\x01p\x01\
+\x01py\x01@\x01\x02in\x04\0\x05\x04\0\x04poll\x01\x06\x04\0\x13wasi:io/poll@0.2.\
+12\x05\x1e\x01B(\x02\x03\x02\x01\x04\x04\0\x05error\x03\0\0\x02\x03\x02\x01\x05\x04\
+\0\x08pollable\x03\0\x02\x01i\x01\x01q\x02\x15last-operation-failed\x01\x04\0\x06\
+closed\0\0\x04\0\x0cstream-error\x03\0\x05\x04\0\x0cinput-stream\x03\x01\x04\0\x0d\
+output-stream\x03\x01\x01h\x07\x01p}\x01j\x01\x0a\x01\x06\x01@\x02\x04self\x09\x03\
+lenw\0\x0b\x04\0\x19[method]input-stream.read\x01\x0c\x04\0\"[method]input-strea\
+m.blocking-read\x01\x0c\x01j\x01w\x01\x06\x01@\x02\x04self\x09\x03lenw\0\x0d\x04\
+\0\x19[method]input-stream.skip\x01\x0e\x04\0\"[method]input-stream.blocking-ski\
+p\x01\x0e\x01i\x03\x01@\x01\x04self\x09\0\x0f\x04\0\x1e[method]input-stream.subs\
+cribe\x01\x10\x01h\x08\x01@\x01\x04self\x11\0\x0d\x04\0![method]output-stream.ch\
+eck-write\x01\x12\x01j\0\x01\x06\x01@\x02\x04self\x11\x08contents\x0a\0\x13\x04\0\
+\x1b[method]output-stream.write\x01\x14\x04\0.[method]output-stream.blocking-wri\
+te-and-flush\x01\x14\x01@\x01\x04self\x11\0\x13\x04\0\x1b[method]output-stream.f\
+lush\x01\x15\x04\0$[method]output-stream.blocking-flush\x01\x15\x01@\x01\x04self\
+\x11\0\x0f\x04\0\x1f[method]output-stream.subscribe\x01\x16\x01@\x02\x04self\x11\
+\x03lenw\0\x13\x04\0\"[method]output-stream.write-zeroes\x01\x17\x04\05[method]o\
+utput-stream.blocking-write-zeroes-and-flush\x01\x17\x01@\x03\x04self\x11\x03src\
+\x09\x03lenw\0\x0d\x04\0\x1c[method]output-stream.splice\x01\x18\x04\0%[method]o\
+utput-stream.blocking-splice\x01\x18\x04\0\x16wasi:io/streams@0.2.12\x05\x1f\x01\
+B\x05\x01r\x02\x07secondsw\x0bnanosecondsy\x04\0\x08datetime\x03\0\0\x01@\0\0\x01\
+\x04\0\x03now\x01\x02\x04\0\x0aresolution\x01\x02\x04\0\x1dwasi:clocks/wall-cloc\
+k@0.2.12\x05\x20\x02\x03\0\x0e\x05error\x02\x03\0\x0f\x08datetime\x01Br\x02\x03\x02\
+\x01\x07\x04\0\x0cinput-stream\x03\0\0\x02\x03\x02\x01\x09\x04\0\x0doutput-strea\
+m\x03\0\x02\x02\x03\x02\x01!\x04\0\x05error\x03\0\x04\x02\x03\x02\x01\"\x04\0\x08\
+datetime\x03\0\x06\x01w\x04\0\x08filesize\x03\0\x08\x01m\x08\x07unknown\x0cblock\
+-device\x10character-device\x09directory\x04fifo\x0dsymbolic-link\x0cregular-fil\
+e\x06socket\x04\0\x0fdescriptor-type\x03\0\x0a\x01n\x06\x04read\x05write\x13file\
+-integrity-sync\x13data-integrity-sync\x14requested-write-sync\x10mutate-directo\
+ry\x04\0\x10descriptor-flags\x03\0\x0c\x01n\x01\x0esymlink-follow\x04\0\x0apath-\
+flags\x03\0\x0e\x01n\x04\x06create\x09directory\x09exclusive\x08truncate\x04\0\x0a\
+open-flags\x03\0\x10\x01w\x04\0\x0alink-count\x03\0\x12\x01k\x07\x01r\x06\x04typ\
+e\x0b\x0alink-count\x13\x04size\x09\x15data-access-timestamp\x14\x1bdata-modific\
+ation-timestamp\x14\x17status-change-timestamp\x14\x04\0\x0fdescriptor-stat\x03\0\
+\x15\x01q\x03\x09no-change\0\0\x03now\0\0\x09timestamp\x01\x07\0\x04\0\x0dnew-ti\
+mestamp\x03\0\x17\x01r\x02\x04type\x0b\x04names\x04\0\x0fdirectory-entry\x03\0\x19\
+\x01m%\x06access\x0bwould-block\x07already\x0ebad-descriptor\x04busy\x08deadlock\
+\x05quota\x05exist\x0efile-too-large\x15illegal-byte-sequence\x0bin-progress\x0b\
+interrupted\x07invalid\x02io\x0cis-directory\x04loop\x0etoo-many-links\x0cmessag\
+e-size\x0dname-too-long\x09no-device\x08no-entry\x07no-lock\x13insufficient-memo\
+ry\x12insufficient-space\x0dnot-directory\x09not-empty\x0fnot-recoverable\x0buns\
+upported\x06no-tty\x0eno-such-device\x08overflow\x0dnot-permitted\x04pipe\x09rea\
+d-only\x0cinvalid-seek\x0etext-file-busy\x0ccross-device\x04\0\x0aerror-code\x03\
+\0\x1b\x01m\x06\x06normal\x0asequential\x06random\x09will-need\x09dont-need\x08n\
+o-reuse\x04\0\x06advice\x03\0\x1d\x01r\x02\x05lowerw\x05upperw\x04\0\x13metadata\
+-hash-value\x03\0\x1f\x04\0\x0adescriptor\x03\x01\x04\0\x16directory-entry-strea\
+m\x03\x01\x01h!\x01i\x01\x01j\x01$\x01\x1c\x01@\x02\x04self#\x06offset\x09\0%\x04\
+\0\"[method]descriptor.read-via-stream\x01&\x01i\x03\x01j\x01'\x01\x1c\x01@\x02\x04\
+self#\x06offset\x09\0(\x04\0#[method]descriptor.write-via-stream\x01)\x01@\x01\x04\
+self#\0(\x04\0$[method]descriptor.append-via-stream\x01*\x01j\0\x01\x1c\x01@\x04\
+\x04self#\x06offset\x09\x06length\x09\x06advice\x1e\0+\x04\0\x19[method]descript\
+or.advise\x01,\x01@\x01\x04self#\0+\x04\0\x1c[method]descriptor.sync-data\x01-\x01\
+j\x01\x0d\x01\x1c\x01@\x01\x04self#\0.\x04\0\x1c[method]descriptor.get-flags\x01\
+/\x01j\x01\x0b\x01\x1c\x01@\x01\x04self#\00\x04\0\x1b[method]descriptor.get-type\
+\x011\x01@\x02\x04self#\x04size\x09\0+\x04\0\x1b[method]descriptor.set-size\x012\
+\x01@\x03\x04self#\x15data-access-timestamp\x18\x1bdata-modification-timestamp\x18\
+\0+\x04\0\x1c[method]descriptor.set-times\x013\x01p}\x01o\x024\x7f\x01j\x015\x01\
+\x1c\x01@\x03\x04self#\x06length\x09\x06offset\x09\06\x04\0\x17[method]descripto\
+r.read\x017\x01j\x01\x09\x01\x1c\x01@\x03\x04self#\x06buffer4\x06offset\x09\08\x04\
+\0\x18[method]descriptor.write\x019\x01i\"\x01j\x01:\x01\x1c\x01@\x01\x04self#\0\
+;\x04\0![method]descriptor.read-directory\x01<\x04\0\x17[method]descriptor.sync\x01\
+-\x01@\x02\x04self#\x04paths\0+\x04\0&[method]descriptor.create-directory-at\x01\
+=\x01j\x01\x16\x01\x1c\x01@\x01\x04self#\0>\x04\0\x17[method]descriptor.stat\x01\
+?\x01@\x03\x04self#\x0apath-flags\x0f\x04paths\0>\x04\0\x1a[method]descriptor.st\
+at-at\x01@\x01@\x05\x04self#\x0apath-flags\x0f\x04paths\x15data-access-timestamp\
+\x18\x1bdata-modification-timestamp\x18\0+\x04\0\x1f[method]descriptor.set-times\
+-at\x01A\x01@\x05\x04self#\x0eold-path-flags\x0f\x08old-paths\x0enew-descriptor#\
+\x08new-paths\0+\x04\0\x1a[method]descriptor.link-at\x01B\x01i!\x01j\x01\xc3\0\x01\
+\x1c\x01@\x05\x04self#\x0apath-flags\x0f\x04paths\x0aopen-flags\x11\x05flags\x0d\
+\0\xc4\0\x04\0\x1a[method]descriptor.open-at\x01E\x01j\x01s\x01\x1c\x01@\x02\x04\
+self#\x04paths\0\xc6\0\x04\0\x1e[method]descriptor.readlink-at\x01G\x04\0&[metho\
+d]descriptor.remove-directory-at\x01=\x01@\x04\x04self#\x08old-paths\x0enew-desc\
+riptor#\x08new-paths\0+\x04\0\x1c[method]descriptor.rename-at\x01H\x01@\x03\x04s\
+elf#\x08old-paths\x08new-paths\0+\x04\0\x1d[method]descriptor.symlink-at\x01I\x04\
+\0![method]descriptor.unlink-file-at\x01=\x01@\x02\x04self#\x05other#\0\x7f\x04\0\
+![method]descriptor.is-same-object\x01J\x01j\x01\x20\x01\x1c\x01@\x01\x04self#\0\
+\xcb\0\x04\0\x20[method]descriptor.metadata-hash\x01L\x01@\x03\x04self#\x0apath-\
+flags\x0f\x04paths\0\xcb\0\x04\0#[method]descriptor.metadata-hash-at\x01M\x01h\"\
+\x01k\x1a\x01j\x01\xcf\0\x01\x1c\x01@\x01\x04self\xce\0\0\xd0\0\x04\03[method]di\
+rectory-entry-stream.read-directory-entry\x01Q\x01h\x05\x01k\x1c\x01@\x01\x03err\
+\xd2\0\0\xd3\0\x04\0\x15filesystem-error-code\x01T\x04\0\x1cwasi:filesystem/type\
+s@0.2.12\x05#\x02\x03\0\x10\x0adescriptor\x01B\x07\x02\x03\x02\x01$\x04\0\x0ades\
+criptor\x03\0\0\x01i\x01\x01o\x02\x02s\x01p\x03\x01@\0\0\x04\x04\0\x0fget-direct\
+ories\x01\x05\x04\0\x1fwasi:filesystem/preopens@0.2.12\x05%\x01B\x05\x02\x03\x02\
+\x01\x07\x04\0\x0cinput-stream\x03\0\0\x01i\x01\x01@\0\0\x02\x04\0\x09get-stdin\x01\
+\x03\x04\0\x15wasi:cli/stdin@0.2.12\x05&\x01B\x05\x02\x03\x02\x01\x09\x04\0\x0do\
+utput-stream\x03\0\0\x01i\x01\x01@\0\0\x02\x04\0\x0aget-stdout\x01\x03\x04\0\x16\
+wasi:cli/stdout@0.2.12\x05'\x01B\x05\x02\x03\x02\x01\x09\x04\0\x0doutput-stream\x03\
+\0\0\x01i\x01\x01@\0\0\x02\x04\0\x0aget-stderr\x01\x03\x04\0\x16wasi:cli/stderr@\
+0.2.12\x05(\x01B\x0a\x01o\x02ss\x01p\0\x01@\0\0\x01\x04\0\x0fget-environment\x01\
+\x02\x01ps\x01@\0\0\x03\x04\0\x0dget-arguments\x01\x04\x01ks\x01@\0\0\x05\x04\0\x0b\
+initial-cwd\x01\x06\x04\0\x1bwasi:cli/environment@0.2.12\x05)\x01B\x05\x01j\0\0\x01\
+@\x01\x06status\0\x01\0\x04\0\x04exit\x01\x01\x01@\x01\x0bstatus-code}\x01\0\x04\
+\0\x0eexit-with-code\x01\x02\x04\0\x14wasi:cli/exit@0.2.12\x05*\x01B\x01\x04\0\x0e\
+terminal-input\x03\x01\x04\0\x1ewasi:cli/terminal-input@0.2.12\x05+\x01B\x01\x04\
+\0\x0fterminal-output\x03\x01\x04\0\x1fwasi:cli/terminal-output@0.2.12\x05,\x02\x03\
+\0\x17\x0eterminal-input\x01B\x06\x02\x03\x02\x01-\x04\0\x0eterminal-input\x03\0\
+\0\x01i\x01\x01k\x02\x01@\0\0\x03\x04\0\x12get-terminal-stdin\x01\x04\x04\0\x1ew\
+asi:cli/terminal-stdin@0.2.12\x05.\x02\x03\0\x18\x0fterminal-output\x01B\x06\x02\
+\x03\x02\x01/\x04\0\x0fterminal-output\x03\0\0\x01i\x01\x01k\x02\x01@\0\0\x03\x04\
+\0\x13get-terminal-stdout\x01\x04\x04\0\x1fwasi:cli/terminal-stdout@0.2.12\x050\x01\
+B\x06\x02\x03\x02\x01/\x04\0\x0fterminal-output\x03\0\0\x01i\x01\x01k\x02\x01@\0\
+\0\x03\x04\0\x13get-terminal-stderr\x01\x04\x04\0\x1fwasi:cli/terminal-stderr@0.\
+2.12\x051\x01B\x0f\x02\x03\x02\x01\x05\x04\0\x08pollable\x03\0\0\x01w\x04\0\x07i\
+nstant\x03\0\x02\x01w\x04\0\x08duration\x03\0\x04\x01@\0\0\x03\x04\0\x03now\x01\x06\
+\x01@\0\0\x05\x04\0\x0aresolution\x01\x07\x01i\x01\x01@\x01\x04when\x03\0\x08\x04\
+\0\x11subscribe-instant\x01\x09\x01@\x01\x04when\x05\0\x08\x04\0\x12subscribe-du\
+ration\x01\x0a\x04\0\"wasi:clocks/monotonic-clock@0.2.12\x052\x01B\x05\x01p}\x01\
+@\x01\x03lenw\0\0\x04\0\x10get-random-bytes\x01\x01\x01@\0\0w\x04\0\x0eget-rando\
+m-u64\x01\x02\x04\0\x19wasi:random/random@0.2.12\x053\x04\0'zerofs:component/zer\
+ofs-component@0.1.0\x04\0\x0b\x16\x01\0\x10zerofs-component\x03\0\0\0G\x09produc\
+ers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060\
+.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

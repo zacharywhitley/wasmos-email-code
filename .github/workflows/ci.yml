@@ -1,0 +1,122 @@
+name: CI
+
+# Triggers:
+#   - push / pull_request: automatic
+#   - workflow_dispatch:    manual (works even while private, useful for local `act`)
+#
+# The `if:` on every job SKIPS on private repos so this workflow costs zero
+# minutes / zero secret exposure until the repo is made public. When it flips
+# public, CI starts running automatically -- no workflow edit needed. Manual
+# `workflow_dispatch` runs always fire (safe on private, exercises the pipeline).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# The workspace has a `[patch."https://github.com/Barre/slatedb.git"]` block that
+# redirects to `../slatedb`, and `zerofs-host`'s optional `native-zerofs`
+# feature points `zerofs = { path = "../../ZeroFS/zerofs" }`. Cargo errors at
+# manifest load if those paths don't exist, so every job checks out the
+# sibling forks alongside this repo, into `$GITHUB_WORKSPACE`:
+#
+#   $GITHUB_WORKSPACE/
+#   ├── zerofs-wasm/    (this repo, checked out via `path`)
+#   ├── slatedb/
+#   └── ZeroFS/
+#
+# Cargo runs with `working-directory: zerofs-wasm`, so the relative-path
+# deps (`../slatedb/*`, `../../ZeroFS/zerofs`) resolve exactly like on a
+# dev box with `~/git/{zerofs-wasm,slatedb,ZeroFS}`.
+
+jobs:
+  fmt:
+    if: github.event.repository.visibility == 'public' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: zerofs-wasm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: cargo fmt --all --check
+        working-directory: zerofs-wasm
+        # Formatting doesn't need dependencies resolved, so no sibling
+        # checkouts and no `[patch]` -- but Cargo.toml still parses the
+        # patch table, so we still need slatedb path resolvable. `cargo
+        # fmt` walks source files without touching Cargo.lock, but the
+        # workspace scan does resolve the patch. Cheapest fix: skip the
+        # workspace metadata read by pointing at each crate individually.
+        run: |
+          for c in guest s3-adapter stdfs-consumer fshost-consumer zerofs-host zerofs-cli; do
+            (cd "$c" && cargo fmt --check) || exit 1
+          done
+
+  build-native:
+    if: github.event.repository.visibility == 'public' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: zerofs-wasm
+      - uses: actions/checkout@v4
+        with:
+          repository: zacharywhitley/slatedb
+          ref: wasm
+          path: slatedb
+      - uses: actions/checkout@v4
+        with:
+          repository: zacharywhitley/ZeroFS
+          ref: wasm
+          path: ZeroFS
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zerofs-wasm
+      - name: cargo build (workspace default)
+        working-directory: zerofs-wasm
+        run: cargo build --workspace --verbose
+      - name: cargo test (native crates)
+        working-directory: zerofs-wasm
+        run: cargo test -p zerofs-host -p zerofs-cli --verbose
+      - name: cargo clippy (workspace)
+        working-directory: zerofs-wasm
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: cargo build (zerofs-host native-zerofs feature)
+        working-directory: zerofs-wasm
+        run: cargo build -p zerofs-host --features native-zerofs
+
+  build-guest-wasm:
+    # The guest is wasm32-wasip2 and needs cargo-component. Split into its
+    # own job so a wasm-toolchain break doesn't hide native-side failures.
+    if: github.event.repository.visibility == 'public' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: zerofs-wasm
+      - uses: actions/checkout@v4
+        with:
+          repository: zacharywhitley/slatedb
+          ref: wasm
+          path: slatedb
+      - uses: actions/checkout@v4
+        with:
+          repository: zacharywhitley/ZeroFS
+          ref: wasm
+          path: ZeroFS
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zerofs-wasm
+          key: guest-wasm
+      - name: install cargo-component
+        run: cargo install cargo-component --version 0.21.1 --locked
+      - name: cargo component build guest
+        working-directory: zerofs-wasm
+        run: cargo component build -p guest --target wasm32-wasip2

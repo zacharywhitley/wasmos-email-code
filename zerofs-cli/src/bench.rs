@@ -63,7 +63,12 @@ pub async fn run(args: Args) -> Result<()> {
 
     let payload: Vec<u8> = (0..args.file_size).map(|i| (i * 31 + 7) as u8).collect();
 
+    // Reset the peak between phases so each phase's `max_in_flight` reflects
+    // the peak observed inside THAT window (not a running high-water carried
+    // forward from mount's WAL frontier probe or earlier phases).
+
     // ---- WRITE phase ----
+    stats.reset_peak();
     let before = stats.snapshot();
     let t0 = Instant::now();
     for i in 0..args.n {
@@ -77,6 +82,7 @@ pub async fn run(args: Args) -> Result<()> {
     let write_stats = stats.snapshot() - before;
 
     // ---- SYNC (durability barrier) ----
+    stats.reset_peak();
     let before_sync = stats.snapshot();
     let ts = Instant::now();
     guest(bindings.call_sync(&mut store).await, "sync")?;
@@ -84,6 +90,7 @@ pub async fn run(args: Args) -> Result<()> {
     let sync_stats = stats.snapshot() - before_sync;
 
     // ---- READ phase ----
+    stats.reset_peak();
     let before_read = stats.snapshot();
     let tr = Instant::now();
     let mut total_read = 0usize;
@@ -100,6 +107,7 @@ pub async fn run(args: Args) -> Result<()> {
     );
 
     // ---- RE-READ phase (same files) ----
+    stats.reset_peak();
     let before_reread = stats.snapshot();
     let trr = Instant::now();
     let mut total_reread = 0usize;
@@ -182,8 +190,9 @@ pub async fn run(args: Args) -> Result<()> {
     // Partial overwrite [16KiB, 16KiB + 480KiB) -- starts partway into extent
     // 0, ends partway into extent 15. Extents 1..15 are fully overwritten
     // (skipped by read_many); extents 0 and 15 need pre-read. So the batch
-    // should have 2 items, max-in-flight = 2. To push it higher, use a
-    // sparse overwrite pattern (see comment inline).
+    // should have 2 items, max-in-flight = 2 (under a backend with real
+    // yield points, e.g. S3 or the ZEROFS_SIM_LATENCY_MS throttle shim).
+    stats.reset_peak();
     let before_rmw = stats.snapshot();
     let t_rmw = Instant::now();
     let patch = vec![0xffu8; 480 * 1024];
@@ -218,10 +227,53 @@ pub async fn run(args: Args) -> Result<()> {
         println!("  -> no batch calls fired (probably the RMW didn't touch >1 extent)");
     }
     println!(
-        "  MAX in-flight during RMW = {} (climbs off 1 only under a backend with real \
-         yield points, e.g. S3; in-memory backend completes each sub-future synchronously)",
+        "  MAX in-flight during RMW window = {} (>= batch size only under a backend with \
+         real yield points, e.g. S3 or ZEROFS_SIM_LATENCY_MS; in-memory completes each \
+         sub-future synchronously so it stays at 1)",
         rmw_stats.max_in_flight
     );
+
+    // ---- LIST-MANY probe ------------------------------------------------
+    //
+    // Invokes the `probe-list-segments` guest export, which walks ZeroFS's
+    // 256-shard segment listing via `BatchObjectStore::list_many`. When
+    // batching is wired (it is, in the guest), we expect ONE batch WIT call
+    // carrying 256 sub-listings.
+    stats.reset_peak();
+    let before_ls = stats.snapshot();
+    let t_ls = Instant::now();
+    let seg_count = guest(
+        bindings.call_probe_list_segments(&mut store).await,
+        "probe-list-segments",
+    )?;
+    let ls_wall = t_ls.elapsed().as_secs_f64() * 1000.0;
+    let ls_stats = stats.snapshot() - before_ls;
+    println!(
+        "\n== LIST-MANY probe (256 shard prefixes -> batch WIT call) =="
+    );
+    println!(
+        "  Enumerated {seg_count} segment(s) in {ls_wall:.1} ms"
+    );
+    ls_stats.print("list-many", ls_wall);
+    println!(
+        "  batch WIT calls={} sub-ops in batches={} (mean batch size {:.1})",
+        ls_stats.batch_calls,
+        ls_stats.batch_sub_total,
+        if ls_stats.batch_calls > 0 {
+            ls_stats.batch_sub_total as f64 / ls_stats.batch_calls as f64
+        } else {
+            0.0
+        },
+    );
+    if ls_stats.batch_calls > 0 {
+        println!(
+            "  -> {} sub-listings packed into {} guest fiber suspension(s) \
+             (saved {} WIT round-trips)",
+            ls_stats.batch_sub_total,
+            ls_stats.batch_calls,
+            ls_stats.batch_sub_total.saturating_sub(ls_stats.batch_calls),
+        );
+    }
 
     Ok(())
 }

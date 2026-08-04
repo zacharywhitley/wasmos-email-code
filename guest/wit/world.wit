@@ -132,6 +132,12 @@ world zerofs-component {
     /// (commits slatedb's memtable to the object store).
     export sync: func() -> result<_, string>;
 
+    /// Diagnostic probe: enumerate every segment object (via ZeroFS's 256-shard
+    /// listing fan-out, which routes through `BatchObjectStore::list_many` when
+    /// a batch reader is registered). Returns the segment count. Used by
+    /// `zerofs bench` to exercise the list-many batch surface end-to-end.
+    export probe-list-segments: func() -> result<u32, string>;
+
     // The WasmMachine goal: export the standard WASI filesystem interface backed
     // by ZeroFS, so any wasip2 guest doing file I/O can be composed onto it. To
     // make the descriptor's *-via-stream methods work, the component must OWN the

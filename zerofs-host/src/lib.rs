@@ -12,6 +12,13 @@ pub mod stats;
 #[cfg(feature = "native-zerofs")]
 pub mod zfs_worker;
 
+#[cfg(test)]
+mod backends_tests;
+#[cfg(test)]
+mod state_tests;
+#[cfg(test)]
+mod stats_tests;
+
 pub use backends::ObjectStoreConfig;
 pub use bindings::ZerofsComponent;
 pub use engine::{build_engine, build_linker};

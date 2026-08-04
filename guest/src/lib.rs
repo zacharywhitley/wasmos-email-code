@@ -49,6 +49,10 @@ impl Guest for Component {
     fn sync() -> Result<(), String> {
         fs_api::sync()
     }
+
+    fn probe_list_segments() -> Result<u32, String> {
+        fs_api::probe_list_segments()
+    }
 }
 
 bindings::export!(Component with_types_in bindings);

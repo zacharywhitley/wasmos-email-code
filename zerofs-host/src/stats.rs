@@ -75,6 +75,10 @@ impl AtomicStatsObserver {
         Self::default()
     }
 
+    /// Read every counter. `max_in_flight` reads the current high-water
+    /// mark; for a per-window peak use [`Self::reset_peak`] at the window
+    /// start, then compare snapshots with `Sub` -- the delta's
+    /// `max_in_flight` reflects only the samples taken inside the window.
     pub fn snapshot(&self) -> StatsSnapshot {
         StatsSnapshot {
             gets: self.gets.load(Ordering::Relaxed),
@@ -91,6 +95,16 @@ impl AtomicStatsObserver {
             batch_calls: self.batch_calls.load(Ordering::Relaxed),
             batch_sub_total: self.batch_sub_total.load(Ordering::Relaxed),
         }
+    }
+
+    /// Reset `max_in_flight` to the current `in_flight` value. Call this at
+    /// the start of a measurement window if you want the subsequent
+    /// `snapshot()` diff's `max_in_flight` to reflect the peak observed
+    /// only inside that window (rather than a running high-water mark
+    /// carried forward from earlier phases).
+    pub fn reset_peak(&self) {
+        let now = self.in_flight.load(Ordering::SeqCst);
+        self.max_in_flight.store(now, Ordering::SeqCst);
     }
 }
 
@@ -173,8 +187,12 @@ impl std::ops::Sub for StatsSnapshot {
             busy_ns: self.busy_ns - o.busy_ns,
             bytes_get: self.bytes_get - o.bytes_get,
             bytes_put: self.bytes_put - o.bytes_put,
-            // max is a running high-water mark, not additive
-            max_in_flight: self.max_in_flight.max(o.max_in_flight),
+            // max_in_flight is NOT a delta: it's the peak reported by the
+            // most recent snapshot. If the caller reset the peak at the
+            // window start (see AtomicStatsObserver::reset_peak), this
+            // reflects the peak inside the window; otherwise it's a
+            // running high-water mark up to `self`.
+            max_in_flight: self.max_in_flight,
             batch_calls: self.batch_calls - o.batch_calls,
             batch_sub_total: self.batch_sub_total - o.batch_sub_total,
         }
