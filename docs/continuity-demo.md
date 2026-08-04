@@ -102,50 +102,77 @@ different machine, in a different language even, could restore the same
 counter as long as it interprets the envelope schema (JSON,
 `envelope_version = 2`) and can supply a compatible KV profile.
 
-## Ladder step 3 — wasmtime → browser (NOT shipped)
+### Ladder step 3 — wasmtime → browser restore
 
-The task's stretch goal is to restore in a browser-hosted WasmOS. That
-requires wasm-continuity's substrate + `KvResourceProfile` to run on
-`wasm32-unknown-unknown` under a browser host. Two prerequisites are
-missing today.
+Closes the ladder via **Path A** from the gap notes below: a
+`wasm-bindgen` shim in the sibling wasm-continuity checkout compiled
+for `wasm32-unknown-unknown`, driven by a Vite dev-server example page
+in this repo.
+
+Crate:
+[`wasm-continuity-example-counter-wasm`](../../wasm-continuity/crates/wasm-continuity-example-counter-wasm/src/lib.rs).
+Wraps `Substrate::restore` + `Counter::hydrate` behind a single
+JS-visible `restore(envelopeBytes: Uint8Array)` export. The Rust
+`restore_counter` function performs the same pipeline
+[`cross_process_restore.rs`](../../wasm-continuity/crates/wasm-continuity-example-counter/examples/cross_process_restore.rs)
+runs on the native lane (integrity-check → `Substrate::restore` on a
+fresh registry with `KvResourceProfile` registered → decode
+`CounterState` → `Counter::hydrate`), then returns the restored counter
+value, activated generation, source generation, workload id,
+component, pending flag, and destination-side audit event count as a
+plain JS object.
+
+Example: [`examples/continuity-browser/`](../examples/continuity-browser/).
+The dev server on port 5185 serves the wasm-pack `pkg/` output from
+the sibling wasm-continuity checkout plus a fixture envelope
+(`fixtures/counter-envelope.json`) frozen once by
+`cross_process_freeze -- <path> 7`. Boot flow:
+
+1. Dynamic `import()` of the shim's JS module.
+2. `await init()` boots the WebAssembly module (via wasm-bindgen).
+3. `fetch()` pulls the envelope JSON.
+4. `restore(bytes)` runs the substrate restore inside the browser and
+   returns the object above.
+5. The page renders the restored value, workload id, and generation
+   transition.
+
+Run it with `just example-continuity-browser` (depends on
+`build-continuity-restore-wasm`, which shells out to `wasm-pack build
+--target web --release` in the wasm-continuity crate). The Playwright
+spec [`continuity-browser.spec.ts`](../tests/browser/continuity-browser.spec.ts)
+asserts the round-trip: restored value = 7, `gen-0 → gen-1`,
+`kv-counter@0.1.0`, four destination audit events, zero
+reconciliations, no page/console errors.
+
+### Gap notes preserved for step 3
+
+The two prerequisites that were open before this session:
 
 **Gap 1 — no browser engine adapter for wasm-continuity.** The only
-engine adapter today is
-[`wasm-continuity-preemption-wasmtime`](../../wasm-continuity/crates/wasm-continuity-preemption-wasmtime/src/lib.rs),
-which binds a `wasmtime::Linker` (and `wasmtime::component::Linker`) to
-the yield/freeze pipeline. Neither elena-wasm nor wasm-continuity
-publishes an equivalent adapter that binds against
-`WebAssembly.Instance` in the browser. The related crate
+engine adapter shipping is
+[`wasm-continuity-preemption-wasmtime`](../../wasm-continuity/crates/wasm-continuity-preemption-wasmtime/src/lib.rs).
+Path A dodges this because the counter workload runs *inside* the
+same shim as the substrate itself — no separate guest instance to
+adapt. Path B (a real browser engine adapter binding
+`WebAssembly.Instance` to the freeze pipeline) is still open and the
+right way to bring source-side freezes into the browser.
+
+**Gap 2 — the counter workload didn't build for
+`wasm32-unknown-unknown`.** Closed by the new shim crate: `uuid`'s
+`rng-getrandom` feature routes through `getrandom` 0.3+0.4 with the
+`wasm_js` backend enabled (the substrate's happy restore path never
+actually consumes randomness, but the linker still needs the symbols
+resolved). The driver's `SystemTime`-based `JsonlAuditSink` compiles
+on `wasm32-unknown-unknown` and is simply unused in the browser
+lane — the shim wires up a `VecAuditSink` instead.
+
+**Still open — Path B (runtime-guest lane).** The
 [`wasm-continuity-example-form-recovery`](../../wasm-continuity/crates/wasm-continuity-example-form-recovery/)
-is built as a component intended for a `runtime-guest` loader; the
-loader lives outside wasm-continuity (in the wasm-cm repo) and requires
-`wit-js-bindgen` scaffolding not present in this workspace.
-
-**Gap 2 — the counter workload does not build for `wasm32-unknown-unknown`
-today.** Its dependency chain (`uuid`, `wasm-continuity-driver`,
-`wasm-continuity-kv-backend`) has no explicit wasm target configuration.
-`uuid`'s `v4`/`v7` features pull `getrandom`, which needs the `js`/`wasm_js`
-backend enabled to build under `wasm32-unknown-unknown`, and the driver's
-audit-sink locking + `SystemTime`-based fields would need cfg-gated
-alternatives. This is a straightforward day's work but not in this
-session's diff.
-
-To close the ladder, either:
-
-- **Path A (minimal, no wasm-cm dependency).** Compile a
-  `wasm-bindgen` shim that wraps `Counter::hydrate` + envelope decode
-  as a browser-callable `restore_counter(envelopeJson: string) -> u64`.
-  Requires cfg-gating the counter's dependency chain for wasm32 and a
-  `wasm-pack build` target. This is the smallest concrete step toward
-  the showstopper and can land as a Phase 4 milestone.
-- **Path B (full runtime-guest lane).** Wire elena-wasm's existing
-  `@wasmos/sdk` browser loader against the wasm-cm runtime-guest and
-  drive `wasm-continuity-example-form-recovery` (already componentised)
-  through it. This lands the substrate wholesale but pulls in the
-  wasm-cm/wit-js-bindgen toolchain.
-
-Both paths preserve the envelope shape shipped today; the missing piece
-is the browser-side execution surface, not the envelope contract.
+crate is already componentised, but the wasm-cm runtime-guest loader
+lives in an out-of-tree checkout (`wit-js-bindgen`) and would need a
+Vela-component version of the counter workload plus continuity hooks
+on the guest side. That's the next milestone if we want *freeze* to
+run in the browser, not just restore.
 
 ## Files touched by this session
 
@@ -154,8 +181,14 @@ In `wasm-continuity`:
 - `crates/wasm-continuity-example-counter/examples/single_process_roundtrip.rs`
 - `crates/wasm-continuity-example-counter/examples/cross_process_freeze.rs`
 - `crates/wasm-continuity-example-counter/examples/cross_process_restore.rs`
+- `crates/wasm-continuity-example-counter-wasm/` (new — Path A shim)
 
 In `elena-wasm` (this repo):
 
 - `examples/continuity/run-demo.sh`
+- `examples/continuity-browser/` (new — the browser restore demo)
+- `tests/browser/continuity-browser.spec.ts` (new)
+- `tests/browser/playwright.config.ts` (added 5185 webServer entry)
+- `justfile` (added `build-continuity-restore-wasm`,
+  `example-continuity-browser`, and the new dep on `test-browser`)
 - `docs/continuity-demo.md` (this file)
