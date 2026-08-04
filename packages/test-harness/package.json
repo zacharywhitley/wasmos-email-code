@@ -21,7 +21,7 @@
     "lint": "echo 'no lint yet'"
   },
   "dependencies": {
-    "@wasmos/browser": "workspace:*",
+    "@wasmos/sdk": "workspace:*",
     "@wasmos/protocol": "workspace:*"
   }
 }

@@ -119,7 +119,7 @@ elena-wasm/
 │   ├── wasmos-ui-projection/     # projection actor helpers (Girder-shaped)
 │   └── wasmos-ui-test-components/# guest components used by tests
 ├── packages/
-│   ├── browser/                  # @wasmos/browser — bootstrap + host bridge
+│   ├── sdk/                       # @wasmos/sdk — bootstrap + host bridge
 │   ├── elena/                    # @wasmos/elena — Elena mixin adapter
 │   ├── dom-patcher/              # @wasmos/dom-patcher — patch → DOM
 │   ├── protocol/                 # @wasmos/protocol — TS types from WIT
@@ -256,7 +256,7 @@ Chrome 71+ / Safari 12.1+ for Elena; ES2022 clears that bar).
 - Zero deps. Framework-neutral — Elena package consumes this, but so could a
   future plain-custom-element adapter.
 
-**`@wasmos/browser`**
+**`@wasmos/sdk`**
 - Bootstrap + host bridge. Boots wasmos in-browser using the same path
   wasmos's own `examples/guest-demo-loader-browser` uses:
   `@tegmentum/wasi-polyfill` + `jco`-generated bindings.
@@ -267,13 +267,13 @@ Chrome 71+ / Safari 12.1+ for Elena; ES2022 clears that bar).
 **`@wasmos/elena`**
 - The Elena mixin: `WasmOSView(Elena(HTMLElement))`.
 - Static config: `wasmos = { component, projection, commandEvents }`.
-- In `connectedCallback`: locate/await `@wasmos/browser` handle, mount or
+- In `connectedCallback`: locate/await `@wasmos/sdk` handle, mount or
   resume view, hand the returned view root to `@wasmos/dom-patcher`, install
   delegated event handlers.
 - In `disconnectedCallback`: apply the configured detachment policy.
 - Uses Elena's `firstUpdated`/`updated` hooks only for our own lifecycle
   attributes (`wasmos-pending`, `wasmos-connected`, `wasmos-error`, …).
-- Deps: `@elenajs/core`, `@wasmos/browser`, `@wasmos/dom-patcher`,
+- Deps: `@elenajs/core`, `@wasmos/sdk`, `@wasmos/dom-patcher`,
   `@wasmos/protocol`.
 
 **`@wasmos/test-harness`**
@@ -315,7 +315,7 @@ covers the exit criteria.
 - No SSR. Initial HTML in the counter example is hand-written; the adapter
   attaches to it and verifies version matching for future compatibility, but
   no server-side rendering pipeline exists yet.
-- No network transport. `@wasmos/browser` talks to a local in-page wasmos
+- No network transport. `@wasmos/sdk` talks to a local in-page wasmos
   instance only. Phase 3 adds a transport abstraction.
 - No continuation descriptor. Mount is one-shot from a component hash.
 - No live SQL adapter, no DuckLink/SQLink dependencies. Phase 6.
@@ -331,7 +331,7 @@ Things Phase 1 must set up but not populate, so later phases don't restructure:
 - `wasmos-ui-provider` has a trait-shaped `SnapshotSource` seam so Phase 4
   can plug `wasmos-continuity`'s `Snapshotable` in without touching
   ui-runtime internals.
-- `@wasmos/browser`'s `mountView` and `resumeView` are both defined from day
+- `@wasmos/sdk`'s `mountView` and `resumeView` are both defined from day
   one; Phase 1 implements `mountView` and stubs `resumeView` with a clear
   "not implemented in Phase 1" error.
 - Lifecycle attributes (`wasmos-migrating`, `wasmos-stale`) exist and are
@@ -369,7 +369,7 @@ All resolved. Each links to the section it constrains.
    Rust bindings for `wasmos-ui-types` and TS bindings for `@wasmos/protocol`.
 4. Implement the counter guest component in `wasmos-ui-test-components`.
 5. Implement `wasmos-ui-runtime` + `wasmos-ui-provider` around it.
-6. Implement `@wasmos/dom-patcher` + `@wasmos/browser` + `@wasmos/elena`.
+6. Implement `@wasmos/dom-patcher` + `@wasmos/sdk` + `@wasmos/elena`.
 7. Wire the counter example. Verify Phase 1 exit criteria with the
    Playwright test.
 

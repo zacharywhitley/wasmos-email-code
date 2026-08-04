@@ -1,7 +1,7 @@
 {
   "name": "@wasmos/dom-patcher",
   "version": "0.1.0",
-  "description": "Applies wasmos:ui patch-sets to a DOM subtree. Framework-neutral; validates operations against the security policy in spec §15.3.",
+  "description": "Applies wasmos:ui patch-sets to a DOM subtree. Framework-neutral; used by every WasmOS framework adapter (@wasmos/elena today; future @wasmos/react, @wasmos/vue, @wasmos/svelte). Validates operations against the security policy in spec §15.3.",
   "license": "(MIT OR Apache-2.0)",
   "type": "module",
   "main": "./dist/index.js",

@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
-    "@wasmos/browser": "workspace:*",
+    "@wasmos/sdk": "workspace:*",
     "@wasmos/dom-patcher": "workspace:*",
     "@wasmos/protocol": "workspace:*"
   },

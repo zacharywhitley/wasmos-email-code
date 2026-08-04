@@ -4,7 +4,7 @@ State of the WasmOS–Elena Reactive UI Integration.
 
 ## Status (2026-08-02) — end-to-end working
 
-`node packages/browser/src/spike.mjs` runs the counter through its
+`node packages/sdk/src/spike.mjs` runs the counter through its
 full lifecycle:
 
 ```
@@ -34,9 +34,11 @@ full lifecycle:
     security allow-list, rAF batching).
   - `@wasmos/elena` (`WasmOSView` mixin composing on Elena's
     lifecycle, delegated events, patch pump under AbortController).
-  - `@wasmos/browser` (boots `@tegmentum/wasmos-browser`'s
+  - `@wasmos/sdk` (boots `@tegmentum/wasmos-browser`'s
     runtime-guest, hand-coded wasm-cm value-frame codec, full
-    `WasmOSHandle` / `ViewConnection` surface).
+    `WasmOSHandle` / `ViewConnection` surface). Formerly
+    `@wasmos/browser`; renamed per D-003 — this is the WasmOS
+    JS SDK.
 
 **Step 7** (browser example + Playwright test) — not yet started.
 
@@ -132,6 +134,6 @@ regenerate via `just gen-protocol` on any WIT change.
 ## Repro / verification
 
 - `cd ~/git/elena-wasm && just build-counter && node
-  packages/browser/src/spike.mjs` — full end-to-end.
+  packages/sdk/src/spike.mjs` — full end-to-end.
 - `cd ~/git/wasm-cm && git checkout m12c-follow-up && cargo test
   -p wasmcm-runtime` — 73 tests green.

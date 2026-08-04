@@ -2,10 +2,10 @@
 // installed in this workspace during Phase 1 build.
 import { nothing } from "@elenajs/core";
 
-// @ts-ignore — parallel work: @wasmos/browser dist not built yet.
-import { shared as sharedWasmOSBrowser } from "@wasmos/browser";
-// @ts-ignore — parallel work: @wasmos/browser dist not built yet.
-import type { ViewConnection } from "@wasmos/browser";
+// @ts-ignore — parallel work: @wasmos/sdk dist not built yet.
+import { shared as sharedWasmOSBrowser } from "@wasmos/sdk";
+// @ts-ignore — parallel work: @wasmos/sdk dist not built yet.
+import type { ViewConnection } from "@wasmos/sdk";
 
 // @ts-ignore — parallel work: @wasmos/dom-patcher dist not built yet.
 import { DomPatcher } from "@wasmos/dom-patcher";

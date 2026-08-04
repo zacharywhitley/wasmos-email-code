@@ -4,7 +4,7 @@
 //
 // Why we don't use the @wasmos/elena WasmOSView mixin here yet:
 // `ViewConnection.subscribePatches()` currently returns an empty
-// AsyncIterable (see the TODO on packages/browser/src/connection.ts:127
+// AsyncIterable (see the TODO on packages/sdk/src/connection.ts:127
 // — wasm-cm's runtime-guest has no stream-read API today, so the
 // PatchSet stream from the guest can't be surfaced to JS). The mixin's
 // patch pump would therefore never see the SetText patch the guest
@@ -26,7 +26,7 @@
 // short-circuited. Swapping in `session.subscribePatches()` once it
 // works is a one-line change.
 
-import { init } from "@wasmos/browser";
+import { init } from "@wasmos/sdk";
 import { DomPatcher } from "@wasmos/dom-patcher";
 
 const RUNTIME_GUEST_URL = "/runtime-guest.wasm";

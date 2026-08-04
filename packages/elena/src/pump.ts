@@ -4,8 +4,8 @@ import type { PatchSet } from "@wasmos/protocol";
 // @ts-ignore — parallel work: @wasmos/dom-patcher dist not built yet.
 import type { DomPatcher, PatchResult } from "@wasmos/dom-patcher";
 
-// @ts-ignore — parallel work: @wasmos/browser dist not built yet.
-import type { ViewConnection } from "@wasmos/browser";
+// @ts-ignore — parallel work: @wasmos/sdk dist not built yet.
+import type { ViewConnection } from "@wasmos/sdk";
 
 /**
  * Consume the session's patch stream and apply each PatchSet to the

@@ -1,8 +1,8 @@
 // @ts-ignore — parallel work: @wasmos/protocol dist not built yet.
 import type { PayloadField, UiCommand, Version } from "@wasmos/protocol";
 
-// @ts-ignore — parallel work: @wasmos/browser dist not built yet.
-import type { ViewConnection } from "@wasmos/browser";
+// @ts-ignore — parallel work: @wasmos/sdk dist not built yet.
+import type { ViewConnection } from "@wasmos/sdk";
 
 const NODE_ATTR = "data-wasmos-node";
 const COMMAND_ATTR = "data-wasmos-command";

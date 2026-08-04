@@ -1,4 +1,4 @@
-// @wasmos/browser — browser bootstrap + host bridge for wasmos:ui.
+// @wasmos/sdk — browser bootstrap + host bridge for wasmos:ui.
 //
 // Boots wasm-cm's runtime-guest in-page, loads wasmos:ui components,
 // exposes typed handles to mounted view sessions. Framework-neutral;

@@ -1,7 +1,7 @@
 {
-  "name": "@wasmos/browser",
+  "name": "@wasmos/sdk",
   "version": "0.1.0",
-  "description": "Browser bootstrap + host bridge for wasmos. Boots wasmos in-page via @tegmentum/wasi-polyfill; owns command dispatch, patch-stream consumption, view-session teardown.",
+  "description": "The WasmOS JavaScript SDK. Boots WasmOS in-page (or connects to a remote capsule), owns command dispatch and patch-stream consumption, exposes the async-first primitives that generated typed clients marshal onto. Framework-agnostic; used directly for prototyping, or wrapped by first-party (@wasmos/elena) and third-party (React/Vue/Svelte) adapters. See docs/decisions.md#d-003.",
   "license": "(MIT OR Apache-2.0)",
   "type": "module",
   "main": "./dist/index.js",

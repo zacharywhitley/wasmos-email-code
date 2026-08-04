@@ -1,7 +1,7 @@
 // End-to-end spike: init(), mountView, metadata, snapshot,
 // command(increment), snapshot again. Run:
 //
-//   node packages/browser/src/spike.mjs
+//   node packages/sdk/src/spike.mjs
 //
 // Streams (subscribe-patches) are skipped — see the followup TODO on
 // `ViewConnectionImpl.subscribePatches`.

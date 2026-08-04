@@ -115,7 +115,7 @@ export default defineConfig({
         // import graph in early runs.
         exclude: [
             "@tegmentum/wasmos-browser",
-            "@wasmos/browser",
+            "@wasmos/sdk",
             "@wasmos/dom-patcher",
             "@wasmos/protocol",
         ],

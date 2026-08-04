@@ -20,28 +20,19 @@ importers:
       '@tegmentum/wasmos-browser':
         specifier: link:../../../wit-js-bindgen/examples/wasmos-browser
         version: link:../../../wit-js-bindgen/examples/wasmos-browser
-      '@wasmos/browser':
-        specifier: workspace:*
-        version: link:../../packages/browser
       '@wasmos/dom-patcher':
         specifier: workspace:*
         version: link:../../packages/dom-patcher
       '@wasmos/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+      '@wasmos/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
     devDependencies:
       vite:
         specifier: ^6.4.3
         version: 6.4.3(@types/node@22.20.1)
-
-  packages/browser:
-    dependencies:
-      '@tegmentum/wasmos-browser':
-        specifier: link:../../../wit-js-bindgen/examples/wasmos-browser
-        version: link:../../../wit-js-bindgen/examples/wasmos-browser
-      '@wasmos/protocol':
-        specifier: workspace:*
-        version: link:../protocol
 
   packages/dom-patcher:
     dependencies:
@@ -54,26 +45,35 @@ importers:
       '@elenajs/core':
         specifier: ^1.0.1
         version: 1.0.1
-      '@wasmos/browser':
-        specifier: workspace:*
-        version: link:../browser
       '@wasmos/dom-patcher':
         specifier: workspace:*
         version: link:../dom-patcher
       '@wasmos/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@wasmos/sdk':
+        specifier: workspace:*
+        version: link:../sdk
 
   packages/protocol: {}
 
-  packages/test-harness:
+  packages/sdk:
     dependencies:
-      '@wasmos/browser':
-        specifier: workspace:*
-        version: link:../browser
+      '@tegmentum/wasmos-browser':
+        specifier: link:../../../wit-js-bindgen/examples/wasmos-browser
+        version: link:../../../wit-js-bindgen/examples/wasmos-browser
       '@wasmos/protocol':
         specifier: workspace:*
         version: link:../protocol
+
+  packages/test-harness:
+    dependencies:
+      '@wasmos/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      '@wasmos/sdk':
+        specifier: workspace:*
+        version: link:../sdk
 
   tests/browser:
     devDependencies:

@@ -134,7 +134,7 @@ export class ViewConnectionImpl implements ViewConnection {
    *    Stream(handle) / Future(handle) variants, plus matching
    *    encode/decode.
    * 2. Mirror TAG_STREAM/TAG_FUTURE in the browser-side codec at
-   *    `packages/browser/src/codec.ts`.
+   *    `packages/sdk/src/codec.ts`.
    * 3. Expose a runtime-guest stream-read canon op that the browser
    *    driver can drive from JS — pulling PatchSet-typed frames off
    *    the guest's writer handle and delivering them into the

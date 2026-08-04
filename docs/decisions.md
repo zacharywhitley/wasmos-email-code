@@ -34,7 +34,7 @@ An application is a **per-user capsule hosted on the edge/server** plus a **thin
 ### Consequences for what's already built
 
 - `@wasmos/browser`'s runtime-guest is the browser-shell substrate. The counter demo's `ViewConnection` (mount/method-call/detach) is exactly the shape of "browser calls capsule" in miniature — the capsule side happens to be co-located in the same runtime today, but the wire shape is the same.
-- The `subscribePatches` stream gap ([packages/browser/src/connection.ts:127](../packages/browser/src/connection.ts)) is the piece that turns "browser calls capsule" into "browser observes capsule state changes." Ranked high on the near-term list precisely because A depends on the browser observing capsule state reactively.
+- The `subscribePatches` stream gap ([packages/sdk/src/connection.ts:127](../packages/sdk/src/connection.ts)) is the piece that turns "browser calls capsule" into "browser observes capsule state changes." Ranked high on the near-term list precisely because A depends on the browser observing capsule state reactively.
 
 ---
 
@@ -135,7 +135,7 @@ const rows = await wasmos.services.db.query("select * from users");
 ### Consequences
 
 - **Every crossing is async.** UI→UI and UI→capsule both go through generated typed clients whose methods return Promises. Consistent with the async-first decision from [D-001](#d-001).
-- **Sync surfaces read from in-memory projections.** Reactive layers (Elena signals, React state) subscribe to typed streams on generated clients and expose sync reads over the resulting local projection. The stream mechanism (`subscribePatches` today, generic once the codec has TAG_STREAM) is the load-bearing piece — see [packages/browser/src/connection.ts:127](../packages/browser/src/connection.ts).
+- **Sync surfaces read from in-memory projections.** Reactive layers (Elena signals, React state) subscribe to typed streams on generated clients and expose sync reads over the resulting local projection. The stream mechanism (`subscribePatches` today, generic once the codec has TAG_STREAM) is the load-bearing piece — see [packages/sdk/src/connection.ts:127](../packages/sdk/src/connection.ts).
 - **Framework adapters become thin.** A React `useComponent(Counter, "counter-1")` hook wraps `Counter.attach()` plus a subscription. Vue's `useCounter()` composable does the same. Adapters don't reimplement the wire — they wrap the typed client.
 - **Generator extends `wit-js-bindgen`.** The `.attach()` factory + typed-methods pattern is a new codegen target on top of the existing wit-js-bindgen consumer role. Not a new toolchain.
 - **Package boundaries take their final shape.** `@wasmos/sdk` = boot + primitives + convenience root + reactive helpers. `@wasmos/generated/*` = generated service clients (db, session, files, actors, ...). `@my-app/generated/*` = generated per-application-component clients. `@wasmos/react`, `@wasmos/vue`, `@wasmos/svelte` = framework adapters (each wraps typed clients into the framework's idiom).
