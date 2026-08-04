@@ -1,6 +1,6 @@
 # Nanos TPM 2.0 CRB transport
 
-- **Status:** Proposed
+- **Status:** Accepted (Phase N2 authorized; fork strategy = Option A, out-of-tree patches)
 - **Date:** 2026-08-03
 - **Companion to:** [ADR-0019 WasmOS as a Nanos unikernel application](../adr/0019-wasmos-on-nanos.md)
 - **Repo scope:** The kernel driver + application ABI + swtpm dev
