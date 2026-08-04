@@ -71,6 +71,17 @@ thiserror = "1"
 # in by feature unification when a downstream links both crates.
 tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
 
+# `wasmtime-wasi` — pinned to the same 47.0.x line as `wasmtime` above.
+# The `ProviderClient` path (see `src/provider.rs`) wires
+# `wasmtime_wasi::p2::add_to_linker_async` so a pre-composed
+# chronos-guest `.wasm` can resolve its transitive `wasi:*` imports
+# (the wasm32-wasip2 target pulls those in even when the guest's own
+# Rust code does not name them). The full `ChronosAdminClient` path
+# stays wasi-agnostic — an embedder that wants a different wasi
+# posture (custom preopens, no-wasi, ...) uses `ClientBuilder` and
+# skips the wasi linker call.
+wasmtime-wasi = "47.0.2"
+
 [dev-dependencies]
 # Multi-thread flavor for the integration test that exercises
 # `ChronosAdminClient::call_procedures` — needs a full tokio runtime

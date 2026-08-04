@@ -40,3 +40,35 @@ world chronos-admin {
 
     export wasmos:sql-procedure/provider@1.0.0;
 }
+
+/// Caller-side "exports-only" mirror of `wasmos:chronos/chronos-admin`
+/// for the `ProviderClient` path (ADR-0015 §Rollout S3b continuation).
+///
+/// Where `chronos-admin` above is the FULL contract world (three
+/// imports the embedder must satisfy through the wasmtime linker),
+/// this world assumes the loaded `.wasm` is a *pre-composed*
+/// chronos-guest whose imports (`wasmcm:host/core-engine@0.1.0`,
+/// `wasmos:host/timers@0.1.0`, `sqlink:wasm/high-level@0.1.0`) have
+/// already been satisfied inside the composed graph via `wac plug`
+/// against real primitive-substrate components (typically the sqlink
+/// SQLite runtime component for the `high-level` import; the timers
+/// / core-engine imports are typically dead-code-eliminated by LLVM
+/// on the wasm32-wasip2 build of chronos-guest because the guest's
+/// shape-baseline code never calls them from Rust).
+///
+/// The `ProviderClient` bindgen root therefore has ZERO non-wasi
+/// imports and just the one export the upstream `chronos-admin`
+/// world publishes. Same shape as `wasmosctl`'s `audit-client` world
+/// at `crates/wasmosctl/wit/wasmosctl-audit-world/world.wit` — the
+/// two crates share the "load a pre-composed .wasm and call its
+/// exports" pattern, wired against different WIT surfaces.
+///
+/// A caller that wants to instantiate a *non-composed* chronos-admin
+/// directly (wiring the three primitive imports from Rust host
+/// impls) keys off the `chronos-admin` world above with its own
+/// bindgen expansion; that path is `ChronosAdminClient` in
+/// `crate::lib` and is deliberately kept as the general-purpose
+/// escape hatch.
+world chronos-provider-client {
+    export wasmos:sql-procedure/provider@1.0.0;
+}

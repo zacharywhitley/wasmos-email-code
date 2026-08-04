@@ -1,0 +1,26 @@
+# Chronos guest composed end-to-end test harness — top-level workspace.
+#
+# Mirrors `tests/e2e-audit-wasm/` (the audit smoke) and
+# `tests/e2e-wasm32/` (the chronos wasm32 smoke). One package here:
+#
+#   host/ — native wasmtime driver. Loads
+#           `fixtures/composed.wasm` (chronos-guest ⊕ sqlink SQLite
+#           runtime component composed via `wac plug`) through
+#           `wasmos-chronos-admin-client::ProviderClient`, calls
+#           `procedures()` + `invoke("wasmos.chronos.list-jobs", ...)`,
+#           and asserts on the round-trip. The one `#[test]` skips
+#           cleanly if the fixture is missing (with a message pointing
+#           at the build recipe in `README.md`).
+#
+# The top-level wasmos workspace at `../../Cargo.toml` lists
+# `members = ["crates/*", "examples/*"]`. `tests/e2e-chronos-guest-
+# composed/` is neither included nor excluded there, which would
+# normally raise an "orphan package" error when cargo walks up from a
+# subdir. Adding `[workspace]` HERE makes this package its OWN
+# workspace root and short-circuits that walk. Same isolation pattern
+# `tests/e2e-audit-wasm/Cargo.toml` and `tests/e2e-wasm32/Cargo.toml`
+# apply.
+
+[workspace]
+resolver = "2"
+members = ["host"]

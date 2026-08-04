@@ -111,6 +111,12 @@ use std::sync::Arc;
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
 
+pub mod provider;
+
+pub use provider::{
+    HostState as ProviderHostState, ProviderClient, ProviderError,
+};
+
 // -----------------------------------------------------------------
 // Bindgen expansion.
 //

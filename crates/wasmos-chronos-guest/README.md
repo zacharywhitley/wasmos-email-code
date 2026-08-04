@@ -143,6 +143,25 @@ Deliberately does NOT depend on `wasmos-runtime` — pulling it in
 would trigger a workspace-wide rebuild (wasmtime, reqwest, duckdb,
 ...) every time this crate compiles.
 
+## End-to-end harness
+
+[`tests/e2e-chronos-guest-composed/`](../../tests/e2e-chronos-guest-composed/)
+drives this cdylib end-to-end through
+`wasmos-chronos-admin-client::ProviderClient` against a `wac
+plug`-composed `.wasm` (chronos-guest ⊕ sqlink SQLite runtime
+component). The `smoke_composed_chronos_roundtrip` test asserts:
+
+1. The composed component loads and instantiates cleanly.
+2. `procedures()` returns exactly the 10 `wasmos.chronos.*`
+   definitions listed under §"Method coverage" above.
+3. `invoke("list-jobs", vec![], ctx)` round-trips through the
+   guest's `InMemoryStore` and returns `Rows(vec![])` on a fresh
+   instance.
+
+Fixture-optional — the test skips cleanly (with a recipe pointer)
+when the composed `.wasm` is missing. See that harness's README for
+the full build + composition recipe.
+
 ## Related
 
 - `docs/adr/0015-chronos-scheduler.md` §Rollout S3 — the ADR
@@ -150,7 +169,12 @@ would trigger a workspace-wide rebuild (wasmtime, reqwest, duckdb,
 - `crates/wasmos-chronos/` — the native
   `ChronosProcedureProvider` this guest forwards to.
 - `crates/wasmos-chronos-admin-client/` — the host-side client that
-  loads a composed `.wasm` satisfying this crate's world.
+  loads a composed `.wasm` satisfying this crate's world. Ships two
+  client shapes: `ChronosAdminClient` (full-linker path, embedder
+  wires primitive imports) and `ProviderClient` (pre-composed path,
+  the wasi-only linker path the E2E harness uses).
+- `tests/e2e-chronos-guest-composed/` — the fixture-optional
+  end-to-end harness driving this cdylib through `ProviderClient`.
 - `crates/wasmos-audit-provider/` — the sibling cdylib the follow-up
   composition plugs into the `wasmos:audit/audit` import.
 - `docs/design/chronos-wasm32-status.md` — the wasm32 posture the

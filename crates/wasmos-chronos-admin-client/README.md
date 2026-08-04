@@ -56,27 +56,48 @@ macro `src/admission.rs` (`AdmissionController`) and
 `src/configuration.rs` (`resolve_configuration_from_component_bytes`)
 use, wired against a different world.
 
-## Prerequisite: a real chronos-admin `.wasm` component
+## Two client shapes: full-linker vs pre-composed
+
+Two client types live in this crate, keyed to the two ways an
+embedder loads a chronos-guest `.wasm`:
+
+| Client                                                | Imports the linker resolves         | Loaded `.wasm` shape                                                              |
+| ----------------------------------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------- |
+| `ChronosAdminClient` (root [`lib.rs`](src/lib.rs))    | Everything the world declares       | Raw chronos-guest cdylib (imports unsatisfied — the embedder wires them)          |
+| `ProviderClient` ([`provider.rs`](src/provider.rs))   | `wasi:*` only                       | Composed graph (`wac plug` output — `sqlink:wasm/high-level`, etc. already resolved) |
+
+The full-linker path is the general-purpose escape hatch: an
+embedder that already owns a `wasmtime::Engine` (a control-plane
+service; the wasmos-runtime itself; a test harness) and can supply
+real host impls for the three primitive imports uses
+`ChronosAdminClient`. The pre-composed path is the CLI / smoke-test
+canonical flow: the operator has already run `wac plug` against
+sibling primitive-substrate components, so the client just needs
+wasi on the linker. See
+[`tests/e2e-chronos-guest-composed/`](../../tests/e2e-chronos-guest-composed/)
+for the fixture-optional end-to-end harness driving `ProviderClient`
+against a composed chronos-guest.
+
+## Prerequisite: a real chronos-guest `.wasm` component
 
 The chronos-admin world exports
 `wasmos:sql-procedure/provider@1.0.0` and imports
 `wasmcm:host/core-engine@0.1.0`, `wasmos:host/timers@0.1.0`, and
-`sqlink:wasm/high-level@0.1.0`. A wasm-component satisfying that
-world does not yet exist in this workspace — the native
-`crates/wasmos-chronos` crate implements the same semantics via
-Rust traits per ADR-0015 §Rollout S1..S2g; §Rollout S3 lands the
-wasm-component variant, and only after that will
-`ChronosAdminClient::instantiate` have something to drive.
+`sqlink:wasm/high-level@0.1.0`. The
+[`wasmos-chronos-guest`](../wasmos-chronos-guest/) cdylib (commit
+`e09bf88` landed the shape baseline) is the wasm-component that
+satisfies this world; compose it with the sqlink SQLite runtime
+component via `wac plug` to produce the `.wasm` a client loads.
 
-Until then, this crate ships the bindgen expansion + typed wrappers
-so the client wiring shape is committed and reviewed, and every
-external Rust consumer (CLI tooling, control-plane services,
-integration test harnesses) targets the same public surface once
-the wasm component lands.
+Every external Rust consumer (CLI tooling, control-plane services,
+integration test harnesses) targets one of the two public surfaces
+above.
 
-The single unit test covers the compile-check pathway; a real
-end-to-end instantiation test lands in a follow-up once §S3 has
-produced the wasm-component.
+Unit tests cover the compile-check pathway + the provider-missing
+diagnostic surface; the end-to-end round-trip lives in
+[`tests/e2e-chronos-guest-composed/`](../../tests/e2e-chronos-guest-composed/)
+and is fixture-optional (skips cleanly when the composed `.wasm` is
+not on disk).
 
 ## World imports the caller must satisfy
 
@@ -110,7 +131,7 @@ is EXCLUDED from the top-level `cargo build --workspace` walk — the
 top-level `Cargo.toml`'s `exclude` array carries the entry with the
 same rationale as `crates/wasmos-audit-provider/`.
 
-## Example
+## Example — full-linker path (`ChronosAdminClient`)
 
 ```rust
 use wasmos_chronos_admin_client::{AdminError, ChronosAdminClient, ClientBuilder};
@@ -141,6 +162,34 @@ async fn run(component_bytes: &[u8]) -> Result<(), AdminError> {
     // typed results; `AdminError` projects the `procedure-error`
     // variants alongside instantiate / trap failures.
     let _procs = client.call_procedures(&mut store).await?;
+    Ok(())
+}
+```
+
+## Example — pre-composed path (`ProviderClient`)
+
+```rust,ignore
+use wasmos_chronos_admin_client::provider::{
+    empty_context, ProviderClient, ProviderError,
+};
+use wasmos_chronos_admin_client::ProviderHostState;
+
+async fn run(composed_wasm_path: &str) -> Result<(), ProviderError> {
+    // Load a pre-composed .wasm — the loader wires wasi:* on the
+    // linker and expects every other import satisfied inside the
+    // composed graph (via `wac plug` against the sqlink runtime
+    // component; core-engine + timers typically get LLVM-DCE'd on
+    // the shape-baseline chronos-guest build).
+    let client = ProviderClient::from_provider_path(composed_wasm_path)?;
+    let mut store = client.new_store(ProviderHostState::inherit_stdio());
+
+    // Catalog + a read-only round-trip. `list-jobs` on a fresh
+    // in-memory store returns `Rows(vec![])`.
+    let procs = client.procedures(&mut store).await?;
+    assert_eq!(procs.len(), 10); // 10 wasmos.chronos.* procedures
+
+    let ctx = empty_context("example-corr-id");
+    let _result = client.invoke(&mut store, "list-jobs", &[], &ctx).await?;
     Ok(())
 }
 ```

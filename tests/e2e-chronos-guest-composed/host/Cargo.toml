@@ -1,0 +1,52 @@
+[package]
+name = "wasmos-chronos-guest-composed-e2e-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Native wasmtime driver for the chronos-guest composed-.wasm end-to-end
+smoke test (ADR-0015 §Rollout S3b continuation). Loads
+`../fixtures/composed.wasm` (chronos-guest ⊕ sqlink SQLite runtime
+component composed via `wac plug`) through
+`wasmos-chronos-admin-client::ProviderClient`, calls the exported
+`procedures()` + `invoke("wasmos.chronos.list-jobs", ...)` functions,
+and asserts on the round-trip. The one `#[test]` skips cleanly if the
+fixture is missing (with a message pointing at the build recipe in
+`../README.md`).
+"""
+license = "MIT OR Apache-2.0"
+
+[lib]
+# Re-export shell for the assertion in `tests/smoke.rs`. Keeping the
+# harness code in an integration test dir means the host `Cargo.toml`
+# never gets pulled into a downstream that depends on this crate as a
+# library (nothing does today; that scoping is a defensive choice
+# mirroring `tests/e2e-audit-wasm/host/src/lib.rs`).
+path = "src/lib.rs"
+
+[dependencies]
+# The subject under test — the `ProviderClient` shape lands in the
+# admin-client crate's `provider` module. Path-only dep, no
+# feature flag shenanigans; the admin-client crate lives at its own
+# workspace root (see the top-level `Cargo.toml` `[workspace.exclude]`)
+# so pulling it here does NOT drag the top-level wasmos-runtime
+# workspace's wasmtime feature-union into this harness.
+wasmos-chronos-admin-client = { path = "../../../crates/wasmos-chronos-admin-client" }
+
+# tokio single-thread rt — wasmtime's async instantiation loop needs
+# a reactor. `rt-multi-thread` deliberately OFF: the harness runs
+# one component, one instantiation, one call.
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[dev-dependencies]
+# `#[tokio::test]` — same crate as above, with the macros feature
+# so the integration test picks up the attribute.
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# doc_markdown fires on plain-text mentions of `SQLite`, `wac`, and
+# other proper nouns inside doc comments. The harness READMEs are the
+# canonical writeup; the src/lib.rs comments trade tick-quoted purity
+# for readability.
+doc_markdown = "allow"
