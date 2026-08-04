@@ -1,0 +1,58 @@
+[package]
+name        = "fc-sign-sigstore"
+version     = "0.1.0"
+description = "Sigstore-backed fc-issuer Signer: ephemeral Ed25519 keypair, Fulcio-issued X.509 identity, optional Rekor transparency-log proof, all surfaced as FC-0006 evidence."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "fc-sign-sigstore"
+path = "src/bin/fc-sign-sigstore.rs"
+
+[dependencies]
+fc-issuer    = { path = "../fc-issuer" }
+fc-signature = { path = "../fc-signature" }
+fc-manifest  = { path = "../fc-manifest" }
+fc-artifact  = { path = "../fc-artifact" }
+# Ephemeral signing key material. `std` + `rand_core` mirror
+# `fc-signer-software`'s Ed25519 pin so cargo dedupes.
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "rand_core"] }
+rand         = { version = "0.8", default-features = false, features = ["std", "std_rng"] }
+# COSE label + value handling for the evidence entries we attach to
+# the signature's protected header via the FC-0006 §Registered evidence
+# labels extension.
+coset.workspace    = true
+ciborium.workspace = true
+sha2.workspace     = true
+# Blocking HTTP against Fulcio + Rekor. Same pin as fc-cli / fc-revocation
+# so the rustls dep dedupes across the workspace.
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+# JSON bodies for both Fulcio (SigningCertificateRequest / Response) and
+# Rekor (HashedRekord proposals + LogEntry responses). Serde is used
+# via the `json` feature of ureq.
+serde       = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+# Fulcio returns cert chains as PEM. `pem` mirrors fc-cli's own PEM
+# handling for trust-config resolvers so the workspace picks one crate.
+pem = "3"
+# base64 for the base64-encoded fields Rekor and Fulcio expose in JSON
+# bodies (public keys, signatures, cert content, inclusion proofs).
+base64 = "0.22"
+hex.workspace       = true
+thiserror.workspace = true
+# CLI arg parsing for the binary. Same major as fc-cli.
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+# Loopback HTTP mock for Fulcio / Rekor unit tests — no real network in
+# CI. `mockito` is a small blocking-only mock server that binds to
+# 127.0.0.1 and hands out a base URL per test.
+mockito = "1"
+# Round-trip a full envelope through fc-verify so the SigstoreSigner
+# integration test proves the resulting cookie admits under a trust
+# list keyed on the ephemeral pubkey (Shape 1 from the
+# sigstore-integration note).
+fc-verify = { path = "../fc-verify" }
