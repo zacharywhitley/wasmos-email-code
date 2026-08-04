@@ -39,21 +39,18 @@
 
 use core::time::Duration;
 
-/// Placeholder syscall number for `nanos_sys_tpm_command`. Chosen from
-/// the 400+ range which is currently empty in Linux's syscall table
-/// (Nanos re-uses the Linux numbering where it can, so keeping clear of
-/// occupied slots minimises collision risk against the eventual
-/// integration).
-///
-/// **MUST be updated once the Nanos-side PR lands** — see the
-/// companion `deploy/nanos/patches/README.md`.
+/// `nanos_sys_tpm_command` — pinned by the Nanos-side integration in
+/// `src/x86_64/unix_syscalls.h::SYS_nanos_tpm_command` on branch
+/// `wasmos/tpm-crb-transport` (tegmentum/nanos PR #1). Update in
+/// lockstep if the number ever shifts on the Nanos side.
 #[cfg(target_os = "nanos")]
-const SYSCALL_TPM_COMMAND: libc::c_long = 450;
+const SYSCALL_TPM_COMMAND: libc::c_long = 500;
 
-/// Placeholder syscall number for `nanos_sys_tpm_status`. Same
-/// placeholder-until-nanos-lands caveat as [`SYSCALL_TPM_COMMAND`].
+/// `nanos_sys_tpm_status` — pinned by the Nanos-side integration in
+/// `src/x86_64/unix_syscalls.h::SYS_nanos_tpm_status` (tegmentum/nanos
+/// PR #1). See [`SYSCALL_TPM_COMMAND`] for the coupling.
 #[cfg(target_os = "nanos")]
-const SYSCALL_TPM_STATUS: libc::c_long = 451;
+const SYSCALL_TPM_STATUS: libc::c_long = 501;
 
 // ---------------------------------------------------------------------
 // Public error type

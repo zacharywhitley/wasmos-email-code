@@ -6,14 +6,18 @@ out-of-tree patches**, ratified in commit `db19646`). The accepting
 design is `docs/design/nanos-tpm-crb-transport.md` in this repo; every
 patch header cites the specific sections it implements.
 
-The patches are **structural scaffolds**. They compile against a
-plausible Nanos kernel header set (`<kernel.h>` types like `u32`,
-`bytes`, `status`, `timestamp`, `mutex`) and use plausible Nanos
-helper names (`allocate`, `deallocate`, `mutex_new`, `mutex_lock`,
-`process_copy_from_user`, etc.). A Nanos-experienced integrator
-must adjust for the exact naming and layout of the target checkout
-before merging. See **[Applying against a real Nanos checkout](#applying-against-a-real-nanos-checkout)**
-for the recipe.
+The patches are **structural scaffolds**. They were originally
+written against plausible Nanos kernel names (`u32`, `bytes`,
+`status`, `mutex_new`, `process_copy_from_user`, etc.) — those
+have all been reconciled against the actual Nanos API surface in
+**[tegmentum/nanos PR #1](https://github.com/tegmentum/nanos/pull/1)**
+on branch `wasmos/tpm-crb-transport`, which is the reference
+integration and the source of truth for future updates.
+
+If you're re-integrating these patches against a different Nanos
+SHA, expect to redo similar reconciliation. The PR's third commit
+(`9a483157 feat(tpm): wire TPM 2.0 CRB driver + syscalls into Nanos
+build`) enumerates every API-name substitution that was needed.
 
 ## Contents
 
