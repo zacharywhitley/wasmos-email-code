@@ -1,16 +1,17 @@
 //! A synchronous handle onto a NATIVE ZeroFS instance running on a dedicated
 //! worker thread with its own current-thread tokio runtime.
 //!
-//! Why a worker thread? The `wasi:filesystem` `*-via-stream` methods return
-//! `input-stream`/`output-stream` resources whose `read`/`write`/`flush` trait
-//! methods are SYNCHRONOUS, yet ZeroFS ops are async. wasmtime drives the host
-//! on a tokio runtime, so we cannot `block_on` a fresh runtime from inside those
-//! sync methods (nested-runtime panic), nor block the wasmtime runtime thread on
-//! its own work. Isolating ZeroFS on its own thread+runtime lets ANY caller
-//! (async filesystem Host methods OR sync stream methods) submit a job and block
-//! for the reply, while ZeroFS's async I/O makes progress on the worker.
+//! Why a worker thread? A custom `wasi:filesystem` host (e.g. `v86-fs-host`)
+//! returns `input-stream`/`output-stream` resources whose `read`/`write`/
+//! `flush` trait methods are SYNCHRONOUS, yet ZeroFS ops are async. wasmtime
+//! drives the host on a tokio runtime, so we cannot `block_on` a fresh runtime
+//! from inside those sync methods (nested-runtime panic), nor block the
+//! wasmtime runtime thread on its own work. Isolating ZeroFS on its own thread
+//! + runtime lets ANY caller (async filesystem Host methods OR sync stream
+//! methods) submit a job and block for the reply, while ZeroFS's async I/O
+//! makes progress on the worker.
 //!
-//! For our single-guest demo this serializes filesystem ops, which is fine.
+//! For a single-guest driver this serializes filesystem ops, which is fine.
 
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -23,11 +24,11 @@ use zerofs::fs::ZeroFS;
 ///
 /// ZeroFS's `new_with_object_store` convenience constructor is gated to
 /// `#[cfg(any(test, target_family = "wasm"))]`, so it's unavailable in a plain
-/// native binary. We replicate its (public) body here: build a slatedb `Db` with
-/// ZeroFS's block transformer / filter policies / segment extractor, then hand it
-/// to the public `ZeroFS::new_with_slatedb`. The `slatedb`/`object_store` crate
-/// versions match ZeroFS's (same git rev + workspace [patch]), so the trait
-/// objects unify.
+/// native binary. We replicate its (public) body here: build a slatedb `Db`
+/// with ZeroFS's block transformer / filter policies / segment extractor,
+/// then hand it to the public `ZeroFS::new_with_slatedb`. The
+/// `slatedb`/`object_store` crate versions match ZeroFS's (same git rev +
+/// workspace [patch]), so the trait objects unify.
 async fn build_zerofs(store: Arc<dyn object_store::ObjectStore>) -> anyhow::Result<ZeroFS> {
     use slatedb::object_store::path::Path;
     use slatedb::{BlockTransformer, DbBuilder};
@@ -118,8 +119,8 @@ impl ZfsHandle {
     }
 
     /// Run `f` (an async op against the ZeroFS instance) on the worker runtime
-    /// and BLOCK the calling thread for its result. Safe to call from both async
-    /// host methods and sync stream methods.
+    /// and BLOCK the calling thread for its result. Safe to call from both
+    /// async host methods and sync stream methods.
     pub fn block<T, F, Fut>(&self, f: F) -> T
     where
         F: FnOnce(ZeroFS) -> Fut + Send + 'static,

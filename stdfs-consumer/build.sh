@@ -4,7 +4,7 @@
 #
 # Proves: a real Rust `std::fs` program's file I/O goes through wasi:filesystem
 # -> ZeroFS -> the host object store. See stdfs-consumer/README-notes at the top
-# of src/main.rs and host/src/stdfs_runner.rs.
+# of src/main.rs and zerofs-cli/src/stdfs.rs.
 set -euo pipefail
 cd "$(dirname "$0")/.."   # repo root
 
@@ -28,9 +28,9 @@ mkdir -p target/composed
 wac plug --plug "$GUEST" "$STD" -o "$COMPOSED"
 
 echo "==> building the runner host"
-cargo build -p host --bin stdfs_runner
+cargo build -p zerofs-cli
 
 echo "==> running: std::fs program backed by ZeroFS"
-# 2nd arg = plain guest.wasm, so the runner also verifies persistence by reading
-# the file back through a fresh, independent ZeroFS instance over the same store.
-./target/debug/stdfs_runner "$COMPOSED" "$GUEST"
+# --verify-with makes the runner also verify persistence by reading the file
+# back through a fresh, independent ZeroFS instance over the same store.
+./target/debug/zerofs stdfs --verify-with "$GUEST" "$COMPOSED"

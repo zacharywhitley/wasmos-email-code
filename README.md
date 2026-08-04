@@ -41,31 +41,38 @@ durably, across process restarts.
 
 ## Repo layout
 
-- **`host/`** — the embedded wasmtime 47.0.2 host. Implements the `object-store`
-  import as an **`async` host function** backed by the native `object_store`
-  crate, and drives the component. Binaries: `host` (the demo), `bench`
-  (object-store serialization benchmark), `stdfs_runner` (runs the `std::fs`
-  consumer composition).
+- **`zerofs-host/`** — shared native-host library. One `bindgen!` for the
+  `zerofs-component` world, one async `ObjectStoreHost` impl (the object-store
+  WIT import backed by the `object_store` crate), one `HostState<O>` + wasi
+  linker builder. `ObjectStoreConfig::from_env()` picks in-memory vs S3.
+  Feature `native-zerofs` adds the `ZfsHandle` worker-thread shim (`zfs_worker`)
+  for consumers that host NATIVE ZeroFS.
+- **`zerofs-cli/`** — the `zerofs` binary with `demo` / `bench` / `stdfs`
+  subcommands. Replaces the pre-refactor `host` / `bench` / `stdfs_runner`
+  binaries; each subcommand is a ~150-line driver over `zerofs-host`.
 - **`guest/`** — the ZeroFS component. Built with `cargo component`. Wraps the
   ZeroFS fs-core library and exports `wasi:filesystem` + `wasi:io` + a thin
   `wasi:cli`/`clocks`/`random` virtualization (so a `std::fs` consumer gets a
   consistent resource graph). Imports the generic `object-store` interface.
 - **`stdfs-consumer/`** — a tiny Rust `std::fs` command component + `build.sh`
-  that composes it onto the ZeroFS component with `wac` and runs it.
+  that composes it onto the ZeroFS component with `wac` and runs it via
+  `zerofs stdfs`.
 - **`s3-adapter/`** — a component mapping the generic `object-store` interface
   onto [`s3-wasm`](https://github.com/…)'s `s3-base`, for a fully-composed
   all-WASM S3 path. Composes cleanly; see its README for why it doesn't run yet.
 
 ### Dependencies on the ZeroFS/slatedb forks
 
-The `guest` crate path-depends on two forks (their `wasm` branches), expected at:
+The `guest` and `zerofs-host` crates path-depend on two forks (their `wasm`
+branches), expected as siblings of this repo:
 
 - `../ZeroFS` — fork of `Barre/ZeroFS` with wasm-target support.
 - `../slatedb` — fork of `Barre/slatedb` patched for wasm (tokio features gated,
   `foyer`→`moka`, disk cache compiled out). Wired via `[patch]` in the workspace
   `Cargo.toml`.
 
-(The path in `guest/Cargo.toml` is currently absolute — a rough edge to fix.)
+All path deps are relative and assume side-by-side checkouts under a common
+parent directory (`~/git/` on the primary dev box, but any parent works).
 
 ## Prerequisites
 
@@ -88,10 +95,12 @@ cargo component build -p guest --target wasm32-wasip2
 ### In-memory demo
 
 ```sh
-cargo run --bin host
+cargo run --bin zerofs -- demo
 ```
 Mounts ZeroFS over an in-memory object store and exercises the path API, the
-exported `wasi:filesystem`, and durability via `fsync`.
+exported `wasi:filesystem`, and durability via `fsync`. Other subcommands:
+`zerofs bench` (object-store serialization benchmark) and
+`zerofs stdfs <composed.wasm> [--verify-with <plain-guest.wasm>]`.
 
 ### Real S3 (MinIO)
 
@@ -105,7 +114,7 @@ AWS_ACCESS_KEY_ID=minioadmin AWS_SECRET_ACCESS_KEY=minioadmin \
 ZEROFS_S3_BUCKET=zerofs ZEROFS_S3_ENDPOINT=http://localhost:9000 \
 ZEROFS_S3_REGION=us-east-1 AWS_ACCESS_KEY_ID=minioadmin \
 AWS_SECRET_ACCESS_KEY=minioadmin \
-  cargo run --bin host
+  cargo run --bin zerofs -- demo
 ```
 Run it repeatedly — the persisted run-counter climbs across fresh processes,
 proving durability to S3. The bucket ends up holding slatedb's manifests/WAL/

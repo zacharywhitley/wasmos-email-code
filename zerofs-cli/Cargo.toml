@@ -1,0 +1,25 @@
+[package]
+name = "zerofs-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Consolidated CLI over the ZeroFS wasip2 component. Subcommands `demo`,
+# `bench`, `stdfs` (and, when the `native-zerofs` feature is enabled, `v86`)
+# replace the pre-refactor `host`, `bench`, `stdfs_runner`, and `v86-fs-host`
+# binaries. All shared wiring lives in the `zerofs-host` library.
+
+[[bin]]
+name = "zerofs"
+path = "src/main.rs"
+
+[dependencies]
+zerofs-host = { path = "../zerofs-host" }
+wasmtime = "=47.0.2"
+wasmtime-wasi = "=47.0.2"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+# Needed for the `Arc<dyn ObjectStore>` typename in `stdfs::new_state`.
+object_store = { version = "0.14" }

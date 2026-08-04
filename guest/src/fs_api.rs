@@ -55,16 +55,62 @@ fn build_state() -> Result<State, String> {
         .enable_time()
         .build()
         .map_err(|e| format!("build runtime: {e}"))?;
-    let store: Arc<dyn object_store::ObjectStore> = Arc::new(HostObjectStore::new());
+    // Two Arcs to the SAME HostObjectStore: one typed as `dyn ObjectStore` for
+    // ZeroFS + slatedb, and one typed as `dyn BatchGetRanges` for slatedb's
+    // batch side-channel (added via `DbBuilder::with_batch_reader`). Sharing
+    // the object matters -- both paths go through the same WIT import.
+    let host_store = Arc::new(HostObjectStore::new());
+    let store: Arc<dyn object_store::ObjectStore> = host_store.clone();
+    let batch_reader: Arc<dyn slatedb::batch_reader::BatchObjectStore> = host_store;
+
+    // Inline the ZeroFS + slatedb construction that `ZeroFS::new_with_object_store`
+    // does, so we can insert `.with_batch_reader(...)` -- there is no
+    // convenience constructor variant that takes a batch reader today.
     let fs = rt
-        .block_on(ZeroFS::new_with_object_store(
-            store,
-            &[0u8; 32],
-            "zerofs",
-            u64::MAX,
-            false,
-        ))
-        .map_err(|e| format!("mount: {e:#}"))?;
+        .block_on(async {
+            use slatedb::object_store::path::Path as SlPath;
+            use slatedb::{BlockTransformer, DbBuilder};
+            use zerofs::block_transformer::ZeroFsBlockTransformer;
+            use zerofs::config::CompressionConfig;
+            use zerofs::db::SlateDbHandle;
+            use zerofs::frame_codec::FrameCodec;
+            use zerofs::fs::filter_policy::filter_policies;
+            use zerofs::segment::SEGMENT_INFO;
+            use zerofs::segment_extractor::ZeroFsSegmentExtractor;
+
+            let key = [0u8; 32];
+            let block_transformer: Arc<dyn BlockTransformer> =
+                ZeroFsBlockTransformer::new_arc(&key, CompressionConfig::default());
+
+            let slatedb = Arc::new(
+                DbBuilder::new(SlPath::from("zerofs".to_string()), store.clone())
+                    .with_block_transformer(block_transformer)
+                    .with_filter_policies(filter_policies())
+                    .with_segment_extractor(Arc::new(ZeroFsSegmentExtractor))
+                    .with_batch_reader(batch_reader.clone())
+                    .build()
+                    .await?,
+            );
+
+            let segment_codec =
+                FrameCodec::new(&key, SEGMENT_INFO, CompressionConfig::default());
+            // Also wire the batch reader into ZeroFS's segment store so the
+            // ExtentStore write-path RMW fan-out (extent.rs `write()` calls
+            // `read_many`) coalesces its N concurrent segment GETs into ONE
+            // WIT hop. Without this, only slatedb's cold-block-read path
+            // benefits from the batch surface.
+            ZeroFS::new_with_slatedb_and_batch_reader(
+                SlateDbHandle::ReadWrite(slatedb),
+                u64::MAX,
+                None,
+                false,
+                store,
+                segment_codec,
+                Some(batch_reader),
+            )
+            .await
+        })
+        .map_err(|e: anyhow::Error| format!("mount: {e:#}"))?;
     Ok(State { rt, fs })
 }
 

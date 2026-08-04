@@ -59,6 +59,47 @@ interface object-store {
     copy: func(source: string, dest: string) -> result<_, store-error>;
     /// Copy only if the destination does not already exist.
     copy-if-not-exists: func(source: string, dest: string) -> result<_, store-error>;
+
+    // ---- Batch ops ---------------------------------------------------------
+    //
+    // One WIT round-trip for N underlying object-store ops. The host fans them
+    // out concurrently (join_all over the native `object_store` trait), which
+    // is the only way for a single-fibered wasip2 guest to overlap store I/O
+    // -- every non-batch call above suspends the whole fiber for its duration.
+    //
+    // Results are POSITIONAL: `result[i]` corresponds to `input[i]`. Errors
+    // are per-item; one 404 does NOT poison the batch (semantics match the
+    // native `join_all`/`buffer_unordered` shape slatedb + ZeroFS already
+    // expect). No cross-item ordering guarantee -- concurrent submissions.
+    // Two writes to the same key inside one call are UB (caller must not).
+
+    /// Batch `get`. Positional. Partial-failure.
+    get-many: func(paths: list<string>) -> list<result<list<u8>, store-error>>;
+
+    /// One item of a batch ranged-get.
+    record get-range-req {
+        path: string,
+        offset: u64,
+        length: u64,
+    }
+    /// Batch `get-range`. Positional. Partial-failure.
+    get-range-many: func(reqs: list<get-range-req>)
+        -> list<result<list<u8>, store-error>>;
+
+    /// Batch `head`. Positional. Partial-failure.
+    head-many: func(paths: list<string>) -> list<result<object-meta, store-error>>;
+
+    /// One item of a batch put (per-item mode: overwrite / create / update).
+    record put-req {
+        path: string,
+        data: list<u8>,
+        mode: put-mode,
+    }
+    /// Batch `put`. Positional. Partial-failure.
+    put-many: func(reqs: list<put-req>) -> list<result<put-result, store-error>>;
+
+    /// Batch `delete`. Positional. Absent items succeed (matches `delete`).
+    delete-many: func(paths: list<string>) -> list<result<_, store-error>>;
 }
 
 world zerofs-component {

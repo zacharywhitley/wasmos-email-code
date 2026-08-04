@@ -23,6 +23,8 @@ use std::ops::Range;
 
 use crate::bindings::zerofs::component::object_store as imp;
 
+use slatedb::batch_reader::{BatchGetRangeReq, BatchObjectStore};
+
 #[derive(Debug)]
 pub struct HostObjectStore;
 
@@ -258,6 +260,45 @@ fn synth_meta(location: &Path, size: u64) -> ObjectMeta {
         size,
         e_tag: None,
         version: None,
+    }
+}
+
+// slatedb's cold-block-read hot path calls this when registered on the
+// DbBuilder. One WIT round-trip covers N ranges of the SAME object -- the host
+// runs the underlying object-store futures concurrently on its runtime, so the
+// single-fiber guest sees one suspension instead of N.
+//
+// The other batch WIT ops (get-many, head-many, put-many, delete-many) are
+// present in the interface but have no consumer today; they will grow inherent
+// wrappers here once a specific hot site wants them.
+#[async_trait]
+impl BatchObjectStore for HostObjectStore {
+    async fn get_ranges(
+        &self,
+        reqs: &[BatchGetRangeReq],
+    ) -> Vec<object_store::Result<Bytes>> {
+        let wit_reqs: Vec<imp::GetRangeReq> = reqs
+            .iter()
+            .map(|r| imp::GetRangeReq {
+                path: r.path.as_ref().to_string(),
+                offset: r.range.start,
+                length: r.range.end.saturating_sub(r.range.start),
+            })
+            .collect();
+        imp::get_range_many(&wit_reqs)
+            .into_iter()
+            .zip(reqs.iter())
+            .map(|(res, req)| res.map(Bytes::from).map_err(|e| map_err(req.path.as_ref(), e)))
+            .collect()
+    }
+
+    async fn head_many(&self, paths: &[Path]) -> Vec<object_store::Result<ObjectMeta>> {
+        let path_strs: Vec<String> = paths.iter().map(|p| p.as_ref().to_string()).collect();
+        imp::head_many(&path_strs)
+            .into_iter()
+            .zip(paths.iter())
+            .map(|(res, p)| res.map(to_object_meta).map_err(|e| map_err(p.as_ref(), e)))
+            .collect()
     }
 }
 

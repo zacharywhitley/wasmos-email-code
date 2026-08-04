@@ -1,0 +1,22 @@
+//! Shared native-host library for the ZeroFS wasip2 component. See crate-level
+//! notes in `Cargo.toml`.
+
+#[allow(warnings)]
+pub mod bindings;
+pub mod backends;
+pub mod engine;
+pub mod object_store_impl;
+pub mod state;
+pub mod stats;
+
+#[cfg(feature = "native-zerofs")]
+pub mod zfs_worker;
+
+pub use backends::ObjectStoreConfig;
+pub use bindings::ZerofsComponent;
+pub use engine::{build_engine, build_linker};
+pub use state::{HostState, StateBuilder};
+pub use stats::{AtomicStatsObserver, NoopObserver, ObjectStoreObserver, OpKind, StatsSnapshot};
+
+#[cfg(feature = "native-zerofs")]
+pub use zfs_worker::ZfsHandle;
