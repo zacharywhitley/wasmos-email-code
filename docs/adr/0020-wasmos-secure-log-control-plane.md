@@ -189,6 +189,24 @@ now transitively pulled in via the `admin-provider` world's third
 already carries it (the WIT parser resolves the whole package), so no
 additional vendoring is required.
 
+The vendored `log.wit` now returns `result<T, log-error>` on every
+`log`/`encoder`/`checkpoint` function (upstream landed the structured
+variant to replace the prior bare-string diagnostics). The
+`wasmos-secure-log-admin` provider bridge maps `log-error` variants to
+`control-error` arms directly — no substring matching. Recommended
+mapping (each `log-error` arm → the `control-error` arm it lands in):
+
+- `entry-not-found`, `stream-not-found`, `segment-not-found`,
+  `empty-segment` → `control-error::not-found(msg)`
+- `chain-broken`, `inclusion-mismatch` →
+  `control-error::integrity-violation(msg)` — MUST NOT be swallowed
+- `invalid` → `control-error::invalid(msg)`
+- `storage`, `encoding`, `not-implemented`, `segment-already-closed`
+  → `control-error::backend(msg)`
+- `control-error::not-authorized` has no `log-error` source — that
+  arm is populated by the provider's own capability check before it
+  ever reaches the substrate.
+
 ### What this ADR does NOT decide
 
 - **Provider component implementation.** `world admin-provider` is a shape,

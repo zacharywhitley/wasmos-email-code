@@ -214,6 +214,8 @@ Concrete symptoms of a wedged audit backend:
 - Every `CALL wasmos.capabilities.grant(...)` same.
 - Read-side procedures (`get-job`, `list-jobs`, `list`, `check`) continue to work — they don't emit audit events.
 
+The wasm-guest audit path (`wasmos-audit-provider`) traps with a structured diagnostic when `secure-log:log/log.append*` returns an error. The trap panic now formats the `log-error` variant with its named fields (`chain-broken(seqno=…, reason=…)`, `inclusion-mismatch(seqno=…, segment-id=…)`, `storage(msg)`, `invalid(msg)`, …) rather than echoing a bare diagnostic string. Operators reading the trap see the structured arm directly.
+
 This is the intended posture. If you need a soft-degrade mode ("audit is best-effort, don't block writes"), that's a v0.2 configuration decision explicitly rejected in ADR-0016. The mitigation is provider-side redundancy, not silent degradation.
 
 ### 7b. Storage path fills up

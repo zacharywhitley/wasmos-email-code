@@ -96,6 +96,7 @@ mod component {
 
     use secure_log::log::log as sl_log;
     use secure_log::log::encoder::Severity as SlSeverity;
+    use secure_log::log::types::LogError as SlLogError;
     use wasi::random::random as wasi_random;
     use wasmos::host::invocation_context as host_ctx;
     use wasmos::host::audit_scope as host_scope;
@@ -205,11 +206,21 @@ mod component {
                     // bytes (which may contain application secrets
                     // beyond what the guest expected the audit
                     // record to disclose to trap-diagnostic sinks).
+                    //
+                    // secure-log:log now returns a structured
+                    // log-error variant; format each arm with the
+                    // named fields the WIT payload carries so the
+                    // trap diagnostic is self-describing without
+                    // depending on brittle Display strings from the
+                    // substrate.
                     panic!(
                         "wasmos-audit-provider: secure-log append failed \
                          (kind={:?}, action={:?}, payload_encoding={:?}): {}. \
                          Fail-closed per ADR-0016 §Load-bearing invariants #4.",
-                        event.kind, event.action, PAYLOAD_ENCODING_TAG, err
+                        event.kind,
+                        event.action,
+                        PAYLOAD_ENCODING_TAG,
+                        format_log_error(&err),
                     );
                 }
             }
@@ -241,6 +252,44 @@ mod component {
         Field {
             key: f.key.clone(),
             value: f.value.clone(),
+        }
+    }
+
+    /// Format a `secure-log:log/types.log-error` as a self-describing
+    /// diagnostic string with the payload's named fields inline. Used
+    /// by the fail-closed panic path so operators reading the trap
+    /// see structured context (chain-broken.reason,
+    /// inclusion-mismatch.segment-id, ...) rather than a bare
+    /// stringified variant.
+    fn format_log_error(err: &SlLogError) -> String {
+        match err {
+            SlLogError::EntryNotFound(seqno) => {
+                format!("entry-not-found(seqno={seqno})")
+            }
+            SlLogError::StreamNotFound(name) => {
+                format!("stream-not-found({name:?})")
+            }
+            SlLogError::ChainBroken(detail) => format!(
+                "chain-broken(seqno={}, reason={:?})",
+                detail.seqno, detail.reason
+            ),
+            SlLogError::InclusionMismatch(detail) => format!(
+                "inclusion-mismatch(seqno={}, segment-id={})",
+                detail.seqno, detail.segment_id
+            ),
+            SlLogError::SegmentNotFound(id) => {
+                format!("segment-not-found(segment-id={id})")
+            }
+            SlLogError::SegmentAlreadyClosed(id) => {
+                format!("segment-already-closed(segment-id={id})")
+            }
+            SlLogError::EmptySegment(stream) => {
+                format!("empty-segment(stream={stream:?})")
+            }
+            SlLogError::NotImplemented => "not-implemented".to_string(),
+            SlLogError::Storage(msg) => format!("storage({msg:?})"),
+            SlLogError::Encoding(msg) => format!("encoding({msg:?})"),
+            SlLogError::Invalid(msg) => format!("invalid({msg:?})"),
         }
     }
 

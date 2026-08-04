@@ -87,6 +87,13 @@ Exit codes:
 | 2    | provider component missing / unreadable — see ADR-0020 §Consequences |
 | 3    | `AuditError::IntegrityViolation` — chain hash / inclusion proof / checkpoint signature failed to verify. **Evidence of tampering or bit-rot. MUST NOT be swallowed.** |
 
+The `AuditError` taxonomy is populated by the provider component from
+`wasmos:secure-log/types.control-error` — a wit variant. The upstream
+substrate now surfaces its own `secure-log:log/types.log-error`
+variant (ADR-0020 §Vendored substrate), so the provider's
+`LogError → ControlError` bridge is a direct variant-match: no
+substring parsing on bare-string diagnostics between the two layers.
+
 ## Build
 
 ```sh
