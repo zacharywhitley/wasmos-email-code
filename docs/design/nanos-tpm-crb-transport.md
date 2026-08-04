@@ -540,3 +540,112 @@ constraints. Restating for the Nanos target:
 
 Everything on this list has a home already; this document is
 strictly the "raw bytes reach the TPM" layer.
+
+## 14. Verification history
+
+This section records what surfaced during Phase N3 boot verification
+(the exit-criterion pass over the design in §1..§13). All fixes
+referenced here landed on `tegmentum/nanos` branch
+`wasmos/tpm-crb-transport` (PR #1).
+
+### macOS host workarounds
+
+Two independent frictions blocked the first boot-verify attempt on
+Apple-silicon macOS. Both are host-side ergonomics fixes, not driver
+changes.
+
+- **swtpm socket path length** — the swtpm launch script originally
+  put its Unix domain socket under `$HOME/.wasmos/swtpm/<node>/…`,
+  which pushed the path past macOS's 104-byte `sun_path` limit and
+  swtpm failed to `bind()`. Fix in
+  `deploy/nanos/scripts/swtpm-launch.sh` falls back to
+  `/tmp/wasmos-tpm/<node>/` on Darwin, well under the limit.
+- **Musl cross-compile** — Nanos executes Linux-ABI binaries with a
+  musl-linkage assumption, so the `wasmos-nanos-node` binary must be
+  built for `x86_64-unknown-linux-musl` on the macOS host. Requires
+  `brew install filosottile/musl-cross/musl-cross` and the
+  `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER` environment
+  variable pointing at `x86_64-linux-musl-gcc`. The pre-built binary
+  under `target/x86_64-unknown-linux-musl/release/wasmos-nanos-node`
+  is what feeds `ops build`.
+
+### Kernel-side driver bugs surfaced during boot verify
+
+Three distinct bugs surfaced in the Nanos CRB driver over two
+boot-verify iterations. In presentation order:
+
+1. **Page-alignment panic in `map()`** — Nanos's `map()`
+   (`src/kernel/page.c`) asserts that the physical base is
+   page-aligned, but the ACPI TPM2 `ControlAddress` is 0x40-aligned
+   within the underlying MMIO window rather than 0x1000-aligned. The
+   first boot attempt trapped in the map-time assertion before
+   userspace ever started. Fix (`tegmentum/nanos` 881e9cf4): the
+   `tpm_map_mmio` helper now rounds the physical base down to a page
+   boundary, pads the length to cover the intra-page offset, maps
+   that, and returns a virtual pointer that already includes the
+   offset so callers can still index registers as
+   `mmio_base + REG_OFF`.
+
+2. **Locality-vs-Control-Area offset** — with alignment fixed the
+   boot reached userspace, JSON was emitted, but `nanos_tpm_default()`
+   was still `NULL`. Root cause: the ACPI TPM2 `ControlAddress` per
+   TCG PC Client CRB Interface Spec Table 8-1 points at the CRB
+   *Control Area*, which lives at `(locality_base + 0x40)`. The
+   driver's `CRB_REG_*` offsets are all locality-base-relative
+   (`LOC_STATE` at 0x00, `INTF_ID` at 0x30, `CTRL_REQ` at 0x40, …),
+   so storing `ControlAddress` verbatim as `mmio_base` shifted every
+   register read 0x40 bytes past its intended target. Fix
+   (`tegmentum/nanos` 6520829f): `try_discover_acpi()` subtracts a
+   named `CRB_LOC_CTRL_AREA_OFFSET = 0x40` before mapping.
+
+3. **Interface-type strictness** — `crb_interface_plausible()`
+   accepted only `TPM_INTERFACE_TYPE == 0x1` (pure CRB). QEMU's
+   `tpm-crb` device and real Intel PTT / Infineon parts report `0xF`
+   (combined FIFO+CRB — CRB is one of several selectable interface
+   modes), matching Linux's `tpm_crb` driver behaviour. Fix
+   (`tegmentum/nanos` 6520829f): the check accepts either value.
+
+The 6520829f commit also introduced single-line `rprintf` diagnostics
+at every discovery failure point and one terminal summary line in
+`init_tpm()`. The absence of that observability is what forced the
+first pass to disassemble the kernel to isolate the fault; future
+regressions in this driver should surface in the serial log
+immediately.
+
+### Exit-criterion verdict — Phase N3
+
+**Partially met.** After the three Nanos-side fixes above, the
+kernel-side boot line is:
+
+```
+tpm: discovery ok (source=1 cmd=0xf80 rsp=0xf80)
+```
+
+`source=1` == `TPM_DISCOVERY_ACPI`; `cmd/rsp = 0xf80 (3968 B)` are
+the CRB-reported buffer sizes. The kernel driver reaches
+`TPM_STATE_READY` and installs a live `nanos_tpm_default()` handle;
+the Nanos-side of §4..§5 is fully in force.
+
+The JSON boot summary, however, still carries
+`"tpm":{"present":false,"health":"absent"}`. The remaining gap is
+wasmos-side: `wasmos-platform-nanos/src/syscall.rs` gates the FFI
+declaration behind `#[cfg(target_os = "nanos")]`, but the
+`wasmos-nanos-node` binary is built for `x86_64-unknown-linux-musl`
+(`target_os = "linux"`). Rust has no `target_os = "nanos"` target
+triple today, so the compile-time gate is never satisfied and both
+syscall wrappers fall through to the unconditional
+`TpmSyscallError::NotSupported` branch — the probe emits an empty
+row set and the summary reports `absent` even though the kernel is
+serving requests. This is the sole outstanding blocker for the
+Phase N3 exit criterion. Two candidate remedies, both wasmos-side:
+
+- Replace `#[cfg(target_os = "nanos")]` with a Cargo feature (say
+  `nanos-syscall`) that the release build activates unconditionally
+  and CI/dev builds leave off — matches the existing `nanos-tpm`
+  feature pattern in `wasmos-nanos-node`.
+- Introduce a `wasmos-nanos` Rust custom target with `target_os =
+  "nanos"` and rebuild the node against it — heavier but keeps the
+  runtime split honest.
+
+The Nanos-side driver is done and cannot regress this any further.
+
