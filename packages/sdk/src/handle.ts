@@ -29,6 +29,20 @@ export interface ResumeViewRequest {
 
 export interface WasmOSHandle {
   mountView(req: MountRequest): Promise<ViewConnection>;
+  /**
+   * D-005: coalesces concurrent and repeat mounts on the same key.
+   * Returns the same ViewConnection to every caller holding the key,
+   * refcount incremented per call. Callers release via detach() or
+   * Symbol.dispose; when refcount hits zero, a delayed detach fires
+   * (retain-after-detach window) — reattach within it reuses the
+   * same session with no wire cost.
+   *
+   * Use case: React StrictMode double-invoke, HMR-preserved state,
+   * route-remount within the sweep window. Every adapter that
+   * derives a session from a stable config should use this instead
+   * of `mountView`.
+   */
+  mountViewIdempotent(key: string, req: MountRequest): Promise<ViewConnection>;
   resumeView(req: ResumeViewRequest): Promise<ViewConnection>;
   shutdown(): Promise<void>;
   /**
@@ -49,6 +63,21 @@ class WasmOSHandleImpl implements WasmOSHandle {
   // interface-name is fixed to `wasmos:ui/reactive-view@0.1.0` for
   // Phase 1; the world only exports that one.
   private readonly instanceByComponent = new Map<string, Promise<LiveInstance>>();
+  // D-005: keyed session cache with refcount + delayed teardown.
+  // Same key → same Promise across concurrent + repeat callers.
+  private readonly sessionByKey = new Map<
+    string,
+    {
+      promise: Promise<ViewConnection>;
+      refcount: number;
+      // Pending sweep timer (delayed teardown). Cleared on reattach.
+      sweepTimer: ReturnType<typeof setTimeout> | null;
+    }
+  >();
+  // Retain-after-detach window. Matches the server-side sweeper's
+  // default (~30s in wasmos-ui-runtime). During this window a
+  // reattach short-circuits back to the cached session.
+  private readonly RETAIN_AFTER_DETACH_MS = 30_000;
   private shutdownCalled = false;
 
   constructor(runtimeGuestBytes: Uint8Array, componentFetcher: ComponentFetcher) {
@@ -101,6 +130,94 @@ class WasmOSHandleImpl implements WasmOSHandle {
     const conn = new ViewConnectionImpl(live, result.handle, "");
     const meta = await conn.metadata();
     return new ViewConnectionImpl(live, result.handle, meta.id);
+  }
+
+  async mountViewIdempotent(
+    key: string,
+    req: MountRequest,
+  ): Promise<ViewConnection> {
+    this.ensureAlive("mountViewIdempotent");
+    let entry = this.sessionByKey.get(key);
+    if (entry) {
+      // Cancel any pending sweep — a reattach within the window
+      // reuses the live session.
+      if (entry.sweepTimer !== null) {
+        clearTimeout(entry.sweepTimer);
+        entry.sweepTimer = null;
+      }
+      entry.refcount += 1;
+      return this.wrapWithRelease(await entry.promise, key);
+    }
+    // D-006: derive the wire-level instance-name from the D-005
+    // browser-shell cache key. Same key → same logical name → same
+    // capsule-side instance (once the capsule implements the
+    // registry; today the browser-shell cache carries the semantics
+    // for the same-tab case).
+    const augmented: MountRequest = {
+      ...req,
+      instanceName: req.instanceName ?? key,
+    };
+    const rawPromise = this.mountView(augmented);
+    entry = { promise: rawPromise, refcount: 1, sweepTimer: null };
+    this.sessionByKey.set(key, entry);
+    // If the mount fails, drop the entry so retries can succeed.
+    rawPromise.catch(() => {
+      if (this.sessionByKey.get(key) === entry) {
+        this.sessionByKey.delete(key);
+      }
+    });
+    return this.wrapWithRelease(await rawPromise, key);
+  }
+
+  private wrapWithRelease(
+    conn: ViewConnection,
+    key: string,
+  ): ViewConnection {
+    // Wrap detach + dispose so each release decrements the
+    // refcount. The underlying connection is shared across callers;
+    // only the wrapper's release hook is per-caller.
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      const entry = this.sessionByKey.get(key);
+      if (!entry) return;
+      entry.refcount -= 1;
+      if (entry.refcount > 0) return;
+      // Zero: schedule delayed detach. If a reattach happens within
+      // the window, the timer gets cleared and the session stays.
+      entry.sweepTimer = setTimeout(() => {
+        // Only detach if refcount is still zero — a race between
+        // sweep firing and a reattach that increments the count
+        // then releases is possible; the sweep check gates it.
+        if (this.sessionByKey.get(key) !== entry) return;
+        if (entry.refcount !== 0) return;
+        this.sessionByKey.delete(key);
+        conn.detach().catch(() => {
+          // Best-effort; session may have already been reaped
+          // server-side.
+        });
+      }, this.RETAIN_AFTER_DETACH_MS);
+    };
+    // Proxy that overrides detach and Symbol.dispose to trigger
+    // release exactly once. Every other method delegates.
+    return new Proxy(conn, {
+      get(target, prop) {
+        if (prop === "detach") {
+          return async () => {
+            release();
+            // Don't call target.detach() eagerly — the sweep does it
+            // when refcount reaches zero. Idempotent release
+            // semantics per D-005.
+          };
+        }
+        if (prop === Symbol.dispose) {
+          return () => release();
+        }
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        return (target as any)[prop];
+      },
+    }) as ViewConnection;
   }
 
   async resumeView(_req: ResumeViewRequest): Promise<ViewConnection> {

@@ -15,6 +15,13 @@ export type { ViewConnection } from "./connection.js";
 
 export { WasmOSError } from "./errors.js";
 
+// D-004 (Reactive integration): framework-neutral Projection<T>
+// primitive. Adapters (@wasmos/react, @wasmos/elena, future
+// @wasmos/vue, @wasmos/svelte) wrap this into their own reactive
+// idiom; they don't reimplement the stream-to-state transform.
+export { createProjection } from "./projection.js";
+export type { Projection } from "./projection.js";
+
 // Low-level surface for non-reactive-view WIT interfaces. Example:
 // `bootAndLoad({ ..., interfaceName: "wasmos:terminal/terminal@0.1.0" })`
 // returns a LiveInstance the caller drives via callTopLevel /

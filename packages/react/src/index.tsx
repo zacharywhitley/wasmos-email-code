@@ -15,12 +15,27 @@
 // React/Vue/Svelte/Elena are peer adapters over @wasmos/sdk.
 
 // @ts-ignore — react provided by consumer as peer dependency
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MountRequest, PatchSet, ViewParameter, ViewSnapshot } from "@wasmos/protocol";
-import type { ViewConnection } from "@wasmos/sdk";
+import type { Projection, ViewConnection } from "@wasmos/sdk";
 import { shared as sharedWasmOSBrowser } from "@wasmos/sdk";
 import { DomPatcher } from "@wasmos/dom-patcher";
 import { startPump } from "@wasmos/elena";
+
+/**
+ * D-004: bind a Projection<T> from @wasmos/sdk into React state via
+ * `useSyncExternalStore`. The Projection's `subscribe(listener)`
+ * signature is deliberately shaped for this contract — no adapter
+ * glue needed. Returns the current `.value`; re-renders on each
+ * projection update.
+ */
+export function useProjection<T>(projection: Projection<T>): T {
+    return useSyncExternalStore(
+        (l) => projection.subscribe(l),
+        () => projection.value,
+        () => projection.value,
+    );
+}
 
 export interface UseWasmOSSessionConfig {
     component: string;
@@ -65,6 +80,7 @@ export function useWasmOSSession(
 
     useEffect(() => {
         let cancelled = false;
+        let acquiredSession: ViewConnection | null = null;
         (async () => {
             try {
                 const handle = await sharedWasmOSBrowser();
@@ -75,8 +91,18 @@ export function useWasmOSSession(
                     parameters: paramsToWire(config.parameters),
                     continuation: undefined,
                 };
-                const session = await handle.mountView(req);
-                if (cancelled) return;
+                // D-005: idempotent mount coalesces StrictMode's
+                // double-invoke + HMR + route re-mount onto one
+                // wire-level session; the refcount handles release
+                // timing via the retain-after-detach window.
+                const session = await handle.mountViewIdempotent(configKey, req);
+                if (cancelled) {
+                    // We acquired a refcount slot then were cancelled
+                    // — release it so the sweep can fire.
+                    void session.detach();
+                    return;
+                }
+                acquiredSession = session;
                 setState({ ready: true, session, error: null });
             } catch (err) {
                 if (cancelled) return;
@@ -85,8 +111,12 @@ export function useWasmOSSession(
         })();
         return () => {
             cancelled = true;
-            // O5 detach policy: leave session addressable. See mixin
-            // comment for rationale.
+            // D-005: release the refcount. The SDK-side sweep decides
+            // whether to actually detach (delayed teardown) or
+            // reuse the session if a re-mount hits within the window.
+            if (acquiredSession) {
+                void acquiredSession.detach();
+            }
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [configKey]);

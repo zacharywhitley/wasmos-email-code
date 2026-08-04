@@ -167,6 +167,7 @@ function _lower_prim_string(m, r, p, v) {
 const _size_handle = 4;
 const _align_handle = 4;
 
+
 const _size_anon3 = 8;
 const _align_anon3 = 4;
 const _elemSize_anon3 = 1;
@@ -301,7 +302,7 @@ function _lower_anon8(m, r, p, v) {
     { const _s = _writeString(m, r, v); _writeU32(m, p + _payoff_anon8, _s[0]); _writeU32(m, (p + _payoff_anon8) + 4, _s[1]); };
 }
 
-const _size_MountRequest = 36;
+const _size_MountRequest = 48;
 const _align_MountRequest = 4;
 function _lift_MountRequest(m, p) {
     return {
@@ -309,6 +310,7 @@ function _lift_MountRequest(m, p) {
         projection: _readString(m, _readU32(m, p + 8), _readU32(m, (p + 8) + 4)),
         parameters: _lift_anon7(m, p + 16),
         continuation: _lift_anon8(m, p + 24),
+        instanceName: _lift_anon8(m, p + 36),
     };
 }
 function _lower_MountRequest(m, r, p, v) {
@@ -316,6 +318,7 @@ function _lower_MountRequest(m, r, p, v) {
     { const _s = _writeString(m, r, v.projection); _writeU32(m, p + 8, _s[0]); _writeU32(m, (p + 8) + 4, _s[1]); };
     _lower_anon7(m, r, p + 16, v.parameters);
     _lower_anon8(m, r, p + 24, v.continuation);
+    _lower_anon8(m, r, p + 36, v.instanceName);
 }
 
 const _size_ViewMetadata = 32;
@@ -960,8 +963,8 @@ export function createImportBag(impls = {}, memoryProvider) {
     _wasmImports["wasmos:ui/reactive-view@0.1.0"]["[method]view-session.command"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
         const _self = _ht_wasmos_ui_reactive_view_0_1_0__view_session.get(args[0]);
-        const _r = _self.command({ view: _readString(_memory, args[1], args[2]), name: _readString(_memory, args[3], args[4]), target: /* flat-lift unhandled: option */ null, payload: _readList(_memory, args[6], args[7], _elemSize_anon37, _elemAlign_anon37, _readElem_anon37), expectedVersion: /* flat-lift unhandled: option */ null, idempotencyKey: _readString(_memory, args[9], args[10]) });
-        _lower_CommandResult(_memory, _realloc, args[11], _r);
+        const _r = _self.command({ view: _readString(_memory, args[1], args[2]), name: _readString(_memory, args[3], args[4]), target: ((args[5]) === 0 ? undefined : (_readString(_memory, args[6], args[7]))), payload: _readList(_memory, args[8], args[9], _elemSize_anon37, _elemAlign_anon37, _readElem_anon37), expectedVersion: ((args[10]) === 0 ? undefined : (args[11])), idempotencyKey: _readString(_memory, args[12], args[13]) });
+        _lower_CommandResult(_memory, _realloc, args[14], _r);
     };
     _wasmImports["wasmos:ui/reactive-view@0.1.0"]["[method]view-session.detach"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;

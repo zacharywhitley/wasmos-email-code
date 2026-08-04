@@ -269,6 +269,7 @@ export function encodeMountRequest(req: MountRequest): ComponentValue {
         },
       },
       { name: "continuation", value: optString(req.continuation) },
+      { name: "instance-name", value: optString(req.instanceName) },
     ],
   };
 }

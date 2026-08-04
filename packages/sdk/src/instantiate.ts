@@ -60,6 +60,15 @@ export class LiveInstance {
   private readonly interfaceName: string;
   private readonly ex: WebAssembly.Exports;
   private readonly memory: WebAssembly.Memory;
+  // Serialize concurrent callExport invocations — wasm-cm's
+  // cross-instance-nesting guard rejects re-entry into the same
+  // instance while another call_export is on the stack. Under
+  // React StrictMode's effect double-invoke (D-005) the first
+  // effect's async work outlives its cleanup, so a second effect
+  // can start a callExport while the first's is still in flight.
+  // Queueing behind a single promise chain avoids the race
+  // without changing call semantics.
+  private callChain: Promise<unknown> = Promise.resolve();
 
   constructor(
     driver: Driver,
@@ -73,6 +82,16 @@ export class LiveInstance {
     this.interfaceName = interfaceName;
     this.ex = ex;
     this.memory = memory;
+  }
+
+  private serialize<T>(op: () => Promise<T>): Promise<T> {
+    const next = this.callChain.then(op, op);
+    // Track any resolution so subsequent serialize() calls chain
+    // off the completed link, whether success or failure. `catch`
+    // returns an already-resolved promise so a rejected op doesn't
+    // permanently poison the chain.
+    this.callChain = next.catch(() => undefined);
+    return next;
   }
 
   /**
@@ -113,10 +132,12 @@ export class LiveInstance {
    * `{interfaceName}#`.
    */
   async callTopLevel(name: string, argFrame: Uint8Array): Promise<Uint8Array> {
-    return await this.driver.callExport(
-      this.instanceHandle,
-      `${this.interfaceName}#${name}`,
-      argFrame,
+    return await this.serialize(async () =>
+      await this.driver.callExport(
+        this.instanceHandle,
+        `${this.interfaceName}#${name}`,
+        argFrame,
+      ),
     );
   }
 
@@ -130,10 +151,12 @@ export class LiveInstance {
     method: string,
     argFrame: Uint8Array,
   ): Promise<Uint8Array> {
-    return await this.driver.callExport(
-      this.instanceHandle,
-      `${this.interfaceName}#[method]${resource}.${method}`,
-      argFrame,
+    return await this.serialize(async () =>
+      await this.driver.callExport(
+        this.instanceHandle,
+        `${this.interfaceName}#[method]${resource}.${method}`,
+        argFrame,
+      ),
     );
   }
 
@@ -161,10 +184,12 @@ export class LiveInstance {
     // a single Own value.
     const { encodeFrame } = await import("./codec.js");
     const frame = encodeFrame([{ tag: "own", handle }]);
-    await this.driver.callExport(
-      this.instanceHandle,
-      `${this.interfaceName}#[resource-drop]${resource}`,
-      frame,
+    await this.serialize(async () =>
+      await this.driver.callExport(
+        this.instanceHandle,
+        `${this.interfaceName}#[resource-drop]${resource}`,
+        frame,
+      ),
     );
   }
 }

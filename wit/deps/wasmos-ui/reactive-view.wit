@@ -120,6 +120,14 @@ interface reactive-view {
         projection:   string,
         parameters:   list<view-parameter>,
         continuation: option<string>,
+        /// D-006: caller-supplied logical instance name. The capsule
+        /// scopes it under the calling session's capability domain
+        /// and resolves `(instance-name, scope)` to a capsule-side
+        /// instance. First attach on an unknown name creates the
+        /// instance; subsequent attaches return the same instance.
+        /// `none` means "give me a fresh anonymous instance" (the
+        /// pre-D-006 default).
+        instance-name: option<string>,
     }
 
     /// Metadata attached to a live view session.

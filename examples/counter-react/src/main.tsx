@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 
@@ -25,13 +26,13 @@ async function bootstrap() {
     });
     const container = document.getElementById("root");
     if (!container) throw new Error("missing #root");
-    // StrictMode is intentionally OFF: it double-invokes effects on
-    // mount, which triggers wasm-cm's cross-instance-nesting re-entry
-    // guard because useWasmOSSession fires two overlapping mountView
-    // calls. Making the hook fully StrictMode-safe (dedupe mounts by
-    // config identity across the strict double-invoke) is D-005
-    // (component lifecycle) territory — deferred.
-    createRoot(container).render(<App />);
+    // StrictMode ON — D-005's mountViewIdempotent in @wasmos/sdk
+    // coalesces the double-invoke onto a single wire-level mount.
+    createRoot(container).render(
+        <StrictMode>
+            <App />
+        </StrictMode>,
+    );
 }
 
 bootstrap().catch((err) => {

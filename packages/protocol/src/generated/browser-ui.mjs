@@ -166,6 +166,7 @@ function _lower_prim_string(m, r, p, v) {
 const _size_handle = 4;
 const _align_handle = 4;
 
+
 const _size_anon3 = 8;
 const _align_anon3 = 4;
 const _elemSize_anon3 = 1;
@@ -300,7 +301,7 @@ function _lower_anon8(m, r, p, v) {
     { const _s = _writeString(m, r, v); _writeU32(m, p + _payoff_anon8, _s[0]); _writeU32(m, (p + _payoff_anon8) + 4, _s[1]); };
 }
 
-const _size_MountRequest = 36;
+const _size_MountRequest = 48;
 const _align_MountRequest = 4;
 function _lift_MountRequest(m, p) {
     return {
@@ -308,6 +309,7 @@ function _lift_MountRequest(m, p) {
         projection: _readString(m, _readU32(m, p + 8), _readU32(m, (p + 8) + 4)),
         parameters: _lift_anon7(m, p + 16),
         continuation: _lift_anon8(m, p + 24),
+        instanceName: _lift_anon8(m, p + 36),
     };
 }
 function _lower_MountRequest(m, r, p, v) {
@@ -315,6 +317,7 @@ function _lower_MountRequest(m, r, p, v) {
     { const _s = _writeString(m, r, v.projection); _writeU32(m, p + 8, _s[0]); _writeU32(m, (p + 8) + 4, _s[1]); };
     _lower_anon7(m, r, p + 16, v.parameters);
     _lower_anon8(m, r, p + 24, v.continuation);
+    _lower_anon8(m, r, p + 36, v.instanceName);
 }
 
 const _size_ViewMetadata = 32;
@@ -943,12 +946,15 @@ function _lower_anon49(m, r, p, v) {
     }
 }
 
-export async function instantiate(module, imports = {}) {
+export async function instantiate(module, imports = {}, extraImports = {}) {
     module = _resolveModule(module);
     if (module && typeof module.then === "function") module = await module;
     let _memory, _realloc, _instance;
     const _wasmImports = {};
     _wasmImports["$root"] = {};
+    for (const _mod in extraImports) {
+        _wasmImports[_mod] = Object.assign({}, _wasmImports[_mod] ?? {}, extraImports[_mod]);
+    }
     const _instance_ = await WebAssembly.instantiate(module, _wasmImports);
     _instance = _instance_;
     _memory = _instance.exports.memory;

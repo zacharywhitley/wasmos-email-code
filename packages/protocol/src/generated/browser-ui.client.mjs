@@ -230,6 +230,7 @@ function _encode_mount_request(x) {
         { name: "projection", value: _encString(x["projection"]) },
         { name: "parameters", value: _encList(x["parameters"], ((_x) => _encode_view_parameter(_x))) },
         { name: "continuation", value: _encOption(x["continuation"], ((_x) => _encString(_x))) },
+        { name: "instance-name", value: _encOption(x["instanceName"], ((_x) => _encString(_x))) },
     ] };
 }
 function _decode_mount_request(v) {
@@ -239,6 +240,7 @@ function _decode_mount_request(v) {
         projection: _asString(_lookup(_f, "projection")),
         parameters: _asList(_lookup(_f, "parameters")).map(((_v) => _decode_view_parameter(_v))),
         continuation: _asOption(_lookup(_f, "continuation"), ((_v) => _asString(_v))),
+        instanceName: _asOption(_lookup(_f, "instance-name"), ((_v) => _asString(_v))),
     };
 }
 

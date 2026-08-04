@@ -24,6 +24,7 @@ export interface MountRequest {
     projection: string;
     parameters: ViewParameter[];
     continuation: string | undefined;
+    instanceName: string | undefined;
 }
 
 export interface ViewMetadata {
