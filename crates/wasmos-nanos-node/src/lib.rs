@@ -17,6 +17,10 @@
 //! - [`run`]: the top-level `boot_node` entry point that drives the
 //!   delivery-layer pipeline, calling `wasmos_delivery_boot::run_boot`
 //!   under the hood.
+//! - [`tpm`]: Phase N3 glue over `wasmos-platform-nanos` — probes the
+//!   Nanos-CRB TPM and folds the result into the JSON boot summary.
+//!   Gated behind the `nanos-tpm` feature; the JSON summary omits the
+//!   `tpm` field when the feature is off.
 //!
 //! The bin (`src/main.rs`) is a thin wrapper: read env, call
 //! `run::boot_node`, print JSON, translate errors into exit codes
@@ -32,3 +36,4 @@
 pub mod config;
 pub mod platform;
 pub mod run;
+pub mod tpm;

@@ -27,11 +27,13 @@ For every boot:
 
 ### What it does not do at N1
 
-- **No TPM.** TPM support is Phase N3 — the Nanos CRB kernel-driver
-  work in Phase N2 has to land first, then `wasmos-security` gains a
-  `citadel-tpm2-nanos-crb` provider row (see the ADR §Phased
-  implementation). The `deploy/nanos/patches/` directory is scaffolded
-  empty for Phase N2's kernel patches.
+- **No TPM at N1.** Phase N3 adds it — behind the `nanos-tpm` feature
+  the boot summary carries a `tpm` field populated by the SecurityProbe
+  in `wasmos-platform-nanos` (see the [TPM probe](#tpm-probe) section).
+  The Nanos CRB kernel-driver work in Phase N2 has to land for a real
+  probe to succeed; without it the field carries `{ "present": false,
+  "health": "absent" }` so downstream tooling can still distinguish
+  "probe ran + found nothing" from "probe never ran".
 - **No wasmos-init instantiation.** The resolver stops at "every
   declared digest is on hand, verified". Wiring the resolved bytes
   through a live `wasmtime::Engine` and invoking `wasmos-init`'s
@@ -39,6 +41,49 @@ For every boot:
   seam is wired (`platform::nanos_runtime_provider()`) so that landing
   is a call-site edit, not an architectural change.
 - **No attestation-graph binding.** Phase N4.
+
+## TPM probe
+
+Behind the `nanos-tpm` crate feature (on by default in
+`just build-nanos-node`, off for the scaffold `cargo check` path) the
+boot summary gains a `tpm` object:
+
+```json
+{
+  "tpm": {
+    "present": true,
+    "provider_count": 5,
+    "provider_id": "citadel-tpm2-nanos-crb",
+    "interface": "crb",
+    "manufacturer": "SWTPM",
+    "health": "ready"
+  }
+}
+```
+
+Fields:
+
+- `present` — `true` iff the SecurityProbe emitted at least one row.
+  Requires a Nanos host, a kernel driver reporting state=Ready, and a
+  matching ABI version (see
+  [`docs/design/nanos-tpm-crb-transport.md`](../../docs/design/nanos-tpm-crb-transport.md)
+  §5.3).
+- `provider_count` — number of provider rows emitted. One per primary
+  capability the Nanos-CRB backend claims (crypto.attestation / sign /
+  random / seal / unseal — five today).
+- `provider_id` — always `citadel-tpm2-nanos-crb` when present, else
+  null. This is the row id the `wasmos-security` resolver matches
+  against.
+- `interface` — transport type: `crb` / `tis` / `unknown`.
+- `manufacturer` — kernel status snapshot tag. `SWTPM` / `IBM SWTPM`
+  identify swtpm-backed dev environments; a vendor tag (`STMicro`,
+  `Infineon`, `Nuvoton`, …) identifies real hardware.
+- `health` — `"ready"` when rows were emitted (probe conditions
+  emission on state=Ready), else `"absent"`.
+
+The whole `tpm` field is omitted when the crate is built without the
+`nanos-tpm` feature. Downstream tooling uses field presence as a
+signal that the boot was compiled with the Phase N3 wiring.
 
 ## Environment surface
 
@@ -107,18 +152,24 @@ cargo check -p wasmos-nanos-node
 ```
 
 Feature-complete N1 build (pulls wasmtime for the real
-`WasmtimeRuntimeProvider`):
+`WasmtimeRuntimeProvider`, plus the Phase N3 TPM probe):
 
 ```sh
-cargo build --release -p wasmos-nanos-node --features wasmtime-engine
+cargo build --release -p wasmos-nanos-node \
+    --features "wasmtime-engine,nanos-tpm"
 ```
 
-The `wasmtime-engine` feature enables
-`wasmos-runtime-provider/wasmtime`, which pulls the wasmtime crate
-with the same feature set the Phase 11 provider needs (`cranelift`,
-`runtime`, `component-model`, `gc`, `gc-drc`, `threads`). Off by
-default so `cargo check -p wasmos-nanos-node` does not incur wasmtime's
-~10-min from-scratch build.
+Features:
+
+- `wasmtime-engine` — enables `wasmos-runtime-provider/wasmtime`,
+  which pulls the wasmtime crate with the same feature set the
+  Phase 11 provider needs (`cranelift`, `runtime`, `component-model`,
+  `gc`, `gc-drc`, `threads`). Off by default so `cargo check` does
+  not incur wasmtime's ~10-min from-scratch build.
+- `nanos-tpm` — pulls `wasmos-platform-nanos` and populates the `tpm`
+  field of the JSON summary via its SecurityProbe. Off by default for
+  the same scaffold-check-friendly reason. See [TPM probe](#tpm-probe)
+  above for the field shape.
 
 ## Nanos image
 
