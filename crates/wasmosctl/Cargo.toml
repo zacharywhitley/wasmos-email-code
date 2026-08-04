@@ -1,0 +1,108 @@
+# wasmosctl — the operator control-plane CLI. First subcommand set is
+# `audit ...`, consuming the `wasmos:secure-log@0.1.0/control` interface
+# (ADR-0020) via a host-side `wasmtime::component::bindgen!` expansion.
+#
+# Own workspace root — the top-level `wasmos-runtime` workspace's
+# `members = ["crates/*"]` glob would otherwise pick this crate up and
+# every `cargo build --workspace` would drag in `wasmtime` twice (once
+# transitively through `wasmos-runtime`, once directly here). The
+# `[workspace]` block below plus the matching `exclude` entry in the
+# top-level Cargo.toml keep the two builds independent — same
+# isolation pattern as `crates/wasmos-audit-provider/` (cdylib for
+# wasm32-wasip2) and `crates/wasmos-chronos-admin-client/` (rlib with
+# a different wasmtime feature union).
+#
+# Deliberately does NOT depend on `wasmos-runtime` (10-minute compile),
+# `wasmos-audit`, `wasmos-audit-provider`, or any other audit-story
+# crate — the CLI talks to the `wasmos-secure-log-admin` `.wasm`
+# component through the host-side bindgen, not through the native
+# audit-sink trait. Same reasoning as `wasmos-chronos-admin-client`
+# holds: the CLI ships a fixed contract against the WIT surface, and
+# the underlying provider component is a swappable implementation
+# detail loaded from `--provider <path.wasm>`.
+[workspace]
+
+[package]
+name = "wasmosctl"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = """
+Operator control-plane CLI for wasmos. The first subcommand set is
+`wasmosctl audit ...`, which consumes the `wasmos:secure-log@0.1.0`
+control interface (ADR-0020) via a `wasmtime::component::bindgen!`
+host-side expansion. The CLI instantiates a caller-supplied
+`wasmos-secure-log-admin` `.wasm` component (`--provider <path.wasm>`)
+and drives its exported control-plane operations with typed Rust
+arguments and results.
+"""
+
+[[bin]]
+name = "wasmosctl"
+path = "src/main.rs"
+
+[lib]
+# `rlib` only — no cdylib; the CLI is a native binary and the lib is
+# there so downstream tooling (integration tests, control-plane
+# services, other CLIs) can reuse the typed client wrapper without
+# re-implementing the bindgen shape. See `crates/wasmos-chronos-admin-client/`
+# for the sibling pattern.
+name = "wasmosctl"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+# Pinned to match the top-level `wasmos-runtime` workspace's
+# `wasmtime = "47.0.2"` dep — the two crates must share a single
+# `wasmtime` version so a downstream that pulls both in a real
+# workspace does not end up with two incompatible Component / Store
+# instances. `component-model` is the surface the client uses;
+# `async` enables `TypedFunc::call_async` so wrapper methods integrate
+# with tokio the way the wasmos-chronos-admin-client precedent does.
+# `runtime` + `cranelift` cover the actual execution path — the CLI
+# runs on a native host, so no wasm32 target constraints apply.
+wasmtime = { version = "47.0.2", default-features = false, features = [
+    "component-model",
+    "async",
+    "runtime",
+    "cranelift",
+] }
+
+# `clap` derive for the CLI shape. `Parser` + `Subcommand` +
+# `ValueEnum` give us zero-boilerplate mapping between the WIT
+# `tier` enum + the `stream-id` decomposition and command-line
+# arguments. `derive` is the same feature footprint every other CLI
+# in this workspace uses.
+clap = { version = "4", features = ["derive", "env"] }
+
+# `anyhow` for CLI-side error propagation — matches the
+# wasmos-chronos-admin-client shape and keeps the `main()` shape
+# ergonomic without hand-rolling a taxonomy over the typed
+# `AuditError` the lib crate exposes.
+anyhow = "1.0"
+
+# `thiserror` for the typed error variants the lib surface exposes.
+# The guest-side `wasmos:secure-log/types.control-error` variant is
+# projected into a Rust enum so downstream callers of the lib can
+# match on it without touching bindgen types — same shape
+# `wasmos-chronos-admin-client::AdminError` uses.
+thiserror = "1"
+
+# `tokio` for the async call-site — wasmtime `call_async` requires a
+# tokio runtime driving the polling. `rt-multi-thread` because the
+# CLI is short-lived and a multi-thread runtime is the least
+# surprising default; `macros` for `#[tokio::main]`.
+tokio = { version = "1", default-features = false, features = [
+    "rt",
+    "rt-multi-thread",
+    "macros",
+] }
+
+[dev-dependencies]
+# Multi-thread flavor for the (single) integration test — same
+# rationale as wasmos-chronos-admin-client's dev-dep.
+tokio = { version = "1", default-features = false, features = [
+    "rt-multi-thread",
+    "macros",
+] }

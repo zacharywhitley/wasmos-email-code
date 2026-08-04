@@ -23,6 +23,17 @@ exclude = [
     # itself because it's a wasm32-wasip2 cdylib; this crate excludes
     # itself because its feature-flag choices for wasmtime differ).
     "crates/wasmos-chronos-admin-client",
+    # Isolated workspace root — `wasmosctl` is the ADR-0020
+    # operator control-plane CLI (native bin + rlib) wrapping
+    # `wasmtime::component::bindgen!` against the
+    # `wasmos:secure-log@0.1.0/control` interface. Same isolation
+    # rationale as `wasmos-chronos-admin-client` above: keep the
+    # top-level walk from co-compiling wasmtime a second time under a
+    # different feature-union than wasmos-runtime's. Deliberately
+    # does NOT depend on `wasmos-runtime` (10-min compile) or any
+    # audit-story crate — the CLI talks to a `.wasm` provider
+    # component through the WIT surface.
+    "crates/wasmosctl",
     # Stale dirs — Cargo.toml deleted in in-flight refactors, artifacts
     # (bindings.rs / src/) linger on disk. Excluded here to unblock
     # `cargo` metadata loading. Remove entry when the dir is either

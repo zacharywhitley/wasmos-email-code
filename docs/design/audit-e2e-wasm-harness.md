@@ -236,37 +236,36 @@ resolves through the WASI filesystem preopens — verified working on
 `std::fs::OpenOptions::new().create(true).append(true).open(path)`
 path. The wac composition does not filter the preopen fd.
 
-## Follow-up: payload-encoding tag
+## Payload-encoding tag — resolved
 
 The `wasmos-audit-provider` crate CBOR-encodes its ADR-0016
 envelope and stamps the string constant
 `PAYLOAD_ENCODING_TAG = "wasmos-audit-cbor-v1"` for the encoding
-identity of its payload (`crates/wasmos-audit-provider/src/encoding.rs`),
-but the `secure-log:log/log.append@0.1.0` API does not currently
-accept a per-record `payload-encoding` argument — it only takes
-`stream-id`, `event-type`, `severity`, `producer`, and `payload`
-(`crates/wasmos-audit-provider/wit/deps/secure-log/log.wit`
-line 167). secure-log-file therefore records each entry with its
-backend-default `payload_encoding = "cbor"` string rather than
-the wasmos-audit v1 tag.
+identity of its payload (`crates/wasmos-audit-provider/src/encoding.rs`).
+The `secure-log:log/log` interface now exposes an
+`append-with-encoding` variant that takes the tag as an argument,
+stamps it verbatim into the sealed row, and hashes it into the
+chain. `wasmos-audit-provider` routes through this variant so
+verifiers can dispatch decoding on the ADR-0016 schema tag
+directly — no more workaround via `producer` / `event_type`.
 
-The smoke's stretch assertion sidesteps this by keying off two
-runtime-attested fields that secure-log-file DOES preserve:
+The smoke asserts on three complementary properties per sealed
+record:
 
-- The `producer = "wasmos.audit-e2e-wasm.guest"` string, stamped
-  by the runtime via `wasmos:host/invocation-context.current()`
-  and threaded through by the audit-provider — the assertion that
-  ≥3 records carry this producer proves the ADR-0018 handoff
-  worked end-to-end.
-- The three `event_type` values (`chronos.job.create`,
-  `capability-authority.grant.create`, `kv.key.delete`) — one
-  assertion per kind proves all three outcome arms round-tripped.
+- `producer = "wasmos.audit-e2e-wasm.guest"` — stamped by the
+  runtime via `wasmos:host/invocation-context.current()` and
+  threaded through by the audit-provider (proves the ADR-0018
+  handoff worked end-to-end).
+- `payload_encoding = "wasmos-audit-cbor-v1"` — routed via
+  `append-with-encoding` (proves the ADR-0016 tag reached the
+  sealed row).
+- One record per `event_type` (`chronos.job.create`,
+  `capability-authority.grant.create`, `kv.key.delete`) — proves
+  all three outcome arms round-tripped.
 
-Threading `wasmos-audit-cbor-v1` all the way to the sealed record
-is tracked as an upstream secure-log follow-up (either add
-`payload-encoding` to `log.append` or route the audit-provider
-through `encoder.encode-entry` + a manual store append). Neither
-gates this harness.
+The secure-log-side change landed on `~/git/secure-log` main as
+commit `b4f62ac` (feat(log): append-with-encoding); rebuilt
+`dist/secure-log-file.wasm` carries the new export.
 
 ## Why this mirrors the chronos smoke pattern
 

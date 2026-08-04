@@ -1,7 +1,7 @@
 # ADR-0017 — WasmOS Delivery and Distribution Architecture
 
-- **Status:** Accepted (D1-D5 landed; see §Phased-implementation)
-- **Date:** 2026-08-02 (proposed) / 2026-08-03 (accepted)
+- **Status:** Proposed
+- **Date:** 2026-08-02
 - **Supersedes:** —
 - **Superseded by:** —
 - **Depends on:** [ADR-0002 FC admission integration](0002-fc-admission-integration.md),

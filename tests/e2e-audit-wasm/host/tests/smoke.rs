@@ -219,26 +219,21 @@ async fn smoke_wasm_audit_roundtrip() {
     );
 
     // Stretch — verify the JSONL contents show three sealed
-    // `InsertEntry` records carrying our runtime-attested producer
-    // (proving the ADR-0018 `wasmos:host/invocation-context`
-    // handoff stamped the record before it reached secure-log)
-    // AND one sealed record per `event.kind` we emitted from the
-    // guest. Together those two counts prove the whole
-    // guest → audit-provider → secure-log path survived intact
-    // AND that all three outcome arms round-tripped.
-    //
-    // Note on the encoding tag: the design doc mentions
-    // `wasmos-audit-cbor-v1` as the payload-encoding tag; the
-    // secure-log:log/log.append v0.1 API does NOT accept
-    // payload-encoding as a parameter (see
-    // `crates/wasmos-audit-provider/wit/deps/secure-log/log.wit`
-    // line 167), so secure-log-file stores the entry with its
-    // backend-default `"cbor"` tag rather than the wasmos-audit
-    // v1 tag. The tag is still available as
-    // `wasmos_audit_provider::encoding::PAYLOAD_ENCODING_TAG` for
-    // callers that flow through the ADR-0018 encoder interface
-    // once the underlying secure-log API is extended. Follow-up
-    // tracked in the design doc.
+    // `InsertEntry` records carrying:
+    //   - our runtime-attested producer (proves ADR-0018
+    //     `wasmos:host/invocation-context` handoff stamped the
+    //     record before it reached secure-log);
+    //   - the ADR-0016 `wasmos-audit-cbor-v1` payload-encoding tag
+    //     (proves the audit-provider's
+    //     `sl_log::append_with_encoding(..., PAYLOAD_ENCODING_TAG)`
+    //     call routed the tag through — see
+    //     `crates/wasmos-audit-provider/src/lib.rs` and the
+    //     `secure-log:log/log.append-with-encoding` WIT variant);
+    //   - one sealed record per `event.kind` we emitted from the
+    //     guest.
+    // Together these prove the whole guest → audit-provider →
+    // secure-log path survived intact AND that all three outcome
+    // arms round-tripped.
     let contents =
         std::fs::read_to_string(&host_log_path).expect("read back the secure-log JSONL file");
     let producer_hits = contents.matches("\"producer\":\"wasmos.audit-e2e-wasm.guest\"").count();
@@ -247,6 +242,14 @@ async fn smoke_wasm_audit_roundtrip() {
         "expected at least 3 sealed records carrying the ADR-0018 producer \
          `wasmos.audit-e2e-wasm.guest` (one per audit.append call in the guest), \
          found {producer_hits} occurrences in\n\
+         --- contents ---\n{contents}\n--- end contents ---",
+    );
+    let encoding_hits = contents.matches("\"payload_encoding\":\"wasmos-audit-cbor-v1\"").count();
+    assert!(
+        encoding_hits >= 3,
+        "expected at least 3 sealed records carrying the ADR-0016 payload_encoding \
+         `wasmos-audit-cbor-v1` (verifier dispatch key — proves append-with-encoding \
+         routed the tag through), found {encoding_hits} occurrences in\n\
          --- contents ---\n{contents}\n--- end contents ---",
     );
     for kind in [
