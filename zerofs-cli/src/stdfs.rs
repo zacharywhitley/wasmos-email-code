@@ -10,9 +10,9 @@ use wasmtime::component::Component;
 use wasmtime::Store;
 use wasmtime_wasi::p2::bindings::Command;
 
-use zerofs_host::{
-    build_engine, build_linker, HostState, ObjectStoreConfig, StateBuilder, ZerofsComponent,
-};
+use zerofs_host::{build_engine, build_linker, HostState, StateBuilder, ZerofsComponent};
+
+use crate::mount_config::{self, MountedBackend};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -32,7 +32,11 @@ fn new_state(store: Arc<dyn object_store::ObjectStore>) -> HostState {
         .build(store)
 }
 
-pub async fn run(args: Args) -> Result<()> {
+pub async fn run(
+    args: Args,
+    mounts: &[MountedBackend],
+    preopen_name: Option<&str>,
+) -> Result<()> {
     let engine = build_engine()?;
     let component = Component::from_file(&engine, &args.composed_wasm)
         .map_err(anyhow::Error::from)
@@ -40,8 +44,13 @@ pub async fn run(args: Args) -> Result<()> {
 
     let linker = build_linker(&engine)?;
 
-    let (store, backend) = ObjectStoreConfig::from_env().build()?;
-    println!("[stdfs] object-store backend: {backend}");
+    let picked = mount_config::pick(mounts, preopen_name)?;
+    let backend = picked.store_label.clone();
+    let store = picked.backend.object_store();
+    println!(
+        "[stdfs] driving mount[{}] backend: {backend}",
+        picked.spec.mount
+    );
 
     // 1) Run the composed std::fs command component through wasi:cli/run.
     let mut store_cell = Store::new(&engine, new_state(store.clone()));

@@ -21,7 +21,10 @@ mod state_tests;
 #[cfg(test)]
 mod stats_tests;
 
-pub use backends::ObjectStoreConfig;
+pub use backends::{
+    parse_preopen_spec, Backend, ObjectStoreConfig, PreopenKind, PreopenSpec, ReadOnlyError,
+    WriteTrappingObjectStore,
+};
 pub use bindings::ZerofsComponent;
 pub use engine::{build_engine, build_linker};
 pub use state::{HostState, StateBuilder};

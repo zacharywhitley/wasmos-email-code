@@ -8,7 +8,9 @@ use wasmtime::component::Component;
 use wasmtime::Store;
 
 use zerofs_host::bindings::exports;
-use zerofs_host::{build_engine, build_linker, ObjectStoreConfig, StateBuilder, ZerofsComponent};
+use zerofs_host::{build_engine, build_linker, StateBuilder, ZerofsComponent};
+
+use crate::mount_config::{self, MountedBackend};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -17,7 +19,11 @@ pub struct Args {
     guest_wasm: String,
 }
 
-pub async fn run(args: Args) -> Result<()> {
+pub async fn run(
+    args: Args,
+    mounts: &[MountedBackend],
+    preopen_name: Option<&str>,
+) -> Result<()> {
     let engine = build_engine()?;
     let component = Component::from_file(&engine, &args.guest_wasm)
         .map_err(anyhow::Error::from)
@@ -25,8 +31,27 @@ pub async fn run(args: Args) -> Result<()> {
 
     let linker = build_linker(&engine)?;
 
-    let (store_backend, backend_label) = ObjectStoreConfig::from_env().build()?;
-    println!("[demo] object-store backend: {backend_label}");
+    // Iterate all registered preopens for visibility, then pick one to drive
+    // the guest instance. The zerofs guest exports a single
+    // wasi:filesystem/preopens; multi-backend support at the CLI layer
+    // records N mount specs, but the currently-shippable variant is
+    // Zerofs -- s3ro's wasi preopen materialization is TODO (see
+    // zerofs_host::backends::preopens for the pending work).
+    for (i, m) in mounts.iter().enumerate() {
+        println!(
+            "[demo] mount[{i}] kind={} mount={:?} store={}",
+            m.spec.kind.as_str(),
+            m.spec.mount,
+            m.store_label,
+        );
+    }
+    let picked = mount_config::pick(mounts, preopen_name)?;
+    let backend_label = picked.store_label.clone();
+    println!(
+        "[demo] driving guest against mount[{}] ({})",
+        picked.spec.mount, backend_label
+    );
+    let store_backend = picked.backend.object_store();
     let state = StateBuilder::new().build(store_backend);
     let mut store = Store::new(&engine, state);
 

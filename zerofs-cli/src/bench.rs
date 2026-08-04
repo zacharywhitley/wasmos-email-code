@@ -11,9 +11,10 @@ use wasmtime::Store;
 
 use zerofs_host::bindings::exports;
 use zerofs_host::{
-    build_engine, build_linker, AtomicStatsObserver, ObjectStoreConfig, StateBuilder,
-    ZerofsComponent,
+    build_engine, build_linker, AtomicStatsObserver, StateBuilder, ZerofsComponent,
 };
+
+use crate::mount_config::{self, MountedBackend};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -28,7 +29,11 @@ pub struct Args {
     file_size: usize,
 }
 
-pub async fn run(args: Args) -> Result<()> {
+pub async fn run(
+    args: Args,
+    mounts: &[MountedBackend],
+    preopen_name: Option<&str>,
+) -> Result<()> {
     let engine = build_engine()?;
     let component = Component::from_file(&engine, &args.guest_wasm)
         .map_err(anyhow::Error::from)
@@ -36,11 +41,26 @@ pub async fn run(args: Args) -> Result<()> {
 
     let linker = build_linker::<AtomicStatsObserver>(&engine)?;
 
-    let (store, backend) = ObjectStoreConfig::from_env().build()?;
+    // Iterate all registered preopens for visibility, then pick one to bench
+    // against. The zerofs guest exports a single wasi:filesystem/preopens;
+    // multi-backend support at the CLI layer records N mount specs, but the
+    // currently-shippable variant is Zerofs -- s3ro's wasi preopen
+    // materialization is TODO.
+    for (i, m) in mounts.iter().enumerate() {
+        println!(
+            "[bench] mount[{i}] kind={} mount={:?} store={}",
+            m.spec.kind.as_str(),
+            m.spec.mount,
+            m.store_label,
+        );
+    }
+    let picked = mount_config::pick(mounts, preopen_name)?;
+    let backend = picked.store_label.clone();
+    let store = picked.backend.object_store();
     let stats = Arc::new(AtomicStatsObserver::new());
     println!(
-        "[bench] backend: {backend} | N={} files x {} bytes",
-        args.n, args.file_size
+        "[bench] driving mount[{}] backend: {backend} | N={} files x {} bytes",
+        picked.spec.mount, args.n, args.file_size
     );
     let state = StateBuilder::new().build_with(store, stats.clone());
     let mut store = Store::new(&engine, state);

@@ -31,6 +31,13 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 anyhow = "1"
 object_store = { version = "0.14" }
 futures = "0.3"
+# Needed for `#[async_trait] impl ObjectStore` on our `WriteTrappingObjectStore`
+# wrapper -- object_store's `ObjectStore` trait itself uses `#[async_trait]`,
+# so downstream impls must too.
+async-trait = "0.1"
+# For `--preopen <kind>:<mount>:<uri>` uri parsing before handing to
+# `object_store::parse_url`.
+url = "2"
 # Native impl of the WIT `tegmentum:aead-algorithm/cipher-provider` import
 # the guest now uses. Same crate + algorithm ZeroFS uses natively, so
 # on-disk format is byte-identical whether the AEAD hop is served by this
