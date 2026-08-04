@@ -113,6 +113,23 @@ interface object-store {
 world zerofs-component {
     import object-store;
 
+    /// AEAD side-channel (Track 3A): a WIT-imported cipher-provider takes
+    /// over frame seal/open on wasm when a caller wires it in via
+    /// `FrameCodec::with_wasm_aead`. The component composed as the plug must
+    /// export XChaCha20-Poly1305 for wire-format compatibility with data
+    /// written natively -- typically `xchacha20poly1305-wasm`. When no plug
+    /// is composed, the guest falls back to the in-process
+    /// `chacha20poly1305` crate (already built into the wasm binary).
+    import tegmentum:aead-algorithm/cipher-provider@0.1.0;
+
+    /// Compression side-channel (Track 2): a WIT-imported compression-provider
+    /// takes over per-frame compress/decompress on wasm when wired in via
+    /// `FrameCodec::with_wasm_compressor`. The compose-time plug picks the
+    /// codec (deflate-wasm, lzma2-wasm, etc.). When no plug is composed, the
+    /// guest's built-in lz4_flex fallback is used (unchanged historical
+    /// on-disk format).
+    import tegmentum:compression-algorithm/compression-provider@0.1.0;
+
     /// Names a ZeroFS type; proves the fs-core library is linked.
     export version: func() -> string;
 

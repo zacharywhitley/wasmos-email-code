@@ -3,6 +3,8 @@
 
 #[allow(warnings)]
 pub mod bindings;
+pub mod aead_host;
+pub mod compression_host;
 pub mod backends;
 pub mod engine;
 pub mod object_store_impl;

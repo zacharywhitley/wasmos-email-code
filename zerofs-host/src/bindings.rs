@@ -20,5 +20,13 @@ wasmtime::component::bindgen!({
         "wasi:io/poll": wasmtime_wasi::p2::bindings::io::poll,
         "wasi:io/streams": wasmtime_wasi::p2::bindings::io::streams,
         "wasi:clocks/wall-clock": wasmtime_wasi::p2::bindings::clocks::wall_clock,
+        // Compression-provider resource types are backed by native host
+        // state pushed into the ResourceTable. `with` uses the dot syntax
+        // (interface.resource), matching how `wasi:filesystem/types.descriptor`
+        // is remapped in v86-fs-host.
+        "tegmentum:compression-algorithm/compression-provider.compressor":
+            crate::compression_host::HostCompressorState,
+        "tegmentum:compression-algorithm/compression-provider.decompressor":
+            crate::compression_host::HostDecompressorState,
     },
 });

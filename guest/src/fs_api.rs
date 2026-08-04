@@ -17,6 +17,8 @@ use zerofs::fs::types::{AuthContext, SetAttributes};
 use zerofs::fs::ZeroFS;
 
 use crate::host_object_store::HostObjectStore;
+use crate::wit_aead::WitAead;
+use crate::wit_compression::WitCompressor;
 
 struct State {
     rt: tokio::runtime::Runtime,
@@ -79,8 +81,28 @@ fn build_state() -> Result<State, String> {
             use zerofs::segment_extractor::ZeroFsSegmentExtractor;
 
             let key = [0u8; 32];
+            // Build the SST block transformer's FrameCodec with the WIT AEAD
+            // AND the WIT compressor wired in, then wrap via `from_codec_arc`.
+            // Without this, SST block seal/open would fall back to the
+            // in-process cipher/lz4 while segment seal/open (below) uses the
+            // WIT versions -- inconsistent.
+            //
+            // Shared trait objects so both FrameCodec instances point at
+            // the same imported components. The compressor default level (3)
+            // is a middle-ground the WIT contract's `level: u8` range 0..=9
+            // treats as balanced across most codecs.
+            let wit_aead: Arc<dyn zerofs::frame_codec::WasmAead> = Arc::new(WitAead);
+            let wit_compressor: Arc<dyn zerofs::frame_codec::WasmCompressor> =
+                Arc::new(WitCompressor::new(3));
+            let block_codec = zerofs::frame_codec::FrameCodec::new(
+                &key,
+                zerofs::block_transformer::ENCRYPTION_INFO,
+                CompressionConfig::default(),
+            )
+            .with_wasm_aead(wit_aead.clone())
+            .with_wasm_compressor(wit_compressor.clone());
             let block_transformer: Arc<dyn BlockTransformer> =
-                ZeroFsBlockTransformer::new_arc(&key, CompressionConfig::default());
+                ZeroFsBlockTransformer::from_codec_arc(block_codec);
 
             let slatedb = Arc::new(
                 DbBuilder::new(SlPath::from("zerofs".to_string()), store.clone())
@@ -92,8 +114,15 @@ fn build_state() -> Result<State, String> {
                     .await?,
             );
 
-            let segment_codec =
-                FrameCodec::new(&key, SEGMENT_INFO, CompressionConfig::default());
+            // Also wire the WIT-imported AEAD into the segment codec. Under
+            // wasm the composed `xchacha20poly1305-wasm` plug takes over
+            // frame seal/open; wire-format-compatible with data written
+            // natively (both are XChaCha20-Poly1305). If no plug is composed
+            // the guest falls back to the in-process `chacha20poly1305`
+            // crate that was already built in.
+            let segment_codec = FrameCodec::new(&key, SEGMENT_INFO, CompressionConfig::default())
+                .with_wasm_aead(wit_aead)
+                .with_wasm_compressor(wit_compressor);
             // Also wire the batch reader into ZeroFS's segment store so the
             // ExtentStore write-path RMW fan-out (extent.rs `write()` calls
             // `read_many`) coalesces its N concurrent segment GETs into ONE

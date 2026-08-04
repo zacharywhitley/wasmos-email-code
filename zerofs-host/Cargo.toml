@@ -31,6 +31,15 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 anyhow = "1"
 object_store = { version = "0.14" }
 futures = "0.3"
+# Native impl of the WIT `tegmentum:aead-algorithm/cipher-provider` import
+# the guest now uses. Same crate + algorithm ZeroFS uses natively, so
+# on-disk format is byte-identical whether the AEAD hop is served by this
+# host or by a wac-composed `xchacha20poly1305-wasm` plug.
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+# Native impl of the WIT `tegmentum:compression-algorithm/compression-provider`
+# import. Matches the historical wasm-guest on-disk format (lz4_flex with a
+# size prefix) so an already-populated store keeps roundtripping.
+lz4_flex = "0.11"
 # Native ZeroFS + slatedb (feature-gated). Version/rev matches v86-fs-host's
 # native mount path exactly so trait objects unify. Workspace `[patch]` at the
 # root redirects the git slatedb dep to the local wasm-patched fork.

@@ -9,6 +9,8 @@ use anyhow::{Context, Result};
 use wasmtime::component::{HasSelf, Linker};
 use wasmtime::{Config, Engine};
 
+use crate::bindings::tegmentum::aead_algorithm::cipher_provider;
+use crate::bindings::tegmentum::compression_algorithm::compression_provider;
 use crate::bindings::zerofs;
 use crate::state::HostState;
 use crate::stats::ObjectStoreObserver;
@@ -29,5 +31,11 @@ pub fn build_linker<O: ObjectStoreObserver>(engine: &Engine) -> Result<Linker<Ho
     zerofs::component::object_store::add_to_linker::<_, HasSelf<HostState<O>>>(&mut linker, |s| s)
         .map_err(anyhow::Error::from)
         .context("adding object-store import")?;
+    cipher_provider::add_to_linker::<_, HasSelf<HostState<O>>>(&mut linker, |s| s)
+        .map_err(anyhow::Error::from)
+        .context("adding aead cipher-provider import")?;
+    compression_provider::add_to_linker::<_, HasSelf<HostState<O>>>(&mut linker, |s| s)
+        .map_err(anyhow::Error::from)
+        .context("adding compression compression-provider import")?;
     Ok(linker)
 }

@@ -12,6 +12,8 @@ mod host_object_store;
 mod wasi_fs;
 mod wasi_io;
 mod wasi_virt;
+mod wit_aead;
+mod wit_compression;
 
 use bindings::Guest;
 

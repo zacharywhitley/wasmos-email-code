@@ -44,3 +44,5 @@ world = "zerofs-component"
 "wasi:filesystem" = { path = "wit/deps/filesystem.wit" }
 "wasi:cli" = { path = "wit/deps/cli.wit" }
 "wasi:random" = { path = "wit/deps/random.wit" }
+"tegmentum:aead-algorithm" = { path = "wit/deps/aead-algorithm" }
+"tegmentum:compression-algorithm" = { path = "wit/deps/compression-algorithm" }

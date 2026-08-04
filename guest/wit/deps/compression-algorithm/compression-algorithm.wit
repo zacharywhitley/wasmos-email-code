@@ -1,0 +1,208 @@
+package tegmentum:compression-algorithm@0.1.0;
+
+/// Low-level compression algorithm interface
+/// Implements specific compression algorithms like DEFLATE, BZIP2, ZSTD, LZMA, etc.
+///
+/// These are the building blocks used by archive formats (ZIP, TAR, 7Z).
+interface compression-provider {
+    /// Compression algorithm instance
+    resource compressor {
+        /// Create a new compressor with specified compression level
+        /// Level: 0 (no compression) to 9 (maximum compression)
+        constructor(level: u8);
+
+        /// Compress data
+        /// Returns compressed bytes
+        compress: func(input: list<u8>) -> result<list<u8>, error-code>;
+
+        /// Compress data incrementally (streaming)
+        /// Allows compression of data larger than memory
+        compress-chunk: func(
+            input: list<u8>,
+            is-final: bool
+        ) -> result<list<u8>, error-code>;
+
+        /// Reset the compressor state
+        reset: func();
+
+        /// Set algorithm-specific configuration options
+        /// Returns error if option is not supported
+        set-option: func(key: string, value: option-value) -> result<_, error-code>;
+
+        /// Get current value of an algorithm-specific option
+        get-option: func(key: string) -> result<option-value, error-code>;
+
+        /// Get list of all supported configuration options
+        list-options: func() -> list<option-descriptor>;
+    }
+
+    /// Decompression algorithm instance
+    resource decompressor {
+        /// Create a new decompressor
+        constructor();
+
+        /// Decompress data
+        /// Returns decompressed bytes
+        decompress: func(input: list<u8>) -> result<list<u8>, error-code>;
+
+        /// Decompress data incrementally (streaming)
+        decompress-chunk: func(
+            input: list<u8>,
+            is-final: bool
+        ) -> result<list<u8>, error-code>;
+
+        /// Reset the decompressor state
+        reset: func();
+
+        /// Set algorithm-specific configuration options
+        set-option: func(key: string, value: option-value) -> result<_, error-code>;
+
+        /// Get current value of an algorithm-specific option
+        get-option: func(key: string) -> result<option-value, error-code>;
+
+        /// Get list of all supported configuration options
+        list-options: func() -> list<option-descriptor>;
+    }
+
+    /// Error codes for compression operations
+    enum error-code {
+        /// Invalid input data
+        invalid-input,
+        /// Corrupted compressed data
+        corrupted-data,
+        /// Buffer too small
+        buffer-too-small,
+        /// Unsupported compression level
+        invalid-level,
+        /// Internal compression error
+        compression-failed,
+        /// Internal decompression error
+        decompression-failed,
+        /// Option not supported by this algorithm
+        unsupported-option,
+        /// Invalid option value
+        invalid-option-value,
+    }
+
+    /// Value types for algorithm-specific options
+    variant option-value {
+        /// Boolean value (on/off, enable/disable) -- named `bool-val` because
+        /// `bool` is a reserved WIT keyword.
+        %bool(bool),
+        /// Integer value (buffer sizes, thread counts, etc.)
+        int(s64),
+        /// Unsigned integer value
+        uint(u64),
+        /// Floating point value (ratios, thresholds)
+        float(f64),
+        /// String value (presets, modes) -- `%` escapes the keyword.
+        %string(string),
+        /// Binary data (dictionaries, tables)
+        bytes(list<u8>),
+    }
+
+    /// Description of a configuration option
+    record option-descriptor {
+        /// Option key name
+        key: string,
+        /// Human-readable description
+        description: string,
+        /// Type of value this option accepts
+        value-type: option-type,
+        /// Default value
+        default-value: option-value,
+        /// Example values
+        examples: list<option-value>,
+    }
+
+    /// Type of configuration option value. `%` escapes reserved keywords.
+    enum option-type {
+        %bool,
+        int,
+        uint,
+        float,
+        %string,
+        bytes,
+    }
+
+    /// Get information about this compression algorithm
+    get-info: func() -> algorithm-info;
+
+    /// Get performance characteristics for algorithm selection
+    get-performance-profile: func() -> performance-profile;
+
+    /// Information about a compression algorithm
+    record algorithm-info {
+        /// Algorithm name (e.g., "deflate", "bzip2", "zstd", "lzma")
+        name: string,
+        /// Algorithm version
+        version: string,
+        /// Minimum compression level supported
+        min-level: u8,
+        /// Maximum compression level supported
+        max-level: u8,
+        /// Default compression level
+        default-level: u8,
+        /// Whether streaming is supported
+        supports-streaming: bool,
+    }
+
+    /// Performance characteristics for runtime algorithm selection
+    record performance-profile {
+        /// Relative compression speed (1-10, 10=fastest)
+        compression-speed: u8,
+        /// Relative decompression speed (1-10, 10=fastest)
+        decompression-speed: u8,
+        /// Typical compression ratio (1-10, 10=best ratio)
+        compression-ratio: u8,
+        /// Memory usage during compression in KB (typical at default level)
+        compression-memory-kb: u32,
+        /// Memory usage during decompression in KB
+        decompression-memory-kb: u32,
+        /// Best use cases for this algorithm
+        use-cases: list<use-case>,
+        /// Data types this algorithm excels at
+        best-for-data-types: list<data-type>,
+    }
+
+    /// Common use cases for compression algorithms
+    enum use-case {
+        /// General-purpose compression (balanced)
+        general-purpose,
+        /// Real-time compression (speed critical)
+        real-time,
+        /// Archive storage (ratio critical)
+        archival,
+        /// Network transfer (bandwidth sensitive)
+        network-transfer,
+        /// Database storage (random access needed)
+        database,
+        /// Log files (append-only)
+        log-files,
+        /// Configuration files (small size)
+        config-files,
+        /// Media files (already compressed)
+        media-files,
+    }
+
+    /// Data types that benefit from specific algorithms
+    enum data-type {
+        /// Text files (code, documents, logs)
+        text,
+        /// Structured data (JSON, XML, CSV)
+        structured-data,
+        /// Binary data (executables, images)
+        binary,
+        /// Repetitive data (backups, databases)
+        repetitive,
+        /// Random data (encrypted, already compressed)
+        random,
+        /// Sparse data (lots of zeros)
+        sparse,
+    }
+}
+
+/// World for compression algorithm components (DEFLATE, BZIP2, ZSTD, etc.)
+world compression-algorithm {
+    export compression-provider;
+}
