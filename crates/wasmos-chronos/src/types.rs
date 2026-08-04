@@ -353,10 +353,16 @@ pub enum ComponentReference {
     InstalledName(String),
 }
 
-/// Component invocation target. **Not supported in S1** — Chronos
-/// returns [`SchedulerError::UnsupportedTarget`] at `create-job` until
-/// the component-manager exposes a stable "invoke exported function
-/// by name" call.
+/// Component invocation target.
+///
+/// Accepted at `create-job` and dispatched through the
+/// [`crate::dispatcher::ComponentTargetDispatcher`] trait seam
+/// (ADR-0015 §Rollout S5 partial landing). Absent an embedder-
+/// installed backend, the default
+/// [`crate::dispatcher::NullComponentTargetDispatcher`] returns a
+/// stable `chronos.component / component-runtime-unavailable`
+/// [`ExecutionError`]. See `docs/design/chronos-actor-targets.md`
+/// for the seam shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentTarget {
     /// Which component to invoke.
@@ -373,8 +379,16 @@ pub struct ComponentTarget {
     pub argument_encoding: ArgumentEncoding,
 }
 
-/// Actor invocation target. **Not supported in S1** — pending Girder
-/// runtime integration.
+/// Actor invocation target.
+///
+/// Accepted at `create-job` and dispatched through the
+/// [`crate::dispatcher::ActorTargetDispatcher`] trait seam (ADR-0015
+/// §Rollout S5 partial landing). Absent an embedder-installed
+/// backend, the default
+/// [`crate::dispatcher::NullActorTargetDispatcher`] returns a stable
+/// `chronos.actor / actor-runtime-unavailable` [`ExecutionError`].
+/// A girder-backed backend is a follow-up; see
+/// `docs/design/chronos-actor-targets.md`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActorTarget {
     /// Actor address.

@@ -140,9 +140,10 @@ use crate::cancel::ChronosCancellationRegistry;
 use crate::core::{retry_delay, RetryDecision};
 use crate::store::ChronosStore;
 use crate::types::{
-    ConcurrencyPolicy, Datetime, ExecutionError, ExecutionId, ExecutionResult, ExecutionState,
-    InvocationTarget, Job, JobId, KeyValue, Occurrence, OccurrenceId, OccurrenceState, PageRequest,
-    PrincipalKind, PrincipalRef, QueueOverflowPolicy, QueuePolicy, SchedulerError,
+    ActorTarget, ComponentTarget, ConcurrencyPolicy, Datetime, ExecutionError, ExecutionId,
+    ExecutionResult, ExecutionState, InvocationTarget, Job, JobId, KeyValue, Occurrence,
+    OccurrenceId, OccurrenceState, PageRequest, PrincipalKind, PrincipalRef, QueueOverflowPolicy,
+    QueuePolicy, SchedulerError,
 };
 
 /// Capability-authority gate consulted before each dispatch.
@@ -282,6 +283,201 @@ impl ProcedureDispatcher for BootStubDispatcher {
     }
 }
 
+// ---------------------------------------------------------------------
+// Actor + Component target dispatch seams (ADR-0015 §Rollout S5)
+// ---------------------------------------------------------------------
+
+/// Dispatch surface for `InvocationTarget::Actor` targets.
+///
+/// **Trait seam — no in-workspace default implementation ships wired.**
+/// Chronos owns the retry/audit/timeout accounting around each dispatch
+/// but delegates the actual "send a message to an actor and get a
+/// reply" call to an embedder-supplied backend. Production wiring
+/// (once girder's actor runtime is composed into a wasmos deployment)
+/// installs a girder-backed impl of this trait; the workspace's
+/// `wasmos-girder-provider` crate remains capability-catalogue-only per
+/// its own crate docs (`~/git/wasmos-wt-chronos-s5-actor/crates/
+/// wasmos-girder-provider/src/lib.rs:1-45` — "provider catalogue, not
+/// an actor runtime").
+///
+/// Absent an installed impl the [`NullActorTargetDispatcher`] returns
+/// a stable `actor-runtime-unavailable` [`ExecutionError`], which
+/// replaces the pre-S5 `unsupported-target` shape — the target is
+/// supported at the WIT/type level; the runtime that services it is
+/// simply not attached to this Chronos deployment.
+///
+/// # Errors
+///
+/// Errors returned are handed to
+/// [`Dispatcher::handle_failure`] verbatim — the impl owns
+/// classification (`retryable`, `retry_after`, `domain`, `code`) so
+/// that runtime-specific failure modes (e.g. girder's `CallError`
+/// variants) map onto Chronos's retry policy without a shared
+/// vocabulary crate.
+pub trait ActorTargetDispatcher: Send + Sync {
+    /// Dispatch an actor target and return its reply.
+    ///
+    /// # Errors
+    ///
+    /// See trait docs — the impl owns error classification for
+    /// Chronos's retry pipeline.
+    fn dispatch(
+        &self,
+        target: &ActorTarget,
+        context: &InvocationContext,
+    ) -> Result<ProcedureResult, ExecutionError>;
+}
+
+/// Dispatch surface for `InvocationTarget::Component` targets.
+///
+/// Parallel to [`ActorTargetDispatcher`] — an embedder-supplied
+/// backend that owns the "invoke this component's exported function
+/// by name" call. Absent an installed impl the
+/// [`NullComponentTargetDispatcher`] returns a stable
+/// `component-runtime-unavailable` error.
+///
+/// The split from [`ActorTargetDispatcher`] is deliberate: the
+/// substrates differ (component-manager vs. girder), the argument
+/// encodings differ (WIT value marshalling vs. actor message
+/// framing), and each will be wired independently as its substrate
+/// lands.
+///
+/// # Errors
+///
+/// Same classification contract as [`ActorTargetDispatcher::dispatch`].
+pub trait ComponentTargetDispatcher: Send + Sync {
+    /// Dispatch a component target and return the exported
+    /// function's return value.
+    ///
+    /// # Errors
+    ///
+    /// See trait docs.
+    fn dispatch(
+        &self,
+        target: &ComponentTarget,
+        context: &InvocationContext,
+    ) -> Result<ProcedureResult, ExecutionError>;
+}
+
+/// Stable "no actor runtime attached" [`ExecutionError`] returned by
+/// [`NullActorTargetDispatcher`] and consumed by tests / operator
+/// tooling that grep on the domain + code pair.
+///
+/// - `domain = "chronos.actor"`
+/// - `code = "actor-runtime-unavailable"`
+/// - `retryable = false` (waiting won't help; wiring the runtime does)
+pub const ACTOR_RUNTIME_UNAVAILABLE_CODE: &str = "actor-runtime-unavailable";
+
+/// Stable "no component runtime attached" [`ExecutionError`] returned
+/// by [`NullComponentTargetDispatcher`]. Symmetric with
+/// [`ACTOR_RUNTIME_UNAVAILABLE_CODE`].
+pub const COMPONENT_RUNTIME_UNAVAILABLE_CODE: &str = "component-runtime-unavailable";
+
+/// Default [`ActorTargetDispatcher`]. Returns a stable
+/// `chronos.actor / actor-runtime-unavailable` [`ExecutionError`] on
+/// every call.
+///
+/// This is deliberately **not** the pre-S5 `unsupported-target` shape
+/// — the target *is* supported (typed in WIT, accepted at
+/// `create-job`, dispatched through the trait seam here); the
+/// deployment simply hasn't wired a runtime that can service it. The
+/// error's `details[]` names the actor + message-type so operator
+/// tooling can distinguish "wrong target" from "no runtime" without
+/// re-parsing the message.
+#[derive(Debug, Default)]
+pub struct NullActorTargetDispatcher;
+
+impl ActorTargetDispatcher for NullActorTargetDispatcher {
+    fn dispatch(
+        &self,
+        target: &ActorTarget,
+        _context: &InvocationContext,
+    ) -> Result<ProcedureResult, ExecutionError> {
+        Err(ExecutionError {
+            domain: "chronos.actor".into(),
+            code: ACTOR_RUNTIME_UNAVAILABLE_CODE.into(),
+            message: format!(
+                "chronos: no actor-target dispatcher attached (attempted actor={} message-type={})",
+                target.actor, target.message_type
+            ),
+            retryable: false,
+            retry_after: None,
+            details: vec![
+                KeyValue { key: "actor".into(), value: target.actor.clone() },
+                KeyValue {
+                    key: "message-type".into(),
+                    value: target.message_type.clone(),
+                },
+            ],
+        })
+    }
+}
+
+/// Default [`ComponentTargetDispatcher`]. Symmetric with
+/// [`NullActorTargetDispatcher`].
+#[derive(Debug, Default)]
+pub struct NullComponentTargetDispatcher;
+
+impl ComponentTargetDispatcher for NullComponentTargetDispatcher {
+    fn dispatch(
+        &self,
+        target: &ComponentTarget,
+        _context: &InvocationContext,
+    ) -> Result<ProcedureResult, ExecutionError> {
+        Err(ExecutionError {
+            domain: "chronos.component".into(),
+            code: COMPONENT_RUNTIME_UNAVAILABLE_CODE.into(),
+            message: format!(
+                "chronos: no component-target dispatcher attached (attempted \
+                 interface={} function={})",
+                target.interface_name, target.function_name
+            ),
+            retryable: false,
+            retry_after: None,
+            details: vec![
+                KeyValue {
+                    key: "interface".into(),
+                    value: target.interface_name.clone(),
+                },
+                KeyValue {
+                    key: "function".into(),
+                    value: target.function_name.clone(),
+                },
+            ],
+        })
+    }
+}
+
+/// Shared, late-swappable slot for the [`ActorTargetDispatcher`].
+/// Same shape as [`ProcedureDispatcherSlot`] — the boot-time init has
+/// the same chicken-and-egg (Chronos comes up before any girder
+/// runtime is composed). Callers hold the [`Arc<Mutex<...>>`] and
+/// swap the inner `Arc<dyn ActorTargetDispatcher>` when the real
+/// runtime attaches.
+pub type ActorTargetDispatcherSlot = Arc<Mutex<Arc<dyn ActorTargetDispatcher>>>;
+
+/// Shared, late-swappable slot for the [`ComponentTargetDispatcher`].
+/// Symmetric with [`ActorTargetDispatcherSlot`].
+pub type ComponentTargetDispatcherSlot = Arc<Mutex<Arc<dyn ComponentTargetDispatcher>>>;
+
+/// Construct a fresh [`ActorTargetDispatcherSlot`] wrapping the given
+/// dispatcher.
+#[must_use]
+pub fn new_actor_target_dispatcher_slot(
+    initial: Arc<dyn ActorTargetDispatcher>,
+) -> ActorTargetDispatcherSlot {
+    Arc::new(Mutex::new(initial))
+}
+
+/// Construct a fresh [`ComponentTargetDispatcherSlot`] wrapping the
+/// given dispatcher.
+#[must_use]
+pub fn new_component_target_dispatcher_slot(
+    initial: Arc<dyn ComponentTargetDispatcher>,
+) -> ComponentTargetDispatcherSlot {
+    Arc::new(Mutex::new(initial))
+}
+
 /// The dispatcher.
 pub struct Dispatcher {
     store: Arc<dyn ChronosStore>,
@@ -320,6 +516,18 @@ pub struct Dispatcher {
     /// Empty string on the default-constructor path; production
     /// wiring sets a real value via [`Dispatcher::with_metrics`].
     tenant: String,
+    /// Slot for the `actor`-target dispatcher (ADR-0015 §Rollout S5).
+    /// Defaults to [`NullActorTargetDispatcher`]; production wiring
+    /// installs an embedder-supplied backend (e.g. a girder-backed
+    /// impl once girder's runtime is composed into the deployment)
+    /// via [`Dispatcher::with_actor_dispatcher`] or through
+    /// [`crate::install::install_all`] +
+    /// [`crate::install::InstallOptions::actor_dispatcher`].
+    actor_dispatcher: ActorTargetDispatcherSlot,
+    /// Slot for the `component`-target dispatcher (ADR-0015 §Rollout
+    /// S5). Symmetric with [`Self::actor_dispatcher`]. Defaults to
+    /// [`NullComponentTargetDispatcher`].
+    component_dispatcher: ComponentTargetDispatcherSlot,
 }
 
 impl std::fmt::Debug for Dispatcher {
@@ -377,6 +585,12 @@ impl Dispatcher {
             audit: Arc::new(NullAuditSink::new()),
             metrics: Arc::new(NullDenialCounter::new()),
             tenant: String::new(),
+            actor_dispatcher: new_actor_target_dispatcher_slot(Arc::new(
+                NullActorTargetDispatcher,
+            )),
+            component_dispatcher: new_component_target_dispatcher_slot(Arc::new(
+                NullComponentTargetDispatcher,
+            )),
         }
     }
 
@@ -398,6 +612,72 @@ impl Dispatcher {
     #[must_use]
     pub fn procedure_dispatcher_slot(&self) -> ProcedureDispatcherSlot {
         Arc::clone(&self.procedure_dispatcher)
+    }
+
+    /// Install an [`ActorTargetDispatcher`] backend, overriding the
+    /// default [`NullActorTargetDispatcher`]. Chainable builder.
+    ///
+    /// Called by embedders that have a real actor runtime available
+    /// at Chronos construction time. When the runtime is only
+    /// available *after* Chronos has booted (the same chicken-and-egg
+    /// as [`ProcedureDispatcherSlot`]), use
+    /// [`Self::set_actor_dispatcher`] or hold the returned
+    /// [`Self::actor_dispatcher_slot`] handle and swap directly.
+    #[must_use]
+    pub fn with_actor_dispatcher(self, actor: Arc<dyn ActorTargetDispatcher>) -> Self {
+        Self {
+            actor_dispatcher: new_actor_target_dispatcher_slot(actor),
+            ..self
+        }
+    }
+
+    /// Install a [`ComponentTargetDispatcher`] backend, overriding
+    /// the default [`NullComponentTargetDispatcher`]. Chainable
+    /// builder. Symmetric with [`Self::with_actor_dispatcher`].
+    #[must_use]
+    pub fn with_component_dispatcher(
+        self,
+        component: Arc<dyn ComponentTargetDispatcher>,
+    ) -> Self {
+        Self {
+            component_dispatcher: new_component_target_dispatcher_slot(component),
+            ..self
+        }
+    }
+
+    /// Late-swap the actor-target dispatcher. Boot code calls this
+    /// once the girder runtime (or equivalent) is up. Cheap — a
+    /// single mutex swap.
+    pub fn set_actor_dispatcher(&self, new: Arc<dyn ActorTargetDispatcher>) {
+        let mut slot = self
+            .actor_dispatcher
+            .lock()
+            .expect("actor-target dispatcher slot poisoned");
+        *slot = new;
+    }
+
+    /// Late-swap the component-target dispatcher. Symmetric with
+    /// [`Self::set_actor_dispatcher`].
+    pub fn set_component_dispatcher(&self, new: Arc<dyn ComponentTargetDispatcher>) {
+        let mut slot = self
+            .component_dispatcher
+            .lock()
+            .expect("component-target dispatcher slot poisoned");
+        *slot = new;
+    }
+
+    /// Handle to the actor-target dispatcher's late-swap slot.
+    /// Symmetric with [`Self::procedure_dispatcher_slot`].
+    #[must_use]
+    pub fn actor_dispatcher_slot(&self) -> ActorTargetDispatcherSlot {
+        Arc::clone(&self.actor_dispatcher)
+    }
+
+    /// Handle to the component-target dispatcher's late-swap slot.
+    /// Symmetric with [`Self::procedure_dispatcher_slot`].
+    #[must_use]
+    pub fn component_dispatcher_slot(&self) -> ComponentTargetDispatcherSlot {
+        Arc::clone(&self.component_dispatcher)
     }
 
     /// Construct with [`DispatcherConfig::default`].
@@ -1081,27 +1361,50 @@ impl Dispatcher {
         occ: &Occurrence,
         cancel: CancelToken,
     ) -> DispatchOutcome {
+        // Actor + component targets route through their own dispatch
+        // slots (ADR-0015 §Rollout S5). Chronos's timeout / retry /
+        // audit accounting wraps every target the same way; the slot
+        // trait owns just the "reach the runtime and return a
+        // reply" call. Absent an installed backend the default
+        // `Null*TargetDispatcher` returns a stable
+        // `<domain>-runtime-unavailable` `ExecutionError` — no
+        // retry, no misclassification as `unsupported-target` (the
+        // target IS supported; the runtime just isn't attached).
+        //
+        // Timeout enforcement for these two paths is intentionally
+        // not wired here — the service-target path's `block_in_place`
+        // + `spawn_blocking` bridge is service-specific (it exists
+        // because `ProcedureDispatcher::dispatch` is sync-only inside
+        // a Tokio world). Actor + component backends own their own
+        // timeout discipline; when a girder-backed actor dispatcher
+        // lands it will honor `job.policies.timeout.execution_timeout`
+        // internally via girder's `Actor::call_with_timeout`. Filed
+        // as a follow-up in `docs/design/chronos-actor-targets.md`.
         let service = match target {
             InvocationTarget::Service(s) => s,
-            InvocationTarget::Component(_) => {
-                return DispatchOutcome::Failed(ExecutionError {
-                    domain: "chronos.dispatch".into(),
-                    code: "unsupported-target".into(),
-                    message: "component targets are not supported in S1".into(),
-                    retryable: false,
-                    retry_after: None,
-                    details: vec![],
-                });
+            InvocationTarget::Actor(a) => {
+                let context = build_context(exec.id, occ.id, cancel);
+                let dispatcher = self
+                    .actor_dispatcher
+                    .lock()
+                    .expect("actor-target dispatcher slot poisoned")
+                    .clone();
+                return match dispatcher.dispatch(a, &context) {
+                    Ok(r) => DispatchOutcome::Success(r),
+                    Err(e) => DispatchOutcome::Failed(e),
+                };
             }
-            InvocationTarget::Actor(_) => {
-                return DispatchOutcome::Failed(ExecutionError {
-                    domain: "chronos.dispatch".into(),
-                    code: "unsupported-target".into(),
-                    message: "actor targets are not supported in S1".into(),
-                    retryable: false,
-                    retry_after: None,
-                    details: vec![],
-                });
+            InvocationTarget::Component(c) => {
+                let context = build_context(exec.id, occ.id, cancel);
+                let dispatcher = self
+                    .component_dispatcher
+                    .lock()
+                    .expect("component-target dispatcher slot poisoned")
+                    .clone();
+                return match dispatcher.dispatch(c, &context) {
+                    Ok(r) => DispatchOutcome::Success(r),
+                    Err(e) => DispatchOutcome::Failed(e),
+                };
             }
         };
         // S1: pass empty arguments. Argument decoding lands in S2.
@@ -1577,14 +1880,21 @@ mod tests {
     }
 
     #[test]
-    fn tick_rejects_component_target_as_unsupported_non_retryable() {
+    fn tick_component_target_default_null_dispatcher_yields_runtime_unavailable() {
+        // ADR-0015 §Rollout S5 (this landing) replaced the pre-S5
+        // "unsupported-target" hard-fail on the component arm with a
+        // pluggable [`ComponentTargetDispatcher`] seam. The default
+        // [`NullComponentTargetDispatcher`] returns a stable
+        // `chronos.component / component-runtime-unavailable` error
+        // — no retry, occurrence transitions to Failed, and the
+        // mock service dispatcher is never reached.
         let inmem = Arc::new(InMemoryStore::new());
         let vclock = Arc::new(VirtualClock::new());
         vclock.set_unix(1_100);
         let mock = MockDispatcher::always_ok();
         let dis = make_dispatcher(&inmem, &vclock, &mock);
 
-        // Create a job whose target is a Component (unsupported in S1).
+        // Create a job whose target is a Component.
         let mut spec = spec_with_retry(RetryPolicy {
             maximum_attempts: 3,
             backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(10)),
@@ -1622,6 +1932,304 @@ mod tests {
         assert_eq!(mock.call_count(), 0); // never reached the mock
         let fetched = inmem.get_occurrence(occ.id).unwrap().unwrap();
         assert_eq!(fetched.state, OccurrenceState::Failed);
+
+        // Verify the recorded error surfaced the new S5 shape.
+        let execs = inmem.list_executions_for_occurrence(occ.id).unwrap();
+        assert_eq!(execs.len(), 1);
+        match &execs[0].result {
+            Some(ExecutionResult::Failure(err)) => {
+                assert_eq!(err.domain, "chronos.component");
+                assert_eq!(err.code, COMPONENT_RUNTIME_UNAVAILABLE_CODE);
+                assert!(!err.retryable);
+                // Details carry interface + function for operator
+                // triage — mirrors the actor path's actor+message-type
+                // detail shape.
+                let has_iface = err.details.iter().any(|kv| {
+                    kv.key == "interface" && kv.value == "wasmos:x/y"
+                });
+                assert!(has_iface, "expected 'interface' detail present");
+            }
+            other => panic!("expected Failure result, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tick_actor_target_default_null_dispatcher_yields_runtime_unavailable() {
+        // Symmetric to the component-target test above — asserts the
+        // ADR-0015 §Rollout S5 landing for the actor arm: pre-S5
+        // "unsupported-target" hard-fail is gone; the default
+        // [`NullActorTargetDispatcher`] returns
+        // `chronos.actor / actor-runtime-unavailable`.
+        use crate::types::ActorTarget;
+
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let dis = make_dispatcher(&inmem, &vclock, &mock);
+
+        let mut spec = spec_with_retry(RetryPolicy {
+            maximum_attempts: 3,
+            backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(10)),
+            retryable_errors: vec!["*".into()],
+            non_retryable_errors: vec![],
+        });
+        spec.name = "actor-null-default".into();
+        spec.target = InvocationTarget::Actor(ActorTarget {
+            actor: "printer-42".into(),
+            message_type: "Print".into(),
+            payload: vec![],
+            argument_encoding: ArgumentEncoding::Json,
+        });
+        let now = Datetime::from_unix_secs(1_000);
+        let job = inmem.create_job(spec, creator(), now).unwrap();
+        let sched = Datetime::from_unix_secs(1_050);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now,
+            coalesced_count: 1,
+        };
+        inmem
+            .materialize_occurrences(job.id, 1, vec![occ.clone()], None)
+            .unwrap();
+
+        let report = dis.tick().unwrap();
+        assert_eq!(report.executions_failed, 1);
+        assert_eq!(mock.call_count(), 0);
+
+        let execs = inmem.list_executions_for_occurrence(occ.id).unwrap();
+        assert_eq!(execs.len(), 1);
+        match &execs[0].result {
+            Some(ExecutionResult::Failure(err)) => {
+                assert_eq!(err.domain, "chronos.actor");
+                assert_eq!(err.code, ACTOR_RUNTIME_UNAVAILABLE_CODE);
+                assert!(!err.retryable);
+                let has_actor = err.details.iter().any(|kv| {
+                    kv.key == "actor" && kv.value == "printer-42"
+                });
+                assert!(has_actor, "expected 'actor' detail present");
+            }
+            other => panic!("expected Failure result, got {other:?}"),
+        }
+    }
+
+    /// Test-only [`ActorTargetDispatcher`] that records every call
+    /// and replays a scripted result queue. Mirrors the
+    /// `MockDispatcher` (procedure) pattern above.
+    struct StubActorDispatcher {
+        calls: Mutex<Vec<(String, String)>>,
+        script: Mutex<Vec<Result<ProcedureResult, ExecutionError>>>,
+    }
+    impl StubActorDispatcher {
+        fn always_ok() -> Arc<Self> {
+            Arc::new(Self {
+                calls: Mutex::new(Vec::new()),
+                script: Mutex::new(vec![Ok(ProcedureResult::Void); 8]),
+            })
+        }
+        fn call_count(&self) -> usize {
+            self.calls.lock().unwrap().len()
+        }
+        fn last_call(&self) -> Option<(String, String)> {
+            self.calls.lock().unwrap().last().cloned()
+        }
+    }
+    impl ActorTargetDispatcher for StubActorDispatcher {
+        fn dispatch(
+            &self,
+            target: &ActorTarget,
+            _context: &InvocationContext,
+        ) -> Result<ProcedureResult, ExecutionError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((target.actor.clone(), target.message_type.clone()));
+            let mut script = self.script.lock().unwrap();
+            if script.is_empty() {
+                Ok(ProcedureResult::Void)
+            } else {
+                script.remove(0)
+            }
+        }
+    }
+
+    #[test]
+    fn tick_actor_target_routes_through_installed_dispatcher() {
+        // Real S5 shape: an installed [`ActorTargetDispatcher`]
+        // receives the target, returns a reply, occurrence goes
+        // Succeeded — the same shape service-target dispatch has
+        // today. Also verifies the procedure-dispatcher is NOT
+        // reached: the two paths are independent.
+        use crate::types::ActorTarget;
+
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let stub_actor = StubActorDispatcher::always_ok();
+
+        let dis = Dispatcher::with_default_config(
+            inmem.clone() as Arc<dyn ChronosStore>,
+            vclock.clone() as Arc<dyn Clock>,
+            mock.clone() as Arc<dyn ProcedureDispatcher>,
+        )
+        .with_actor_dispatcher(stub_actor.clone() as Arc<dyn ActorTargetDispatcher>);
+
+        let mut spec = spec_with_retry(RetryPolicy {
+            maximum_attempts: 3,
+            backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(10)),
+            retryable_errors: vec!["*".into()],
+            non_retryable_errors: vec![],
+        });
+        spec.name = "actor-stub-routed".into();
+        spec.target = InvocationTarget::Actor(ActorTarget {
+            actor: "worker-7".into(),
+            message_type: "Backup".into(),
+            payload: b"payload".to_vec(),
+            argument_encoding: ArgumentEncoding::Json,
+        });
+        let now = Datetime::from_unix_secs(1_000);
+        let job = inmem.create_job(spec, creator(), now).unwrap();
+        let sched = Datetime::from_unix_secs(1_050);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now,
+            coalesced_count: 1,
+        };
+        inmem
+            .materialize_occurrences(job.id, 1, vec![occ.clone()], None)
+            .unwrap();
+
+        let report = dis.tick().unwrap();
+        assert_eq!(report.occurrences_dispatched, 1);
+        assert_eq!(report.executions_succeeded, 1);
+        assert_eq!(stub_actor.call_count(), 1);
+        assert_eq!(
+            stub_actor.last_call(),
+            Some(("worker-7".into(), "Backup".into()))
+        );
+        assert_eq!(mock.call_count(), 0, "service dispatcher must not be reached");
+
+        let fetched = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(fetched.state, OccurrenceState::Succeeded);
+    }
+
+    #[test]
+    fn actor_dispatcher_late_swap_via_set_actor_dispatcher() {
+        // Boot code late-swaps the actor-target dispatcher after
+        // Chronos is up (same pattern as `set_procedure_dispatcher`).
+        // Verifies the swap is observed on the next tick.
+        use crate::types::ActorTarget;
+
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        // Construct with the default null actor dispatcher.
+        let dis = make_dispatcher(&inmem, &vclock, &mock);
+
+        // Swap in a real stub.
+        let stub_actor = StubActorDispatcher::always_ok();
+        dis.set_actor_dispatcher(stub_actor.clone() as Arc<dyn ActorTargetDispatcher>);
+
+        let mut spec = spec_with_retry(RetryPolicy {
+            maximum_attempts: 3,
+            backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(10)),
+            retryable_errors: vec!["*".into()],
+            non_retryable_errors: vec![],
+        });
+        spec.name = "actor-late-swap".into();
+        spec.target = InvocationTarget::Actor(ActorTarget {
+            actor: "a".into(),
+            message_type: "M".into(),
+            payload: vec![],
+            argument_encoding: ArgumentEncoding::Json,
+        });
+        let now = Datetime::from_unix_secs(1_000);
+        let job = inmem.create_job(spec, creator(), now).unwrap();
+        let sched = Datetime::from_unix_secs(1_050);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now,
+            coalesced_count: 1,
+        };
+        inmem
+            .materialize_occurrences(job.id, 1, vec![occ.clone()], None)
+            .unwrap();
+
+        let report = dis.tick().unwrap();
+        assert_eq!(report.executions_succeeded, 1);
+        assert_eq!(stub_actor.call_count(), 1);
+    }
+
+    #[test]
+    fn null_actor_dispatcher_reports_target_details() {
+        // Direct-unit test of the null dispatcher — the operator-
+        // grep contract (stable domain + code + populated details).
+        use crate::types::ActorTarget;
+
+        let null = NullActorTargetDispatcher;
+        let target = ActorTarget {
+            actor: "billing-9".into(),
+            message_type: "Charge".into(),
+            payload: vec![],
+            argument_encoding: ArgumentEncoding::Json,
+        };
+        let ctx = build_context(
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            CancelToken::default(),
+        );
+        let err = null.dispatch(&target, &ctx).expect_err("null dispatcher must fail");
+        assert_eq!(err.domain, "chronos.actor");
+        assert_eq!(err.code, ACTOR_RUNTIME_UNAVAILABLE_CODE);
+        assert!(!err.retryable);
+        assert!(err.message.contains("billing-9"));
+        assert!(err.message.contains("Charge"));
+    }
+
+    #[test]
+    fn null_component_dispatcher_reports_target_details() {
+        use crate::types::{ComponentReference, ComponentTarget};
+
+        let null = NullComponentTargetDispatcher;
+        let target = ComponentTarget {
+            component: ComponentReference::InstalledName("zerofs".into()),
+            interface_name: "wasmos:zerofs/snapshots".into(),
+            function_name: "create".into(),
+            interface_hash: None,
+            arguments: vec![],
+            argument_encoding: ArgumentEncoding::Json,
+        };
+        let ctx = build_context(
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            CancelToken::default(),
+        );
+        let err = null.dispatch(&target, &ctx).expect_err("null dispatcher must fail");
+        assert_eq!(err.domain, "chronos.component");
+        assert_eq!(err.code, COMPONENT_RUNTIME_UNAVAILABLE_CODE);
+        assert!(!err.retryable);
+        assert!(err.message.contains("wasmos:zerofs/snapshots"));
+        assert!(err.message.contains("create"));
     }
 
     #[test]

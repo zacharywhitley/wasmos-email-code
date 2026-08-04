@@ -14,8 +14,13 @@
 //! - A **schedule** (`once`, `interval` fixed-rate/fixed-delay,
 //!   `cron` with IANA timezone and DST policy).
 //! - An **invocation target** (component / actor / service). S1 ships
-//!   `service` only; `component` and `actor` targets are typed but
-//!   rejected with `unsupported-target` until their substrates land.
+//!   `service` only; S5 (partial) adds `actor` and `component`
+//!   dispatch via the [`dispatcher::ActorTargetDispatcher`] +
+//!   [`dispatcher::ComponentTargetDispatcher`] trait seams — absent
+//!   an installed backend, the default null dispatchers return
+//!   stable `chronos.actor / actor-runtime-unavailable` and
+//!   `chronos.component / component-runtime-unavailable` errors
+//!   (see `docs/design/chronos-actor-targets.md`).
 //! - An **execution identity** — a delegated principal reference plus
 //!   a list of grant UUIDs into `wasmos-capability-authority` plus an
 //!   optional pinned WIT interface hash for argument validation.

@@ -56,8 +56,9 @@ use wasmos_time::Clock;
 
 use crate::cancel::ChronosCancellationRegistry;
 use crate::dispatcher::{
-    new_procedure_dispatcher_slot, BootStubDispatcher, CapabilityChecker, Dispatcher,
-    DispatcherConfig, ProcedureDispatcherSlot,
+    new_procedure_dispatcher_slot, ActorTargetDispatcher, ActorTargetDispatcherSlot,
+    BootStubDispatcher, CapabilityChecker, ComponentTargetDispatcher,
+    ComponentTargetDispatcherSlot, Dispatcher, DispatcherConfig, ProcedureDispatcherSlot,
 };
 use crate::driver::{ChronosDriver, DriverConfig};
 use crate::planner::{Planner, PlannerConfig};
@@ -110,6 +111,17 @@ pub struct ChronosHandles {
     /// [`NullAuditSink`] — see the field docs on the option for the
     /// production posture per ADR-0016.
     pub audit: Arc<dyn AuditSink>,
+    /// Late-swap slot for the actor-target dispatcher (ADR-0015
+    /// §Rollout S5). Callers with a runtime that attaches *after*
+    /// Chronos is up call
+    /// [`ChronosHandles::set_actor_dispatcher`] against this slot.
+    /// Defaults to the [`crate::dispatcher::NullActorTargetDispatcher`]
+    /// installed by `install_all` when
+    /// [`InstallOptions::actor_dispatcher`] is `None`.
+    pub actor_dispatcher_slot: ActorTargetDispatcherSlot,
+    /// Late-swap slot for the component-target dispatcher. Symmetric
+    /// with [`Self::actor_dispatcher_slot`].
+    pub component_dispatcher_slot: ComponentTargetDispatcherSlot,
 }
 
 impl ChronosHandles {
@@ -122,6 +134,30 @@ impl ChronosHandles {
             .procedure_dispatcher_slot
             .lock()
             .expect("chronos procedure-dispatcher slot poisoned");
+        *slot = new;
+    }
+
+    /// Convenience wrapper around [`ActorTargetDispatcherSlot`] —
+    /// swap the actor-target dispatcher without unwrapping the mutex
+    /// by hand. Boot code that attaches an actor runtime after
+    /// Chronos is up (e.g. once girder is composed into the
+    /// deployment) calls this once the runtime is ready.
+    pub fn set_actor_dispatcher(&self, new: Arc<dyn ActorTargetDispatcher>) {
+        let mut slot = self
+            .actor_dispatcher_slot
+            .lock()
+            .expect("chronos actor-target dispatcher slot poisoned");
+        *slot = new;
+    }
+
+    /// Convenience wrapper around
+    /// [`ComponentTargetDispatcherSlot`] — symmetric with
+    /// [`Self::set_actor_dispatcher`].
+    pub fn set_component_dispatcher(&self, new: Arc<dyn ComponentTargetDispatcher>) {
+        let mut slot = self
+            .component_dispatcher_slot
+            .lock()
+            .expect("chronos component-target dispatcher slot poisoned");
         *slot = new;
     }
 }
@@ -185,6 +221,20 @@ pub struct InstallOptions {
     /// is honest for the pre-provisioning boot path — production
     /// wiring always supplies a real value.
     pub tenant: Option<String>,
+    /// Actor-target dispatcher (ADR-0015 §Rollout S5). Absent means
+    /// the dispatcher is constructed with the default
+    /// [`crate::dispatcher::NullActorTargetDispatcher`], which
+    /// returns a stable `chronos.actor / actor-runtime-unavailable`
+    /// `ExecutionError` for every actor-target job. Embedders that
+    /// have a real actor runtime available at Chronos-boot supply
+    /// their backend here; embedders that need the runtime to attach
+    /// *after* Chronos is up leave this `None` and late-swap via
+    /// [`crate::dispatcher::Dispatcher::set_actor_dispatcher`] against
+    /// the returned [`ChronosHandles::actor_dispatcher_slot`].
+    pub actor_dispatcher: Option<Arc<dyn ActorTargetDispatcher>>,
+    /// Component-target dispatcher (ADR-0015 §Rollout S5). Symmetric
+    /// with [`Self::actor_dispatcher`].
+    pub component_dispatcher: Option<Arc<dyn ComponentTargetDispatcher>>,
 }
 
 impl std::fmt::Debug for InstallOptions {
@@ -205,6 +255,14 @@ impl std::fmt::Debug for InstallOptions {
             )
             .field("metrics", &self.metrics.as_ref().map(|_| "<attached>"))
             .field("tenant", &self.tenant)
+            .field(
+                "actor_dispatcher",
+                &self.actor_dispatcher.as_ref().map(|_| "<attached>"),
+            )
+            .field(
+                "component_dispatcher",
+                &self.component_dispatcher.as_ref().map(|_| "<attached>"),
+            )
             .finish()
     }
 }
@@ -302,6 +360,21 @@ pub fn install_all(
     if let Some(checker) = options.checker {
         dispatcher = dispatcher.with_checker(checker);
     }
+    // ADR-0015 §Rollout S5: actor + component target dispatch seams.
+    // Absent an embedder-supplied backend the dispatcher retains its
+    // default `NullActor/ComponentTargetDispatcher` set in
+    // `Dispatcher::new_with_slot`.
+    if let Some(actor) = options.actor_dispatcher {
+        dispatcher = dispatcher.with_actor_dispatcher(actor);
+    }
+    if let Some(component) = options.component_dispatcher {
+        dispatcher = dispatcher.with_component_dispatcher(component);
+    }
+    // Capture the slots BEFORE moving the dispatcher into an Arc so
+    // ChronosHandles can expose them for late-swap wiring
+    // (symmetric with `procedure_dispatcher_slot`). Cheap Arc clones.
+    let actor_dispatcher_slot = dispatcher.actor_dispatcher_slot();
+    let component_dispatcher_slot = dispatcher.component_dispatcher_slot();
     let dispatcher = Arc::new(dispatcher);
 
     // Planner — pure store + clock consumer, no shared state.
@@ -340,6 +413,8 @@ pub fn install_all(
         procedure_dispatcher_slot,
         retention_driver,
         audit,
+        actor_dispatcher_slot,
+        component_dispatcher_slot,
     }
 }
 
@@ -644,6 +719,129 @@ mod tests {
         // Column 1 is `namespace`, column 2 is `name`.
         assert_eq!(rows.rows[0].columns[1], Value::String("prod".into()));
         assert_eq!(rows.rows[0].columns[2], Value::String("prod-job".into()));
+
+        let _ = handles.driver.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn install_all_exposes_actor_and_component_dispatcher_slots() {
+        // ADR-0015 §Rollout S5 exit criterion: `install_all` exposes
+        // the actor + component dispatcher slots on
+        // [`ChronosHandles`] so wasmos-runtime bootstrap can
+        // late-swap real backends (once girder is composed into the
+        // deployment) without reconstructing Chronos. Absent an
+        // installed backend the default null dispatchers ship, and
+        // the helper on `ChronosHandles` swaps them in place.
+        use crate::dispatcher::{
+            ActorTargetDispatcher, ComponentTargetDispatcher, NullActorTargetDispatcher,
+            NullComponentTargetDispatcher,
+        };
+        use crate::types::{ActorTarget, ArgumentEncoding, ComponentReference, ComponentTarget};
+        use std::sync::Mutex;
+        use wasmos_sql_types::procedures::{
+            InvocationContext as PInvocationContext, ProcedureResult as PProcedureResult,
+        };
+        use wasmos_sql_types::CancelToken;
+
+        struct RecordingActor(Mutex<Vec<String>>);
+        impl ActorTargetDispatcher for RecordingActor {
+            fn dispatch(
+                &self,
+                target: &ActorTarget,
+                _ctx: &PInvocationContext,
+            ) -> Result<PProcedureResult, crate::types::ExecutionError> {
+                self.0.lock().unwrap().push(target.actor.clone());
+                Ok(PProcedureResult::Void)
+            }
+        }
+        struct RecordingComponent(Mutex<Vec<String>>);
+        impl ComponentTargetDispatcher for RecordingComponent {
+            fn dispatch(
+                &self,
+                target: &ComponentTarget,
+                _ctx: &PInvocationContext,
+            ) -> Result<PProcedureResult, crate::types::ExecutionError> {
+                self.0.lock().unwrap().push(target.function_name.clone());
+                Ok(PProcedureResult::Void)
+            }
+        }
+
+        let (_store, _clock, handles) = install_for_test();
+
+        // 1. Default: null dispatchers in place — verify by
+        //    inspecting a synthetic direct dispatch through the slot.
+        {
+            let slot = handles.actor_dispatcher_slot.lock().unwrap();
+            let ctx = PInvocationContext {
+                principal: "test".into(),
+                capabilities: vec![],
+                correlation_id: "c".into(),
+                operation_id: None,
+                cancel: CancelToken::default(),
+            };
+            let target = ActorTarget {
+                actor: "a".into(),
+                message_type: "M".into(),
+                payload: vec![],
+                argument_encoding: ArgumentEncoding::Json,
+            };
+            let err = slot.dispatch(&target, &ctx).expect_err("null default must fail");
+            assert_eq!(err.domain, "chronos.actor");
+        }
+
+        // 2. Late-swap actor dispatcher via ChronosHandles helper.
+        let actor_rec = Arc::new(RecordingActor(Mutex::new(Vec::new())));
+        handles.set_actor_dispatcher(Arc::clone(&actor_rec) as Arc<dyn ActorTargetDispatcher>);
+        {
+            let slot = handles.actor_dispatcher_slot.lock().unwrap();
+            let ctx = PInvocationContext {
+                principal: "test".into(),
+                capabilities: vec![],
+                correlation_id: "c".into(),
+                operation_id: None,
+                cancel: CancelToken::default(),
+            };
+            let target = ActorTarget {
+                actor: "worker-9".into(),
+                message_type: "Ping".into(),
+                payload: vec![],
+                argument_encoding: ArgumentEncoding::Json,
+            };
+            slot.dispatch(&target, &ctx).expect("swapped dispatcher must succeed");
+        }
+        assert_eq!(actor_rec.0.lock().unwrap().as_slice(), &["worker-9".to_string()]);
+
+        // 3. Late-swap component dispatcher likewise.
+        let comp_rec = Arc::new(RecordingComponent(Mutex::new(Vec::new())));
+        handles.set_component_dispatcher(
+            Arc::clone(&comp_rec) as Arc<dyn ComponentTargetDispatcher>,
+        );
+        {
+            let slot = handles.component_dispatcher_slot.lock().unwrap();
+            let ctx = PInvocationContext {
+                principal: "test".into(),
+                capabilities: vec![],
+                correlation_id: "c".into(),
+                operation_id: None,
+                cancel: CancelToken::default(),
+            };
+            let target = ComponentTarget {
+                component: ComponentReference::InstalledName("x".into()),
+                interface_name: "w:x/y".into(),
+                function_name: "boot".into(),
+                interface_hash: None,
+                arguments: vec![],
+                argument_encoding: ArgumentEncoding::Json,
+            };
+            slot.dispatch(&target, &ctx).expect("swapped dispatcher must succeed");
+        }
+        assert_eq!(comp_rec.0.lock().unwrap().as_slice(), &["boot".to_string()]);
+
+        // Silence unused-import warning if the compiler stops using
+        // these types after refactoring — the crate exports remain
+        // the intended surface.
+        let _null_actor: NullActorTargetDispatcher = NullActorTargetDispatcher;
+        let _null_component: NullComponentTargetDispatcher = NullComponentTargetDispatcher;
 
         let _ = handles.driver.shutdown().await;
     }
