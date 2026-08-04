@@ -103,6 +103,14 @@ example-terminal: build-terminal
 example-counter-react: build-counter
     cd examples/counter-react && pnpm start
 
+# Vue version of the counter demo — dev server on 5181.
+example-counter-vue: build-counter
+    cd examples/counter-vue && pnpm start
+
+# Svelte version of the counter demo — dev server on 5182.
+example-counter-svelte: build-counter
+    cd examples/counter-svelte && pnpm start
+
 # Playwright browser matrix — depends on both example builds so all
 # specs' dev servers have components to serve. First run needs
 # `pnpm --dir tests/browser exec playwright install chromium` once.

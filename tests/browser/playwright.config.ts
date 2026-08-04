@@ -17,6 +17,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const COUNTER_DIR = resolve(HERE, "..", "..", "examples", "counter");
 const TERMINAL_DIR = resolve(HERE, "..", "..", "examples", "terminal");
 const COUNTER_REACT_DIR = resolve(HERE, "..", "..", "examples", "counter-react");
+const COUNTER_VUE_DIR = resolve(HERE, "..", "..", "examples", "counter-vue");
+const COUNTER_SVELTE_DIR = resolve(HERE, "..", "..", "examples", "counter-svelte");
 
 export default defineConfig({
     testDir: HERE,
@@ -54,6 +56,22 @@ export default defineConfig({
         {
             command: `pnpm --dir ${COUNTER_REACT_DIR} start`,
             url: "http://127.0.0.1:5180",
+            reuseExistingServer: !process.env["CI"],
+            timeout: 120_000,
+            stdout: "pipe",
+            stderr: "pipe",
+        },
+        {
+            command: `pnpm --dir ${COUNTER_VUE_DIR} start`,
+            url: "http://127.0.0.1:5181",
+            reuseExistingServer: !process.env["CI"],
+            timeout: 120_000,
+            stdout: "pipe",
+            stderr: "pipe",
+        },
+        {
+            command: `pnpm --dir ${COUNTER_SVELTE_DIR} start`,
+            url: "http://127.0.0.1:5182",
             reuseExistingServer: !process.env["CI"],
             timeout: 120_000,
             stdout: "pipe",

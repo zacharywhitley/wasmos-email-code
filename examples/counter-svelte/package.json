@@ -1,0 +1,26 @@
+{
+  "name": "@wasmos-examples/counter-svelte",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Counter demo, Svelte 5 skin. Same wasm component + same @wasmos/sdk substrate as the other counter examples; only the framework layer differs.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/dom-patcher": "workspace:*",
+    "@wasmos/elena": "workspace:*",
+    "@wasmos/sdk": "workspace:*",
+    "@wasmos/svelte": "workspace:*",
+    "svelte": "^5.0.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^5.0.0",
+    "vite": "^6.4.3"
+  }
+}
