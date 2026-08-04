@@ -1,0 +1,62 @@
+# Standalone one-crate workspace: `~/git/v86` is a broader workspace pinned to
+# wasmtime 46.0.1 and (currently) has its own unrelated pre-existing broken
+# members; this crate pins wasmtime 47.0.2 to match `zerofs-host`, so we run
+# our own workspace here and are `exclude`d in `~/git/v86/Cargo.toml`.
+[workspace]
+
+[package]
+name = "v86-fs-host"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0"
+publish = false
+
+# Host that provides wasmtime-wasi's io/streams/cli/clocks/random + wasi:http,
+# PLUS a CUSTOM wasi:filesystem backed by NATIVE ZeroFS. Because the custom
+# filesystem's stream types ARE wasmtime-wasi's io/streams (via bindgen `with`),
+# they share resource identity with wasi:http's streams -- resolving the exact
+# conflict that blocks `wac` composition for an fs+http guest like v86.
+#
+# Wasmtime version note: this crate is deliberately pinned to 47.0.2 to match
+# `zerofs-host`. The rest of the v86 workspace targets 46.0.1 via
+# `workspace.dependencies`, but wasmtime type identities (Store, Linker,
+# component bindings) must be identical between this crate and `zerofs-host`.
+# The two versions coexist in the workspace as separate dependency graphs.
+
+[dependencies]
+# Shared native-host lib from the zerofs-wasm repo. Relative path assumes
+# ~/git/v86 and ~/git/zerofs-wasm are siblings (this crate lives at
+# `~/git/v86/crates/v86-fs-host/`, so `../../..` climbs to the parent dir
+# holding both repos). Same side-by-side layout as the slatedb / ZeroFS
+# path deps below.
+zerofs-host = { path = "../../../zerofs-wasm/zerofs-host", features = ["native-zerofs"] }
+wasmtime = "=47.0.2"
+wasmtime-wasi = "=47.0.2"
+wasmtime-wasi-io = "=47.0.2"
+wasmtime-wasi-http = "=47.0.2"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }
+anyhow = "1"
+# Native object store backing ZeroFS: in-memory by default, real S3 when
+# env-configured. Same crate + version ZeroFS/slatedb use so trait objects unify.
+object_store = { version = "0.14", features = ["aws"] }
+futures = "0.3"
+bytes = "1.10"
+# Unix errno mapping (std::io::Error -> wasi error-code) for host-backed ops.
+libc = "0.2"
+# Native ZeroFS fs-core.
+zerofs = { path = "../../../ZeroFS/zerofs" }
+
+[[bin]]
+name = "v86-fs-host"
+path = "src/main.rs"
+
+# Mirror of the `[patch]` in ~/git/zerofs-wasm/Cargo.toml. Because a Cargo
+# `[patch]` only applies from the workspace root actually being built, and
+# `zerofs-host` is consumed here as a path dep (not from its own repo), the
+# patch table has to be duplicated here to redirect slatedb to the
+# wasm-patched local fork -- otherwise cargo tries to fetch the git rev fresh.
+# Keep these entries in lockstep with the zerofs-wasm workspace root.
+[patch."https://github.com/Barre/slatedb.git"]
+slatedb = { path = "../../../slatedb/slatedb" }
+slatedb-common = { path = "../../../slatedb/slatedb-common" }
+slatedb-txn-obj = { path = "../../../slatedb/slatedb-txn-obj" }

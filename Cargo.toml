@@ -13,6 +13,12 @@ members = [
     "crates/webmachine-controld",
     "crates/webmachine-execd",
 ]
+# `crates/v86-fs-host` is deliberately NOT a member of this workspace: it
+# pins wasmtime to 47.0.2 (matching zerofs-host) while the rest of the
+# workspace targets 46.0.1, and its slatedb transitive dep needs its own
+# `[patch]` (which lives in that crate's own Cargo.toml). Exclude prevents
+# cargo from auto-attaching it via directory descent.
+exclude = ["crates/v86-fs-host"]
 
 [workspace.package]
 version = "0.1.0"
