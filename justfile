@@ -97,6 +97,11 @@ build-terminal:
 example-terminal: build-terminal
     cd examples/terminal && pnpm start
 
+# React version of the counter demo — same wasm component, different
+# framework skin. Dev server on http://127.0.0.1:5180.
+example-counter-react: build-counter
+    cd examples/counter-react && pnpm start
+
 # Playwright browser matrix — depends on both example builds so all
 # specs' dev servers have components to serve. First run needs
 # `pnpm --dir tests/browser exec playwright install chromium` once.
