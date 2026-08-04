@@ -63,7 +63,7 @@ use std::collections::BTreeMap;
 
 use ciborium::Value as CborValue;
 use coset::{
-    iana, CoseSignBuilder, CoseSignature, CoseSignatureBuilder, HeaderBuilder,
+    iana, CoseSignBuilder, CoseSignature, CoseSignatureBuilder, HeaderBuilder, Label,
     TaggedCborSerializable,
 };
 use sha2::{Digest, Sha256};
@@ -111,6 +111,31 @@ pub trait Signer {
     /// COSE algorithm registration already specifies which hash the
     /// signature uses internally.
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignerError>;
+
+    /// Additional protected-header entries (label → CBOR value) to
+    /// attach to this signature's protected header before the
+    /// `Sig_structure` is assembled. Defaults to `Vec::new()` — no
+    /// extra headers.
+    ///
+    /// Signers that want to stamp FC-0006 evidence into the protected
+    /// header return them here — for example an `x5chain` chain at
+    /// `Label::Int(33)` or a Rekor inclusion proof at
+    /// `Label::Int(-65537)`. Entries are added in the order returned,
+    /// after `alg`, `kid`, and `fc.signer`. They are covered by the
+    /// signature: a signer that needs to know its own signature bytes
+    /// before assembling evidence must use a two-phase flow (e.g.
+    /// sign the canonical manifest bytes with the same ephemeral key,
+    /// submit to Rekor, embed the returned proof) so the evidence is
+    /// stable at the moment [`Signer::sign`] is called.
+    ///
+    /// Labels chosen here MUST NOT collide with the header fields
+    /// FC-0006 already reserves for the reference implementation
+    /// (`alg`, `kid`, `fc.signer`, `fc.issued-at`). The issuer does
+    /// not deduplicate; a collision would land two entries under the
+    /// same label and coset would reject the resulting header.
+    fn additional_protected_headers(&self) -> Vec<(Label, ciborium::value::Value)> {
+        Vec::new()
+    }
 }
 
 /// A signature-backend failure surfaced through [`Signer::sign`].
@@ -316,6 +341,12 @@ pub fn issue(
         SIGNER_LABEL.to_string(),
         principal_to_cbor(&signer.signer_principal()),
     );
+    for (label, value) in signer.additional_protected_headers() {
+        hb = match label {
+            Label::Int(n) => hb.value(n, value),
+            Label::Text(t) => hb.text_value(t, value),
+        };
+    }
     let sig_entry: CoseSignature = CoseSignatureBuilder::new().protected(hb.build()).build();
 
     // 4. Build the COSE_Sign with the payload attached, then have
@@ -1532,5 +1563,142 @@ mod tests {
                 "expected DelegationConstraintKindMismatch, got {other:?}"
             ),
         }
+    }
+
+    #[test]
+    fn additional_protected_headers_default_is_empty() {
+        // A signer that does not override the default carries no
+        // evidence — the round-tripped signature entry has no
+        // `EvidenceEntry` items and its protected header only holds
+        // the standard fields (alg, kid, fc.signer).
+        let manifest = minimal_manifest(vec![]);
+        let signer = StubSigner::new();
+        let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+        let env = Envelope::parse(&bytes).expect("envelope parses");
+        let table = SignatureTable::parse(&env.cose_sign_bytes).expect("cose parses");
+        assert_eq!(table.entries.len(), 1);
+        assert!(
+            table.entries[0].evidence.is_empty(),
+            "default additional_protected_headers must not attach evidence, got {:?}",
+            table.entries[0].evidence
+        );
+    }
+
+    #[test]
+    fn additional_protected_headers_land_in_signature_evidence() {
+        // Signer that stamps an `x5chain` entry via the default-impl
+        // extension point. The reference parser surfaces label 33 as
+        // an `EvidenceEntry { kind: "x5chain", data: <cbor bytes> }`.
+        struct SignerWithX5Chain {
+            inner: StubSigner,
+            x5chain_cbor: ciborium::value::Value,
+        }
+
+        impl Signer for SignerWithX5Chain {
+            fn algorithm(&self) -> Algorithm {
+                self.inner.algorithm()
+            }
+            fn kid(&self) -> Vec<u8> {
+                self.inner.kid()
+            }
+            fn signer_principal(&self) -> Principal {
+                self.inner.signer_principal()
+            }
+            fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignerError> {
+                self.inner.sign(message)
+            }
+            fn additional_protected_headers(
+                &self,
+            ) -> Vec<(Label, ciborium::value::Value)> {
+                vec![(
+                    Label::Int(fc_signature::HEADER_LABEL_X5CHAIN),
+                    self.x5chain_cbor.clone(),
+                )]
+            }
+        }
+
+        // An x5chain payload is a CBOR array of DER-encoded certs. We
+        // don't care what's inside for this test — only that the exact
+        // bytes we planted round-trip through the evidence surface.
+        let x5chain_cbor = ciborium::value::Value::Array(vec![
+            ciborium::value::Value::Bytes(vec![0xDE, 0xAD, 0xBE, 0xEF]),
+            ciborium::value::Value::Bytes(vec![0xCA, 0xFE, 0xBA, 0xBE]),
+        ]);
+
+        let signer = SignerWithX5Chain {
+            inner: StubSigner::new(),
+            x5chain_cbor: x5chain_cbor.clone(),
+        };
+
+        let manifest = minimal_manifest(vec![]);
+        let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+        let env = Envelope::parse(&bytes).expect("envelope parses");
+        let table = SignatureTable::parse(&env.cose_sign_bytes).expect("cose parses");
+
+        assert_eq!(table.entries.len(), 1);
+        let entry = &table.entries[0];
+        assert_eq!(entry.evidence.len(), 1);
+        assert_eq!(entry.evidence[0].kind, fc_signature::EVIDENCE_KIND_X5CHAIN);
+
+        // The parser stores the CBOR-encoded value bytes verbatim.
+        // Decoding them must reproduce the exact `Value` we planted —
+        // no wrapping, no re-encoding drift.
+        let decoded: ciborium::value::Value =
+            ciborium::de::from_reader(entry.evidence[0].data.as_slice())
+                .expect("decode x5chain payload");
+        assert_eq!(decoded, x5chain_cbor);
+    }
+
+    #[test]
+    fn additional_protected_headers_are_covered_by_signature() {
+        // Because additional headers land in the protected header,
+        // they enter the RFC 9052 §4.4 `Sig_structure` at element 2
+        // (sign_protected). Two signers that differ only in what
+        // `additional_protected_headers` returns MUST see different
+        // messages passed to `sign` — proof the extension point is
+        // signature-covered, not advisory-only.
+        struct SignerWithHeader {
+            inner: StubSigner,
+            label: i64,
+            value: ciborium::value::Value,
+        }
+        impl Signer for SignerWithHeader {
+            fn algorithm(&self) -> Algorithm {
+                self.inner.algorithm()
+            }
+            fn kid(&self) -> Vec<u8> {
+                self.inner.kid()
+            }
+            fn signer_principal(&self) -> Principal {
+                self.inner.signer_principal()
+            }
+            fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignerError> {
+                self.inner.sign(message)
+            }
+            fn additional_protected_headers(
+                &self,
+            ) -> Vec<(Label, ciborium::value::Value)> {
+                vec![(Label::Int(self.label), self.value.clone())]
+            }
+        }
+
+        let manifest = minimal_manifest(vec![]);
+
+        let bare = StubSigner::new();
+        let _ = issue(&manifest, &BTreeMap::new(), &bare).expect("issue bare");
+        let bare_msg = bare.seen.borrow()[0].clone();
+
+        let stamped = SignerWithHeader {
+            inner: StubSigner::new(),
+            label: fc_signature::HEADER_LABEL_X5CHAIN,
+            value: ciborium::value::Value::Bytes(b"anything".to_vec()),
+        };
+        let _ = issue(&manifest, &BTreeMap::new(), &stamped).expect("issue stamped");
+        let stamped_msg = stamped.inner.seen.borrow()[0].clone();
+
+        assert_ne!(
+            bare_msg, stamped_msg,
+            "protected-header extras must change the signed Sig_structure"
+        );
     }
 }
