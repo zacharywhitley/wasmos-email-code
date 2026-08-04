@@ -31,6 +31,11 @@ wasmos-runtime-provider = { path = "../wasmos-runtime-provider" }
 # `RuntimeSnapshot::new` takes a `BootstrapCapabilities` — even the
 # scaffold's placeholder AdoptOnlyRuntimeProvider needs the type.
 wasmos-machine = { path = "../wasmos-machine" }
+# Phase N3: SecurityProbe over the Nanos-CRB TPM syscalls. Optional
+# behind the `nanos-tpm` feature so a scaffold `cargo check` /
+# non-Nanos build path stays dep-light. When enabled, the boot JSON
+# summary gains a `tpm` field populated from `NanosSecurityProbe::probe`.
+wasmos-platform-nanos = { path = "../wasmos-platform-nanos", optional = true }
 serde_json = "1"
 hex = "0.4"
 thiserror = "2"
@@ -55,6 +60,12 @@ default = []
 # the final image build; the scaffold flow (`cargo check -p
 # wasmos-nanos-node`) does not.
 wasmtime-engine = ["wasmos-runtime-provider/wasmtime"]
+# ADR-0019 Phase N3 exit criterion — probe the Nanos-CRB TPM at boot
+# and surface presence + interface + manufacturer in the JSON summary.
+# Off in the scaffold `cargo check` path so `wasmos-platform-nanos`
+# does not get pulled unnecessarily; on for every `just build-nanos-node`
+# release build so operators watching the console see the row.
+nanos-tpm = ["dep:wasmos-platform-nanos"]
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

@@ -325,11 +325,16 @@ validate-continuity-counter: build-continuity-counter
 # Build the wasmos-nanos-node release ELF. Enables the
 # `wasmtime-engine` feature so the Wasmtime-backed RuntimeProvider
 # from Phase 11 (`wasmos-runtime-provider`) is available — Phase N1's
-# pinned engine. Fast rebuild after the first pass; the first pass
-# compiles wasmtime and is slow (multi-minute) on any host that
-# hasn't built wasmtime yet.
-build-nanos-node:
-    cargo build --release -p wasmos-nanos-node --features wasmtime-engine
+# pinned engine. Also enables `nanos-tpm` so the JSON boot summary
+# carries the Phase N3 TPM probe field (see
+# `crates/wasmos-nanos-node/src/tpm.rs`). Fast rebuild after the
+# first pass; the first pass compiles wasmtime and is slow
+# (multi-minute) on any host that hasn't built wasmtime yet.
+#
+# Pass extra features via ARGS, e.g. `just build-nanos-node
+# --no-default-features` to strip features for a leaner build.
+build-nanos-node *ARGS:
+    cargo build --release -p wasmos-nanos-node --features "wasmtime-engine,nanos-tpm" {{ARGS}}
     @echo
     @echo "artefact:"
     @ls -la target/release/wasmos-nanos-node

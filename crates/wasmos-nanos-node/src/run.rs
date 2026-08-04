@@ -7,6 +7,7 @@ use wasmos_delivery_boot::{run_boot, BootSummary, HttpManifestFetcher, ManifestF
 
 use crate::config::NodeConfig;
 use crate::platform::{self, INTENDED_RUNTIME, INTENDED_RUNTIME_VERSION};
+use crate::tpm::{probe_tpm, summary_to_json};
 
 /// Drive the delivery-layer pipeline against `config` using `fetcher`.
 ///
@@ -47,9 +48,21 @@ pub fn boot_from_env() -> Result<String, String> {
 /// Nanos serial console. Includes the intended-runtime metadata so an
 /// operator watching the console can confirm the engine selection
 /// without shelling into the guest.
+///
+/// When the `nanos-tpm` feature is enabled a `tpm` field is included,
+/// populated by [`probe_tpm`] — see [`crate::tpm::TpmSummary`] for the
+/// shape. When the feature is off the field is omitted entirely so a
+/// scaffold `cargo check` build produces the same JSON shape it always
+/// has.
+///
+/// # Panics
+///
+/// Only if the root JSON value stops being an object after the
+/// `json!({..})` literal above — a static-shape invariant, not
+/// runtime-reachable.
 #[must_use]
 pub fn render_json(summary: &BootSummary) -> String {
-    let value = json!({
+    let mut value = json!({
         "phase": "N1",
         "adr": "0019",
         "manifest_name": summary.manifest_name,
@@ -62,6 +75,15 @@ pub fn render_json(summary: &BootSummary) -> String {
             "version": INTENDED_RUNTIME_VERSION,
         },
     });
+    if let Some(tpm) = probe_tpm() {
+        // The `tpm` key lands only when the `nanos-tpm` feature is on.
+        // Unwrap on as_object_mut is safe — the `json!({..})` literal
+        // above is always a JSON object.
+        value
+            .as_object_mut()
+            .expect("render_json root is a JSON object")
+            .insert("tpm".to_string(), summary_to_json(&tpm));
+    }
     value.to_string()
 }
 
@@ -200,5 +222,52 @@ mod tests {
         assert_eq!(parsed["total_bytes"], 4096);
         assert_eq!(parsed["runtime"]["intended"], INTENDED_RUNTIME);
         assert_eq!(parsed["runtime"]["version"], INTENDED_RUNTIME_VERSION);
+    }
+
+    #[test]
+    #[cfg(not(feature = "nanos-tpm"))]
+    fn render_json_omits_tpm_field_when_feature_off() {
+        // Scaffold path — no `wasmos-platform-nanos` dep pulled in,
+        // and the JSON summary MUST NOT gain a `tpm` field. Downstream
+        // tooling (Phase N5 e2e) uses the presence of the field as a
+        // signal that the crate was built with Phase N3's probe wiring.
+        let summary = BootSummary {
+            manifest_name: None,
+            verified_kid: None,
+            snapshot: "miss",
+            digest_count: 0,
+            total_bytes: 0,
+        };
+        let parsed: serde_json::Value =
+            serde_json::from_str(&render_json(&summary)).unwrap();
+        assert!(parsed.get("tpm").is_none());
+    }
+
+    #[test]
+    #[cfg(feature = "nanos-tpm")]
+    fn render_json_includes_absent_tpm_shape_on_non_nanos_hosts() {
+        // Feature-on path — the JSON summary gains a `tpm` field. The
+        // real syscall is unreachable on this host so the probe
+        // returns an "absent" shape; the field must still exist so
+        // Phase N5 e2e can distinguish "TPM probe ran + found
+        // nothing" from "probe never ran".
+        let summary = BootSummary {
+            manifest_name: None,
+            verified_kid: None,
+            snapshot: "miss",
+            digest_count: 0,
+            total_bytes: 0,
+        };
+        let parsed: serde_json::Value =
+            serde_json::from_str(&render_json(&summary)).unwrap();
+        let tpm = parsed.get("tpm").expect("nanos-tpm feature must emit tpm field");
+        assert_eq!(tpm["present"], false);
+        assert_eq!(tpm["provider_count"], 0);
+        assert_eq!(tpm["health"], "absent");
+        // provider_id / interface / manufacturer are null on the
+        // absent shape (JSON `null`, not missing keys).
+        assert!(tpm["provider_id"].is_null());
+        assert!(tpm["interface"].is_null());
+        assert!(tpm["manufacturer"].is_null());
     }
 }
