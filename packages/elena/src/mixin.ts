@@ -3,18 +3,17 @@
 import { nothing } from "@elenajs/core";
 
 // @ts-ignore — parallel work: @wasmos/sdk dist not built yet.
-import { shared as sharedWasmOSBrowser } from "@wasmos/sdk";
+import { createProjection, shared as sharedWasmOSBrowser } from "@wasmos/sdk";
 // @ts-ignore — parallel work: @wasmos/sdk dist not built yet.
-import type { ViewConnection } from "@wasmos/sdk";
+import type { Projection, ViewConnection } from "@wasmos/sdk";
 
 // @ts-ignore — parallel work: @wasmos/dom-patcher dist not built yet.
 import { DomPatcher } from "@wasmos/dom-patcher";
 
 // @ts-ignore — parallel work: @wasmos/protocol dist not built yet.
-import type { MountRequest, ViewParameter } from "@wasmos/protocol";
+import type { MountRequest, PatchSet, ViewParameter } from "@wasmos/protocol";
 
 import { installEventDelegation } from "./dispatch.js";
-import { startPump } from "./pump.js";
 
 /**
  * Static configuration declared on a class using the WasmOSView mixin.
@@ -73,7 +72,18 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
     class WasmOSViewImpl extends (Base as CustomElementConstructor) {
         #session: ViewConnection | null = null;
         #patcher: DomPatcher | null = null;
-        #pumpAbort: AbortController | null = null;
+        // D-004: the DOM-patch pump is a `Projection<null>` built
+        // directly from `@wasmos/sdk`'s `createProjection`. The value
+        // slot is meaningless — DOM state lives in the subtree the
+        // patcher owns, not in the projection value — but the
+        // per-update side effect (`patcher.applyPatch`) is what the
+        // projection's `onUpdate` hook is for. This mirrors how
+        // React's `useProjection`, Vue's `useProjection`, and
+        // Svelte's `projectionAsStore` bind the primitive into
+        // their idiom: the mixin's binding is "subscribe once with
+        // an empty callback + dispose on unmount."
+        #projection: Projection<null> | null = null;
+        #projectionUnsub: (() => void) | null = null;
         #tearDownDelegation: (() => void) | null = null;
         #connected = false;
 
@@ -123,22 +133,65 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
                 }
 
                 const snapshot = await session.snapshot();
-                this.#patcher = DomPatcher.mount(host, snapshot);
+                const patcher = DomPatcher.mount(host, snapshot);
+                this.#patcher = patcher;
 
-                this.#pumpAbort = new AbortController();
-                void startPump(
-                    session,
-                    this.#patcher,
-                    this.#pumpAbort.signal,
-                    (result) => {
-                        // Version gap or other non-fatal patch result.
-                        // TODO(phase1-followup): trigger session
-                        // .resynchronize() and re-mount the patcher.
-                        setError(host, `patch: ${result.kind}`);
+                // D-004 fold: build the pump as a `Projection<null>`
+                // directly, no `startPump` wrapper. `onUpdate` applies
+                // each patch in place; the subscriber callback stays
+                // empty because there's nothing to signal outward —
+                // the DOM already reflects `.value` by the time
+                // subscribers fire (see Projection<T>'s onUpdate
+                // contract in packages/sdk/src/projection.ts).
+                const projection: Projection<null> = createProjection<null, PatchSet>({
+                    initialValue: null,
+                    updates: session.subscribePatches() as AsyncIterable<PatchSet>,
+                    // Reducer is identity — DOM state doesn't live in
+                    // the projection value; it lives in the DOM the
+                    // patcher owns. Same shape pump.ts uses internally.
+                    reduce: (_, __) => null,
+                    onUpdate: (patch) => {
+                        if (!this.#connected) return;
+                        const result = patcher.applyPatch(patch);
+                        if (!result.ok) {
+                            // Version gap or other non-fatal patch
+                            // result. TODO(phase1-followup): trigger
+                            // session.resynchronize() and re-mount
+                            // the patcher.
+                            setError(host, `patch: ${result.kind}`);
+                        }
                     },
-                    (err) => setError(host, describeError(err)),
-                );
+                });
+                this.#projection = projection;
+                // Subscribe once to satisfy the "trigger UI updates on
+                // projection changes" contract. Body is empty because
+                // the patcher already mutated the DOM in `onUpdate`;
+                // there is no outward signal to fire (matches Svelte's
+                // `projectionAsStore` shape — the only work happens
+                // inside `subscribe`'s continuation, not in the
+                // per-update body).
+                this.#projectionUnsub = projection.subscribe(() => {});
+                // Fault surfacing mirrors what `startPump` did: watch
+                // `ready` (settles on first update, stream end, or
+                // fault) and forward `.error` to `wasmos-error`. Note:
+                // this only catches faults up to first-update parity
+                // with startPump; a mid-stream fault after first
+                // update is a known limitation of the current
+                // Projection<T> contract (see report).
+                void projection.ready.then(() => {
+                    if (!this.#connected) return;
+                    if (projection.error !== undefined && projection.error !== null) {
+                        setError(host, describeError(projection.error));
+                    }
+                });
 
+                // NOTE: `installEventDelegation` is intentionally
+                // unaware of the projection. Commands flow OUT via
+                // `session.command()`; their authoritative effect
+                // arrives back IN via the projection's patch stream.
+                // The two halves compose without a shared abstraction
+                // — refactoring dispatch onto the projection is out
+                // of scope here.
                 this.#tearDownDelegation = installEventDelegation(
                     host,
                     session,
@@ -157,8 +210,14 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
         disconnectedCallback(): void {
             this.#connected = false;
 
-            this.#pumpAbort?.abort();
-            this.#pumpAbort = null;
+            // Drop the empty-body subscriber first so `dispose()`'s
+            // `listeners.clear()` doesn't double-free. Order isn't
+            // strictly load-bearing (dispose is idempotent) but
+            // keeps intent explicit.
+            this.#projectionUnsub?.();
+            this.#projectionUnsub = null;
+            this.#projection?.dispose();
+            this.#projection = null;
 
             this.#tearDownDelegation?.();
             this.#tearDownDelegation = null;
