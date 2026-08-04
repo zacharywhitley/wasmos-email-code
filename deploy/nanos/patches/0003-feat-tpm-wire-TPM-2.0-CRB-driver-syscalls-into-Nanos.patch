@@ -1,0 +1,1786 @@
+From 9a483157f40d0d9dd83b30c723b75e0aceec1e84 Mon Sep 17 00:00:00 2001
+From: Zachary Whitley <zachary.whitley@tegmentum.ai>
+Date: Mon, 3 Aug 2026 22:20:13 -0400
+Subject: [PATCH 3/7] feat(tpm): wire TPM 2.0 CRB driver + syscalls into Nanos
+ build
+
+Adapts the two scaffold patches (2d79412b, 8d8d4ecb) to the actual
+Nanos source layout and internal APIs, and wires them into the build,
+syscall dispatch table, and kernel-init sequence.
+
+Relocation
+----------
+kernel/tpm/  ->  src/tpm/
+
+Nanos keeps kernel source under src/, not kernel/. Files are relocated
+via git mv so review tooling can render them as renames; the syscall
+files were substantially rewritten and appear as delete + add.
+
+Nanos-internal API adaptations
+------------------------------
+The scaffold patches used a plausible-but-not-real Nanos API surface.
+The following substitutions were required against the real tree:
+
+  scaffold identifier        real Nanos identifier
+  -------------------        ---------------------
+  status (int type)          int + TPM_ERR_*  (Nanos's `status` is
+                             a tuple - see src/runtime/status.h)
+  mutex_new(),               allocate_mutex(heap,
+    mutex_free()               spin_iterations); deallocate() over
+                               sizeof(struct mutex)
+  allocate(size),            allocate(heap, size),
+    allocate_zero(size),       allocate_zero(heap, size),
+    deallocate(ptr, sz)        deallocate(heap, ptr, sz)
+                             heap is heap_locked(get_kernel_heaps())
+  now()                      now(CLOCK_ID_MONOTONIC_RAW)
+  kernel_yield()             kern_pause()
+  TIMESTAMP_INFINITY,        Nanos uses fixed-point timestamps
+    deadline_min()             (1s = 1<<32); timeouts convert via
+                               nanoseconds() and compare directly
+  map_mmio_region(),         allocate() from heap_virtual_page then
+    unmap_mmio_region()        map()/unmap() with pageflags_device()
+  process_copy_from_user,    copy_from_user, copy_to_user,
+    process_copy_to_user,      validate_process_memory
+    process_check_user_range
+  ENOTSUP                    EOPNOTSUPP (Nanos uses the POSIX-2001
+                             spelling in src/kernel/errno.h)
+  process p argument         current->p via <unix_internal.h>
+
+Header layout
+-------------
+Nanos headers deliberately have no #ifndef include guards and rely on
+runtime.h being #included exactly once by each translation unit. The
+scaffold's guarded, self-including headers were re-shaped to match:
+tpm_crb.h and tpm_crb_mmio.h drop their guards and their <kernel.h>
+include; the .c files pull in <kernel.h> or <unix_internal.h> and then
+the tpm/ headers via <tpm/...>.
+
+Build wiring
+------------
+platform/pc/Makefile adds src/tpm/tpm_crb.c and src/tpm/tpm_syscall.c
+to SRCS-kernel.elf. The virt (aarch64) and riscv-virt platforms are
+NOT wired: the wasmos-on-Nanos design (ADR-0019, docs/design/
+nanos-tpm-crb-transport.md) is x86_64/QEMU-only, and the syscall
+number allocation is x86_64-specific.
+
+Syscall dispatch
+----------------
+src/x86_64/unix_syscalls.h allocates:
+
+  SYS_nanos_tpm_command   500
+  SYS_nanos_tpm_status    501
+  SYS_MAX                 502   (was 451)
+
+Both numbers sit well above the current Linux top-of-table so a future
+Nanos rebase against a newer Linux syscall set cannot collide. src/unix/
+unix.c invokes register_tpm_syscalls(linux_syscalls) from init_syscalls,
+guarded by __x86_64__.
+
+Kernel init
+-----------
+platform/pc/service.c detect_devices() calls init_tpm(kh) after
+init_acpi(kh). The driver's discovery pipeline runs (ACPI -> platform
+-> manifest -> QEMU fixed base); on hosts with no TPM the fallback
+declines cleanly and the syscall layer reports -EOPNOTSUPP.
+
+Verified
+--------
+make PLATFORM=pc kernel builds a stripped kernel.img (1.55 MB) with
+all TPM symbols present in kernel.elf: init_tpm, nanos_sys_tpm_command,
+nanos_sys_tpm_status, nanos_tpm_default, nanos_tpm_discover,
+nanos_tpm_get_health, nanos_tpm_transmit, register_tpm_syscalls,
+the_default_tpm.
+
+`make image` fails only because the host-side mkfs tool has a
+pre-existing macOS PATH_MAX collision (reproducible on master before
+these changes); it does not affect the kernel binary.
+
+Not landed in this commit
+-------------------------
+- ACPI TPM2 table lookup (try_discover_acpi) still returns NO_DEVICE;
+  QEMU fixed-base fallback is the sole live discovery path. Filed for
+  a follow-up commit against Nanos's AcpiGetTable interface.
+- The tests/ scaffolds shipped alongside the two patches remain
+  outside the kernel tree; they need placement against Nanos's test
+  harness convention and are the subject of a separate integration
+  patch per the design doc sec 8.1.
+
+Companion design: docs/design/nanos-tpm-crb-transport.md (wasmos repo).
+Reviewed-by: WasmOS ADR-0019 (Phase N2).
+---
+ kernel/tpm/tpm_syscall.c           | 230 ----------------------
+ kernel/tpm/tpm_syscall.h           |  95 ----------
+ platform/pc/Makefile               |   2 +
+ platform/pc/service.c              |   9 +
+ {kernel => src}/tpm/tpm_crb.c      | 294 +++++++++++++++++++----------
+ {kernel => src}/tpm/tpm_crb.h      |  90 +++++----
+ {kernel => src}/tpm/tpm_crb_mmio.h |  17 +-
+ src/tpm/tpm_syscall.c              | 236 +++++++++++++++++++++++
+ src/tpm/tpm_syscall.h              |  92 +++++++++
+ src/unix/unix.c                    |   9 +
+ src/x86_64/unix_syscalls.h         |  13 +-
+ 11 files changed, 609 insertions(+), 478 deletions(-)
+ delete mode 100644 kernel/tpm/tpm_syscall.c
+ delete mode 100644 kernel/tpm/tpm_syscall.h
+ rename {kernel => src}/tpm/tpm_crb.c (61%)
+ rename {kernel => src}/tpm/tpm_crb.h (72%)
+ rename {kernel => src}/tpm/tpm_crb_mmio.h (92%)
+ create mode 100644 src/tpm/tpm_syscall.c
+ create mode 100644 src/tpm/tpm_syscall.h
+
+diff --git a/kernel/tpm/tpm_syscall.c b/kernel/tpm/tpm_syscall.c
+deleted file mode 100644
+index 60b3c264..00000000
+--- a/kernel/tpm/tpm_syscall.c
++++ /dev/null
+@@ -1,230 +0,0 @@
+-/*
+- * WasmOS TPM syscall ABI — implementation
+- *
+- * INTENDED NANOS PATH: kernel/tpm/tpm_syscall.c
+- *
+- * Companion design: docs/design/nanos-tpm-crb-transport.md §5 in the
+- * wasmos repository.  The two functions here are thin argument-
+- * validation shims around the CRB driver in tpm_crb.c; they must
+- * NEVER call into the driver with user pointers or with sizes they
+- * have not themselves bounds-checked.
+- */
+-
+-#include "tpm_syscall.h"
+-#include "tpm_crb.h"
+-
+-/* Match Nanos's errno convention (mirrors POSIX values). */
+-#define TPM_SYS_EINVAL     22
+-#define TPM_SYS_ENOTSUP    95
+-#define TPM_SYS_ETIMEDOUT 110
+-#define TPM_SYS_EIO         5
+-#define TPM_SYS_EAGAIN     11
+-#define TPM_SYS_EFAULT     14
+-
+-/* Upper bound on a single command / response transfer accepted at the
+- * syscall boundary.  This mirrors the driver's TPM_MAX_REASONABLE_BUFFER
+- * (see tpm_crb.c) — kept here so the syscall can reject clearly-bogus
+- * requests without ever touching the mutex. */
+-#define TPM_SYS_MAX_TRANSFER_BYTES (128u * 1024u)
+-
+-static inline void secure_zero(void *p, u64 n)
+-{
+-    volatile u8 *b = (volatile u8 *)p;
+-    while (n--)
+-        *b++ = 0;
+-}
+-
+-/* -------------------------------------------------------------------- */
+-/* User-pointer validation helpers.                                      */
+-/*                                                                       */
+-/* validate_user_range() is the ONLY interface between the syscall shim  */
+-/* and process memory — everything downstream operates on kernel-owned   */
+-/* buffers.  The exact implementation is Nanos-fork-specific; the       */
+-/* target Nanos SHA's syscall infrastructure will already have          */
+-/* equivalents.  Replace at integration time.                            */
+-/* -------------------------------------------------------------------- */
+-
+-static boolean validate_user_range(process p, const void *addr, u64 len)
+-{
+-    /* TODO(nanos-integration): call into the target Nanos SHA's
+-     * VM-region validator; something like:
+-     *     return validate_user_memory(p, addr, len, VMAP_FLAG_USER);
+-     * The stub below assumes an existing helper. */
+-    return process_check_user_range(p, addr, len);
+-}
+-
+-static status copy_from_user(process p, void *kdst, const void *usrc, u64 n)
+-{
+-    if (!validate_user_range(p, usrc, n))
+-        return TPM_ERR_INVAL;
+-    /* TODO(nanos-integration): use the target Nanos SHA's user-copy
+-     * primitive.  Failure to copy must return TPM_ERR_INVAL and NOT
+-     * dereference the user pointer directly. */
+-    if (!process_copy_from_user(p, kdst, usrc, n))
+-        return TPM_ERR_INVAL;
+-    return TPM_ERR_OK;
+-}
+-
+-static status copy_to_user(process p, void *udst, const void *ksrc, u64 n)
+-{
+-    if (!validate_user_range(p, udst, n))
+-        return TPM_ERR_INVAL;
+-    if (!process_copy_to_user(p, udst, ksrc, n))
+-        return TPM_ERR_INVAL;
+-    return TPM_ERR_OK;
+-}
+-
+-/* -------------------------------------------------------------------- */
+-/* Error mapping (design doc §5.2).                                      */
+-/* -------------------------------------------------------------------- */
+-
+-static long map_driver_error(status s)
+-{
+-    switch (s) {
+-    case TPM_ERR_OK:         return 0;
+-    case TPM_ERR_INVAL:      return -TPM_SYS_EINVAL;
+-    case TPM_ERR_NO_DEVICE:  return -TPM_SYS_ENOTSUP;
+-    case TPM_ERR_TIMEDOUT:   return -TPM_SYS_ETIMEDOUT;
+-    case TPM_ERR_TRANSPORT:  return -TPM_SYS_EIO;
+-    case TPM_ERR_BUSY:       return -TPM_SYS_EAGAIN;
+-    case TPM_ERR_UNHEALTHY:  return -TPM_SYS_EIO;
+-    default:                 return -TPM_SYS_EIO;
+-    }
+-}
+-
+-/* -------------------------------------------------------------------- */
+-/* nanos_sys_tpm_command                                                 */
+-/* -------------------------------------------------------------------- */
+-
+-long nanos_sys_tpm_command(
+-    process p,
+-    const void *user_command,
+-    u64 command_length,
+-    void *user_response,
+-    u64 response_capacity,
+-    u64 *user_response_length,
+-    u64 timeout_ns)
+-{
+-    /* Argument validation happens BEFORE any allocation — cheap
+-     * rejection of obviously-malformed calls. */
+-    if (!user_command || !user_response || !user_response_length)
+-        return -TPM_SYS_EINVAL;
+-    if (command_length == 0 || command_length > TPM_SYS_MAX_TRANSFER_BYTES)
+-        return -TPM_SYS_EINVAL;
+-    if (response_capacity == 0 || response_capacity > TPM_SYS_MAX_TRANSFER_BYTES)
+-        return -TPM_SYS_EINVAL;
+-
+-    nanos_tpm tpm = nanos_tpm_default();
+-    if (!tpm)
+-        return -TPM_SYS_ENOTSUP;
+-
+-    /* Kernel-owned scratch buffers.  We copy in-and-out rather than
+-     * letting the driver touch user memory directly — this keeps the
+-     * MMIO layer trivially reviewable and defends against TOCTOU
+-     * concurrent-modification of user buffers during a transmit. */
+-    void *kcmd = allocate(command_length);
+-    if (!kcmd)
+-        return -TPM_SYS_EIO;
+-    void *krsp = allocate(response_capacity);
+-    if (!krsp) {
+-        deallocate(kcmd, command_length);
+-        return -TPM_SYS_EIO;
+-    }
+-
+-    long ret;
+-    status s;
+-
+-    s = copy_from_user(p, kcmd, user_command, command_length);
+-    if (s != TPM_ERR_OK) {
+-        ret = -TPM_SYS_EFAULT;
+-        goto out;
+-    }
+-
+-    /* Deadline: 0 means "use the driver's per-instance default".
+-     * A non-zero value is treated as a nanosecond budget from now. */
+-    timestamp deadline = (timeout_ns == 0)
+-        ? TIMESTAMP_INFINITY  /* driver clamps against its own timeouts */
+-        : (now() + timeout_ns);
+-
+-    bytes actual_len = 0;
+-    s = nanos_tpm_transmit(tpm,
+-                           kcmd, (bytes)command_length,
+-                           krsp, (bytes)response_capacity,
+-                           &actual_len,
+-                           deadline);
+-
+-    if (s != TPM_ERR_OK) {
+-        ret = map_driver_error(s);
+-        goto out;
+-    }
+-
+-    /* Copy response length and body back to userspace. */
+-    u64 ulen = (u64)actual_len;
+-    s = copy_to_user(p, user_response_length, &ulen, sizeof(ulen));
+-    if (s != TPM_ERR_OK) {
+-        ret = -TPM_SYS_EFAULT;
+-        goto out;
+-    }
+-    s = copy_to_user(p, user_response, krsp, actual_len);
+-    if (s != TPM_ERR_OK) {
+-        ret = -TPM_SYS_EFAULT;
+-        goto out;
+-    }
+-
+-    ret = 0;
+-
+-out:
+-    /* Design doc §4.3: "Clear temporary buffers after use when they
+-     * may contain sensitive values."  Command may include auth
+-     * secrets; response may include sealed-blob plaintext. */
+-    secure_zero(kcmd, command_length);
+-    secure_zero(krsp, response_capacity);
+-    deallocate(kcmd, command_length);
+-    deallocate(krsp, response_capacity);
+-    return ret;
+-}
+-
+-/* -------------------------------------------------------------------- */
+-/* nanos_sys_tpm_status                                                  */
+-/* -------------------------------------------------------------------- */
+-
+-long nanos_sys_tpm_status(
+-    process p,
+-    struct nanos_tpm_status_abi *user_out)
+-{
+-    if (!user_out)
+-        return -TPM_SYS_EINVAL;
+-
+-    struct nanos_tpm_status_abi snap;
+-    secure_zero(&snap, sizeof(snap));
+-
+-    nanos_tpm tpm = nanos_tpm_default();
+-    if (!tpm) {
+-        /* Report an uninitialized-looking snapshot rather than -ENOTSUP
+-         * so wasmos-platform-nanos can distinguish "kernel doesn't
+-         * know about TPM" from "TPM present but not ready".  Callers
+-         * that need the distinction check .state against the enum. */
+-        snap.state          = 0; /* TPM_STATE_UNINITIALIZED */
+-        snap.interface_type = 0; /* TPM_INTERFACE_UNKNOWN */
+-        if (copy_to_user(p, user_out, &snap, sizeof(snap)) != TPM_ERR_OK)
+-            return -TPM_SYS_EFAULT;
+-        return 0;
+-    }
+-
+-    nanos_tpm_health h;
+-    status s = nanos_tpm_get_health(tpm, &h);
+-    if (s != TPM_ERR_OK)
+-        return map_driver_error(s);
+-
+-    snap.state             = (u32)h.state;
+-    snap.interface_type    = h.interface_type;
+-    snap.last_success_ns   = (u64)h.last_success;
+-    snap.last_error_class  = (u32)h.last_error;
+-    snap.max_command_size  = h.maximum_command_size;
+-    snap.max_response_size = h.maximum_response_size;
+-    snap.discovery_source  = (u32)tpm->discovery_source;
+-
+-    if (copy_to_user(p, user_out, &snap, sizeof(snap)) != TPM_ERR_OK)
+-        return -TPM_SYS_EFAULT;
+-    return 0;
+-}
+diff --git a/kernel/tpm/tpm_syscall.h b/kernel/tpm/tpm_syscall.h
+deleted file mode 100644
+index 09d7039f..00000000
+--- a/kernel/tpm/tpm_syscall.h
++++ /dev/null
+@@ -1,95 +0,0 @@
+-/*
+- * WasmOS TPM syscall ABI — public header
+- *
+- * INTENDED NANOS PATH: kernel/tpm/tpm_syscall.h
+- *
+- * Companion design: docs/design/nanos-tpm-crb-transport.md §5 in the
+- * wasmos repository.
+- *
+- * User-space ABI: keep this file BINARY-STABLE across kernel updates.
+- * Adding fields to nanos_tpm_status_abi requires bumping
+- * NANOS_TPM_STATUS_ABI_VERSION.
+- */
+-
+-#ifndef _KERNEL_TPM_TPM_SYSCALL_H_
+-#define _KERNEL_TPM_TPM_SYSCALL_H_
+-
+-#include <kernel.h>
+-
+-/* Not part of the syscall payload; wasmos-platform-nanos checks this
+- * at load time to detect a kernel/userspace mismatch.  Consult via
+- * uname()-shaped mechanism or a dedicated getauxval-equivalent. */
+-#define NANOS_TPM_STATUS_ABI_VERSION 1
+-
+-/*
+- * User-visible mirror of nanos_tpm_health.
+- *
+- * NOTE: this MUST NOT include kernel-internal types such as `status`
+- * or `timestamp` directly — encode everything as fixed-width integers
+- * so the layout is stable across Nanos revisions.
+- */
+-struct nanos_tpm_status_abi {
+-    u32 state;                /* matches tpm_state enum in tpm_crb.h */
+-    u32 interface_type;       /* 1 = CRB, 2 = TIS (reserved) */
+-    u64 last_success_ns;      /* monotonic timestamp, 0 if never */
+-    u32 last_error_class;     /* matches TPM_ERR_* in tpm_crb.h */
+-    u32 max_command_size;
+-    u32 max_response_size;
+-    u32 discovery_source;     /* matches tpm_discovery_source enum */
+-    u32 _reserved;            /* keep the struct 8-byte-aligned */
+-};
+-
+-/*
+- * Syscall entry points — invoked by the syscall dispatcher.
+- *
+- * The `p` argument is the calling process, which the implementation
+- * uses to translate + validate user-space buffer pointers.  In a
+- * classic Nanos syscall shim these are read from the current thread
+- * context; the exact wiring is Nanos-fork-specific and belongs in the
+- * integration commit.
+- */
+-
+-/*
+- * nanos_tpm_command — submit a raw TPM 2.0 command.
+- *
+- * Returns:
+- *   0           on success; *response_length set to the actual
+- *               response size (which the caller must validate against
+- *               the TPM response code embedded in the response body).
+- *   -EINVAL     malformed buffers, oversized command, or oversized
+- *               response capacity request.
+- *   -ENOTSUP    the TPM is not initialized on this kernel.
+- *   -ETIMEDOUT  deadline exceeded.
+- *   -EIO        transport / hardware failure.
+- *   -EAGAIN     driver-busy (single-in-flight enforcement rejects
+- *               simultaneous callers).
+- *   -EFAULT     a user pointer was not addressable.
+- *
+- * The syscall NEVER blocks longer than `timeout_ns` nanoseconds.
+- * A timeout of 0 selects the driver's per-instance default.
+- */
+-long nanos_sys_tpm_command(
+-    process p,
+-    const void *user_command,
+-    u64 command_length,
+-    void *user_response,
+-    u64 response_capacity,
+-    u64 *user_response_length,
+-    u64 timeout_ns);
+-
+-/*
+- * nanos_tpm_status — non-blocking health probe.
+- *
+- * Returns:
+- *   0        on success; *user_out populated with the driver snapshot.
+- *   -EINVAL  user_out was NULL.
+- *   -EFAULT  user_out is not addressable.
+- *   -ENOTSUP the TPM subsystem was not registered at kernel init
+- *            (fallback in the syscall's implementation returns a
+- *             zeroed struct with state = TPM_STATE_UNINITIALIZED).
+- */
+-long nanos_sys_tpm_status(
+-    process p,
+-    struct nanos_tpm_status_abi *user_out);
+-
+-#endif /* _KERNEL_TPM_TPM_SYSCALL_H_ */
+diff --git a/platform/pc/Makefile b/platform/pc/Makefile
+index 67f0bfdd..4c34b1d4 100644
+--- a/platform/pc/Makefile
++++ b/platform/pc/Makefile
+@@ -96,6 +96,8 @@ SRCS-kernel.elf= \
+ 	$(SRCDIR)/virtio/virtio_socket.c \
+ 	$(SRCDIR)/virtio/virtqueue.c \
+ 	$(SRCDIR)/virtio/scsi.c \
++	$(SRCDIR)/tpm/tpm_crb.c \
++	$(SRCDIR)/tpm/tpm_syscall.c \
+ 	$(SRCDIR)/vmware/vmxnet3_net.c \
+ 	$(SRCDIR)/vmware/vmxnet3_queue.c \
+ 	$(SRCDIR)/vmware/pvscsi.c \
+diff --git a/platform/pc/service.c b/platform/pc/service.c
+index 7c798384..ca422d1b 100644
+--- a/platform/pc/service.c
++++ b/platform/pc/service.c
+@@ -19,6 +19,7 @@
+ #include <xen_platform.h>
+ #include <virtio/virtio.h>
+ #include <vmware/vmware.h>
++#include <tpm/tpm_crb.h>
+ #include "pvm.h"
+ #include "serial.h"
+ 
+@@ -532,6 +533,14 @@ void detect_devices(kernel_heaps kh, storage_attach sa)
+ 
+     init_virtio_balloon(kh);
+     init_virtio_rng(kh);
++
++    /* WasmOS-on-Nanos: TPM 2.0 CRB discovery + default binding.
++     * Runs after init_acpi() so the ACPI TPM2 table (once wired) is
++     * available to the discovery pipeline; on hosts without a TPM the
++     * QEMU-fixed fallback silently declines and the syscall layer
++     * reports -ENOTSUP. See docs/design/nanos-tpm-crb-transport.md
++     * sec 4.4 in the wasmos repository. */
++    init_tpm(kh);
+ }
+ 
+ void cmdline_consume(sstring opt_name, cmdline_handler h)
+diff --git a/kernel/tpm/tpm_crb.c b/src/tpm/tpm_crb.c
+similarity index 61%
+rename from kernel/tpm/tpm_crb.c
+rename to src/tpm/tpm_crb.c
+index dd4655fc..1ddca84d 100644
+--- a/kernel/tpm/tpm_crb.c
++++ b/src/tpm/tpm_crb.c
+@@ -1,12 +1,9 @@
+ /*
+- * WasmOS TPM 2.0 CRB transport driver — implementation
++ * WasmOS TPM 2.0 CRB transport driver - implementation
+  *
+- * INTENDED NANOS PATH: kernel/tpm/tpm_crb.c
+- * (adjust to match the target Nanos SHA's kernel layout — this driver
+- * is deliberately not wired into any Makefile; do that in the
+- * integration commit for the target checkout).
++ * NANOS PATH: src/tpm/tpm_crb.c
+  *
+- * Companion design: docs/design/nanos-tpm-crb-transport.md §4 in the
++ * Companion design: docs/design/nanos-tpm-crb-transport.md sec 4 in the
+  * wasmos repository. All section references below cite that doc.
+  *
+  * Invariants:
+@@ -16,13 +13,24 @@
+  *     BEFORE any bytes are copied out of the CRB region.
+  *   - Temporary buffers holding potentially sensitive data are zeroed
+  *     with an unwritable-through-optimizer helper.
+- *   - No user pointer reaches this file directly — the syscall shim
+- *     (see 0002-tpm-syscall-abi.patch) has already copied user data
+- *     into kernel buffers before calling in.
++ *   - No user pointer reaches this file directly - the syscall shim
++ *     (tpm_syscall.c) has already copied user data into kernel buffers
++ *     before calling in.
++ *
++ * Nanos integration notes (deviations from the wasmos-side design):
++ *   - Nanos `status` is a tuple (src/runtime/status.h), so this driver
++ *     returns `int` and uses the TPM_ERR_* enumeration.
++ *   - Nanos time comes from now(CLOCK_ID_MONOTONIC_RAW), which returns a
++ *     fixed-point `timestamp` value where 1s == (1ull << 32). We store
++ *     configured timeouts in nanoseconds for the user ABI and convert
++ *     to Nanos timestamps via nanoseconds() at deadline evaluation time.
++ *   - Kernel allocation uses `heap_locked(get_kernel_heaps())`; MMIO
++ *     mapping uses `heap_virtual_page` + map() with pageflags_device().
++ *   - Mutex is allocated with allocate_mutex().
+  */
+ 
+-#include "tpm_crb.h"
+-#include "tpm_crb_mmio.h"
++#include <kernel.h>
++#include <tpm/tpm_crb.h>
+ 
+ /* -------------------------------------------------------------------- */
+ /* Minimum plausible sizes.  A CRB device reporting less than this is   */
+@@ -34,6 +42,54 @@
+ #define TPM_MIN_RESPONSE_BUFFER     1024
+ #define TPM_MAX_REASONABLE_BUFFER   (128u * 1024u)
+ 
++/* Nanos-internal spin count for allocate_mutex(); mirrors the value
++ * used by other drivers that grab short critical sections. */
++#define TPM_MUTEX_SPIN_ITERATIONS   256
++
++/* -------------------------------------------------------------------- */
++/* Local helpers over Nanos-internal APIs.                               */
++/* -------------------------------------------------------------------- */
++
++static inline heap tpm_heap(void)
++{
++    return heap_locked(get_kernel_heaps());
++}
++
++static inline heap tpm_vheap(void)
++{
++    return (heap)heap_virtual_page(get_kernel_heaps());
++}
++
++static inline timestamp tpm_now(void)
++{
++    return now(CLOCK_ID_MONOTONIC_RAW);
++}
++
++/* Map `length` bytes of physical MMIO at `phys` into kernel virtual
++ * space. `length` is rounded up internally by the mapping layer; the
++ * caller passes the on-page-aligned physical base. Returns NULL on
++ * failure. */
++static void *tpm_map_mmio(u64 phys, u64 length)
++{
++    heap vh = tpm_vheap();
++    u64 aligned_len = pad(length, PAGESIZE);
++    void *v = allocate(vh, aligned_len);
++    if (v == INVALID_ADDRESS)
++        return 0;
++    map(u64_from_pointer(v), phys, aligned_len,
++        pageflags_writable(pageflags_device()));
++    return v;
++}
++
++static void tpm_unmap_mmio(void *virt, u64 length)
++{
++    if (!virt)
++        return;
++    u64 aligned_len = pad(length, PAGESIZE);
++    unmap(u64_from_pointer(virt), aligned_len);
++    deallocate(tpm_vheap(), virt, aligned_len);
++}
++
+ /* -------------------------------------------------------------------- */
+ /* Utility: constant-time zeroization.                                   */
+ /* -------------------------------------------------------------------- */
+@@ -59,18 +115,13 @@ static inline void set32(nanos_tpm tpm, u64 off, u32 v)
+     tpm->mmio_ops->write32(tpm->mmio_ops->cookie, off, v);
+ }
+ 
+-static inline u64 reg64(nanos_tpm tpm, u64 off)
+-{
+-    return tpm->mmio_ops->read64(tpm->mmio_ops->cookie, off);
+-}
+-
+ static inline void mmio_mb(nanos_tpm tpm)
+ {
+     tpm->mmio_ops->mb(tpm->mmio_ops->cookie);
+ }
+ 
+ /* -------------------------------------------------------------------- */
+-/* Interface validation (design doc §4.4).                               */
++/* Interface validation (design doc sec 4.4).                            */
+ /* -------------------------------------------------------------------- */
+ 
+ static boolean crb_interface_plausible(nanos_tpm tpm)
+@@ -98,41 +149,44 @@ static boolean crb_interface_plausible(nanos_tpm tpm)
+ }
+ 
+ /* -------------------------------------------------------------------- */
+-/* Discovery (design doc §4.4).                                          */
++/* Discovery (design doc sec 4.4).                                       */
+ /* -------------------------------------------------------------------- */
+ 
+-static status try_discover_acpi(nanos_tpm tpm)
++static int try_discover_acpi(nanos_tpm tpm)
+ {
+     /* TODO(nanos-integration): resolve ACPI TPM2 table -> mmio_base +
+-     * mmio_length via the target Nanos SHA's ACPI parser.  For now
+-     * this returns NO_DEVICE, prompting fallback. */
++     * mmio_length via Nanos's acpica-backed table lookup. Requires an
++     * AcpiGetTable(ACPI_SIG_TPM2, ...) call and a subsequent map()
++     * against the returned address. Deferred to a follow-up commit
++     * so that we ship a working QEMU fallback in Phase N2. */
+     (void)tpm;
+     return TPM_ERR_NO_DEVICE;
+ }
+ 
+-static status try_discover_platform(nanos_tpm tpm)
++static int try_discover_platform(nanos_tpm tpm)
+ {
+-    /* TODO(nanos-integration): consult the platform device description
+-     * table produced by the boot loader; hook depends on the target
+-     * Nanos SHA. */
++    /* Reserved for platform-provided device descriptions (e.g. an EFI
++     * config table). Not implemented for the pc/QEMU platform. */
+     (void)tpm;
+     return TPM_ERR_NO_DEVICE;
+ }
+ 
+-static status try_discover_manifest(nanos_tpm tpm)
++static int try_discover_manifest(nanos_tpm tpm)
+ {
+-    /* TODO(nanos-integration): consult the Nanos boot manifest for an
+-     * explicit tpm.crb.base / tpm.crb.length entry. */
++    /* TODO(nanos-integration): look up an explicit tpm.crb.base /
++     * tpm.crb.length entry in the boot manifest via get_root_tuple().
++     * Deferred; the QEMU fallback covers the current wasmos test
++     * matrix. */
+     (void)tpm;
+     return TPM_ERR_NO_DEVICE;
+ }
+ 
+-static status try_discover_qemu_fixed(nanos_tpm tpm)
++static int try_discover_qemu_fixed(nanos_tpm tpm)
+ {
+-    /* Final fallback per §4.4.  Map the standard x86 QEMU CRB base and
+-     * only accept it if crb_interface_plausible() succeeds. */
+-    void *mapped = map_mmio_region(CRB_QEMU_DEFAULT_MMIO_BASE,
+-                                   CRB_QEMU_DEFAULT_MMIO_LEN);
++    /* Final fallback per sec 4.4.  Map the standard x86 QEMU CRB base
++     * and only accept it if crb_interface_plausible() succeeds. */
++    void *mapped = tpm_map_mmio(CRB_QEMU_DEFAULT_MMIO_BASE,
++                                CRB_QEMU_DEFAULT_MMIO_LEN);
+     if (!mapped)
+         return TPM_ERR_NO_DEVICE;
+ 
+@@ -141,7 +195,7 @@ static status try_discover_qemu_fixed(nanos_tpm tpm)
+     tpm->mmio_ops    = crb_mmio_ops_real(mapped, CRB_QEMU_DEFAULT_MMIO_LEN);
+ 
+     if (!tpm->mmio_ops || !crb_interface_plausible(tpm)) {
+-        unmap_mmio_region(mapped, CRB_QEMU_DEFAULT_MMIO_LEN);
++        tpm_unmap_mmio(mapped, CRB_QEMU_DEFAULT_MMIO_LEN);
+         tpm->mmio_base = 0;
+         tpm->mmio_ops  = 0;
+         return TPM_ERR_NO_DEVICE;
+@@ -151,13 +205,14 @@ static status try_discover_qemu_fixed(nanos_tpm tpm)
+     return TPM_ERR_OK;
+ }
+ 
+-status nanos_tpm_discover(nanos_tpm *out, const crb_mmio_ops *ops)
++int nanos_tpm_discover(nanos_tpm *out, const crb_mmio_ops *ops)
+ {
+     if (!out)
+         return TPM_ERR_INVAL;
+ 
+-    nanos_tpm tpm = allocate_zero(sizeof(*tpm));
+-    if (!tpm)
++    heap h = tpm_heap();
++    nanos_tpm tpm = allocate_zero(h, sizeof(*tpm));
++    if (tpm == INVALID_ADDRESS)
+         return TPM_ERR_INTERNAL;
+ 
+     tpm->state    = TPM_STATE_UNINITIALIZED;
+@@ -167,24 +222,28 @@ status nanos_tpm_discover(nanos_tpm *out, const crb_mmio_ops *ops)
+     tpm->timeouts.execution_ns  = NANOS_TPM_DEFAULT_EXECUTION_NS;
+     tpm->timeouts.cancel_ns     = NANOS_TPM_DEFAULT_CANCEL_NS;
+     tpm->timeouts.recovery_ns   = NANOS_TPM_DEFAULT_RECOVERY_NS;
+-    tpm->command_lock = mutex_new();
++    tpm->command_lock = allocate_mutex(h, TPM_MUTEX_SPIN_ITERATIONS);
++    if (tpm->command_lock == INVALID_ADDRESS) {
++        deallocate(h, tpm, sizeof(*tpm));
++        return TPM_ERR_INTERNAL;
++    }
+ 
+     /* Test-injected ops override the discovery pipeline entirely. */
+     if (ops) {
+         tpm->mmio_ops = ops;
+         if (!crb_interface_plausible(tpm)) {
+-            mutex_free(tpm->command_lock);
+-            deallocate(tpm, sizeof(*tpm));
++            deallocate(h, tpm->command_lock, sizeof(struct mutex));
++            deallocate(h, tpm, sizeof(*tpm));
+             return TPM_ERR_NO_DEVICE;
+         }
+         tpm->discovery_source = TPM_DISCOVERY_PLATFORM;
+-        tpm->state = TPM_STATE_DISCOVERED;
++        tpm->state = TPM_STATE_READY;
+         *out = tpm;
+         return TPM_ERR_OK;
+     }
+ 
+-    /* Ordered discovery per §4.4. */
+-    status s = try_discover_acpi(tpm);
++    /* Ordered discovery per sec 4.4. */
++    int s = try_discover_acpi(tpm);
+     if (s == TPM_ERR_NO_DEVICE)
+         s = try_discover_platform(tpm);
+     if (s == TPM_ERR_NO_DEVICE)
+@@ -193,17 +252,17 @@ status nanos_tpm_discover(nanos_tpm *out, const crb_mmio_ops *ops)
+         s = try_discover_qemu_fixed(tpm);
+ 
+     if (s != TPM_ERR_OK) {
+-        mutex_free(tpm->command_lock);
+-        deallocate(tpm, sizeof(*tpm));
++        deallocate(h, tpm->command_lock, sizeof(struct mutex));
++        deallocate(h, tpm, sizeof(*tpm));
+         return s;
+     }
+ 
+-    tpm->state = TPM_STATE_DISCOVERED;
++    tpm->state = TPM_STATE_READY;
+     *out = tpm;
+     return TPM_ERR_OK;
+ }
+ 
+-status nanos_tpm_configure(nanos_tpm tpm, const nanos_tpm_timeouts *t)
++int nanos_tpm_configure(nanos_tpm tpm, const nanos_tpm_timeouts *t)
+ {
+     if (!tpm || !t)
+         return TPM_ERR_INVAL;
+@@ -219,30 +278,51 @@ void nanos_tpm_destroy(nanos_tpm tpm)
+ {
+     if (!tpm)
+         return;
++    heap h = tpm_heap();
+     if (tpm->mmio_base && tpm->mmio_length)
+-        unmap_mmio_region(tpm->mmio_base, tpm->mmio_length);
+-    if (tpm->command_lock)
+-        mutex_free(tpm->command_lock);
++        tpm_unmap_mmio(tpm->mmio_base, tpm->mmio_length);
++    if (tpm->command_lock && tpm->command_lock != INVALID_ADDRESS)
++        deallocate(h, tpm->command_lock, sizeof(struct mutex));
+     secure_zero(tpm, sizeof(*tpm));
+-    deallocate(tpm, sizeof(*tpm));
++    deallocate(h, tpm, sizeof(*tpm));
++}
++
++/* -------------------------------------------------------------------- */
++/* Deadline arithmetic.                                                  */
++/*                                                                       */
++/* Nanos timestamps are 32.32 fixed-point with 1s == (1ull << 32).       */
++/* Configured timeouts are stored in nanoseconds (matching the user      */
++/* ABI); we convert them via nanoseconds() at deadline evaluation time. */
++/* -------------------------------------------------------------------- */
++
++static inline timestamp deadline_from_ns(u64 ns)
++{
++    return tpm_now() + nanoseconds(ns);
++}
++
++static inline timestamp effective_deadline(timestamp caller_deadline, u64 ns_budget)
++{
++    timestamp local = deadline_from_ns(ns_budget);
++    if (caller_deadline == 0)
++        return local;
++    return (caller_deadline < local) ? caller_deadline : local;
+ }
+ 
+ /* -------------------------------------------------------------------- */
+ /* Locality management.                                                  */
+ /* -------------------------------------------------------------------- */
+ 
+-static status crb_acquire_locality(nanos_tpm tpm, timestamp deadline)
++static int crb_acquire_locality(nanos_tpm tpm, timestamp deadline)
+ {
+     set32(tpm, CRB_REG_LOC_CTRL, CRB_LOC_CTRL_REQ_ACCESS);
+     mmio_mb(tpm);
+ 
+-    timestamp t_end = deadline_min(deadline,
+-                                   now() + tpm->timeouts.locality_ns);
+-    while (now() < t_end) {
++    timestamp t_end = effective_deadline(deadline, tpm->timeouts.locality_ns);
++    while (tpm_now() < t_end) {
+         u32 sts = reg32(tpm, CRB_REG_LOC_STS);
+         if (sts & CRB_LOC_STS_GRANTED)
+             return TPM_ERR_OK;
+-        kernel_yield();
++        kern_pause();
+     }
+     return TPM_ERR_TIMEDOUT;
+ }
+@@ -257,20 +337,19 @@ static void crb_release_locality(nanos_tpm tpm)
+ /* Command readiness.                                                    */
+ /* -------------------------------------------------------------------- */
+ 
+-static status crb_wait_ready(nanos_tpm tpm, timestamp deadline)
++static int crb_wait_ready(nanos_tpm tpm, timestamp deadline)
+ {
+     set32(tpm, CRB_REG_CTRL_REQ, CRB_CTRL_REQ_CMD_READY);
+     mmio_mb(tpm);
+ 
+-    timestamp t_end = deadline_min(deadline,
+-                                   now() + tpm->timeouts.readiness_ns);
+-    while (now() < t_end) {
++    timestamp t_end = effective_deadline(deadline, tpm->timeouts.readiness_ns);
++    while (tpm_now() < t_end) {
+         u32 sts = reg32(tpm, CRB_REG_CTRL_STS);
+         if (sts & CRB_CTRL_STS_ERROR)
+             return TPM_ERR_TRANSPORT;
+         if (!(sts & CRB_CTRL_STS_IDLE))
+             return TPM_ERR_OK;
+-        kernel_yield();
++        kern_pause();
+     }
+     return TPM_ERR_TIMEDOUT;
+ }
+@@ -279,31 +358,31 @@ static status crb_wait_ready(nanos_tpm tpm, timestamp deadline)
+ /* Command execution wait.                                               */
+ /* -------------------------------------------------------------------- */
+ 
+-static status crb_wait_completion(nanos_tpm tpm, timestamp deadline)
++static int crb_wait_completion(nanos_tpm tpm, timestamp deadline)
+ {
+-    while (now() < deadline) {
++    while (tpm_now() < deadline) {
+         u32 sts = reg32(tpm, CRB_REG_CTRL_STS);
+         if (sts & CRB_CTRL_STS_ERROR)
+             return TPM_ERR_TRANSPORT;
+         u32 start = reg32(tpm, CRB_REG_CTRL_START);
+         if ((start & CRB_CTRL_START) == 0)
+             return TPM_ERR_OK;
+-        kernel_yield();
++        kern_pause();
+     }
+     return TPM_ERR_TIMEDOUT;
+ }
+ 
+ /* -------------------------------------------------------------------- */
+-/* Response length extraction — bounds-checked against caller capacity. */
++/* Response length extraction - bounds-checked against caller capacity.  */
+ /* -------------------------------------------------------------------- */
+ 
+-static status crb_extract_response_length(nanos_tpm tpm,
+-                                          bytes response_capacity,
+-                                          bytes *out_len)
++static int crb_extract_response_length(nanos_tpm tpm,
++                                       bytes response_capacity,
++                                       bytes *out_len)
+ {
+     /* TPM 2.0 response header layout:
+      *   [0..1] tag (u16 BE)
+-     *   [2..5] responseSize (u32 BE) — total including header
++     *   [2..5] responseSize (u32 BE) - total including header
+      *   [6..9] responseCode (u32 BE)
+      */
+     u8 hdr[TPM2_HEADER_SIZE];
+@@ -320,10 +399,10 @@ static status crb_extract_response_length(nanos_tpm tpm,
+ }
+ 
+ /* -------------------------------------------------------------------- */
+-/* Transmit (design doc §4.3).                                           */
++/* Transmit (design doc sec 4.3).                                        */
+ /* -------------------------------------------------------------------- */
+ 
+-status nanos_tpm_transmit(
++int nanos_tpm_transmit(
+     nanos_tpm tpm,
+     const void *command,
+     bytes command_length,
+@@ -350,23 +429,22 @@ status nanos_tpm_transmit(
+         tpm->state == TPM_STATE_SHUTDOWN)
+         return TPM_ERR_NO_DEVICE;
+ 
+-    /* Single-in-flight enforcement per §4.3. */
++    /* Single-in-flight enforcement per sec 4.3. */
+     if (!mutex_try_lock(tpm->command_lock))
+         return TPM_ERR_BUSY;
+ 
+-    status s;
++    int s;
+     tpm->state = TPM_STATE_BUSY;
+ 
+     /* Effective deadline is the tighter of (caller deadline,
+      * per-instance execution timeout). */
+-    timestamp effective_deadline =
+-        deadline_min(deadline, now() + tpm->timeouts.execution_ns);
++    timestamp exec_deadline = effective_deadline(deadline, tpm->timeouts.execution_ns);
+ 
+-    s = crb_acquire_locality(tpm, effective_deadline);
++    s = crb_acquire_locality(tpm, exec_deadline);
+     if (s != TPM_ERR_OK)
+         goto out;
+ 
+-    s = crb_wait_ready(tpm, effective_deadline);
++    s = crb_wait_ready(tpm, exec_deadline);
+     if (s != TPM_ERR_OK)
+         goto release_loc;
+ 
+@@ -379,7 +457,7 @@ status nanos_tpm_transmit(
+     set32(tpm, CRB_REG_CTRL_START, CRB_CTRL_START);
+     mmio_mb(tpm);
+ 
+-    s = crb_wait_completion(tpm, effective_deadline);
++    s = crb_wait_completion(tpm, exec_deadline);
+     if (s != TPM_ERR_OK)
+         goto release_loc;
+ 
+@@ -391,7 +469,7 @@ status nanos_tpm_transmit(
+     tpm->mmio_ops->read_bytes(tpm->mmio_ops->cookie,
+                               CRB_REG_RSP_LOW, response, *response_length);
+ 
+-    tpm->last_success = now();
++    tpm->last_success = tpm_now();
+ 
+ release_loc:
+     crb_release_locality(tpm);
+@@ -410,49 +488,49 @@ out:
+ }
+ 
+ /* -------------------------------------------------------------------- */
+-/* Recovery (design doc §4.5).                                           */
++/* Recovery (design doc sec 4.5).                                        */
+ /* -------------------------------------------------------------------- */
+ 
+-static status crb_cancel(nanos_tpm tpm)
++static int crb_cancel(nanos_tpm tpm)
+ {
+     set32(tpm, CRB_REG_CTRL_CANCEL, CRB_CTRL_CANCEL_YES);
+     mmio_mb(tpm);
+ 
+-    timestamp t_end = now() + tpm->timeouts.cancel_ns;
+-    while (now() < t_end) {
++    timestamp t_end = deadline_from_ns(tpm->timeouts.cancel_ns);
++    while (tpm_now() < t_end) {
+         u32 start = reg32(tpm, CRB_REG_CTRL_START);
+         if ((start & CRB_CTRL_START) == 0) {
+             set32(tpm, CRB_REG_CTRL_CANCEL, CRB_CTRL_CANCEL_NO);
+             mmio_mb(tpm);
+             return TPM_ERR_OK;
+         }
+-        kernel_yield();
++        kern_pause();
+     }
+     set32(tpm, CRB_REG_CTRL_CANCEL, CRB_CTRL_CANCEL_NO);
+     mmio_mb(tpm);
+     return TPM_ERR_TIMEDOUT;
+ }
+ 
+-status nanos_tpm_recover(nanos_tpm tpm)
++int nanos_tpm_recover(nanos_tpm tpm)
+ {
+     if (!tpm)
+         return TPM_ERR_INVAL;
+ 
+     mutex_lock(tpm->command_lock);
+ 
+-    timestamp end = now() + tpm->timeouts.recovery_ns;
+-    status s;
++    timestamp end = deadline_from_ns(tpm->timeouts.recovery_ns);
++    int s;
+ 
+-    /* Step 1 — Attempt CRB cancellation. */
++    /* Step 1 - Attempt CRB cancellation. */
+     s = crb_cancel(tpm);
+-    if (s != TPM_ERR_OK && now() >= end)
++    if (s != TPM_ERR_OK && tpm_now() >= end)
+         goto fail;
+ 
+-    /* Step 2 — Reset driver-local state. */
++    /* Step 2 - Reset driver-local state. */
+     tpm->locality      = 0;
+     tpm->last_error    = TPM_ERR_OK;
+ 
+-    /* Step 3 — Revalidate interface registers. */
++    /* Step 3 - Revalidate interface registers. */
+     if (!crb_interface_plausible(tpm))
+         goto fail;
+ 
+@@ -461,14 +539,14 @@ status nanos_tpm_recover(nanos_tpm tpm)
+     return TPM_ERR_OK;
+ 
+ fail:
+-    /* Step 4 — Mark unhealthy; further calls will be rejected. */
++    /* Step 4 - Mark unhealthy; further calls will be rejected. */
+     tpm->state      = TPM_STATE_FAILED;
+     tpm->last_error = TPM_ERR_UNHEALTHY;
+     mutex_unlock(tpm->command_lock);
+     return TPM_ERR_UNHEALTHY;
+ }
+ 
+-status nanos_tpm_reinitialize(nanos_tpm tpm)
++int nanos_tpm_reinitialize(nanos_tpm tpm)
+ {
+     if (!tpm)
+         return TPM_ERR_INVAL;
+@@ -476,7 +554,7 @@ status nanos_tpm_reinitialize(nanos_tpm tpm)
+     mutex_lock(tpm->command_lock);
+ 
+     /* Reset state; caller is responsible for evaluating deployment
+-     * policy before invoking this — see §4.5. */
++     * policy before invoking this - see sec 4.5. */
+     tpm->state      = TPM_STATE_UNINITIALIZED;
+     tpm->locality   = 0;
+     tpm->last_error = TPM_ERR_OK;
+@@ -494,10 +572,10 @@ status nanos_tpm_reinitialize(nanos_tpm tpm)
+ }
+ 
+ /* -------------------------------------------------------------------- */
+-/* Health snapshot (design doc §5.3).                                    */
++/* Health snapshot (design doc sec 5.3).                                 */
+ /* -------------------------------------------------------------------- */
+ 
+-status nanos_tpm_get_health(nanos_tpm tpm, nanos_tpm_health *out)
++int nanos_tpm_get_health(nanos_tpm tpm, nanos_tpm_health *out)
+ {
+     if (!tpm || !out)
+         return TPM_ERR_INVAL;
+@@ -512,12 +590,11 @@ status nanos_tpm_get_health(nanos_tpm tpm, nanos_tpm_health *out)
+ }
+ 
+ /* -------------------------------------------------------------------- */
+-/* Global default instance — used by the syscall shim in patch 0002.    */
+-/* Kernel init (integration commit) is expected to:                     */
+-/*   1. call nanos_tpm_discover(&tpm, NULL)                              */
+-/*   2. call nanos_tpm_set_default(tpm)                                  */
+-/* Failure to discover leaves the default at NULL, in which case the    */
+-/* syscall returns -ENOTSUP.                                             */
++/* Global default instance - used by the syscall shim in tpm_syscall.c.  */
++/* Kernel init calls init_tpm() below, which performs discovery and     */
++/* installs the resulting object as the default. Failure to discover   */
++/* leaves the default at NULL, in which case the syscall returns       */
++/* -ENOTSUP.                                                            */
+ /* -------------------------------------------------------------------- */
+ 
+ static nanos_tpm the_default_tpm = 0;
+@@ -532,6 +609,19 @@ void nanos_tpm_set_default(nanos_tpm tpm)
+     the_default_tpm = tpm;
+ }
+ 
++void init_tpm(kernel_heaps kh)
++{
++    (void)kh;   /* the driver reads through get_kernel_heaps() itself. */
++    nanos_tpm tpm = 0;
++    int s = nanos_tpm_discover(&tpm, 0);
++    if (s == TPM_ERR_OK) {
++        nanos_tpm_set_default(tpm);
++    }
++    /* No log: absence of a TPM is a supported deployment shape; the
++     * syscall layer returns -ENOTSUP and wasmos-platform-nanos maps
++     * that back to a probe-catalog-level unavailable signal. */
++}
++
+ /* -------------------------------------------------------------------- */
+ /* Real MMIO ops table (production).                                    */
+ /* -------------------------------------------------------------------- */
+diff --git a/kernel/tpm/tpm_crb.h b/src/tpm/tpm_crb.h
+similarity index 72%
+rename from kernel/tpm/tpm_crb.h
+rename to src/tpm/tpm_crb.h
+index 357492f1..1a9f9d60 100644
+--- a/kernel/tpm/tpm_crb.h
++++ b/src/tpm/tpm_crb.h
+@@ -1,27 +1,31 @@
+ /*
+- * WasmOS TPM 2.0 CRB transport driver — public interface
++ * WasmOS TPM 2.0 CRB transport driver - public interface
+  *
+- * INTENDED NANOS PATH: kernel/tpm/tpm_crb.h
+- * (adjust to match the target Nanos SHA's kernel layout).
++ * NANOS PATH: src/tpm/tpm_crb.h
+  *
+- * Companion design: docs/design/nanos-tpm-crb-transport.md §4 in the
++ * Companion design: docs/design/nanos-tpm-crb-transport.md sec 4 in the
+  * wasmos repository. This header exports the kernel-internal API that
+- * the Nanos syscall shim (see 0002-tpm-syscall-abi.patch) uses to
+- * submit TPM 2.0 commands from a userspace ELF (the WasmOS ELF).
++ * the Nanos syscall shim (tpm_syscall.c) uses to submit TPM 2.0 commands
++ * from a userspace ELF (the WasmOS ELF).
+  *
+  * This driver deliberately implements ONLY raw single-caller serialized
+- * transport. No key hierarchy, no session management, no policy — all
++ * transport. No key hierarchy, no session management, no policy - all
+  * of that lives above the kernel in the wasmos-security crate.
++ *
++ * Naming note: Nanos already uses the identifier `status` for a tuple
++ * (see src/runtime/status.h). Since this driver needs an integer error
++ * code type, the return values are plain `int` and use the TPM_ERR_*
++ * enumeration below.
+  */
+ 
+-#ifndef _KERNEL_TPM_TPM_CRB_H_
+-#define _KERNEL_TPM_TPM_CRB_H_
++/* Nanos headers use no include guards - each header is expected to be
++ * included exactly once, from a .c file that has already brought in
++ * <runtime.h> / <kernel.h>.  Do NOT #include <kernel.h> here. */
+ 
+-#include <kernel.h>
+-#include "tpm_crb_mmio.h"
++#include <tpm/tpm_crb_mmio.h>
+ 
+ /* -------------------------------------------------------------------- */
+-/* State machine (design doc §4.1)                                       */
++/* State machine (design doc sec 4.1)                                    */
+ /* -------------------------------------------------------------------- */
+ 
+ typedef enum {
+@@ -35,7 +39,7 @@ typedef enum {
+ } tpm_state;
+ 
+ /* -------------------------------------------------------------------- */
+-/* Interface identifiers (design doc §5.3)                               */
++/* Interface identifiers (design doc sec 5.3)                            */
+ /* -------------------------------------------------------------------- */
+ 
+ #define TPM_INTERFACE_UNKNOWN 0
+@@ -43,7 +47,7 @@ typedef enum {
+ #define TPM_INTERFACE_TIS     2  /* deferred to a future patch */
+ 
+ /* -------------------------------------------------------------------- */
+-/* Discovery-source enumeration (design doc §4.4)                        */
++/* Discovery-source enumeration (design doc sec 4.4)                     */
+ /* -------------------------------------------------------------------- */
+ 
+ typedef enum {
+@@ -55,12 +59,12 @@ typedef enum {
+ } tpm_discovery_source;
+ 
+ /* -------------------------------------------------------------------- */
+-/* Error classification (design doc §4.3, §5.2)                          */
++/* Error classification (design doc sec 4.3, 5.2)                        */
+ /*                                                                       */
+ /* These are DISTINCT from TPM response codes embedded in a TPM response */
+-/* body. A `status`/`long` from the driver reflects only the transport   */
+-/* outcome — TPM_RC_* codes live in the response buffer and are the      */
+-/* caller's responsibility to interpret.                                 */
++/* body. An `int` return from the driver reflects only the transport    */
++/* outcome - TPM_RC_* codes live in the response buffer and are the     */
++/* caller's responsibility to interpret.                                */
+ /* -------------------------------------------------------------------- */
+ 
+ #define TPM_ERR_OK              0
+@@ -73,7 +77,7 @@ typedef enum {
+ #define TPM_ERR_INTERNAL        7  /* driver-internal invariant violation */
+ 
+ /* -------------------------------------------------------------------- */
+-/* Per-instance timeout configuration (design doc §4.6)                  */
++/* Per-instance timeout configuration (design doc sec 4.6)               */
+ /*                                                                       */
+ /* All values are in nanoseconds. Defaults are conservative and MUST NOT */
+ /* be hard-coded from observed swtpm behaviour; real TPMs are materially */
+@@ -88,7 +92,7 @@ typedef struct nanos_tpm_timeouts {
+     u64 recovery_ns;    /* total time budget for the recovery flow */
+ } nanos_tpm_timeouts;
+ 
+-/* Conservative defaults — override via nanos_tpm_configure(). */
++/* Conservative defaults - override via nanos_tpm_configure(). */
+ #define NANOS_TPM_DEFAULT_LOCALITY_NS   ((u64)200  * 1000 * 1000) /* 200 ms */
+ #define NANOS_TPM_DEFAULT_READINESS_NS  ((u64)200  * 1000 * 1000)
+ #define NANOS_TPM_DEFAULT_EXECUTION_NS  ((u64)30ULL * 1000 * 1000 * 1000) /* 30 s */
+@@ -96,7 +100,7 @@ typedef struct nanos_tpm_timeouts {
+ #define NANOS_TPM_DEFAULT_RECOVERY_NS   ((u64)2ULL  * 1000 * 1000 * 1000) /* 2 s */
+ 
+ /* -------------------------------------------------------------------- */
+-/* Driver object (design doc §4.2)                                       */
++/* Driver object (design doc sec 4.2)                                    */
+ /* -------------------------------------------------------------------- */
+ 
+ typedef struct nanos_tpm {
+@@ -109,15 +113,15 @@ typedef struct nanos_tpm {
+     u32                 maximum_response_size;
+     mutex               command_lock;
+     timestamp           last_success;
+-    status              last_error;
++    int                 last_error;
+ 
+     /* Register-access seam so unit tests can inject fake MMIO.         */
+     const crb_mmio_ops *mmio_ops;
+ 
+-    /* Effective timeouts (design doc §4.6).                            */
++    /* Effective timeouts (design doc sec 4.6).                         */
+     nanos_tpm_timeouts  timeouts;
+ 
+-    /* Discovery provenance (design doc §4.4).                          */
++    /* Discovery provenance (design doc sec 4.4).                       */
+     tpm_discovery_source discovery_source;
+ } *nanos_tpm;
+ 
+@@ -126,7 +130,7 @@ typedef struct nanos_tpm {
+ /* -------------------------------------------------------------------- */
+ 
+ /*
+- * Discover a TPM interface using the ordered strategy in §4.4:
++ * Discover a TPM interface using the ordered strategy in sec 4.4:
+  *   1. ACPI TPM2 table
+  *   2. Platform-provided device description
+  *   3. Nanos boot manifest
+@@ -135,15 +139,15 @@ typedef struct nanos_tpm {
+  * Returns TPM_ERR_OK and populates *out on success; the driver object
+  * is owned by the kernel and must be freed via nanos_tpm_destroy().
+  *
+- * The `ops` argument is normally NULL — pass a fake ops table only
++ * The `ops` argument is normally NULL - pass a fake ops table only
+  * from unit tests.
+  */
+-status nanos_tpm_discover(nanos_tpm *out, const crb_mmio_ops *ops);
++int nanos_tpm_discover(nanos_tpm *out, const crb_mmio_ops *ops);
+ 
+ /*
+- * Override the per-instance timeout table (design doc §4.6).
++ * Override the per-instance timeout table (design doc sec 4.6).
+  */
+-status nanos_tpm_configure(nanos_tpm tpm, const nanos_tpm_timeouts *t);
++int nanos_tpm_configure(nanos_tpm tpm, const nanos_tpm_timeouts *t);
+ 
+ /*
+  * Release driver resources. Idempotent.
+@@ -151,12 +155,14 @@ status nanos_tpm_configure(nanos_tpm tpm, const nanos_tpm_timeouts *t);
+ void nanos_tpm_destroy(nanos_tpm tpm);
+ 
+ /* -------------------------------------------------------------------- */
+-/* Transport (design doc §4.3)                                           */
++/* Transport (design doc sec 4.3)                                        */
+ /* -------------------------------------------------------------------- */
+ 
+ /*
+  * Submit `command_length` bytes at `command`; block until a response
+- * is available or `deadline` (a monotonic timestamp) is exceeded.
++ * is available or `deadline` (a monotonic Nanos-format timestamp) is
++ * exceeded.  Pass a `deadline` of 0 to select the driver's per-instance
++ * default execution budget.
+  *
+  * On success returns TPM_ERR_OK and writes the response length via
+  * `*response_length`, which MUST be <= `response_capacity`.
+@@ -165,7 +171,7 @@ void nanos_tpm_destroy(nanos_tpm tpm);
+  * the caller's responsibility to interpret and is NOT a transport
+  * failure from this driver's perspective.
+  */
+-status nanos_tpm_transmit(
++int nanos_tpm_transmit(
+     nanos_tpm tpm,
+     const void *command,
+     bytes command_length,
+@@ -175,14 +181,14 @@ status nanos_tpm_transmit(
+     timestamp deadline);
+ 
+ /* -------------------------------------------------------------------- */
+-/* Health reporting (design doc §5.3)                                    */
++/* Health reporting (design doc sec 5.3)                                 */
+ /* -------------------------------------------------------------------- */
+ 
+ typedef struct nanos_tpm_health {
+     tpm_state state;
+     u32       interface_type;
+     timestamp last_success;
+-    status    last_error;
++    int       last_error;
+     u32       maximum_command_size;
+     u32       maximum_response_size;
+ } nanos_tpm_health;
+@@ -191,10 +197,10 @@ typedef struct nanos_tpm_health {
+  * Fill *out with a copy of the driver's health snapshot. Safe to call
+  * from any context; does not submit a TPM command.
+  */
+-status nanos_tpm_get_health(nanos_tpm tpm, nanos_tpm_health *out);
++int nanos_tpm_get_health(nanos_tpm tpm, nanos_tpm_health *out);
+ 
+ /* -------------------------------------------------------------------- */
+-/* Recovery (design doc §4.5)                                            */
++/* Recovery (design doc sec 4.5)                                         */
+ /* -------------------------------------------------------------------- */
+ 
+ /*
+@@ -208,17 +214,17 @@ status nanos_tpm_get_health(nanos_tpm tpm, nanos_tpm_health *out);
+  * Returns TPM_ERR_UNHEALTHY otherwise; the driver will reject further
+  * transmit calls until nanos_tpm_reinitialize() is called.
+  *
+- * This function MUST NOT reboot the unikernel — TPM failure is a
++ * This function MUST NOT reboot the unikernel - TPM failure is a
+  * policy decision that wasmos-* crates own.
+  */
+-status nanos_tpm_recover(nanos_tpm tpm);
++int nanos_tpm_recover(nanos_tpm tpm);
+ 
+ /*
+  * Explicit re-initialization after an unrecoverable failure. Callers
+  * (typically the wasmos-security probe) invoke this only after
+  * evaluating deployment policy.
+  */
+-status nanos_tpm_reinitialize(nanos_tpm tpm);
++int nanos_tpm_reinitialize(nanos_tpm tpm);
+ 
+ /* -------------------------------------------------------------------- */
+ /* Global accessor for the syscall shim                                  */
+@@ -227,4 +233,8 @@ status nanos_tpm_reinitialize(nanos_tpm tpm);
+ nanos_tpm nanos_tpm_default(void);
+ void nanos_tpm_set_default(nanos_tpm tpm);
+ 
+-#endif /* _KERNEL_TPM_TPM_CRB_H_ */
++/* -------------------------------------------------------------------- */
++/* Kernel init hook (called from platform detect_devices())              */
++/* -------------------------------------------------------------------- */
++
++void init_tpm(kernel_heaps kh);
+diff --git a/kernel/tpm/tpm_crb_mmio.h b/src/tpm/tpm_crb_mmio.h
+similarity index 92%
+rename from kernel/tpm/tpm_crb_mmio.h
+rename to src/tpm/tpm_crb_mmio.h
+index b2565c8d..930a6769 100644
+--- a/kernel/tpm/tpm_crb_mmio.h
++++ b/src/tpm/tpm_crb_mmio.h
+@@ -1,10 +1,10 @@
+ /*
+- * WasmOS TPM 2.0 CRB — MMIO register-access seam
++ * WasmOS TPM 2.0 CRB - MMIO register-access seam
+  *
+- * INTENDED NANOS PATH: kernel/tpm/tpm_crb_mmio.h
++ * NANOS PATH: src/tpm/tpm_crb_mmio.h
+  *
+- * Design doc §8.1: "The CRB register layer MUST be abstracted so tests
+- * can substitute a fake MMIO implementation — real hardware in unit
++ * Design doc sec 8.1: "The CRB register layer MUST be abstracted so tests
++ * can substitute a fake MMIO implementation - real hardware in unit
+  * tests is a non-starter."
+  *
+  * This header defines the abstract ops table. The production
+@@ -14,10 +14,9 @@
+  * unit test can assert on register-access sequences.
+  */
+ 
+-#ifndef _KERNEL_TPM_TPM_CRB_MMIO_H_
+-#define _KERNEL_TPM_TPM_CRB_MMIO_H_
+-
+-#include <kernel.h>
++/* Nanos headers use no include guards - each header is expected to be
++ * included exactly once from a .c file that has already pulled in
++ * <runtime.h> / <kernel.h>.  Do NOT #include <kernel.h> here. */
+ 
+ /* -------------------------------------------------------------------- */
+ /* CRB register offsets (TCG PC Client Platform TPM Profile — CRB       */
+@@ -121,5 +120,3 @@ typedef struct crb_mmio_ops {
+  * range that has already been mapped by the platform. Returns NULL on
+  * mapping failure. */
+ const crb_mmio_ops *crb_mmio_ops_real(void *virt_base, u64 length);
+-
+-#endif /* _KERNEL_TPM_TPM_CRB_MMIO_H_ */
+diff --git a/src/tpm/tpm_syscall.c b/src/tpm/tpm_syscall.c
+new file mode 100644
+index 00000000..db9f19a2
+--- /dev/null
++++ b/src/tpm/tpm_syscall.c
+@@ -0,0 +1,236 @@
++/*
++ * WasmOS TPM syscall ABI - implementation
++ *
++ * NANOS PATH: src/tpm/tpm_syscall.c
++ *
++ * Companion design: docs/design/nanos-tpm-crb-transport.md sec 5 in the
++ * wasmos repository.  The two functions here are thin argument-
++ * validation shims around the CRB driver in tpm_crb.c; they must
++ * NEVER call into the driver with user pointers or with sizes they
++ * have not themselves bounds-checked.
++ *
++ * Nanos integration notes:
++ *   - We use Nanos's canonical copy_from_user / copy_to_user helpers
++ *     (see src/unix/unix_internal.h) and validate_process_memory() for
++ *     range validation. The current process is obtained via `current->p`.
++ *   - Nanos syscall handlers are `sysreturn (u64,u64,u64,u64,u64,u64)`;
++ *     the second syscall takes only one user argument and pads with
++ *     unused slots so the dispatcher signature matches.
++ *   - Errno constants come from Nanos's per-arch errno.h (pulled in via
++ *     unix_internal.h). No local #define for TPM_SYS_* is needed.
++ */
++
++/* unix_internal.h itself pulls in <kernel.h> (and hence <runtime.h>);
++ * including <kernel.h> a second time here would re-enter the header
++ * without guards and confuse forward declarations. */
++#include <unix_internal.h>
++#include <tpm/tpm_crb.h>
++#include <tpm/tpm_syscall.h>
++
++/* Upper bound on a single command / response transfer accepted at the
++ * syscall boundary.  This mirrors the driver's TPM_MAX_REASONABLE_BUFFER
++ * (see tpm_crb.c) - kept here so the syscall can reject clearly-bogus
++ * requests without ever touching the mutex. */
++#define TPM_SYS_MAX_TRANSFER_BYTES (128u * 1024u)
++
++static inline void secure_zero(void *p, u64 n)
++{
++    volatile u8 *b = (volatile u8 *)p;
++    while (n--)
++        *b++ = 0;
++}
++
++static inline heap tpm_sys_heap(void)
++{
++    return heap_locked(get_kernel_heaps());
++}
++
++/* -------------------------------------------------------------------- */
++/* Error mapping (design doc sec 5.2).                                   */
++/* -------------------------------------------------------------------- */
++
++static sysreturn map_driver_error(int s)
++{
++    switch (s) {
++    case TPM_ERR_OK:         return 0;
++    case TPM_ERR_INVAL:      return -EINVAL;
++    case TPM_ERR_NO_DEVICE:  return -EOPNOTSUPP;
++    case TPM_ERR_TIMEDOUT:   return -ETIMEDOUT;
++    case TPM_ERR_TRANSPORT:  return -EIO;
++    case TPM_ERR_BUSY:       return -EAGAIN;
++    case TPM_ERR_UNHEALTHY:  return -EIO;
++    default:                 return -EIO;
++    }
++}
++
++/* -------------------------------------------------------------------- */
++/* nanos_sys_tpm_command                                                 */
++/* -------------------------------------------------------------------- */
++
++sysreturn nanos_sys_tpm_command(u64 user_command,
++                                u64 command_length,
++                                u64 user_response,
++                                u64 response_capacity,
++                                u64 user_response_length,
++                                u64 timeout_ns)
++{
++    /* Argument validation happens BEFORE any allocation - cheap
++     * rejection of obviously-malformed calls. */
++    if (!user_command || !user_response || !user_response_length)
++        return -EINVAL;
++    if (command_length == 0 || command_length > TPM_SYS_MAX_TRANSFER_BYTES)
++        return -EINVAL;
++    if (response_capacity == 0 || response_capacity > TPM_SYS_MAX_TRANSFER_BYTES)
++        return -EINVAL;
++
++    process p = current->p;
++    if (!validate_process_memory(p, pointer_from_u64(user_command),
++                                 command_length, false) ||
++        !validate_process_memory(p, pointer_from_u64(user_response),
++                                 response_capacity, true) ||
++        !validate_process_memory(p, pointer_from_u64(user_response_length),
++                                 sizeof(u64), true))
++        return -EFAULT;
++
++    nanos_tpm tpm = nanos_tpm_default();
++    if (!tpm)
++        return -EOPNOTSUPP;
++
++    /* Kernel-owned scratch buffers.  We copy in-and-out rather than
++     * letting the driver touch user memory directly - this keeps the
++     * MMIO layer trivially reviewable and defends against TOCTOU
++     * concurrent-modification of user buffers during a transmit. */
++    heap h = tpm_sys_heap();
++    void *kcmd = allocate(h, command_length);
++    if (kcmd == INVALID_ADDRESS)
++        return -EIO;
++    void *krsp = allocate(h, response_capacity);
++    if (krsp == INVALID_ADDRESS) {
++        deallocate(h, kcmd, command_length);
++        return -EIO;
++    }
++
++    sysreturn ret;
++    int s;
++
++    if (!copy_from_user(pointer_from_u64(user_command), kcmd, command_length)) {
++        ret = -EFAULT;
++        goto out;
++    }
++
++    /* Deadline: 0 means "use the driver's per-instance default".
++     * A non-zero value is treated as a nanosecond budget from now;
++     * the driver converts to a Nanos-format timestamp internally. */
++    timestamp deadline;
++    if (timeout_ns == 0)
++        deadline = 0;
++    else
++        deadline = now(CLOCK_ID_MONOTONIC_RAW) + nanoseconds(timeout_ns);
++
++    bytes actual_len = 0;
++    s = nanos_tpm_transmit(tpm,
++                           kcmd, (bytes)command_length,
++                           krsp, (bytes)response_capacity,
++                           &actual_len,
++                           deadline);
++
++    if (s != TPM_ERR_OK) {
++        ret = map_driver_error(s);
++        goto out;
++    }
++
++    /* Copy response length and body back to userspace. */
++    u64 ulen = (u64)actual_len;
++    if (!copy_to_user(pointer_from_u64(user_response_length), &ulen, sizeof(ulen))) {
++        ret = -EFAULT;
++        goto out;
++    }
++    if (!copy_to_user(pointer_from_u64(user_response), krsp, actual_len)) {
++        ret = -EFAULT;
++        goto out;
++    }
++
++    ret = 0;
++
++out:
++    /* Design doc sec 4.3: "Clear temporary buffers after use when they
++     * may contain sensitive values."  Command may include auth
++     * secrets; response may include sealed-blob plaintext. */
++    secure_zero(kcmd, command_length);
++    secure_zero(krsp, response_capacity);
++    deallocate(h, kcmd, command_length);
++    deallocate(h, krsp, response_capacity);
++    return ret;
++}
++
++/* -------------------------------------------------------------------- */
++/* nanos_sys_tpm_status                                                  */
++/* -------------------------------------------------------------------- */
++
++sysreturn nanos_sys_tpm_status(u64 user_out,
++                               u64 arg1, u64 arg2, u64 arg3,
++                               u64 arg4, u64 arg5)
++{
++    (void)arg1; (void)arg2; (void)arg3; (void)arg4; (void)arg5;
++
++    if (!user_out)
++        return -EINVAL;
++
++    process p = current->p;
++    if (!validate_process_memory(p, pointer_from_u64(user_out),
++                                 sizeof(struct nanos_tpm_status_abi), true))
++        return -EFAULT;
++
++    struct nanos_tpm_status_abi snap;
++    secure_zero(&snap, sizeof(snap));
++
++    nanos_tpm tpm = nanos_tpm_default();
++    if (!tpm) {
++        /* Report an uninitialized-looking snapshot rather than -EOPNOTSUPP
++         * so wasmos-platform-nanos can distinguish "kernel doesn't
++         * know about TPM" from "TPM present but not ready".  Callers
++         * that need the distinction check .state against the enum. */
++        snap.state          = TPM_STATE_UNINITIALIZED;
++        snap.interface_type = TPM_INTERFACE_UNKNOWN;
++        if (!copy_to_user(pointer_from_u64(user_out), &snap, sizeof(snap)))
++            return -EFAULT;
++        return 0;
++    }
++
++    nanos_tpm_health h;
++    int s = nanos_tpm_get_health(tpm, &h);
++    if (s != TPM_ERR_OK)
++        return map_driver_error(s);
++
++    snap.state             = (u32)h.state;
++    snap.interface_type    = h.interface_type;
++    snap.last_success_ns   = nsec_from_timestamp(h.last_success);
++    snap.last_error_class  = (u32)h.last_error;
++    snap.max_command_size  = h.maximum_command_size;
++    snap.max_response_size = h.maximum_response_size;
++    /* discovery_source is not part of the health snapshot; read it
++     * directly from the tpm object (single-word read, no race that
++     * matters for a self-reporting probe). */
++    snap.discovery_source  = (u32)tpm->discovery_source;
++
++    if (!copy_to_user(pointer_from_u64(user_out), &snap, sizeof(snap)))
++        return -EFAULT;
++    return 0;
++}
++
++/* -------------------------------------------------------------------- */
++/* Syscall registration.                                                 */
++/*                                                                       */
++/* Called from register_other_syscalls() in src/unix/unix.c. Uses the    */
++/* raw _register_syscall() to avoid depending on the register_syscall()  */
++/* convenience macro (which pastes SYS_ prefixes and would collide with  */
++/* the unfamiliar identifier under some code paths).                     */
++/* -------------------------------------------------------------------- */
++
++void register_tpm_syscalls(struct syscall *map)
++{
++    _register_syscall(map, SYS_nanos_tpm_command,
++                      (sysreturn (*)())nanos_sys_tpm_command);
++    _register_syscall(map, SYS_nanos_tpm_status,
++                      (sysreturn (*)())nanos_sys_tpm_status);
++}
+diff --git a/src/tpm/tpm_syscall.h b/src/tpm/tpm_syscall.h
+new file mode 100644
+index 00000000..9a09ab2c
+--- /dev/null
++++ b/src/tpm/tpm_syscall.h
+@@ -0,0 +1,92 @@
++/*
++ * WasmOS TPM syscall ABI - public header
++ *
++ * NANOS PATH: src/tpm/tpm_syscall.h
++ *
++ * Companion design: docs/design/nanos-tpm-crb-transport.md sec 5 in the
++ * wasmos repository.
++ *
++ * User-space ABI: keep this file BINARY-STABLE across kernel updates.
++ * Adding fields to nanos_tpm_status_abi requires bumping
++ * NANOS_TPM_STATUS_ABI_VERSION.
++ *
++ * The syscall handlers use Nanos's standard six-u64-argument dispatch
++ * signature (see src/unix/syscall.c), so both functions unpack their
++ * user-space arguments from the raw register values that the platform
++ * syscall stub passes in. `current->p` supplies the calling process.
++ */
++
++/* Nanos headers use no include guards - each header is expected to be
++ * included exactly once from a .c file that has already pulled in
++ * <runtime.h> / <kernel.h> / <unix_internal.h>.  Do NOT #include those
++ * here. `struct syscall`, `process`, and `sysreturn` come from
++ * <unix_internal.h>. */
++
++/* Not part of the syscall payload; wasmos-platform-nanos checks this
++ * at load time to detect a kernel/userspace mismatch.  Consult via a
++ * dedicated auxv-shaped mechanism (out of scope for this driver). */
++#define NANOS_TPM_STATUS_ABI_VERSION 1
++
++/*
++ * User-visible mirror of nanos_tpm_health.
++ *
++ * NOTE: this MUST NOT include kernel-internal types such as `int`
++ * or `timestamp` directly - encode everything as fixed-width integers
++ * so the layout is stable across Nanos revisions.
++ */
++struct nanos_tpm_status_abi {
++    u32 state;                /* matches tpm_state enum in tpm_crb.h */
++    u32 interface_type;       /* 1 = CRB, 2 = TIS (reserved) */
++    u64 last_success_ns;      /* monotonic timestamp, 0 if never */
++    u32 last_error_class;     /* matches TPM_ERR_* in tpm_crb.h */
++    u32 max_command_size;
++    u32 max_response_size;
++    u32 discovery_source;     /* matches tpm_discovery_source enum */
++    u32 _reserved;            /* keep the struct 8-byte-aligned */
++};
++
++/*
++ * Syscall entry points, using the standard Nanos syscall signature.
++ * The dispatcher (src/unix/syscall.c syscall_handler) invokes these
++ * with the raw register-loaded u64 values from the trap frame.
++ *
++ * nanos_sys_tpm_command args (user-visible):
++ *   arg0 = const void *user_command
++ *   arg1 = u64 command_length
++ *   arg2 = void *user_response
++ *   arg3 = u64 response_capacity
++ *   arg4 = u64 *user_response_length
++ *   arg5 = u64 timeout_ns  (0 => driver's per-instance default)
++ *
++ * Returns:
++ *   0           on success; *user_response_length populated
++ *   -EINVAL     malformed buffers or oversized transfer
++ *   -ENOTSUP    TPM not initialized on this kernel
++ *   -ETIMEDOUT  deadline exceeded
++ *   -EIO        transport / hardware failure
++ *   -EAGAIN     driver-busy (single-in-flight rejection)
++ *   -EFAULT     a user pointer was not addressable
++ *
++ * nanos_sys_tpm_status args (user-visible):
++ *   arg0 = struct nanos_tpm_status_abi *user_out
++ *
++ * Returns:
++ *   0        on success; *user_out populated with the driver snapshot
++ *   -EINVAL  user_out was NULL
++ *   -EFAULT  user_out is not addressable
++ */
++sysreturn nanos_sys_tpm_command(u64 user_command,
++                                u64 command_length,
++                                u64 user_response,
++                                u64 response_capacity,
++                                u64 user_response_length,
++                                u64 timeout_ns);
++
++sysreturn nanos_sys_tpm_status(u64 user_out,
++                               u64 arg1, u64 arg2, u64 arg3,
++                               u64 arg4, u64 arg5);
++
++/* Registration hook - called from register_other_syscalls() in
++ * src/unix/unix.c. Registers the two new syscall handlers in the
++ * given syscall dispatch table. */
++void register_tpm_syscalls(struct syscall *map);
+diff --git a/src/unix/unix.c b/src/unix/unix.c
+index a00a6185..52c61024 100644
+--- a/src/unix/unix.c
++++ b/src/unix/unix.c
+@@ -5,6 +5,10 @@
+ #include <drivers/console.h>
+ #include <ltrace.h>
+ 
++#ifdef __x86_64__
++#include <tpm/tpm_syscall.h>
++#endif
++
+ //#define PF_DEBUG
+ #ifdef PF_DEBUG
+ #define pf_debug(x, ...) do {tprintf(sym(fault), 0, ss("tid %02d " x "\n"), \
+@@ -718,6 +722,11 @@ process init_unix(kernel_heaps kh, tuple root, filesystem fs)
+     register_clock_syscalls(linux_syscalls);
+     register_timer_syscalls(linux_syscalls);
+     register_other_syscalls(linux_syscalls);
++#ifdef __x86_64__
++    /* WasmOS-on-Nanos: TPM 2.0 CRB syscalls (design doc sec 5). Only
++     * built for x86_64/pc where the CRB driver is wired in. */
++    register_tpm_syscalls(linux_syscalls);
++#endif
+ 
+     tuple coredumplimit = get(root, sym(coredumplimit));
+     if (coredumplimit && is_string(coredumplimit)) {
+diff --git a/src/x86_64/unix_syscalls.h b/src/x86_64/unix_syscalls.h
+index 6dfb4b4a..06116163 100644
+--- a/src/x86_64/unix_syscalls.h
++++ b/src/x86_64/unix_syscalls.h
+@@ -336,4 +336,15 @@
+ #define SYS_io_uring_register			427
+ #define SYS_clone3				435
+ 
+-#define SYS_MAX 451
++/* WasmOS-on-Nanos: TPM 2.0 CRB syscalls (design doc sec 5).
++ *
++ * Numbers are chosen well above the current Linux top-of-table and
++ * above SYS_MAX so they cannot collide with a future Linux syscall
++ * that Nanos might adopt. The wasmos-side ABI is defined in
++ * src/tpm/tpm_syscall.h; both handlers live in src/tpm/tpm_syscall.c
++ * and are registered by register_tpm_syscalls() in that file.
++ */
++#define SYS_nanos_tpm_command			500
++#define SYS_nanos_tpm_status			501
++
++#define SYS_MAX 502
+-- 
+2.55.0
+
