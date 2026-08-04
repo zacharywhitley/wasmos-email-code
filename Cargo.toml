@@ -11,13 +11,6 @@ exclude = [
     # wit-bindgen expansion that only makes sense on wasm-guest ABIs.
     # Same isolation pattern as tests/e2e-wasm32/guest/.
     "crates/wasmos-audit-provider",
-    # Isolated workspace root — the wasmos-secure-log-admin crate is a
-    # wasm32-wasip2 cdylib satisfying `wasmos:secure-log@0.1.0/admin-provider`
-    # (ADR-0020 shape baseline). Its own `[workspace]` block plus this
-    # exclude keep the top-level native walk from tripping over a
-    # wit-bindgen expansion that only makes sense on wasm-guest ABIs.
-    # Same isolation pattern as `wasmos-audit-provider` (write path).
-    "crates/wasmos-secure-log-admin",
     # Isolated workspace root — the wasmos-chronos-admin-client crate
     # is a native rlib wrapping `wasmtime::component::bindgen!` for
     # ADR-0015 §Rollout S3b. Its own `[workspace]` block plus this
