@@ -1,0 +1,23 @@
+{
+  "name": "@wasmos-examples/counter-multi-tab",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Two INDEPENDENT browser tabs bound to the same D-006 instance-name share counter state. Each tab boots its own runtime-guest + capsule; the tabs stay in step via a Phase-1 SSE bridge in the Vite dev server that fans user commands from tab A to tab B (and vice versa). See ./README.md for why the bridge exists and where it goes when the capsule moves out-of-tab.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/dom-patcher": "workspace:*",
+    "@wasmos/elena": "workspace:*",
+    "@wasmos/sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

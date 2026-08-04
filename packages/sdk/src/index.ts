@@ -22,6 +22,16 @@ export { WasmOSError } from "./errors.js";
 export { createProjection } from "./projection.js";
 export type { Projection } from "./projection.js";
 
+// D-006 cross-tab clause (Phase-1 stand-in): bridge two tabs' local
+// capsules by broadcasting user commands via an SSE relay. See
+// `cross-tab.ts` for the rationale — long-term this goes away when
+// the capsule lives out-of-tab.
+export { bridgeSessionAcrossTabs } from "./cross-tab.js";
+export type {
+  CrossTabBridge,
+  CrossTabBridgeOptions,
+} from "./cross-tab.js";
+
 // Low-level surface for non-reactive-view WIT interfaces. Example:
 // `bootAndLoad({ ..., interfaceName: "wasmos:terminal/terminal@0.1.0" })`
 // returns a LiveInstance the caller drives via callTopLevel /

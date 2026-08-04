@@ -116,6 +116,15 @@ example-counter-svelte: build-counter
 example-counter-multi-view: build-counter
     cd examples/counter-multi-view && pnpm start
 
+# Multi-TAB shared-instance demo — two INDEPENDENT tabs sharing a
+# counter via the D-006 instance-name + a Phase-1 SSE relay in the
+# dev server that fans commands between tabs' tab-local capsules.
+# Dev server on 5190. See examples/counter-multi-tab/README.md for
+# why the bridge exists (and where it goes when the capsule moves
+# out-of-tab).
+example-counter-multi-tab: build-counter
+    cd examples/counter-multi-tab && pnpm start
+
 # Angular version of the counter demo — dev server on 5186.
 example-counter-angular: build-counter
     cd examples/counter-angular && pnpm start

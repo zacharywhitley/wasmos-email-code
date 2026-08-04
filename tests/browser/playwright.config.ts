@@ -25,6 +25,7 @@ const COUNTER_ANGULAR_DIR = resolve(HERE, "..", "..", "examples", "counter-angul
 const COUNTER_HTMX_DIR = resolve(HERE, "..", "..", "examples", "counter-htmx");
 const CONTINUITY_BROWSER_DIR = resolve(HERE, "..", "..", "examples", "continuity-browser");
 const COUNTER_ELENA_DIR = resolve(HERE, "..", "..", "examples", "counter-elena");
+const COUNTER_MULTI_TAB_DIR = resolve(HERE, "..", "..", "examples", "counter-multi-tab");
 
 export default defineConfig({
     testDir: HERE,
@@ -126,6 +127,14 @@ export default defineConfig({
         {
             command: `pnpm --dir ${COUNTER_ELENA_DIR} start`,
             url: "http://127.0.0.1:5189",
+            reuseExistingServer: !process.env["CI"],
+            timeout: 120_000,
+            stdout: "pipe",
+            stderr: "pipe",
+        },
+        {
+            command: `pnpm --dir ${COUNTER_MULTI_TAB_DIR} start`,
+            url: "http://127.0.0.1:5190",
             reuseExistingServer: !process.env["CI"],
             timeout: 120_000,
             stdout: "pipe",
