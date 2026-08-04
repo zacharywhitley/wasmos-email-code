@@ -1,0 +1,62 @@
+[package]
+name = "wasmos-nanos-node"
+version = "0.1.0"
+edition = "2021"
+description = "Phase N1 of ADR-0019 — WasmOS as a Nanos unikernel application. Small Rust bin that Nanos loads as the sole application ELF; wraps wasmos-delivery-boot's provision-mode pipeline against a Nanos-flavoured platform adapter, resolves a manifest end-to-end via the delivery layer, and emits a JSON boot summary on the Nanos console. TPM support belongs to Phase N3 (crates/wasmos-platform-nanos) — deliberately absent here."
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "wasmos-nanos-node"
+path = "src/main.rs"
+
+[lib]
+name = "wasmos_nanos_node"
+path = "src/lib.rs"
+
+[dependencies]
+# The delivery-layer pipeline. Composes wasmos-artifact-cache +
+# wasmos-artifact-cache-http + wasmos-manifest-codec +
+# wasmos-artifact-resolver + wasmos-snapshot-cache — we reuse that
+# composition verbatim (per ADR-0019 core invariant "the delivery
+# layer runs on Nanos unchanged").
+wasmos-delivery-boot = { path = "../wasmos-delivery-boot" }
+# The Phase 11 RuntimeProvider trait ADR-0019 extends. Kept as a
+# dep even though this scaffold only calls `inspect()` on an
+# AdoptOnlyRuntimeProvider (the actual engine handoff lands when
+# instantiation is wired past resolve). The Wasmtime feature stays
+# off by default so the scaffold cargo-check does not pull the
+# wasmtime crate; downstream N1 completions turn it on via the
+# `wasmtime-engine` feature below.
+wasmos-runtime-provider = { path = "../wasmos-runtime-provider" }
+# `RuntimeSnapshot::new` takes a `BootstrapCapabilities` — even the
+# scaffold's placeholder AdoptOnlyRuntimeProvider needs the type.
+wasmos-machine = { path = "../wasmos-machine" }
+serde_json = "1"
+hex = "0.4"
+thiserror = "2"
+
+[dev-dependencies]
+# End-to-end mock-source resolve test lives in src/run.rs — it builds
+# a signed manifest, exercises the delivery-layer pipeline through the
+# ManifestFetcher trait, and asserts the pipeline reaches resolve.
+ed25519-dalek = "2"
+wasmos-artifact-cache = { path = "../wasmos-artifact-cache" }
+wasmos-manifest-codec = { path = "../wasmos-manifest-codec" }
+tempfile = "3"
+
+[features]
+default = []
+# When enabled, the node builds against the WasmtimeRuntimeProvider
+# variant of wasmos-runtime-provider. Off by default because
+# wasmtime's default feature set is a large dep — turning this on
+# adds ~10 min to a from-scratch build on hosts that don't already
+# have wasmtime in target/. Phase N1's exit criterion (image boots
+# under QEMU + resolves + instantiates) requires this to be on for
+# the final image build; the scaffold flow (`cargo check -p
+# wasmos-nanos-node`) does not.
+wasmtime-engine = ["wasmos-runtime-provider/wasmtime"]
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"

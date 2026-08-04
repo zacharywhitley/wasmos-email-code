@@ -1,0 +1,34 @@
+//! `wasmos-nanos-node` (library) — the pieces the `wasmos-nanos-node`
+//! bin composes, factored out so both the bin and its tests exercise
+//! the same code paths.
+//!
+//! Phase N1 of ADR-0019. See `crates/wasmos-nanos-node/README.md` for
+//! operator-facing docs and `docs/adr/0019-wasmos-on-nanos.md` for the
+//! architectural context.
+//!
+//! ## What lives here
+//!
+//! - [`config`]: env-var parsing into a [`config::NodeConfig`], the
+//!   Nanos-flavoured counterpart to `wasmos-delivery-boot`'s CLI
+//!   argv parser.
+//! - [`platform`]: Nanos-specific defaults (default paths, JSON
+//!   summary formatting for the console) and the placeholder Phase 11
+//!   [`RuntimeProvider`] the node selects at boot.
+//! - [`run`]: the top-level `boot_node` entry point that drives the
+//!   delivery-layer pipeline, calling `wasmos_delivery_boot::run_boot`
+//!   under the hood.
+//!
+//! The bin (`src/main.rs`) is a thin wrapper: read env, call
+//! `run::boot_node`, print JSON, translate errors into exit codes
+//! matching wasmos-delivery-boot (0 ok, 1 expected error, 2
+//! unexpected).
+//!
+//! [`RuntimeProvider`]: wasmos_runtime_provider::RuntimeProvider
+
+#![warn(clippy::pedantic)]
+#![allow(clippy::module_name_repetitions)]
+#![allow(clippy::doc_markdown)]
+
+pub mod config;
+pub mod platform;
+pub mod run;
