@@ -19,7 +19,7 @@ importers:
     devDependencies:
       vite:
         specifier: ^6.4.3
-        version: 6.4.3(@types/node@22.20.1)
+        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)
 
   examples/counter:
     dependencies:
