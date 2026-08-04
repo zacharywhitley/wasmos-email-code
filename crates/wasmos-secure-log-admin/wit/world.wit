@@ -1,0 +1,33 @@
+// Local wrapper world for the `wasmos-secure-log-admin` cdylib.
+//
+// The upstream contract world is `wasmos:secure-log@0.1.0/admin-provider`
+// (declared in `wit/deps/wasmos-secure-log/control.wit` — vendored from
+// the top-level workspace `wit/deps/`). It:
+//
+//   - imports `secure-log:log/{log, encoder, checkpoint}@0.1.0`
+//     (the substrate whose Rust reference impl lives in
+//     `~/git/secure-log/crates/secure-log/`)
+//   - exports `wasmos:secure-log/{types, control}@0.1.0`
+//
+// This wrapper `include`s that world verbatim. No additional imports
+// or exports today — the ADR-0020 shape-baseline landing is intentionally
+// a straight pass-through (see the `src/lib.rs` crate rustdoc for the
+// "no policy layer" contract). When the follow-up ADR-0021
+// capability-authority landing lands, this file grows an extra import
+// (e.g. `import wasmos:host/capability-authority@0.1.0`) and the impl
+// gains a gate at the front of each control-op — the composed graph
+// otherwise stays byte-compatible.
+//
+// The `include` keeps the interface paths (`wasmos:secure-log/types`,
+// `wasmos:secure-log/control`, `secure-log:log/log`, ...) intact — the
+// emitted bindings satisfy the upstream `admin-provider` world verbatim
+// and a downstream `wac plug` can substitute the produced component
+// wherever the upstream world is expected.
+//
+// Same shape `crates/wasmos-audit-provider/wit/world.wit` uses to wrap
+// the `wasmos:audit@0.1.0/provider` world.
+package wasmos:secure-log-admin-impl@0.1.0;
+
+world admin-provider-impl {
+    include wasmos:secure-log/admin-provider@0.1.0;
+}

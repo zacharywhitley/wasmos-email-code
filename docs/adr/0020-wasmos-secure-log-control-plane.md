@@ -219,18 +219,27 @@ consumers.
 ### What this ADR does NOT decide
 
 - **Provider component implementation.** `world admin-provider` is a shape,
-  not a build. The `wasmos-secure-log-admin` `.wasm` that satisfies it does
-  not yet exist; it will compose `secure-log:log/{log, encoder, checkpoint}`
-  underneath and apply the wasmos policy layer (tenant binding, capability
-  grant scoping) before forwarding to the primitive. Deferred to a
-  follow-up landing; in the interim, `wasmosctl audit ...` defaults to a
-  native backend (see `crates/wasmosctl/src/native_backend.rs`) that reads
-  the same sqlite store directly — no capability enforcement, but the
-  same subcommand surface, so operator tooling and rescue paths work
-  today. Passing `--provider <path.wasm>` opts into the composed-provider
-  path once that component ships; passing a path that cannot be loaded
-  surfaces a clean `AuditError::ProviderMissing` error with an ADR-0020
-  pointer.
+  not a build. **Shape baseline landed** at
+  `crates/wasmos-secure-log-admin/` (this landing) — a wasm32-wasip2 cdylib
+  that composes `secure-log:log/{log, encoder, checkpoint}` underneath and
+  exposes `wasmos:secure-log/{types, control}` on top. **No policy layer
+  today** — every op is a direct pass-through to the substrate; capability
+  enforcement / tenant scoping / `control-error::not-authorized` fabrication
+  are deferred to a follow-up commit (proposed ADR-0021 for a
+  `wasmos:host/capability-authority` sibling interface the provider would
+  import). Functionally equivalent to `wasmosctl`'s native backend today,
+  but via the composed-wasm sandbox path — the point of the shape-baseline
+  landing is that composition itself is a supply-chain boundary and gives
+  the future policy layer a fixed seam to slot into. See
+  `crates/wasmos-secure-log-admin/src/lib.rs` crate rustdoc for the extended
+  trust posture, and `tests/e2e-wasmosctl-composed/` for the e2e smoke that
+  drives the composed provider through `wasmosctl::AuditClient`.
+  `wasmosctl audit ...` still defaults to the native backend today; passing
+  `--provider <path.wasm>` opts into the composed-wasm path against a `wac
+  plug`-composed graph of this crate + a real `secure-log:log` runtime
+  component (recipe in `crates/wasmos-secure-log-admin/README.md`). Passing
+  a path that cannot be loaded surfaces a clean
+  `AuditError::ProviderMissing` error with an ADR-0020 pointer.
 - **AEAD-encrypted read path.** `secure-log:log` supports
   `append_encrypted` under a master KEK; the wasmos control surface does
   not expose a `read-entry-decrypted` symmetric op in v0.1. Adding one is a
@@ -359,11 +368,23 @@ Verification:
 
 Follow-up (landed separately, unblocked by this ADR):
 
-- **`wasmos-secure-log-admin` provider component.** Composes
-  `secure-log:log/{log, encoder, checkpoint}` underneath, applies the
-  wasmos policy layer (tenant binding, capability grant scoping), exports
-  `wasmos:secure-log/{types, control}`. Once landed, an operator drops the
-  built `.wasm` at `--provider` and every CLI subcommand goes live.
+- **`wasmos-secure-log-admin` provider component.** SHAPE BASELINE
+  landed at `crates/wasmos-secure-log-admin/` (own commit on the
+  `s7/secure-log-admin-provider` branch). Composes
+  `secure-log:log/{log, encoder, checkpoint}` underneath, exports
+  `wasmos:secure-log/{types, control}` on top; every op is a direct
+  pass-through to the substrate (NO policy layer today — see the crate
+  rustdoc for the trust posture). The composed `.wasm` is what
+  `wasmosctl audit --provider <path.wasm>` loads today; the smoke at
+  `tests/e2e-wasmosctl-composed/` drives it through
+  `wasmosctl::AuditClient` end-to-end.
+- **Policy-layer follow-up (proposed ADR-0021).** The
+  `wasmos:host/capability-authority` sibling WIT interface the provider
+  would import to gate each control-op. The wrapper world at
+  `crates/wasmos-secure-log-admin/wit/world.wit` grows one extra `import`
+  line; `src/lib.rs` grows a `check_grant(...)` gate at the front of each
+  op; the composed graph stays byte-compatible modulo the new import.
+  Downstream CLI + client callers see no change.
 - **Audit-review guest component** (optional). A wasm-guest that binds
   against `admin-client` and presents a projection of sealed records as a
   wasmos SQL surface, so `SELECT * FROM "wasmos.audit.streams.*"` becomes
