@@ -126,24 +126,23 @@ export class ViewConnectionImpl implements ViewConnection {
   /**
    * Stream of patch-sets from the guest.
    *
-   * TODO(phase2): returns an empty AsyncIterable. Wiring the real
-   * wire stream requires, in order:
+   * Path B (per D-003) is landed end-to-end: wasm-cm's value-frame
+   * codec has TAG_STREAM/TAG_FUTURE arms and a memfull walker in
+   * `stream.write`; the runtime-guest exposes `wasmcm_stream_read`
+   * and `wasmcm_stream_is_closed` primitives that
+   * `LiveInstance.streamRead`/`streamIsClosed` wrap. This method
+   * calls the WIT `subscribe-patches` once to obtain a stream
+   * handle, then polls the primitives and yields typed PatchSets.
    *
-   * 1. Add TAG_STREAM/TAG_FUTURE arms to the wasm-cm value-frame
-   *    codec at `wasmcm-runtime-guest/src/codec.rs` (currently tops
-   *    out at TAG_BORROW=22), extending ComponentValue with
-   *    Stream(handle) / Future(handle) variants, plus matching
-   *    encode/decode.
-   * 2. Mirror TAG_STREAM/TAG_FUTURE in the browser-side codec at
-   *    `packages/sdk/src/codec.ts`.
-   * 3. Expose a runtime-guest stream-read canon op that the browser
-   *    driver can drive from JS — pulling PatchSet-typed frames off
-   *    the guest's writer handle and delivering them into the
-   *    AsyncIterator returned here.
+   * Framework adapters shouldn't consume this directly — @wasmos/sdk's
+   * `Projection<T>` (D-004) is the shared abstraction that owns the
+   * stream-to-state transform, and @wasmos/elena's `startPump` folds
+   * this stream + a `DomPatcher` onto that projection. React / Vue /
+   * Svelte / Elena adapters all go through those layers.
    *
-   * The counter example bridges by re-snapshotting after each
-   * `command`; @wasmos/elena's WasmOSView mixin will pick up patches
-   * automatically once this iterator produces them.
+   * Poll cadence: 4ms starting delay, doubling to 128ms on empty
+   * reads; resets on any non-empty read. Exits when the stream's
+   * writer drops (guest calls `detach()` or the session GC'd).
    */
   subscribePatches(): AsyncIterable<PatchSet> {
     const live = this.live;

@@ -111,6 +111,11 @@ example-counter-vue: build-counter
 example-counter-svelte: build-counter
     cd examples/counter-svelte && pnpm start
 
+# Multi-view shared-instance demo — two views bound to the SAME
+# guest instance via D-006 instance-name. Dev server on 5183.
+example-counter-multi-view: build-counter
+    cd examples/counter-multi-view && pnpm start
+
 # Playwright browser matrix — depends on both example builds so all
 # specs' dev servers have components to serve. First run needs
 # `pnpm --dir tests/browser exec playwright install chromium` once.
