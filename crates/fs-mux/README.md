@@ -134,10 +134,13 @@ graph).
 This means: **the existing `guest/` in this repo cannot sit directly under
 the mux** because it OWNS (exports) its own `wasi:io/streams`. The
 `backend-a-adapter` / `backend-b-adapter` shim solves this: a small
-~50-line component that imports `wasi:filesystem` (from the provider that
-owns streams) and re-exports it under the mux's `backend-a` / `backend-b`
-interface, translating stream ownership at the boundary. The adapter is
-not landed in this initial commit — see `compose.wac` for the shape.
+cdylib that imports `wasi:filesystem` (from the provider that owns
+streams) and re-exports it under the mux's `backend-a` / `backend-b`
+interface, translating stream ownership at the boundary. Both adapters
+are landed in `crates/backend-{a,b}-adapter/`; the live end-to-end test
+that composes them with the mux over a wasmtime-provided wasi:filesystem
+lives in `tests/routing.rs::end_to_end_smoke_two_backends` (see
+`tests/fixtures/README.md` for how to build the composed fixture).
 
 ## Composition recipe
 
@@ -176,19 +179,29 @@ Integration:
 cargo test -p fs-mux --test routing
 ```
 
-The `end_to_end_smoke_two_backends` case is `#[ignore]`-gated pending the
-adapter + composition wiring.
+The `end_to_end_smoke_two_backends` case uses a skip-if-missing gate on
+`tests/fixtures/composed.wasm`; if the fixture isn't built the test
+skips with a clear one-line explanation, otherwise it composes the mux
+with both backend adapters over a wasmtime-provided wasi:filesystem
+and asserts routing. Build the fixture with the recipe in
+`tests/fixtures/README.md`.
 
 ## Follow-up work
 
-1. **Backend adapter shim** (`crates/backend-adapter/`): the ~50-line
-   component that wraps a `wasi:filesystem` provider as a
-   `mux:fs/backend-a` (or `-b`) exporter, translating stream ownership.
-2. **Live E2E test**: flip `end_to_end_smoke_two_backends` off `#[ignore]`
-   once (1) is landed.
+1. ~~**Backend adapter shim**~~ -- landed as `crates/backend-a-adapter`
+   and `crates/backend-b-adapter` (deliberate copy-paste twins with
+   `TODO(dedupe-adapters)` until wit-bindgen grows parametric imports).
+2. ~~**Live E2E test**~~ -- landed as
+   `tests/routing.rs::end_to_end_smoke_two_backends`; skips cleanly
+   without the composed fixture, asserts hard when present.
 3. **Mirror-full**: expose the remaining `wasi:filesystem/types` methods
    in `backend-types` (`link-at`, `symlink-at`, `readlink-at`,
    `advise` full round-trip) and route them.
 4. **Parametric-N**: grow to N=3 by adding a `backend-c` interface + arm.
 5. **Configurable mount prefixes**: read from a `mux-config` import
    instead of hardcoded `/a`, `/b`.
+6. **Stream-driven smoke assertion**: the smoke test currently exercises
+   routing + open-at + cross-backend rename; read-via-stream +
+   `input-stream.blocking-read` round-trip needs a small wasmtime
+   bindgen! (or wasi:io stream host-method dispatch) that isn't wired
+   into the raw-Val test today. See TODO in `e2e::open_under`.

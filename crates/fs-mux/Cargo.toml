@@ -16,6 +16,15 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
 
+# Only pulled in by the integration test that drives the composed graph.
+# Pinned to the same wasmtime version already used by the zerofs-host stack
+# so the compile is a cache hit against the existing workspace build.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+wasmtime = "=47.0.2"
+wasmtime-wasi = "=47.0.2"
+anyhow = "1"
+tokio = { version = "1", features = ["rt", "macros"] }
+
 [package.metadata.component]
 package = "mux:fs"
 

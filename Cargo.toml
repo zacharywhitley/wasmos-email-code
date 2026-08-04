@@ -8,6 +8,8 @@ members = [
     "zerofs-host",
     "zerofs-cli",
     "crates/fs-mux",
+    "crates/backend-a-adapter",
+    "crates/backend-b-adapter",
 ]
 
 # `cargo build` / `cargo test` at the root only touch the native crates. The
