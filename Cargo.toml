@@ -11,6 +11,15 @@ exclude = [
     # wit-bindgen expansion that only makes sense on wasm-guest ABIs.
     # Same isolation pattern as tests/e2e-wasm32/guest/.
     "crates/wasmos-audit-provider",
+    # Isolated workspace root — the wasmos-chronos-guest crate is the
+    # ADR-0015 §Rollout S3 downstream wasm-component: a wasm32-wasip2
+    # cdylib satisfying the `wasmos:chronos/chronos-admin@0.1.0` world.
+    # Same isolation pattern as wasmos-audit-provider (its own
+    # `[workspace]` block plus this exclude keep the top-level native
+    # walk from tripping over a wit-bindgen expansion that only makes
+    # sense on wasm-guest ABIs). See `docs/adr/0015-chronos-scheduler.md`
+    # §Rollout S3.
+    "crates/wasmos-chronos-guest",
     # Isolated workspace root — the wasmos-chronos-admin-client crate
     # is a native rlib wrapping `wasmtime::component::bindgen!` for
     # ADR-0015 §Rollout S3b. Its own `[workspace]` block plus this

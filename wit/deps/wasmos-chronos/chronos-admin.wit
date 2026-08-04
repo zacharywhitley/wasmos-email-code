@@ -82,8 +82,12 @@ world chronos-admin {
     import wasmcm:host/core-engine@0.1.0;
     import wasmos:host/timers@0.1.0;
     import sqlink:wasm/high-level@0.1.0;
-    // import wasmos:audit/audit@0.1.0;  // enable when audit
-    //                                       graduates from drafts
+    // Audit graduated from drafts to `wit/deps/wasmos-audit/` in
+    // ADR-0016. Chronos emits its own audit events at the four
+    // ADR-0015 §Consequences lifecycle points (create / update /
+    // delete / revocation-triggered blocking) via
+    // `wasmos:audit/audit.append`.
+    import wasmos:audit/audit@0.1.0;
 
     export wasmos:sql-procedure/provider@1.0.0;
 }

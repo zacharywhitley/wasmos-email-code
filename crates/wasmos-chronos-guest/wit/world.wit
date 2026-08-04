@@ -1,0 +1,28 @@
+// Local wrapper world for the `wasmos-chronos-guest` cdylib.
+//
+// The upstream `wasmos:chronos@0.1.0` package (see
+// `wit/deps/wasmos-chronos/chronos-admin.wit` under the repo root)
+// defines `world chronos-admin` — the ADR-0015 §Rollout S3 downstream
+// world a wasm-component variant of Chronos targets. This wrapper
+// `include`s that world so the emitted component satisfies the
+// upstream world verbatim and a downstream `wac plug` can substitute
+// the produced component wherever the upstream world is expected.
+//
+// The `include` keeps the interface *paths* (`wasmos:sql-procedure/
+// provider@1.0.0` export; `wasmcm:host/core-engine@0.1.0`,
+// `wasmos:host/timers@0.1.0`, `sqlink:wasm/high-level@0.1.0`, and
+// `wasmos:audit/audit@0.1.0` imports) — the emitted bindings therefore
+// satisfy the upstream `chronos-admin` world verbatim.
+//
+// Same pattern the `wasmos-audit-provider` crate applies to
+// `wasmos:audit@0.1.0/provider` — a local wrapper world so bindgen has
+// a stable local package identity to key off while the emitted
+// artifact still resolves against the upstream package name.
+//
+// See `docs/adr/0015-chronos-scheduler.md` §Rollout S3 for the
+// upstream world's rationale.
+package wasmos:chronos-guest-impl@0.1.0;
+
+world chronos-guest-impl {
+    include wasmos:chronos/chronos-admin@0.1.0;
+}

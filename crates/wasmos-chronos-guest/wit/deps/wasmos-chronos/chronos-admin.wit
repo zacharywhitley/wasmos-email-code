@@ -1,0 +1,93 @@
+package wasmos:chronos@0.1.0;
+
+/// Downstream world a Chronos procedure-provider component targets.
+///
+/// This is the S3 world of the Chronos rollout in ADR-0015 —
+/// supersedes ADR-0013's Slice-S6 planned scope, which originally
+/// set the wasm-provider pattern on `wasmos-scheduler` but has been
+/// redirected to Chronos as the surface that will remain long-term.
+///
+/// # What this world composes
+///
+/// - EXPORTS `wasmos:sql-procedure/provider@1.0.0` — the ABI the
+///   wasmos SQL service dispatches `CALL wasmos.chronos.*(...)`
+///   through. Central capabilities the SQL service enforces on
+///   entry are `wasmos:chronos/admin` (mutations) and
+///   `wasmos:chronos/read` (reads); per-procedure and per-target
+///   domain checks run inside `provider.invoke`.
+/// - IMPORTS `wasmcm:host/core-engine@0.1.0` — Layer-1 core-Wasm
+///   engine primitive. Chronos consumes this for service-target
+///   dispatch via `ProcedureDispatcher` reach-back, same pattern
+///   ADR-0013's original S6 world established for wasmos-scheduler.
+///   Component targets (spec §9.1) will use this primitive directly
+///   once Phase 3 lands their dispatch path.
+/// - IMPORTS `wasmos:host/timers@0.1.0` — monotonic-clock + sleep
+///   primitive the async firing driver's tokio-shaped sleep loop
+///   projects onto in a wasm-guest world. Native Rust Chronos holds
+///   tokio timers directly (S1e planner + S1f dispatcher); the wasm
+///   variant holds them through this import.
+/// - IMPORTS `sqlink:wasm/high-level` — SQLite persistence. Per
+///   ADR-0015 §Persistence Chronos does NOT use `wasmos:host/kv`
+///   because Chronos requires transactional occurrence-insert +
+///   cursor-advance, unique constraints, and `ORDER BY LIMIT`
+///   range scans that KV cannot satisfy cheaply. SQLink provides
+///   the same substrate the native SqlService uses.
+/// - DEFERRED IMPORT `wasmos:audit/audit@0.1.0` — currently sits
+///   under `wit/drafts/` and isn't on the workspace's stable parse
+///   path. When the audit package graduates to `wit/deps/`, add
+///   `import wasmos:audit/audit@0.1.0;` here. Per ADR-0015
+///   §Consequences Chronos emits its own audit events (job
+///   creation / update / delete / capability-revocation-triggered
+///   blocking) until wasmos-capability-authority closes its
+///   audit-sink gap (ADR-0011 §Consequences bullet 2).
+///
+/// # What this world does NOT import
+///
+/// - No `wasmos:host/kv` (see SQLink note above).
+/// - No `wasmos:capability-authority/read` — capability enforcement
+///   for Chronos jobs is a SqlService-central check gated before
+///   `provider.invoke` is called (the S7 enforcement flip). Chronos's
+///   own dispatch-time check per ADR-0015 §Capability enforcement
+///   step 5 consumes `CapabilityChecker` at the Rust trait boundary;
+///   the wasm variant wires that through the host-side authority
+///   without an extra import here.
+///
+/// # Consumer expectations
+///
+/// The native `crates/wasmos-chronos` implementation of S1..S2g
+/// wires the same concerns (SQL provider export + timers + SQLite
+/// + audit + re-entrant dispatch) through Rust traits. A future
+/// wasm-component build of Chronos targets this world verbatim —
+/// the SQL surface stays stable across the native → wasm swap
+/// because `wasmos:sql-procedure/provider` is the contract.
+///
+/// # Slice boundary
+///
+/// This landing is WIT authoring only — no Rust binding generation,
+/// no guest that targets it, no changes to the native Chronos
+/// crate. A downstream landing (S3b) picks this world up as a
+/// `bindgen!` root and produces the first wasm-component Chronos
+/// build.
+///
+/// # Related
+///
+/// - `wit/deps/wasmos-chronos/chronos.wit` — caller-facing types +
+///   interfaces + `chronos` world. This file layers the provider-
+///   facing world atop that shared package.
+/// - `wit/deps/wasmos-scheduler/scheduler-admin.wit` — the
+///   ADR-0013 template this world extends. Diff: sqlink vs kv
+///   for persistence, plus audit added for Chronos.
+/// - `docs/adr/0015-chronos-scheduler.md` §Rollout S3.
+world chronos-admin {
+    import wasmcm:host/core-engine@0.1.0;
+    import wasmos:host/timers@0.1.0;
+    import sqlink:wasm/high-level@0.1.0;
+    // Audit graduated in ADR-0016 (see wit/deps/wasmos-audit/audit.wit
+    // at the top of the workspace). Chronos emits its own audit events
+    // at the four ADR-0015 §Consequences lifecycle points (create /
+    // update / delete / revocation-triggered blocking) via
+    // `wasmos:audit/audit.append`.
+    import wasmos:audit/audit@0.1.0;
+
+    export wasmos:sql-procedure/provider@1.0.0;
+}

@@ -1,0 +1,103 @@
+# wasmos-chronos-guest — ADR-0015 §Rollout S3 downstream wasm-component.
+#
+# The Chronos scheduler as a composed wasm-guest: a wasm32-wasip2
+# `cdylib` that satisfies `wasmos:chronos/chronos-admin@0.1.0` (see
+# `wit/deps/wasmos-chronos/chronos-admin.wit` at the repo root) —
+# exports `wasmos:sql-procedure/provider@1.0.0`, imports the four
+# ambient primitives (`wasmcm:host/core-engine`, `wasmos:host/timers`,
+# `sqlink:wasm/high-level`, `wasmos:audit/audit`). The exported
+# provider trait forwards to the same native `wasmos-chronos`
+# `ChronosProcedureProvider` the in-process boot path uses, so the
+# SQL contract stays stable across the native → wasm swap.
+#
+# # Isolated workspace
+#
+# Own workspace root — the top-level `wasmos-runtime` workspace's
+# `members = ["crates/*"]` glob would otherwise pick this up and the
+# native `cargo build --workspace` walk would try to compile a
+# `wasm32-wasip2`-only cdylib. The `[workspace]` block below plus the
+# matching `exclude` entry in the top-level Cargo.toml keep the two
+# builds fully independent — same isolation pattern as
+# `crates/wasmos-audit-provider/` (also a wasm32-wasip2 cdylib) and
+# `crates/wasmos-chronos-admin-client/` (also excluded to keep the
+# wasmtime feature-union off the native workspace walk).
+#
+# Deliberately does NOT depend on `wasmos-runtime` — pulling it in
+# would trigger a workspace-wide rebuild (wasmtime, reqwest, duckdb,
+# ...) every time this crate compiles, and the shape-baseline landing
+# would balloon to a 10-minute compile. Same discipline the parent
+# `wasmos-chronos` crate applies to its own dep graph.
+[workspace]
+
+[package]
+name = "wasmos-chronos-guest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = """
+ADR-0015 §Rollout S3 downstream wasm-component for Chronos: a
+wasm32-wasip2 cdylib satisfying `wasmos:chronos/chronos-admin@0.1.0`.
+Exports `wasmos:sql-procedure/provider@1.0.0` and forwards to the
+native `wasmos-chronos` crate's `ChronosProcedureProvider` via
+target-gated glue (WitSqliteStore + wit-imported sqlink on wasm32).
+Shape baseline — persistence uses the in-memory Chronos store and
+`NullAuditSink`; downstream compositions supply a real SQLite +
+audit backing through the `wac plug` step. See the crate README
+for the composition recipe.
+"""
+
+[lib]
+# `cdylib` so `cargo build --target wasm32-wasip2 --release` emits a
+# core wasm module that `wasm-tools component new` can wrap. The
+# composition step (`wac plug`) then substitutes the produced
+# component into a graph that supplies the world's four imports.
+crate-type = ["cdylib"]
+
+[dependencies]
+# wit-bindgen 0.44 matches every other guest in the workspace
+# (tests/e2e-wasm32/guest, sqlink/sqlite-wasm/sqlite-lib,
+# wasmos-audit-provider, wasmos-chronos::store_sqlite_wit) so the
+# emitted component-type custom sections stay ABI-compatible under
+# `wac plug`.
+wit-bindgen    = { version = "0.44", features = ["macros"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+# The native ChronosProcedureProvider — same crate the in-process
+# boot path uses. Path-only, no `default-features` shenanigans;
+# `wasmos-chronos`'s own Cargo.toml already target-gates
+# `sqlite-component-core` off for wasm32 and swaps `wit-bindgen` in,
+# so this dep resolves cleanly on `wasm32-wasip2`. Pulls the
+# transitive wasm32-safe subset of tokio (time/rt/sync/macros only)
+# — no `rt-multi-thread`, no OS threads — matching the parent
+# crate's cross-target trim.
+wasmos-chronos = { path = "../wasmos-chronos" }
+
+# Shared `Value` + `ProcedureProvider` + `InvocationContext` surface.
+# The guest's wit → native adapter converts between the WIT-generated
+# `Value` variant and this `Value` enum, then delegates to the
+# native provider. Path dep, cycle-free (same discipline every other
+# provider crate applies).
+wasmos-sql-types = { path = "../wasmos-sql-types" }
+
+# `Clock` trait + `SystemClock`. The guest constructs a `SystemClock`
+# directly rather than reaching through wasmos-chronos so the
+# `ChronosProcedureProvider::new(store, clock)` shape matches the
+# native install site verbatim.
+wasmos-time = { path = "../wasmos-time" }
+
+# `AuditSink` trait + `NullAuditSink`. The shape baseline wires
+# `NullAuditSink`; a follow-up landing composes this cdylib with the
+# `wasmos-audit-provider` cdylib so the world's `wasmos:audit/audit`
+# import routes real events into the secure-log substrate.
+wasmos-audit = { path = "../wasmos-audit" }
+
+[profile.release]
+# Same shape as the wasmos-audit-provider release profile — small
+# cdylib with LTO + a single codegen unit. `panic = "abort"` matches
+# wasi-preview2's trap-on-panic posture: a panic in guest code traps
+# the instance cleanly instead of unwinding.
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
