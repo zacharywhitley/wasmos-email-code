@@ -1,6 +1,6 @@
 # ADR-0019 — WasmOS as a Nanos unikernel application
 
-- **Status:** Proposed
+- **Status:** Accepted (architecture; Phase N1 authorized, N2-N5 sequenced)
 - **Date:** 2026-08-03
 - **Supersedes:** —
 - **Superseded by:** —
