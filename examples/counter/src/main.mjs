@@ -3,25 +3,17 @@
 // buttons.
 //
 // This example drives updates through the REAL stream returned by
-// `session.subscribePatches()` — no re-snapshot bridge. Path B of
-// D-003 (see docs/decisions.md) landed:
-//
-//   1. wasm-cm's canonical layer gained TAG_STREAM/TAG_FUTURE and
-//      element-typed memory-mode lifting inside the stream.write
-//      trampoline, so records / variants published to a stream lift
-//      into ComponentValue::Record values in the ring buffer.
-//   2. wasmcm-runtime-guest exposes `wasmcm_stream_read` +
-//      `wasmcm_stream_is_closed` to JS.
-//   3. @wasmos/sdk's subscribePatches() gets the stream handle from
-//      the WIT method's return, then polls the primitives and yields
-//      typed PatchSet objects.
-//
-// The example still doesn't use @wasmos/elena's WasmOSView mixin —
-// that's an integration on top of subscribePatches, tracked
-// separately.
+// `session.subscribePatches()` — no re-snapshot bridge. The patch
+// pump uses `@wasmos/elena`'s `startPump` helper so the pump logic
+// (subscribe → apply-patch → onGap / onFatal escalation) doesn't
+// need to be reinvented per example. The full WasmOSView mixin
+// isn't used here — it wraps the whole page as a custom element,
+// which is more restructuring than this counter needs — but the
+// mixin's underlying pump is reusable in isolation.
 
 import { init } from "@wasmos/sdk";
 import { DomPatcher } from "@wasmos/dom-patcher";
+import { startPump } from "@wasmos/elena";
 
 const RUNTIME_GUEST_URL = "/runtime-guest.wasm";
 const COMPONENT_IDENT = "counter";
@@ -79,37 +71,40 @@ async function boot() {
     versionEl.textContent = String(currentVersion);
     setStatus("ready");
 
-    // Start the patch pump. Runs for the session's lifetime; the
-    // async iterator returns when the guest drops the stream writer
-    // (i.e. on detach).
-    (async () => {
-        try {
-            for await (const patch of session.subscribePatches()) {
-                const applyResult = patcher.applyPatch(patch);
-                patcher.flush();
-                if (!applyResult.ok) {
-                    setStatus(`patch rejected: ${applyResult.kind}`);
-                    continue;
-                }
-                currentVersion = patch.toVersion;
-                versionEl.textContent = String(currentVersion);
-                if (lastLabel !== null) {
-                    const displayVal = rootEl.querySelector(
-                        '[data-wasmos-node="counter:display"]',
-                    )?.textContent ?? "?";
-                    lastCmdEl.textContent = `${lastLabel} → ${displayVal}` +
-                        (lastCommandId ? ` (cmd=${lastCommandId})` : "");
-                    lastLabel = null;
-                    lastCommandId = null;
-                }
-                setStatus("ready");
+    // Patch pump via @wasmos/elena. startPump owns the subscribe →
+    // apply-patch loop; we intercept applyPatch results only
+    // indirectly, so wrap the DomPatcher to trigger UI-label
+    // updates on successful apply.
+    const pumpAbort = new AbortController();
+    const originalApply = patcher.applyPatch.bind(patcher);
+    patcher.applyPatch = (patch) => {
+        const applyResult = originalApply(patch);
+        patcher.flush();
+        if (applyResult.ok) {
+            currentVersion = patch.toVersion;
+            versionEl.textContent = String(currentVersion);
+            if (lastLabel !== null) {
+                const displayVal = rootEl.querySelector(
+                    '[data-wasmos-node="counter:display"]',
+                )?.textContent ?? "?";
+                lastCmdEl.textContent = `${lastLabel} → ${displayVal}` +
+                    (lastCommandId ? ` (cmd=${lastCommandId})` : "");
+                lastLabel = null;
+                lastCommandId = null;
             }
-        } catch (err) {
-            setStatus(
-                `patch pump error: ${err && err.message ? err.message : String(err)}`,
-            );
+            setStatus("ready");
         }
-    })();
+        return applyResult;
+    };
+    void startPump(
+        session,
+        patcher,
+        pumpAbort.signal,
+        (result) => setStatus(`patch rejected: ${result.kind}`),
+        (err) => setStatus(
+            `patch pump error: ${err && err.message ? err.message : String(err)}`,
+        ),
+    );
 
     async function dispatch(name, payload, label) {
         try {

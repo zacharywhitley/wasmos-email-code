@@ -12,9 +12,11 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@elenajs/core": "^1.0.1",
     "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
     "@wasmos/sdk": "workspace:*",
     "@wasmos/dom-patcher": "workspace:*",
+    "@wasmos/elena": "workspace:*",
     "@wasmos/protocol": "workspace:*"
   },
   "devDependencies": {
