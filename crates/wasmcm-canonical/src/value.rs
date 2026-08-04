@@ -136,6 +136,23 @@ pub enum ComponentValue {
     /// distinction lets the runtime enforce §Handles' borrow-scope
     /// rules (a `borrow` MUST NOT outlive its owner).
     Borrow(ResourceHandle),
+    /// `stream<T?>` — a handle into the runtime's stream table. The
+    /// wire is a single-slot i32 handle (per `CanonicalABI.md`
+    /// §Flattening waitable-shaped types). Element type `T` is NOT
+    /// carried in this arm — the runtime tracks it via the
+    /// `StreamTable` metadata; JS/other consumers looking at a lifted
+    /// stream see just the handle and drive `canon stream.read` /
+    /// `canon stream.write` against it out-of-band.
+    ///
+    /// Path B (M12d follow-up): this arm carries the handle so a WIT
+    /// method returning `stream<T>` can lift/lower cleanly through the
+    /// value-frame codec. The generic Path A (element-typed streams
+    /// with in-band lifting) is a later generalization; see
+    /// docs/decisions.md#d-003.
+    Stream(u32),
+    /// `future<T?>` — a handle into the runtime's future table. Same
+    /// wire and rationale as [`Self::Stream`].
+    Future(u32),
 }
 
 impl ComponentValue {
@@ -167,6 +184,8 @@ impl ComponentValue {
             Self::Result(_) => "result",
             Self::Own(_) => "own",
             Self::Borrow(_) => "borrow",
+            Self::Stream(_) => "stream",
+            Self::Future(_) => "future",
         }
     }
 }
@@ -222,6 +241,8 @@ impl PartialEq for ComponentValue {
             (Self::Result(a), Self::Result(b)) => a == b,
             (Self::Own(a), Self::Own(b)) => a == b,
             (Self::Borrow(a), Self::Borrow(b)) => a == b,
+            (Self::Stream(a), Self::Stream(b)) => a == b,
+            (Self::Future(a), Self::Future(b)) => a == b,
             _ => false,
         }
     }

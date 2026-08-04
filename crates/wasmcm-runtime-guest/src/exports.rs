@@ -1984,6 +1984,128 @@ pub extern "C" fn wasmcm_trace_dump(out_ptr: u32, out_len: u32) -> u32 {
     written
 }
 
+// -----------------------------------------------------------------------------
+// Stream reads (Path B — see docs/decisions.md#d-003 in elena-wasm).
+//
+// JS-side consumers drive `canon stream.read` against a lifted
+// `stream<T>` handle via these two exports. Element-typed in-band
+// lifting (Path A generalization with TAG_STREAM carrying element
+// metadata) is deferred; for now, JS reads a value frame containing
+// zero or more lifted `ComponentValue`s, and polls `is_closed` to
+// know when the writer has dropped and no more items are coming.
+// -----------------------------------------------------------------------------
+
+/// Drain up to `max` items from the readable end of a `stream<T>`
+/// handle owned by `instance_handle`. Returns a pointer to an
+/// encoded value frame (same shape as [`wasmcm_call_export_v2`]'s
+/// return frame — a list of lifted `ComponentValue`s).
+///
+/// Returns `0` and writes to `out_err_ptr` on error (stale handle,
+/// wrong end, reader dropped). An empty frame (0 items) is
+/// returned as a non-zero pointer with no error — the caller should
+/// poll again if the writer is still alive (check
+/// [`wasmcm_stream_is_closed`]).
+///
+/// # Safety
+///
+/// `out_err_ptr` must reference a 16-byte writable region or be
+/// zero. Returned pointer, if non-zero, references a
+/// dispatch-scratch-allocated buffer the caller must
+/// [`wasmcm_free`] after reading.
+#[no_mangle]
+pub extern "C" fn wasmcm_stream_read(
+    instance_handle: u32,
+    stream_handle: u32,
+    max: u32,
+    out_err_ptr: u32,
+) -> u32 {
+    // Same JSPI re-entry hygiene as wasmcm_call_export_v2 — extract
+    // instance pointer under a brief with_state borrow, then drop it
+    // before calling the runtime's stream API (which locks a mutex
+    // and could conceivably suspend on JSPI in the future).
+    let instance_ptr = with_state(|state| {
+        state
+            .instances
+            .get_mut(instance_handle as usize)
+            .and_then(Option::as_mut)
+            .map(|(_, inst)| inst as *mut wasmcm_runtime::RuntimeInstance)
+    });
+    let Some(instance_ptr) = instance_ptr else {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID_HANDLE,
+            "stream_read: instance handle out of range",
+            0,
+        );
+        return 0;
+    };
+
+    // SAFETY: with_state borrow dropped; pointer remains valid per
+    // the invariant documented on wasmcm_call_export_v2.
+    let handle = wasmcm_runtime::StreamHandle::new(stream_handle);
+    let result = unsafe { (*instance_ptr).stream_read_host(handle, max as usize) };
+    let values = match result {
+        Ok(v) => v,
+        Err(RuntimeError::Unsupported(msg)) => {
+            write_err(out_err_ptr, h::HOST_ERR_INVALID_HANDLE, &msg, 0);
+            return 0;
+        }
+        Err(e) => {
+            write_err(
+                out_err_ptr,
+                h::HOST_ERR_IO,
+                &alloc::format!("stream_read: {e:?}"),
+                0,
+            );
+            return 0;
+        }
+    };
+    let frame = codec::encode_frame(&values);
+    let ptr = unsafe { dispatch_alloc(frame.len(), 4) };
+    if ptr.is_null() {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_IO,
+            "dispatch scratch exhausted encoding stream frame",
+            0,
+        );
+        return 0;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(frame.as_ptr(), ptr, frame.len());
+    }
+    ptr as u32
+}
+
+/// True iff the writable end of the stream has dropped AND the
+/// buffer is empty — i.e. no more items will ever arrive on this
+/// reader. Callers combine this with [`wasmcm_stream_read`] to
+/// terminate a poll loop cleanly.
+///
+/// Returns `1` for closed, `0` for open (or for a stale handle —
+/// callers should have caught staleness via `stream_read`'s error
+/// return first).
+///
+/// # Safety
+///
+/// Trivial: reads from the runtime registry under the same lock as
+/// `stream_read`.
+#[no_mangle]
+pub extern "C" fn wasmcm_stream_is_closed(instance_handle: u32, stream_handle: u32) -> u32 {
+    let instance_ptr = with_state(|state| {
+        state
+            .instances
+            .get(instance_handle as usize)
+            .and_then(Option::as_ref)
+            .map(|(_, inst)| inst as *const wasmcm_runtime::RuntimeInstance)
+    });
+    let Some(instance_ptr) = instance_ptr else {
+        return 0;
+    };
+    let handle = wasmcm_runtime::StreamHandle::new(stream_handle);
+    u32::from(unsafe { (*instance_ptr).stream_is_closed(handle) })
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{decode_wasmcm_value, encode_wasmcm_value};

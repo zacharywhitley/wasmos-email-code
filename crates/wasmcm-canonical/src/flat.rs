@@ -270,6 +270,12 @@ pub fn flat_lower(v: &ComponentValue) -> Vec<CoreValue> {
         ComponentValue::Own(h) | ComponentValue::Borrow(h) => {
             vec![CoreValue::I32(h.as_u32() as i32)]
         }
+        // Path B (M12d): `stream<T?>` / `future<T?>` flat-lower the
+        // same way — one i32 slot carrying the runtime-table handle.
+        #[allow(clippy::cast_possible_wrap)]
+        ComponentValue::Stream(h) | ComponentValue::Future(h) => {
+            vec![CoreValue::I32(h as i32)]
+        }
         // Aggregates require memory-mode marshalling — see doc above.
         ComponentValue::Str(_)
         | ComponentValue::List(_)

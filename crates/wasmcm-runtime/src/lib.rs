@@ -8028,7 +8028,7 @@ impl<E: HostEngine> Runtime<E> {
     ///   the host to push items in tier A.
     fn synthesize_stream_write_trampoline(
         &mut self,
-        _target: TypeIdx,
+        target: TypeIdx,
         opts: &wasmcm_ir::CanonOpts,
         component: &Arc<Component>,
         core_instances: &[RuntimeCoreInstance],
@@ -8045,6 +8045,52 @@ impl<E: HostEngine> Runtime<E> {
             Some(mem_idx) => Some(self.resolve_core_mem(component, mem_idx, core_instances)?),
             None => None,
         };
+
+        // Path B (M12d tier B for stream.write): resolve `target` from
+        // the stream type-idx to the element type T (the `Some(_)`
+        // payload of `DefValType::Stream`). For `T = u8` we keep the
+        // fast bulk memory_read + per-byte U8 path. For all other T we
+        // walk element-by-element through the memory-mode lifter so
+        // the stream buffer stores fully-lifted `ComponentValue`s
+        // (records, variants, lists, etc.) — which the JS-side
+        // consumer receives verbatim through `wasmcm_stream_read`.
+        let element_ty: Option<ValType> = {
+            let td = crate::resolve_type_def(component, target).ok_or_else(|| {
+                RuntimeError::Unsupported(alloc::format!(
+                    "stream.write trampoline: could not resolve stream TypeIdx({}) to a type def",
+                    target.0,
+                ))
+            })?;
+            match td {
+                TypeDef::Defined(dvt) => match &*dvt {
+                    DefValType::Stream(inner) => {
+                        inner.as_ref().map(|boxed| (**boxed).clone())
+                    }
+                    other => {
+                        return Err(RuntimeError::Unsupported(alloc::format!(
+                            "stream.write trampoline: TypeIdx({}) resolved to non-stream defval {other:?}",
+                            target.0,
+                        )));
+                    }
+                },
+                other => {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "stream.write trampoline: TypeIdx({}) resolved to non-defined type {other:?}",
+                        target.0,
+                    )));
+                }
+            }
+        };
+        let is_u8_element = matches!(
+            element_ty.as_ref(),
+            Some(ValType::Prim(PrimValType::U8)),
+        );
+        let encoding = opts.string_encoding;
+        // Clone the InstanceResources so the closure can construct a
+        // ResourceCtx per-call (needed by load_value_at_dyn). Cheap:
+        // two Arc::clones per the InstanceResources doc comment.
+        let instance_resources = resources.clone();
+        let component_arc = component.clone();
 
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![
@@ -8084,18 +8130,20 @@ impl<E: HostEngine> Runtime<E> {
                         ))])
                     }
                     Ok(StreamWriteObs::Capacity(cap)) => {
-                        // Task-#18 (M12d tier A): copy `min(src_len, cap)`
-                        // bytes out of guest linear memory into the ring
-                        // buffer. Tier-A scope: element type MUST be u8 —
-                        // richer shapes (record/variant/nested list) need a
-                        // per-element canonical-ABI walker that lives on
-                        // the same follow-up as `stream.read`'s memfull
-                        // path. The counter's real `stream<PatchSet>` will
-                        // trip the u8-only refusal below when it lands;
-                        // that's the correct signal to wire the walker.
+                        // Path B (M12d tier B for stream.write): the
+                        // path splits by element type. For `stream<u8>`
+                        // (Prim(U8)) the fast bulk-copy path stores
+                        // each byte as `ComponentValue::U8` — that's
+                        // the pre-tier-B behaviour. For any other
+                        // element type T the memfull walker below
+                        // lifts N = min(src_len, cap) elements from
+                        // guest memory via `load_value_at_dyn`, so the
+                        // stream buffer stores fully-lifted values.
+                        // JS consumers read the values verbatim; no
+                        // memory-mode decoder needed browser-side.
                         let memory = guest_memory.ok_or_else(|| {
                             wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                                "canon stream.write trampoline (M12d tier A): \
+                                "canon stream.write trampoline: \
                                  opts.memory is None but the buffer has capacity — \
                                  the guest passed a memory-backed pointer with no \
                                  memory declared on the canon op. Emit \
@@ -8106,18 +8154,101 @@ impl<E: HostEngine> Runtime<E> {
                             ))
                         })?;
                         let take = core::cmp::min(src_len as usize, cap as usize);
-                        let bytes = engine_dyn
-                            .memory_read(memory, u64::from(src_ptr), take as u64)
-                            .map_err(wasmcm_host_api::Error::from)?;
-                        let items = bytes.into_iter().map(ComponentValue::U8);
-                        let accepted = reg.streams.push(raw_handle, items).map_err(|e| {
+                        let items_result: Result<
+                            alloc::vec::Vec<ComponentValue>,
+                            wasmcm_host_api::Error,
+                        > = if is_u8_element {
+                            let bytes = engine_dyn
+                                .memory_read(memory, u64::from(src_ptr), take as u64)
+                                .map_err(wasmcm_host_api::Error::from)?;
+                            Ok(bytes.into_iter().map(ComponentValue::U8).collect())
+                        } else {
+                            // Drop the registry lock across the memory-
+                            // mode lifts — load_value_at_dyn locks the
+                            // shared registry internally via
+                            // ResourceCtx::with_registry for resource
+                            // resolution, and we can't hold two locks
+                            // on the same Arc<Mutex>. Single-threaded
+                            // wasm32 means no other writer races us
+                            // between drop and re-lock.
+                            drop(reg);
+                            let Some(elem_vt) = element_ty.as_ref() else {
+                                return Err(wasmcm_host_api::Error::Trap(
+                                    wasmcm_host_api::TrapCode::Other(
+                                        "canon stream.write trampoline: \
+                                         non-u8 stream with no declared \
+                                         element type (`stream<>`), don't \
+                                         know how to lift"
+                                            .into(),
+                                    ),
+                                ));
+                            };
+                            let elem_size = crate::marshal::size_of_vt(
+                                &component_arc,
+                                elem_vt,
+                            )
+                            .map_err(|e| {
+                                wasmcm_host_api::Error::Trap(
+                                    wasmcm_host_api::TrapCode::Other(alloc::format!(
+                                        "canon stream.write trampoline: \
+                                         size_of element: {e:?}"
+                                    )),
+                                )
+                            })?;
+                            let mut out: alloc::vec::Vec<ComponentValue> =
+                                alloc::vec::Vec::with_capacity(take);
+                            let mut ctx = crate::marshal::ResourceCtx {
+                                resources: &instance_resources,
+                                local_to_outer_res: None,
+                            };
+                            for i in 0..take {
+                                let off = src_ptr.wrapping_add(
+                                    (i as u32).wrapping_mul(elem_size),
+                                );
+                                let v = crate::marshal::load_value_at_dyn(
+                                    engine_dyn,
+                                    &component_arc,
+                                    None,
+                                    elem_vt,
+                                    memory,
+                                    off,
+                                    encoding,
+                                    &mut ctx,
+                                )
+                                .map_err(|e| {
+                                    wasmcm_host_api::Error::Trap(
+                                        wasmcm_host_api::TrapCode::Other(
+                                            alloc::format!(
+                                                "canon stream.write trampoline: \
+                                                 memfull lift at elem {i}: {e:?}"
+                                            ),
+                                        ),
+                                    )
+                                })?;
+                                out.push(v);
+                            }
+                            Ok(out)
+                        };
+                        let items = items_result?;
+                        // Re-acquire the lock (was released for the
+                        // memfull walk) and push. `push` on the same
+                        // slot ordinal is safe because slot IDs are
+                        // grow-only and the pre-check has already
+                        // reserved capacity.
+                        let mut reg2 = registry.try_lock().ok_or_else(|| {
+                            wasmcm_host_api::Error::Trap(
+                                wasmcm_host_api::TrapCode::Other(
+                                    "wall27: stream.write memfull re-lock: \
+                                     resource registry contended"
+                                        .into(),
+                                ),
+                            )
+                        })?;
+                        let accepted = reg2.streams.push(raw_handle, items).map_err(|e| {
                             wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
                                 alloc::format!("canon stream.write trampoline: {e}"),
                             ))
                         })?;
-                        // `push` returns the same count as `take` when
-                        // the pre-check said `cap` fits — mismatch would
-                        // signal a ring-buffer state bug worth surfacing.
                         Ok(alloc::vec![Value::I32(pack_stream_result(
                             accepted as u32,
                             stream_status::COMPLETED,

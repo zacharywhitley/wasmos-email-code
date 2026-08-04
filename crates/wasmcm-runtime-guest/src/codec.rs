@@ -108,6 +108,11 @@ pub const TAG_ENUM: u32 = 20;
 pub const TAG_OWN: u32 = 21;
 /// Tag: [`ComponentValue::Borrow`].
 pub const TAG_BORROW: u32 = 22;
+/// Tag: [`ComponentValue::Stream`]. Path-B minimal — carries only the
+/// runtime stream-table handle as u32; element type is out-of-band.
+pub const TAG_STREAM: u32 = 23;
+/// Tag: [`ComponentValue::Future`]. Same shape as [`TAG_STREAM`].
+pub const TAG_FUTURE: u32 = 24;
 
 /// Codec error surfaced when a frame is malformed or truncated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -320,6 +325,14 @@ pub fn encode_value(buf: &mut Vec<u8>, v: &ComponentValue) {
             put_u32(buf, TAG_BORROW);
             put_u32(buf, h.0);
         }
+        ComponentValue::Stream(h) => {
+            put_u32(buf, TAG_STREAM);
+            put_u32(buf, *h);
+        }
+        ComponentValue::Future(h) => {
+            put_u32(buf, TAG_FUTURE);
+            put_u32(buf, *h);
+        }
         // Non-exhaustive guard: any arm added upstream lands here so
         // the codec fails closed rather than silently miscoding.
         _ => {
@@ -471,6 +484,8 @@ pub fn decode_value(bytes: &[u8], cur: &mut usize) -> Result<ComponentValue, Cod
         }
         TAG_OWN => ComponentValue::Own(ResourceHandle(get_u32(bytes, cur)?)),
         TAG_BORROW => ComponentValue::Borrow(ResourceHandle(get_u32(bytes, cur)?)),
+        TAG_STREAM => ComponentValue::Stream(get_u32(bytes, cur)?),
+        TAG_FUTURE => ComponentValue::Future(get_u32(bytes, cur)?),
         other => return Err(CodecError::UnknownTag(other)),
     })
 }

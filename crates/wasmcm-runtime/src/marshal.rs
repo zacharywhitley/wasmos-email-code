@@ -705,6 +705,11 @@ fn size_of_def(component: &Component, dvt: &DefValType) -> Result<u32, RuntimeEr
         // M6: `own<T>` and `borrow<T>` are a single-slot i32 handle on
         // the wire, per CanonicalABI.md §Element Size.
         DefValType::Own(_) | DefValType::Borrow(_) => Ok(4),
+        // M12d Path-B: `stream<T?>` and `future<T?>` are the same wire
+        // shape as own/borrow — a single-slot i32 handle. The handle
+        // indexes into the runtime's Stream/Future tables; the element
+        // payload never appears in this frame.
+        DefValType::Stream(_) | DefValType::Future(_) => Ok(4),
         other => Err(RuntimeError::Unsupported(format!(
             "size_of not implemented at M4 for {}",
             def_kind_str(other)
@@ -743,6 +748,9 @@ fn align_of_def(component: &Component, dvt: &DefValType) -> Result<u32, RuntimeE
         }
         // M6: same shape as `size_of_def`.
         DefValType::Own(_) | DefValType::Borrow(_) => Ok(4),
+        // M12d Path-B: single-slot i32 handle, aligned to 4. Same
+        // rationale as size_of_def.
+        DefValType::Stream(_) | DefValType::Future(_) => Ok(4),
         other => Err(RuntimeError::Unsupported(format!(
             "alignment not implemented at M4 for {}",
             def_kind_str(other)
@@ -2110,6 +2118,19 @@ pub(crate) fn lift_flat_value(
             let raw = handle_slot_i32(slice)?;
             let handle = resources.adopt_wire_handle_by_ty(*target, raw)?;
             Ok(ComponentValue::Borrow(handle))
+        }
+        // Path B (M12d follow-up): stream/future handles ride the
+        // same single-slot i32 wire. No resource-table adoption —
+        // the handle points into StreamTable/FutureTable, which the
+        // JS-side consumer drives out-of-band via a dedicated
+        // runtime-guest export.
+        DefValType::Stream(_) => {
+            let raw = handle_slot_i32(slice)?;
+            Ok(ComponentValue::Stream(raw))
+        }
+        DefValType::Future(_) => {
+            let raw = handle_slot_i32(slice)?;
+            Ok(ComponentValue::Future(raw))
         }
         other => Err(RuntimeError::Unsupported(format!(
             "flat-lift not implemented at M4 for {}",
@@ -3686,6 +3707,19 @@ pub(crate) fn lift_flat_component_value_memfree(
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
             let handle = resources.adopt_wire_handle(id, raw)?;
             Ok(ComponentValue::Borrow(handle))
+        }
+        // Path B (M12d follow-up): a `stream<T?>`/`future<T?>` return
+        // is a single-slot i32 handle into the runtime's Stream/Future
+        // table. We lift it verbatim — the JS-side consumer drives
+        // `canon stream.read` against the handle via a runtime-guest
+        // export. Element-typed in-band lifting (Path A) is deferred.
+        DefValType::Stream(_) => {
+            let raw = handle_slot_i32(slice)?;
+            Ok(ComponentValue::Stream(raw))
+        }
+        DefValType::Future(_) => {
+            let raw = handle_slot_i32(slice)?;
+            Ok(ComponentValue::Future(raw))
         }
         other => Err(RuntimeError::Unsupported(format!(
             "canon-lower memory-free lift: unsupported shape {}",
