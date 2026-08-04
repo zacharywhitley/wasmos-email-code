@@ -152,10 +152,35 @@ the observation window.
 
 For the audit-side view (which records the individual `(principal,
 resource)` tuple instead of the aggregated kind), read the sealed
-audit stream:
+audit stream. Two paths, preferred first:
+
+**(a) `wasmosctl audit` (preferred, ADR-0020).** The CLI decodes the
+CBOR envelope and prints human-readable fields, so the
+`(subject, resource, required-capability, deny-reason)` tuple is
+directly grep-able:
 
 ```sh
-# Direct SQL against the audit substrate — see docs/design/wasmos-audit-ops.md §6.
+# Tail the last 200 shadow-denied events on the sql-service stream.
+# Requires a composed wasmos-secure-log-admin.wasm — see
+# docs/design/wasmos-audit-ops.md §6a for the provider prerequisite.
+wasmosctl audit tail \
+  --provider /opt/wasmos/wasmos-secure-log-admin.wasm \
+  --store-config /var/lib/wasmos/audit.sqlite3 \
+  --tenant acme-prod \
+  --stream audit:wasmos.sql-service \
+  --count 200 \
+  | grep -B1 'event-type.*shadow-denied'
+```
+
+Filtering client-side keeps the CLI's contract minimal; a
+`--filter event-type=...` flag is a compatible future addition once
+the shadow-mode inventory workflow accretes more usage.
+
+**(b) Direct SQL (fallback, when the provider component is not yet
+available).** The schema is stable per ADR-0016; use this until the
+`wasmos-secure-log-admin.wasm` follow-up lands:
+
+```sh
 sqlite3 /var/lib/wasmos/audit.sqlite3 \
   "SELECT seqno, stream_id, event_type, producer, hex(entry_hash), timestamp
    FROM secure_log
@@ -163,10 +188,11 @@ sqlite3 /var/lib/wasmos/audit.sqlite3 \
    ORDER BY seqno DESC LIMIT 200;"
 ```
 
-CBOR-decode each row's payload to recover the full `(subject,
-resource, required-capability, deny-reason)` shape. `subject` names
-the principal wire form (e.g. `user:alice`); `resource` names the
-CALL (`call:wasmos.chronos.create-job`). Cross-reference against
+Either path: CBOR-decode each row's payload to recover the full
+`(subject, resource, required-capability, deny-reason)` shape.
+`subject` names the principal wire form (e.g. `user:alice`);
+`resource` names the CALL (`call:wasmos.chronos.create-job`).
+Cross-reference against
 [`docs/design/s7-capability-audit.md`](s7-capability-audit.md)'s
 capability catalog to confirm the string is the one you expect.
 
