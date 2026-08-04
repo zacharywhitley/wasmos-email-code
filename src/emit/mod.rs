@@ -14,6 +14,7 @@ use wit_parser::{
 pub mod async_imports;
 pub mod js;
 pub mod ts;
+pub mod typed_client;
 
 pub use async_imports::AsyncImports;
 

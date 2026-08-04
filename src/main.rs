@@ -5,7 +5,8 @@ use anyhow::{Context, Result};
 use clap::Parser;
 
 use wit_js_bindgen::{
-    generate_with_options, load_wit, select_world, AsyncImports, EmitOptions, Role,
+    generate_typed_client, generate_with_options, load_wit, select_world, AsyncImports,
+    EmitOptions, Role,
 };
 
 #[derive(Parser)]
@@ -43,6 +44,16 @@ struct Cli {
     /// `WebAssembly.Suspending` isn't available on the host.
     #[arg(long = "async-imports", value_delimiter = ',')]
     async_imports: Vec<String>,
+
+    /// Also emit the D-003 typed-client bindings. Produces one
+    /// additional file pair per world:
+    ///   `<world>.client.mjs` + `<world>.client.d.ts`
+    /// The typed-client bindings marshal through the wasm-cm value-
+    /// frame codec (@wasmos/sdk `encodeFrame` / `decodeFrame`), not the
+    /// canonical CM ABI, and are consumed by wasmos apps via
+    /// `LiveInstance`. See `elena-wasm/docs/generator-design.md`.
+    #[arg(long = "typed-client")]
+    typed_client: bool,
 }
 
 fn main() -> Result<()> {
@@ -79,5 +90,17 @@ fn main() -> Result<()> {
         eprintln!("wrote {}", js_path.display());
         eprintln!("wrote {}", ts_path.display());
     }
+
+    if cli.typed_client {
+        let generated = generate_typed_client(&resolve, world)?;
+        let stem = format!("{}.client", generated.world_name);
+        let js_path = cli.out.join(format!("{stem}.mjs"));
+        let ts_path = cli.out.join(format!("{stem}.d.ts"));
+        fs::write(&js_path, &generated.js)?;
+        fs::write(&ts_path, &generated.ts)?;
+        eprintln!("wrote {}", js_path.display());
+        eprintln!("wrote {}", ts_path.display());
+    }
+
     Ok(())
 }

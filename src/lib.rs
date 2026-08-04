@@ -15,6 +15,7 @@ pub mod marshal;
 pub mod names;
 
 pub use emit::{AsyncImports, EmitOptions, Role};
+pub use emit::typed_client::{generate as generate_typed_client, GeneratedClient};
 
 pub struct Generated {
     pub world_name: String,
