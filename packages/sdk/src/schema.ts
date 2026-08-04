@@ -29,7 +29,7 @@ import type {
   ViewSnapshot,
 } from "@wasmos/protocol";
 
-import type { ComponentValue } from "./codec.js";
+import type { ComponentValue } from "@wasmos/codec";
 
 // -----------------------------------------------------------------
 // Utility helpers

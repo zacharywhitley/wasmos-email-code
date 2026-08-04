@@ -4,7 +4,10 @@
 
 // The generated code marshals through the wasm-cm value-frame codec.
 // Callers pass in a `LiveInstance` (from `@wasmos/sdk`) on every entry point.
-import { encodeFrame, decodeFrame } from "@wasmos/sdk";
+// The codec itself lives in `@wasmos/codec` — extracted from @wasmos/sdk
+// so this generated client can consume it without cycling back through
+// the SDK (see docs/decisions.md#d-003 for the typed-client story).
+import { encodeFrame, decodeFrame } from "@wasmos/codec";
 
 // ---- codec helpers ---------------------------------------------------
 

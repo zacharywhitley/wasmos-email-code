@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/codec": "workspace:*",
     "@wasmos/protocol": "workspace:*"
   }
 }

@@ -162,6 +162,8 @@ importers:
         specifier: ^6.4.3
         version: 6.4.3(@types/node@22.20.1)
 
+  packages/codec: {}
+
   packages/dom-patcher:
     dependencies:
       '@wasmos/protocol':
@@ -183,7 +185,11 @@ importers:
         specifier: workspace:*
         version: link:../sdk
 
-  packages/protocol: {}
+  packages/protocol:
+    dependencies:
+      '@wasmos/codec':
+        specifier: workspace:*
+        version: link:../codec
 
   packages/react:
     dependencies:
@@ -212,6 +218,9 @@ importers:
       '@tegmentum/wasmos-browser':
         specifier: link:../../../wit-js-bindgen/examples/wasmos-browser
         version: link:../../../wit-js-bindgen/examples/wasmos-browser
+      '@wasmos/codec':
+        specifier: workspace:*
+        version: link:../codec
       '@wasmos/protocol':
         specifier: workspace:*
         version: link:../protocol

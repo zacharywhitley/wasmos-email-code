@@ -182,7 +182,7 @@ export class LiveInstance {
   async dropResource(resource: string, handle: number): Promise<void> {
     // The drop export takes one own<T> handle; encode as a frame with
     // a single Own value.
-    const { encodeFrame } = await import("./codec.js");
+    const { encodeFrame } = await import("@wasmos/codec");
     const frame = encodeFrame([{ tag: "own", handle }]);
     await this.serialize(async () =>
       await this.driver.callExport(

@@ -1,7 +1,13 @@
 // A live view session, addressable from browser JS.
 //
-// Wraps a guest-side `own<view-session>` handle, encoding args and
-// decoding results for each of the WIT resource's methods.
+// Thin wrapper around the WIT-generated `ViewSession` typed client
+// (from `@wasmos/protocol/client`). The wrapper preserves the
+// historical `ViewConnection` public surface — a `viewId` property
+// fetched eagerly at construction time, plus `[Symbol.dispose]` —
+// while all the wire marshalling lives in the generated code. See
+// docs/decisions.md#d-003 for the typed-client story; the codec
+// extraction to `@wasmos/codec` (task #49) broke the sdk↔protocol
+// cycle that had previously blocked this swap.
 
 import type {
   CommandResult,
@@ -11,21 +17,12 @@ import type {
   ViewMetadata,
   ViewSnapshot,
 } from "@wasmos/protocol";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore — generated .mjs; typed via .d.mts sibling
+import { ViewSession } from "@wasmos/protocol/client";
 
-import { decodeFrame, encodeFrame } from "./codec.js";
 import { WasmOSError } from "./errors.js";
 import type { LiveInstance } from "./instantiate.js";
-import {
-  borrowSession,
-  decodeCommandResult,
-  decodePatchSet,
-  decodeViewMetadata,
-  decodeViewSnapshot,
-  encodeUiCommand,
-} from "./schema.js";
-
-const INTERFACE = "wasmos:ui/reactive-view@0.1.0";
-const RESOURCE = "view-session";
 
 /** Interface (public) — mirrors browser-mechanics fork §6.3. */
 export interface ViewConnection {
@@ -35,20 +32,36 @@ export interface ViewConnection {
   command(cmd: UiCommand): Promise<CommandResult>;
   resynchronize(since: Version): Promise<ViewSnapshot>;
   detach(): Promise<void>;
+  /**
+   * Stream of patch-sets from the guest.
+   *
+   * Path B (per D-003) is landed end-to-end: wasm-cm's value-frame
+   * codec has TAG_STREAM/TAG_FUTURE arms and a memfull walker in
+   * `stream.write`; the runtime-guest exposes `wasmcm_stream_read`
+   * and `wasmcm_stream_is_closed` primitives that the generated
+   * client's poll loop wraps. This method delegates to the
+   * generated ViewSession's `subscribePatches`.
+   *
+   * Framework adapters shouldn't consume this directly —
+   * @wasmos/sdk's `Projection<T>` (D-004) is the shared abstraction
+   * that owns the stream-to-state transform, and @wasmos/elena's
+   * `startPump` folds this stream + a `DomPatcher` onto that
+   * projection. React / Vue / Svelte / Elena adapters all go
+   * through those layers.
+   */
   subscribePatches(): AsyncIterable<PatchSet>;
   [Symbol.dispose](): void;
 }
 
 export class ViewConnectionImpl implements ViewConnection {
   readonly viewId: string;
-  private readonly handle: number;
-  private readonly live: LiveInstance;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private readonly session: any; // generated ViewSession — untyped .mjs
   private disposed = false;
   private detached = false;
 
   constructor(live: LiveInstance, handle: number, viewId: string) {
-    this.live = live;
-    this.handle = handle;
+    this.session = new ViewSession(live, handle);
     this.viewId = viewId;
   }
 
@@ -62,158 +75,42 @@ export class ViewConnectionImpl implements ViewConnection {
 
   async metadata(): Promise<ViewMetadata> {
     this.ensureAlive("metadata");
-    const args = encodeFrame([borrowSession(this.handle)]);
-    const out = await this.live.callMethod(RESOURCE, "metadata", args);
-    const values = decodeFrame(out);
-    if (values.length !== 1) {
-      throw new WasmOSError(
-        `wasmos-browser: metadata expected 1 return value, got ${values.length}`,
-      );
-    }
-    return decodeViewMetadata(values[0]!);
+    return await this.session.metadata();
   }
 
   async snapshot(): Promise<ViewSnapshot> {
     this.ensureAlive("snapshot");
-    const args = encodeFrame([borrowSession(this.handle)]);
-    const out = await this.live.callMethod(RESOURCE, "snapshot", args);
-    const values = decodeFrame(out);
-    if (values.length !== 1) {
-      throw new WasmOSError(
-        `wasmos-browser: snapshot expected 1 return value, got ${values.length}`,
-      );
-    }
-    return decodeViewSnapshot(values[0]!);
+    return await this.session.snapshot();
   }
 
   async command(cmd: UiCommand): Promise<CommandResult> {
     this.ensureAlive("command");
-    const args = encodeFrame([borrowSession(this.handle), encodeUiCommand(cmd)]);
-    const out = await this.live.callMethod(RESOURCE, "command", args);
-    const values = decodeFrame(out);
-    if (values.length !== 1) {
-      throw new WasmOSError(
-        `wasmos-browser: command expected 1 return value, got ${values.length}`,
-      );
-    }
-    return decodeCommandResult(values[0]!);
+    return await this.session.command(cmd);
   }
 
   async resynchronize(since: Version): Promise<ViewSnapshot> {
     this.ensureAlive("resynchronize");
-    const args = encodeFrame([
-      borrowSession(this.handle),
-      { tag: "u64", val: since },
-    ]);
-    const out = await this.live.callMethod(RESOURCE, "resynchronize", args);
-    const values = decodeFrame(out);
-    if (values.length !== 1) {
-      throw new WasmOSError(
-        `wasmos-browser: resynchronize expected 1 return value, got ${values.length}`,
-      );
-    }
-    return decodeViewSnapshot(values[0]!);
+    return await this.session.resynchronize(since);
   }
 
   async detach(): Promise<void> {
     this.ensureAlive("detach");
     if (this.detached) return;
-    const args = encodeFrame([borrowSession(this.handle)]);
-    await this.live.callMethod(RESOURCE, "detach", args);
+    await this.session.detach();
     this.detached = true;
   }
 
-  /**
-   * Stream of patch-sets from the guest.
-   *
-   * Path B (per D-003) is landed end-to-end: wasm-cm's value-frame
-   * codec has TAG_STREAM/TAG_FUTURE arms and a memfull walker in
-   * `stream.write`; the runtime-guest exposes `wasmcm_stream_read`
-   * and `wasmcm_stream_is_closed` primitives that
-   * `LiveInstance.streamRead`/`streamIsClosed` wrap. This method
-   * calls the WIT `subscribe-patches` once to obtain a stream
-   * handle, then polls the primitives and yields typed PatchSets.
-   *
-   * Framework adapters shouldn't consume this directly — @wasmos/sdk's
-   * `Projection<T>` (D-004) is the shared abstraction that owns the
-   * stream-to-state transform, and @wasmos/elena's `startPump` folds
-   * this stream + a `DomPatcher` onto that projection. React / Vue /
-   * Svelte / Elena adapters all go through those layers.
-   *
-   * Poll cadence: 4ms starting delay, doubling to 128ms on empty
-   * reads; resets on any non-empty read. Exits when the stream's
-   * writer drops (guest calls `detach()` or the session GC'd).
-   */
   subscribePatches(): AsyncIterable<PatchSet> {
-    const live = this.live;
-    const ensureAlive = (): void => this.ensureAlive("subscribePatches");
-    ensureAlive();
-
-    // Path B (per D-003): call the WIT method once to obtain the
-    // stream handle; then drive `wasmcm_stream_read` /
-    // `wasmcm_stream_is_closed` from JS via the runtime-guest
-    // primitives. Poll interval doubles on empty reads up to a
-    // ceiling; wakes on any observable command by the caller are
-    // deferred (a real edge signal from the runtime is a Path A
-    // follow-up).
-    const args = encodeFrame([borrowSession(this.handle)]);
-    const handlePromise = live
-      .callMethod(RESOURCE, "subscribe-patches", args)
-      .then((out) => {
-        const values = decodeFrame(out);
-        if (values.length !== 1 || values[0]?.tag !== "stream") {
-          throw new WasmOSError(
-            `subscribe-patches: expected [stream], got ${JSON.stringify(values)}`,
-          );
-        }
-        return values[0].handle;
-      });
-
-    async function* iter(): AsyncGenerator<PatchSet> {
-      const streamHandle = await handlePromise;
-      let delay = 4;
-      const MAX_DELAY = 128;
-      const buffered: PatchSet[] = [];
-      // eslint-disable-next-line no-constant-condition
-      while (true) {
-        ensureAlive();
-        // Flush anything we've already buffered before polling
-        // again — keeps the iterator responsive across bursts.
-        while (buffered.length > 0) {
-          yield buffered.shift()!;
-        }
-        const frame = live.streamRead(streamHandle, 16);
-        if (frame.length > 0) {
-          const values = decodeFrame(frame);
-          for (const v of values) buffered.push(decodePatchSet(v));
-          if (buffered.length > 0) {
-            delay = 4;
-            continue;
-          }
-        }
-        if (live.streamIsClosed(streamHandle)) return;
-        await new Promise((r) => setTimeout(r, delay));
-        delay = Math.min(delay * 2, MAX_DELAY);
-      }
-    }
-
-    return { [Symbol.asyncIterator]: () => iter() };
+    this.ensureAlive("subscribePatches");
+    return this.session.subscribePatches();
   }
 
   [Symbol.dispose](): void {
     if (this.disposed) return;
     this.disposed = true;
-    // Fire-and-forget drop — we can't await inside a sync dispose.
-    // Any error is logged; callers wanting deterministic cleanup use
-    // `detach()` + let the runtime sweeper drop later.
-    this.live
-      .dropResource(RESOURCE, this.handle)
-      .catch((err) =>
-        // eslint-disable-next-line no-console
-        console.warn(
-          `wasmos-browser: ViewConnection dispose failed for view-id=${this.viewId}:`,
-          err,
-        ),
-      );
+    // Fire-and-forget drop through the generated client's own
+    // Symbol.dispose (which routes through LiveInstance.dropResource
+    // and swallows errors) so we don't hold up sync callers.
+    this.session[Symbol.dispose]();
   }
 }

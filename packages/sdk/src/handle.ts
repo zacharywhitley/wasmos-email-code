@@ -2,7 +2,7 @@
 
 import type { MountRequest } from "@wasmos/protocol";
 
-import { decodeFrame, encodeFrame } from "./codec.js";
+import { decodeFrame, encodeFrame } from "@wasmos/codec";
 import { WasmOSError } from "./errors.js";
 import type { ComponentFetcher, LiveInstance } from "./instantiate.js";
 import {

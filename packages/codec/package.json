@@ -1,0 +1,22 @@
+{
+  "name": "@wasmos/codec",
+  "version": "0.1.0",
+  "description": "wasm-cm value-frame codec — encodeFrame/decodeFrame + ComponentValue + TAG_* constants. Extracted from @wasmos/sdk so both the SDK and WIT-generated typed clients (from @wasmos/protocol/client) can depend on it without introducing a cycle. Pure TypeScript, no runtime deps.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "echo 'no tests yet'",
+    "lint": "echo 'no lint yet'"
+  }
+}

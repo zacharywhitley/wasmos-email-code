@@ -40,8 +40,8 @@ export {
   TAG_FUTURE,
   TAG_OWN,
   TAG_BORROW,
-} from "./codec.js";
-export type { ComponentValue } from "./codec.js";
+} from "@wasmos/codec";
+export type { ComponentValue } from "@wasmos/codec";
 
 // Re-export the WIT wire types so callers get one import for both
 // the transport handle and the shapes they'll build/consume.
