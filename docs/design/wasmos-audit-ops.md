@@ -112,7 +112,7 @@ chmod 600 /var/lib/wasmos/audit.sqlite3   # after first boot creates it
 
 **Rotation.** v0.1 has **no built-in rotation**. Every append goes to one file forever. Options today:
 
-1. **Segment closure + external copy.** The secure-log `close_segment(stream_id)` admin call seals the current segment, builds a Merkle root, and marks it complete. External tooling can then copy the closed segment to cold storage and prune from the live file. `wasmosctl audit close-segment --tenant=X --stream=Y` invokes this primitive against a composed provider component (ADR-0020); `wasmosctl audit list-segments --tenant=X --stream=Y` enumerates them for the copy-to-cold-storage script.
+1. **Segment closure + external copy.** The secure-log `close_segment(stream_id)` admin call seals the current segment, builds a Merkle root, and marks it complete. External tooling can then copy the closed segment to cold storage and prune from the live file. `wasmosctl audit` (see §7) will grow the primitive when the `wit/drafts/wasmos-secure-log/control.wit` surface graduates.
 2. **Full-file rotation.** Stop the runtime, `mv audit.sqlite3 audit.sqlite3.$(date +%Y%m%d)`, restart. Simpler but drops the chain continuity across the rotation boundary — verifiers need to know they cross a boundary. Fine if your retention model is "one file per month."
 3. **Do nothing.** For tenants with low audit volume this is often correct until the v0.2 rotation story lands.
 
@@ -122,49 +122,9 @@ Track `SELECT MAX(seqno), MAX(stream_id) FROM secure_log` growth to know when ro
 
 ## 6. Reading sealed records
 
-The sealed rows are exposed via the wasmos admin control plane
-(`wit/deps/wasmos-secure-log/control.wit`, graduated by ADR-0020). The
-in-workspace `wasmosctl` CLI (`crates/wasmosctl/`) is the reference
-consumer. Two supported ways to inspect, plus one fallback:
+The sealed rows are not exposed via a wasmos SQL projection today — the `wit/drafts/wasmos-secure-log/control.wit` control plane is still draft (deliberate — see ADR-0016 §"What this ADR does NOT decide"). Two ways to inspect today:
 
-**(a) `wasmosctl audit` (preferred, once the provider component is
-available).** The CLI loads a composed
-`wasmos-secure-log-admin.wasm` component supplied via
-`--provider <path.wasm>` (or the `WASMOS_SECURE_LOG_ADMIN` env var)
-and drives the ADR-0020 control-plane interface with typed arguments:
-
-```sh
-# Highest seqno in a stream.
-wasmosctl audit head --tenant=acme-prod --stream=audit:wasmos.chronos
-
-# Last 20 entries, pretty-printed with hashes in hex.
-wasmosctl audit tail --tenant=acme-prod --stream=audit:wasmos.chronos --count=20
-
-# One entry by seqno.
-wasmosctl audit read --tenant=acme-prod --stream=audit:wasmos.chronos --seqno=1234
-
-# Chain integrity check across a range. Non-zero exit on tamper
-# (distinct exit code 3 for AuditError::IntegrityViolation — batch
-# scripts can branch on chain-broke vs generic operator error).
-wasmosctl audit verify --tenant=acme-prod --stream=audit:wasmos.chronos --from=1 --to=1000
-
-# Enumerate streams under a tenant.
-wasmosctl audit list-streams --tenant=acme-prod
-```
-
-The `--store-config /var/lib/wasmos/audit.sqlite3` flag (or
-`WASMOS_SECURE_LOG_CONFIG`) is passed verbatim to `control.open(config)`
-so the CLI's ordering matches the WIT contract's "MUST be called once
-before any other operation" invariant without operators having to
-construct it by hand. See ADR-0020 for the WIT surface + `crates/wasmosctl/README.md`
-for the full subcommand set.
-
-The `wasmos-secure-log-admin.wasm` component itself is a separate
-follow-up — until it lands, `wasmosctl audit ...` exits with a
-`ProviderMissing` error (exit code 2) and a pointer to ADR-0020.
-Use the fallbacks below in the interim.
-
-**(b) Direct SQL (fallback).** The schema is stable per ADR-0016:
+**(a) Direct SQL.** The schema is stable per the ADR:
 
 ```sh
 sqlite3 /var/lib/wasmos/audit.sqlite3 \
@@ -174,14 +134,7 @@ sqlite3 /var/lib/wasmos/audit.sqlite3 \
    ORDER BY seqno DESC LIMIT 20;"
 ```
 
-The direct-SQL recipe does NOT decode the CBOR envelope — the
-`payload` column comes out as opaque bytes. `wasmosctl audit read`
-decodes it and prints human-readable fields. Prefer (a) for anything
-past a "does the row exist" check.
-
-**(c) `secure-log` Rust API (rescue path).** In a rescue tool or a
-temp binary, when the provider component is unavailable and the
-CBOR envelope must be decoded programmatically:
+**(b) `secure-log` Rust API.** In a rescue tool or a temp binary:
 
 ```rust
 use secure_log::{NativeSecureLog, SecureLog, encoder::CborEncoder};
@@ -250,7 +203,7 @@ Existing procedure invocations from before the migration have no audit records �
 Two operator concerns the ADR explicitly punts to follow-ups; both affect what this runbook can promise:
 
 - **`wasmos:audit@0.1.0/provider` wasm-component variant.** When Chronos runs as a wasm-guest (ADR-0015 §Rollout S3), it will emit audit through the WIT surface rather than through the native `SecureLogAdapter`. The operator surface stays the same — the runtime picks the substrate. When that ships, this runbook grows a §10 for the wasm-guest path.
-- **`wasmos:secure-log@0.1.0` admin control plane (ADR-0020, landed).** The WIT graduated from `wit/drafts/` to `wit/deps/wasmos-secure-log/control.wit`. `wasmosctl audit` (`crates/wasmosctl/`) is the reference consumer, wired against a composed `wasmos-secure-log-admin.wasm` provider component supplied via `--provider <path.wasm>`. The provider component itself is a follow-up landing — see ADR-0020 §Consequences; until it ships, `wasmosctl audit ...` prints a helpful `ProviderMissing` error and the direct-SQL fallback (§6b) covers the read path.
+- **`wit/drafts/wasmos-secure-log/control.wit` graduation.** When the admin control plane graduates, `wasmosctl audit` (or an audit-review component) becomes the supported way to do §6 and §5's rotation. The direct-SQL / rescue-binary paths described here stay as backup.
 
 ---
 
@@ -258,4 +211,4 @@ Two operator concerns the ADR explicitly punts to follow-ups; both affect what t
 
 - **Filesystem-level backup / disaster recovery** for the SQLite file. That's your existing backup strategy; the audit file is just a large SQLite that must be quiesced (or WAL-checkpointed) before snapshot for consistency.
 - **AEAD encryption of the payload column.** The secure-log substrate supports `append_encrypted` under a master KEK; the wasmos-audit surface does not use it in v0.1 (envelope is plaintext CBOR). If your compliance model requires payload confidentiality, don't rely on this substrate as-shipped; wait for the v0.2 encryption story or use filesystem-level encryption underneath.
-- **Cross-tenant policy** for shared deployments. `[audit].tenant` is a stream prefix, not a policy boundary. If you need per-tenant isolation guarantees (e.g. tenant A cannot read tenant B's audit records), that's an access-control layer that lives on top of the direct-SQL / `wasmosctl audit` read path, not in the substrate. The ADR-0020 control-plane interface's `stream-id { tenant, name }` shape gives the runtime a hook to enforce that policy — the wasmos-secure-log-admin provider's grant scoping (see ADR-0020 §Load-bearing invariants #5) is where the check lives, not in the substrate itself.
+- **Cross-tenant policy** for shared deployments. `[audit].tenant` is a stream prefix, not a policy boundary. If you need per-tenant isolation guarantees (e.g. tenant A cannot read tenant B's audit records), that's an access-control layer that lives on top of the direct-SQL / `wasmosctl audit` read path, not in the substrate.

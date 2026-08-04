@@ -215,88 +215,45 @@ fn handle_load(
         }
         Err(e) => {
             let mapped = loader_err(e);
-            emit_load_failure(cm, ctx, &name, &mapped);
+            // ADR-0010's central capability check is still permissive
+            // (ADR-0010 §Central capability enforcement), so a
+            // permission-denial cannot surface here today. When
+            // authority enforcement lands and this map gains an
+            // Unauthorized arm, route that to Outcome::Denied — the
+            // evidentiary distinction between "system tried and
+            // broke" and "policy said no" is exactly what auditors
+            // filter on. See ADR-0016 §Field conventions.
+            // TODO(audit-denial-emission): flip once ADR-0010 §Central
+            // capability enforcement moves from permissive to
+            // enforcing.
+            let outcome_kind = if matches!(mapped, ProcedureError::Unauthorized) {
+                Outcome::Denied
+            } else {
+                Outcome::Failure
+            };
+            cm.audit().record(
+                AuditEvent::new(
+                    "wasmos.components.component.load",
+                    "load-component",
+                    outcome_kind,
+                )
+                .with_subject(ctx.principal.clone())
+                // No component-id assigned on failure — resource
+                // shape references the attempted name so auditors
+                // can still pivot on the target.
+                .with_resource(format!("component:name={name}"))
+                .with_field("component-name", name)
+                .with_field("error", format!("{mapped:?}")),
+            );
+            // ADR-0016 companion — bump the aggregate denial counter
+            // on the same `Unauthorized` branch that routes audit
+            // outcome to `Denied`. No-op on other error kinds.
+            // Unreachable today per ADR-0010 §Central capability
+            // enforcement; active on the flip.
+            maybe_bump_denied(cm, "load", &mapped);
             Err(mapped)
         }
     }
-}
-
-/// Emit the failure-side `wasmos.components.component.load` audit
-/// event AND bump the denial counter on the `Unauthorized` branch.
-/// Split out from [`handle_load`] so the `Denied`-outcome wiring has
-/// a directly-testable entry point — see
-/// `emit_load_failure_denied_outcome_routes_to_denied_and_bumps`
-/// in the module `tests` submodule, which synthesizes a
-/// `ProcedureError::Unauthorized` and asserts the audit event fires
-/// with `Outcome::Denied` and the aggregate denial counter bumps.
-///
-/// # TODO(audit-denial-emission)
-///
-/// This helper's `Denied` arm has TWO independent activation gates,
-/// each on a distinct enforcement layer — the arm is unreachable in
-/// production until BOTH land, but it's covered by the sibling unit
-/// test today so the wiring is verified before either flip:
-///
-/// 1. **Central-check layer** (`SqlService::execute_call`). Flipping
-///    `capability_authority.enforce = true` makes the central check
-///    return `Decision::Deny` for principals without the required
-///    grant — but that denial is caught at the SqlService boundary
-///    and surfaces to the caller as
-///    `wasmos.sql-service.call.denied` (live) or
-///    `wasmos.sql-service.call.shadow-denied` (shadow), NEVER
-///    reaching this handler. The integration test in
-///    `tests/component_manager_shadow_denial.rs` exercises that
-///    boundary today via shadow mode.
-///
-/// 2. **Handler-internal layer** (THIS emission site). A future
-///    follow-up adds a cm-internal capability check (e.g. per-
-///    component-id ACLs, resource-scoped caps) that runs INSIDE the
-///    loader after the central check has already permitted the
-///    CALL. Only that additional check can synthesize an
-///    `Unauthorized` return from within `loader::load`. Until then,
-///    every real `LoaderError` maps to `InvalidArgument`
-///    (`loader_err` returns nothing else), so the `Outcome::Denied`
-///    branch here is dead code in production.
-///
-/// The distinction is only meaningful once BOTH layers enforce:
-/// the SqlService-layer event marks "did the central check deny",
-/// this event marks "did the handler-internal check deny after
-/// central check passed". Auditors filtering by `event_kind` see
-/// the layer that refused the CALL, not just that it was refused.
-fn emit_load_failure(
-    cm: &ComponentManager,
-    ctx: &InvocationContext,
-    name: &str,
-    err: &ProcedureError,
-) {
-    // ADR-0016 §Field conventions — Denied vs Failure split.
-    // `Unauthorized` from the handler side is a policy denial
-    // (`Denied`); everything else is a system failure (`Failure`).
-    // Distinct from the SqlService-layer central-check denied
-    // event, which fires at the boundary before this handler runs.
-    let outcome_kind = if matches!(err, ProcedureError::Unauthorized) {
-        Outcome::Denied
-    } else {
-        Outcome::Failure
-    };
-    cm.audit().record(
-        AuditEvent::new(
-            "wasmos.components.component.load",
-            "load-component",
-            outcome_kind,
-        )
-        .with_subject(ctx.principal.clone())
-        // No component-id assigned on failure — resource shape
-        // references the attempted name so auditors can still pivot
-        // on the target.
-        .with_resource(format!("component:name={name}"))
-        .with_field("component-name", name.to_string())
-        .with_field("error", format!("{err:?}")),
-    );
-    // ADR-0016 companion — bump the aggregate denial counter on the
-    // same `Unauthorized` branch that routes audit outcome to
-    // `Denied`. No-op on other error kinds.
-    maybe_bump_denied(cm, "load", err);
 }
 
 // ---------------------------------------------------------------------
@@ -332,18 +289,9 @@ fn handle_unload(
         }
         Err(e) => {
             let mapped = registry_err(e);
-            // TODO(audit-denial-emission): dual-layer distinction —
-            // see the two-layer commentary on `emit_load_failure`
-            // for the full rationale. Same wiring shape here: the
-            // `Denied` arm is unreachable in production today
-            // because `registry_err` never returns `Unauthorized`
-            // and no handler-internal enforcement lands ahead of
-            // the registry call. Shadow-mode coverage for CALLs
-            // that TARGET this procedure lives in
-            // `tests/component_manager_shadow_denial.rs` (SqlService
-            // layer); the direct-wiring unit test for the
-            // sibling `emit_load_failure` helper covers the mapping
-            // itself.
+            // TODO(audit-denial-emission): when ADR-0010's central
+            // capability check flips to enforcing, an Unauthorized
+            // arm here routes to Outcome::Denied.
             let outcome_kind = if matches!(mapped, ProcedureError::Unauthorized) {
                 Outcome::Denied
             } else {
@@ -498,12 +446,9 @@ fn emit_instantiate_failure(
     component_id: Uuid,
     err: &ProcedureError,
 ) {
-    // TODO(audit-denial-emission): dual-layer distinction — see
-    // `emit_load_failure` for the full two-layer commentary. This
-    // helper's `Denied` arm activates on the same follow-up
-    // (handler-internal enforcement); shadow-mode observability
-    // for CALLs that TARGET this procedure is exercised today in
-    // `tests/component_manager_shadow_denial.rs`.
+    // TODO(audit-denial-emission): when ADR-0010's central
+    // capability check flips to enforcing, an Unauthorized arm here
+    // routes to Outcome::Denied.
     let outcome_kind = if matches!(err, ProcedureError::Unauthorized) {
         Outcome::Denied
     } else {
@@ -592,12 +537,9 @@ fn handle_stop(
         }
         Err(e) => {
             let mapped = registry_err(e);
-            // TODO(audit-denial-emission): dual-layer distinction —
-            // see `emit_load_failure` for the two-layer rationale.
-            // Handler-internal `Denied` arm is unreachable today
-            // (registry_err never returns Unauthorized); shadow
-            // observability for CALLs that TARGET this procedure
-            // lives in `tests/component_manager_shadow_denial.rs`.
+            // TODO(audit-denial-emission): when ADR-0010's central
+            // capability check flips to enforcing, an Unauthorized
+            // arm here routes to Outcome::Denied.
             let outcome_kind = if matches!(mapped, ProcedureError::Unauthorized) {
                 Outcome::Denied
             } else {
@@ -1916,149 +1858,6 @@ mod tests {
         assert!(
             counter.keys().is_empty(),
             "compile-failure error must NOT bump denial counter; got {:?}",
-            counter.keys(),
-        );
-    }
-
-    // -----------------------------------------------------------------
-    // Denial-arm wiring — TODO(audit-denial-emission) coverage.
-    //
-    // The `emit_load_failure` helper is the shared exit point for
-    // every `handle_load` failure. Its `Outcome::Denied` branch is
-    // unreachable in production today because no code path returns
-    // `ProcedureError::Unauthorized` from the loader — that requires
-    // handler-internal enforcement, a follow-up to the S7 central
-    // enforcement flip. See the helper's doc-comment
-    // `TODO(audit-denial-emission)` for the two-layer distinction.
-    //
-    // Unit-testing the helper today (rather than waiting for the
-    // future enforcement follow-up to make the branch reachable
-    // through invoke()) proves the wiring is correct BEFORE it
-    // activates. If a future refactor breaks the mapping (e.g.
-    // routes Unauthorized to Failure by accident), this test
-    // catches the regression at authorship time.
-    //
-    // The sibling integration test in
-    // `tests/component_manager_shadow_denial.rs` covers the OTHER
-    // layer — the SqlService-layer shadow-denied emission that
-    // fires TODAY for CALLs targeting component-manager procedures
-    // under the enforce=false + shadow_enforce=true default.
-    // -----------------------------------------------------------------
-
-    /// Build a manager wired with BOTH a recorder audit sink AND a
-    /// recorder denial counter, so the denial-arm wiring test can
-    /// observe both effects in one shot.
-    fn make_manager_with_audit_and_metrics(
-        sink: Arc<RecorderSink>,
-        counter: Arc<RecorderCounter>,
-        tenant: &str,
-    ) -> ComponentManager {
-        ComponentManager::new_with_audit(
-            Config::default(),
-            Arc::clone(&sink) as Arc<dyn AuditSink>,
-        )
-        .expect("engine construction infallible in practice")
-        .with_metrics(
-            counter as Arc<dyn wasmos_metrics::DenialCounter>,
-            tenant,
-        )
-    }
-
-    #[test]
-    fn emit_load_failure_denied_outcome_routes_to_denied_and_bumps() {
-        // Directly synthesize the `Unauthorized` return the loader
-        // would produce IF handler-internal enforcement were live,
-        // and assert the shared failure emitter routes it to
-        // `Outcome::Denied` on the audit stream AND bumps the
-        // aggregate denial counter under the load-arm key.
-        //
-        // This is the entire wiring the `Denied` arm relies on;
-        // covered here today so an accidental regression (e.g.
-        // routing Unauthorized to Failure, or forgetting the
-        // counter bump on the denied branch) fails a test rather
-        // than shipping silently until the enforcement flip lands.
-        let sink = Arc::new(RecorderSink::default());
-        let counter = Arc::new(RecorderCounter::default());
-        let cm = make_manager_with_audit_and_metrics(
-            Arc::clone(&sink),
-            Arc::clone(&counter),
-            "acme-prod",
-        );
-
-        emit_load_failure(
-            &cm,
-            &ctx(None),
-            "acme-widget",
-            &ProcedureError::Unauthorized,
-        );
-
-        // Audit side: one event, `Outcome::Denied`, load-component
-        // shape, resource references the attempted name.
-        let events = sink.events();
-        assert_eq!(events.len(), 1, "one audit event per denied load-attempt");
-        let e = &events[0];
-        assert_eq!(e.kind, "wasmos.components.component.load");
-        assert_eq!(e.action, "load-component");
-        assert_eq!(
-            e.outcome,
-            Outcome::Denied,
-            "Unauthorized MUST route to Denied — policy denial is \
-             distinct from system failure per ADR-0016 §Field conventions",
-        );
-        assert_eq!(e.subject.as_deref(), Some("test-principal"));
-        assert_eq!(
-            e.resource.as_deref(),
-            Some("component:name=acme-widget"),
-            "no component-id on failure ⇒ resource pivots on name",
-        );
-        let name = e
-            .fields
-            .iter()
-            .find(|f| f.key == "component-name")
-            .expect("component-name field");
-        assert_eq!(name.value, "acme-widget");
-        assert!(
-            e.fields.iter().any(|f| f.key == "error"),
-            "denied event must still carry an `error` field",
-        );
-
-        // Metrics side: one bump, load-arm key, tenant threads.
-        let keys = counter.keys();
-        assert_eq!(keys.len(), 1, "Unauthorized ⇒ exactly one counter bump");
-        assert_eq!(keys[0].kind, "wasmos.components.load.denied");
-        assert_eq!(keys[0].tenant, "acme-prod");
-        assert_eq!(keys[0].capability, "wasmos:component-manager/load");
-        assert!(keys[0].subject_kind.is_none());
-    }
-
-    #[test]
-    fn emit_load_failure_non_unauthorized_still_routes_to_failure() {
-        // Guard the other arm: a plain InvalidArgument (the shape
-        // real loader failures produce today via `loader_err`)
-        // routes to `Outcome::Failure` and does NOT bump the
-        // denial counter. Mirrors the split the `Denied` arm test
-        // above pins, from the opposite side.
-        let sink = Arc::new(RecorderSink::default());
-        let counter = Arc::new(RecorderCounter::default());
-        let cm = make_manager_with_audit_and_metrics(
-            Arc::clone(&sink),
-            Arc::clone(&counter),
-            "acme-prod",
-        );
-
-        emit_load_failure(
-            &cm,
-            &ctx(None),
-            "acme-widget",
-            &ProcedureError::InvalidArgument("bad bytes".into()),
-        );
-
-        let events = sink.events();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].outcome, Outcome::Failure);
-        assert!(
-            counter.keys().is_empty(),
-            "non-Unauthorized ⇒ zero denial bumps; got {:?}",
             counter.keys(),
         );
     }

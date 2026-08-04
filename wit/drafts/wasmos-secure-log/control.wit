@@ -1,13 +1,6 @@
 // wasmos:secure-log — the wasmos capability wrapping the secure-log
 // primitive as an administrative control plane.
 //
-// Stability: pinned at v0.1.0 by ADR-0020 (2026-08-03). Graduated
-// from wit/drafts/wasmos-secure-log/control.wit alongside the
-// landing of `crates/wasmosctl/` — the first committed consumer.
-// The interface body is unchanged from the draft; only the file
-// location moved. A schema bump requires a fresh package major per
-// the same discipline `wasmos:audit@0.1.0` follows (ADR-0016).
-//
 // Positioning (the three-tier decomposition):
 //
 //     wasmos:log            operational telemetry (fire-and-forget)

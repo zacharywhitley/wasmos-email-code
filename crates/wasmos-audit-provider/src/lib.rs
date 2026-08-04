@@ -176,19 +176,12 @@ mod component {
             //    tenant-specific config string the provider does not
             //    have, and would trample callers that already opened
             //    a store. See the README for the composition recipe.
-            // Pass the ADR-0016 payload_encoding tag (`wasmos-audit-cbor-v1`)
-            // through the append call. secure-log:log/log.append-with-encoding
-            // stamps the caller's tag into the sealed row + hashes it into
-            // the chain, replacing the backend's default (typically `"cbor"`).
-            // Verifiers dispatch decoding on this tag to reach the ADR-0016
-            // envelope schema.
-            match sl_log::append_with_encoding(
+            match sl_log::append(
                 stream_id,
                 &event.kind,
                 severity,
                 producer,
                 &payload,
-                PAYLOAD_ENCODING_TAG,
             ) {
                 Ok(result) => result.entry_hash,
                 Err(err) => {
