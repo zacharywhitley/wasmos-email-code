@@ -1,0 +1,34 @@
+{
+  "name": "@wasmos-examples/counter-angular",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Counter demo, Angular skin. Same wasm component + same @wasmos/sdk substrate as the other counter examples; only the framework layer differs. Uses @analogjs/vite-plugin-angular for the Vite pipeline (Angular's decorator + template compilation) and Angular 20 standalone components + signals + zoneless change detection.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@angular/build": "^20.0.0",
+    "@angular/common": "^20.0.0",
+    "@angular/compiler": "^20.0.0",
+    "@angular/compiler-cli": "^20.0.0",
+    "@angular/core": "^20.0.0",
+    "@angular/platform-browser": "^20.0.0",
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/angular": "workspace:*",
+    "@wasmos/dom-patcher": "workspace:*",
+    "@wasmos/elena": "workspace:*",
+    "@wasmos/sdk": "workspace:*",
+    "rxjs": "^7.8.0",
+    "tslib": "^2.6.0",
+    "zone.js": "^0.15.0"
+  },
+  "devDependencies": {
+    "@analogjs/vite-plugin-angular": "^1.19.0",
+    "vite": "^6.4.3"
+  }
+}

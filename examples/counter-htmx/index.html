@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>WasmOS Counter (HTMX)</title>
+        <style>
+            :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+            body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+            .wasmos-counter { display: inline-flex; gap: 0.5rem; align-items: baseline; font-size: 1.5rem; padding: 0.75rem 1rem; border: 1px solid currentColor; border-radius: 0.375rem; min-width: 6rem; }
+            .wasmos-counter__value { font-weight: 700; font-variant-numeric: tabular-nums; }
+            .controls { margin-top: 1rem; display: flex; gap: 0.5rem; }
+            button { font: inherit; padding: 0.5rem 1rem; cursor: pointer; }
+            dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; font-family: ui-monospace, monospace; font-size: 0.875rem; }
+            dt { color: gray; } dd { margin: 0; }
+        </style>
+    </head>
+    <body>
+        <div id="app">
+            <h1>WasmOS counter (HTMX)</h1>
+            <p>
+                Same wasm component as <code>examples/counter</code>. Different framework skin —
+                HTMX 2.x attribute idiom with @wasmos/htmx's <code>wasmos</code> extension.
+            </p>
+
+            <!-- The `hx-ext="wasmos"` extension mounts the wasmos session onto
+                 this element (the DomPatcher owns the subtree once mount completes).
+                 Command dispatch flows via `hx-wasmos-command` on the buttons below
+                 (they're OUTSIDE the counter root so they don't get wiped by the
+                 initial snapshot — the @wasmos/htmx extension listens on the
+                 whole page's click via a separate document-level handler set up
+                 in main.js). -->
+            <div
+                id="counter-root"
+                data-testid="counter-root"
+                hx-ext="wasmos"
+                hx-wasmos-component="counter"
+                hx-wasmos-projection="counter"
+                hx-wasmos-param:initial="0"></div>
+
+            <div class="controls">
+                <button
+                    data-testid="btn-decrement"
+                    hx-wasmos-command="decrement"
+                    hx-wasmos-arg:by="1">Decrement</button>
+                <button
+                    data-testid="btn-increment"
+                    hx-wasmos-command="increment"
+                    hx-wasmos-arg:by="1">Increment</button>
+                <button
+                    data-testid="btn-reset"
+                    hx-wasmos-command="reset"
+                    hx-wasmos-arg:to="0">Reset</button>
+            </div>
+
+            <dl>
+                <dt>view-id</dt><dd data-testid="view-id" id="view-id">—</dd>
+                <dt>version</dt><dd data-testid="version" id="version">0</dd>
+                <dt>last command</dt><dd data-testid="last-command" id="last-command"></dd>
+            </dl>
+            <p data-testid="status" id="status">booting…</p>
+        </div>
+        <script type="module" src="./src/main.js"></script>
+    </body>
+</html>

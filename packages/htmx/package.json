@@ -1,0 +1,34 @@
+{
+  "name": "@wasmos/htmx",
+  "version": "0.1.0",
+  "description": "HTMX adapter for WasmOS. HTMX is server-driven, so the fit is imperfect — the adapter reuses HTMX's ergonomics (declarative hx-wasmos-* attributes on elements + click delegation) while routing effects through @wasmos/sdk instead of over HTTP. See docs/wasmos-ecosystem-strategy.md; this ships the same substrate story as @wasmos/react / @wasmos/vue / @wasmos/svelte / @wasmos/angular through HTMX's attribute idiom.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "echo 'no tests yet'",
+    "lint": "echo 'no lint yet'"
+  },
+  "peerDependencies": {
+    "htmx.org": "^2.0.0"
+  },
+  "peerDependenciesMeta": {
+    "htmx.org": { "optional": true }
+  },
+  "dependencies": {
+    "@wasmos/dom-patcher": "workspace:*",
+    "@wasmos/elena": "workspace:*",
+    "@wasmos/protocol": "workspace:*",
+    "@wasmos/sdk": "workspace:*"
+  }
+}

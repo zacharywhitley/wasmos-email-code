@@ -116,6 +116,18 @@ example-counter-svelte: build-counter
 example-counter-multi-view: build-counter
     cd examples/counter-multi-view && pnpm start
 
+# Angular version of the counter demo — dev server on 5186.
+example-counter-angular: build-counter
+    cd examples/counter-angular && pnpm start
+
+# HTMX version of the counter demo — dev server on 5187.
+example-counter-htmx: build-counter
+    cd examples/counter-htmx && pnpm start
+
+# Datastar version of the counter demo — dev server on 5188.
+example-counter-datastar: build-counter
+    cd examples/counter-datastar && pnpm start
+
 # Build the data-table guest wasm component (mirrors build-counter /
 # build-terminal). Exposes both `wasmos:ui/reactive-view` and
 # `wasmos:data-table/data-table`; drives the strategy doc's
