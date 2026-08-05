@@ -54,6 +54,21 @@ import {
   type ResolvedOp,
 } from "./apply.js";
 
+/// Union the built-in state-marker allow-list with any consumer-
+/// supplied additions. Empty / undefined additions yield the
+/// built-in set unchanged; duplicates are silently deduped by the
+/// Set. Called once per mount from the constructor.
+function mergeStateMarkers(
+  additional: readonly string[] | undefined,
+): ReadonlySet<string> {
+  if (additional === undefined || additional.length === 0) {
+    return ALLOWED_STATE_MARKERS;
+  }
+  const merged = new Set<string>(ALLOWED_STATE_MARKERS);
+  for (const m of additional) merged.add(m);
+  return merged;
+}
+
 export type PatchResult =
   | { ok: true; versionApplied: bigint }
   | { ok: false; kind: "version-gap"; expected: bigint; got: bigint }
@@ -82,6 +97,49 @@ export type PatcherAuditEvent =
 
 export interface MountOptions {
   onAudit?: (event: PatcherAuditEvent) => void;
+  /**
+   * Additional attribute names the guest is allowed to toggle on the
+   * mount root via `set-state-marker`, on top of the built-in
+   * `ALLOWED_STATE_MARKERS` list (`wasmos-pending`, `wasmos-connected`,
+   * ...). Framework adapters register the markers their idiom needs
+   * to see reflected on the host — e.g. `@wasmos/htmx` may want
+   * `data-htmx-swapping`, `@wasmos/angular` may want
+   * `data-angular-loading`, and Playwright specs commonly key off
+   * `data-testid`.
+   *
+   * ## What a state marker is
+   * `set-state-marker` toggles a boolean attribute (attribute present
+   * or absent, no value) on the *mount root* — the `HTMLElement`
+   * passed to `DomPatcher.mount`. It is intentionally distinct from
+   * `set-attribute`, which targets a cached descendant and carries a
+   * string value. State markers are the guest's channel for
+   * lifecycle-shaped signals ("pending", "connected", ...) that
+   * consumers hook via CSS or query selectors.
+   *
+   * ## Preservation across ReplaceNode
+   * State markers live on the mount root. The mount root itself is
+   * never a `replace-node` target — that op operates on cached
+   * descendants (an internal element/text node) — so a marker
+   * toggled via `set-state-marker` is preserved unchanged across
+   * any amount of subtree churn from `replace-node`, `remove-node`,
+   * `append-child`, or `insert-before`. Consumer-registered markers
+   * get the same guarantee: once the guest toggles one on, it stays
+   * on until the guest toggles it off (or `teardown()` is called).
+   *
+   * ## Enforcement
+   * The list is a strict allow-list: unknown markers warn and are
+   * skipped (see `apply.ts::applyStateMarker`). Providing a marker
+   * here does NOT weaken any other security check — the value is
+   * always the empty presence-flag, forbidden-tag / forbidden-attr
+   * rules still apply to `set-attribute`, and consumers cannot use
+   * this hook to smuggle event-handler names past the security
+   * gate.
+   *
+   * Duplicates and overlap with the built-in list are silently
+   * ignored (a `Set` union). An empty array is equivalent to
+   * omitting the field.
+   */
+  additionalStateMarkers?: readonly string[];
 }
 
 interface PatchTask {
@@ -125,6 +183,7 @@ export class DomPatcher {
   readonly #cache: NodeCache = new NodeCache();
   readonly #onAudit: (event: PatcherAuditEvent) => void;
   readonly #view: string;
+  readonly #stateMarkers: ReadonlySet<string>;
   #committedVersion: bigint;
   #queuedVersion: bigint;
   readonly #queue: PatchTask[] = [];
@@ -142,6 +201,7 @@ export class DomPatcher {
     this.#view = snapshot.view;
     this.#committedVersion = snapshot.version;
     this.#queuedVersion = snapshot.version;
+    this.#stateMarkers = mergeStateMarkers(options.additionalStateMarkers);
   }
 
   /// Render the initial snapshot into `root` (replacing existing
@@ -279,6 +339,7 @@ export class DomPatcher {
       cache: this.#cache,
       root: this.#root,
       warn: (msg) => this.#onAudit({ kind: "warning", message: msg }),
+      stateMarkers: this.#stateMarkers,
     };
     while (this.#queue.length > 0) {
       if (this.#poisoned) {
@@ -494,11 +555,12 @@ export class DomPatcher {
             `set-state-marker: empty marker name at op ${opIndex}`,
           );
         }
-        // TODO(phase1-followup): expose ALLOWED_STATE_MARKERS via a
-        // Phase-A rejection path so unknown markers surface as
-        // security violations rather than warn+skip audits. See
-        // apply.ts::applyStateMarker for the current handling.
-        void ALLOWED_STATE_MARKERS; // referenced for symmetry
+        // The effective allow-list — built-in ALLOWED_STATE_MARKERS
+        // ∪ MountOptions.additionalStateMarkers — is enforced in
+        // apply.ts::applyStateMarker (warn+skip on miss). We keep
+        // Phase A permissive here so a consumer that legitimately
+        // extends the list at mount time doesn't get its ops
+        // rejected before Phase B even sees them.
         return {
           ok: {
             kind: "set-state-marker",

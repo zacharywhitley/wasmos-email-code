@@ -9,7 +9,6 @@ import type { NodeCache } from "./lookup.js";
 import type { BuiltSubtree } from "./build.js";
 import {
   ALLOWED_PROPERTIES,
-  ALLOWED_STATE_MARKERS,
   coercePropertyValue,
 } from "./validate.js";
 
@@ -50,6 +49,12 @@ export interface ApplyContext {
   cache: NodeCache;
   root: HTMLElement;
   warn: (msg: string) => void;
+  /// Effective state-marker allow-list for this patcher instance —
+  /// built-in `ALLOWED_STATE_MARKERS` merged with the consumer-
+  /// supplied `additionalStateMarkers` at mount time (see
+  /// `MountOptions` in patcher.ts). Kept on the context so
+  /// `applyStateMarker` doesn't need to reach back into the patcher.
+  stateMarkers: ReadonlySet<string>;
 }
 
 /// Apply one resolved op to the DOM. Runs inside a Phase B batch;
@@ -126,7 +131,7 @@ function applyStateMarker(
   present: boolean,
   ctx: ApplyContext,
 ): void {
-  if (!ALLOWED_STATE_MARKERS.has(marker)) {
+  if (!ctx.stateMarkers.has(marker)) {
     ctx.warn(`set-state-marker: '${marker}' is not in the allow-list; skipping`);
     return;
   }

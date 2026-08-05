@@ -15,4 +15,5 @@ export type {
   PatchResult,
   PatcherAuditEvent,
 } from "./patcher.js";
+export { ALLOWED_STATE_MARKERS } from "./validate.js";
 export type { SecurityViolation } from "./validate.js";
