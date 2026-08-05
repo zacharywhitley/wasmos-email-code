@@ -1,0 +1,15 @@
+[package]
+name = "wasmos-task-list-component"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Phase 2 task-list guest component. Read-heavy example that demonstrates D-008's SSR + hydrate round-trip: server-render the initial task list, browser hydrates without a snapshot re-fetch, add/remove/toggle commands flow through the shared instance."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen    = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }
