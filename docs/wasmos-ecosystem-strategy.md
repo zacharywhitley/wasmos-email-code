@@ -87,7 +87,9 @@ This keeps application architecture separate from runtime architecture.
 
 ## Adoption Strategy
 
-### Phase 1 — Runtime SDK
+The three adoption **layers** below describe how consumers grow into the platform. "Layer" is deliberate: it disambiguates the ecosystem-strategy stages from PLAN.md's six delivery **phases** (spec §20) and from `docs/vela-strategy.md`'s Vela product roadmap phases. Recent commit messages (`ecosystem-strategy Layer 2 …`) already use the Layer nomenclature.
+
+### Layer 1 — Runtime SDK
 
 Provide JavaScript libraries for existing frameworks.
 
@@ -113,7 +115,7 @@ They simply call APIs.
 
 ---
 
-### Phase 2 — Framework Integrations
+### Layer 2 — Framework Integrations
 
 Build lightweight adapters for major ecosystems.
 
@@ -150,7 +152,7 @@ The goal is to make WasmOS feel like a natural extension of each framework rathe
 
 ---
 
-### Phase 3 — Native Vela Experience
+### Layer 3 — Native Vela Experience
 
 Once developers become familiar with WasmOS, offer Vela as the framework that exposes the complete platform.
 
