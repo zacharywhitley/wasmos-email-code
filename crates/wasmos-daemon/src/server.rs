@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
 use serde::Serialize;
 use tokio::net::UnixListener;
@@ -105,12 +105,22 @@ pub struct NotImplementedBody {
     pub stage: &'static str,
 }
 
-/// Build the axum router the G1 daemon serves. Exposed for tests +
+/// Build the axum router the daemon serves. Exposed for tests +
 /// downstream harnesses that want to drive the surface without a
 /// listener.
+///
+/// Routes:
+///   - `GET  /`                          — health snapshot (G1).
+///   - `POST /procedures/<full.name>`    — dispatch a CALL through the
+///     runtime's `SqlService`; body `{"args": [...]}`. Landed in G2.
+///   - anything else                     — 404 with a stage-marked body.
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(health))
+        .route(
+            "/procedures/{name}",
+            post(crate::procedures::call_procedure),
+        )
         .fallback(not_implemented)
         .with_state(state)
 }

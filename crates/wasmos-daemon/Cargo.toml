@@ -34,3 +34,34 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # helper the axum-over-UnixListener boot path uses. Same version already
 # resolved in Cargo.lock via wasmos-runtime's dev-deps.
 hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
+# G2 procedure dispatch — the `Value` cell + `InvocationContext` /
+# `ProcedureResult` / `ProcedureError` types the daemon constructs to
+# call `SqlService::dispatch_procedure`. Same crate the SqlService itself
+# re-exports through `wasmos_runtime::procedures`, taken directly so the
+# handler doesn't have to import symbols through the root runtime crate.
+wasmos-sql-types = { path = "../wasmos-sql-types" }
+# `Value::Bytes` cells are wire-serialized as base64 strings — JSON has
+# no native byte-array type. No procedure ships with a bytes-returning
+# result today; the encoder is present so future providers that surface
+# `Value::Bytes` land on a stable serialization without a version bump.
+base64 = "0.22"
+
+[dev-dependencies]
+# G2 integration test — drives `bootstrap::init` inline (async), builds
+# an `AppState`, and calls the procedure handler directly. `rt-multi-thread`
+# + `macros` for `#[tokio::test]`.
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+# G2 verification — the tiny `(component)` payload the test loads is
+# encoded to base64 as the `load(name, source, provenance)` `source`
+# argument shape the loader accepts through its bytes-branch.
+base64 = "0.22"
+# Same fixture the component-manager unit tests use: `wat::parse_str
+# ("(component)")` produces the 10-byte minimum-viable component the
+# Slice-B loader accepts.
+wat = "1"
+# `BodyExt::collect` — the integration test consumes the axum response
+# body without spinning a real HTTP transport.
+http-body-util = "0.1"
+# serde_json is already a runtime dep but the integration test needs
+# the `json!` macro directly.
+serde_json = "1"

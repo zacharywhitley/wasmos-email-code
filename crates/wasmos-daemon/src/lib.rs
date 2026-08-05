@@ -20,4 +20,5 @@
 //!     (replacing the historical custom chain).
 
 pub mod paths;
+pub mod procedures;
 pub mod server;
