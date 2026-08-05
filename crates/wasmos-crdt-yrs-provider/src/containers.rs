@@ -15,6 +15,9 @@ use wasmos_crdt_provider::{CrdtArray, CrdtMap, CrdtSet, CrdtText};
 use wasmos_crdt_types::{CrdtError, Path, Value};
 use yrs::{Array, ArrayRef, Doc, GetString, Map, MapRef, Text, TextRef, Transact};
 
+use crate::events::{
+    ensure_array_observer, ensure_map_observer, ensure_text_observer, ObservedAs, Observers,
+};
 use crate::value::{from_yrs_value, to_any};
 
 pub(crate) fn root_container_id(path: &Path) -> Result<&str, CrdtError> {
@@ -39,9 +42,10 @@ pub(crate) struct YrsMapAdapter {
 }
 
 impl YrsMapAdapter {
-    pub(crate) fn open(doc: Doc, path: Path) -> Result<Self, CrdtError> {
+    pub(crate) fn open(doc: Doc, path: Path, observers: &Observers) -> Result<Self, CrdtError> {
         let id = root_container_id(&path)?;
         let inner = doc.get_or_insert_map(id);
+        ensure_map_observer(observers, id, &inner, ObservedAs::Map);
         Ok(Self { doc, inner, path })
     }
 }
@@ -87,9 +91,10 @@ pub(crate) struct YrsArrayAdapter {
 }
 
 impl YrsArrayAdapter {
-    pub(crate) fn open(doc: Doc, path: Path) -> Result<Self, CrdtError> {
+    pub(crate) fn open(doc: Doc, path: Path, observers: &Observers) -> Result<Self, CrdtError> {
         let id = root_container_id(&path)?;
         let inner = doc.get_or_insert_array(id);
+        ensure_array_observer(observers, id, &inner);
         Ok(Self { doc, inner, path })
     }
 }
@@ -137,9 +142,10 @@ pub(crate) struct YrsTextAdapter {
 }
 
 impl YrsTextAdapter {
-    pub(crate) fn open(doc: Doc, path: Path) -> Result<Self, CrdtError> {
+    pub(crate) fn open(doc: Doc, path: Path, observers: &Observers) -> Result<Self, CrdtError> {
         let id = root_container_id(&path)?;
         let inner = doc.get_or_insert_text(id);
+        ensure_text_observer(observers, id, &inner);
         Ok(Self {
             doc,
             inner,
@@ -181,9 +187,10 @@ pub(crate) struct YrsSetAdapter {
 }
 
 impl YrsSetAdapter {
-    pub(crate) fn open(doc: Doc, path: Path) -> Result<Self, CrdtError> {
+    pub(crate) fn open(doc: Doc, path: Path, observers: &Observers) -> Result<Self, CrdtError> {
         let id = root_container_id(&path)?;
         let inner = doc.get_or_insert_map(id);
+        ensure_map_observer(observers, id, &inner, ObservedAs::Set);
         Ok(Self {
             doc,
             inner,
