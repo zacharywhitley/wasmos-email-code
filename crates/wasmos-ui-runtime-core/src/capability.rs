@@ -1,6 +1,6 @@
 //! Mount-time capability check.
 //!
-//! Phase 1 exposes only the entry point — an `AllowAll` implementation
+//! Phase 1/2 expose only the entry point — an `AllowAll` implementation
 //! ships as the default. Phase 3+ will inspect component identity,
 //! parameter values, and continuation descriptors before granting.
 //!
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use crate::bindings::exports::wasmos::ui::reactive_view::MountRequest;
 use crate::error::DenialReason;
 
-/// Opaque grant returned by a successful `check_mount`. Phase 1 only
+/// Opaque grant returned by a successful `check_mount`. Phase 1/2 only
 /// carries a display id; Phase 3+ will bundle audience, expiry, and any
 /// per-projection scope (see `PLAN.md §14.2`).
 #[derive(Debug, Clone)]
@@ -33,9 +33,10 @@ impl CapabilityGrant {
     }
 }
 
-/// Mount-time gate. Called once per `UiRuntime::mount`. Runtime forwards
-/// the returned grant into the session record so subsequent commands
-/// carry it into audit records.
+/// Mount-time gate. Called once per `UiRuntime::mount` or
+/// `SsrRuntime::render`. Runtime forwards the returned grant into the
+/// session record (or the render actor's HostState) so subsequent
+/// audit records carry it.
 pub trait CapabilityChecker: Send + Sync {
     fn check_mount(&self, req: &MountRequest) -> Result<CapabilityGrant, DenialReason>;
 }

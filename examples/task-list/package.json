@@ -1,0 +1,24 @@
+{
+  "name": "@wasmos-examples/task-list",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Phase 2 task-list example demonstrating D-008 SSR + hydrate. Server-renders the initial task list via @wasmos/ssr's subprocess supervisor, embeds the ResumeDescriptor, and hydrates in the browser without a snapshot re-fetch. Commands work against the same capsule-side instance the server used.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/sdk": "workspace:*",
+    "@wasmos/dom-patcher": "workspace:*",
+    "@wasmos/protocol": "workspace:*",
+    "@wasmos/ssr": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

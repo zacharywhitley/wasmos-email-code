@@ -24,7 +24,8 @@ pub trait ComponentResolver: Send + Sync {
 }
 
 /// Minimal resolver: interprets `ident` as a filesystem path and reads
-/// the file. Sufficient for Phase 1's counter example.
+/// the file. Sufficient for Phase 1's counter example and Phase 2's
+/// SSR renderer.
 #[derive(Debug, Clone, Default)]
 pub struct FilesystemResolver {
     /// Optional base directory. When set, relative idents resolve

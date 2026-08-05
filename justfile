@@ -182,11 +182,36 @@ build-continuity-restore-wasm:
 example-continuity-browser: build-continuity-restore-wasm
     cd examples/continuity-browser && pnpm start
 
+# Build the task-list guest wasm component. Same recipe shape as
+# build-counter — cargo build for wasm32-unknown-unknown + wasm-tools
+# component new to wrap the core module.
+build-task-list:
+    cargo build -p wasmos-task-list-component --target wasm32-unknown-unknown --release
+    @command -v wasm-tools >/dev/null 2>&1 || { \
+        echo "error: wasm-tools not on PATH; install from https://github.com/bytecodealliance/wasm-tools" >&2; \
+        exit 1; \
+    }
+    wasm-tools component new \
+        target/wasm32-unknown-unknown/release/wasmos_task_list_component.wasm \
+        -o target/wasm32-unknown-unknown/release/task-list.component.wasm
+
+# Build the SSR render-cli binary — the subprocess @wasmos/ssr's
+# supervisor spawns.
+build-ssr-cli:
+    cargo build -p wasmos-ui-ssr --release --bin wasmos-ui-ssr-render-cli
+
+# One-command spin-up for the Phase-2 task-list SSR demo. Depends on
+# the task-list wasm component AND the render-cli binary — the vite
+# server invokes render-cli per request via @wasmos/ssr's subprocess
+# supervisor. Dev server on http://127.0.0.1:5191.
+example-task-list-ssr: build-task-list build-ssr-cli
+    cd examples/task-list && pnpm start
+
 # Playwright browser matrix — depends on every example's build
 # artifacts so each spec's dev server has what it needs to serve.
 # First run needs `pnpm --dir tests/browser exec playwright install
 # chromium` once.
-test-browser: build-counter build-terminal build-datatable build-continuity-restore-wasm
+test-browser: build-counter build-terminal build-datatable build-continuity-restore-wasm build-task-list build-ssr-cli
     cd tests/browser && pnpm test
 
 # Enforce D-007's "adapter packages document their fit tier" clause.

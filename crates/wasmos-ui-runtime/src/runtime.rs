@@ -1,9 +1,12 @@
 //! `UiRuntime` — the top-level API of `wasmos-ui-runtime`.
 //!
-//! Owns the wasmtime engine, compiled-component cache, linker, and
-//! session table. `MountedSession` is the caller-facing handle the
-//! `mount` method returns; dropping it releases the session's inbound
-//! channel, which triggers the sweeper's detach-timeout logic.
+//! Owns the session table and sweeper. Engine, linker, resolver, and
+//! compiled-component cache come from
+//! [`wasmos_ui_runtime_core`] per D-008 §3, so a co-hosted SSR render
+//! actor shares the same substrate. `MountedSession` is the caller-
+//! facing handle the `mount` method returns; dropping it releases the
+//! session's inbound channel, which triggers the sweeper's
+//! detach-timeout logic.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,18 +14,18 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 use wasmtime::component::{Component, Linker};
-use wasmtime::{Config, Engine};
+use wasmtime::Engine;
 
-use crate::audit::{NullSink, SharedSink};
-use crate::bindings::exports::wasmos::ui::reactive_view::{
+use wasmos_ui_runtime_core::{
+    AllowAll, CapabilityGrant, ComponentCache, EngineBuilder, FilesystemResolver, HostState,
+    LinkerBuilder, RuntimeError, SharedChecker, SharedResolver, ShutdownError,
+};
+use wasmos_ui_runtime_core::bindings::exports::wasmos::ui::reactive_view::{
     CommandResult, MountRequest, PatchSet, UiCommand, Version, ViewError, ViewMetadata,
     ViewSnapshot,
 };
-use crate::capability::{AllowAll, SharedChecker};
-use crate::error::{BuildError, RuntimeError, ShutdownError};
-use crate::resolver::SharedResolver;
+use crate::audit::{NullSink, SharedSink};
 use crate::session::{spawn_session, CancelOutcome, CommandRequest, MountAck};
-use crate::HostState;
 
 /// Top-level runtime handle. Cloneable — internally an `Arc`.
 #[derive(Clone)]
@@ -33,11 +36,9 @@ pub struct UiRuntime {
 struct UiRuntimeInner {
     engine: Arc<Engine>,
     linker: Arc<Linker<HostState>>,
-    /// Compiled-component cache keyed by canonical ident.
-    ///
-    /// Uses `moka::future::Cache` so the async resolve/compile path can
-    /// coalesce concurrent misses; TTL disabled (indefinite).
-    components: moka::future::Cache<String, Arc<Component>>,
+    /// Compiled-component cache. Sharable with a co-hosted SSR render
+    /// actor per D-008 §3.
+    components: ComponentCache,
     resolver: SharedResolver,
     capability: SharedChecker,
     audit: SharedSink,
@@ -50,7 +51,7 @@ struct UiRuntimeInner {
 
 struct SessionRecord {
     cmd_tx: mpsc::Sender<CommandRequest>,
-    _grant: crate::capability::CapabilityGrant,
+    _grant: CapabilityGrant,
     /// Set when the outer `MountedSession` is dropped or when the caller
     /// invokes `detach`. Used by the sweeper to schedule reclamation.
     detached_at: parking_lot_style::AtomicOptionInstant,
@@ -160,25 +161,10 @@ impl UiRuntime {
     }
 
     async fn load_component(&self, ident: &str) -> Result<Arc<Component>, RuntimeError> {
-        let ident_key = ident.to_string();
-        let resolver = self.inner.resolver.clone();
-        let engine = self.inner.engine.clone();
         self.inner
             .components
-            .try_get_with(ident_key.clone(), async move {
-                let bytes = resolver.resolve(&ident_key).await.map_err(|e| {
-                    RuntimeError::View(ViewError::ComponentNotFound(e.0))
-                })?;
-                let component = Component::new(&engine, bytes.as_ref()).map_err(|e| {
-                    RuntimeError::internal(format!("Component::new: {e:#}"))
-                })?;
-                Ok::<_, RuntimeError>(Arc::new(component))
-            })
+            .get_or_compile(&self.inner.engine, &self.inner.resolver, ident)
             .await
-            .map_err(|arc_err: Arc<RuntimeError>| match Arc::try_unwrap(arc_err) {
-                Ok(e) => e,
-                Err(shared) => RuntimeError::internal(format!("{shared}")),
-            })
     }
 
     fn mark_detached(&self, view_id: &str) {
@@ -199,6 +185,7 @@ pub struct UiRuntimeBuilder {
     capability: Option<SharedChecker>,
     audit: Option<SharedSink>,
     retain_after_detach: Option<Duration>,
+    components: Option<ComponentCache>,
 }
 
 impl UiRuntimeBuilder {
@@ -222,24 +209,20 @@ impl UiRuntimeBuilder {
         self.retain_after_detach = Some(d);
         self
     }
+    /// Share a compiled-component cache with a co-hosted `SsrRuntime`.
+    /// Defaults to a fresh, private cache.
+    #[must_use]
+    pub fn with_component_cache(mut self, cache: ComponentCache) -> Self {
+        self.components = Some(cache);
+        self
+    }
 
-    pub fn build(self) -> Result<UiRuntime, BuildError> {
-        let mut config = Config::new();
-        config.wasm_component_model(true);
-        config.wasm_component_model_async(true);
-
-        let engine = Arc::new(
-            Engine::new(&config).map_err(|e| BuildError::Engine(format!("{e:#}")))?,
-        );
-        // The `browser-ui` world declares no imports, so no linker
-        // registration is needed — bindgen doesn't generate an
-        // `add_to_linker` for BrowserUi. If Phase 3 introduces host-
-        // provided imports, add the corresponding
-        // `bindings::wasmos::<iface>::add_to_linker(...)` call here.
-        let linker: Linker<HostState> = Linker::new(&engine);
+    pub fn build(self) -> Result<UiRuntime, wasmos_ui_runtime_core::BuildError> {
+        let engine = EngineBuilder::new().build()?;
+        let linker = LinkerBuilder::new(engine.clone()).build();
 
         let resolver = self.resolver.unwrap_or_else(|| {
-            Arc::new(crate::resolver::FilesystemResolver::new())
+            Arc::new(FilesystemResolver::new())
         });
         let capability = self
             .capability
@@ -247,8 +230,7 @@ impl UiRuntimeBuilder {
         let audit = self.audit.unwrap_or_else(|| Arc::new(NullSink) as SharedSink);
         let retain_after_detach = self.retain_after_detach.unwrap_or(Duration::from_secs(30));
 
-        let components: moka::future::Cache<String, Arc<Component>> =
-            moka::future::Cache::builder().build();
+        let components = self.components.unwrap_or_default();
         let sessions: Arc<DashMap<String, SessionRecord>> = Arc::new(DashMap::new());
 
         // Set up the sweeper. It holds a weak-ish reference (via a
@@ -296,7 +278,7 @@ impl UiRuntimeBuilder {
         Ok(UiRuntime {
             inner: Arc::new(UiRuntimeInner {
                 engine,
-                linker: Arc::new(linker),
+                linker,
                 components,
                 resolver,
                 capability,

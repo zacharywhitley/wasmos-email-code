@@ -26,6 +26,7 @@ const COUNTER_HTMX_DIR = resolve(HERE, "..", "..", "examples", "counter-htmx");
 const CONTINUITY_BROWSER_DIR = resolve(HERE, "..", "..", "examples", "continuity-browser");
 const COUNTER_ELENA_DIR = resolve(HERE, "..", "..", "examples", "counter-elena");
 const COUNTER_MULTI_TAB_DIR = resolve(HERE, "..", "..", "examples", "counter-multi-tab");
+const TASK_LIST_DIR = resolve(HERE, "..", "..", "examples", "task-list");
 
 export default defineConfig({
     testDir: HERE,
@@ -137,6 +138,19 @@ export default defineConfig({
             url: "http://127.0.0.1:5190",
             reuseExistingServer: !process.env["CI"],
             timeout: 120_000,
+            stdout: "pipe",
+            stderr: "pipe",
+        },
+        {
+            // D-008 Phase-2 SSR demo. The dev server calls into
+            // wasmos-ui-ssr-render-cli via @wasmos/ssr's subprocess
+            // supervisor on GET /. The `just build-ssr-cli` and
+            // `just build-task-list` recipes are prerequisites; the
+            // `just test-browser` target depends on both.
+            command: `pnpm --dir ${TASK_LIST_DIR} start`,
+            url: "http://127.0.0.1:5191",
+            reuseExistingServer: !process.env["CI"],
+            timeout: 180_000,
             stdout: "pipe",
             stderr: "pipe",
         },

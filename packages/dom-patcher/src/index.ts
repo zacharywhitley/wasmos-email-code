@@ -11,9 +11,12 @@
 
 export { DomPatcher } from "./patcher.js";
 export type {
+  HydrateError,
+  HydrateViewMeta,
   MountOptions,
   PatchResult,
   PatcherAuditEvent,
 } from "./patcher.js";
 export { ALLOWED_STATE_MARKERS } from "./validate.js";
 export type { SecurityViolation } from "./validate.js";
+export type { HydrateNodeExpectation } from "./hydrate.js";

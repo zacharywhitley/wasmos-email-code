@@ -1,0 +1,159 @@
+//! `SsrRuntime` — top-level API of `wasmos-ui-ssr`.
+//!
+//! Owns the engine, linker, resolver, and compiled-component cache
+//! (via `wasmos-ui-runtime-core`). Every `render(req)` call runs one
+//! one-shot render actor on the shared substrate and returns the
+//! rendered HTML + `ResumeDescriptor`.
+//!
+//! The runtime is cloneable — internally an `Arc` — so a subprocess
+//! bridge (`bin/render_cli.rs`) can dispatch every incoming request
+//! against one shared engine + cache.
+
+use std::sync::Arc;
+
+use wasmtime::component::{Component, Linker};
+use wasmtime::Engine;
+
+use wasmos_ui_runtime_core::bindings::exports::wasmos::ui::reactive_view::{
+    MountRequest, ViewError,
+};
+use wasmos_ui_runtime_core::{
+    AllowAll, BuildError, ComponentCache, EngineBuilder, FilesystemResolver, HostState,
+    LinkerBuilder, RuntimeError, SharedChecker, SharedResolver, ShutdownError,
+};
+
+use crate::render::{render_once, RenderedView, RetainPolicy};
+
+/// Top-level SSR runtime handle. Cloneable — internally an `Arc`.
+#[derive(Clone)]
+pub struct SsrRuntime {
+    inner: Arc<SsrRuntimeInner>,
+}
+
+struct SsrRuntimeInner {
+    engine: Arc<Engine>,
+    linker: Arc<Linker<HostState>>,
+    components: ComponentCache,
+    resolver: SharedResolver,
+    capability: SharedChecker,
+    default_retain: RetainPolicy,
+}
+
+impl SsrRuntime {
+    #[must_use]
+    pub fn builder() -> SsrRuntimeBuilder {
+        SsrRuntimeBuilder::default()
+    }
+
+    /// Render one mount request.
+    ///
+    /// Runs the one-shot render actor on the shared engine + linker,
+    /// returns `{html, descriptor}`. The capsule-side instance
+    /// created by the mount survives per D-006; the browser's later
+    /// `hydrate()` reattaches to it by passing
+    /// `MountRequest.instanceName = descriptor.instanceName`.
+    pub async fn render(
+        &self,
+        req: MountRequest,
+    ) -> Result<RenderedView, RuntimeError> {
+        // Capability check first — cheapest gate.
+        let grant = self
+            .inner
+            .capability
+            .check_mount(&req)
+            .map_err(|denial| RuntimeError::View(ViewError::AuthorityDenied(denial.0)))?;
+
+        let ident = req.component.clone();
+        let component: Arc<Component> = self
+            .inner
+            .components
+            .get_or_compile(&self.inner.engine, &self.inner.resolver, &ident)
+            .await?;
+
+        render_once(
+            self.inner.engine.clone(),
+            self.inner.linker.clone(),
+            component,
+            req,
+            grant,
+            self.inner.default_retain,
+        )
+        .await
+    }
+
+    /// Shut down. Currently a no-op — the SSR runtime holds no long-
+    /// lived tasks; keeping the signature `async Result` preserves
+    /// forward compatibility with a future warm-pool teardown path.
+    #[allow(clippy::unused_async)]
+    pub async fn shutdown(&self) -> Result<(), ShutdownError> {
+        Ok(())
+    }
+
+    /// Access the shared component cache — useful for co-hosting an
+    /// `SsrRuntime` and a session `UiRuntime` in one process.
+    #[must_use]
+    pub fn component_cache(&self) -> ComponentCache {
+        self.inner.components.clone()
+    }
+}
+
+/// Builder for [`SsrRuntime`].
+#[derive(Default)]
+pub struct SsrRuntimeBuilder {
+    resolver: Option<SharedResolver>,
+    capability: Option<SharedChecker>,
+    retain: Option<RetainPolicy>,
+    components: Option<ComponentCache>,
+}
+
+impl SsrRuntimeBuilder {
+    #[must_use]
+    pub fn with_component_resolver(mut self, r: SharedResolver) -> Self {
+        self.resolver = Some(r);
+        self
+    }
+
+    #[must_use]
+    pub fn with_capability_checker(mut self, c: SharedChecker) -> Self {
+        self.capability = Some(c);
+        self
+    }
+
+    #[must_use]
+    pub fn with_retain(mut self, r: RetainPolicy) -> Self {
+        self.retain = Some(r);
+        self
+    }
+
+    /// Share a compiled-component cache with a co-hosted `UiRuntime`.
+    /// Defaults to a fresh, private cache.
+    #[must_use]
+    pub fn with_component_cache(mut self, cache: ComponentCache) -> Self {
+        self.components = Some(cache);
+        self
+    }
+
+    pub fn build(self) -> Result<SsrRuntime, BuildError> {
+        let engine = EngineBuilder::new().build()?;
+        let linker = LinkerBuilder::new(engine.clone()).build();
+
+        let resolver = self
+            .resolver
+            .unwrap_or_else(|| Arc::new(FilesystemResolver::new()));
+        let capability = self
+            .capability
+            .unwrap_or_else(|| Arc::new(AllowAll) as SharedChecker);
+        let components = self.components.unwrap_or_default();
+
+        Ok(SsrRuntime {
+            inner: Arc::new(SsrRuntimeInner {
+                engine,
+                linker,
+                components,
+                resolver,
+                capability,
+                default_retain: self.retain.unwrap_or_default(),
+            }),
+        })
+    }
+}

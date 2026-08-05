@@ -21,14 +21,13 @@ use tokio::sync::{mpsc, oneshot, watch, Notify};
 use wasmtime::component::{Accessor, Linker, Source, StreamConsumer, StreamResult};
 use wasmtime::{Engine, Store, StoreContextMut};
 
-use crate::audit::{AuditEvent, DetachReason, SharedSink};
-use crate::bindings::exports::wasmos::ui::reactive_view::{
+use wasmos_ui_runtime_core::bindings::exports::wasmos::ui::reactive_view::{
     CommandResult, MountRequest, PatchGapInfo, PatchSet, UiCommand, Version, ViewError,
     ViewMetadata, ViewSnapshot,
 };
-use crate::capability::CapabilityGrant;
-use crate::error::RuntimeError;
-use crate::HostState;
+use wasmos_ui_runtime_core::{CapabilityGrant, HostState, RuntimeError};
+
+use crate::audit::{AuditEvent, DetachReason, SharedSink};
 
 /// Everything a caller needs to interact with a live session.
 ///
@@ -182,7 +181,7 @@ async fn run_session_actor(
                     let pre = linker
                         .instantiate_pre(&component)
                         .map_err(|e| RuntimeError::internal(format!("instantiate_pre: {e:#}")))?;
-                    let pre = crate::bindings::BrowserUiPre::new(pre).map_err(|e| {
+                    let pre = wasmos_ui_runtime_core::BrowserUiPre::new(pre).map_err(|e| {
                         RuntimeError::internal(format!("BrowserUiPre::new: {e:#}"))
                     })?;
                     pre.instantiate(&mut access).map_err(|e| {
@@ -421,7 +420,7 @@ async fn run_session_actor(
                                 let matched = inflight.remove(&idempotency_key);
                                 let outcome = if let Some(cmd_reply) = matched {
                                     let _ = cmd_reply.send(Ok(CommandResult::Rejected(
-                                        crate::bindings::exports::wasmos::ui::reactive_view::CommandRejectedResult {
+                                        wasmos_ui_runtime_core::bindings::exports::wasmos::ui::reactive_view::CommandRejectedResult {
                                             code: "cancelled".to_string(),
                                             message: format!(
                                                 "cancelled by idempotency-key {idempotency_key:?}"
