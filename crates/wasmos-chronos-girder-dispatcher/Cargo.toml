@@ -1,0 +1,75 @@
+# wasmos-chronos-girder-dispatcher — real girder-runtime-backed
+# `ActorTargetDispatcher` for Chronos (ADR-0015 §Rollout S5
+# follow-up (a)). Wires the trait seam that lives in
+# `wasmos-chronos::dispatcher::ActorTargetDispatcher` to a live
+# `girder_runtime::Runtime`, so `InvocationTarget::Actor` jobs
+# route to real girder actors instead of the null default's
+# `chronos.actor / actor-runtime-unavailable` stub.
+#
+# Own workspace root — the top-level `wasmos-runtime` workspace's
+# `members = ["crates/*"]` glob would otherwise pick this crate up
+# and every `cargo build --workspace` would drag in girder-runtime
+# (which pins Wasmtime 47.x + Tokio + Cranelift). The `[workspace]`
+# block below plus the matching `exclude` entry in the top-level
+# Cargo.toml keep the two builds independent — same isolation
+# pattern as `crates/wasmos-chronos-admin-client` and
+# `crates/wasmos-audit-provider`.
+#
+# Deliberately does NOT depend on `wasmos-runtime` (10-minute
+# compile). The bridge only needs the trait + types from
+# `wasmos-chronos` and the `Runtime` handle from `girder-runtime`.
+[workspace]
+
+[package]
+name = "wasmos-chronos-girder-dispatcher"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = """
+Real girder-runtime-backed `ActorTargetDispatcher` for Chronos
+(ADR-0015 §Rollout S5 follow-up (a)). Bridges the trait seam in
+`wasmos-chronos::dispatcher::ActorTargetDispatcher` to a live
+`girder_runtime::Runtime`, mapping every `girder_core::CallError`
+variant onto a stable `chronos.actor / <code>` `ExecutionError`
+with correct `retryable` classification. See README.md for the
+mapping table and wiring recipe.
+"""
+
+[lib]
+# `rlib` only — downstream embedders link this crate normally.
+crate-type = ["rlib"]
+
+[dependencies]
+# Trait seam + types (`ActorTargetDispatcher`, `ActorTarget`,
+# `ExecutionError`, `KeyValue`). Path dep, same shape as
+# wasmos-chronos-admin-client's neighbours resolve their in-tree
+# wasmos-* deps.
+wasmos-chronos = { path = "../wasmos-chronos" }
+
+# Reach-back into wasmos-sql-types for the shared `InvocationContext`
+# + `ProcedureResult` shapes the trait signature carries.
+wasmos-sql-types = { path = "../wasmos-sql-types" }
+
+# Girder runtime — sibling repository at ~/git/girder (same sibling-
+# clone convention `wasmos-chronos` already uses for
+# `../../../sqlink/sqlite-wasm/core`). Pulls in Wasmtime 47.x +
+# Tokio + Cranelift transitively — the reason this crate is an
+# isolated workspace root.
+girder-runtime = { path = "../../../girder/crates/girder-runtime" }
+girder-core = { path = "../../../girder/crates/girder-core" }
+
+# Async bridge — girder's `Runtime::call` is async; the Chronos
+# trait method is sync. We use `Handle::try_current` +
+# `block_in_place` + `block_on` inside `dispatch`. Same feature
+# footprint wasmos-chronos itself carries on native targets so
+# feature-unification is a no-op when both crates are linked into
+# one embedder.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "macros", "time"] }
+
+log = "0.4"
+
+[dev-dependencies]
+# Multi-thread flavor for the smoke test — `Runtime::call` is
+# async, and `block_in_place` requires the multi-thread flavor.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "macros", "time"] }

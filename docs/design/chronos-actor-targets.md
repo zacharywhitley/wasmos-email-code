@@ -173,11 +173,14 @@ backend targets. The seam here is deliberately runtime-agnostic:
 girder-backed, wasmtime-native-actor, browser-postMessage-actor, or a
 test stub all satisfy the same trait.
 
-Follow-up crate (not this landing): a
-`wasmos-chronos-girder-dispatcher` (or similar) that lives outside
-this crate, depends on both `wasmos-chronos` (for the trait) and a
-future girder-runtime workspace member, and exposes the config +
-factory functions embedders wire in.
+Sibling crate `crates/wasmos-chronos-girder-dispatcher/` (ADR-0015
+§Rollout S5 follow-up (a), landed): isolated workspace, depends on
+both `wasmos-chronos` (for the trait) and `girder-runtime` via the
+sibling `~/git/girder` checkout, exposes `GirderActorTargetDispatcher`
+plus a `girder_actor_dispatcher(Arc<Runtime>) -> Arc<dyn
+ActorTargetDispatcher>` factory embedders wire in via any of the
+three installation shapes above. Mapping of `girder_core::CallError`
+variants to `ExecutionError` codes lives in the crate's `README.md`.
 
 ## Worker discovery (deferred)
 

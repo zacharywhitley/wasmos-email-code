@@ -23,6 +23,19 @@ exclude = [
     # itself because it's a wasm32-wasip2 cdylib; this crate excludes
     # itself because its feature-flag choices for wasmtime differ).
     "crates/wasmos-chronos-admin-client",
+    # Isolated workspace root — `wasmos-chronos-girder-dispatcher` is
+    # the ADR-0015 §Rollout S5 follow-up (a): a real girder-runtime-
+    # backed `ActorTargetDispatcher` for Chronos. Same rationale as
+    # `wasmos-chronos-admin-client` above: keep the top-level walk
+    # from dragging in `girder-runtime` (which transitively pins
+    # Wasmtime 47.x + Tokio + Cranelift) under this workspace's
+    # feature-union. Deliberately does NOT depend on `wasmos-runtime`
+    # (10-min compile) — the bridge only needs the trait seam from
+    # `wasmos-chronos` and the `Runtime` handle from `girder-runtime`.
+    # Path-deps into a sibling `~/git/girder` checkout, the same
+    # sibling-clone convention `wasmos-chronos` already uses for
+    # `~/git/sqlink`.
+    "crates/wasmos-chronos-girder-dispatcher",
     # Isolated workspace root — `wasmosctl` is the ADR-0020
     # operator control-plane CLI (native bin + rlib) wrapping
     # `wasmtime::component::bindgen!` against the
