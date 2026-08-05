@@ -1,0 +1,551 @@
+# Vela Styling IR — Design Proposal
+
+**Status:** proposal, 2026-08-05
+**Owner:** unassigned
+**Affects:** [vela-framework.md](./vela-framework.md), [wasmos-ecosystem-strategy.md](./wasmos-ecosystem-strategy.md), [decisions.md#d-002](./decisions.md#d-002), [decisions.md#d-007](./decisions.md#d-007), [decisions.md#d-008](./decisions.md#d-008)
+**Depends on:** WIT + wit-bindgen, `@wasmos/dom-patcher`, D-008 hydrate lane
+
+## Summary
+
+Vela introduces a **Styling Intermediate Representation** — a portable semantic layer between components and their visual presentation. Components declare what they *are* (roles, states, anatomy, intent); themes provide values; renderers translate to CSS, native toolkits, terminal, or SSR. Not another CSS. Not another design system. A **styling ABI** for the same reason WIT is a component ABI: because interop needs a stable contract, not a common vocabulary agreement.
+
+## The gap
+
+Web Components solved the component model. Every design system — Material, Shoelace, FAST, Spectrum, Carbon, Fluent — solved *its* styling. None solved styling *interop*.
+
+Drop a Shoelace button, a Spectrum dialog, and a FAST menu into the same page: they work together, they look like three different apps. The custom-property vocabularies don't align:
+
+```
+Shoelace   --sl-color-primary
+Material   --md-sys-color-primary
+FAST       --accent-fill-rest
+Spectrum   --spectrum-blue-700
+```
+
+Same concept, four APIs. Themes don't port. Runtime theme switching means picking one library and staying in it. Cross-platform rendering (native toolkit, terminal, PDF) means rewriting styles per platform. Automated analysis of visual consistency is impossible because the underlying model is CSS custom properties, which are strings.
+
+The web has a **component ABI** (custom elements + Shadow DOM + slots + attributes). It has no **styling ABI**.
+
+Vela sits above WasmOS. WasmOS treats capabilities, state, and continuity as OS services. Styling is currently the exception — every component and every framework still owns its own visual layer. The Styling IR closes that gap.
+
+## Non-goals
+
+- **Not a CSS replacement.** CSS stays the rendering backend on the web. The IR compiles *to* CSS. Consumers writing raw CSS keep writing raw CSS.
+- **Not a component library.** Vela ships a small reference set (button, dialog, table, form controls) to prove the model. The IR is the contract; anyone can implement components against it.
+- **Not a design system.** No "primary is blue." The IR is empty of values; themes fill it.
+- **Not a token pack.** Tokens live below the IR — they answer "what is `accent`?" The IR answers "what does `role: action.primary` *mean*?"
+- **Not a browser-only thing.** Web is the first backend; native toolkits and terminal are peer backends, not exports.
+
+## Where it sits
+
+```
+                    Application
+                        │
+                        ▼
+                 Vela Components
+                        │
+                        ▼
+            ┌─── Styling IR (portable) ───┐
+            │                             │
+            ▼                             ▼
+     Theme (values)              Component Contract
+     (bundled or fetched)        (parts + roles + states)
+            │
+            ▼
+    Style Resolution Engine
+            │
+   ┌────────┼─────────┬─────────┬────────┐
+   ▼        ▼         ▼         ▼        ▼
+  CSS +   Native    Terminal   PDF      SSR
+  Shadow  (GTK/Qt/  (ANSI/    (print)   (static CSS
+   DOM     SwiftUI)  ncurses)            + hydrate-safe)
+```
+
+The IR occupies the same architectural role WIT occupies for functional interfaces (D-002/D-003) and D-008's `ResumeDescriptor` occupies for hydration. Portable contract, target-specific compilation, runtime resolution.
+
+## Design principles
+
+1. **Intent, not implementation.** Every IR statement describes what a thing is, not how it looks. `role: action.primary` is portable; `background: #2563eb` isn't.
+2. **Separation of tokens from rules.** Tokens are values (`accent = #2563eb`, `radius.control = 6px`). The IR is rules and relationships (`primary actions use accent surfaces`). One without the other is a glorified variable file.
+3. **Deterministic resolution.** Given `(component, part, role, state, context, theme)`, the resolver produces one canonical output. No ambient specificity wars.
+4. **Portable core + typed escape hatches.** The core stays platform-neutral. Platform-specific effects (`backdrop-filter`, terminal box-drawing) live in named extension blocks the compiler treats as opaque.
+5. **Analyzable at compile time.** Unknown roles, invalid state combos, missing parts, incomplete themes, contrast-ratio violations — all catchable before shipping.
+6. **Runtime composable.** Themes swap by changing token values, not by loading new component definitions. Accessibility overrides (high contrast, reduced motion, large text) resolve at style time, not at CSS-cascade time.
+7. **Adapters are first-class.** Third-party component libraries (Shoelace, Material, FAST) get an adapter package that maps their internal anatomy onto the IR. A Shoelace dialog and a Vela dialog end up visually identical because they resolve through the same roles.
+
+## The IR
+
+### Semantic roles
+
+Every visual element has a role. Roles never carry color, spacing, or shape values — those come from the theme.
+
+```
+surface.application    surface.panel     surface.overlay     surface.raised
+text.primary           text.secondary    text.disabled       text.inverse
+action.primary         action.secondary  action.quiet        action.destructive
+status.info            status.success    status.warning      status.error
+border.subtle          border.strong     border.focus
+focus.default          focus.strong
+selection.background   selection.text
+```
+
+The full catalog lives in `docs/styling-ir/roles.md` (spec sibling; ships with the IR). Adding a role is a decision-doc-scale change; extending an existing role's states is a routine PR.
+
+### Structural axes
+
+```
+shape.square    shape.rounded    shape.control    shape.pill    shape.circle
+spacing.inline.{xs,s,m,l,xl}     spacing.block.{xs,s,m,l,xl}
+density.compact   density.normal   density.comfortable
+elevation.flat    elevation.raised   elevation.overlay   elevation.modal
+```
+
+### Interaction state
+
+States are first-class objects, not selector suffixes. The IR names them; the CSS backend picks the pseudo-class; the native backend picks the state enum; the terminal backend picks the palette variant.
+
+```
+default   hover   active   focus   focus-visible
+disabled  selected  invalid   loading   dragging
+```
+
+### Typography
+
+```
+heading.{xl,l,m,s}   body.{l,m,s}   caption   code
+```
+
+### Motion
+
+```
+motion.none   motion.standard   motion.emphasized   motion.reduced
+```
+
+Duration and easing curves live in the theme; the IR only says *which class* of motion applies.
+
+### Context
+
+Resolution reads a context object at runtime:
+
+```
+theme: light | dark | high-contrast
+platform: web | desktop | mobile | terminal
+input: touch | mouse | keyboard | pen
+motion: normal | reduced
+text-size: normal | large | xlarge
+direction: ltr | rtl
+```
+
+Context isn't stored in the IR — it's an input to the resolver. Backends observe context changes and re-resolve.
+
+### Component anatomy
+
+Each component declares its parts. Parts are named nodes the design system can target.
+
+```
+component button {
+  parts { root  label  icon  spinner }
+}
+
+component dialog {
+  parts { surface  header  title  close-button  body  footer }
+}
+
+component table {
+  parts {
+    root  header  header-cell  row  cell
+    sort-indicator  filter-chip  pagination
+  }
+}
+```
+
+Parts compose. `dialog.footer` may contain `button.root` — the resolver applies the footer's context (density, spacing) to the nested button.
+
+## Syntax
+
+The IR is declarative. Prefer WIT-adjacent phrasing so the same tooling audience reads it fluently.
+
+```
+style button.primary {
+  component button
+  part root
+
+  role action.primary
+  shape control
+  density normal
+  typography body.m
+
+  state default {
+    surface accent
+    content on-accent
+    border none
+    elevation raised
+  }
+
+  state hover {
+    surface accent-hover
+  }
+
+  state focus-visible {
+    focus strong
+  }
+
+  state disabled {
+    opacity disabled
+    interaction blocked
+  }
+}
+```
+
+Declarative only. No conditionals, no computation, no arbitrary CSS in the core. If a rule needs a computed value, it belongs in the theme or the resolver.
+
+## The token layer
+
+Themes provide *values*:
+
+```
+theme light {
+  color.accent          = #2563eb
+  color.accent-hover    = #1d4ed8
+  color.surface         = #ffffff
+  color.surface-overlay = #f9fafb
+  color.danger          = #dc2626
+
+  radius.control        = 6px
+  radius.container      = 12px
+
+  spacing.m             = 12px
+  spacing.l             = 16px
+
+  elevation.raised      = 0 1px 2px rgba(0,0,0,0.06)
+  elevation.overlay     = 0 8px 24px rgba(0,0,0,0.12)
+}
+```
+
+Themes are pure data. They never reference components, roles, or states — those are the IR's job. This separation lets a single theme drive every Vela component, every third-party adapter, every backend.
+
+## The resolution function
+
+```
+StyleSet = resolve(
+  component,   // e.g. "button"
+  part,        // e.g. "root"
+  role,        // e.g. "action.primary"
+  state,       // e.g. { hover: true, focus-visible: false }
+  context,     // e.g. { theme: dark, input: touch }
+  theme        // the loaded theme
+)
+```
+
+`StyleSet` is backend-neutral: a shape the CSS backend turns into a `::part()` rule, the native backend turns into a widget-style object, the terminal backend turns into an ANSI escape sequence.
+
+The resolver is pure. Given the same inputs, always the same output. No global state, no ambient specificity.
+
+## Backends
+
+### CSS + Shadow DOM (Phase 1)
+
+Emits CSS custom properties on the host, and `::part()` rules against component-declared parts:
+
+```css
+vela-button::part(root) {
+  background: var(--vela-surface-accent);
+  color: var(--vela-content-on-accent);
+  border-radius: var(--vela-radius-control);
+  box-shadow: var(--vela-elevation-raised);
+}
+vela-button::part(root):hover {
+  background: var(--vela-surface-accent-hover);
+}
+vela-button[data-vela-state~="disabled"]::part(root) {
+  opacity: var(--vela-opacity-disabled);
+  pointer-events: none;
+}
+```
+
+The `data-vela-state` attribute list is IR-managed. Consumers never write it.
+
+### Native toolkits (Phase 4)
+
+GTK, Qt, SwiftUI, WinUI, AppKit. Each backend maps roles onto the toolkit's own theming API. A Vela component with a native backend renders as a real native widget, not a webview.
+
+### Terminal (Phase 4)
+
+ANSI 256-color palette, Unicode box-drawing, ncurses colour pairs. The same `role: action.primary` that renders as a blue button on the web renders as a highlighted-inverse row in `htop`-style TUIs.
+
+### PDF/print (Phase 4)
+
+Print-safe token palette, no motion, no elevation.
+
+### SSR (Phase 3)
+
+The SSR backend emits inline `<style>` with the resolved CSS AND stamps `data-vela-state` attributes so the D-008 hydrate lane doesn't reflow. Deterministic output — the same `(component, theme, context)` produces byte-identical HTML.
+
+## Component contract (visual ABI)
+
+A component's WIT surface declares which parts it exposes. The Styling IR compiler validates that every part named in a style rule maps to a declared part on the referenced component. This is the interoperability contract.
+
+```wit
+package wasmos:styling@0.1.0;
+
+interface component-parts {
+  record part {
+    name: string,
+    role-hint: option<role>,
+  }
+
+  record role {
+    id: string,     // e.g. "action.primary"
+  }
+
+  variant part-error {
+    unknown-part(string),
+    duplicate-part(string),
+    empty-parts,
+  }
+}
+
+world vela-component {
+  export component-parts;
+  export list-parts: func() -> list<component-parts.part>;
+}
+```
+
+Components implement `list-parts` at build time via a proc-macro (`#[vela::component]`) so runtime introspection is free.
+
+## Third-party adapters
+
+An adapter is a small package that maps a third-party component's anatomy onto Vela roles. Example: `@vela/shoelace` provides:
+
+```
+adapter shoelace {
+  map sl-button {
+    part::base   -> button.root
+    part::label  -> button.label
+    part::prefix -> button.icon
+  }
+  map sl-dialog {
+    part::panel   -> dialog.surface
+    part::header  -> dialog.header
+    part::title   -> dialog.title
+    part::close-button -> dialog.close-button
+    part::body    -> dialog.body
+    part::footer  -> dialog.footer
+  }
+}
+```
+
+The adapter loads at runtime, registers the mappings, and every Shoelace component in the app resolves through the same theme as every Vela component. No dual-theming, no fork.
+
+D-007's fit-tier taxonomy applies here too. Shoelace is a **clean fit** for the styling IR because it already exposes Shadow DOM parts. HTMX is a **shim fit** (no parts, no Shadow DOM — the adapter has to inject styles at attribute-selector level). Material's `md-*` components are a **partial fit** — some parts are exposed, some aren't; the adapter documents where it can and can't reach.
+
+## Extensions
+
+Portable core, escape hatches at the edges. Platform-specific effects live in named extension blocks:
+
+```
+style dialog.surface {
+  ...
+  state default {
+    surface overlay
+    elevation modal
+  }
+
+  extension web {
+    css-property backdrop-filter blur(12px)
+    css-property will-change transform
+  }
+
+  extension native {
+    macos vibrancy popover
+  }
+}
+```
+
+The compiler treats extension blocks as opaque payloads for the named backend. Missing an extension for the active backend is silent-drop (the backend doesn't know about it, that's the contract). Extension keys are validated per-backend by the backend's own schema.
+
+## Compiler
+
+Inputs:
+
+- The IR source tree (`*.style` files).
+- The component contracts (from `list-parts` at build time).
+- The token catalog (a theme).
+- Optional accessibility profiles (contrast targets, motion sensitivity).
+
+Outputs:
+
+- Per-backend bundles (`bundle.css`, `bundle.native.json`, `bundle.terminal.pal`, `bundle.ssr.css`).
+- A JSON manifest describing what was resolved and what fell through to defaults.
+
+Validation:
+
+- Every referenced role exists.
+- Every referenced part exists on the referenced component.
+- Every state name is in the state vocabulary.
+- The theme provides every token any style rule needs.
+- Accessibility constraints pass (contrast ratio ≥ target, motion respects `motion.reduced`, focus ring exists on every actionable state).
+- No unused style definitions.
+
+## Runtime
+
+Small — most work happens at compile time. The runtime handles:
+
+- Theme loading (from a bundle, from a fetched URL, from a WasmOS capability).
+- Dynamic theme switching (re-resolves and re-applies without unmounting components).
+- Context propagation (media queries, user preferences, capability grants).
+- Backend selection (which bundle to load in which host).
+- Accessibility overrides (an OS-level "reduce motion" toggle reaches through here).
+
+The runtime is a small JS module (`@wasmos/styling`) plus a Rust core (`wasmos-styling-runtime`) for hosts that boot in-tab without JS.
+
+## Delivery phases
+
+Phase 0 — **Scope & spec**. This doc. Role catalog draft. Theme grammar draft. One example component (`button`) rendered to walk through the compile path end-to-end on paper. Decision doc D-011 formally adopting the IR.
+
+Phase 1 — **MVP**. IR grammar + parser (Rust); compiler produces a CSS backend bundle; runtime loads a theme and applies it. Ship a working `<vela-button>` component with primary/secondary/destructive variants + all standard states. First consumer: migrate `examples/form-workspace`'s hand-rolled classes to the IR. Acceptance: form-workspace looks identical before/after; theme swap works at runtime without unmounting.
+
+Phase 2 — **Component set**. `<vela-dialog>`, `<vela-input>`, `<vela-select>`, `<vela-checkbox>`, `<vela-table>` (leaning on the existing `wasmos-datatable-component`). Ship `@vela/shoelace` adapter as the first proof that third-party libraries can plug in.
+
+Phase 3 — **SSR + hydrate integration**. IR compiler emits an SSR-safe CSS bundle; hydrate path preserves `data-vela-state` attributes without reflow. Deterministic output verified via snapshot tests. Integrates with D-008's `ResumeDescriptor`.
+
+Phase 4 — **Alternative backends**. Terminal (ANSI) as the first non-web target — proves the abstraction is real. Native toolkit (GTK first, macOS AppKit second) once terminal is validated.
+
+Phase 5 — **Analysis + tooling**. Contrast validation. Unused-role detection. Cross-adapter consistency report. AI-assisted generation (roles as prompts, not hex codes).
+
+## First consumer
+
+Migrate `examples/form-workspace` (port 5192) as the Phase 1 acceptance test.
+
+Before: hand-rolled classes and inline styles in `examples/form-workspace/index.html`; every field's shape/spacing is a magic number.
+
+After: the guest emits ordinary DOM (which it already does via `DomPatcher`); the styling IR compiles to a CSS bundle the example loads; the theme is a `light` bundle. The visual output must be pixel-identical, verified by a Playwright screenshot spec added alongside `form-workspace.spec.ts`.
+
+Then swap themes at runtime:
+
+```js
+import { setTheme } from "@wasmos/styling";
+await setTheme("dark");   // fetches or picks the dark bundle; re-resolves
+```
+
+The pixel snapshot changes; no components remount; no state loss.
+
+## Testing strategy
+
+- **Compiler snapshot tests.** Every IR sample compiles to a canonicalized bundle; the bundle is committed. Any change to the compiler that alters output requires the snapshot to be regenerated deliberately, so behaviour changes are visible in review.
+- **Renderer golden output.** Each backend has a suite of `(IR, theme, context) → expected output` pairs.
+- **Browser specs.** Playwright specs verify the CSS backend renders the reference components correctly under every state combination. Includes a "swap theme at runtime" spec that checks no re-mount.
+- **Accessibility.** Contrast checks in CI. High-contrast theme is a shipped variant; specs must pass under it.
+- **Adapter conformance.** Each adapter package has a spec that mounts one of every kind of that library's components under the Vela theme, verifies the theme reaches every part.
+
+## Package layout
+
+```
+crates/
+  wasmos-styling-ir/           # parser + compiler + validation
+  wasmos-styling-runtime/      # Rust-native runtime for non-JS hosts
+
+packages/
+  @wasmos/styling/             # JS runtime, backend selection, theme loading
+  @wasmos/styling-css/         # CSS + Shadow DOM backend
+  @wasmos/styling-ssr/         # SSR-safe CSS emitter (composes with D-008)
+
+  @vela/theme-light/           # reference light theme
+  @vela/theme-dark/            # reference dark theme
+  @vela/theme-high-contrast/   # a11y theme; required for CI
+
+  @vela/components-core/       # button, dialog, input, select, checkbox, table
+  @vela/shoelace/              # Shoelace adapter (Phase 2)
+  @vela/material/              # Material adapter (Phase 2+)
+
+docs/
+  vela-styling-ir.md           # this file
+  styling-ir/
+    roles.md                   # full role catalog + owner
+    grammar.md                 # IR grammar spec
+    themes.md                  # theme grammar spec
+    extensions.md              # per-backend extension keys
+```
+
+## Ties to existing decisions
+
+- **D-002 (Vela component shape).** Components already have UI/capsule split. The IR adds a `parts` declaration to the UI side; capsule side is unaffected.
+- **D-004 (Projection<T>).** State semantics (reactive data) stay orthogonal to visual state (hover, focus). The IR names visual state; Projection names business state. A projection can drive a visual state (e.g. `state.loading = projection.pending`) but they're not the same axis.
+- **D-006 (instance identity).** Untouched. Two views onto the same instance share visual state only via the projection layer they subscribe to.
+- **D-007 (adapter fit tiers).** Applies to styling adapters too. Shoelace = clean; Material = partial (some parts exposed); HTMX = shim (no parts). Adapter READMEs declare their styling tier alongside their component tier.
+- **D-008 (SSR + hydrate).** The SSR backend must emit hydrate-safe CSS — no runtime-only class names, no post-hydrate reflow. `data-vela-state` attributes serialize identically on server and client.
+- **D-010 (cross-world compose, if adopted).** A component that exports both `reactive-view` and a continuity world declares its styling parts once; the parts are visible to both worlds without duplication.
+
+## Cross-repo impact
+
+- **wasm-cm:** no changes.
+- **wasm-continuity:** no changes.
+- **wit-js-bindgen:** if the IR ships as a WIT interface (recommended for the component contract), the styling IR compiler consumes the same bindings. No generator changes; the styling IR crate uses the existing WIT-to-Rust path.
+
+## Non-goals worth restating
+
+- No arbitrary CSS in the core IR. `transform`, `filter`, `grid-template-columns` — all extension-only.
+- No JavaScript in the IR. If a value needs computation, the theme computes it, not the IR.
+- No global !important escapes. Adapters and extensions are the only ways to reach past the resolver.
+- No component-defined visual defaults. A component ships parts and role hints. It never ships CSS. If a component wants to look like anything without a theme, it renders as unstyled semantic HTML — which is the correct fallback.
+
+## Open questions
+
+1. **WIT-native or a custom syntax?** WIT is proven and has good tooling but doesn't naturally express the state-nested block syntax. Custom syntax means writing a parser + LSP. Recommendation: WIT for the component contract (parts + role hints), custom declarative syntax for the styling rules. Two files per style bundle.
+
+2. **Where does the role catalog live?** A first-party spec repo or a decision-doc appendix? Recommendation: `docs/styling-ir/roles.md` starting out, with a "propose a role" process. Move to its own spec if it grows past a few hundred entries.
+
+3. **Theme delivery: bundled or fetched?** Both need to work. Recommendation: bundled by default; theme runtime accepts a fetched URL for org-wide theming. Fetched themes must be JSON-schema-validated before applying.
+
+4. **How much can the resolver do at compile time vs. runtime?** Static resolution when theme + context are known at build time; deferred when context is only runtime-known (media queries, user preferences). Recommendation: emit both — a static bundle for the common case + a small runtime resolver for the dynamic bits.
+
+5. **Selector generality.** Parts only, or descendant selectors too? Recommendation: parts only in the core. Descendant-selector escape hatch under `extension web`. Keeps the model portable.
+
+6. **Compile-time accessibility validation.** How aggressive? Contrast checks per (background, foreground) pair are cheap. Motion-sensitive interaction validation is harder. Recommendation: ship contrast + focus-ring checks in Phase 1; motion checks Phase 3.
+
+7. **First adapter to ship.** Shoelace has the cleanest parts model and the most polished existing components — good proof-of-concept. Material Web is more widely deployed. Recommendation: Shoelace first (Phase 2), Material second (Phase 2+).
+
+8. **Runtime theme swap without unmount.** Requires the CSS backend to emit `::part()` rules against custom-property tokens (not compiled values). This is a mild perf tradeoff (browsers re-cascade on custom-property change). Recommendation: accept the tradeoff; the alternative is per-theme bundles which explode with variants.
+
+## Implementer directives
+
+1. **Ship Phase 1 as one PR.** The MVP is a working `<vela-button>` under the IR + a light theme + form-workspace migration. Everything else is Phase 2+. Do not ship the full role catalog before Phase 1 lands — bake the pipeline against a small vocabulary first.
+2. **The role catalog is a living document.** Adding a role is a doc-PR, not code. The compiler reads the catalog. This lets designers propose roles without touching the compiler.
+3. **Adapters are separate packages.** Never bundle adapter code with the core. Every adapter lives at `packages/@vela/<library>/` with its own CI + versioning.
+4. **Hydrate-safe output is non-negotiable in Phase 3.** If the SSR CSS bundle would cause even one style recomputation post-hydrate for the golden path, the phase is not done.
+5. **Terminal backend before native backend.** Terminal is a good pressure test — if the abstraction survives ANSI + Unicode box-drawing, native toolkits are easy. If it doesn't survive terminal, the abstraction is CSS-in-disguise.
+6. **No screenshot pixel-diffs in adapter tests.** Adapter conformance is "the theme's tokens reach every part," not "the pixels match." Adapters wrap third-party components — those components' rendering is not Vela's contract.
+
+## Appendix: role catalog (first-pass draft)
+
+The full catalog lives at `docs/styling-ir/roles.md` (to be created in Phase 0). This is the seed set for review:
+
+### Surface
+`surface.application` `surface.panel` `surface.panel-alt` `surface.overlay` `surface.raised` `surface.sunken` `surface.inverse`
+
+### Text / content
+`text.primary` `text.secondary` `text.tertiary` `text.disabled` `text.inverse` `text.on-accent` `text.on-destructive`
+
+### Actions
+`action.primary` `action.secondary` `action.quiet` `action.destructive` `action.link` `action.toggle`
+
+### Status
+`status.info` `status.success` `status.warning` `status.error` `status.neutral`
+
+### Borders
+`border.subtle` `border.default` `border.strong` `border.focus` `border.error`
+
+### Focus
+`focus.default` `focus.strong` `focus.inset`
+
+### Selection
+`selection.background` `selection.text` `selection.text-secondary`
+
+### Interactive scrim
+`scrim.overlay` `scrim.modal` `scrim.tooltip`
+
+Every role must have: an id, a one-sentence intent, an owner (person or team responsible for its stability), an example theme value under the reference light theme, and a contrast-target-vs (which role it's expected to sit against).
+
+---
+
+*This document is a proposal. Landing it as accepted requires (a) at least one dry-run compile of an existing example against a paper theme + resolver, and (b) sign-off on the role catalog seed set from at least one designer.*
