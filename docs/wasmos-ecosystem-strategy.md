@@ -150,6 +150,12 @@ const db = useDatabase();
 
 The goal is to make WasmOS feel like a natural extension of each framework rather than a competing replacement.
 
+#### Not shipped: contested-fit adapters
+
+Not every framework earns a first-party adapter. Frameworks whose declarative binders own the same DOM subtree `@wasmos/dom-patcher` owns land in Tier 2 of [D-007](./decisions.md#d-007--framework-adapter-fit-tiers-clean--contested--shim) and get **no adapter** — every integration path there requires ceding an ergonomic that consumers picked the framework for. The substrate stays available via `@wasmos/sdk` for consumers who want to hand-roll an integration.
+
+Concrete write-off: **Datastar** shipped as a Tier-2 adapter in `eea37b8`, was evaluated against the fit-tier audit, and was removed in `8d4f309` (`feat(datastar)!: remove Datastar adapter — contested-fit is not shipped`). See D-007's Tier 2 clause for the audit and the "closed alternatives" for why "ship with a documented workaround" was rejected.
+
 ---
 
 ### Layer 3 — Native Vela Experience
