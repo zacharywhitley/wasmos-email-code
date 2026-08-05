@@ -113,8 +113,20 @@ interface reactive-view {
 
     /// A request to mount a view.
     ///
-    /// `continuation` MAY carry a Continuity descriptor; Phase 1
-    /// ignores this field.
+    /// `continuation` is an opaque, capsule-defined descriptor that
+    /// asks the guest to re-attach an existing view session instead
+    /// of minting a fresh one. `none` means "mint a new session"
+    /// (the normal path); `some(desc)` means "resolve the descriptor
+    /// to a live instance in my capability domain and attach me to
+    /// it." The runtime plumbs the value through verbatim; guests
+    /// decide the descriptor shape (Phase 1 test components accept
+    /// `resume:<instance-name>`; a real capsule verifies a signed
+    /// Continuity descriptor here, Phase 4).
+    ///
+    /// Guests that don't recognize a descriptor MUST return
+    /// `invalid-continuation`; SDK callers surface that as a
+    /// distinct error so adapters can distinguish "capsule refused"
+    /// from "capsule unreachable".
     record mount-request {
         component:    string,
         projection:   string,

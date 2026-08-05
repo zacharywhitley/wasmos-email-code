@@ -129,6 +129,20 @@ async fn run_session_actor(
             let component_ident = request.component.clone();
             let projection_ident = request.projection.clone();
 
+            // Trace resume-lane traffic before dispatch so the audit
+            // record survives even if the guest rejects the
+            // descriptor. Descriptor shape is opaque to the runtime
+            // (guests define it); recording it verbatim keeps the
+            // capsule's contract legible to operators without
+            // requiring the runtime to parse anything.
+            if let Some(desc) = request.continuation.as_deref() {
+                audit.record(AuditEvent::ContinuationAttempt {
+                    component: component_ident.clone(),
+                    projection: projection_ident.clone(),
+                    descriptor: desc.to_string(),
+                });
+            }
+
             // ---- Call mount ---------------------------------------
             let mount_res = provider
                 .call_mount(accessor, request)

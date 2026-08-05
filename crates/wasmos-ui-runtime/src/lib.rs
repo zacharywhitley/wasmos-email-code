@@ -20,11 +20,19 @@
 //!
 //! ## Phase 1 scope
 //!
-//! Ignores `mount-request.continuation` (Phase 4). No remote transport
-//! — the runtime is in-process and `MountedSession` is the caller
-//! surface. No capability rebinding on migration. No live-query
-//! integration. No patch coalescing. Mount-time capability check only;
-//! per-projection permissions are Phase 3+.
+//! Honors `mount-request.continuation` as an opaque pass-through: the
+//! runtime forwards the descriptor verbatim to the guest's `mount`
+//! call and audits the attempt (see [`AuditEvent::ContinuationAttempt`]),
+//! but does not verify the descriptor itself — verification is a
+//! capsule-side concern (guests return `invalid-continuation` if the
+//! descriptor is unknown, which surfaces to callers as
+//! [`ViewError::InvalidContinuation`]). Phase 4 will add wasmos-continuity
+//! integration to sign descriptors before they cross the wire.
+//!
+//! No remote transport — the runtime is in-process and `MountedSession`
+//! is the caller surface. No capability rebinding on migration. No
+//! live-query integration. No patch coalescing. Mount-time capability
+//! check only; per-projection permissions are Phase 3+.
 
 #![warn(clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]

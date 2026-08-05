@@ -52,6 +52,16 @@ pub enum AuditEvent {
         view_id: String,
         reason: String,
     },
+    /// A mount request carried `continuation: some(desc)`. Recorded
+    /// before dispatch so operators can trace resume-lane traffic
+    /// even when the guest rejects the descriptor. `descriptor` is
+    /// the opaque string the caller sent; guests define its shape.
+    /// PLAN.md §11 / WIT `mount-request.continuation`.
+    ContinuationAttempt {
+        component: String,
+        projection: String,
+        descriptor: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
