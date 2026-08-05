@@ -1196,12 +1196,114 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     }
   }
 
-  return {
+  const driver = new RuntimeGuestDriver(ex, mem, { jspi });
+  const bundle = {
     module,
     instance,
     memory,
     ex,
-    driver: new RuntimeGuestDriver(ex, mem, { jspi }),
+    driver,
+  };
+  // Graceful-teardown pass — see the block comment on `shutdown` for
+  // why the bundle owns this rather than the driver.
+  installShutdownOnBundle(bundle);
+  return bundle;
+}
+
+// -----------------------------------------------------------------
+// Graceful-teardown pass (`shutdown` method on the boot bundle).
+//
+// Composes two halves:
+//
+//   1. The wasm-cm runtime-guest export `wasmcm_shutdown() -> u32`
+//      drops every registered component / RuntimeInstance / host-
+//      provider entry, clears the pre-compiled module registry, and
+//      clears the host-func callback registry. Idempotent — best-
+//      effort in a browser tab-close hook.
+//
+//   2. The JS-side bundle marks itself as `poisoned` so any
+//      subsequent call to `parseComponent`, `instantiateWithImports`,
+//      or `callExport` throws a clear "boot bundle after shutdown"
+//      error instead of blowing up deeper inside the guest.
+//
+// The `shutdown` method lives on the bundle rather than the driver
+// because poisoning is a bundle-wide state — the wasm memory /
+// exports / driver are all conceptually torn down together.
+//
+// Idempotent: repeat calls resolve to the same result without ever
+// re-driving `wasmcm_shutdown`.
+// -----------------------------------------------------------------
+
+/** Sentinel used by the driver method-wrappers below. */
+const POISONED_MESSAGE =
+  "runtime-guest boot bundle: operation invoked after shutdown() — this " +
+  "bundle is poisoned. Call bootRuntimeGuest(...) again to obtain a fresh " +
+  "bundle.";
+
+/**
+ * Bolt a `shutdown()` method + method-wrappers onto a freshly-built
+ * boot bundle. Called from `bootRuntimeGuest` right before return —
+ * the bundle sees these attachments as if they had always been there.
+ *
+ * @param {ReturnType<typeof bootRuntimeGuest> extends Promise<infer T> ? T : never} bundle
+ */
+function installShutdownOnBundle(bundle) {
+  const { driver, ex } = bundle;
+  let poisoned = false;
+  let shutdownResult = null;
+
+  // Wrap every driver method that would touch the guest post-shutdown
+  // so it throws a clear error instead of trapping deep inside wasm.
+  // The list mirrors the runtime-guest exports the SDK actually calls;
+  // helpers that only touch dispatch scratch (streamRead, streamIsClosed)
+  // are wrapped too since they'd hit the cleared instances table.
+  const guardedMethods = [
+    "parseComponent",
+    "instantiateWithImports",
+    "callExport",
+    "registerHostProvider",
+    "streamRead",
+    "streamIsClosed",
+  ];
+  for (const name of guardedMethods) {
+    const original = driver[name];
+    if (typeof original !== "function") continue;
+    driver[name] = function guarded(...args) {
+      if (poisoned) {
+        throw new Error(`${POISONED_MESSAGE} (blocked call: driver.${name})`);
+      }
+      return original.apply(this, args);
+    };
+  }
+
+  bundle.shutdown = function shutdown() {
+    if (poisoned) return shutdownResult;
+    poisoned = true;
+    // Drive the wasm-side teardown export. Absent (older guest blob)
+    // is not a hard error — we still poison the bundle so downstream
+    // calls fail loudly, matching the "always safe to call twice"
+    // idempotency guarantee even when the wire pre-dates the export.
+    let exportRc = null;
+    if (typeof ex.wasmcm_shutdown === "function") {
+      try {
+        exportRc = ex.wasmcm_shutdown() >>> 0;
+      } catch (err) {
+        // Best-effort — a hung / trapping guest must not prevent tab
+        // close. Swallow and report through the return value so a
+        // caller inspecting the result can see what happened.
+        exportRc = null;
+        shutdownResult = { ok: false, trapped: true, error: err };
+        return shutdownResult;
+      }
+    }
+    shutdownResult = {
+      ok: true,
+      // `null` when the guest predates the export; `1` on a clean
+      // pass; `0` when the guest reported a re-entrant partial clear
+      // (state slot borrow held, scratch registries still cleared).
+      exportRc,
+    };
+    return shutdownResult;
   };
 }
 
