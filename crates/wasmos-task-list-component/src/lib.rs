@@ -167,6 +167,14 @@ mod component {
             self.snapshot_now()
         }
 
+        async fn cancel_command(&self, _idempotency_key: String) -> bool {
+            // Task-list commands complete synchronously — no yield
+            // window in which a cancel could interpose. Return false;
+            // the runtime still resolves the pending future with
+            // Rejected("cancelled") on the caller side (Wire B).
+            false
+        }
+
         fn subscribe_patches(&self) -> wit_bindgen::StreamReader<PatchSet> {
             self.reader.borrow_mut().take().unwrap_or_else(|| {
                 let (_, r) = wit_stream::new::<PatchSet>();
