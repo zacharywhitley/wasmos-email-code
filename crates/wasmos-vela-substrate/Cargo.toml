@@ -1,0 +1,33 @@
+[package]
+name = "wasmos-vela-substrate"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "D-010 shared substrate for Vela components that pair wasmos:ui/reactive-view with wasmos:continuity/freeze-restore in one guest. Provides the VelaComponentState trait plus freeze/restore helpers that seal a wasm-continuity ContinuityEnvelope (blake3-integrity-digested canonical JSON) around a Serialize + Deserialize state — bytes byte-identical to what wasm-continuity's native freeze produces, so a browser tab can freeze and a native cross_process_restore can pick the bytes up (and vice versa)."
+
+[lib]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+# Path dep on the sibling wasm-continuity checkout — see D-010 in
+# docs/decisions.md. The path is deliberate (rather than a git dep)
+# so a substrate change on either side stays in-tree during the
+# scaffolding period. Layout assumption: a peer `wasm-continuity`
+# checkout sits at `../../../wasm-continuity/` relative to the
+# workspace root — the same layout the `WASM_CONTINUITY_DIR`
+# variable in `justfile` already assumes for the continuity-browser
+# example. When wasm-continuity ships a crates.io release and this
+# crate does too, both switch to versioned deps in one hop.
+wasm-continuity = { path = "../../../wasm-continuity/crates/wasm-continuity" }
+
+[dev-dependencies]
+uuid = { version = "1", features = ["v4"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"
