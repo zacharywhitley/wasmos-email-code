@@ -28,20 +28,14 @@ Phase N3 boot verification against QEMU + swtpm.
 | 5 | `0005-fix-tpm-page-align-ControlAddress-before-map.patch`        | §4.4     | ACPI ControlAddress is CRB-control-area-aligned (`0x40`), not page-aligned; round down + pad, offset register accesses accordingly. |
 | 6 | `0006-fix-tpm-correct-locality-offset-relax-interface-type.patch`| §4.4     | Two ACPI-path bugs surfaced in Phase N3 boot verify: wrong locality offset + interface-type check rejected QEMU's `0xF`. |
 | 7 | `0007-feat-tpm-issue-TPM2_Startup-TPM_SU_CLEAR-at-driver-i.patch`| §4       | Driver init now issues `TPM2_Startup(CLEAR)` once so userspace consumers don't each have to reinvent the workaround. |
+| 8 | `0008-test-tpm-CRB-register-syscall-ABI-unit-tests-design-.patch`| §8.1, §5 | `test/unit/tpm_crb_test` + `test/unit/tpm_syscall_test` — CRB register-abstraction / response-decode / fake-MMIO shim + status-ABI layout / error-mapping. See patch header for the scope note on state-machine coverage. |
 
-The test-scaffold directory (`tests/`) is unchanged and still ships
-as raw source files rather than inside a patch — the tests are the
-design's minimum acceptable coverage bar and must be reviewed as-is,
-not read out of a diff. The integrator turns them into a
-`00NN-tpm-crb-tests.patch` when they place them against the target
-Nanos tree's test-harness directory.
-
-| File                     | Design § | Purpose                                                          |
-|--------------------------|----------|------------------------------------------------------------------|
-| `tests/README.md`        | §8.1     | Coverage checklist + placement guidance.                         |
-| `tests/fake_mmio.{h,c}`  | §8.1     | Fake-MMIO shim so driver unit tests never touch real hardware.   |
-| `tests/test_tpm_crb.c`   | §8.1     | Driver unit-test skeletons — sizing, timeouts, locking, recovery.|
-| `tests/test_tpm_syscall.c` | §5     | Syscall-boundary tests — pointer validation, errno mapping.      |
+The scaffold `tests/` directory that used to live under this path was
+superseded by patch 8, which lands the tests as first-class members of
+Nanos's own `test/unit/` harness. Read the tests directly out of the
+tegmentum/nanos branch:
+<https://github.com/tegmentum/nanos/tree/wasmos/tpm-crb-transport/test/unit>
+(`tpm_crb_test.c`, `tpm_crb_fake_mmio.{h,c}`, `tpm_syscall_test.c`).
 
 ## Regenerating the bundle
 
@@ -69,11 +63,13 @@ git checkout -b wasmos/tpm-crb
 WASMOS_REPO=~/src/wasmos
 git am "${WASMOS_REPO}"/deploy/nanos/patches/00*.patch
 
-# 4. Place tests/ files under the target SHA's kernel-test directory
-#    (see tests/README.md for placement guidance).
-
-# 5. Build
+# 4. Build
 make PLATFORM=pc
+
+# 5. Run the tests
+make -C test/unit tpm_crb_test tpm_syscall_test
+output/test/unit/bin/tpm_crb_test
+output/test/unit/bin/tpm_syscall_test
 
 # 6. Package with ops (see deploy/nanos/scripts/)
 ```

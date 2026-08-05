@@ -1,7 +1,7 @@
 From 87c390ccd30115000bfac121d9e688ee68927053 Mon Sep 17 00:00:00 2001
 From: Zachary Whitley <zachary.whitley@tegmentum.ai>
 Date: Tue, 4 Aug 2026 17:14:05 -0400
-Subject: [PATCH 7/7] feat(tpm): issue TPM2_Startup(TPM_SU_CLEAR) at driver
+Subject: [PATCH 7/8] feat(tpm): issue TPM2_Startup(TPM_SU_CLEAR) at driver
  init
 
 Real TPM hardware and swtpm both refuse every command with

@@ -1,7 +1,7 @@
 From 6520829ffb27a8ae60f1d246d2f87cfea4fe46cf Mon Sep 17 00:00:00 2001
 From: Zachary Whitley <zachary.whitley@tegmentum.ai>
 Date: Tue, 4 Aug 2026 07:16:46 -0400
-Subject: [PATCH 6/7] fix(tpm): correct locality offset + relax interface-type
+Subject: [PATCH 6/8] fix(tpm): correct locality offset + relax interface-type
  gate for QEMU/hardware
 
 Two ACPI-path bugs surfaced during Phase N3 boot verification, both of

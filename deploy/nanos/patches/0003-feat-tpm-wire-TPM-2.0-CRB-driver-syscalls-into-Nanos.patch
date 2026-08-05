@@ -1,7 +1,7 @@
 From 9a483157f40d0d9dd83b30c723b75e0aceec1e84 Mon Sep 17 00:00:00 2001
 From: Zachary Whitley <zachary.whitley@tegmentum.ai>
 Date: Mon, 3 Aug 2026 22:20:13 -0400
-Subject: [PATCH 3/7] feat(tpm): wire TPM 2.0 CRB driver + syscalls into Nanos
+Subject: [PATCH 3/8] feat(tpm): wire TPM 2.0 CRB driver + syscalls into Nanos
  build
 
 Adapts the two scaffold patches (2d79412b, 8d8d4ecb) to the actual

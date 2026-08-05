@@ -1,7 +1,7 @@
 From 8d8d4ecbb31265c50e6b081e60774638270bad82 Mon Sep 17 00:00:00 2001
 From: WasmOS Nanos Fork <wasmos-nanos@example.invalid>
 Date: Mon, 3 Aug 2026 00:00:00 +0000
-Subject: [PATCH 2/7] tpm: add nanos_tpm_command / nanos_tpm_status syscalls
+Subject: [PATCH 2/8] tpm: add nanos_tpm_command / nanos_tpm_status syscalls
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

@@ -1,7 +1,7 @@
 From 5902ec85651326b7c4f42943e81a09be6c10de34 Mon Sep 17 00:00:00 2001
 From: Zachary Whitley <zachary.whitley@tegmentum.ai>
 Date: Tue, 4 Aug 2026 06:10:11 -0400
-Subject: [PATCH 4/7] feat(tpm): implement ACPI TPM2 table discovery
+Subject: [PATCH 4/8] feat(tpm): implement ACPI TPM2 table discovery
 
 Replaces the placeholder try_discover_acpi() with a real ACPICA-backed
 lookup of the TPM2 table. When present, the table's ControlAddress

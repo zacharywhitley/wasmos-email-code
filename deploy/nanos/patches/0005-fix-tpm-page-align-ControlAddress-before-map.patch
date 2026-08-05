@@ -1,7 +1,7 @@
 From 881e9cf4b7493159e81e1bf0320fc4004af410e6 Mon Sep 17 00:00:00 2001
 From: Zachary Whitley <zachary.whitley@tegmentum.ai>
 Date: Tue, 4 Aug 2026 06:55:03 -0400
-Subject: [PATCH 5/7] fix(tpm): page-align ControlAddress before map()
+Subject: [PATCH 5/8] fix(tpm): page-align ControlAddress before map()
 
 ACPI TPM2 ControlAddress is CRB-control-area-aligned (0x40 offset per
 TCG PC Client CRB Table 8-1), not page-aligned. Nanos's map() asserts
