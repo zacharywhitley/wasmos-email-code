@@ -1,0 +1,32 @@
+// The `package` declaration lives in `browser-ui.wit` — WIT requires
+// one package declaration per directory, and every .wit file in
+// `wit/` shares the `elena-wasm:worlds@0.1.0` package. This file
+// declares an additional world in that package (the sibling of
+// `browser-ui` below).
+
+/// D-010 bridge world — a Vela component that participates in BOTH
+/// the browser-driven reactive-view protocol AND wasm-continuity's
+/// freeze/restore substrate.
+///
+/// One guest, two exported worlds' worth of interfaces, one canonical
+/// state. See D-010 in `docs/decisions.md` for the composition
+/// rationale and the invariant the two surfaces uphold.
+///
+/// Existing components that don't want the continuity leg keep
+/// targeting `browser-ui` (reactive-view only). This world is
+/// strictly additive: opt-in for guests that own state worth
+/// surviving a cold restart.
+///
+/// # Package layout
+///
+/// The world lives in this top-level `wit/` package
+/// (`elena-wasm:worlds-continuity`) rather than inside `wasmos:ui`
+/// or `wasmos:continuity` because it composes both — placing it in
+/// either side would create an artificial precedence between the
+/// two surfaces. Keeping it here mirrors the placement of
+/// `browser-ui.wit` (the reactive-view-only sibling) and matches
+/// D-010's stance that the two exports are peers.
+world browser-ui-continuity {
+    export wasmos:ui/reactive-view@0.1.0;
+    export wasmos:continuity/freeze-restore@0.1.0;
+}

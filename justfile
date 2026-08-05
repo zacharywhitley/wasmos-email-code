@@ -221,11 +221,16 @@ build-ssr-cli:
 example-task-list-ssr: build-task-list build-ssr-cli
     cd examples/task-list && pnpm start
 
-# Build the form-workspace guest wasm component. Same recipe shape
-# as build-task-list — cargo build for wasm32-unknown-unknown +
-# wasm-tools component new to wrap the core module.
+# Build the form-workspace guest wasm component.
+#
+# `cd` into the crate directory so cargo picks up the crate-local
+# `.cargo/config.toml` — D-010's substrate pulls `getrandom` via
+# `wasm-continuity`'s `uuid` dep, and the crate config sets the
+# `getrandom_backend="custom"` cfg the stub in `src/lib.rs` binds
+# against. Building via `-p` from workspace root would miss the
+# config entirely.
 build-form-workspace:
-    cargo build -p wasmos-form-workspace-component --target wasm32-unknown-unknown --release
+    cd crates/wasmos-form-workspace-component && cargo build --target wasm32-unknown-unknown --release
     @command -v wasm-tools >/dev/null 2>&1 || { \
         echo "error: wasm-tools not on PATH; install from https://github.com/bytecodealliance/wasm-tools" >&2; \
         exit 1; \

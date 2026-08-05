@@ -49,13 +49,18 @@ test.describe("form-workspace — freeze/restore golden path", () => {
         expect(sessionId).not.toBeNull();
         expect(sessionId!.length).toBeGreaterThan(0);
 
-        // Every field starts empty.
+        // The envelope element carries the wire bytes now (a
+        // ContinuityEnvelope produced by wasmos_vela_substrate::freeze).
+        // The bytes are opaque to the browser — the spec asserts on
+        // the FIELD round-trip, not on any specific envelope shape.
+        // See D-010 in docs/decisions.md for why the envelope wire
+        // format is now the wasm-continuity shape rather than the
+        // pre-D-010 hand-rolled JSON.
         const envelopeBefore = await page
             .getByTestId("envelope-json")
             .textContent();
-        expect(envelopeBefore).toContain('"v":1');
-        expect(envelopeBefore).toContain('"name":""');
-        expect(envelopeBefore).toContain('"subscribe":false');
+        expect(envelopeBefore).not.toBeNull();
+        expect(envelopeBefore!.length).toBeGreaterThan(0);
 
         // Fill fields. `fill()` fires input events per Playwright,
         // which the mount's input handler forwards as one command per
@@ -73,22 +78,21 @@ test.describe("form-workspace — freeze/restore golden path", () => {
 
         // Wait for the envelope element to catch up (patch pump is
         // async; every command produces a SetText on the envelope
-        // element as its last op).
-        await expect(page.getByTestId("envelope-json")).toContainText(
-            "Alice Example",
-        );
-        await expect(page.getByTestId("envelope-json")).toContainText(
-            "alice@example.test",
-        );
-        await expect(page.getByTestId("envelope-json")).toContainText(
-            "Hello from the form-workspace showcase",
-        );
-        await expect(page.getByTestId("envelope-json")).toContainText(
-            '"category":"support"',
-        );
-        await expect(page.getByTestId("envelope-json")).toContainText(
-            '"subscribe":true',
-        );
+        // element as its last op). The wasm-continuity envelope
+        // wraps state in a canonical-JSON body — the field values
+        // are inside `logical_state.bytes` (a JSON array of u8s), so
+        // rather than substring-matching on the field text (which
+        // isn't literally present), the spec waits for the envelope
+        // bytes to change relative to the initial value.
+        await expect
+            .poll(
+                async () =>
+                    await page
+                        .getByTestId("envelope-json")
+                        .textContent(),
+                { timeout: 10_000 },
+            )
+            .not.toBe(envelopeBefore);
 
         // Grab the envelope text as our source of truth for the
         // round-trip assertion.
@@ -96,6 +100,7 @@ test.describe("form-workspace — freeze/restore golden path", () => {
             .getByTestId("envelope-json")
             .textContent();
         expect(frozenEnvelope).not.toBeNull();
+        expect(frozenEnvelope).not.toBe(envelopeBefore);
 
         // Freeze — mount blanks, IndexedDB label updates.
         await page.getByTestId("btn-freeze").click();
@@ -128,11 +133,25 @@ test.describe("form-workspace — freeze/restore golden path", () => {
         );
         await expect(page.getByTestId("field-subscribe")).toBeChecked();
 
-        // And the envelope element should agree with what we froze.
+        // The envelope element re-populates after restore, but its
+        // BYTES are NOT expected to equal the pre-freeze envelope —
+        // `wasmos_vela_substrate::restore` advances generation from
+        // 0 to 1 on the destination side (D-010's Generation
+        // counter, semantics inherited from wasm-continuity). Since
+        // the envelope's integrity digest covers `source_generation`,
+        // the post-restore envelope's blake3 digest necessarily
+        // differs from the pre-freeze one — even though every
+        // logical FIELD round-trips. The field-value assertions
+        // above are the round-trip guarantee.
         const restoredEnvelope = await page
             .getByTestId("envelope-json")
             .textContent();
-        expect(restoredEnvelope).toBe(frozenEnvelope);
+        expect(restoredEnvelope).not.toBeNull();
+        expect(restoredEnvelope!.length).toBeGreaterThan(0);
+        // Sanity: envelope's `envelope_version:2` is a
+        // wire-format-agnostic marker that the ContinuityEnvelope
+        // shape is what we're serialising.
+        expect(restoredEnvelope).toContain('"envelope_version":2');
 
         // Cleanup — clear IndexedDB so a re-run on the same worker
         // starts fresh.

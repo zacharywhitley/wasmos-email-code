@@ -64,9 +64,17 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 pub use wasm_continuity::{
-    ComponentIdentity, ContinuityEnvelope, EnvelopeBody, Generation, LogicalEncoding,
-    LogicalState, WorkloadId,
+    ComponentDigest, ComponentIdentity, ContinuityEnvelope, EnvelopeBody, Generation, Integrity,
+    LogicalEncoding, LogicalState, WorkloadId,
 };
+
+/// Re-export the underlying wasm-continuity crate for callers who
+/// want to reach types the substrate does not surface directly
+/// (e.g. `wasm_continuity::state::ResourceState` for a future
+/// resource-carrying envelope). Prefer the top-level re-exports for
+/// the common path — this alias exists so downstream code doesn't
+/// have to re-declare a path dep on wasm-continuity of its own.
+pub use wasm_continuity as continuity;
 
 /// Error surface for freeze / restore. Kept as owned strings because
 /// the substrate is called from a Wasm component where any error
@@ -247,7 +255,6 @@ mod tests {
 
     use super::*;
     use serde::{Deserialize, Serialize};
-    use wasm_continuity::ComponentDigest;
 
     /// Counter-shaped test state — mirrors the minimal shape a real
     /// Vela guest would carry (data field(s), plus the substrate
