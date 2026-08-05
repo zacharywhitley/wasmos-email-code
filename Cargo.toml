@@ -51,6 +51,22 @@ exclude = [
     # the returned dispatcher wrappers in via
     # `InstallOptions::actor_dispatcher` / `set_actor_dispatcher`.
     "crates/wasmos-chronos-zenoh-workers",
+    # Isolated workspace roots — `wasmos-chronos-continuity` and
+    # `wasmos-chronos-browser-delegate` close ADR-0015 §Rollout S7.
+    # Both are `rlib`-only sibling crates: continuity bridges Chronos's
+    # execution lifecycle to `~/git/wasm-continuity/`'s substrate
+    # driver, preserving `execution_id` + `attempt_number` across
+    # worker moves; browser-delegate is the client-side seam a
+    # Chronos-in-browser flavour uses to ship mutating calls to a
+    # remote WasmOS node satisfying durability requirements. Same
+    # isolation rationale as `wasmos-chronos-girder-dispatcher` above:
+    # keep the top-level walk from dragging in the sibling
+    # `~/git/wasm-continuity` dependency-feature graph, and keep
+    # `cargo check -p wasmos-chronos` from having to compile
+    # unrelated bridges. Deliberately do NOT depend on
+    # `wasmos-runtime`.
+    "crates/wasmos-chronos-continuity",
+    "crates/wasmos-chronos-browser-delegate",
     # Isolated workspace root — `wasmosctl` is the ADR-0020
     # operator control-plane CLI (native bin + rlib) wrapping
     # `wasmtime::component::bindgen!` against the

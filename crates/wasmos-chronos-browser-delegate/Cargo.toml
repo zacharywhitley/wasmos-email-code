@@ -1,0 +1,64 @@
+# wasmos-chronos-browser-delegate — browser-side Chronos flavour
+# whose mutations delegate to a remote WasmOS node (ADR-0015
+# §Rollout S7 browser-scheduling side).
+#
+# A Chronos instance running inside a browser (browser-wasi Layer-2)
+# cannot satisfy Chronos's durability requirements on its own —
+# LocalStorage / IndexedDB are per-origin and don't survive a device
+# swap; there is no cluster to fence claims against. This crate is
+# the shape-baseline for the "delegated durability" flavour: every
+# mutating scheduler call ships to a remote WasmOS endpoint that
+# owns the real SQLite / OpenRaft substrate, and this crate's job is
+# to be the client-side seam a browser embedder wires in.
+#
+# Shape-baseline landing — the real browser transport (WebSocket /
+# HTTP fetch / postMessage) is NOT wired here. That waits on
+# browser-wasi shipping a message-channel primitive suitable for
+# outbound RPC to a wasmos node. See the crate README + ADR-0015 §S7
+# for the follow-up shape.
+#
+# Own workspace root — same isolation rationale as
+# `wasmos-chronos-continuity`, `wasmos-chronos-girder-dispatcher`,
+# `wasmos-chronos-admin-client`, and `wasmos-audit-provider`. The
+# top-level walk would otherwise pick this crate up.
+#
+# Deliberately does NOT depend on `wasmos-runtime` (10-minute
+# compile). The bridge only needs Chronos's types + store trait +
+# error surface.
+[workspace]
+
+[package]
+name = "wasmos-chronos-browser-delegate"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = """
+Browser-flavour Chronos client that delegates every mutating call to
+a remote WasmOS node satisfying durability requirements (ADR-0015
+§Rollout S7 browser side). Shape-baseline: trait seam +
+`create-job` round-trip + in-process mock backend. Real browser
+transport is a follow-up.
+"""
+
+[lib]
+# `rlib` only — downstream browser embedders link this crate as a
+# normal path/git dep, not as a wasm cdylib. Compiling this crate
+# down to wasm32-unknown-unknown for a browser build is the
+# embedder's concern; nothing in the crate is target-arch-specific.
+crate-type = ["rlib"]
+
+[dependencies]
+# Chronos types + trait surface. Path dep, same shape as the other
+# chronos-* sibling crates.
+wasmos-chronos = { path = "../wasmos-chronos" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+
+[dev-dependencies]
+# In-process mock backend for the smoke uses the real Chronos
+# `InMemoryStore` on the "remote" side to prove the round-trip
+# genuinely goes through the delegation seam. No extra deps.

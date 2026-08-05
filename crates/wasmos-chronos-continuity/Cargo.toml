@@ -1,0 +1,67 @@
+# wasmos-chronos-continuity — bridge from Chronos's execution lifecycle
+# to `~/git/wasm-continuity/`'s substrate driver (ADR-0015 §Rollout S7
+# continuity-migration side).
+#
+# On a worker migration event, package Chronos's per-execution row
+# `(execution_id, attempt_number, retry cursor, cancel-flag)` into a
+# `wasm_continuity::ContinuityEnvelope` (LogicalState = JSON blob); on
+# restore, hydrate the same fields back on the destination worker so a
+# moved execution continues without a fresh dispatch — the invariant
+# from Chronos spec §26 and ADR-0015 §Consequences ("Continuity
+# migration is not wired").
+#
+# Own workspace root — the top-level `wasmos-runtime` workspace's
+# `members = ["crates/*"]` glob would otherwise pick this crate up and
+# every `cargo build --workspace` would drag in the sibling
+# `~/git/wasm-continuity` tree (which pins its own dependency-feature
+# graph). The `[workspace]` block below plus the matching `exclude`
+# entry in the top-level Cargo.toml keep the two builds independent —
+# same isolation pattern as `crates/wasmos-chronos-admin-client`,
+# `crates/wasmos-chronos-girder-dispatcher`, and
+# `crates/wasmos-audit-provider`.
+#
+# Deliberately does NOT depend on `wasmos-runtime` (10-minute compile).
+# The bridge only needs the Chronos types (`Execution`, `ExecutionId`,
+# `AttemptId`, etc.) from `wasmos-chronos` and the freeze/restore
+# primitives from the wasm-continuity crates.
+[workspace]
+
+[package]
+name = "wasmos-chronos-continuity"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = """
+Continuity-migration bridge for Chronos (ADR-0015 §Rollout S7).
+Preserves `execution_id` + `attempt_number` (and retry / cancel state)
+across worker moves via `wasm-continuity`'s `Snapshotable` +
+`Substrate::freeze_for_migration` / `Substrate::restore`.
+"""
+
+[lib]
+# `rlib` only — downstream embedders link this crate normally alongside
+# `wasmos-chronos`.
+crate-type = ["rlib"]
+
+[dependencies]
+# Chronos data model — this bridge translates Chronos's Execution /
+# Attempt / Datetime shapes into a portable LogicalState blob.
+wasmos-chronos = { path = "../wasmos-chronos" }
+
+# wasm-continuity substrates — sibling repository at
+# `~/git/wasm-continuity`, path-dep'd the same way
+# `wasmos-continuity-provider` already reaches into it.
+wasm-continuity = { path = "../../../wasm-continuity/crates/wasm-continuity" }
+wasm-continuity-driver = { path = "../../../wasm-continuity/crates/wasm-continuity-driver" }
+wasm-continuity-fencing = { path = "../../../wasm-continuity/crates/wasm-continuity-fencing" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+
+[dev-dependencies]
+# The smoke test round-trips a freeze envelope through a fresh
+# destination substrate and asserts a per-execution dispatch counter
+# only increments once — no extra deps beyond the crate's own.
