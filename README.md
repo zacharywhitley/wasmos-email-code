@@ -5,10 +5,25 @@ Portable CRDT capability for [wasmos]. A provider-neutral WIT interface
 Automerge, and hand-composed primitives from `rust-crdt` — registered as
 capabilities in the wasmos `ProviderRegistry`.
 
-**Status**: pre-implementation. The design is in
-[`docs/design/wasmos-crdt-design.md`](docs/design/wasmos-crdt-design.md).
-No code has been written yet; the design document is the single source
-of truth for the interface shape, provider contract, and rollout order.
+**Status**: 0.1 in progress. The wire contract, both baseline
+backends (Loro and yrs), and the host-side resolver are landed and
+tested. See [`docs/design/wasmos-crdt-design.md`](docs/design/wasmos-crdt-design.md)
+for the interface shape and rollout, and the worked example below
+for a five-minute tour of the surface.
+
+## Try it
+
+```text
+cargo run --example shared_config -p wasmos-crdt-registry
+```
+
+The example
+(`crates/wasmos-crdt-registry/examples/shared_config.rs`) registers
+both providers, walks through four resolver outcomes (unique match,
+rank-based pick, three flavours of missing coverage), and syncs a
+shared config between two hosts making concurrent edits. Output is
+about forty lines of narration and shows both peers converging to
+the same state after a bidirectional delta exchange.
 
 ## What this is
 
