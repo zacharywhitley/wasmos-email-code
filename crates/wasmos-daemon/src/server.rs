@@ -26,6 +26,8 @@ use tokio::net::UnixListener;
 use tokio::signal::unix::{signal, SignalKind};
 use tracing::{info, warn};
 use wasmos_runtime::bootstrap::{self, System, SystemState};
+use wasmos_sql_types::procedures::{InvocationContext, ProcedureResult};
+use wasmos_sql_types::Value;
 
 /// Environment variable that overrides both the CLI `--socket` flag
 /// and the XDG default. Historical daemon consulted the same var; kept
@@ -179,14 +181,19 @@ pub fn resolve_socket_path(cli: Option<PathBuf>) -> PathBuf {
 /// Full boot sequence for `wasmos-daemon serve`:
 ///
 ///   1. Init the runtime via `bootstrap::init`.
-///   2. Unlink any stale socket at `socket_path`, mkdir the parent.
-///   3. Bind a `UnixListener`, chmod the socket file to 0600.
-///   4. Serve the router until SIGINT / SIGTERM lands, then unlink.
+///   2. G3 — mint a bootstrap-admin grant via
+///      `CALL wasmos.capabilities.grant(...)` and write its id to
+///      the bootstrap-token file (0600). The CLI `issue-token` /
+///      `revoke-token` subcommands read the file so operators can
+///      run them against a fresh daemon without any prior `export`.
+///   3. Unlink any stale socket at `socket_path`, mkdir the parent.
+///   4. Bind a `UnixListener`, chmod the socket file to 0600.
+///   5. Serve the router until SIGINT / SIGTERM lands, then unlink.
 ///
 /// `_session_ttl` and `_revocation_path` are accepted so `serve` has
-/// the CLI surface downstream stages expect; both are inert at G1
-/// (session sweep + revocation loading return in G3 with the new
-/// capability-authority-backed identity story).
+/// the CLI surface downstream stages expect; both are inert at G3
+/// (session sweep + revocation state live inside capability-authority
+/// now — see the crate docstring).
 pub async fn serve(
     socket_path: PathBuf,
     _session_ttl_secs: u64,
@@ -199,6 +206,23 @@ pub async fn serve(
         runtime_id = %system.id(),
         runtime_state = system_state_str(system.state()),
         "wasmos-runtime bootstrap complete"
+    );
+
+    // G3 — mint the bootstrap admin grant so `wasmos-daemon
+    // issue-token` from another shell can talk to us. Dispatch runs
+    // as `service:wasmos-runtime`, which the authority blanket-
+    // permits for `wasmos:capability-authority/*` via the bootstrap-
+    // paradox seed. The check runs regardless of the enforce_flag
+    // because the seed path fires ahead of the index lock.
+    let bootstrap_token_path = crate::paths::default_bootstrap_token_path();
+    let bootstrap_grant_id =
+        mint_bootstrap_admin_grant(&system).map_err(|e| {
+            anyhow::anyhow!("failed to mint bootstrap admin grant: {e}")
+        })?;
+    write_bootstrap_token(&bootstrap_token_path, &bootstrap_grant_id)?;
+    info!(
+        path = %bootstrap_token_path.display(),
+        "wasmos-daemon bootstrap admin token written; CLI subcommands read this file"
     );
 
     prepare_socket(&socket_path).await?;
@@ -221,8 +245,80 @@ pub async fn serve(
             warn!(error = %e, socket = %socket_path.display(), "socket cleanup failed");
         }
     }
+    // Same treatment for the bootstrap-token file — it names an
+    // in-memory grant that dies with the process, so leaving it
+    // behind would mislead a follow-on CLI invocation.
+    if let Err(e) = std::fs::remove_file(&bootstrap_token_path) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            warn!(
+                error = %e,
+                path = %bootstrap_token_path.display(),
+                "bootstrap token cleanup failed",
+            );
+        }
+    }
 
     serve_result.map_err(|e| anyhow::anyhow!("axum serve: {e}"))?;
+    Ok(())
+}
+
+/// Mint the bootstrap-admin grant by dispatching through the same
+/// CALL surface the runtime + CLI both use. The grant's principal
+/// is `service:wasmos-daemon-bootstrap` and the capability is
+/// `wasmos:capability-authority/admin` — exactly what the CLI needs
+/// to mint further grants. TTL is `None`: the grant lives for the
+/// process lifetime, and the token file is unlinked on graceful
+/// shutdown so the string cannot outlive the in-memory state that
+/// backs it.
+fn mint_bootstrap_admin_grant(system: &System) -> Result<String, String> {
+    let ctx = InvocationContext {
+        // Bootstrap-paradox principal — the authority blanket-
+        // permits `service:wasmos-runtime` for its own admin
+        // capability, so this dispatch never fails on the
+        // `enforce_capabilities=true` code path either.
+        principal: "service:wasmos-runtime".into(),
+        capabilities: vec!["wasmos:capability-authority/admin".into()],
+        correlation_id: "daemon-bootstrap".into(),
+        operation_id: None,
+        cancel: Default::default(),
+    };
+    let result = system
+        .sql()
+        .dispatch_procedure(
+            "wasmos.capabilities",
+            "grant",
+            &[
+                Value::String("service:wasmos-daemon-bootstrap".into()),
+                Value::String("wasmos:capability-authority/admin".into()),
+                Value::String("[]".into()),
+            ],
+            &ctx,
+        )
+        .map_err(|e| format!("dispatch failed: {e}"))?;
+    let ProcedureResult::Rows(rows) = result else {
+        return Err(format!("grant returned unexpected shape: {result:?}"));
+    };
+    let Some(Value::String(id)) = rows.first() else {
+        return Err(format!("grant returned unexpected rows: {rows:?}"));
+    };
+    Ok(id.clone())
+}
+
+/// Write the bootstrap grant id to a file readable by the same
+/// operator that owns the socket. Directory precedence mirrors
+/// [`crate::paths::default_bootstrap_token_path`]; permissions are
+/// 0600 so no other local user can steal the token.
+fn write_bootstrap_token(path: &Path, token: &str) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                anyhow::anyhow!("mkdir bootstrap token parent {}: {e}", parent.display())
+            })?;
+        }
+    }
+    std::fs::write(path, format!("{token}\n"))
+        .map_err(|e| anyhow::anyhow!("write bootstrap token {}: {e}", path.display()))?;
+    chmod_0600(path)?;
     Ok(())
 }
 

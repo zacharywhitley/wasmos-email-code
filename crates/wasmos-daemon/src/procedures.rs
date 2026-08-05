@@ -51,7 +51,7 @@
 //! interleave.
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
@@ -61,16 +61,15 @@ use wasmos_sql_types::procedures::{
 };
 use wasmos_sql_types::Value;
 
+use crate::auth::AuthError;
 use crate::server::AppState;
 
-/// Principal the daemon dispatches under at G2. G3 replaces this with
-/// whatever principal the authenticated caller resolved to; until
-/// then the daemon speaks as a bare unauthenticated service.
-///
-/// The `service:` prefix matches the wire-form
-/// [`parse_principal_wire`](../../src/sql.rs) accepts — a bare string
-/// falls back to [`PrincipalKind::Service`] anyway, but the explicit
-/// form documents the intent.
+/// Fallback principal the daemon dispatches under when a request
+/// is anonymous (only the health endpoint, which never reaches this
+/// handler). Every request that hits [`call_procedure`] resolves a
+/// real principal from the bearer token; this constant is retained
+/// for tests / future non-authenticated code paths and to document
+/// the fallback identity had one ever been needed.
 pub const DAEMON_PRINCIPAL: &str = "service:wasmos-daemon";
 
 /// Request body shape. `args` is the positional argument list — an
@@ -102,9 +101,30 @@ pub struct ErrBody {
 /// `POST /procedures/<full.name>` handler. `full.name` is the ADR-0010
 /// fully-qualified procedure name; last `.` splits schema from
 /// procedure (matches [`parse_call`](../../src/sql.rs)).
+///
+/// # G3 auth
+///
+/// Every call runs through [`crate::auth`] before dispatch:
+///
+/// 1. Parse the `Authorization: Bearer <uuid>` header.
+/// 2. Resolve the token to a live grant via the authority's
+///    `wasmos.grants.grants` projection.
+/// 3. Look up the target procedure's declared `required_capability`
+///    on the SqlService catalog (`sql.procedures()` enumerates every
+///    registered [`wasmos_sql_types::procedures::ProcedureDefinition`]).
+/// 4. Verify the grant covers the required capability.
+///
+/// Failures short-circuit to 401 (auth failed) or 403 (auth OK but
+/// scope insufficient). Success plants the resolved
+/// `principal_wire` (e.g. `"user:alice"`) on
+/// [`InvocationContext::principal`] so downstream provider handlers
+/// + the SqlService central check (once enforce=true lands) both
+/// see the real caller identity rather than the bare service
+/// fallback.
 pub async fn call_procedure(
     State(state): State<AppState>,
     Path(name): Path<String>,
+    headers: HeaderMap,
     body: Option<Json<CallRequest>>,
 ) -> Response {
     // Missing / empty body is treated as `{"args": []}` — same shape
@@ -127,6 +147,45 @@ pub async fn call_procedure(
         }
     };
 
+    // G3 — authenticate + authorize before argument decode. Doing
+    // auth first (rather than decoding first) keeps the response
+    // shape deterministic: a bad token never surfaces as an
+    // `invalid-argument` 400 just because the body happened to
+    // also be malformed. The authority handle + procedure catalog
+    // both come out of the same `System` guard held briefly.
+    let auth_outcome = {
+        let guard = match state.system().lock() {
+            Ok(g) => g,
+            Err(_poisoned) => {
+                return internal_error(
+                    "runtime System mutex poisoned (a prior handler panicked)"
+                        .into(),
+                );
+            }
+        };
+        // Look up the procedure definition first so a request for an
+        // unknown procedure reports as 404 rather than 401 — a caller
+        // typoing a procedure name should not be told "your token is
+        // bad" as the first hint.
+        let required_capability = match find_required_capability(
+            guard.sql().procedures().as_slice(),
+            &schema,
+            &procedure,
+        ) {
+            Some(cap) => cap,
+            None => {
+                return error_response(&name, ProcedureError::NotFound);
+            }
+        };
+        let authority = std::sync::Arc::clone(guard.authority());
+        drop(guard);
+        crate::auth::authenticate(&headers, authority, &required_capability)
+    };
+    let resolved = match auth_outcome {
+        Ok(r) => r,
+        Err(err) => return auth_error_response(err),
+    };
+
     // Decode positional JSON args → typed `Value`s. Any per-arg
     // decode error surfaces as HTTP 400 (client-side protocol error).
     let mut args: Vec<Value> = Vec::with_capacity(req.args.len());
@@ -140,10 +199,12 @@ pub async fn call_procedure(
     }
 
     // Central dispatch. Lock is held for the entire synchronous call —
-    // see module-level concurrency note.
+    // see module-level concurrency note. The resolved token's wire
+    // principal is the identity every downstream audit row (G4) and
+    // every provider-side authorization check will observe.
     let ctx = InvocationContext {
-        principal: DAEMON_PRINCIPAL.into(),
-        capabilities: Vec::new(),
+        principal: resolved.principal_wire.clone(),
+        capabilities: vec![resolved.capability.as_str().to_string()],
         correlation_id: format!("daemon-{schema}.{procedure}"),
         operation_id: None,
         cancel: Default::default(),
@@ -166,6 +227,52 @@ pub async fn call_procedure(
         Ok(result) => ok_response(procedure_result_to_json(result)),
         Err(err) => error_response(&name, err),
     }
+}
+
+/// Look up the `required_capability` a procedure declares. The
+/// SqlService assembles the catalog by fanning across every
+/// registered [`wasmos_sql_types::procedures::ProcedureProvider`] at
+/// boot; the daemon reads that assembled list rather than importing
+/// the individual provider crates and hardcoding a map. New procedure
+/// declarations under existing providers therefore pick up daemon-
+/// side auth for free.
+///
+/// Returns `None` when no provider owns the (schema, procedure) pair
+/// — the handler surfaces that as 404, matching the shape a wrong
+/// procedure name gets today.
+fn find_required_capability(
+    defs: &[wasmos_sql_types::procedures::ProcedureDefinition],
+    schema: &str,
+    procedure: &str,
+) -> Option<String> {
+    defs.iter()
+        .find(|d| d.schema_name == schema && d.procedure_name == procedure)
+        .map(|d| d.required_capability.clone())
+}
+
+/// Map an [`AuthError`] to the HTTP status + envelope shape the
+/// daemon publishes. Every 401 shape matches the code
+/// `"unauthenticated"` (Bearer missing / malformed / unknown / revoked
+/// / expired); 403 uses `"forbidden"` (grant present but wrong
+/// scope). Sibling to [`error_response`] — kept separate so a future
+/// audit-tagging pass can hang WWW-Authenticate off the 401 shape
+/// without touching the [`ProcedureError`] mapping.
+fn auth_error_response(err: AuthError) -> Response {
+    let status = if err.is_forbidden() {
+        StatusCode::FORBIDDEN
+    } else {
+        StatusCode::UNAUTHORIZED
+    };
+    (
+        status,
+        Json(ErrEnvelope {
+            error: ErrBody {
+                code: err.code(),
+                message: err.message(),
+            },
+        }),
+    )
+        .into_response()
 }
 
 /// Success 200 body — `{"ok": <result>}`.

@@ -19,6 +19,8 @@
 //!   - G4 — audit-event emission via `wasmos-audit` + secure-log
 //!     (replacing the historical custom chain).
 
+pub mod auth;
+pub mod cli;
 pub mod paths;
 pub mod procedures;
 pub mod server;

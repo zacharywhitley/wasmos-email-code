@@ -40,6 +40,21 @@ hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
 # re-exports through `wasmos_runtime::procedures`, taken directly so the
 # handler doesn't have to import symbols through the root runtime crate.
 wasmos-sql-types = { path = "../wasmos-sql-types" }
+# G3 — capability-authority-backed auth. The daemon takes the authority
+# and projection surfaces directly: `authority.check(...)` for the
+# per-request capability decision, `AuthorityProjections::scan(...)` for
+# resolving a bearer grant-id back to (principal, capability). Taken
+# path-direct (not through the root runtime crate) so the auth path
+# lands with the smallest possible dependency footprint and stays in
+# lockstep with the CALL-surface handlers this same crate publishes.
+wasmos-capability-authority = { path = "../wasmos-capability-authority" }
+# G3 — `CapabilityId::new` parses the procedure's declared
+# `required_capability` string into the typed handle
+# `CapabilityAuthority::check(...)` accepts. Direct dep matches the
+# capability-authority crate's own dep on the type.
+wasmos-capability = { path = "../wasmos-capability" }
+# G3 — UUIDv7 parsing for bearer tokens (each token is a grant-id).
+uuid = { version = "1", features = ["v4", "v7"] }
 # `Value::Bytes` cells are wire-serialized as base64 strings — JSON has
 # no native byte-array type. No procedure ships with a bytes-returning
 # result today; the encoder is present so future providers that surface
@@ -51,6 +66,11 @@ base64 = "0.22"
 # an `AppState`, and calls the procedure handler directly. `rt-multi-thread`
 # + `macros` for `#[tokio::test]`.
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+# G3 integration tests — mint grants through the authority directly so
+# a bearer token maps to a real live grant without going through the
+# HTTP surface first (chicken-and-egg on the bootstrap path). Also
+# powers `tests/auth.rs`'s revoked-token case.
+wasmos-capability-authority = { path = "../wasmos-capability-authority" }
 # G2 verification — the tiny `(component)` payload the test loads is
 # encoded to base64 as the `load(name, source, provenance)` `source`
 # argument shape the loader accepts through its bytes-branch.

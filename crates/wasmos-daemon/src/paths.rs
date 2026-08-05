@@ -29,6 +29,25 @@ pub fn default_socket_path() -> PathBuf {
     std::env::temp_dir().join(format!("tegmentum-{uid}.sock"))
 }
 
+/// G3 — path to the bootstrap-admin token file written by `serve`
+/// after minting the daemon's own admin grant. Also read by
+/// `wasmos-daemon issue-token` / `revoke-token` when the `--token`
+/// flag / `WASMOS_TOKEN` env var are unset, so an operator can run
+/// the CLI against a fresh daemon without any prior `export`.
+///
+/// Precedence at read/write time mirrors `default_socket_path` —
+/// `$XDG_RUNTIME_DIR/wasmos-daemon.bootstrap-token` on freedesktop
+/// systems (auto-cleaned on logout so no stale-secret risk survives
+/// a reboot), `$TMPDIR/wasmos-daemon-<uid>.bootstrap-token`
+/// otherwise. Same 0600 chmod the socket gets.
+pub fn default_bootstrap_token_path() -> PathBuf {
+    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+        return PathBuf::from(dir).join("wasmos-daemon.bootstrap-token");
+    }
+    let uid = libc_getuid();
+    std::env::temp_dir().join(format!("wasmos-daemon-{uid}.bootstrap-token"))
+}
+
 pub(crate) fn state_home() -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_STATE_HOME") {
         return PathBuf::from(dir);
