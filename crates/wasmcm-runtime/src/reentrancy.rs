@@ -101,8 +101,22 @@ pub enum PreemptClass {
 }
 
 impl PreemptClass {
-    /// Classify an export name. Returns [`Self::Preempt`] iff `name`
-    /// begins with the exact byte prefix `"cancel-"`.
+    /// Classify an export name. Returns [`Self::Preempt`] iff the
+    /// export's *unqualified method segment* begins with the exact
+    /// byte prefix `"cancel-"`.
+    ///
+    /// Real WIT dispatch names arrive here in canonical wit-bindgen
+    /// shape — e.g.
+    /// `wasmos:ui/reactive-view@0.1.0#[method]view-session.cancel-command`
+    /// (interface identifier + `#[method]` marker + resource + `.` +
+    /// method name). A naive `name.starts_with("cancel-")` never fires
+    /// for real method exports, so the classifier walks past every
+    /// well-known WIT prefix boundary — `#[method]`, `#[static]`,
+    /// `#[constructor]`, and the last `.` after a resource — and
+    /// checks the tail. That matches D-009's intent (any WIT method
+    /// whose *method name* is `cancel-*`) while still accepting the
+    /// bare-name form (`"cancel-command"`) used by tests and non-WIT
+    /// exports.
     ///
     /// Consumed by [`crate::RuntimeInstance::call_export`] and
     /// [`crate::RuntimeInstance::call_export_no_auto_post_return`] at
@@ -112,11 +126,43 @@ impl PreemptClass {
     /// exports.
     #[must_use]
     pub fn for_export_name(name: &str) -> Self {
-        if name.starts_with("cancel-") {
+        if Self::method_tail(name).starts_with("cancel-") {
             Self::Preempt
         } else {
             Self::Normal
         }
+    }
+
+    /// Strip the WIT interface + resource prefixes from an export
+    /// name, returning the trailing method segment. Idempotent on
+    /// already-bare names (returns the input unchanged) and byte-safe
+    /// on any UTF-8 string (splits on ASCII markers only).
+    ///
+    /// Returns an empty string for `#[constructor]…` forms: a
+    /// constructor call creates a resource, not a method invocation,
+    /// so it can never be a cancel regardless of the resource name.
+    fn method_tail(name: &str) -> &str {
+        // First skip past the interface identifier (everything up to
+        // and including the last `#`). WIT dispatch names put the
+        // interface before `#[method]` / `#[static]` / `#[constructor]`
+        // markers; the interface itself may contain `-`, `:`, `/`, `@`
+        // but none of those trip a false positive on `cancel-` so long
+        // as we only look at the tail.
+        let after_hash = name.rsplit('#').next().unwrap_or(name);
+        // Constructors are not method calls — never preempt.
+        if after_hash.starts_with("[constructor]") {
+            return "";
+        }
+        // Strip the `[method]` / `[static]` marker if present.
+        let after_marker = after_hash
+            .strip_prefix("[method]")
+            .or_else(|| after_hash.strip_prefix("[static]"))
+            .unwrap_or(after_hash);
+        // Finally, if a resource name is present as `Resource.method`,
+        // take the method half. Resource names cannot themselves
+        // contain `.` per the Component Model spec, so the last `.`
+        // is unambiguous.
+        after_marker.rsplit('.').next().unwrap_or(after_marker)
     }
 }
 
@@ -444,6 +490,50 @@ mod tests {
             PreemptClass::Normal
         );
         assert_eq!(PreemptClass::for_export_name(""), PreemptClass::Normal);
+    }
+
+    #[test]
+    fn preempt_class_recognises_wit_method_dispatch_shape() {
+        // Canonical wit-bindgen dispatch shape: interface + `#[method]`
+        // + resource + `.` + method-name. This is what actually
+        // arrives at RuntimeInstance::call_export for a WIT method.
+        assert_eq!(
+            PreemptClass::for_export_name(
+                "wasmos:ui/reactive-view@0.1.0#[method]view-session.cancel-command"
+            ),
+            PreemptClass::Preempt
+        );
+        // Static method form: `#[static]` marker.
+        assert_eq!(
+            PreemptClass::for_export_name("pkg:iface#[static]Res.cancel-all"),
+            PreemptClass::Preempt
+        );
+        // Constructor form (nonsensical for cancel, but the parser
+        // shouldn't get confused).
+        assert_eq!(
+            PreemptClass::for_export_name("pkg:iface#[constructor]cancel-foo"),
+            PreemptClass::Normal
+        );
+        // Non-cancel WIT method must not accidentally classify as
+        // preempt.
+        assert_eq!(
+            PreemptClass::for_export_name(
+                "wasmos:ui/reactive-view@0.1.0#[method]view-session.command"
+            ),
+            PreemptClass::Normal
+        );
+        assert_eq!(
+            PreemptClass::for_export_name(
+                "wasmos:ui/reactive-view@0.1.0#[method]view-session.mount"
+            ),
+            PreemptClass::Normal
+        );
+        // A WIT method whose resource name coincidentally starts with
+        // `cancel-` must not fire.
+        assert_eq!(
+            PreemptClass::for_export_name("pkg:iface#[method]cancel-tokens.get"),
+            PreemptClass::Normal
+        );
     }
 
     /// D-009: a preempt call must bypass the guard even when the
