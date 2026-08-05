@@ -291,12 +291,35 @@ class WasmOSHandleImpl implements WasmOSHandle {
   async shutdown(): Promise<void> {
     if (this.shutdownCalled) return;
     this.shutdownCalled = true;
-    // TODO(phase1-followup): the runtime-guest driver has no
-    // explicit teardown/free API on the JS side today. Dropping our
-    // references and letting the WebAssembly.Instance GC is the best
-    // we can do; downstream a graceful `wasmcm_shutdown` export would
-    // let us bill the guest for a clean shutdown pass.
+    // Cancel any pending idempotent-mount sweep timers so a delayed
+    // detach cannot fire against a torn-down boot bundle.
+    for (const entry of this.sessionByKey.values()) {
+      if (entry.sweepTimer !== null) {
+        clearTimeout(entry.sweepTimer);
+        entry.sweepTimer = null;
+      }
+    }
+    this.sessionByKey.clear();
+    // Drive each cached LiveInstance's shutdown() — which in turn
+    // drives the boot bundle's `shutdown()` and the runtime-guest's
+    // `wasmcm_shutdown` export. `liveFor` returns a Promise, so we
+    // may have a still-pending live instance; await settlement then
+    // shut down anything that made it through, and swallow rejections
+    // so a failing boot doesn't wedge the teardown path.
+    const pendings = Array.from(this.instanceByComponent.values());
     this.instanceByComponent.clear();
+    await Promise.allSettled(
+      pendings.map(async (p) => {
+        try {
+          const live = await p;
+          live.shutdown();
+        } catch {
+          // Boot never completed — nothing to tear down. The pending
+          // promise's rejection has already been observed by whichever
+          // mountView call awaited it.
+        }
+      }),
+    );
   }
 }
 

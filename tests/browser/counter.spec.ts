@@ -128,6 +128,77 @@ test.describe("counter example — golden path", () => {
         expect(consoleErrors).toEqual([]);
     });
 
+    test("handle.shutdown() drives runtime-guest teardown; subsequent mountView throws", async ({
+        page,
+    }) => {
+        // Boot the page normally so the SDK caches at least one
+        // LiveInstance (the counter). Shutdown must then drive
+        // wasmcm_shutdown on the underlying boot bundle, poison the
+        // driver, and reject any follow-up `mountView` with the
+        // documented "after shutdown" WasmOSError.
+        await page.goto("http://127.0.0.1:5178/");
+        await expect(page.locator("html")).toHaveAttribute(
+            "data-wasmos-ready",
+            "",
+            { timeout: 30_000 },
+        );
+
+        // Force one interaction so the LiveInstance's driver is
+        // definitely warm — the shutdown pass then has real state on
+        // the guest side to release.
+        const display = page.getByTestId("counter-root").locator(
+            '[data-wasmos-node="counter:display"]',
+        );
+        await page.getByTestId("btn-increment").click();
+        await expect(display).toHaveText("1");
+
+        // Drive the shutdown via the exposed handle. Idempotent —
+        // call it twice to also assert the JS-side flag guard.
+        const shutdownResult = await page.evaluate(async () => {
+            const w = window as unknown as {
+                __wasmos: {
+                    handle: { shutdown: () => Promise<void> };
+                };
+            };
+            await w.__wasmos.handle.shutdown();
+            await w.__wasmos.handle.shutdown(); // no-op second call
+            return "ok";
+        });
+        expect(shutdownResult).toBe("ok");
+
+        // Post-shutdown, `mountView` MUST throw. The SDK's
+        // `ensureAlive` gate raises a WasmOSError containing
+        // "after shutdown" for exactly this contract. We drive it in
+        // page-land so the SDK sees the same handle instance the app
+        // shut down.
+        const mountError = await page.evaluate(async () => {
+            const w = window as unknown as {
+                __wasmos: {
+                    handle: {
+                        mountView: (req: unknown) => Promise<unknown>;
+                    };
+                };
+            };
+            try {
+                await w.__wasmos.handle.mountView({
+                    component: "counter",
+                    projection: "counter",
+                    parameters: [{ name: "initial", value: "0" }],
+                    continuation: undefined,
+                });
+                return { threw: false };
+            } catch (err) {
+                const message =
+                    err && (err as { message?: string }).message
+                        ? (err as { message: string }).message
+                        : String(err);
+                return { threw: true, message };
+            }
+        });
+        expect(mountError.threw).toBe(true);
+        expect(mountError.message).toMatch(/after shutdown/i);
+    });
+
     test("decrement + reset commands round-trip", async ({ page }) => {
         await page.goto("http://127.0.0.1:5178/");
         await expect(page.locator("html")).toHaveAttribute(

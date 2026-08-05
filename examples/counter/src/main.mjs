@@ -160,6 +160,11 @@ async function boot() {
     // Test hook — Playwright reads these off `window.__wasmos` to
     // avoid racing against DOM updates. Not part of the shipped
     // public API; the example page is the only consumer.
+    //
+    // `handle` is exposed so the shutdown spec can drive
+    // `handle.shutdown()` and then assert `mountView` throws the
+    // documented "after shutdown" error. Not intended for adapter
+    // consumers — real apps hold their own reference from `init()`.
     window.__wasmos = Object.freeze({
         viewId: session.viewId,
         getVersion: () => currentVersion,
@@ -167,6 +172,7 @@ async function boot() {
             rootEl.querySelector('[data-wasmos-node="counter:display"]')
                 ?.textContent ?? null,
         ready: true,
+        handle,
     });
     document.documentElement.setAttribute("data-wasmos-ready", "");
 }

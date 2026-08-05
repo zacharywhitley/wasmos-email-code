@@ -24,11 +24,20 @@ type Driver = {
   jspi: boolean;
 };
 
+/**
+ * Result of `bootRuntimeGuest()`. The `shutdown()` method was added in
+ * the wit-js-bindgen `feat/shutdown-boot-bundle` landing — a graceful
+ * teardown pass that drives the runtime-guest's `wasmcm_shutdown`
+ * export and poisons the driver so post-shutdown calls throw. Older
+ * boot bundles that predate the addition set `shutdown` to `undefined`;
+ * the SDK falls through cleanly.
+ */
 type BootResult = {
   driver: Driver;
   ex: WebAssembly.Exports;
   instance: WebAssembly.Instance;
   memory: WebAssembly.Memory;
+  shutdown?: () => { ok: boolean; exportRc: number | null; trapped?: boolean };
 };
 
 type WasmosBrowserModule = {
@@ -60,6 +69,14 @@ export class LiveInstance {
   private readonly interfaceName: string;
   private readonly ex: WebAssembly.Exports;
   private readonly memory: WebAssembly.Memory;
+  // Boot-bundle teardown hook — populated when the underlying
+  // wasmos-browser boot bundle exposes `shutdown()`. Invoked by
+  // {@link LiveInstance#shutdown}. Older bundles (predating the
+  // wit-js-bindgen `feat/shutdown-boot-bundle` landing) leave this
+  // `undefined`; shutdown then falls back to the pre-refactor
+  // drop-refs behaviour.
+  private readonly bootShutdown?: BootResult["shutdown"];
+  private shutdownCalled = false;
   // Serialize concurrent callExport invocations — wasm-cm's
   // cross-instance-nesting guard rejects re-entry into the same
   // instance while another call_export is on the stack. Under
@@ -76,12 +93,45 @@ export class LiveInstance {
     interfaceName: string,
     ex: WebAssembly.Exports,
     memory: WebAssembly.Memory,
+    bootShutdown?: BootResult["shutdown"],
   ) {
     this.driver = driver;
     this.instanceHandle = instanceHandle;
     this.interfaceName = interfaceName;
     this.ex = ex;
     this.memory = memory;
+    this.bootShutdown = bootShutdown;
+  }
+
+  /**
+   * Best-effort graceful teardown. Drives the underlying boot
+   * bundle's `shutdown()` — which in turn drives the runtime-guest's
+   * `wasmcm_shutdown` export — releasing the wasm-side component /
+   * instance / provider tables the guest was holding.
+   *
+   * Idempotent: repeat calls no-op. Also safe on older boot bundles
+   * that predate the teardown API — those simply drop refs and rely
+   * on `WebAssembly.Instance` GC, matching the pre-refactor
+   * behaviour.
+   *
+   * Best-effort: any error from the boot bundle's shutdown is
+   * swallowed here (the underlying loader already reports through
+   * its return value). A browser tab-close hook must never be
+   * blocked by a hung guest.
+   */
+  shutdown(): void {
+    if (this.shutdownCalled) return;
+    this.shutdownCalled = true;
+    if (typeof this.bootShutdown === "function") {
+      try {
+        this.bootShutdown();
+      } catch {
+        // Swallow — the loader's shutdown already caught guest traps
+        // and reported through its return value. Any throw here is a
+        // JS-side loader bug we do not want to propagate through a
+        // teardown path.
+      }
+    }
   }
 
   private serialize<T>(op: () => Promise<T>): Promise<T> {
@@ -221,6 +271,7 @@ export async function bootAndLoad(opts: {
     opts.interfaceName,
     boot.ex,
     boot.memory,
+    boot.shutdown,
   );
   return { boot, live };
 }
