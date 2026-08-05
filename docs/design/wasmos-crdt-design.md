@@ -487,12 +487,16 @@ argues against the current call.
    Revisit once `wasi:io/streams` stabilises across all three.
    *Status 2026-08-05*: both P1 (Loro) and P2 (yrs) now deliver
    real events into this call — Loro via `subscribe_root` on the
-   `LoroDoc`, yrs via per-root-container `MapRef`/`ArrayRef`/
-   `TextRef::observe` handlers installed lazily on `open_*`. Loro
-   surfaces every root-container change; yrs surfaces changes on
-   containers the caller has opened (fine-grained observer contract
-   — a remote peer touching a never-opened container does not
-   surface until the caller opens it, at which point subsequent
+   `LoroDoc`, yrs via per-container `MapRef`/`ArrayRef`/
+   `TextRef::observe` handlers installed lazily on `open_*`. yrs's
+   observer keying is *path-based* (`Vec<String>` + flavour), so a
+   nested container at `["outer", "inner"]` gets its own observer
+   distinct from any parent-path observer above it, and the emitted
+   `ChangeEvent.path` carries the full path from the document root.
+   Loro surfaces every root-container change; yrs surfaces changes
+   on containers the caller has opened (fine-grained observer
+   contract — a remote peer touching a never-opened container does
+   not surface until the caller opens it, at which point subsequent
    events flow normally). Text splice units differ per backend
    (Loro: Unicode scalars; yrs: UTF-8 bytes, per the doc's default
    `OffsetKind::Bytes`) — the WIT `text-splice-detail` fields
@@ -663,12 +667,12 @@ argues against the current call.
   `concurrent_edits_surface_on_apply`, `second_drain_returns_empty`);
   yrs adds 10 (parallel coverage plus `local_set_ops_surface_*`
   and `reopening_container_does_not_double_fire`). yrs's counter
-  fires as `MapSet(pos:<client>)` / `MapSet(neg:<client>)` events
-  since it's modelled on a Map — the leakage is a documented
-  follow-up (an `ObservedAs::Counter` observer flavour that sums
-  the pos/neg deltas is the natural translation). §12.1 decision
-  line updated to reflect the delivered shape; §11 P1/P2 stub
-  caveats removed.
+  initially surfaced as `MapSet(pos:<client>)` / `MapSet(neg:
+  <client>)` events since it's modelled on a Map — that leakage
+  was resolved in the 2026-08-05 events follow-up below via an
+  `ObservedAs::Counter` observer flavour that sums the pos/neg
+  deltas per callback fire. §12.1 decision line updated to
+  reflect the delivered shape; §11 P1/P2 stub caveats removed.
 - **2026-08-05 — Registry landed.** `wasmos-crdt-registry`
   crate — `CrdtRegistry` with `register(provider, rank)` and
   `pick(&[SubCap]) -> Result<Pick, PickFailure>`. Rank hint
@@ -736,3 +740,29 @@ argues against the current call.
   provider would change several existing pick outcomes (counter
   2-provider → 3-provider ranked, set loro-unique → 2-provider
   ranked); that scope-creep is deferred to a follow-up.
+- **2026-08-05 — yrs `CounterDelta` translation + nested-container
+  observers.** Two related follow-ups on the change-event surface,
+  landed together. First, `ObservedAs::Counter` variant added to
+  the yrs provider's observer registry: the counter's backing
+  `YMap` events are now translated into a single scalar
+  `ChangeKind::CounterDelta(i64)` per callback fire rather than
+  leaking the raw `MapSet(pos:<client>)` / `MapSet(neg:<client>)`
+  events. Batching is *per-callback* (yrs fires observers once per
+  committed transaction): `c.increment(3); c.increment(5)`
+  produces two events `CounterDelta(3)` + `CounterDelta(5)`
+  because each mutation opens its own `transact_mut`; a remote
+  `apply_delta` carrying multiple pos/neg updates sums to one
+  `CounterDelta`. Delta math on `Updated` uses
+  `new.saturating_sub(old)`; `pos:` contributes positively,
+  `neg:` negatively; every step uses saturating arithmetic so an
+  adversarial overflow clamps at `i64::MAX` / `i64::MIN` matching
+  the `value()` policy. Second, observer keying moved from
+  `(root_name: String, flavour)` to `(path: Vec<String>,
+  flavour)`; the `if path.len() == 1` gate on every adapter is
+  gone so nested Map/Array/Text/Set/Counter containers register
+  their own observers and emit `ChangeEvent`s at their full path.
+  Five new integration tests
+  (`counter_local_increment_surfaces_counter_delta`,
+  `counter_apply_delta_surfaces_counter_delta_on_receiver`,
+  `nested_{map_set,text_insert,counter_increment}_surfaces_at_full_path`);
+  §12.1 status line updated to note the path-based keying.
