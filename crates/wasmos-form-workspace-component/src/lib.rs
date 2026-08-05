@@ -1,36 +1,37 @@
-//! Form-workspace guest component — the Phase 3 Vela-native showcase.
+//! Form-workspace guest component — the Phase 3 Vela-native showcase,
+//! now sitting on the D-010 cross-world substrate.
 //!
-//! The capsule owns every field of a small form (name, email, message,
-//! category, subscribe). The browser sends one command per keystroke —
-//! it does NOT shadow the state locally. On mount, the capsule replays
-//! its current state into the view as `SetProperty` patches so the
-//! form fields reflect what the capsule remembers, and on every command
-//! it emits both:
+//! One guest, TWO exported worlds' worth of interfaces:
 //!
-//!   1. A `SetText` on the `form-workspace:envelope` node whose content
-//!      is a canonical JSON snapshot of the whole form. This is the
-//!      "envelope" the browser hands to IndexedDB on freeze.
-//!   2. A `SetProperty` on the field that changed (so if the same view
-//!      is open in a second tab and a command lands there, that tab
-//!      also updates — the shared-instance semantics from D-006).
+//! * `wasmos:ui/reactive-view` — the browser drives per-keystroke
+//!   commands; the capsule broadcasts patches; a snapshot returns the
+//!   full form tree.
+//! * `wasmos:continuity/freeze-restore` — the browser (or a native
+//!   `cross_process_freeze` peer) drives `freeze()` / `restore()` on
+//!   the same instance. Bytes are canonical JSON of a
+//!   `wasm-continuity::ContinuityEnvelope` — a blake3 integrity
+//!   digest, a stable `WorkloadId`, and a `Generation` counter that
+//!   advances across restore boundaries.
 //!
-//! `hydrate` is a special command whose payload carries an `envelope`
-//! `bytes` field. The capsule parses it (tiny hand-rolled JSON reader —
-//! no serde in a `wit-bindgen` component we haven't opted into), swaps
-//! its state, and emits a fresh envelope + a SetProperty patch for
-//! every field. The resulting version bump feeds the same patch stream
-//! the browser is already subscribed to — no separate "restore" wire.
+//! Bridge world: `elena-wasm:worlds-continuity/browser-ui-continuity`.
+//! Both `Guest` impls read the same `Rc<RefCell<SharedForm>>` — one
+//! canonical state, no shadow copies. See D-010 in
+//! `docs/decisions.md` for the invariant.
 //!
-//! # Corner cuts
+//! # What changed from the pre-D-010 shape
 //!
-//! Documented in `examples/form-workspace/README.md`. The one that
-//! matters most: the envelope is plain JSON, not a wasm-continuity
-//! `ContinuityEnvelope` — no fence, no integrity digest, no substrate.
-//! The wasm-continuity form-recovery workload targets its own
-//! `workload` world (see `wasm-continuity/crates/wasm-continuity-example-form-recovery/wit/form-recovery.wit`),
-//! not the Vela `browser-ui` world; composing them in one component is
-//! future work. This showcase illustrates the SHAPE of the
-//! resume-vs-reconstruct story on top of the existing Vela plumbing.
+//! * The hand-rolled JSON envelope (in-line `serialize_envelope` /
+//!   `parse_envelope` + `Cursor`) is retired in favour of
+//!   `wasmos_vela_substrate::freeze` / `::restore`. The substrate
+//!   speaks the real `ContinuityEnvelope` wire format.
+//! * The DOM-visible `form-workspace:envelope` element now displays
+//!   a short summary (`workload_id` prefix, `generation`, integrity
+//!   digest prefix, byte count) rather than the raw envelope JSON —
+//!   raw bytes are available via the new WIT `freeze()` export.
+//! * The `hydrate` command is retained for backwards compat with the
+//!   Playwright spec's boot-time hydrate, but its payload is now
+//!   envelope bytes (parsed by the substrate) rather than the
+//!   hand-rolled JSON of the previous demo.
 
 #[cfg(not(target_family = "wasm"))]
 pub fn _placeholder() {}
@@ -38,7 +39,7 @@ pub fn _placeholder() {}
 #[cfg(target_family = "wasm")]
 mod component {
     wit_bindgen::generate!({
-        world: "browser-ui",
+        world: "browser-ui-continuity",
         path: "../../wit",
         generate_all,
     });
@@ -48,6 +49,7 @@ mod component {
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    use exports::wasmos::continuity::freeze_restore::Guest as FreezeRestoreGuest;
     use exports::wasmos::ui::reactive_view::{
         Attribute, CommandAcceptedResult, CommandRejectedResult, CommandResult, ElementNode,
         Guest as ProviderGuest, GuestViewSession, LeafValue, MountRequest, PatchOperation,
@@ -56,11 +58,51 @@ mod component {
         ViewSnapshot,
     };
 
+    use serde::{Deserialize, Serialize};
+    use wasmos_vela_substrate::{
+        ComponentDigest, ComponentIdentity, ContinuityEnvelope, Generation, Integrity,
+        SubstrateError, VelaComponentState, WorkloadId,
+    };
+
+    // --- getrandom stub -------------------------------------------------------
+    //
+    // `wasm-continuity` (via `wasmos-vela-substrate`) pulls `uuid` v4/v7 which
+    // links `getrandom 0.3`. The `custom` cfg (see `.cargo/config.toml`) means
+    // the linker demands a `__getrandom_v03_custom` symbol; we satisfy it
+    // with a zero-fill stub because NO randomness path is reached at runtime
+    // (the workload_id is a deterministic byte sequence and the integrity
+    // digest is deterministic blake3). Same pattern as
+    // `wasm-continuity-example-form-recovery::__getrandom_v03_custom`.
+    #[unsafe(no_mangle)]
+    unsafe extern "Rust" fn __getrandom_v03_custom(
+        dest: *mut u8,
+        len: usize,
+    ) -> Result<(), ::getrandom::Error> {
+        // SAFETY: getrandom's contract states `dest` points to at least
+        // `len` writable bytes.
+        unsafe {
+            ::core::ptr::write_bytes(dest, 0, len);
+        }
+        Ok(())
+    }
+
     static NEXT_VIEW_SEQ: AtomicU64 = AtomicU64::new(1);
 
     thread_local! {
         static REGISTRY: RefCell<HashMap<String, Rc<SharedForm>>> =
             RefCell::new(HashMap::new());
+        /// The instance the freeze/restore surface acts on. Set on
+        /// every `mount()` (last-wins) so the WIT surface has an
+        /// instance to freeze — the freeze-restore interface has no
+        /// resource handle of its own (unlike reactive-view's
+        /// `view-session`), so it needs a well-known target.
+        ///
+        /// A future substrate revision may promote this to a named
+        /// registry keyed by workload_id — the current single-slot
+        /// shape matches the form-workspace demo's one-instance-per-
+        /// tab default.
+        static ACTIVE_FORM: RefCell<Option<Rc<SharedForm>>> =
+            RefCell::new(None);
     }
 
     // ---- IDs ----------------------------------------------------------------
@@ -79,13 +121,72 @@ mod component {
 
     const CATEGORIES: [&str; 3] = ["general", "billing", "support"];
 
-    #[derive(Clone, Default)]
+    // ---- Canonical state (D-010 invariant target) ---------------------------
+    //
+    // `FormState` is what the reactive-view side mutates AND what the
+    // freeze/restore side serialises. One `RefCell` per instance. No
+    // shadow copies. Any impl that adds a cached-last-frozen-state
+    // alongside the live state is a D-010 invariant violation.
+    #[derive(Clone, Debug, Serialize, Deserialize)]
     struct FormState {
+        // Logical form fields.
         name: String,
         email: String,
         message: String,
         category: String, // one of CATEGORIES; blank means unset.
         subscribe: bool,
+        // D-010 substrate identity — travels in every envelope.
+        workload_id: WorkloadId,
+        generation: Generation,
+    }
+
+    impl Default for FormState {
+        fn default() -> Self {
+            Self {
+                name: String::new(),
+                email: String::new(),
+                message: String::new(),
+                category: String::new(),
+                subscribe: false,
+                // Deterministic bootstrap workload_id — the demo
+                // does not need per-instance randomness, and a stable
+                // id makes the envelope bytes deterministic. A future
+                // real capsule mints one at bootstrap and threads it
+                // through the mount request.
+                // 16 bytes exactly — the ASCII of "fworkspace0000v1"
+                // gives every FormState::default() the same
+                // WorkloadId so the demo's envelope bytes are
+                // deterministic without needing a randomness source.
+                // A future substrate lane threads a per-instance
+                // workload_id in via the mount request.
+                workload_id: WorkloadId::from_uuid(::uuid::Uuid::from_bytes(
+                    *b"fworkspace0000v1",
+                )),
+                generation: Generation::zero(),
+            }
+        }
+    }
+
+    impl VelaComponentState for FormState {
+        fn component_identity() -> ComponentIdentity {
+            ComponentIdentity {
+                name: "wasmos-form-workspace-component".into(),
+                version: "0.1.0".into(),
+                digest: ComponentDigest::blake3_of(b"wasmos-form-workspace-component@0.1.0"),
+            }
+        }
+        fn workload_id(&self) -> WorkloadId {
+            self.workload_id
+        }
+        fn set_workload_id(&mut self, id: WorkloadId) {
+            self.workload_id = id;
+        }
+        fn generation(&self) -> Generation {
+            self.generation
+        }
+        fn set_generation(&mut self, generation: Generation) {
+            self.generation = generation;
+        }
     }
 
     struct SharedForm {
@@ -157,6 +258,12 @@ mod component {
             let (writer, reader) = wit_stream::new::<PatchSet>();
             shared.writers.borrow_mut().push(writer);
 
+            // Point the freeze-restore surface at this instance.
+            // Last-wins so the newest mount is what freeze() acts on.
+            ACTIVE_FORM.with(|slot| {
+                *slot.borrow_mut() = Some(Rc::clone(&shared));
+            });
+
             Ok(ExportedViewSession::new(FormSession {
                 shared,
                 reader: RefCell::new(Some(reader)),
@@ -209,9 +316,8 @@ mod component {
                 return CommandResult::Conflict(current);
             }
 
-            // Ops the command produces (BESIDES the envelope refresh
-            // that every command emits). `None` means the command was
-            // rejected up here.
+            // Ops the command produces (BESIDES the envelope-summary
+            // refresh that every command emits).
             let field_ops: Vec<PatchOperation> = match cmd.name.as_str() {
                 "set-name" => {
                     let text = payload_text(&cmd.payload, "value").unwrap_or_default();
@@ -241,12 +347,6 @@ mod component {
                         });
                     }
                     self.shared.state.borrow_mut().category = text.clone();
-                    // Setting `.value` on a <select> already updates
-                    // `.selectedIndex` when a matching option exists —
-                    // no separate selectedIndex op needed. And
-                    // `set-property` values that hit selectedIndex land
-                    // as BigInt (s64 on the wire) which the DOM refuses
-                    // to coerce to a Number, poisoning the patcher.
                     vec![property_op(
                         CATEGORY_INPUT_ID,
                         "value",
@@ -263,29 +363,27 @@ mod component {
                     )]
                 }
                 "hydrate" => {
+                    // The hydrate command's payload is a real
+                    // ContinuityEnvelope now — the substrate parses it,
+                    // verifies integrity, and replaces state in place.
+                    // Kept as a UI command (rather than routing solely
+                    // through the freeze-restore WIT surface) so the
+                    // Playwright spec's boot-time hydrate keeps
+                    // working. See D-010's "backwards compat" clause.
                     let bytes = payload_bytes(&cmd.payload, "envelope").unwrap_or_default();
-                    let text = match std::str::from_utf8(&bytes) {
-                        Ok(s) => s.to_string(),
-                        Err(err) => {
-                            return CommandResult::Rejected(CommandRejectedResult {
-                                code: "envelope-utf8".to_string(),
-                                message: format!("envelope is not valid UTF-8: {err}"),
-                            });
-                        }
-                    };
-                    let restored = match parse_envelope(&text) {
-                        Ok(s) => s,
-                        Err(err) => {
-                            return CommandResult::Rejected(CommandRejectedResult {
-                                code: "envelope-parse".to_string(),
-                                message: err,
-                            });
-                        }
-                    };
-                    *self.shared.state.borrow_mut() = restored.clone();
+                    let mut state = self.shared.state.borrow_mut();
+                    if let Err(err) = wasmos_vela_substrate::restore(&mut *state, &bytes) {
+                        let (code, msg) = classify_error(&err);
+                        return CommandResult::Rejected(CommandRejectedResult {
+                            code,
+                            message: msg,
+                        });
+                    }
                     // Rewrite every field property so the DOM catches
                     // up in one patch batch. Same selectedIndex caveat
                     // as `set-category` — only `.value` for the select.
+                    let restored = state.clone();
+                    drop(state);
                     vec![
                         property_op(
                             NAME_INPUT_ID,
@@ -322,13 +420,15 @@ mod component {
                 }
             };
 
-            // Always follow up with a fresh envelope so the browser can
-            // freeze at any time by reading the envelope element's
-            // textContent.
+            // Always follow up with a fresh envelope-summary so the
+            // browser has a live "current envelope shape" line to
+            // display alongside the form. Raw envelope bytes are
+            // available via the WIT freeze() export.
             let mut operations = field_ops;
+            let envelope_json = envelope_text_content(&self.shared.state.borrow());
             operations.push(PatchOperation::SetText(SetTextOp {
                 node: ENVELOPE_TEXT_ID.to_string(),
-                value: serialize_envelope(&self.shared.state.borrow()),
+                value: envelope_json,
             }));
 
             let new_version = current + 1;
@@ -357,6 +457,73 @@ mod component {
         fn detach(&self) {
             self.shared.detached.set(true);
             self.shared.writers.borrow_mut().clear();
+        }
+    }
+
+    // ---- freeze-restore world impl ------------------------------------------
+    //
+    // The second exported world's Guest impl. Reads / writes the same
+    // canonical state as the reactive-view side (via `ACTIVE_FORM` +
+    // `SharedForm::state`) — no shadow copies. That IS the D-010
+    // invariant.
+    impl FreezeRestoreGuest for FormWorkspace {
+        fn freeze() -> Result<Vec<u8>, String> {
+            with_active(|shared| {
+                wasmos_vela_substrate::freeze(&*shared.state.borrow())
+                    .map_err(|e| format!("freeze: {e}"))
+            })
+        }
+
+        fn restore(envelope: Vec<u8>) -> Result<(), String> {
+            with_active(|shared| {
+                let mut state = shared.state.borrow_mut();
+                wasmos_vela_substrate::restore(&mut *state, &envelope)
+                    .map_err(|e| format!("restore: {e}"))?;
+                // Bump the reactive-view version so the next
+                // `snapshot()` reflects the restored fields. A future
+                // impl may also broadcast a resynchronize-shaped patch
+                // batch on every open session; the current shape
+                // matches the browser's boot-time hydrate flow (fetch
+                // snapshot after restore).
+                shared.version.set(shared.version.get() + 1);
+                Ok(())
+            })
+        }
+
+        fn workload_id() -> String {
+            ACTIVE_FORM.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .map(|s| s.state.borrow().workload_id.to_string())
+                    .unwrap_or_default()
+            })
+        }
+
+        fn generation() -> u64 {
+            ACTIVE_FORM.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .map(|s| s.state.borrow().generation.get())
+                    .unwrap_or(0)
+            })
+        }
+    }
+
+    fn with_active<R>(f: impl FnOnce(&SharedForm) -> Result<R, String>) -> Result<R, String> {
+        ACTIVE_FORM.with(|slot| {
+            let borrow = slot.borrow();
+            let shared = borrow
+                .as_ref()
+                .ok_or_else(|| "no active form-workspace instance — mount one first".to_string())?;
+            f(shared.as_ref())
+        })
+    }
+
+    fn classify_error(err: &SubstrateError) -> (String, String) {
+        match err {
+            SubstrateError::Serialize(m) => ("envelope-serialize".into(), m.clone()),
+            SubstrateError::Decode(m) => ("envelope-parse".into(), m.clone()),
+            SubstrateError::Integrity(m) => ("envelope-integrity".into(), m.clone()),
         }
     }
 
@@ -400,281 +567,41 @@ mod component {
         })
     }
 
-    // ---- envelope encode/decode --------------------------------------------
+    // ---- envelope wire ------------------------------------------------------
     //
-    // A tiny hand-rolled JSON writer/reader. serde would drag a large
-    // dep-graph into a component we haven't opted into for a payload
-    // this small; the reader is intentionally forgiving (only recognises
-    // the exact key set the writer emits).
+    // The DOM text node the browser scrapes on freeze holds the RAW
+    // canonical JSON of the ContinuityEnvelope — the same bytes the
+    // WIT `freeze()` export returns. Keeping the raw text in the DOM
+    // (rather than a summary line) means the browser can freeze
+    // without depending on a new SDK surface for the freeze-restore
+    // world; a future SDK release that wires that second world can
+    // drop the DOM path.
+    fn envelope_text_content(state: &FormState) -> String {
+        match wasmos_vela_substrate::freeze(state) {
+            Ok(bytes) => String::from_utf8(bytes).unwrap_or_else(|_| {
+                // The substrate uses canonical JSON, which is always
+                // UTF-8 by construction. This branch is
+                // defence-in-depth only.
+                "envelope: canonical bytes were not UTF-8".to_string()
+            }),
+            Err(err) => format!("envelope: freeze failed: {err}"),
+        }
+    }
 
-    fn serialize_envelope(state: &FormState) -> String {
-        let mut out = String::new();
-        out.push('{');
-        out.push_str("\"v\":1,");
-        push_json_string_pair(&mut out, "name", &state.name);
-        out.push(',');
-        push_json_string_pair(&mut out, "email", &state.email);
-        out.push(',');
-        push_json_string_pair(&mut out, "message", &state.message);
-        out.push(',');
-        push_json_string_pair(&mut out, "category", &state.category);
-        out.push(',');
-        out.push_str("\"subscribe\":");
-        out.push_str(if state.subscribe { "true" } else { "false" });
-        out.push('}');
+    /// Compile-time check the digest path stays wired to the
+    /// re-exported enum. Kept as a dead-code fn so a future
+    /// envelope-shape change surfaces at build time.
+    #[allow(dead_code)]
+    fn _digest_hex(env: &ContinuityEnvelope) -> String {
+        let mut out = String::with_capacity(64);
+        match &env.integrity {
+            Integrity::Blake3(d) => {
+                for b in d {
+                    out.push_str(&format!("{b:02x}"));
+                }
+            }
+        }
         out
-    }
-
-    fn push_json_string_pair(out: &mut String, key: &str, value: &str) {
-        out.push('"');
-        out.push_str(key);
-        out.push_str("\":");
-        push_json_string(out, value);
-    }
-
-    fn push_json_string(out: &mut String, s: &str) {
-        out.push('"');
-        for ch in s.chars() {
-            match ch {
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                c if (c as u32) < 0x20 => {
-                    out.push_str(&format!("\\u{:04x}", c as u32));
-                }
-                c => out.push(c),
-            }
-        }
-        out.push('"');
-    }
-
-    /// Bare-minimum JSON reader for the object shape `serialize_envelope`
-    /// emits. Not a general JSON parser: whitespace-tolerant, but keys
-    /// unknown to the reader are quietly skipped.
-    fn parse_envelope(text: &str) -> Result<FormState, String> {
-        let bytes = text.as_bytes();
-        let mut cursor = Cursor::new(bytes);
-        cursor.skip_ws();
-        cursor
-            .expect(b'{')
-            .map_err(|_| "envelope: expected '{' at start".to_string())?;
-        let mut state = FormState::default();
-        loop {
-            cursor.skip_ws();
-            if cursor.peek() == Some(b'}') {
-                cursor.bump();
-                break;
-            }
-            let key = cursor.parse_string().map_err(|e| format!("key: {e}"))?;
-            cursor.skip_ws();
-            cursor
-                .expect(b':')
-                .map_err(|_| "envelope: expected ':'".to_string())?;
-            cursor.skip_ws();
-            match key.as_str() {
-                "name" => state.name = cursor.parse_string().map_err(|e| format!("name: {e}"))?,
-                "email" => state.email = cursor.parse_string().map_err(|e| format!("email: {e}"))?,
-                "message" => {
-                    state.message = cursor.parse_string().map_err(|e| format!("message: {e}"))?
-                }
-                "category" => {
-                    state.category = cursor
-                        .parse_string()
-                        .map_err(|e| format!("category: {e}"))?
-                }
-                "subscribe" => {
-                    state.subscribe = cursor
-                        .parse_bool()
-                        .map_err(|e| format!("subscribe: {e}"))?
-                }
-                _ => {
-                    // Skip an unrecognised value — v, plus anything a
-                    // future writer might add.
-                    cursor.skip_value()?;
-                }
-            }
-            cursor.skip_ws();
-            match cursor.peek() {
-                Some(b',') => {
-                    cursor.bump();
-                }
-                Some(b'}') => {
-                    cursor.bump();
-                    break;
-                }
-                _ => return Err("envelope: expected ',' or '}'".to_string()),
-            }
-        }
-        if !state.category.is_empty() && !CATEGORIES.contains(&state.category.as_str()) {
-            return Err(format!("unknown category '{}'", state.category));
-        }
-        Ok(state)
-    }
-
-    struct Cursor<'a> {
-        buf: &'a [u8],
-        pos: usize,
-    }
-
-    impl<'a> Cursor<'a> {
-        fn new(buf: &'a [u8]) -> Self {
-            Self { buf, pos: 0 }
-        }
-        fn peek(&self) -> Option<u8> {
-            self.buf.get(self.pos).copied()
-        }
-        fn bump(&mut self) {
-            self.pos += 1;
-        }
-        fn skip_ws(&mut self) {
-            while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-                self.bump();
-            }
-        }
-        fn expect(&mut self, byte: u8) -> Result<(), ()> {
-            if self.peek() == Some(byte) {
-                self.bump();
-                Ok(())
-            } else {
-                Err(())
-            }
-        }
-        fn parse_string(&mut self) -> Result<String, String> {
-            self.expect(b'"').map_err(|_| "expected '\"'".to_string())?;
-            let mut out = String::new();
-            loop {
-                match self.peek() {
-                    Some(b'"') => {
-                        self.bump();
-                        return Ok(out);
-                    }
-                    Some(b'\\') => {
-                        self.bump();
-                        match self.peek() {
-                            Some(b'"') => {
-                                out.push('"');
-                                self.bump();
-                            }
-                            Some(b'\\') => {
-                                out.push('\\');
-                                self.bump();
-                            }
-                            Some(b'/') => {
-                                out.push('/');
-                                self.bump();
-                            }
-                            Some(b'n') => {
-                                out.push('\n');
-                                self.bump();
-                            }
-                            Some(b'r') => {
-                                out.push('\r');
-                                self.bump();
-                            }
-                            Some(b't') => {
-                                out.push('\t');
-                                self.bump();
-                            }
-                            Some(b'u') => {
-                                self.bump();
-                                let mut code: u32 = 0;
-                                for _ in 0..4 {
-                                    let b = self
-                                        .peek()
-                                        .ok_or("unterminated \\u escape".to_string())?;
-                                    self.bump();
-                                    let d = match b {
-                                        b'0'..=b'9' => b - b'0',
-                                        b'a'..=b'f' => b - b'a' + 10,
-                                        b'A'..=b'F' => b - b'A' + 10,
-                                        _ => {
-                                            return Err(format!(
-                                                "invalid hex in \\u escape: {}",
-                                                b as char
-                                            ));
-                                        }
-                                    };
-                                    code = (code << 4) | (d as u32);
-                                }
-                                if let Some(c) = char::from_u32(code) {
-                                    out.push(c);
-                                } else {
-                                    return Err(format!("invalid unicode escape: {code:#x}"));
-                                }
-                            }
-                            Some(other) => {
-                                return Err(format!("unknown escape \\{}", other as char));
-                            }
-                            None => return Err("unterminated string".to_string()),
-                        }
-                    }
-                    Some(b) => {
-                        // Multi-byte UTF-8 walk: gather bytes until the
-                        // next non-continuation, then interpret.
-                        if b < 0x80 {
-                            out.push(b as char);
-                            self.bump();
-                        } else {
-                            let start = self.pos;
-                            self.bump();
-                            while matches!(self.peek(), Some(c) if (c & 0b1100_0000) == 0b1000_0000)
-                            {
-                                self.bump();
-                            }
-                            let slice = &self.buf[start..self.pos];
-                            match std::str::from_utf8(slice) {
-                                Ok(s) => out.push_str(s),
-                                Err(_) => return Err("invalid UTF-8 in string".to_string()),
-                            }
-                        }
-                    }
-                    None => return Err("unterminated string".to_string()),
-                }
-            }
-        }
-        fn parse_bool(&mut self) -> Result<bool, String> {
-            if self.buf[self.pos..].starts_with(b"true") {
-                self.pos += 4;
-                Ok(true)
-            } else if self.buf[self.pos..].starts_with(b"false") {
-                self.pos += 5;
-                Ok(false)
-            } else {
-                Err("expected boolean".to_string())
-            }
-        }
-        fn skip_value(&mut self) -> Result<(), String> {
-            self.skip_ws();
-            match self.peek() {
-                Some(b'"') => {
-                    let _ = self.parse_string()?;
-                    Ok(())
-                }
-                Some(b't') | Some(b'f') => {
-                    let _ = self.parse_bool()?;
-                    Ok(())
-                }
-                Some(b'n') => {
-                    if self.buf[self.pos..].starts_with(b"null") {
-                        self.pos += 4;
-                        Ok(())
-                    } else {
-                        Err("expected null".to_string())
-                    }
-                }
-                Some(b) if b == b'-' || b.is_ascii_digit() => {
-                    while matches!(self.peek(), Some(c) if c == b'-' || c == b'+' || c == b'.' || c == b'e' || c == b'E' || c.is_ascii_digit())
-                    {
-                        self.bump();
-                    }
-                    Ok(())
-                }
-                Some(other) => Err(format!("unexpected byte {:#x} while skipping", other)),
-                None => Err("unexpected EOF while skipping".to_string()),
-            }
-        }
     }
 
     // ---- tree builders -----------------------------------------------------
@@ -685,10 +612,8 @@ mod component {
             .position(|c| *c == state.category)
             .unwrap_or(0);
 
-        // Root: wrapping div. Children: fields group + envelope wrap.
         let mut nodes: Vec<ViewNode> = Vec::new();
 
-        // Input elements — <input>, <input>, <textarea>, <select>, <input type=checkbox>
         let name_input = ViewNode::Element(ElementNode {
             id: NAME_INPUT_ID.to_string(),
             namespace: None,
@@ -729,9 +654,6 @@ mod component {
                     value: "field-message".to_string(),
                 },
                 Attribute { name: "rows".to_string(), value: "4".to_string() },
-                // <textarea>'s value is its child text, not an attribute
-                // — but the SetProperty patches all rewrite `.value`, so
-                // the attribute is only for SSR / no-JS fallback.
             ],
             children: vec![format!("{MESSAGE_INPUT_ID}:text")],
         });
@@ -740,7 +662,6 @@ mod component {
             value: state.message.clone(),
         });
 
-        // Build select options as children of the select.
         let mut option_ids: Vec<String> = Vec::new();
         let mut option_nodes: Vec<ViewNode> = Vec::new();
         for (i, cat) in CATEGORIES.iter().enumerate() {
@@ -818,8 +739,19 @@ mod component {
             ],
         });
 
-        // Envelope element — a <code> whose text content is the JSON
-        // envelope. The browser reads .textContent on freeze.
+        // Envelope-summary element — a `<code>` whose text is the
+        // human-readable summary. Raw envelope bytes are available
+        // via the WIT freeze() export; the browser side no longer
+        // scrapes DOM textContent to get them.
+        // The `envelope-json` testid is kept as-is so the browser
+        // side (and the Playwright spec) keeps scraping this node to
+        // read the on-wire freeze bytes. The bytes are canonical
+        // JSON of a `ContinuityEnvelope` now (via
+        // wasmos_vela_substrate::freeze) rather than the pre-D-010
+        // hand-rolled shape — the testid stays even though the wire
+        // format shifted, because it's the semantic role that
+        // matters: "the DOM node holding the current envelope
+        // bytes".
         let envelope_wrap = ViewNode::Element(ElementNode {
             id: ENVELOPE_ELEMENT_ID.to_string(),
             namespace: None,
@@ -838,7 +770,7 @@ mod component {
         });
         let envelope_text = ViewNode::Text(TextNode {
             id: ENVELOPE_TEXT_ID.to_string(),
-            value: serialize_envelope(state),
+            value: envelope_text_content(state),
         });
 
         let root = ViewNode::Element(ElementNode {

@@ -28,16 +28,27 @@ Try it:
 
 ## Shape shipped
 
-- `crates/wasmos-form-workspace-component/` — a Vela component in the
-  same split-directory shape as `wasmos-task-list-component`. The
-  capsule owns `{ name, email, message, category, subscribe }` and
-  exports `wasmos:ui/reactive-view`. Commands:
+- `crates/wasmos-form-workspace-component/` — a Vela component that
+  exports BOTH `wasmos:ui/reactive-view` AND
+  `wasmos:continuity/freeze-restore` via the D-010 bridge world
+  (`elena-wasm:worlds/browser-ui-continuity`). The capsule owns
+  `{ name, email, message, category, subscribe, workload_id,
+  generation }` and drives both surfaces off one canonical
+  `RefCell<FormState>` — see D-010 in
+  [`docs/decisions.md`](../../docs/decisions.md) for the shared-state
+  invariant. Commands:
   - `set-name`, `set-email`, `set-message` (text payload)
   - `set-category` (text payload, validated against
     `{general, billing, support}`)
   - `set-subscribe` (boolean payload)
-  - `hydrate` (`bytes` payload; replaces state; emits `SetProperty`
-    patches for every field so the DOM catches up in one batch)
+  - `hydrate` (`bytes` payload; verifies the envelope's blake3
+    integrity, adopts the envelope's `workload_id`, advances
+    `generation` to `source_generation.next()`, and emits
+    `SetProperty` patches for every field so the DOM catches up in
+    one batch). The underlying decode lives in
+    `wasmos_vela_substrate::restore`. Also reachable via the
+    `wasmos:continuity/freeze-restore` WIT export's `restore()` for
+    non-browser callers.
 - `examples/form-workspace/` — Vite dev server (port 5192) plus:
   - A session-id chip in the corner. The id is a `crypto.randomUUID()`
     persisted in `sessionStorage["wasmos-form-workspace:session-id"]`
@@ -59,28 +70,6 @@ Try it:
 Every one of these is deliberate — the point of this example is the
 composition shape, not the substrate story:
 
-- **No wasm-continuity substrate.** The "envelope" is a plain JSON
-  document written by the capsule. There's no `FenceGuard`, no
-  `Substrate::checkpoint`, no integrity digest. `wasm-continuity`'s
-  `wasm-continuity-example-form-recovery` crate has all of that, but it
-  targets the `wasm-continuity:form-recovery/form` WIT world — a
-  separate `workload` world unrelated to `wasmos:ui/reactive-view`.
-  Composing a component that exports BOTH worlds (so it can be a Vela
-  UI provider AND a substrate-managed workload) needs a shared
-  scaffold neither project ships today. Follow-up: either fold a
-  `workload`-export into the form-workspace component (single component
-  exports both worlds; wasm-cm cross-world support needs a look), or
-  ship a runtime-guest-side adapter that lets one component own state
-  under both surfaces.
-- **No real freeze.** The browser's freeze reads the DOM's envelope
-  element (which the capsule keeps current on every command) and
-  writes those bytes to IndexedDB. The capsule's in-memory state is
-  unchanged; a "cold restart" (page navigation, tab close+reopen)
-  reboots the runtime-guest and loses in-guest state. Restore
-  rebuilds it from the envelope. A proper freeze would emit a
-  `ContinuityEnvelope` covering the wasm heap, not just the logical
-  form state — see `examples/continuity-browser/` for that shape on
-  the counter workload.
 - **No SSR.** The task-list example demonstrates the D-008 SSR+hydrate
   round-trip; this example is intentionally client-only. Adding SSR is
   mechanical (copy the task-list vite plugin, thread the mount HTML
@@ -90,20 +79,49 @@ composition shape, not the substrate story:
   reactive-view protocol has `idempotency-key`, so retries are safe,
   but real forms would probably coalesce multi-char bursts into a
   single command per field per RAF.
+- **No freeze of the wasm heap.** The envelope covers the workload's
+  logical state (the form fields plus the D-010 substrate identity —
+  see below). It does NOT cover the wasm heap, the reactive-view's
+  patch-stream cursor, or in-flight side effects. A proper heap-level
+  freeze would use `wasm-continuity`'s `Substrate::begin_freeze` at
+  the runtime-guest layer — see `examples/continuity-browser/` for
+  that shape on the counter workload.
+- **SDK doesn't yet drive the freeze-restore WIT surface directly.**
+  The component exports `wasmos:continuity/freeze-restore` (see D-010),
+  but `@wasmos/sdk` still only knows how to drive
+  `wasmos:ui/reactive-view`. The browser page reads envelope bytes by
+  scraping the DOM node (kept fresh by the guest on every command) and
+  drives hydrate through the reactive-view `command()` path with the
+  bytes as payload. When the SDK grows a second-world driver, the
+  page can call the WIT `freeze()` / `restore()` exports directly
+  and drop the DOM detour.
 
 ## Envelope wire format
 
-Version 1, plain UTF-8 JSON:
+The envelope is now a `wasm-continuity::ContinuityEnvelope`, sealed
+into canonical JSON by `wasmos_vela_substrate::freeze` — a blake3
+integrity digest sits over a sorted-key body carrying:
 
-```json
-{"v":1,"name":"Alice","email":"a@example.com","message":"…","category":"support","subscribe":true}
-```
+- `workload_id` — a stable UUID identifying this instance across
+  freeze/restore boundaries.
+- `source_generation` — advances by one on every successful restore.
+- `component` — name + version + digest of the guest wasm.
+- `logical_state.bytes` — the form fields (`name`, `email`, `message`,
+  `category`, `subscribe`) serialized as JSON.
+- `integrity` — `Blake3(<32 hex bytes>)` over the canonical body.
 
-Written by the capsule on every command; read by the browser at freeze
-time by grabbing the `[data-testid="envelope-json"]` element's
-`textContent`. Small enough that a JSON writer/reader lives directly in
-the component's `src/lib.rs` — pulling in `serde_json` for this payload
-would blow past the budget.
+Bytes are byte-identical to what `wasm-continuity`'s own
+`Substrate::begin_freeze` produces for the same logical state, so a
+native `cross_process_restore` peer can consume this browser's
+freeze output and vice versa. See D-010 in
+[`docs/decisions.md`](../../docs/decisions.md) for the full
+composition rationale and the shared-state invariant.
+
+The DOM node `[data-testid="envelope-json"]` holds the raw canonical
+JSON of the envelope — the browser reads its `textContent`,
+UTF-8-encodes to bytes, and hands them to IndexedDB. See the "SDK
+doesn't yet drive the freeze-restore WIT surface" note above for
+why the DOM detour still exists.
 
 ## Session-id lifecycle
 
