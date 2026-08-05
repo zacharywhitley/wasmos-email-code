@@ -2,9 +2,14 @@
 //!
 //! # Subscription shape (0.1 pick)
 //!
-//! **Fine-grained**: per-root-container observers, installed lazily
-//! the first time the caller opens a root container through
-//! `open_map` / `open_array` / `open_text` / `open_set`.
+//! **Fine-grained**: per-container observers, installed lazily
+//! the first time the caller opens a container through
+//! `open_map` / `open_array` / `open_text` / `open_set` /
+//! `open_counter`. Since 2026-08-05 the observer keying is
+//! *path-based* (`Vec<String>` + [`ObservedAs`]) rather than
+//! root-name-based, so a nested container at
+//! `["outer", "inner"]` gets its own observer distinct from the
+//! `["outer"]` observer above it.
 //!
 //! Rationale:
 //!
@@ -23,7 +28,7 @@
 //! # Caveat: containers opened after the first `apply_delta`
 //!
 //! Observers are attached on `open_*`. A remote peer's update that
-//! touches a root container this side has *never* opened will not
+//! touches a container this side has *never* opened will not
 //! surface in `take_pending_changes` — no observer, no event. The
 //! consumer contract on the WIT side ("something at this path
 //! changed") only holds for containers the consumer has expressed
@@ -39,6 +44,7 @@
 //! | `ArrayEvent.delta()`   | `Added(vec)` → one [`ChangeKind::ArrayInsert`] per element; `Removed(n)` → n [`ChangeKind::ArrayDelete`] at the running position |
 //! | `TextEvent.delta()`    | one [`ChangeKind::TextSplice`] per non-`Retain` op; adjacent `Inserted` + `Deleted` coalesced |
 //! | `YrsSet` (=`MapEvent`) | `Inserted` → [`ChangeKind::SetAdd`], `Removed` → [`ChangeKind::SetDelete`], `Updated` folded into `SetAdd` |
+//! | `YrsCounter` (=`MapEvent`) | one [`ChangeKind::CounterDelta`] summing `pos:*` (positive) and `neg:*` (negative) contributions across the callback fire |
 //!
 //! Text `deleted` / `inserted_len` are in whatever unit the doc's
 //! `OffsetKind` uses (default `Bytes`); yrs is UTF-8 byte-indexed
@@ -53,7 +59,7 @@ use wasmos_crdt_types::Path;
 use yrs::types::map::MapEvent;
 use yrs::types::text::TextEvent;
 use yrs::types::{array::ArrayEvent, Change, Delta, EntryChange, Observable};
-use yrs::{ArrayRef, MapRef, Subscription, TextRef, TransactionMut};
+use yrs::{Any, ArrayRef, MapRef, Out, Subscription, TextRef, TransactionMut};
 
 /// Buffer of pending events. Shared between the per-container
 /// callbacks and [`crate::YrsDocument::take_pending_changes`].
@@ -61,8 +67,10 @@ pub(crate) type PendingBuffer = Arc<Mutex<Vec<ChangeEvent>>>;
 
 /// Marker distinguishing a container's *observer flavour* — a
 /// yrs-side `MapRef` may be observed as either a wasmos `Map` (emit
-/// `MapSet`/`MapDelete`) or as a wasmos `Set` (emit `SetAdd`/
-/// `SetDelete`). Sets are modelled on `YMap` in the yrs provider, so
+/// `MapSet`/`MapDelete`), a wasmos `Set` (emit `SetAdd`/`SetDelete`),
+/// or a wasmos `Counter` (emit a summed [`ChangeKind::CounterDelta`]
+/// across every `pos:*` / `neg:*` key touched in one callback fire).
+/// The three surfaces share `MapRef` storage in the yrs provider, so
 /// the same underlying event has to fork per surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ObservedAs {
@@ -70,19 +78,22 @@ pub(crate) enum ObservedAs {
     Array,
     Text,
     Set,
+    Counter,
 }
 
 /// State shared between the [`YrsDocument`](crate::YrsDocument)
 /// struct and the observer callbacks. Kept in one place so the
-/// per-root-container `ensure_*` helpers can consult "have we already
+/// per-container `ensure_*` helpers can consult "have we already
 /// observed this?" and stash the [`Subscription`] handle in the same
 /// mutex round-trip.
 #[derive(Default)]
 pub(crate) struct ObserverState {
-    /// Which `(root name, flavour)` pairs already have an observer
-    /// installed. Guards against double-install if the caller opens
-    /// the same container twice.
-    installed: HashSet<(String, ObservedAs)>,
+    /// Which `(path, flavour)` pairs already have an observer
+    /// installed. Path-based since 2026-08-05 so nested containers
+    /// register their own observers independent of any parent-path
+    /// observer above them. Guards against double-install if the
+    /// caller opens the same container twice at the same path.
+    installed: HashSet<(Vec<String>, ObservedAs)>,
     /// Handles kept alive so the observers keep firing. Dropped only
     /// when the document is dropped.
     subs: Vec<Subscription>,
@@ -103,80 +114,87 @@ impl Observers {
     }
 }
 
-/// Install a `MapRef` observer under the given root name if one is
-/// not already installed for that flavour. Reentrant across repeated
-/// `open_map` / `open_set` calls.
+/// Install a `MapRef` observer at the given path if one is not
+/// already installed for that flavour. Reentrant across repeated
+/// `open_map` / `open_set` / `open_counter` calls on the same path.
+///
+/// `flavour` must be one of [`ObservedAs::Map`], [`ObservedAs::Set`],
+/// or [`ObservedAs::Counter`] — the three surfaces that ride on the
+/// yrs `MapRef` type. Array and Text observers use the dedicated
+/// helpers below.
 pub(crate) fn ensure_map_observer(
     obs: &Observers,
-    root_name: &str,
+    path: &[String],
     map_ref: &MapRef,
     flavour: ObservedAs,
 ) {
-    debug_assert!(matches!(flavour, ObservedAs::Map | ObservedAs::Set));
+    debug_assert!(matches!(
+        flavour,
+        ObservedAs::Map | ObservedAs::Set | ObservedAs::Counter
+    ));
     let Ok(mut state) = obs.state.lock() else {
         return;
     };
-    if state.installed.contains(&(root_name.to_string(), flavour)) {
+    let key = (path.to_vec(), flavour);
+    if state.installed.contains(&key) {
         return;
     }
-    let name = Arc::<str>::from(root_name);
+    // Snapshot the path into an Arc<[String]> once at install time so
+    // the observer closure holds a single ref-counted view instead of
+    // cloning per event fire. Every emitted `ChangeEvent.path` clones
+    // this snapshot to a fresh Vec so the buffered value stays
+    // independent of the observer's lifetime.
+    let path_snapshot: Arc<[String]> = Arc::from(path.to_vec());
     let pending = Arc::clone(&obs.pending);
-    let sub = map_ref.observe(move |txn: &TransactionMut, e: &MapEvent| {
-        push_map_event(&pending, &name, flavour, e, txn);
+    let sub = map_ref.observe(move |txn: &TransactionMut, e: &MapEvent| match flavour {
+        ObservedAs::Counter => push_counter_event(&pending, &path_snapshot, e, txn),
+        _ => push_map_event(&pending, &path_snapshot, flavour, e, txn),
     });
     state.subs.push(sub);
-    state.installed.insert((root_name.to_string(), flavour));
+    state.installed.insert(key);
 }
 
-/// Install an `ArrayRef` observer under the given root name.
-pub(crate) fn ensure_array_observer(obs: &Observers, root_name: &str, array_ref: &ArrayRef) {
+/// Install an `ArrayRef` observer at the given path.
+pub(crate) fn ensure_array_observer(obs: &Observers, path: &[String], array_ref: &ArrayRef) {
     let Ok(mut state) = obs.state.lock() else {
         return;
     };
-    if state
-        .installed
-        .contains(&(root_name.to_string(), ObservedAs::Array))
-    {
+    let key = (path.to_vec(), ObservedAs::Array);
+    if state.installed.contains(&key) {
         return;
     }
-    let name = Arc::<str>::from(root_name);
+    let path_snapshot: Arc<[String]> = Arc::from(path.to_vec());
     let pending = Arc::clone(&obs.pending);
     let sub = array_ref.observe(move |txn: &TransactionMut, e: &ArrayEvent| {
-        push_array_event(&pending, &name, e, txn);
+        push_array_event(&pending, &path_snapshot, e, txn);
     });
     state.subs.push(sub);
-    state
-        .installed
-        .insert((root_name.to_string(), ObservedAs::Array));
+    state.installed.insert(key);
 }
 
-/// Install a `TextRef` observer under the given root name.
-pub(crate) fn ensure_text_observer(obs: &Observers, root_name: &str, text_ref: &TextRef) {
+/// Install a `TextRef` observer at the given path.
+pub(crate) fn ensure_text_observer(obs: &Observers, path: &[String], text_ref: &TextRef) {
     let Ok(mut state) = obs.state.lock() else {
         return;
     };
-    if state
-        .installed
-        .contains(&(root_name.to_string(), ObservedAs::Text))
-    {
+    let key = (path.to_vec(), ObservedAs::Text);
+    if state.installed.contains(&key) {
         return;
     }
-    let name = Arc::<str>::from(root_name);
+    let path_snapshot: Arc<[String]> = Arc::from(path.to_vec());
     let pending = Arc::clone(&obs.pending);
     let sub = text_ref.observe(move |txn: &TransactionMut, e: &TextEvent| {
-        push_text_event(&pending, &name, e, txn);
+        push_text_event(&pending, &path_snapshot, e, txn);
     });
     state.subs.push(sub);
-    state
-        .installed
-        .insert((root_name.to_string(), ObservedAs::Text));
+    state.installed.insert(key);
 }
 
 // --- translators -----------------------------------------------------
 
 fn push_map_event(
     pending: &PendingBuffer,
-    name: &str,
+    path: &[String],
     flavour: ObservedAs,
     event: &MapEvent,
     txn: &TransactionMut,
@@ -195,22 +213,131 @@ fn push_map_event(
                 ChangeKind::SetAdd(key_str)
             }
             (ObservedAs::Set, EntryChange::Removed(_)) => ChangeKind::SetDelete(key_str),
-            // Array / Text flavours never call this helper; the
-            // debug_assert in ensure_map_observer guards installation.
+            // Array / Text / Counter flavours never route here; the
+            // debug_assert in ensure_map_observer + the Counter arm
+            // in the observer closure guard installation and dispatch.
             _ => continue,
         };
         sink.push(ChangeEvent {
-            path: vec![name.to_string()],
+            path: path.to_vec(),
             kind,
         });
     }
 }
 
-fn push_array_event(pending: &PendingBuffer, name: &str, event: &ArrayEvent, txn: &TransactionMut) {
+/// Counter-flavour translator: converts a `MapEvent` on the counter's
+/// backing YMap into a single [`ChangeKind::CounterDelta`] carrying
+/// the net numeric change across every `pos:*` / `neg:*` key touched
+/// in this callback fire.
+///
+/// # Batching shape
+///
+/// yrs's observer callback fires once *per committed transaction*:
+/// every `Doc::transact_mut` scope produces a single fire when it is
+/// dropped, and every `apply_delta` produces a single fire for the
+/// incoming update. The counter adapter opens a fresh
+/// `transact_mut` per `increment` / `decrement`, so a sequence of
+/// `c.increment(3); c.increment(5);` produces **two** separate
+/// events — `CounterDelta(3)` followed by `CounterDelta(5)` — not a
+/// single `CounterDelta(8)`. Where a batching-shaped emission does
+/// happen is on a peer that receives multiple remote pos/neg
+/// updates in a single `apply_delta`; those are summed to one
+/// `CounterDelta` because they arrive in one yrs transaction.
+///
+/// Per-callback (not per-key) is the correct granularity: the
+/// counter's public surface is a single scalar `value()`, so an
+/// observer-fire should surface as a single scalar delta. Consumers
+/// wanting per-peer attribution can drop back to `open_map` on the
+/// same path and consume the raw `MapSet(pos:<peer>)` events, but
+/// the counter sub-cap contract is one scalar `CounterDelta` per
+/// observer fire.
+///
+/// # Delta math
+///
+/// * `EntryChange::Inserted(Any::BigInt(v))` on `pos:*` → `+v`;
+///   on `neg:*` → `-v`.
+/// * `EntryChange::Updated(Any::BigInt(old), Any::BigInt(new))` on
+///   `pos:*` → `+(new - old)`; on `neg:*` → `-(new - old)`.
+/// * `EntryChange::Removed(_)` — skipped. The counter adapter never
+///   removes keys; a remote peer that has removed them (say via
+///   direct `open_map` on the same path) is stepping outside the
+///   counter contract and gets no summed event.
+/// * Non-`BigInt` values are skipped defensively — the counter
+///   adapter only ever writes `Any::BigInt`, and matches the
+///   `out_as_i64` policy in `containers.rs`.
+///
+/// Every arithmetic step uses `saturating_add` / `saturating_sub` /
+/// `saturating_neg` so an adversarial pos/neg accumulator overflow
+/// clamps at `i64::MAX` / `i64::MIN` rather than wrapping — matches
+/// the `value()` policy in the counter adapter.
+///
+/// If the net delta is zero (e.g. two peers concurrently canceled
+/// out, or a defensive skip absorbed every contribution) no event
+/// is pushed — a zero-delta event carries no information for the
+/// consumer.
+fn push_counter_event(
+    pending: &PendingBuffer,
+    path: &[String],
+    event: &MapEvent,
+    txn: &TransactionMut,
+) {
     let Ok(mut sink) = pending.lock() else {
         return;
     };
-    let path: Path = vec![name.to_string()];
+    let mut delta: i64 = 0;
+    for (key, change) in event.keys(txn) {
+        // Sign gate: only pos:*/neg:* keys contribute. Defensive skip
+        // for anything else the counter adapter would never write.
+        let is_pos = key.starts_with("pos:") && key.len() > "pos:".len();
+        let is_neg = key.starts_with("neg:") && key.len() > "neg:".len();
+        if !is_pos && !is_neg {
+            continue;
+        }
+        let magnitude: i64 = match change {
+            EntryChange::Inserted(new) => big_int(new).unwrap_or(0),
+            EntryChange::Updated(old, new) => {
+                let old_i = big_int(old).unwrap_or(0);
+                let new_i = big_int(new).unwrap_or(0);
+                new_i.saturating_sub(old_i)
+            }
+            // Counter adapter never removes; treat as no-op.
+            EntryChange::Removed(_) => continue,
+        };
+        let signed = if is_pos {
+            magnitude
+        } else {
+            magnitude.saturating_neg()
+        };
+        delta = delta.saturating_add(signed);
+    }
+    if delta != 0 {
+        sink.push(ChangeEvent {
+            path: path.to_vec(),
+            kind: ChangeKind::CounterDelta(delta),
+        });
+    }
+}
+
+/// Extract `i64` from an `Out` if it wraps `Any::BigInt`. The
+/// counter adapter only ever writes `BigInt`; anything else here is
+/// out-of-contract and folded to `None` for the caller to skip.
+fn big_int(out: &Out) -> Option<i64> {
+    match out {
+        Out::Any(Any::BigInt(i)) => Some(*i),
+        _ => None,
+    }
+}
+
+fn push_array_event(
+    pending: &PendingBuffer,
+    path: &[String],
+    event: &ArrayEvent,
+    txn: &TransactionMut,
+) {
+    let Ok(mut sink) = pending.lock() else {
+        return;
+    };
+    let event_path: Path = path.to_vec();
     let mut pos: u32 = 0;
     for change in event.delta(txn) {
         match change {
@@ -220,7 +347,7 @@ fn push_array_event(pending: &PendingBuffer, name: &str, event: &ArrayEvent, txn
             Change::Added(values) => {
                 for _ in values {
                     sink.push(ChangeEvent {
-                        path: path.clone(),
+                        path: event_path.clone(),
                         kind: ChangeKind::ArrayInsert(pos),
                     });
                     pos = pos.saturating_add(1);
@@ -229,7 +356,7 @@ fn push_array_event(pending: &PendingBuffer, name: &str, event: &ArrayEvent, txn
             Change::Removed(n) => {
                 for _ in 0..*n {
                     sink.push(ChangeEvent {
-                        path: path.clone(),
+                        path: event_path.clone(),
                         kind: ChangeKind::ArrayDelete(pos),
                     });
                 }
@@ -238,11 +365,16 @@ fn push_array_event(pending: &PendingBuffer, name: &str, event: &ArrayEvent, txn
     }
 }
 
-fn push_text_event(pending: &PendingBuffer, name: &str, event: &TextEvent, txn: &TransactionMut) {
+fn push_text_event(
+    pending: &PendingBuffer,
+    path: &[String],
+    event: &TextEvent,
+    txn: &TransactionMut,
+) {
     let Ok(mut sink) = pending.lock() else {
         return;
     };
-    let path: Path = vec![name.to_string()];
+    let event_path: Path = path.to_vec();
     let mut pos: u32 = 0;
     let deltas = event.delta(txn);
     let mut i = 0;
@@ -262,7 +394,7 @@ fn push_text_event(pending: &PendingBuffer, name: &str, event: &TextEvent, txn: 
                     i += 1;
                 }
                 sink.push(ChangeEvent {
-                    path: path.clone(),
+                    path: event_path.clone(),
                     kind: ChangeKind::TextSplice {
                         at: pos,
                         deleted,
@@ -274,7 +406,7 @@ fn push_text_event(pending: &PendingBuffer, name: &str, event: &TextEvent, txn: 
             }
             Delta::Deleted(n) => {
                 sink.push(ChangeEvent {
-                    path: path.clone(),
+                    path: event_path.clone(),
                     kind: ChangeKind::TextSplice {
                         at: pos,
                         deleted: *n,

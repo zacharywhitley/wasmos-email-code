@@ -197,14 +197,12 @@ pub(crate) struct YrsMapAdapter {
 impl YrsMapAdapter {
     pub(crate) fn open(doc: Doc, path: Path, observers: &Observers) -> Result<Self, CrdtError> {
         let inner = walk_to_map(&doc, &path)?;
-        // Observers are keyed by a single `root_name` string; wire
-        // the observer only for root-container paths (len == 1) in
-        // 0.1. Nested-container events land in a follow-up together
-        // with the `wasi:io/streams`-based subscription reshape
-        // (design §12.1).
-        if path.len() == 1 {
-            ensure_map_observer(observers, path[0].as_str(), &inner, ObservedAs::Map);
-        }
+        // Path-based observer keying (2026-08-05): the observer is
+        // installed at the adapter's full path so nested containers
+        // — e.g. a Map at `["outer", "inner"]` — get their own
+        // observer distinct from any parent's. Every emitted
+        // `ChangeEvent.path` carries the full path.
+        ensure_map_observer(observers, &path, &inner, ObservedAs::Map);
         Ok(Self { doc, inner, path })
     }
 }
@@ -252,9 +250,8 @@ pub(crate) struct YrsArrayAdapter {
 impl YrsArrayAdapter {
     pub(crate) fn open(doc: Doc, path: Path, observers: &Observers) -> Result<Self, CrdtError> {
         let inner = walk_to_array(&doc, &path)?;
-        if path.len() == 1 {
-            ensure_array_observer(observers, path[0].as_str(), &inner);
-        }
+        // Path-based observer keying (2026-08-05); see YrsMapAdapter.
+        ensure_array_observer(observers, &path, &inner);
         Ok(Self { doc, inner, path })
     }
 }
@@ -304,9 +301,8 @@ pub(crate) struct YrsTextAdapter {
 impl YrsTextAdapter {
     pub(crate) fn open(doc: Doc, path: Path, observers: &Observers) -> Result<Self, CrdtError> {
         let inner = walk_to_text(&doc, &path)?;
-        if path.len() == 1 {
-            ensure_text_observer(observers, path[0].as_str(), &inner);
-        }
+        // Path-based observer keying (2026-08-05); see YrsMapAdapter.
+        ensure_text_observer(observers, &path, &inner);
         Ok(Self {
             doc,
             inner,
@@ -355,10 +351,10 @@ impl YrsSetAdapter {
         // storage slot. The observer flavour is `ObservedAs::Set` so
         // set add/remove surface as `SetAdd` / `SetDelete` change
         // events even though the underlying storage is a Map.
+        //
+        // Path-based observer keying (2026-08-05); see YrsMapAdapter.
         let inner = walk_to_map(&doc, &path)?;
-        if path.len() == 1 {
-            ensure_map_observer(observers, path[0].as_str(), &inner, ObservedAs::Set);
-        }
+        ensure_map_observer(observers, &path, &inner, ObservedAs::Set);
         Ok(Self {
             doc,
             inner,
@@ -468,16 +464,22 @@ impl YrsCounterAdapter {
         // any other typed handle. `walk_to_map` accepts both the
         // len == 1 (root-container) and len >= 2 (nested) shapes.
         let inner = walk_to_map(&doc, &path)?;
-        // 0.1 wiring: the underlying storage is a Map, so counter
-        // changes surface as `MapSet(pos:<client>)` / `MapSet(neg:
-        // <client>)` change events rather than the more idiomatic
-        // `CounterDelta`. Consumers walking the events see the
-        // implementation detail; a follow-up will translate these
-        // into `CounterDelta` via a new `ObservedAs::Counter`
-        // flavour that sums the pos/neg deltas per callback fire.
-        if path.len() == 1 {
-            ensure_map_observer(observers, path[0].as_str(), &inner, ObservedAs::Map);
-        }
+        // Observer flavour is `ObservedAs::Counter`: the callback
+        // sums every `pos:*` (positive) and `neg:*` (negative)
+        // contribution touched in one observer fire and emits a
+        // single `ChangeKind::CounterDelta` with the net i64 delta.
+        // Consumers see one scalar counter event per commit rather
+        // than the raw `MapSet(pos:<client>)` / `MapSet(neg:
+        // <client>)` events the earlier `ObservedAs::Map` wiring
+        // leaked. Per-callback (not per-key) batching: `increment(3)`
+        // and `increment(5)` in separate transactions surface as two
+        // events `CounterDelta(3)` + `CounterDelta(5)`; multiple
+        // pos/neg keys touched by a single `apply_delta` sum to one
+        // event. See `events::push_counter_event` for the full
+        // shape.
+        //
+        // Path-based observer keying (2026-08-05); see YrsMapAdapter.
+        ensure_map_observer(observers, &path, &inner, ObservedAs::Counter);
         let client_id = doc.client_id().get();
         Ok(Self {
             doc,

@@ -280,7 +280,7 @@ fn second_drain_returns_empty() {
 
 /// Reopening the same container twice must not double-fire on a
 /// subsequent write. The `ensure_*_observer` guard tracks
-/// `(name, flavour)` pairs.
+/// `(path, flavour)` pairs (path-based since 2026-08-05).
 #[test]
 fn reopening_container_does_not_double_fire() {
     let p = YrsProvider::new();
@@ -303,6 +303,157 @@ fn reopening_container_does_not_double_fire() {
     assert_eq!(
         count, 1,
         "MapSet fired {count} times; expected 1 (events: {events:?})"
+    );
+}
+
+// --- Counter-flavour observer tests --------------------------------
+
+/// Two `increment` calls in separate transactions surface as two
+/// separate `CounterDelta` events — one per commit — because yrs's
+/// observer callback fires per committed transaction and each
+/// counter mutation opens its own `transact_mut`. Documented on
+/// `events::push_counter_event`.
+#[test]
+fn counter_local_increment_surfaces_counter_delta() {
+    let p = YrsProvider::new();
+    let mut d = open(&p, "docs/x");
+    {
+        let mut c = d.open_counter(vec!["hits".into()]).unwrap();
+        c.increment(3).unwrap();
+        c.increment(5).unwrap();
+    }
+    let events = d.take_pending_changes();
+    let deltas: Vec<i64> = events
+        .iter()
+        .filter(|e| e.path == vec!["hits".to_string()])
+        .filter_map(|e| match e.kind {
+            ChangeKind::CounterDelta(d) => Some(d),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        deltas,
+        vec![3, 5],
+        "expected two CounterDelta events (per-transaction fire), got {events:?}"
+    );
+    // No MapSet leakage on the counter path — the whole point of the
+    // Counter flavour is to hide the pos:/neg: storage detail.
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(&e.kind, ChangeKind::MapSet(k) if k.starts_with("pos:") || k.starts_with("neg:"))),
+        "counter observer must not emit MapSet(pos:*/neg:*) events; got {events:?}"
+    );
+}
+
+/// Applying a remote counter delta on the receiving side surfaces
+/// as a `CounterDelta` (positive net) — even though the underlying
+/// storage change is a `MapSet(pos:<A's client id>)`. The receiver
+/// must have opened the counter before the delta arrives so its
+/// observer is in place (fine-grained observer contract, same as
+/// the other flavours).
+#[test]
+fn counter_apply_delta_surfaces_counter_delta_on_receiver() {
+    let pa = YrsProvider::new();
+    let pb = YrsProvider::new();
+    let mut a = open(&pa, "docs/x");
+    let mut b = open(&pb, "docs/x");
+
+    // Both sides open the counter so their observers exist before
+    // the delta flows.
+    let _ = a.open_counter(vec!["hits".into()]).unwrap();
+    let _ = b.open_counter(vec!["hits".into()]).unwrap();
+    let _ = a.take_pending_changes();
+    let _ = b.take_pending_changes();
+
+    {
+        let mut c = a.open_counter(vec!["hits".into()]).unwrap();
+        c.increment(7).unwrap();
+    }
+    let _ = a.take_pending_changes();
+
+    let delta = a.export_state();
+    b.apply_delta(&delta).unwrap();
+
+    let events = b.take_pending_changes();
+    let hit = events.iter().any(|e| {
+        e.path == vec!["hits".to_string()] && matches!(e.kind, ChangeKind::CounterDelta(7))
+    });
+    assert!(
+        hit,
+        "expected CounterDelta(7) on B after apply_delta; got {events:?}"
+    );
+}
+
+// --- Nested-container observer tests -------------------------------
+
+/// A write into a nested map at `["outer", "inner"]` surfaces a
+/// `MapSet` event whose path is the full `["outer", "inner"]`, not
+/// just the root `["outer"]`. Path-based observer keying is what
+/// makes this work (previously the observer was only wired at
+/// `path[0]` and nested writes surfaced no events).
+#[test]
+fn nested_map_set_surfaces_at_full_path() {
+    let p = YrsProvider::new();
+    let mut d = open(&p, "docs/x");
+    {
+        let mut m = d.open_map(vec!["outer".into(), "inner".into()]).unwrap();
+        m.set("k", Value::S64(42)).unwrap();
+    }
+    let events = d.take_pending_changes();
+    let hit = events.iter().any(|e| {
+        e.path == vec!["outer".to_string(), "inner".to_string()]
+            && matches!(&e.kind, ChangeKind::MapSet(k) if k == "k")
+    });
+    assert!(hit, "expected MapSet on [outer, inner]; got {events:?}");
+}
+
+/// A text insert into a nested text at `["doc", "body"]` surfaces a
+/// `TextSplice` event whose path is the full `["doc", "body"]`.
+#[test]
+fn nested_text_insert_surfaces_at_full_path() {
+    let p = YrsProvider::new();
+    let mut d = open(&p, "docs/x");
+    {
+        let mut t = d.open_text(vec!["doc".into(), "body".into()]).unwrap();
+        t.insert(0, "hi").unwrap();
+    }
+    let events = d.take_pending_changes();
+    let hit = events.iter().any(|e| {
+        e.path == vec!["doc".to_string(), "body".to_string()]
+            && matches!(
+                e.kind,
+                ChangeKind::TextSplice {
+                    at: 0,
+                    deleted: 0,
+                    inserted_len: 2,
+                }
+            )
+    });
+    assert!(hit, "expected TextSplice on [doc, body]; got {events:?}");
+}
+
+/// A counter increment on a nested counter at `["metrics", "hits"]`
+/// surfaces a `CounterDelta` event whose path is the full
+/// `["metrics", "hits"]`.
+#[test]
+fn nested_counter_increment_surfaces_at_full_path() {
+    let p = YrsProvider::new();
+    let mut d = open(&p, "docs/x");
+    {
+        let mut c = d
+            .open_counter(vec!["metrics".into(), "hits".into()])
+            .unwrap();
+        c.increment(11).unwrap();
+    }
+    let events = d.take_pending_changes();
+    let hit = events.iter().any(|e| {
+        e.path == vec!["metrics".to_string(), "hits".to_string()]
+            && matches!(e.kind, ChangeKind::CounterDelta(11))
+    });
+    assert!(
+        hit,
+        "expected CounterDelta(11) on [metrics, hits]; got {events:?}"
     );
 }
 
