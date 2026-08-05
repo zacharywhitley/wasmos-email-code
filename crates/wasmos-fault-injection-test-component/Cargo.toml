@@ -1,0 +1,16 @@
+[package]
+name = "wasmos-fault-injection-test-component"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Deliberately-faulty guest component used by wire-fault integration tests. Exposes a `panic-mid-patch` projection whose `trigger-panic` command emits one legitimate patch, then panics — exercising the runtime's PatchStreamFaulted + fault-visible-before-close ordering."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Same pins as the other guest components (adapter-wasm-cm compatible).
+wit-bindgen    = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }

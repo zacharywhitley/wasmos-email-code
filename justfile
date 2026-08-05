@@ -195,6 +195,20 @@ build-task-list:
         target/wasm32-unknown-unknown/release/wasmos_task_list_component.wasm \
         -o target/wasm32-unknown-unknown/release/task-list.component.wasm
 
+# Build the fault-injection guest wasm component — a deliberately
+# broken guest used by wasmos-ui-runtime's wire-fault integration
+# tests. Same shape as build-counter — cargo build for
+# wasm32-unknown-unknown + wasm-tools component new.
+build-fault-injection-test:
+    cargo build -p wasmos-fault-injection-test-component --target wasm32-unknown-unknown --release
+    @command -v wasm-tools >/dev/null 2>&1 || { \
+        echo "error: wasm-tools not on PATH; install from https://github.com/bytecodealliance/wasm-tools" >&2; \
+        exit 1; \
+    }
+    wasm-tools component new \
+        target/wasm32-unknown-unknown/release/wasmos_fault_injection_test_component.wasm \
+        -o target/wasm32-unknown-unknown/release/fault-injection-test.component.wasm
+
 # Build the SSR render-cli binary — the subprocess @wasmos/ssr's
 # supervisor spawns.
 build-ssr-cli:

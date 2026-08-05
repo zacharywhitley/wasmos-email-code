@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use wasmos_ui_runtime::{
-    AuditEvent, AuditSink, MountRequest, SharedSink, UiCommand, UiRuntime,
+    AuditEvent, AuditSink, MountRequest, SharedSink, UiCommand, UiRuntime, ViewError,
 };
 
 fn counter_component_path() -> PathBuf {
@@ -30,6 +30,19 @@ fn counter_component_path() -> PathBuf {
         .join("wasm32-unknown-unknown")
         .join("release")
         .join("counter.component.wasm")
+}
+
+fn fault_injection_component_path() -> PathBuf {
+    // Sibling to counter.component.wasm; built by
+    // `just build-fault-injection-test`.
+    let manifest_dir = env!("CARGO_MANIFEST_DIR");
+    PathBuf::from(manifest_dir)
+        .join("..")
+        .join("..")
+        .join("target")
+        .join("wasm32-unknown-unknown")
+        .join("release")
+        .join("fault-injection-test.component.wasm")
 }
 
 /// A recording audit sink that keeps every event for later inspection.
@@ -190,4 +203,154 @@ async fn fault_returns_none_on_clean_detach() {
         .await
         .expect("fault() shouldn't hang");
     assert!(fault.is_none(), "clean detach should yield fault() == None");
+}
+
+// --------------------------------------------------------------------
+// fault-injection: guest traps AFTER emitting one legitimate patch.
+// --------------------------------------------------------------------
+//
+// Drives the `wasmos-fault-injection-test-component` guest. Its
+// `panic-mid-patch` projection's `trigger-panic` command writes one
+// `PatchSet` via `writer.write(...).await`, then `panic!()`s on the
+// continuation. In wasm the panic lowers to `unreachable`, which
+// surfaces to `store.run_concurrent` as an error. The session actor's
+// post-run cleanup materialises that into `ViewError::Internal(...)`,
+// publishes it via the fault watch channel BEFORE dropping the
+// patch-side sender, and records `AuditEvent::PatchStreamFaulted`.
+//
+// The test asserts every hop of that chain so a future refactor of
+// the actor's fault-visibility ordering fails loudly here rather than
+// silently on the SDK side.
+
+/// Full contract for a mid-stream guest fault:
+///   (a) the first legitimate patch arrives before the trap fires;
+///   (b) `session.fault().await` resolves to `Some(Internal(_))`;
+///   (c) `patch_rx.recv().await` returns `None` (stream closed);
+///   (d) at least one `PatchStreamFaulted` event landed on the audit
+///       sink (either the actor's post-run "internal" record or the
+///       consumer's own record, depending on which side observed the
+///       fault first — both are valid outcomes).
+#[tokio::test(flavor = "current_thread")]
+async fn fault_after_first_patch_surfaces_internal_error() {
+    let component_path = fault_injection_component_path();
+    if !component_path.exists() {
+        println!(
+            "skipping fault-injection wire test: {} not built (run `just build-fault-injection-test`)",
+            component_path.display(),
+        );
+        return;
+    }
+    let (sink, dyn_sink) = shared_recording_sink();
+    let runtime = UiRuntime::builder()
+        .with_audit_sink(dyn_sink)
+        .build()
+        .expect("build runtime");
+
+    let session = runtime
+        .mount(MountRequest {
+            component: component_path.to_string_lossy().into_owned(),
+            projection: "panic-mid-patch".to_string(),
+            parameters: Vec::new(),
+            continuation: None,
+            instance_name: None,
+        })
+        .await
+        .expect("mount fault-injection guest");
+
+    let mut patches = session
+        .subscribe_patches()
+        .expect("subscribe_patches: first take should succeed");
+
+    // Kick the guest — this command panics on the continuation after
+    // the first patch's write. `session.command(...)` borrows `&session`,
+    // so we can't `tokio::spawn` the returned future (not `'static`).
+    // Race it inline against `patches.recv()` via `tokio::select!` —
+    // biased so that if a patch is already sitting on the channel we
+    // observe it before polling the command future's inevitable
+    // `SessionGone` return. Nested in a scope so `cmd_fut` is dropped
+    // (releasing its `&session` borrow) before the later `session.fault()`.
+    let view_id = session.view_id().to_string();
+    let first_patch = {
+        let cmd_fut = session.command(command(&view_id, "trigger-panic", "panic-1"));
+        tokio::pin!(cmd_fut);
+        // (a) First patch should land before the trap fires. Generous
+        // timeout — the runtime boots wasmtime, instantiates the
+        // component, drives mount + subscribe + command + one stream
+        // write on a single-threaded tokio runtime.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                biased;
+                p = patches.recv() => p,
+                res = &mut cmd_fut => {
+                    // Command returned before any patch arrived. Give
+                    // the patch channel one last chance to drain in
+                    // case both fire in the same wake.
+                    if let Ok(Some(patch)) = tokio::time::timeout(
+                        Duration::from_millis(100), patches.recv(),
+                    ).await {
+                        Some(patch)
+                    } else {
+                        panic!(
+                            "command returned before first patch (got {res:?}); \
+                             expected the legitimate first patch to arrive first",
+                        );
+                    }
+                }
+            }
+        })
+        .await
+        .expect("first patch didn't arrive within 5s")
+        .expect("first patch was None — actor closed before writing")
+    };
+    assert_eq!(
+        first_patch.from_version, 0,
+        "expected legitimate first patch at from_version=0, got {first_patch:?}",
+    );
+    assert_eq!(
+        first_patch.to_version, 1,
+        "expected first patch to_version=1, got {first_patch:?}",
+    );
+
+    // (b) fault() should resolve to Some(Internal(_)) — the trap
+    // becomes a run_concurrent error, which the actor materialises
+    // into ViewError::Internal in its post-run cleanup.
+    let fault = tokio::time::timeout(Duration::from_secs(5), session.fault())
+        .await
+        .expect("fault() didn't resolve within 5s");
+    match fault {
+        Some(ViewError::Internal(msg)) => {
+            assert!(
+                !msg.is_empty(),
+                "internal fault should carry a diagnostic string",
+            );
+        }
+        other => panic!("expected fault() == Some(Internal(_)), got {other:?}"),
+    }
+
+    // (c) patch_rx should now return None — the actor drops patch_tx
+    // AFTER publishing the fault, so a caller draining the stream
+    // sees end-of-stream once fault() has resolved.
+    let next = tokio::time::timeout(Duration::from_secs(2), patches.recv())
+        .await
+        .expect("patch_rx.recv() didn't resolve within 2s");
+    assert!(
+        next.is_none(),
+        "expected patch stream to be closed after fault, got {next:?}",
+    );
+
+    // (d) The audit sink should have recorded at least one
+    // PatchStreamFaulted event. Two records are legitimate — the
+    // PatchConsumer notices "receiver dropped" on the send side and
+    // the actor's post-run cleanup synthesises an "internal" record
+    // from the wasmtime error. Assert on presence, not count, so the
+    // test doesn't flake on which side observed the fault first.
+    let events = sink.take();
+    let faulted_count = events
+        .iter()
+        .filter(|e| matches!(e, AuditEvent::PatchStreamFaulted { .. }))
+        .count();
+    assert!(
+        faulted_count >= 1,
+        "expected at least one PatchStreamFaulted event in {events:?}",
+    );
 }
