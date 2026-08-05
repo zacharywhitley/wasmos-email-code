@@ -188,3 +188,10 @@ example-continuity-browser: build-continuity-restore-wasm
 # chromium` once.
 test-browser: build-counter build-terminal build-datatable build-continuity-restore-wasm
     cd tests/browser && pnpm test
+
+# Enforce D-007's "adapter packages document their fit tier" clause.
+# Any packages/<name>/ whose package.json describes it as an adapter
+# must declare a Tier in its README.md. Wired into CI at
+# .github/workflows/adapter-tier-check.yml.
+check-adapter-tiers:
+    bash scripts/check-adapter-tiers.sh

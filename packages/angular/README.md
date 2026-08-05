@@ -4,7 +4,7 @@ Angular adapter for WasmOS. Peer to `@wasmos/react`, `@wasmos/vue`, `@wasmos/sve
 
 ## Fit tier
 
-**Tier 1 — Clean fit** (per [D-007](../../docs/decisions.md#d-007--framework-adapter-fit-tiers-clean--partial--shim)).
+**Tier 1 — Clean fit** (per [D-007](../../docs/decisions.md#d-007--framework-adapter-fit-tiers-clean--contested--shim)).
 
 Angular Signals map 1:1 onto `Projection<T>`; the adapter is thin. `DomPatcher` owns the mount subtree without contention from Angular's template compiler — templates elsewhere in the component tree are unaffected.
 
