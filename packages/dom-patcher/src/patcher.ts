@@ -41,6 +41,7 @@ import {
   BuildError,
   type BuiltSubtree,
 } from "./build.js";
+import { hydrateWalk, type HydrateNodeExpectation } from "./hydrate.js";
 import {
   ALLOWED_STATE_MARKERS,
   checkOpSecurity,
@@ -178,9 +179,22 @@ const CANCEL_RAF: (id: number) => void = (() => {
   };
 })();
 
+export interface HydrateViewMeta {
+  /** view-id (matches `ViewMetadata.id` / `ResumeDescriptor.view.id`). */
+  view: string;
+  /** version the pre-rendered HTML corresponds to (bigint). */
+  version: bigint;
+}
+
+export type HydrateError =
+  | { ok: false; kind: "missing-node"; nodeId: string; message: string }
+  | { ok: false; kind: "unmatched-comment"; nodeId?: string; message: string }
+  | { ok: false; kind: "duplicate-id"; nodeId: string; message: string }
+  | { ok: false; kind: "shape"; message: string };
+
 export class DomPatcher {
   readonly #root: HTMLElement;
-  readonly #cache: NodeCache = new NodeCache();
+  readonly #cache: NodeCache;
   readonly #onAudit: (event: PatcherAuditEvent) => void;
   readonly #view: string;
   readonly #stateMarkers: ReadonlySet<string>;
@@ -193,14 +207,15 @@ export class DomPatcher {
 
   private constructor(
     root: HTMLElement,
-    snapshot: ViewSnapshot,
+    seed: { view: string; version: bigint; cache?: NodeCache },
     options: MountOptions,
   ) {
     this.#root = root;
+    this.#cache = seed.cache ?? new NodeCache();
     this.#onAudit = options.onAudit ?? (() => {});
-    this.#view = snapshot.view;
-    this.#committedVersion = snapshot.version;
-    this.#queuedVersion = snapshot.version;
+    this.#view = seed.view;
+    this.#committedVersion = seed.version;
+    this.#queuedVersion = seed.version;
     this.#stateMarkers = mergeStateMarkers(options.additionalStateMarkers);
   }
 
@@ -215,7 +230,11 @@ export class DomPatcher {
     if (invariantErr !== null) {
       throw new Error(`DomPatcher.mount: ${invariantErr.message}`);
     }
-    const patcher = new DomPatcher(root, snapshot, options);
+    const patcher = new DomPatcher(
+      root,
+      { view: snapshot.view, version: snapshot.version },
+      options,
+    );
     let built: BuiltSubtree;
     try {
       built = buildSubtree(snapshot.tree);
@@ -229,6 +248,46 @@ export class DomPatcher {
       kind: "mounted",
       view: snapshot.view,
       version: snapshot.version,
+    });
+    return patcher;
+  }
+
+  /// D-008: adopt an existing SSR'd subtree.
+  ///
+  /// Walks `root`, rebuilds NodeCache from `data-wnid` attributes on
+  /// elements and `<!--wnid:X-->…<!--/wnid:X-->` comment brackets on
+  /// text nodes. Seeds committed/queuedVersion from `viewMeta`.
+  /// Does NOT call `replaceChildren` — the whole point is to reuse
+  /// the DOM the server already painted.
+  ///
+  /// `nodeIdMap` is the descriptor's `nodes: NodeIdEntry[]` list. The
+  /// walker uses it to verify every expected id was found; a
+  /// mismatch fails hydration loudly rather than silently proceeding
+  /// against a divergent DOM.
+  ///
+  /// Returns either the patcher (success) or a `HydrateError`
+  /// discriminated union (failure). Success paths audit `mounted`
+  /// with the seeded version.
+  static hydrate(
+    root: HTMLElement,
+    viewMeta: HydrateViewMeta,
+    nodeIdMap: readonly HydrateNodeExpectation[],
+    options: MountOptions = {},
+  ): DomPatcher | HydrateError {
+    const walked = hydrateWalk(root, [...nodeIdMap]);
+    if (!walked.ok) {
+      // Types line up — hydrateWalk uses the same error shape.
+      return walked as HydrateError;
+    }
+    const patcher = new DomPatcher(
+      root,
+      { view: viewMeta.view, version: viewMeta.version, cache: walked.cache },
+      options,
+    );
+    patcher.#onAudit({
+      kind: "mounted",
+      view: viewMeta.view,
+      version: viewMeta.version,
     });
     return patcher;
   }
