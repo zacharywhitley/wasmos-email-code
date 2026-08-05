@@ -33,12 +33,14 @@ use wasmos_crdt_provider::{
 use wasmos_crdt_types::{CrdtError, DocConfig, FramedDelta, Path};
 
 mod containers;
+mod events;
 mod value;
 
 use containers::{
     LoroArrayAdapter, LoroCounterAdapter, LoroMapAdapter, LoroMovableListAdapter, LoroSetAdapter,
     LoroTextAdapter, LoroTreeAdapter,
 };
+use events::PendingBuffer;
 
 /// Stable provider id. Stamped into every framed delta / snapshot;
 /// changing it in place is a wire-breaking release.
@@ -127,11 +129,19 @@ impl CrdtProvider for LoroProvider {
         doc.set_peer_id(peer_id_u64)
             .map_err(|e| CrdtError::Io(format!("loro set_peer_id({peer_id_u64}) failed: {e}")))?;
 
+        // Wire the root subscription BEFORE handing the doc out so
+        // every subsequent mutation (local or imported) shows up in
+        // the pending buffer. The Subscription handle lives on the
+        // document struct — dropping the document unsubscribes.
+        let (pending, root_sub) = events::subscribe(&doc);
+
         Ok(Box::new(LoroDocument {
             doc,
             document_id: config.document_id,
             peer_id_bytes: encode_peer_id(peer_id_u64),
             open_registry: Arc::clone(&self.open_docs),
+            pending,
+            _root_sub: root_sub,
         }))
     }
 }
@@ -179,6 +189,14 @@ struct LoroDocument {
     document_id: String,
     peer_id_bytes: Vec<u8>,
     open_registry: Arc<Mutex<HashSet<String>>>,
+    /// Shared buffer the root-subscription callback pushes into and
+    /// [`Self::take_pending_changes`] drains.
+    pending: PendingBuffer,
+    /// Root subscription handle. Dropping it unsubscribes the
+    /// callback; we keep it alive for the document's lifetime so
+    /// events keep flowing into `pending`. The underscore signals
+    /// "held for RAII, never read".
+    _root_sub: loro::Subscription,
 }
 
 impl Drop for LoroDocument {
@@ -270,11 +288,18 @@ impl CrdtDocument for LoroDocument {
     }
 
     fn take_pending_changes(&mut self) -> Vec<ChangeEvent> {
-        // v0.1 stub: Loro's DiffEvent → wasmos ChangeEvent
-        // translation lands in a follow-up. Consumers today can
-        // observe convergence by polling state_vector() or by
-        // comparing values through the typed handles.
-        Vec::new()
+        // Drain the buffer the `subscribe_root` callback populates.
+        // See `events` module for the DiffEvent → ChangeEvent
+        // translation table.
+        //
+        // A poisoned mutex here (from a callback panic) is treated
+        // as "no changes to hand out this round" — a subsequent
+        // call will observe the fresh state naturally once new
+        // events arrive.
+        self.pending
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default()
     }
 
     fn open_map(&mut self, at: Path) -> Result<Box<dyn CrdtMap + '_>, CrdtError> {

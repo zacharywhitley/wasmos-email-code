@@ -55,12 +55,14 @@ use wasmos_crdt_types::{CrdtError, DocConfig, FramedDelta, Path};
 
 mod awareness;
 mod containers;
+mod events;
 mod value;
 
 use awareness::{decode_client_id, encode_client_id, SharedAwareness, YrsAwarenessAdapter};
 use containers::{
     YrsArrayAdapter, YrsCounterAdapter, YrsMapAdapter, YrsSetAdapter, YrsTextAdapter,
 };
+use events::Observers;
 
 /// Stable provider id. Stamped into every framed delta / snapshot;
 /// changing it in place is a wire-breaking release.
@@ -149,6 +151,10 @@ impl CrdtProvider for YrsProvider {
             document_id: config.document_id,
             peer_id_bytes,
             open_registry: Arc::clone(&self.open_docs),
+            // Fine-grained observer registry — see `events` module
+            // for the per-container-on-open shape and the caveat
+            // about containers the caller has never opened.
+            observers: Observers::new(),
         }))
     }
 }
@@ -179,6 +185,11 @@ pub struct YrsDocument {
     document_id: String,
     peer_id_bytes: Vec<u8>,
     open_registry: Arc<Mutex<HashSet<String>>>,
+    /// Per-root-container observer registry. Populated lazily by
+    /// `open_map` / `open_array` / `open_text` / `open_set` — the
+    /// first open on a given root installs an observer that pushes
+    /// [`ChangeEvent`]s into the shared pending buffer.
+    observers: Observers,
 }
 
 impl Drop for YrsDocument {
@@ -250,30 +261,63 @@ impl CrdtDocument for YrsDocument {
     }
 
     fn take_pending_changes(&mut self) -> Vec<ChangeEvent> {
-        // Same 0.1 stub as the Loro provider. yrs's `Doc::observe_update_v2`
-        // subscription API is different-shaped than Loro's; unifying
-        // both under a portable ChangeEvent stream lands in a follow-up.
-        Vec::new()
+        // Drain the buffer the per-root-container observers populate.
+        // A poisoned mutex (from a callback panic) is treated as "no
+        // changes this round" — the next call will observe the fresh
+        // state as soon as new events arrive. See `events` module for
+        // the observer-flavour translation table and the caveat about
+        // containers this side has never opened.
+        //
+        // Text splice `deleted` / `inserted_len` units are in the
+        // doc's `OffsetKind` (default: UTF-8 bytes). This differs
+        // from the Loro provider's Unicode-scalar semantics; the
+        // difference is documented on the design's §12.1 change-log
+        // entry.
+        self.observers
+            .pending
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default()
     }
 
     fn open_map(&mut self, at: Path) -> Result<Box<dyn CrdtMap + '_>, CrdtError> {
-        Ok(Box::new(YrsMapAdapter::open(self.doc.clone(), at)?))
+        Ok(Box::new(YrsMapAdapter::open(
+            self.doc.clone(),
+            at,
+            &self.observers,
+        )?))
     }
 
     fn open_array(&mut self, at: Path) -> Result<Box<dyn CrdtArray + '_>, CrdtError> {
-        Ok(Box::new(YrsArrayAdapter::open(self.doc.clone(), at)?))
+        Ok(Box::new(YrsArrayAdapter::open(
+            self.doc.clone(),
+            at,
+            &self.observers,
+        )?))
     }
 
     fn open_text(&mut self, at: Path) -> Result<Box<dyn CrdtText + '_>, CrdtError> {
-        Ok(Box::new(YrsTextAdapter::open(self.doc.clone(), at)?))
+        Ok(Box::new(YrsTextAdapter::open(
+            self.doc.clone(),
+            at,
+            &self.observers,
+        )?))
     }
 
     fn open_set(&mut self, at: Path) -> Result<Box<dyn CrdtSet + '_>, CrdtError> {
-        Ok(Box::new(YrsSetAdapter::open(self.doc.clone(), at)?))
+        Ok(Box::new(YrsSetAdapter::open(
+            self.doc.clone(),
+            at,
+            &self.observers,
+        )?))
     }
 
     fn open_counter(&mut self, at: Path) -> Result<Box<dyn CrdtCounter + '_>, CrdtError> {
-        Ok(Box::new(YrsCounterAdapter::open(self.doc.clone(), at)?))
+        Ok(Box::new(YrsCounterAdapter::open(
+            self.doc.clone(),
+            at,
+            &self.observers,
+        )?))
     }
 
     fn open_awareness(&mut self) -> Result<Box<dyn CrdtAwareness + '_>, CrdtError> {

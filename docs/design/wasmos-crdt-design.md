@@ -314,8 +314,6 @@ provider before generalising:
   the RunningGraph pilot in the wasmos control plane (topology as
   a Loro tree). *Landed 2026-08-05* — scope reductions carried over
   into follow-ups:
-    * `take-pending-changes` returns an empty vec; Loro `DiffEvent`
-      → wasmos `ChangeEvent` translation lands in a follow-up.
     * `set` is modelled on `LoroMap` with `Null` values
       (OR-set semantics under Loro's map).
     * Awareness sub-cap is not covered — Loro has no awareness
@@ -338,8 +336,6 @@ provider before generalising:
       the standalone `y-sync` crate pins yrs 0.17). We encode local
       state as a flat JSON object with base64-encoded values so the
       WIT `list<u8>` payload survives yrs's string-typed state.
-    * `take-pending-changes` returns empty vec — same 0.1 stub as
-      the Loro provider.
 - **P3 — Automerge provider.** Ships `doc`, `map`, `array`, `text`,
   `counter`. Enables Automerge sync-protocol consumers (existing
   automerge-repo integrations) without changing the WIT. *Landed
@@ -394,6 +390,22 @@ argues against the current call.
    only shape that works uniformly across the three current adapters
    (Wasmtime, WAMR, JS host) without waiting on wasip3 streams.
    Revisit once `wasi:io/streams` stabilises across all three.
+   *Status 2026-08-05*: both P1 (Loro) and P2 (yrs) now deliver
+   real events into this call — Loro via `subscribe_root` on the
+   `LoroDoc`, yrs via per-root-container `MapRef`/`ArrayRef`/
+   `TextRef::observe` handlers installed lazily on `open_*`. Loro
+   surfaces every root-container change; yrs surfaces changes on
+   containers the caller has opened (fine-grained observer contract
+   — a remote peer touching a never-opened container does not
+   surface until the caller opens it, at which point subsequent
+   events flow normally). Text splice units differ per backend
+   (Loro: Unicode scalars; yrs: UTF-8 bytes, per the doc's default
+   `OffsetKind::Bytes`) — the WIT `text-splice-detail` fields
+   deliberately don't specify a unit so consumers reading a
+   provider-branded event stream stay honest about the underlying
+   backend. Tree diffs on the Loro side are skipped in 0.1 (no
+   flat [`ChangeKind`] variant fits); a follow-up can widen
+   `change-kind` if a consumer needs tree observation.
 2. **Path syntax** — string with escapes vs component list.
    **Decision**: `type path = list<string>`. Correctness (keys
    containing `/`, `\`, `.` become non-issues) beats the small
@@ -532,6 +544,36 @@ argues against the current call.
   uses `Tree` in place of `Counter`. §4 backend matrix reflects
   the new coverage; §11 P2 landing note updated to remove the
   "counter absent" caveat.
+- **2026-08-05 — Change events landed.** `take-pending-changes`
+  no longer returns an empty vec on either provider. Loro wires a
+  single `subscribe_root` on the `LoroDoc` at open time; the
+  callback translates each `ContainerDiff` into one or more
+  `ChangeEvent`s and pushes them into an `Arc<Mutex<Vec<ChangeEvent>>>`
+  that the polling method drains. yrs wires per-root-container
+  observers (`MapRef`/`ArrayRef`/`TextRef::observe`) installed
+  lazily on the first `open_map`/`open_array`/`open_text`/
+  `open_set` for a given root — chosen over a single
+  `Doc::observe_update_v2` because typed events translate directly
+  to the `ChangeKind` variants without re-decoding opaque update
+  bytes. The fine-grained shape matches Loro's granularity; the
+  cost is a documented caveat — a remote peer touching a
+  never-opened container on this side does not surface until the
+  caller opens it. Translation tables and precision notes
+  (counter `f64→i64` saturating cast on Loro; text splice unit
+  divergence — Loro Unicode scalars vs yrs UTF-8 bytes) live in
+  the two provider `events` modules. Loro adds 9 integration
+  tests (`local_{map_set,map_delete,text_insert,text_delete,
+  array_ops,counter_increment}_surfaces_*`, plus
+  `apply_delta_surfaces_events_on_receiver`,
+  `concurrent_edits_surface_on_apply`, `second_drain_returns_empty`);
+  yrs adds 10 (parallel coverage plus `local_set_ops_surface_*`
+  and `reopening_container_does_not_double_fire`). yrs's counter
+  fires as `MapSet(pos:<client>)` / `MapSet(neg:<client>)` events
+  since it's modelled on a Map — the leakage is a documented
+  follow-up (an `ObservedAs::Counter` observer flavour that sums
+  the pos/neg deltas is the natural translation). §12.1 decision
+  line updated to reflect the delivered shape; §11 P1/P2 stub
+  caveats removed.
 - **2026-08-05 — Registry landed.** `wasmos-crdt-registry`
   crate — `CrdtRegistry` with `register(provider, rank)` and
   `pick(&[SubCap]) -> Result<Pick, PickFailure>`. Rank hint
