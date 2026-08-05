@@ -19,7 +19,7 @@
 //! the store-path env var), and the exported provider trait delegates
 //! fully to `ChronosProcedureProvider`.
 //!
-//! Two of the three follow-ups the shape-baseline landing (`e09bf88`)
+//! All three follow-ups the shape-baseline landing (`e09bf88`)
 //! documented as deferred are wired here:
 //!
 //! - **Persistence.** [`WitSqliteStore`] replaces `InMemoryStore`.
@@ -36,18 +36,24 @@
 //!   (create-job / update-job / delete-job / revocation-triggered-
 //!   blocking) into the secure-log substrate per ADR-0015
 //!   §Consequences.
+//! - **Capability enforcement.** [`WitCapabilityChecker`] wraps the
+//!   imported `wasmos:host/capability-authority.check(...)` (ADR-
+//!   0021). Every `Component::invoke` looks up the target
+//!   procedure's `required_capability` and, when set, calls
+//!   `check(cap, [])` against the ambient principal the host tracks
+//!   per invocation. On `Deny` the guest short-circuits to
+//!   `procedure-error::unauthorized` before any Chronos state
+//!   mutates — same fail-closed posture the native dispatcher's
+//!   [`CapabilityChecker`] gate enforces on the driver path, only
+//!   moved to the guest's export boundary because this cdylib does
+//!   not run `install_all`'s driver (see §"What this guest does
+//!   NOT run" below). Constraints are empty in v0.1 — an unscoped
+//!   grant covering the capability suffices; tenant-scoped grants
+//!   (per ADR-0011 §Tenant-constraint convention) become effective
+//!   once the guest starts extracting tenant from procedure
+//!   arguments in a follow-up.
 //!
-//! The third — `CapabilityChecker` reaching through
-//! `wasmos:host/capability-authority` for dispatch-time enforcement
-//! — remains deferred. The WIT interface that landing depends on
-//! (ADR-0021's `wasmos:host/capability-authority.check(...)`) was
-//! unwound in `38175cd` alongside the wasmos-secure-log-admin
-//! removal; there is no upstream WIT to vendor for it today. When
-//! ADR-0021 re-lands (or an equivalent guest-facing check surface
-//! ships), a `WitCapabilityChecker` slots into `install_all`'s
-//! `checker` option and calls through to it. Until then every
-//! dispatch passes the (missing) gate — same posture as the
-//! shape-baseline landing.
+//! [`CapabilityChecker`]: wasmos_chronos::dispatcher::CapabilityChecker
 //!
 //! [`WitSqliteStore`]: wasmos_chronos::store_sqlite_wit::WitSqliteStore
 //!
@@ -80,6 +86,7 @@
 // Wasm-only glue — wit-bindgen expansion and the guest impl.
 #[cfg(target_family = "wasm")]
 mod component {
+    use std::collections::HashMap;
     use std::sync::{Arc, OnceLock};
 
     use wasmos_audit::{
@@ -152,6 +159,16 @@ mod component {
     use wasmos::audit::audit::{append as wit_audit_append, Event as WitAuditEvent};
     use wasmos::audit::types::{Field as WitAuditField, Outcome as WitAuditOutcome};
 
+    // Imported capability-authority surface (ADR-0021). One
+    // `check(capability, constraints) -> decision` call per gated
+    // procedure invocation; principal is ambient (from the host's
+    // `wasmos:host/invocation-context.current()` — the guest does
+    // NOT supply it). See [`WitCapabilityChecker::check_dispatch`]
+    // for the call site and the deny-→-unauthorized bridge.
+    use wasmos::host::capability_authority::{
+        check as wit_capability_check, Decision as WitCapDecision,
+    };
+
     /// Env var the guest reads at first-invoke to pick the SQLite
     /// database `WitSqliteStore` opens. Producers set this on the
     /// component instance's environment before invoking any exported
@@ -210,6 +227,68 @@ mod component {
         fn record(&self, event: NativeAuditEvent) -> NativeAuditId {
             wit_audit_append(&native_audit_event_to_wit(event))
         }
+    }
+
+    /// Guest-side wrapper around
+    /// `wasmos:host/capability-authority.check` (ADR-0021). Each call
+    /// runs against the ambient principal the host tracks per
+    /// invocation — the guest never supplies principal identity, so
+    /// there is nothing here for a guest to lie about.
+    ///
+    /// Not currently registered with a native `install_all` (the
+    /// guest does not run the Chronos driver — see the module-level
+    /// docs). It is invoked directly at [`Component::invoke`]'s
+    /// export boundary; kept as a distinct type so the same wrapper
+    /// slots into `install_all`'s `checker` option verbatim once /
+    /// if a wasm-guest-hosted driver ships.
+    ///
+    /// Zero-sized — Send + Sync + Debug fall out for free.
+    #[derive(Debug, Default)]
+    struct WitCapabilityChecker;
+
+    impl WitCapabilityChecker {
+        /// Run one check against the imported host authority.
+        /// Returns `Ok(())` on `Permit` (grant-id discarded — the
+        /// guest doesn't publish it) and `Err(reason)` on `Deny` with
+        /// the operator-diagnostic reason string forwarded verbatim.
+        ///
+        /// v0.1 passes no constraints. Tenant-scoped grants (ADR-
+        /// 0011 §Tenant-constraint convention) require extracting
+        /// tenant from procedure arguments; deferred to a follow-up.
+        fn check(&self, capability: &str) -> Result<(), String> {
+            match wit_capability_check(capability, &[]) {
+                WitCapDecision::Permit(_grant_id) => Ok(()),
+                WitCapDecision::Deny(reason) => Err(reason),
+            }
+        }
+    }
+
+    /// Map of procedure name → `required_capability` populated once
+    /// per wasm instance from [`provider`]`().procedures()`. Keyed
+    /// by the fully-qualified `schema.name` form the SQL CALL path
+    /// uses so the `Component::invoke` lookup is one hash-probe per
+    /// call rather than a linear rebuild of the procedure list.
+    ///
+    /// A procedure whose `required_capability` is the empty string
+    /// (workflow scaffold, no-auth introspection — the sql-types
+    /// convention for "no gate") is absent from the map, so the
+    /// caller short-circuits without invoking the host authority.
+    static REQUIRED_CAPABILITIES: OnceLock<HashMap<String, String>> = OnceLock::new();
+
+    fn required_capabilities() -> &'static HashMap<String, String> {
+        REQUIRED_CAPABILITIES.get_or_init(|| {
+            provider()
+                .procedures()
+                .into_iter()
+                .filter_map(|p| {
+                    if p.required_capability.is_empty() {
+                        return None;
+                    }
+                    let key = format!("{}.{}", p.schema_name, p.procedure_name);
+                    Some((key, p.required_capability))
+                })
+                .collect()
+        })
     }
 
     /// One-time initialized provider. Static so every exported
@@ -287,6 +366,21 @@ mod component {
             arguments: Vec<WitValue>,
             context: WitInvocationContext,
         ) -> Result<WitProcedureResult, WitProcedureError> {
+            // ADR-0021 dispatch-time enforcement: procedures that
+            // publish a `required_capability` gate on one host-side
+            // `check(...)` against the ambient principal before any
+            // Chronos state mutates. A deny short-circuits to
+            // `Unauthorized`; the operator-diagnostic reason is
+            // discarded here (do NOT surface — it can leak policy
+            // shape per the WIT contract) and reaches operator logs
+            // only via whatever secure-log substrate the composed
+            // graph wires in.
+            if let Some(cap) = required_capabilities().get(&procedure) {
+                if WitCapabilityChecker.check(cap).is_err() {
+                    return Err(WitProcedureError::Unauthorized);
+                }
+            }
+
             // Convert WIT values → native `Value`s. Both variants
             // mirror `wasmos:relational-projection/types.value` field-
             // for-field, so the mapping is a straight `match` — no
