@@ -1,0 +1,74 @@
+# wasmos-secure-log-admin — wasm-component satisfying the
+# `wasmos:secure-log@0.1.0/admin-provider` world (ADR-0020).
+#
+# Own workspace root — the top-level `wasmos-runtime` workspace's
+# `members = ["crates/*"]` glob would otherwise pick this crate up and
+# every `cargo build --workspace` walk would try to compile a
+# `wasm32-wasip2`-only cdylib. The `[workspace]` block below plus the
+# matching `exclude` entry in the top-level Cargo.toml keep the two
+# builds fully independent — same isolation pattern as
+# `crates/wasmos-audit-provider/` (write path) and
+# `tests/e2e-wasm32/guest/` (guest smoke).
+#
+# This crate is the *shape baseline* landing for the ADR-0020
+# admin-provider world. It ships zero policy layer — every operation is
+# a direct pass-through to the imported
+# `secure-log:log/{log, encoder, checkpoint}` substrate. See
+# `src/lib.rs` for the extended trust-posture rationale; the point of
+# landing the provider today is:
+#
+#   1. composition itself is a supply-chain boundary — a downstream
+#      that reaches the substrate via this composed `.wasm` has one
+#      wasm-sandbox seam between the operator surface and the sqlite
+#      file the raw Rust API would touch directly;
+#   2. the future policy layer (proposed ADR-0021 for a
+#      `wasmos:host/capability-authority` sibling interface) has a
+#      fixed target to slot into — the WIT surface is pinned, the
+#      substrate mapping is pinned, and the code path this crate
+#      materializes is the exact seam the policy check would sit at.
+[workspace]
+
+[package]
+name = "wasmos-secure-log-admin"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = """
+wasmos:secure-log@0.1.0/admin-provider WIT world satisfied as a
+wasm32-wasip2 cdylib. Imports secure-log:log/{log,encoder,checkpoint},
+exports wasmos:secure-log/{types,control}. Every one of the 14
+`control` operations is a direct pass-through to the substrate —
+tenant-scoping and grant-enforcement come later (proposed ADR-0021).
+Functionally equivalent to wasmosctl's native backend today, but via
+the composed-wasm sandbox path.
+"""
+
+[lib]
+# `cdylib` so `cargo build --target wasm32-wasip2 --release` emits a
+# WASI Preview 2 component that `wac plug` / `wac compose` can compose
+# against a `secure-log:log/*` substrate component. Same shape
+# `crates/wasmos-audit-provider/` uses.
+crate-type = ["cdylib"]
+
+[dependencies]
+# wit-bindgen 0.44 matches every other guest in the workspace
+# (crates/wasmos-audit-provider, tests/e2e-wasm32/guest,
+# tests/e2e-audit-wasm/guest, sqlink/sqlite-wasm/sqlite-lib) so the
+# emitted component-type custom sections stay ABI-compatible under
+# `wac plug` / `wac compose`.
+wit-bindgen    = { version = "0.44", features = ["macros"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[profile.release]
+# Same shape as `crates/wasmos-audit-provider/`. Small cdylib with LTO
+# + a single codegen unit; `panic = "abort"` matches wasi-preview2's
+# trap-on-panic posture (a panic here traps the composed instance,
+# which the host surfaces as an `Invoke` error).
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
