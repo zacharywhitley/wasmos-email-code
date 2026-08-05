@@ -239,6 +239,40 @@ between provider wire formats (Loro ↔ Automerge, at least in
 principle) but no backend supports this today, and modelling it
 prematurely constrains the mainline interface.
 
+### 7.1 Root-container identity
+
+Root-container identity is not uniform across backends and consumers
+need to know which shape they are getting.
+
+Loro and yrs address root containers by name globally:
+`get_map("nodes")` on two independent peers yields the same
+container-id — the name IS the identity, no coordination needed.
+Automerge does not work this way. `open_map(["nodes"])` materialises
+`ROOT["nodes"]` as its own op, so two peers that each call it before
+syncing concurrently create two different maps at that slot; on merge
+one loses. The name is a slot key, not an identity. This is inherent
+to Automerge's op-log model — the provider cannot paper over it
+without wrapping every root container in a synthetic identity layer,
+which would leak into the wire format and break Automerge tooling
+that reads the same document directly.
+
+The **canonical bootstrap pattern** for wasmos consumers matches the
+one continuity-substrate consumers already use for freeze/restore
+initialisation: one peer is designated the seeder, creates the
+initial document shape (planting zero-value contents into each root
+container as needed), and other peers sync in from that seeder before
+making local edits. On Loro/yrs the pattern is redundant but harmless;
+on Automerge it is load-bearing. Consumers who skip it get
+concurrent-bootstrap divergence on Automerge (one side's container
+plus its early writes lose on merge) and just-works semantics on
+Loro/yrs.
+
+A follow-up could push this into the resolver: a
+`DocConfig::bootstrap: bool` flag that providers where the distinction
+matters (currently: Automerge) surface as a warning when the picked
+provider needs single-writer bootstrap and the caller has not
+committed to it. Not shipping in 0.1; noted for a future ADR.
+
 ## 8. Capability grammar (ADR-0012)
 
 Each sub-interface is a grantable cap. Manifest fragments look like:
@@ -373,6 +407,14 @@ provider before generalising:
       `path=["nodes"]` maps to `ROOT["nodes"]` as a Map/List/
       Text object or, for counters, a `ScalarValue::Counter`
       slot planted at open time.
+    * Root-container identity behaves differently under Automerge
+      than under Loro/yrs — `open_map(["nodes"])` on two peers
+      before they sync creates two divergent containers rather
+      than converging on one. Documented in §7.1; wasmos consumers
+      should follow the single-writer bootstrap pattern to avoid
+      it. The `two_peer_sync.rs` integration tests seed on one
+      peer and sync before the first concurrent write for exactly
+      this reason.
 - **P4 — rust-crdt primitives provider.** Ships `counter`, `set`
   only. Justification: some workloads want a simple LWW / OR-set
   and shouldn't pay a document-model tax. Optional; may never ship
