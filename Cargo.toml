@@ -5,6 +5,7 @@ members = [
     "crates/wasmos-crdt-provider",
     "crates/wasmos-crdt-loro-provider",
     "crates/wasmos-crdt-yrs-provider",
+    "crates/wasmos-crdt-automerge-provider",
     "crates/wasmos-crdt-registry",
 ]
 

@@ -342,9 +342,43 @@ provider before generalising:
       WIT `list<u8>` payload survives yrs's string-typed state.
     * `take-pending-changes` returns empty vec — same 0.1 stub as
       the Loro provider.
-- **P3 — Automerge provider.** Ships `doc`, `map`, `list`, `text`,
+- **P3 — Automerge provider.** Ships `doc`, `map`, `array`, `text`,
   `counter`. Enables Automerge sync-protocol consumers (existing
-  automerge-repo integrations) without changing the WIT.
+  automerge-repo integrations) without changing the WIT. *Landed
+  2026-08-05* — scope calls carried over:
+    * Wire form uses Automerge's own `save()` / `save_after(heads)`
+      / `load_incremental()` shape rather than the interactive
+      `sync::SyncState` protocol — a single request/response
+      matches the WIT `apply-delta` / `export-delta-since`
+      surface without leaking bidirectional-negotiation state
+      into the trait. Consumers that need the sync-message
+      protocol can still layer it over the framed byte channel.
+    * `state_vector()` is a plain concatenation of 32-byte
+      `ChangeHash` values, framed under the crate-wide
+      `WMCRDT01` magic like every other provider. No per-entry
+      length prefix is needed because hashes are fixed-size.
+    * Peer identity is `ActorId.to_bytes()` verbatim (the WIT
+      `list<u8>`). Non-zero bytes required; an empty peer-id is
+      rejected. Default-minted actors are 16 bytes to stay
+      inline in Automerge's `TinyVec<[u8; 16]>`.
+    * Counter is the headline sub-cap here — Automerge's
+      counter is integer-native (`i64`), so wasmos consumers
+      needing exact large-integer counts (2^60 test in the
+      unit suite) should resolve against this provider over
+      Loro's `f64`-based one.
+    * `set`, `tree`, `movable-list`, `awareness` **not**
+      covered — Automerge has no native set/tree/movable-list
+      CRDT and no awareness protocol; the map-based set
+      encoding used by Loro/yrs would need a shared spec
+      before it could be exposed here without provider-specific
+      caveats, and that is deferred.
+    * `take-pending-changes` returns empty vec — same 0.1 stub
+      as the Loro / yrs providers.
+    * Path handling is root-slot only (v0.1); Automerge stores
+      root-level containers as properties of the `ROOT` map, so
+      `path=["nodes"]` maps to `ROOT["nodes"]` as a Map/List/
+      Text object or, for counters, a `ScalarValue::Counter`
+      slot planted at open time.
 - **P4 — rust-crdt primitives provider.** Ships `counter`, `set`
   only. Justification: some workloads want a simple LWW / OR-set
   and shouldn't pay a document-model tax. Optional; may never ship
@@ -439,6 +473,24 @@ argues against the current call.
   delta rejection verified against synthetic `loro`-framed input
   — the two providers' framing is uniform even though their wire
   formats are incompatible.
+- **2026-08-05 — P3 landed.** Automerge provider
+  (`wasmos-crdt-automerge-provider`) covers doc + map + array +
+  text + counter. Third exercise of the resolver's "not every
+  sub-cap is covered" path — set / tree / movable-list /
+  awareness are deliberately absent. Six integration tests
+  parallel Loro's plus a counter-concurrent-increments
+  convergence test that exercises Automerge's integer-native
+  counter (the sub-cap where this provider outperforms Loro's
+  `f64`-based one). Framing uses the `save()` /
+  `save_after(heads)` / `load_incremental()` wire shape rather
+  than the interactive sync protocol; state-vector encoding is
+  a plain concatenation of 32-byte `ChangeHash` values framed
+  under the crate-wide `WMCRDT01` magic. Peer identity is
+  `ActorId` bytes verbatim (16-byte default, matching
+  Automerge's inline `TinyVec` layout). Cross-provider delta
+  rejection verified against synthetic `loro`-framed input —
+  three-provider framing is uniform even though the wire
+  formats are pairwise incompatible.
 - **2026-08-05 — Registry landed.** `wasmos-crdt-registry`
   crate — `CrdtRegistry` with `register(provider, rank)` and
   `pick(&[SubCap]) -> Result<Pick, PickFailure>`. Rank hint
