@@ -209,6 +209,19 @@ build-fault-injection-test:
         target/wasm32-unknown-unknown/release/wasmos_fault_injection_test_component.wasm \
         -o target/wasm32-unknown-unknown/release/fault-injection-test.component.wasm
 
+# Build the cancel-test guest wasm component — a yield-point-heavy
+# `slow-tick` projection used by the D-009 partial-cancel browser
+# spec. Same recipe shape as build-fault-injection-test.
+build-cancel-test:
+    cargo build -p wasmos-cancel-test-component --target wasm32-unknown-unknown --release
+    @command -v wasm-tools >/dev/null 2>&1 || { \
+        echo "error: wasm-tools not on PATH; install from https://github.com/bytecodealliance/wasm-tools" >&2; \
+        exit 1; \
+    }
+    wasm-tools component new \
+        target/wasm32-unknown-unknown/release/wasmos_cancel_test_component.wasm \
+        -o target/wasm32-unknown-unknown/release/cancel-test.component.wasm
+
 # Build the SSR render-cli binary — the subprocess @wasmos/ssr's
 # supervisor spawns.
 build-ssr-cli:
@@ -244,7 +257,7 @@ example-form-workspace: build-form-workspace
 # artifacts so each spec's dev server has what it needs to serve.
 # First run needs `pnpm --dir tests/browser exec playwright install
 # chromium` once.
-test-browser: build-counter build-terminal build-datatable build-continuity-restore-wasm build-task-list build-ssr-cli build-form-workspace
+test-browser: build-counter build-terminal build-datatable build-continuity-restore-wasm build-task-list build-ssr-cli build-form-workspace build-cancel-test
     cd tests/browser && pnpm test
 
 # Enforce D-007's "adapter packages document their fit tier" clause.

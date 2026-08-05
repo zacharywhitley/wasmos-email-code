@@ -28,6 +28,7 @@ const COUNTER_ELENA_DIR = resolve(HERE, "..", "..", "examples", "counter-elena")
 const COUNTER_MULTI_TAB_DIR = resolve(HERE, "..", "..", "examples", "counter-multi-tab");
 const TASK_LIST_DIR = resolve(HERE, "..", "..", "examples", "task-list");
 const FORM_WORKSPACE_DIR = resolve(HERE, "..", "..", "examples", "form-workspace");
+const CANCEL_TEST_DIR = resolve(HERE, "..", "..", "examples", "cancel-test");
 
 export default defineConfig({
     testDir: HERE,
@@ -160,6 +161,18 @@ export default defineConfig({
             // examples/form-workspace/README.md for the shape.
             command: `pnpm --dir ${FORM_WORKSPACE_DIR} start`,
             url: "http://127.0.0.1:5192",
+            reuseExistingServer: !process.env["CI"],
+            timeout: 120_000,
+            stdout: "pipe",
+            stderr: "pipe",
+        },
+        {
+            // D-009 partial-cancel exercise. Mounts the
+            // cancel-test guest, drives ViewConnection.cancel(key)
+            // against a yield-point slow loop, asserts the SDK's
+            // client-side short-circuit fires promptly.
+            command: `pnpm --dir ${CANCEL_TEST_DIR} start`,
+            url: "http://127.0.0.1:5193",
             reuseExistingServer: !process.env["CI"],
             timeout: 120_000,
             stdout: "pipe",

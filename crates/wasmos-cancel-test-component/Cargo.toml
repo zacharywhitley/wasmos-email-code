@@ -1,0 +1,16 @@
+[package]
+name = "wasmos-cancel-test-component"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Guest component exercising the D-009 partial-cancel path. Exposes a `slow` projection whose `slow-tick` command yields at every `writer.write(...).await` iteration — enough real yield points that the browser SDK's client-side cancel short-circuit (packages/sdk/src/connection.ts) can be observed racing the guest's own progress."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Same pins as the other guest components (adapter-wasm-cm compatible).
+wit-bindgen    = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }
