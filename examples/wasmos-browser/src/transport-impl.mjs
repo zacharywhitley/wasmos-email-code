@@ -640,9 +640,33 @@ export function hostInstanceExportFunc(instanceHandle, name) {
       resultTags = (t.results || []).map(tagForWasmValType);
     } catch (_) { /* best-effort */ }
   }
+  // Wall-27f fix: under JSPI, wrap the wasm export in
+  // `WebAssembly.promising` so nested `WebAssembly.Suspending` host-
+  // calls (fs-preopen-count, etc. minted via
+  // hostCreateHostFuncSuspending) can suspend to this outer boundary.
+  // Without this, a suspending host-call inside the export's execution
+  // trips "trying to suspend JS frames" because `Module.hostCall` at
+  // line 742 is a plain JS frame — WebAssembly.Suspending's suspend
+  // can only walk back to the nearest WebAssembly.promising boundary,
+  // and if the intermediate JS frame isn't one, suspend fails.
+  //
+  // Callers already handle Promise returns from `rec.callable(...)`
+  // (see Module.hostCall's `if (result && typeof result.then === ...)`
+  // branch), so wrapping in promising is transparent to consumers.
+  let callable = fn;
+  if (typeof WebAssembly.promising === "function") {
+    try {
+      callable = WebAssembly.promising(fn);
+    } catch (_) {
+      // Some wasm signatures may refuse promising (i64 return, v128, ...).
+      // Fall back to the raw fn — wall-27f only bites shapes that reach a
+      // Suspending inner op, and those shapes are all promising-safe.
+      callable = fn;
+    }
+  }
   const funcRec = {
     kind: "core",
-    callable: fn,
+    callable,
     instanceHandle,
     name,
     paramTags,
