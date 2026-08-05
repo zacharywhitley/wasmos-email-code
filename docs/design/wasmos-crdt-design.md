@@ -75,7 +75,7 @@ each of them a viable provider without leaking library-specific shapes.
 | Feature | Loro | yrs | Automerge | rust-crdt (`crdts`) | WIT accommodation |
 |---|:-:|:-:|:-:|:-:|---|
 | Map | ✅ | ✅ | ✅ | ✅ | `interface map` |
-| List / Array | ✅ | ✅ | ✅ | ~ | `interface list` |
+| List / Array | ✅ | ✅ | ✅ | ~ | `interface array` (see §5.2) |
 | Text | ✅ | ✅ | ✅ | ❌ | `interface text` |
 | Counter | ✅ | ~ (Map+op) | ✅ | ✅ | `interface counter` |
 | Set | ~ | ~ | ~ | ✅ (`ORSet`) | `interface set` |
@@ -111,7 +111,9 @@ inspect them; providers version their own encoding.
 Each is an independent WIT interface, granted as its own sub-cap:
 
 - `interface map` — string-keyed map of `value` (see §5.4).
-- `interface list` — insert, delete, get, len, iter.
+- `interface array` — indexed sequence: insert, delete, get, len,
+  iter. (Named `array` rather than `list` because `list<T>` is a
+  reserved WIT built-in type constructor.)
 - `interface text` — insert, delete, splice, `to-string`.
 - `interface counter` — increment, decrement, value.
 - `interface set` — add, remove, contains, iter.
@@ -323,33 +325,44 @@ provider before generalising:
   and shouldn't pay a document-model tax. Optional; may never ship
   if no consumer materialises.
 
-## 12. Open questions
+## 12. Open questions — resolved for 0.1
 
-1. **Change subscription shape.** WIT does not yet have a stable
-   async-stream primitive across all three adapters (Wasmtime, WAMR,
-   JS host). Options: (a) polling API (`take-pending-changes`), (b)
-   `wasi:io/poll`-based readable-stream, (c) capability-provided
-   callback interface. Pilot with (a); revisit once wasip3 streams
-   settle.
-2. **Path syntax.** `/`-separated string is simple but ambiguous when
-   keys contain `/`. Escape (`\/`)? Component-list (`list<string>`)?
-   Leaning toward `list<string>` for correctness, at the cost of a
-   slightly heavier hot path.
-3. **Document identity across restarts.** Should `document-id` be a
-   free-form string (caller's responsibility) or a typed UUIDv5 in
-   a well-known namespace (deterministic across nodes)? Chronos
-   uses UUIDv5 for occurrence-ids; leaning the same way.
-4. **Peer-id lifecycle.** Loro requires a stable numeric peer-id;
-   Yjs uses a client-id; Automerge uses ActorId. Standardise on a
-   `list<u8>` opaque token minted by the provider on first open and
-   round-tripped through continuity restore? This is the current
-   plan; needs validation against each backend's expectations.
-5. **Concurrent open in the same instance.** Should the interface
-   allow two components in the same wasmos instance to open the
-   same `document-id` simultaneously? Loro is fine with this; Yjs
-   assumes one Doc per peer; Automerge is fine. Simplest 0.1
-   answer: one document handle per `(instance, document-id)`;
-   revisit if a concrete use case forces sharing.
+Each question below carries the Draft 1 discussion and the Draft 2
+decision. Reopen with a follow-up ADR entry once P1/P2 experience
+argues against the current call.
+
+1. **Change subscription shape** — Draft 1 weighed polling,
+   `wasi:io/poll`, and callbacks. **Decision**: polling
+   (`take-pending-changes: func() -> list<change-event>`). Rationale:
+   only shape that works uniformly across the three current adapters
+   (Wasmtime, WAMR, JS host) without waiting on wasip3 streams.
+   Revisit once `wasi:io/streams` stabilises across all three.
+2. **Path syntax** — string with escapes vs component list.
+   **Decision**: `type path = list<string>`. Correctness (keys
+   containing `/`, `\`, `.` become non-issues) beats the small
+   per-call encoding cost. Providers translate to their internal
+   handle-lookup shape.
+3. **Document identity across restarts** — free-form string vs
+   UUIDv5 in a well-known namespace. **Decision**: free-form
+   `string` at the WIT layer; the *provider* is free to intern it
+   as a UUIDv5 under a `wasmos:crdt:document` namespace for
+   deterministic hashing, but consumers see a string. Matches the
+   Chronos style of exposing string-typed ids over the wire while
+   generating deterministically inside.
+4. **Peer-id lifecycle** — provider-native peer-id vs shared opaque
+   token. **Decision**: `option<list<u8>>` in `doc-config`. When
+   absent, the provider mints a peer-id on first open and stamps it
+   into the state; continuity restore round-trips the stamped value.
+   Providers document their own peer-id encoding (Loro: 8-byte
+   `u64` LE; Yjs: variable-length client-id; Automerge: ActorId
+   bytes) but the consumer never has to interpret them.
+5. **Concurrent open in the same instance** — one handle per
+   `(instance, document-id)` vs unrestricted. **Decision**: one
+   handle per `(instance, document-id)`. Opening a second time
+   returns `crdt-error::already-open`. This matches Yjs and
+   Automerge's expectations and does not lose functionality
+   under Loro. Revisit if a workload forces multi-handle sharing
+   inside one instance.
 
 ## 13. Alternatives considered
 
@@ -377,3 +390,10 @@ provider before generalising:
 - **2026-08-05 — Draft 1.** Initial write-up. Covers §1–§13.
   Blockers for Draft 2: resolution of §12 (change-subscription
   shape, path syntax, peer-id lifecycle).
+- **2026-08-05 — Draft 2.** Resolved §12.1–§12.5 for 0.1: polling
+  subscription, `list<string>` path, string-typed document-id
+  (provider-side UUIDv5 optional), provider-minted peer-id with
+  continuity round-trip, one handle per (instance, document-id).
+  Also folded the CRDT-list interface rename (`list` collides with
+  the WIT built-in `list<T>`; renamed to `array`) into §5.2 and §4.
+  Ready for P0 (WIT + types + provider trait).
