@@ -69,6 +69,38 @@ world chronos-admin {
 /// bindgen expansion; that path is `ChronosAdminClient` in
 /// `crate::lib` and is deliberately kept as the general-purpose
 /// escape hatch.
+///
+/// # Host-provided non-wasi imports
+///
+/// Two interfaces are host-provided at wasmtime instantiation time
+/// (via `bindgen!` Host trait impls in `provider.rs`) rather than
+/// composed into the graph:
+///
+/// - `wasmos:host/capability-authority@0.1.0` — the guest calls
+///   `check(...)` at the `Component::invoke` boundary for every
+///   procedure with a non-empty `required_capability` (ADR-0021).
+///   The default `ProviderClient` host impl permits everything —
+///   matches the shape-baseline chronos-guest posture and lets the
+///   smoke test drive the guest without stitching a real authority
+///   in. Downstream callers that want real enforcement swap
+///   [`ProviderClient::from_provider_path`] for the `_with_...`
+///   builders that let them supply their own permit / deny policy.
+/// - `wasmos:audit/audit@0.1.0` — the guest calls `append(...)` on
+///   every mutating procedure (ADR-0015 §Consequences). The default
+///   `ProviderClient` host impl accepts every event and returns a
+///   dummy content-addressed id — the read-only `list-jobs` /
+///   `get-job` smoke paths never invoke `append`, so the smoke test
+///   never exercises the audit host impl anyway. Downstream callers
+///   that want real audit persistence compose `wasmos-audit-
+///   provider` + a `secure-log:log` substrate into the graph and use
+///   the `ChronosAdminClient` full-linker path instead of
+///   `ProviderClient`.
+///
+/// Both imports were added by ADR-0016 (audit) + ADR-0021 (capability-
+/// authority) after the initial `chronos-provider-client` world
+/// shipped exports-only.
 world chronos-provider-client {
+    import wasmos:host/capability-authority@0.1.0;
+    import wasmos:audit/audit@0.1.0;
     export wasmos:sql-procedure/provider@1.0.0;
 }

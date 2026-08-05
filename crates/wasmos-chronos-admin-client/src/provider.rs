@@ -47,7 +47,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use wasmtime::component::{Component, Linker, ResourceTable};
+use wasmtime::component::{Component, HasData, Linker, ResourceTable};
 use wasmtime::{Config, Engine, Store};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
@@ -205,6 +205,76 @@ impl WasiView for HostState {
 }
 
 // -----------------------------------------------------------------
+// Host-provided non-wasi imports.
+//
+// ADR-0016 (audit) + ADR-0021 (capability-authority) added two
+// imports to the chronos-guest world that were not part of the
+// upstream `chronos-admin` world when `ProviderClient` first shipped.
+// Both are host-provided at wasmtime instantiation time — same
+// pattern as `wasi:cli/environment` (satisfied by `wasmtime_wasi`
+// above). The default impls here are:
+//
+// - `wasmos:host/capability-authority.check(...)` — always
+//   `Decision::Permit(None)`. Matches the shape-baseline guest
+//   posture (`crates/wasmos-chronos-guest/README.md` §"Deliberately
+//   still deferred / Capability enforcement") — a downstream that
+//   wants real enforcement builds its own composed graph via the
+//   full-linker `ChronosAdminClient` path and wires a real authority
+//   backend into the linker themselves.
+//
+// - `wasmos:audit/audit.append(...)` — accepts the event and returns
+//   a fixed sentinel `audit-id` (32 zero bytes, matches the SHA-256
+//   width of a real sealed id). The read-only smoke paths
+//   (`list-jobs`, `get-job`) never call `append`, so this stub is
+//   only reached if a downstream calls a mutating procedure through
+//   `ProviderClient` — at which point the caller should be composing
+//   `wasmos-audit-provider` + a `secure-log:log` substrate into the
+//   graph and using the full-linker path, not the pre-composed one.
+// -----------------------------------------------------------------
+
+use bindings::wasmos::audit::{
+    audit as audit_iface, types as audit_types_iface,
+};
+use bindings::wasmos::host::capability_authority as cap_authority_iface;
+
+impl cap_authority_iface::Host for HostState {
+    fn check(
+        &mut self,
+        _capability: String,
+        _constraints: Vec<cap_authority_iface::Constraint>,
+    ) -> cap_authority_iface::Decision {
+        // Permissive by default — the shape-baseline chronos-guest
+        // does not enforce capabilities on the host side of the
+        // `ProviderClient` boundary (see module rustdoc). A real
+        // authority backend belongs in the full-linker path.
+        cap_authority_iface::Decision::Permit(None)
+    }
+}
+
+// `wasmos:audit/types` is a type-only interface — the generated
+// `Host` trait is empty, but bindgen still requires an impl to
+// bind the interface on the linker.
+impl audit_types_iface::Host for HostState {}
+
+impl audit_iface::Host for HostState {
+    fn append(&mut self, _event: audit_iface::Event) -> audit_iface::AuditId {
+        // Discard-and-return sentinel — see module rustdoc for the
+        // full-linker escape hatch. Width matches ADR-0016
+        // `audit-id = list<u8>` (SHA-256 of the sealed record).
+        vec![0u8; 32]
+    }
+}
+
+// Marker type plumbing `&mut HostState` through the bindgen
+// `HasData` layer — same pattern as `wasmos-runtime`'s `HostData`
+// marker (see `src/lib.rs` around the `add_all_to_linker` helper).
+struct ProviderHostData;
+
+impl HasData for ProviderHostData {
+    type Data<'a> = &'a mut HostState;
+}
+
+// -----------------------------------------------------------------
 // Client handle.
 // -----------------------------------------------------------------
 
@@ -287,6 +357,29 @@ impl ProviderClient {
         // avoids "linker missing" traps on transitively-added imports.
         wasmtime_wasi::p2::add_to_linker_async(&mut linker)
             .map_err(ProviderError::Instantiate)?;
+
+        // Wire the two host-provided non-wasi imports the
+        // shape-baseline chronos-guest reaches at first-invoke
+        // (ADR-0021 capability-authority + ADR-0016 audit). Impls
+        // live above alongside the `HostState` — see their block
+        // comments for the permissive / discard policies. Downstream
+        // callers that want real enforcement / persistence use the
+        // full-linker `ChronosAdminClient` path.
+        cap_authority_iface::add_to_linker::<HostState, ProviderHostData>(
+            &mut linker,
+            |s| s,
+        )
+        .map_err(ProviderError::Instantiate)?;
+        audit_types_iface::add_to_linker::<HostState, ProviderHostData>(
+            &mut linker,
+            |s| s,
+        )
+        .map_err(ProviderError::Instantiate)?;
+        audit_iface::add_to_linker::<HostState, ProviderHostData>(
+            &mut linker,
+            |s| s,
+        )
+        .map_err(ProviderError::Instantiate)?;
 
         Ok(Self {
             engine,
