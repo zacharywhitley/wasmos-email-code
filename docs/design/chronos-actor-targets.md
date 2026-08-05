@@ -182,24 +182,48 @@ ActorTargetDispatcher>` factory embedders wire in via any of the
 three installation shapes above. Mapping of `girder_core::CallError`
 variants to `ExecutionError` codes lives in the crate's `README.md`.
 
-## Worker discovery (deferred)
+## Worker discovery
 
-The ADR calls out "Worker registration via
-`wasmos-machine::MachineGraph` feature matching" as part of S5. Not
-in this commit — because:
+Landed as ADR-0015 §Rollout S5 follow-ups (b) + (c) in
+[`crates/wasmos-chronos-zenoh-workers/`](../../crates/wasmos-chronos-zenoh-workers/).
+The crate carries:
 
-- The seam here is a single-node in-process dispatch. A backend
-  installed via `set_actor_dispatcher` is the only place actor calls
-  can route to.
-- Multi-node routing requires (a) Zenoh (not in workspace), (b) a
-  registration protocol (typed but not implemented), and (c)
-  `MachineGraph` feature matching against a `PlacementPolicy` (typed
-  in `crates/wasmos-chronos/src/types.rs::PlacementPolicy` — see
-  `required_features` / `preferred_features`).
+- **`WorkerRegistration`** — the record workers publish to the
+  well-known Zenoh key-expression `wasmos/chronos/workers/<node_id>`
+  (JSON serde encoding). Populate the `features` set from a local
+  `wasmos_machine::MachineGraph` via
+  `WorkerRegistration::from_machine_graph`.
+- **`ZenohWorkerRegistry`** — subscribes to the wildcard
+  `wasmos/chronos/workers/*`, maintains an in-memory registry keyed
+  by `node_id` (sequence-number gated), and exposes
+  `select(&PlacementPolicy) -> Option<WorkerRegistration>` that
+  applies locality, required feature/label filters, and ranks by
+  preferred-feature count plus weighted-label sum plus a
+  `PreferLocal` bonus.
+- **`ZenohRoutingActorDispatcher` / `ZenohRoutingComponentDispatcher`**
+  — thin wrappers around an inner dispatcher that consult the
+  registry before delegating; on no eligible worker they emit a
+  stable `chronos.actor / no-eligible-worker` (resp.
+  `chronos.component / no-eligible-worker`) `ExecutionError` whose
+  `retryable` bit follows `PlacementFallback` (`Wait` → true).
 
-When Zenoh lands, the multi-node adapter goes in a separate crate:
-same trait seam, backend picks the target node via
-`MachineGraph`-driven ranking, then routes.
+See the crate's `README.md` for the wiring recipe (worker-side
+publish loop + Chronos-side registry attach) and the exact
+key-expression + ranking algorithm. Same isolation pattern as
+`wasmos-chronos-girder-dispatcher` — Zenoh's compile is heavy, so
+the crate is a `[workspace]`-excluded standalone that embedders opt
+into.
+
+### Follow-up: per-invocation `PlacementPolicy`
+
+The dispatcher wrappers today only apply the `default_policy`
+attached at construction — the per-invocation `PlacementPolicy` on
+`InvocationContext` is not yet threaded through the
+`ActorTargetDispatcher::dispatch` / `ComponentTargetDispatcher::dispatch`
+trait signatures. Callers who need per-invocation control should
+skip the wrapper and drive `WorkerRegistry::select` directly.
+Threading `PlacementPolicy` (and any other placement context) into
+the dispatch signature is the next-shape refinement here.
 
 ## Migration from pre-S5 error codes
 

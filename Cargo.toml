@@ -36,6 +36,21 @@ exclude = [
     # sibling-clone convention `wasmos-chronos` already uses for
     # `~/git/sqlink`.
     "crates/wasmos-chronos-girder-dispatcher",
+    # Isolated workspace root — `wasmos-chronos-zenoh-workers` is the
+    # ADR-0015 §Rollout S5 follow-up (b)+(c): Zenoh-based worker
+    # discovery + `wasmos-machine::MachineGraph`-driven placement
+    # matching for Chronos. Same isolation rationale as
+    # `wasmos-chronos-girder-dispatcher` above: keep the top-level walk
+    # from dragging in upstream `zenoh` (which transitively pulls
+    # tokio + quinn + futures + socket2 + the full `zenoh-transport`
+    # stack) under this workspace's feature-union. Path-dep into a
+    # sibling `~/git/zenoh-wasm/upstream/zenoh/zenoh/` submodule via
+    # `../../../zenoh-wasm/...` — the same sibling-clone convention
+    # `wasmos-chronos-girder-dispatcher` uses for `~/git/girder`.
+    # Deliberately NOT a dep of `wasmos-chronos` itself; embedders wire
+    # the returned dispatcher wrappers in via
+    # `InstallOptions::actor_dispatcher` / `set_actor_dispatcher`.
+    "crates/wasmos-chronos-zenoh-workers",
     # Isolated workspace root — `wasmosctl` is the ADR-0020
     # operator control-plane CLI (native bin + rlib) wrapping
     # `wasmtime::component::bindgen!` against the

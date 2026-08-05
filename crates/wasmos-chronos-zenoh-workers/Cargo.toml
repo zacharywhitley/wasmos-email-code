@@ -1,0 +1,128 @@
+# wasmos-chronos-zenoh-workers — Zenoh-based worker discovery and
+# `wasmos-machine::MachineGraph`-driven placement matching for
+# Chronos (ADR-0015 §Rollout S5 follow-up (b) + (c)).
+#
+# The crate carries a data model + registry substrate that lets a
+# Chronos node discover remote workers advertised on a well-known
+# Zenoh key-expression, filter and rank them against a
+# `PlacementPolicy`, and route work to the pick. The seam it hangs off
+# of is the existing `ActorTargetDispatcher` / `ComponentTargetDispatcher`
+# trait pair in `wasmos-chronos::dispatcher`; the new dispatchers in
+# this crate wrap an inner dispatcher and consult the registry before
+# delegating.
+#
+# ## Isolated workspace
+#
+# Own `[workspace]` block + matching `exclude` entry in the top-level
+# `Cargo.toml` — same pattern as `wasmos-chronos-girder-dispatcher` and
+# `wasmos-chronos-admin-client`. Zenoh's compile is heavy (upstream
+# 1.9.0 pulls tokio, quinn, futures, socket2, and the full
+# `zenoh-transport` stack); letting the top-level walk pick this crate
+# up would drag it into every `cargo check --workspace` for anyone who
+# never touches worker discovery.
+#
+# The `zenoh` dep is a sibling-repo path dep into
+# `~/git/zenoh-wasm/upstream/zenoh/zenoh/` (the same submodule the
+# `zenoh-wasm-m4a-demo` binary consumes). We use `default-features =
+# false, features = ["link-memory"]` — the same shape m4a-demo uses —
+# because `link-memory` turns on `transport_external` which is what
+# our smoke test's in-process peer session leans on, and we do not
+# need the full TCP/UDP/QUIC transport stack for the abstract
+# discovery contract. Deployments that need network transports enable
+# the corresponding zenoh features via a `default-features = false`
+# override in the embedder's Cargo.toml.
+#
+# ## Not a `wasmos-chronos` dep
+#
+# `wasmos-chronos` itself carries no zenoh dep. This crate is
+# opt-in: an embedder that wants Zenoh-driven worker discovery links
+# it and wires the returned dispatcher through
+# `InstallOptions::actor_dispatcher` / `set_actor_dispatcher`, same
+# late-swap mechanism `wasmos-chronos-girder-dispatcher` uses.
+[workspace]
+
+[package]
+name = "wasmos-chronos-zenoh-workers"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = """
+Zenoh-based worker discovery and `wasmos-machine::MachineGraph`-driven
+placement matching for Chronos (ADR-0015 §Rollout S5 follow-up (b) +
+(c)). Workers advertise a `WorkerRegistration` on a well-known Zenoh
+key-expression; a `ZenohWorkerRegistry` subscribes, maintains an
+in-memory index, and `select`s the best worker for a given
+`PlacementPolicy`. Optional dispatcher wrappers hang off the existing
+`ActorTargetDispatcher` / `ComponentTargetDispatcher` seams.
+"""
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+# Default on. Enables the Zenoh publish/subscribe integration
+# (`ZenohWorkerRegistry::from_session`, `publish_worker`) and the
+# dispatcher wrappers that consult the registry.
+default = ["zenoh-integration"]
+# Split from `default` so `cargo check --no-default-features` on this
+# crate compiles the pure data model + `select` algorithm without
+# dragging in the upstream Zenoh transport stack. Handy for editor
+# feedback loops; not intended as a production configuration.
+zenoh-integration = [
+    "dep:zenoh",
+    "dep:tokio",
+    "dep:futures",
+]
+
+[dependencies]
+# Trait seam + types (`ActorTargetDispatcher`, `ComponentTargetDispatcher`,
+# `ActorTarget`, `ComponentTarget`, `PlacementPolicy`, `KeyValue`,
+# `ExecutionError`). Path dep, same shape as
+# `wasmos-chronos-girder-dispatcher`.
+wasmos-chronos = { path = "../wasmos-chronos" }
+
+# Trait seam types (`InvocationContext`, `ProcedureResult`) carried
+# through the dispatcher trait signature.
+wasmos-sql-types = { path = "../wasmos-sql-types" }
+
+# `MachineGraph`, `WasmFeature` — the vocabulary a worker's advertised
+# feature set draws from. Used by
+# `WorkerRegistration::from_machine_graph` to turn a local
+# `MachineGraph` into the string-set the registry ranks against.
+wasmos-machine = { path = "../wasmos-machine" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+
+# ---- Zenoh integration (default on, feature-gated) ----------------
+#
+# Path dep into the sibling zenoh-wasm repo's pinned upstream Zenoh
+# 1.9.0 submodule — same convention `wasmos-chronos-girder-dispatcher`
+# uses for `~/git/girder`. `default-features = false, features =
+# ["link-memory"]` mirrors what
+# `~/git/zenoh-wasm/crates/zenoh-wasm-m4a-demo/` sets — smallest
+# feature set that keeps a session openable through the
+# `transport_external` path (see zenoh-wasm patch 0007 for the
+# rationale) without pulling the full TCP/TLS/QUIC transport stack.
+zenoh = { path = "../../../zenoh-wasm/upstream/zenoh/zenoh", default-features = false, features = ["link-memory"], optional = true }
+
+# Async bridge for the subscribe loop. Matches the feature footprint
+# `wasmos-chronos-girder-dispatcher` carries, so feature-unification
+# is a no-op in the composite embedder that links both.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "macros", "time"], optional = true }
+
+# `StreamExt` for the subscriber's `.recv().await` loop. Only needed
+# on the Zenoh integration path.
+futures = { version = "0.3", optional = true }
+
+[dev-dependencies]
+# Multi-thread flavor for the discovery smoke test — `zenoh::open` is
+# async and spawns internal tasks that expect a multi-threaded
+# scheduler.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "macros", "time"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
