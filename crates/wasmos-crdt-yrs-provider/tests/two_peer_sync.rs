@@ -70,7 +70,10 @@ fn delta_since_state_vector_converges() {
     let delta = a.export_delta_since(&b_vv);
     let framed = FramedDelta::decode(&delta).expect("framed");
     assert_eq!(framed.provider_id, PROVIDER_ID);
-    assert!(!framed.payload.is_empty(), "delta since older vv should not be empty");
+    assert!(
+        !framed.payload.is_empty(),
+        "delta since older vv should not be empty"
+    );
 
     b.apply_delta(&delta).expect("apply delta");
 

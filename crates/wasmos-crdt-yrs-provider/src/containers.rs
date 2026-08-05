@@ -11,9 +11,9 @@
 //! Same v0.1 policy as the Loro provider: `path.len() == 1` is a
 //! root-container id; other lengths return [`CrdtError::InvalidPath`].
 
-use yrs::{Array, ArrayRef, Doc, GetString, Map, MapRef, Text, TextRef, Transact};
 use wasmos_crdt_provider::{CrdtArray, CrdtMap, CrdtSet, CrdtText};
 use wasmos_crdt_types::{CrdtError, Path, Value};
+use yrs::{Array, ArrayRef, Doc, GetString, Map, MapRef, Text, TextRef, Transact};
 
 use crate::value::{from_yrs_value, to_any};
 

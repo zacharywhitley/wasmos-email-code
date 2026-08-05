@@ -124,9 +124,8 @@ impl CrdtProvider for LoroProvider {
             Some(raw) => decode_peer_id(raw)?,
             None => mint_peer_id(),
         };
-        doc.set_peer_id(peer_id_u64).map_err(|e| {
-            CrdtError::Io(format!("loro set_peer_id({peer_id_u64}) failed: {e}"))
-        })?;
+        doc.set_peer_id(peer_id_u64)
+            .map_err(|e| CrdtError::Io(format!("loro set_peer_id({peer_id_u64}) failed: {e}")))?;
 
         Ok(Box::new(LoroDocument {
             doc,
@@ -236,10 +235,7 @@ impl CrdtDocument for LoroDocument {
         // Loro's import treats as a no-op. The design's audit path
         // (§9) will surface the io error if we log one at this
         // provider-crate level in a follow-up.
-        let payload = self
-            .doc
-            .export(ExportMode::Snapshot)
-            .unwrap_or_default();
+        let payload = self.doc.export(ExportMode::Snapshot).unwrap_or_default();
         FramedDelta::encode(PROVIDER_ID, &payload)
     }
 
@@ -352,7 +348,8 @@ mod tests {
                 provider_id: Some("yrs".into()),
                 peer_id: None,
             })
-            .err().expect("expected error");
+            .err()
+            .expect("expected error");
         match err {
             CrdtError::ProviderMismatch { expected, observed } => {
                 assert_eq!(expected, "yrs");
@@ -376,7 +373,8 @@ mod tests {
                 document_id: "d".into(),
                 ..Default::default()
             })
-            .err().expect("expected error");
+            .err()
+            .expect("expected error");
         assert!(matches!(err, CrdtError::AlreadyOpen(id) if id == "d"));
     }
 
@@ -421,7 +419,8 @@ mod tests {
                 provider_id: None,
                 peer_id: Some(vec![1, 2, 3]),
             })
-            .err().expect("expected error");
+            .err()
+            .expect("expected error");
         assert!(matches!(err, CrdtError::InvalidDelta(_)));
     }
 
@@ -463,7 +462,8 @@ mod tests {
                     kind: wasmos_crdt_types::ContainerKind::Map,
                 }),
             )
-            .err().expect("expected error");
+            .err()
+            .expect("expected error");
         assert!(matches!(err, CrdtError::InvalidPath(_)));
     }
 
@@ -478,7 +478,8 @@ mod tests {
             .unwrap();
         let err = doc
             .open_map(vec!["outer".into(), "inner".into()])
-            .err().expect("expected error");
+            .err()
+            .expect("expected error");
         assert!(matches!(err, CrdtError::InvalidPath(_)));
     }
 

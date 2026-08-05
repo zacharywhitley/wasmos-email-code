@@ -262,7 +262,9 @@ impl CrdtDocument for YrsDocument {
     }
 
     fn open_awareness(&mut self) -> Result<Box<dyn CrdtAwareness + '_>, CrdtError> {
-        Ok(Box::new(YrsAwarenessAdapter::new(Arc::clone(&self.awareness))))
+        Ok(Box::new(YrsAwarenessAdapter::new(Arc::clone(
+            &self.awareness,
+        ))))
     }
 
     // open_counter / open_tree / open_movable_list — the default
@@ -370,7 +372,10 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let err = doc.open_counter(vec!["c".into()]).err().expect("expected error");
+        let err = doc
+            .open_counter(vec!["c".into()])
+            .err()
+            .expect("expected error");
         assert!(matches!(err, CrdtError::MissingGrant(_)));
     }
 
@@ -384,7 +389,10 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let err = doc.open_tree(vec!["t".into()]).err().expect("expected error");
+        let err = doc
+            .open_tree(vec!["t".into()])
+            .err()
+            .expect("expected error");
         assert!(matches!(err, CrdtError::MissingGrant(_)));
     }
 
@@ -398,7 +406,10 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let err = doc.open_movable_list(vec!["m".into()]).err().expect("expected error");
+        let err = doc
+            .open_movable_list(vec!["m".into()])
+            .err()
+            .expect("expected error");
         assert!(matches!(err, CrdtError::MissingGrant(_)));
     }
 

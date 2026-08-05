@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use yrs::{Any, ReadTxn, Out as YrsValue};
 use wasmos_crdt_types::{ContainerKind, ContainerRef, CrdtError, Path, Value};
+use yrs::{Any, Out as YrsValue, ReadTxn};
 
 /// Encode a wasmos-side [`Value`] as `yrs::Any` for insertion.
 ///

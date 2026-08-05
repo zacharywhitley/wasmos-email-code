@@ -203,11 +203,10 @@ impl<'a> FramedDelta<'a> {
         let (len_bytes, rest) = rest.split_at(2);
         // `try_into` on a 2-byte slice cannot fail — split_at above
         // guarantees the length.
-        let len = u16::from_le_bytes(len_bytes.try_into().expect("split_at guarantees 2 bytes")) as usize;
+        let len =
+            u16::from_le_bytes(len_bytes.try_into().expect("split_at guarantees 2 bytes")) as usize;
         if rest.len() < len {
-            return Err(CrdtError::InvalidDelta(
-                "provider-id truncated".into(),
-            ));
+            return Err(CrdtError::InvalidDelta("provider-id truncated".into()));
         }
         let (id_bytes, payload) = rest.split_at(len);
         let provider_id = core::str::from_utf8(id_bytes)

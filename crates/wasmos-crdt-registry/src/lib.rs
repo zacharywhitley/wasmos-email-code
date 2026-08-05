@@ -311,8 +311,7 @@ impl PickFailure {
     #[must_use]
     pub fn explain(&self) -> String {
         use std::fmt::Write as _;
-        let requested: Vec<String> =
-            self.requested.iter().map(|c| c.qualified()).collect();
+        let requested: Vec<String> = self.requested.iter().map(|c| c.qualified()).collect();
         let mut out = format!(
             "no provider covers requested {{{}}}\n",
             requested.join(", ")
@@ -401,10 +400,7 @@ mod tests {
     #[test]
     fn unique_match_when_only_one_covers() {
         let mut reg = CrdtRegistry::new();
-        reg.register(
-            fake("a", &[SubCap::Doc, SubCap::Map]),
-            RankHint::Neutral,
-        );
+        reg.register(fake("a", &[SubCap::Doc, SubCap::Map]), RankHint::Neutral);
         reg.register(fake("b", &[SubCap::Doc]), RankHint::Neutral);
         let pick = reg.pick(&[SubCap::Doc, SubCap::Map]).unwrap();
         assert_eq!(pick.provider_id, "a");
@@ -446,10 +442,7 @@ mod tests {
     fn fallback_is_last_resort() {
         let mut reg = CrdtRegistry::new();
         reg.register(fake("fb", &[SubCap::Doc]), RankHint::Fallback);
-        reg.register(
-            fake("neutral", &[SubCap::Doc]),
-            RankHint::Neutral,
-        );
+        reg.register(fake("neutral", &[SubCap::Doc]), RankHint::Neutral);
         let pick = reg.pick(&[SubCap::Doc]).unwrap();
         assert_eq!(pick.provider_id, "neutral");
     }
@@ -458,7 +451,10 @@ mod tests {
     fn pick_failure_records_missing_cap_per_provider() {
         let mut reg = CrdtRegistry::new();
         reg.register(fake("no-map", &[SubCap::Doc]), RankHint::Neutral);
-        reg.register(fake("no-text", &[SubCap::Doc, SubCap::Map]), RankHint::Neutral);
+        reg.register(
+            fake("no-text", &[SubCap::Doc, SubCap::Map]),
+            RankHint::Neutral,
+        );
         let err = reg
             .pick(&[SubCap::Doc, SubCap::Map, SubCap::Text])
             .expect_err("nothing covers");
@@ -491,10 +487,7 @@ mod tests {
             provider_id: Some("nobody".into()),
             peer_id: None,
         };
-        let err = reg
-            .open(cfg, &[SubCap::Doc])
-            .err()
-            .expect("not registered");
+        let err = reg.open(cfg, &[SubCap::Doc]).err().expect("not registered");
         assert!(matches!(err, OpenError::ProviderNotRegistered(id) if id == "nobody"));
     }
 

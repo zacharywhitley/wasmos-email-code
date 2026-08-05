@@ -51,7 +51,10 @@ fn build_registry() -> CrdtRegistry {
 fn describe_pick(label: &str, pick: &Pick) {
     match &pick.reason {
         PickReason::UniqueMatch => {
-            println!("[{label}] picked {} — only provider covering the request", pick.provider_id);
+            println!(
+                "[{label}] picked {} — only provider covering the request",
+                pick.provider_id
+            );
         }
         PickReason::ChosenByRank { rank, others } => {
             let others = if others.is_empty() {
@@ -119,7 +122,8 @@ impl Host {
         };
         // The two hosts are running the same registry, so they will
         // pick the same provider for the same request.
-        self.registry.open(cfg, &[SubCap::Doc, SubCap::Map, SubCap::Set])
+        self.registry
+            .open(cfg, &[SubCap::Doc, SubCap::Map, SubCap::Set])
     }
 }
 

@@ -14,7 +14,10 @@
 //! Nested containers land in a follow-up together with clear
 //! create-or-open semantics.
 
-use loro::{LoroCounter, LoroDoc, LoroList, LoroMap, LoroMovableList, LoroText, LoroTree, TreeID, TreeParentId};
+use loro::{
+    LoroCounter, LoroDoc, LoroList, LoroMap, LoroMovableList, LoroText, LoroTree, TreeID,
+    TreeParentId,
+};
 use wasmos_crdt_provider::{
     CrdtArray, CrdtCounter, CrdtMap, CrdtMovableList, CrdtSet, CrdtText, CrdtTree,
 };
@@ -396,7 +399,11 @@ impl CrdtTree for LoroTreeAdapter {
     }
 
     fn roots(&self) -> Vec<String> {
-        self.inner.roots().into_iter().map(|r| r.to_string()).collect()
+        self.inner
+            .roots()
+            .into_iter()
+            .map(|r| r.to_string())
+            .collect()
     }
 }
 

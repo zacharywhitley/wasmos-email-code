@@ -7,9 +7,9 @@
 //! link. The provider-mismatch and already-open assertions live in
 //! `src/lib.rs` unit tests; this file is about convergence.
 
+use wasmos_crdt_loro_provider::{LoroProvider, PROVIDER_ID};
 use wasmos_crdt_provider::{CrdtDocument, CrdtProvider};
 use wasmos_crdt_types::{CrdtError, DocConfig, FramedDelta, Value};
-use wasmos_crdt_loro_provider::{LoroProvider, PROVIDER_ID};
 
 fn open(provider: &LoroProvider, document_id: &str) -> Box<dyn CrdtDocument> {
     provider

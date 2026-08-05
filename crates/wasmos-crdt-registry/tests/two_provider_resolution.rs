@@ -31,9 +31,7 @@ fn registry() -> CrdtRegistry {
 #[test]
 fn baseline_request_prefers_loro() {
     let reg = registry();
-    let pick = reg
-        .pick(&[SubCap::Doc, SubCap::Map, SubCap::Text])
-        .unwrap();
+    let pick = reg.pick(&[SubCap::Doc, SubCap::Map, SubCap::Text]).unwrap();
     assert_eq!(pick.provider_id, LORO);
     match pick.reason {
         PickReason::ChosenByRank { rank, others } => {
