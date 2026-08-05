@@ -1,0 +1,22 @@
+[package]
+name = "wasmos-crdt-loro-provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Loro backend for the wasmos-crdt capability. First provider per design §11 rollout; covers doc / map / array / text / counter / set / tree / movable-list."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-crdt-types = { path = "../wasmos-crdt-types" }
+wasmos-crdt-provider = { path = "../wasmos-crdt-provider" }
+loro = "1.13"
+semver = { workspace = true }
+thiserror = { workspace = true }
+rand = "0.8"
+
+[lints]
+workspace = true

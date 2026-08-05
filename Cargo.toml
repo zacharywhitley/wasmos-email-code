@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/wasmos-crdt-types",
     "crates/wasmos-crdt-provider",
+    "crates/wasmos-crdt-loro-provider",
 ]
 
 [workspace.package]

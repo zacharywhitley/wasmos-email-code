@@ -309,10 +309,23 @@ provider before generalising:
 - **P0 — WIT + types crate.** Land `wit/wasmos-crdt.wit`, the
   shared `wasmos-crdt-types`, and the `wasmos-crdt-provider` trait /
   registry glue. No provider yet.
-- **P1 — Loro provider.** Ships `doc`, `map`, `list`, `text`,
+- **P1 — Loro provider.** Ships `doc`, `map`, `array`, `text`,
   `counter`, `set`, `tree`, `movable-list`. First real consumer:
   the RunningGraph pilot in the wasmos control plane (topology as
-  a Loro tree).
+  a Loro tree). *Landed 2026-08-05* — scope reductions carried over
+  into follow-ups:
+    * `take-pending-changes` returns an empty vec; Loro `DiffEvent`
+      → wasmos `ChangeEvent` translation lands in a follow-up.
+    * Path handling is root-container only for 0.1
+      (`path: list<string>` with `len == 1`); nested-container
+      create/open semantics land with the change-event follow-up.
+    * `movable-list` item ids are synthetic position-derived
+      strings; a follow-up will surface Loro's native item-identity
+      instead.
+    * `set` is modelled on `LoroMap` with `Null` values
+      (OR-set semantics under Loro's map).
+    * Awareness sub-cap is not covered — Loro has no awareness
+      protocol; the yrs provider in P2 will fill that gap.
 - **P2 — yrs provider.** Ships `doc`, `map`, `list`, `text`,
   `counter`, `set`, `awareness`. Forces the "not every sub-cap is
   covered by every provider" path through the resolver — this is
@@ -397,3 +410,9 @@ argues against the current call.
   Also folded the CRDT-list interface rename (`list` collides with
   the WIT built-in `list<T>`; renamed to `array`) into §5.2 and §4.
   Ready for P0 (WIT + types + provider trait).
+- **2026-08-05 — P1 landed.** Loro provider (`wasmos-crdt-
+  loro-provider`) covers doc + map + array + text + counter + set +
+  tree + movable-list; awareness stays uncovered pending yrs. Six
+  integration tests validate framing, provider-mismatch rejection,
+  concurrent-edit convergence for map / text / tree. Documented
+  scope reductions folded into §11 P1 bullet.
