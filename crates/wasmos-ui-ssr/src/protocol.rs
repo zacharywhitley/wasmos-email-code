@@ -66,15 +66,25 @@ pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 #[serde(rename_all = "camelCase")]
 pub struct RenderRequest {
     pub request_id: u64,
-    /// Currently only `"render"`; kept as a tag so a Phase-2b
-    /// `"render_stream"` variant can land without a protocol
-    /// re-negotiation.
+    /// One of:
+    /// - `"render"` — one-shot; subprocess emits exactly one
+    ///   [`RenderReply`] with `result.kind = "ok"` or `"err"`.
+    /// - `"render-stream"` — subprocess emits zero or more
+    ///   [`RenderReply`]s with `result.kind = "chunk"` (each carrying
+    ///   an HTML fragment), followed by exactly one terminator frame
+    ///   whose `result.kind` is either `"descriptor"` (success — the
+    ///   final ResumeDescriptor) or `"err"` (fatal).
     pub kind: String,
     /// The mount request. Serialized shape matches
     /// `MountRequest` in the WIT / `@wasmos/protocol` — camelCase
     /// keys, `instanceName` optional.
     pub req: WireMountRequest,
 }
+
+/// Kind tag string for a one-shot render request.
+pub const REQUEST_KIND_RENDER: &str = "render";
+/// Kind tag string for a streaming render request.
+pub const REQUEST_KIND_RENDER_STREAM: &str = "render-stream";
 
 /// Wire shape of a `MountRequest`. Distinct from the WIT-generated
 /// type because that one has enum-shaped fields; the wire uses plain
@@ -110,19 +120,44 @@ pub struct RenderReply {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum RenderResult {
+    /// One-shot success — HTML + descriptor in a single frame.
+    /// Emitted for `kind = "render"` requests.
     Ok {
         html: String,
         descriptor: ResumeDescriptor,
     },
+    /// Terminal failure — for either request kind. Consumers use
+    /// `code` to route: `view-error` is a semantically-meaningful
+    /// failure the caller passes to its HTTP layer; `internal` /
+    /// `bad-request` are diagnostics.
     Err {
-        /// One of: `view-error`, `internal`, `bad-request`. Consumers
-        /// use this to route: view-error is a semantically-meaningful
-        /// failure the caller passes to its HTTP layer; internal /
-        /// bad-request are diagnostics.
         code: String,
         message: String,
     },
+    /// Streaming HTML chunk — zero or more per `kind =
+    /// "render-stream"` request, in emission order. The subprocess
+    /// splits the emitted HTML at [`STREAM_CHUNK_BYTES`] byte
+    /// boundaries so no single chunk exceeds
+    /// [`MAX_FRAME_BYTES`]; a caller pipe'ing the stream into an HTTP
+    /// response body should treat each chunk as a plain UTF-8 slice
+    /// (grapheme boundaries are NOT preserved across chunk edges — an
+    /// HTML consumer that respects that would need to reassemble on
+    /// its side).
+    Chunk {
+        html: String,
+    },
+    /// Streaming terminator — emitted exactly once at the end of a
+    /// successful `render-stream` sequence, after all chunks. Carries
+    /// the final ResumeDescriptor.
+    Descriptor {
+        descriptor: ResumeDescriptor,
+    },
 }
+
+/// Chunk-size boundary for the streaming render path. Chosen to leave
+/// generous headroom under `MAX_FRAME_BYTES` while still fitting into
+/// one or two TCP MTUs on a hot LAN.
+pub const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 impl WireMountRequest {
     /// Convert to the WIT-generated `MountRequest` type the renderer
