@@ -390,6 +390,17 @@ mod js {
     use js_sys::Uint8Array;
     use wasm_bindgen::prelude::*;
 
+    /// Install the panic hook the first time any JS entry point is
+    /// called. `panic=abort` codegen collapses Rust panics into a raw
+    /// `unreachable` at the wasm-function boundary; the hook fires
+    /// before that trap and prints the panic payload through
+    /// `console.error` so a browser stack trace shows what actually
+    /// panicked instead of just "RuntimeError: unreachable". Cheap;
+    /// idempotent — `set_once` no-ops after the first install.
+    fn install_panic_hook() {
+        console_error_panic_hook::set_once();
+    }
+
     /// JS entry point for restore. `envelope_bytes` is any `Uint8Array`
     /// containing the canonical JSON envelope; on success returns the
     /// restored counter as a plain JS object (see [`RestoredCounter`]);
@@ -405,6 +416,7 @@ mod js {
     /// `{ workloadId, sourceGeneration, value, pending }`.
     #[wasm_bindgen(js_name = bootstrap)]
     pub fn bootstrap() -> Result<JsValue, JsValue> {
+        install_panic_hook();
         let handle = bootstrap_counter().map_err(|e| JsValue::from_str(&e))?;
         serde_wasm_bindgen::to_value(&handle)
             .map_err(|e| JsValue::from_str(&format!("wasm-continuity bootstrap: to_value: {e}")))

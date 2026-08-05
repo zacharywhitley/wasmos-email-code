@@ -23,9 +23,24 @@ impl WorkloadId {
     /// Mint a new workload identity. Uses UUID v7 so ids sort by creation
     /// time — useful for audit logs and debugging without leaking wall-clock
     /// dependence into the semantic model.
+    ///
+    /// On `wasm32-unknown-unknown` (bare wasm — no WASI), `std::time` is
+    /// not implemented and `Uuid::now_v7` panics with "time not implemented
+    /// on this platform." Fall back to UUID v4 there — pure randomness, no
+    /// creation-time ordering, but the identity guarantees are unchanged.
+    /// Callers that need creation-time ordering in a browser build should
+    /// construct a v7 from `js_sys::Date::now()` themselves and pass it via
+    /// [`Self::from_uuid`].
     #[must_use]
     pub fn new() -> Self {
-        Self(Uuid::now_v7())
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        {
+            Self(Uuid::new_v4())
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        {
+            Self(Uuid::now_v7())
+        }
     }
 
     /// Wrap an existing UUID, e.g. one carried in from an external identity

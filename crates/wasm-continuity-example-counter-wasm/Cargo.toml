@@ -58,6 +58,11 @@ uuid = { version = "1", features = ["rng-getrandom"] }
 # resolves the symbols regardless.
 getrandom = { version = "0.3", features = ["wasm_js"] }
 getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+# Diagnostic-only: pipes Rust panics through console.error so the
+# `unreachable` traps that come out of `panic=abort` codegen show a
+# readable message. Costs ~1 KB in the bundle; the price is worth
+# the diagnostic value for a shim this thin.
+console_error_panic_hook = "0.1"
 
 [lints]
 workspace = true
