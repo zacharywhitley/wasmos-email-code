@@ -558,3 +558,72 @@ Consequence: D-008's `hydrate()` and Phase-4's continuity-restore are peers, not
 - **NAPI upgrade path (§4 option b) is a separate decision.** Ships as a `packages/ssr-native/` sibling that fronts the same async API; the subprocess path stays as the fallback for platforms where the native module doesn't build.
 - **Cross-render capsule warm-pool.** For high-QPS SSR, keeping capsule instances warm across renders (rather than paying capsule-mint cost per page load) is a Phase-3 optimization that composes cleanly with D-006 named instances — `render(instance_name="warmed-42")` reuses the pool. Not blocking Phase-2.
 - **`hydrate` + Continuity compose.** A page that first hydrates from SSR and then migrates its capsule into the browser (Phase-4) goes: `hydrate(root, descriptor)` → open ViewConnection → later, `resumeView(continuation)` swaps the underlying transport from "browser talks to server-hosted capsule" to "browser talks to in-browser capsule" without dropping the ViewConnection. `hydrate` establishes the projection; `resumeView` relocates its backing execution. No conflict; the two decisions target different layers.
+
+---
+
+## D-010 — Cross-world composition for Vela components: bridge world + shared substrate trait
+
+**Status:** accepted, 2026-08-05
+**Affects:** [vela-strategy.md](./vela-strategy.md), [vela-framework.md](./vela-framework.md), [continuity-demo.md](./continuity-demo.md), [vision-elena-wasmos.md](./vision-elena-wasmos.md)
+**Depends on:** [D-002](#d-002), [D-006](#d-006), [D-008](#d-008)
+
+### Problem
+
+The Phase-3 `form-workspace` showcase (see [`examples/form-workspace/README.md`](../examples/form-workspace/README.md)) had to cut the substrate story: it ships a hand-rolled JSON envelope because a Vela component that exports `wasmos:ui/reactive-view` cannot also participate in `wasm-continuity`'s freeze/restore story without a scaffold neither project had shipped. The vision-doc promise — "applications resume execution rather than reconstruct it" — needs one guest that speaks BOTH surfaces: the reactive-view protocol the browser drives, AND a `ContinuityEnvelope`-shaped surface the capsule (or a `cross_process_freeze` peer) drives.
+
+Concretely: today's `wasmos-form-workspace-component` writes a JSON blob keyed by `sessionStorage["…session-id"]` into IndexedDB. There's no `blake3` integrity digest, no `WorkloadId`, no `Generation` counter, no interoperability with `wasm-continuity-example-counter-wasm`'s freeze output. To fix that, the guest needs to expose a freeze/restore export that produces bytes byte-identical to what `wasm-continuity`'s own `Substrate::begin_freeze` produces — AND it still needs to serve reactive-view mounts, snapshots, patch streams, and commands.
+
+### Decision
+
+**One component exports both worlds via a bridge world; a shared Rust trait — `VelaComponentState` — is the seam that keeps reactive-view state and continuity state coherent.**
+
+Three pieces:
+
+1. **A dedicated freeze/restore WIT interface — `wasmos:continuity/freeze-restore@0.1.0`.** Lives under `wit/deps/wasmos-continuity/`. Four exports: `freeze() → list<u8>`, `restore(list<u8>) → result<_, string>`, `workload-id() → string`, `generation() → u64`. Bytes on the wire are canonical JSON encodings of `wasm-continuity::envelope::ContinuityEnvelope` with a blake3 integrity digest — byte-identical to what `wasm-continuity-example-counter-wasm::freeze` produces given the same logical state, so a browser tab can freeze through this surface and a native `cross_process_restore` can pick the bytes up.
+
+2. **A bridge world — `elena-wasm:worlds/browser-ui-continuity`.** Lives at `wit/browser-ui-continuity.wit`, declares `export wasmos:ui/reactive-view@0.1.0` AND `export wasmos:continuity/freeze-restore@0.1.0`. One component targets it, one `wit_bindgen::generate!` call produces both `Guest` traits. Existing `browser-ui` world (reactive-view only) stays as-is.
+
+3. **A shared substrate crate — `wasmos-vela-substrate`.** Provides:
+   - The `VelaComponentState` trait (state is `Serialize + Deserialize`, carries a `WorkloadId` + `Generation`, has a `component_identity()` hook).
+   - `freeze(state) → Vec<u8>` and `restore(&mut state, bytes)` helpers that seal / verify a `ContinuityEnvelope` around the state.
+   - The invariant proof: a unit test that mutates a `Counter`-shaped state, freezes, deserialises, and asserts the destination state matches the source.
+
+### The invariant
+
+> **The bytes the browser observes via reactive-view AND the bytes an envelope carries out of `freeze()` are two projections of one canonical state, refreshed at the same instant, with no divergence window in between.**
+
+Spelled out: every `command()` that mutates state on the reactive-view side goes through the same `&mut S: VelaComponentState` reference the freeze/restore path reads. When the guest's command handler returns:
+
+- The reactive-view side has already broadcast a `PatchSet` whose `to_version` equals the new logical version.
+- The next call to `freeze()` sees exactly that state (not a snapshot from before the mutation, not a snapshot that has since drifted).
+- The next call to `restore(bytes)` replaces `*state` in place, and — because the state IS the reactive-view's source of truth — the next `snapshot()` (or the patch broadcast that follows via a `resynchronize`-shaped emission) reflects the restored fields. Reactive-view subscribers do NOT see a stale view of pre-restore state.
+
+The mechanism: the guest holds ONE `Rc<RefCell<S>>` (single-threaded wasm32); the reactive-view session's `command()` handler and the freeze-restore interface's `freeze()`/`restore()` both borrow it. Sync borrows serialise trivially. There is no other place where state can live. Any impl that adds a shadow copy (e.g. a "cached last-frozen state" alongside the live state) is a bug that breaks this invariant.
+
+### Closed alternatives
+
+- **Option A — two separate components composed at deploy time via `wac`.** Rejected. `wac` (WebAssembly Compositions, present at `/Users/zacharywhitley/.cargo/bin/wac` 0.10.1) *could* fuse two components into one at deploy time, but composition would need a shared-memory or shared-state channel between them — and Wasm components don't share memory. Any state coordination would have to travel through an intermediate WIT interface passing bytes back and forth, which loses the "one canonical state" invariant this decision is built around. Also multiplies the artefact count from one `.wasm` per Vela component to two, breaking the D-002 "component is one deployable unit" premise.
+
+- **Option C — reuse `wasm-continuity`'s `wasm-continuity:form-recovery/form` world directly.** Rejected. The form-recovery WIT is form-specific (`set-title`, `set-body`, `priority` enum) — it's an example workload, not a substrate surface. Coupling a Vela substrate to that WIT would ship the example's opinions (a title field, a body field) into every Vela component that wants freeze/restore. `wasmos:continuity/freeze-restore` is the generic peer — the same envelope wire format, but no form-specific vocabulary.
+
+- **Option D — status quo (hand-rolled JSON envelope in the app layer).** Rejected. This is what `form-workspace` ships today; the corner-cuts section of its README pins it as debt. No integrity check (a nefarious tab-local script that rewrites the envelope-DOM node between command and freeze is undetected). No `WorkloadId` (two tabs with the same `sessionStorage` id look identical to any observer; a real workload identity carries across freeze/restore boundaries and audit logs). No `Generation` counter (nothing distinguishes a stale envelope from a fresh one on ambiguous restore). No wire-format compatibility with `wasm-continuity`'s own tooling (a browser freeze cannot be replayed by `cross_process_restore` — the two speak different envelopes).
+
+- **Option B (chosen) — bridge world + shared substrate trait.** See above. wit-bindgen 0.60 already supports multi-interface worlds (the `wasmos-datatable-component` uses this pattern for `wasmos:data-table/data-table` + `wasmos:ui/reactive-view`); this decision adopts the same shape and gives the pattern a formal substrate for the continuity leg.
+
+### Backwards compat
+
+Existing components that export only `wasmos:ui/reactive-view` — `wasmos-task-list-component`, `wasmos-terminal-component`, `wasmos-datatable-component`, `wasmos-ui-test-components` — target the `browser-ui` world and stay untouched. The new `browser-ui-continuity` world is strictly additive: an opt-in target for components that want the freeze/restore leg. A component that doesn't want it doesn't pay the wasm-continuity dep cost.
+
+### Consequences for what's already built
+
+- **`wasmos-form-workspace-component`** — migrates from `browser-ui` (reactive-view only) to `browser-ui-continuity` (both). The hand-rolled JSON envelope in `serialize_envelope` / `parse_envelope` is retired in favour of `wasmos_vela_substrate::freeze` / `::restore`. The envelope DOM node (`form-workspace:envelope`) now displays a summary of the `ContinuityEnvelope` (workload_id + generation + integrity prefix) — the raw canonical JSON is available via the new WIT `freeze()` export, not scraped from the DOM. Playwright spec's freeze/restore round-trip continues to pass because its assertions are field-based, not envelope-format-based.
+- **`wasmos-task-list-component`, `wasmos-terminal-component`, `wasmos-datatable-component`, `wasmos-ui-test-components`** — no changes. They export `browser-ui` only.
+- **`examples/form-workspace/`** — the browser side keeps its IndexedDB envelope round-trip, but now calls `freeze()` / `restore()` on the guest for the bytes (rather than reading a DOM node's textContent). The wire is real: freeze bytes carry a blake3 digest verified on restore, and the workload_id is a stable `WorkloadId` (`Uuid`), not a `sessionStorage` UUID pretending to be one.
+
+### Follows-from
+
+- **`wasm-continuity` needs no changes on its side.** The elena-wasm `wasmos-vela-substrate` crate depends on `wasm-continuity` (path dep, sibling checkout) for `ContinuityEnvelope`, `EnvelopeBody`, `Integrity`, `WorkloadId`, `Generation`, `LogicalState`, `LogicalEncoding`, and `ComponentIdentity` — all already exported. No new API on the wasm-continuity side; the substrate crate uses the existing seam.
+- **`wac` remains the right tool for multi-component composition at deploy time** — this decision doesn't preclude it. When Vela grows a use-case that genuinely needs two independent components with independent lifecycles bolted together (e.g. a UI component that reuses a general-purpose auth capsule via linking, not just importing), `wac` is what does the fusing. This decision is specifically about the case where ONE component owns BOTH surfaces of one workload.
+- **Substrate surface will grow.** `freeze-restore` today is four exports; a Phase-4 lane may add `checkpoint`, `pending-effects`, or capability-requirement introspection. Additive, gated behind version bumps of the interface package.
+- **SSR + continuity compose.** A component that exports `browser-ui-continuity` can be SSR'd exactly as `browser-ui` components are: SSR only reads `snapshot()`, and the substrate trait doesn't change the snapshot shape. Continuity-restore inside an SSR round-trip is the "restore first, then render the restored snapshot" ordering; nothing in D-008 has to move.
+- **Multi-tab coordination stays out of scope.** Two tabs with the same instance-name still see one shared state via D-006. Freeze in one tab, restore in another → the shared state is replaced under both. That's what D-006 already promises; this decision doesn't relax it.
