@@ -67,6 +67,20 @@ exclude = [
     # `wasmos-runtime`.
     "crates/wasmos-chronos-continuity",
     "crates/wasmos-chronos-browser-delegate",
+    # Isolated workspace root — `wasmos-chronos-openraft-store` closes
+    # ADR-0015 §Rollout S6 by wrapping the sibling `~/git/openraft-wasm/`
+    # checkout into a Raft-gated `ChronosStore`. Same isolation
+    # rationale as `wasmos-chronos-admin-client` /
+    # `wasmos-chronos-girder-dispatcher`: openraft (git dep) pulls
+    # `openraft-macros`, `anyerror`, `derive_more`, and pins its own
+    # tokio feature set — letting that graph into `cargo check
+    # --workspace` would balloon the top-level walk without any
+    # downstream in-workspace consumer. Downstream Chronos embedders
+    # link this crate as a normal path dep at boot time. Deliberately
+    # does NOT depend on `wasmos-runtime`. Path-deps into a sibling
+    # `~/git/openraft-wasm/` checkout, matching the sibling-clone
+    # convention `wasmos-chronos` already uses for `~/git/sqlink`.
+    "crates/wasmos-chronos-openraft-store",
     # Isolated workspace root — `wasmosctl` is the ADR-0020
     # operator control-plane CLI (native bin + rlib) wrapping
     # `wasmtime::component::bindgen!` against the

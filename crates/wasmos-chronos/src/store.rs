@@ -37,6 +37,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::types::{
@@ -79,7 +80,12 @@ pub struct OccurrencePage {
 }
 
 /// Per-occurrence outcome from [`ChronosStore::materialize_occurrences`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `Serialize`/`Deserialize` derives were added so downstream Raft-
+/// gated store implementations (see the sibling
+/// `crates/wasmos-chronos-openraft-store/`) can carry the outcome
+/// back through the Raft log without a serde-mirror type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InsertResult {
     /// The occurrence was inserted.
     Inserted,

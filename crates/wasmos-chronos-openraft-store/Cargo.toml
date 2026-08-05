@@ -1,0 +1,92 @@
+# Isolated workspace root — this crate closes ADR-0015 §Rollout S6
+# (Distributed Chronos). It wraps a sibling `~/git/openraft-wasm/`
+# checkout to gate every `wasmos-chronos::store::ChronosStore` mutation
+# through Raft consensus, so a Chronos cluster of N nodes converges on
+# one leader-owned view of jobs / occurrences / executions.
+#
+# Isolation rationale — same discipline `wasmos-chronos-admin-client`
+# and `wasmos-chronos-girder-dispatcher` use: openraft (git dep) pulls
+# `openraft-macros`, `anyerror`, `derive_more`, and pins its own tokio
+# feature set. Letting that graph into `cargo check --workspace` would
+# significantly balloon the top-level walk without any downstream in-
+# workspace consumer. Downstream Chronos embedders link this crate as
+# a normal path/git dep.
+#
+# Cross-repo sibling deps use path syntax against the workspace-external
+# `~/git/openraft-wasm/` checkout, matching the sibling-clone convention
+# `wasmos-chronos` already uses for `~/git/sqlink`.
+
+[workspace]
+
+[package]
+name = "wasmos-chronos-openraft-store"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "OpenRaft-backed replicated store for wasmos-chronos — ADR-0015 §Rollout S6. Gates every ChronosStore mutation through a Raft log so N Chronos nodes converge on one leader-owned view of jobs / occurrences / executions. Backed by sibling `~/git/openraft-wasm/` for the Raft primitives; adds Chronos-specific mutation vocabulary, a Send+Sync actor-thread wrapper that satisfies the synchronous ChronosStore trait, and a leader-epoch accessor Chronos's planner can gate ticks on."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Chronos itself — path dep back into the sibling workspace crate. We
+# implement its `store::ChronosStore` trait, so we depend on it in
+# full (not just its `types` sub-surface).
+wasmos-chronos = { path = "../wasmos-chronos" }
+
+# OpenRaft, same git rev + feature set the sibling `~/git/openraft-wasm/`
+# workspace uses. `tokio-rt` adds the `openraft::impls::TokioRuntime`
+# alias so `RaftTypeConfig::AsyncRuntime` can bind to it; the workspace
+# `single-threaded` bit still propagates, so tokio-based execution goes
+# through `tokio::task::spawn_local` on a `LocalSet`.
+# Pinned to the exact revision the sibling `~/git/openraft-wasm/`
+# workspace uses (per its Cargo.lock). Openraft's `main` branch has
+# had breaking changes since; without the pin, cargo resolves to a
+# newer rev whose trait shape openraft-wasm-runtime hasn't been
+# updated for and the `openraft-wasm-runtime` build fails on missing
+# `WatchReceiver::borrow_and_update` / `rand::Rng` bounds. Update in
+# lockstep with the sibling repo.
+openraft = { git = "https://github.com/databendlabs/openraft", rev = "548a4496a0a2201548dbd36b95049147c793bf4d", default-features = false, features = ["single-threaded", "serde", "tokio-rt"] }
+
+# NOTE: we deliberately do NOT depend on `openraft-wasm-storage`
+# (which would give us its `MemLogStorage<C>`). That crate depends on
+# `openraft-wasm-runtime`, which is WASI-only — and it targets
+# openraft's `branch = "main"` at whatever the current tip is, so its
+# `AsyncRuntime` / `WatchReceiver` impls miss trait items the newer
+# openraft added (`WatchReceiver::borrow_and_update`, `rand::Rng`
+# bound on `ThreadLocalRng`). Instead we ship a minimal in-crate
+# `RaftLogStorage` mirror in `src/log_storage.rs`; it's ~120 lines,
+# stays pinned to our own openraft rev, and avoids pulling any of the
+# openraft-wasm workspace's `main`-tracking deps.
+
+# tokio: `current_thread` runtime + `LocalSet` host the raft node on a
+# dedicated OS thread. Feature-union: `rt` (single-thread), `sync`
+# (channels), `time` (openraft's timers), `macros` (test attributes).
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+
+serde = { version = "1", features = ["derive"] }
+# `!Send`-friendly `futures_util::Stream` combinators used by our
+# `RaftStateMachine::apply` — matches openraft-wasm-storage's own
+# `futures-util` choice.
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+thiserror = "2"
+log = "0.4"
+# openraft's boxed-error carrier — bound as `RaftTypeConfig::ErrorSource`
+# by `crate::config::ChronosRaftConfig`. Same pin sibling openraft-wasm
+# uses.
+anyerror = "0.1"
+
+[dev-dependencies]
+# Test rt: same `current_thread` shape. `test-util` unlocks
+# `tokio::time::pause` for deterministic timer advance if a follow-up
+# test needs it; the current smoke suite uses real time to let openraft
+# actually elect a leader.
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "test-util"] }
+tempfile = "3"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Doc-comment prose uses WasmOS / Chronos / ADR-0015 as brand nouns
+# and every public type repeats the crate prefix by design.
+module_name_repetitions = "allow"
+doc_markdown = "allow"

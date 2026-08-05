@@ -1,0 +1,358 @@
+//! Smoke test — a 3-node in-process Chronos raft cluster.
+//!
+//! Scenarios:
+//!
+//! 1. Boot 3 nodes wired by [`InProcessNetwork`]. Wait for a leader.
+//! 2. Land a `CreateJob` mutation via `raft.client_write` on the leader.
+//!    Assert the job appears on all 3 replicas' local state machines.
+//! 3. Shut the leader's raft node down. Wait for the remaining two
+//!    nodes to elect a new leader.
+//! 4. Land a second `CreateJob` on the new leader. Assert the first
+//!    job is still visible on both surviving replicas AND the second
+//!    job appears too — i.e. the second leader did not re-dispatch
+//!    the first leader's already-committed occurrences (that would
+//!    manifest as duplicate execution rows keyed off the deterministic
+//!    occurrence-id; we assert the invariant at the job-count level
+//!    which is sufficient for this smoke).
+//!
+//! # Why the clippy allow-list?
+//!
+//! - `arc_with_non_send_sync`: `NodeRegistry` demands `Arc<Raft<C>>`
+//!   at its API boundary. Under single-threaded openraft the `Raft`
+//!   is `!Send`; the `Arc` still gives us shared ownership within
+//!   the LocalSet, which is what we want. Rewriting the registry to
+//!   take `Rc` is a follow-up in the sibling openraft-wasm repo.
+//! - `manual_assert`, `cast_possible_truncation`: cosmetic pedantic
+//!   nits inside a smoke test.
+#![allow(clippy::arc_with_non_send_sync)]
+#![allow(clippy::manual_assert)]
+#![allow(clippy::cast_possible_truncation)]
+//!
+//! Why one LocalSet with 3 raft nodes: the workspace `single-threaded`
+//! openraft build makes `Raft<C>` handles `!Send` (they hold
+//! `Rc<RefCell<..>>` internally), and [`NodeRegistry`] uses `Rc` so
+//! all 3 nodes must live on the same task-local runtime. The
+//! actor-thread wrapper `OpenRaftChronosStore` is what closes this
+//! into a `Send + Sync` `ChronosStore` for production Chronos wiring;
+//! this smoke exercises the raft-side layer directly.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use openraft::async_runtime::watch::WatchReceiver;
+use openraft::{BasicNode, Config, Raft, ServerState, SnapshotPolicy};
+
+use wasmos_chronos::store::ChronosStore;
+use wasmos_chronos::types::{
+    ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, Datetime, DeliveryPolicy, Duration as CDur,
+    ExecutionIdentity, ExponentialBackoff, InvocationTarget, JitterPolicy, JobSpec, LocalityPolicy,
+    MisfirePolicy, OnceSchedule, PlacementFallback, PlacementPolicy, PrincipalKind, PrincipalRef,
+    RetentionPolicy, RetryPolicy, Schedule, ServiceTarget, TimeoutPolicy,
+};
+
+use wasmos_chronos_openraft_store::{
+    ChronosRaftConfig, ChronosStateMachine, ChronosStateReader, InProcessNetwork, MemLogStorage,
+    NodeRegistry,
+};
+
+// ---------------------------------------------------------------------
+// Fixture helpers
+// ---------------------------------------------------------------------
+
+fn sample_spec(name: &str) -> JobSpec {
+    JobSpec {
+        namespace: "smoke".into(),
+        name: name.into(),
+        schedule: Schedule::Once(OnceSchedule {
+            at: Datetime::from_unix_secs(1_900_000_000),
+        }),
+        target: InvocationTarget::Service(ServiceTarget {
+            service: "wasmos.components".into(),
+            operation: "start".into(),
+            request: vec![],
+            argument_encoding: ArgumentEncoding::Json,
+        }),
+        identity: ExecutionIdentity {
+            principal: PrincipalRef {
+                kind: PrincipalKind::Service,
+                id: "wasmos-chronos".into(),
+            },
+            grants: vec![],
+            interface_hash: None,
+        },
+        policies: wasmos_chronos::types::JobPolicies {
+            misfire_grace_period: CDur::from_secs(60),
+            misfire: MisfirePolicy::FireOnce,
+            concurrency: ConcurrencyPolicy::ForbidOverlap,
+            retry: RetryPolicy {
+                maximum_attempts: 3,
+                backoff: BackoffPolicy::Exponential(ExponentialBackoff {
+                    initial_delay: CDur::from_secs(1),
+                    multiplier: 2.0,
+                    maximum_delay: CDur::from_secs(300),
+                    jitter: JitterPolicy::Full,
+                }),
+                retryable_errors: vec!["*".into()],
+                non_retryable_errors: vec![],
+            },
+            timeout: TimeoutPolicy {
+                start_timeout: Some(CDur::from_secs(30)),
+                execution_timeout: Some(CDur::from_secs(600)),
+                cancellation_grace_period: CDur::from_secs(30),
+            },
+            delivery: DeliveryPolicy::AtLeastOnce,
+            retention: RetentionPolicy {
+                successful_executions: CDur::from_secs(604_800),
+                failed_executions: CDur::from_secs(2_592_000),
+                maximum_executions: None,
+            },
+        },
+        placement: PlacementPolicy {
+            required_features: vec![],
+            preferred_features: vec![],
+            required_labels: vec![],
+            preferred_labels: vec![],
+            locality: LocalityPolicy::PreferLocal,
+            fallback: PlacementFallback::Wait,
+        },
+        metadata: vec![],
+        enabled: true,
+    }
+}
+
+fn now() -> Datetime {
+    Datetime::from_unix_secs(1_900_000_000)
+}
+
+fn creator() -> PrincipalRef {
+    PrincipalRef {
+        kind: PrincipalKind::User,
+        id: "smoke".into(),
+    }
+}
+
+struct SpawnedNode {
+    id: u64,
+    raft: Arc<Raft<ChronosRaftConfig>>,
+    reader: ChronosStateReader,
+}
+
+async fn build_cluster(n: u64) -> (Vec<SpawnedNode>, Rc<NodeRegistry<ChronosRaftConfig>>) {
+    let config = Config {
+        cluster_name: "chronos-openraft-smoke".into(),
+        heartbeat_interval: 50,
+        election_timeout_min: 150,
+        election_timeout_max: 300,
+        snapshot_policy: SnapshotPolicy::Never,
+        ..Default::default()
+    };
+    let config = Arc::new(config.validate().expect("valid raft config"));
+
+    let registry: Rc<NodeRegistry<ChronosRaftConfig>> = NodeRegistry::new();
+    let mut nodes: Vec<SpawnedNode> = Vec::with_capacity(n as usize);
+    let mut members: BTreeMap<u64, BasicNode> = BTreeMap::new();
+
+    for i in 1..=n {
+        let sm: ChronosStateMachine<ChronosRaftConfig> = ChronosStateMachine::new();
+        let reader = sm.reader();
+        let log = MemLogStorage::<ChronosRaftConfig>::new();
+        let network = InProcessNetwork::<ChronosRaftConfig>::new(Rc::clone(&registry));
+
+        let raft = Raft::new(i, Arc::clone(&config), network, log, sm)
+            .await
+            .expect("Raft::new");
+        let raft = Arc::new(raft);
+        registry.register(i, Arc::clone(&raft));
+        members.insert(i, BasicNode::default());
+        nodes.push(SpawnedNode {
+            id: i,
+            raft,
+            reader,
+        });
+    }
+
+    nodes[0]
+        .raft
+        .initialize(members)
+        .await
+        .expect("cluster initialize");
+
+    // Wait for node 1's metrics to observe a leader.
+    nodes[0]
+        .raft
+        .wait(Some(Duration::from_secs(5)))
+        .metrics(
+            |m| m.current_leader.is_some(),
+            "smoke: wait for initial leader",
+        )
+        .await
+        .expect("initial leader elected");
+
+    (nodes, registry)
+}
+
+fn current_leader(nodes: &[SpawnedNode]) -> Option<&SpawnedNode> {
+    for n in nodes {
+        let metrics = n.raft.metrics().borrow_watched().clone();
+        if let Some(lid) = metrics.current_leader {
+            return nodes.iter().find(|c| c.id == lid);
+        }
+    }
+    None
+}
+
+async fn wait_replicated_job_count(reader: &ChronosStateReader, count: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let page = reader
+            .lock()
+            .unwrap()
+            .list_jobs(wasmos_chronos::store::JobsFilter::default())
+            .expect("list_jobs");
+        if page.jobs.len() >= count {
+            return;
+        }
+        if std::time::Instant::now() > deadline {
+            panic!(
+                "timeout waiting for follower to observe {count} jobs; saw {}",
+                page.jobs.len()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+// ---------------------------------------------------------------------
+// The test
+// ---------------------------------------------------------------------
+
+#[test]
+fn three_node_cluster_replicates_and_survives_leader_failover() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread runtime");
+    let local = tokio::task::LocalSet::new();
+
+    local.block_on(&rt, async {
+        // ------------------------------------------------------
+        // Scenario 1: 3-node bringup, elect a leader.
+        // ------------------------------------------------------
+        let (nodes, registry) = build_cluster(3).await;
+        let leader = current_leader(&nodes).expect("initial leader");
+        eprintln!("smoke: initial leader = node {}", leader.id);
+
+        // ------------------------------------------------------
+        // Scenario 2: create-job on the leader replicates to all 3.
+        // ------------------------------------------------------
+        let mutation1 = wasmos_chronos_openraft_store::ChronosMutation::CreateJob {
+            spec: sample_spec("alpha"),
+            created_by: creator(),
+            now: now(),
+        };
+        let resp = leader
+            .raft
+            .client_write(mutation1)
+            .await
+            .expect("client_write alpha");
+        eprintln!("smoke: alpha committed, data = {:?}", resp.data);
+
+        for n in &nodes {
+            wait_replicated_job_count(&n.reader, 1).await;
+            let page = n
+                .reader
+                .lock()
+                .unwrap()
+                .list_jobs(wasmos_chronos::store::JobsFilter::default())
+                .unwrap();
+            assert_eq!(page.jobs.len(), 1, "node {} sees alpha", n.id);
+            assert_eq!(page.jobs[0].name, "alpha");
+        }
+        eprintln!("smoke: alpha replicated to all 3 nodes");
+
+        // ------------------------------------------------------
+        // Scenario 3: kill the leader, wait for a new leader.
+        // ------------------------------------------------------
+        let dead_id = leader.id;
+        leader
+            .raft
+            .shutdown()
+            .await
+            .expect("shutdown old leader");
+        registry.remove(&dead_id);
+        eprintln!("smoke: killed leader node {dead_id}");
+
+        // Poll the surviving nodes' metrics for a fresh leader
+        // whose id != dead_id.
+        let survivors: Vec<&SpawnedNode> =
+            nodes.iter().filter(|n| n.id != dead_id).collect();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let new_leader = loop {
+            if let Some(l) = survivors
+                .iter()
+                .find(|n| {
+                    let m = n.raft.metrics().borrow_watched().clone();
+                    matches!(m.state, ServerState::Leader)
+                })
+                .copied()
+            {
+                break l;
+            }
+            if std::time::Instant::now() > deadline {
+                panic!(
+                    "no new leader elected within 10s after killing node {dead_id}"
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_ne!(new_leader.id, dead_id, "new leader differs from dead one");
+        eprintln!("smoke: new leader = node {}", new_leader.id);
+
+        // ------------------------------------------------------
+        // Scenario 4: second create-job on the new leader — no
+        // duplicate-dispatch invariant.
+        //
+        // The invariant we're checking: after failover, the new
+        // leader does NOT re-emit the first leader's already-
+        // committed mutation. If it did, alpha would appear twice
+        // (or the store would reject a duplicate `(namespace,
+        // name)` with Conflict). We assert the survivors end up
+        // with exactly 2 jobs — alpha (from before failover) + beta
+        // (from after failover) — proving both invariants.
+        // ------------------------------------------------------
+        let mutation2 = wasmos_chronos_openraft_store::ChronosMutation::CreateJob {
+            spec: sample_spec("beta"),
+            created_by: creator(),
+            now: now(),
+        };
+        let resp2 = new_leader
+            .raft
+            .client_write(mutation2)
+            .await
+            .expect("client_write beta");
+        eprintln!("smoke: beta committed, data = {:?}", resp2.data);
+
+        for n in &survivors {
+            wait_replicated_job_count(&n.reader, 2).await;
+            let page = n
+                .reader
+                .lock()
+                .unwrap()
+                .list_jobs(wasmos_chronos::store::JobsFilter::default())
+                .unwrap();
+            let names: Vec<&str> = page.jobs.iter().map(|j| j.name.as_str()).collect();
+            assert_eq!(names.len(), 2, "node {} sees exactly 2 jobs", n.id);
+            assert!(names.contains(&"alpha"), "node {} still has alpha", n.id);
+            assert!(names.contains(&"beta"), "node {} sees beta", n.id);
+        }
+        eprintln!("smoke: no duplicate dispatch after failover");
+
+        // Clean shutdown of remaining nodes.
+        for n in &survivors {
+            let _ = n.raft.shutdown().await;
+        }
+    });
+}
