@@ -242,27 +242,14 @@ test.describe("cancel-test — D-009 partial-cancel semantics", () => {
         expect(typeof observed).toBe("boolean");
     });
 
-    // Marked fixme (2026-08-05): wasm-cm 66c0bdc's PreemptClass
-    // classifier does a byte-exact `starts_with("cancel-")` check on
-    // the full export name RuntimeInstance::call_export receives. Real
-    // WIT-generated method exports arrive as
+    // Unblocked by wasm-cm 695bc6c — PreemptClass::for_export_name
+    // now strips the WIT interface + `#[method]` + resource prefix
+    // before the `cancel-` check, so real WIT dispatch names like
     // `wasmos:ui/reactive-view@0.1.0#[method]view-session.cancel-command`
-    // (see the raw wasm dump for `cancel-test.component.wasm`), which
-    // does NOT start with `cancel-` — so the runtime-side guard's
-    // bypass branch never fires for the SDK's dispatch path. The
-    // second callExport into the same instance trips
-    // `ReentryIntoInstance{SameInstance}` and the wire cancel-command
-    // errors out; the SDK's `awaitGuestCancel: true` path then
-    // synthetically resolves without the guest ever having stopped.
-    // Result today: all iterations complete and leakedPatches ==
-    // iterations. Unblocking this needs a wasm-cm change to strip the
-    // interface/`[method]resource.` prefix (or check the leaf segment)
-    // in `PreemptClass::for_export_name`; that lives outside this
-    // repo, so the assertion is documented but not enforced. The SDK
-    // API surface (`awaitGuestCancel`, `PreemptClass`) is committed
-    // in the same landing so the strict path is ready to become
-    // green the moment wasm-cm's classifier accepts qualified names.
-    test.fixme("cancel(key, { awaitGuestCancel: true }) leaks NO patches after resolve", async ({
+    // classify as Preempt and bypass the cross-instance-nesting
+    // guard. The runtime-guest wasm blob picked up the fix via
+    // wit-js-bindgen 3a817d6.
+    test("cancel(key, { awaitGuestCancel: true }) leaks NO patches after resolve", async ({
         page,
     }) => {
         const consoleErrors: string[] = [];
