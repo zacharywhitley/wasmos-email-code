@@ -278,6 +278,39 @@ export declare function readRuntimeGuestBytes(
 ): Promise<Uint8Array>;
 
 /**
+ * Classification of a wasm blob by its 8-byte preamble.
+ *
+ * - `"core-module"` — plain `WebAssembly.compile`-shaped bytes. In
+ *   this loader's context that means the runtime-guest interpreter
+ *   binary itself (`wasmcm_runtime_guest.wasm`).
+ * - `"component"` — a Component Model component (`\0asm\x0d\x00\x01\x00`
+ *   preamble), typically the output of `wasm-tools component new` or
+ *   `cargo component build`. Boot it via `bootComponentGuest` (or the
+ *   auto-dispatch behaviour of `bootRuntimeGuest`).
+ * - `"unknown"` — buffer is too short, magic is wrong, or the layer
+ *   byte matches neither shape.
+ */
+export type WasmShape = "core-module" | "component" | "unknown";
+
+/**
+ * Classify a wasm blob by inspecting its 8-byte preamble. Cheap and
+ * synchronous — the entire preamble is inspected, no compilation.
+ */
+export declare function detectWasmShape(
+  bytes: Uint8Array | ArrayBuffer,
+): WasmShape;
+
+/** Convenience predicate — `detectWasmShape(bytes) === "core-module"`. */
+export declare function isCoreModule(
+  bytes: Uint8Array | ArrayBuffer,
+): boolean;
+
+/** Convenience predicate — `detectWasmShape(bytes) === "component"`. */
+export declare function isComponent(
+  bytes: Uint8Array | ArrayBuffer,
+): boolean;
+
+/**
  * Detect the ambient JSPI capability. Chrome 137+, Node 26 default,
  * and Node 22 with `--experimental-wasm-jspi` all expose the two
  * global constructors this checks.

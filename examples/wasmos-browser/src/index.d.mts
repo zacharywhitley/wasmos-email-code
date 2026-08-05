@@ -11,6 +11,9 @@ export {
   jspiAvailable,
   preRegisterPrecompiledModules,
   hostRegisterPrecompiledModule,
+  detectWasmShape,
+  isCoreModule,
+  isComponent,
 } from "./wasmcm-runtime-guest-loader.mjs";
 
 export type {
@@ -24,6 +27,7 @@ export type {
   BootRuntimeGuestOptions,
   DecomposeManifest,
   DecomposeManifestEntry,
+  WasmShape,
 } from "./wasmcm-runtime-guest-loader.mjs";
 
 /**

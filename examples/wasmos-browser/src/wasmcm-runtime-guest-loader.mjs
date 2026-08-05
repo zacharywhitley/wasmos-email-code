@@ -368,6 +368,74 @@ export async function readRuntimeGuestBytes(url) {
   return new Uint8Array(buf);
 }
 
+// -----------------------------------------------------------------
+// Wasm shape detection — core module vs Component Model component.
+//
+// Both binaries start with the same 4-byte magic `\0asm`. The next
+// 4 bytes carry the version + layer discriminator:
+//
+//   core module:  `\x01\x00\x00\x00`  (version=1,  layer=0)
+//   component:    `\x0d\x00\x01\x00`  (version=13, layer=1)
+//
+// The layer byte at offset 6 is the one we key off — the
+// wasm-tools crate uses the same discriminator (`Parser::is_component`
+// etc.). Anything else (short buffer, wrong magic) is `"unknown"`;
+// callers decide whether that's fatal or a graceful pass-through.
+// -----------------------------------------------------------------
+
+const WASM_MAGIC = [0x00, 0x61, 0x73, 0x6d];
+
+/**
+ * Coerce anything the loader accepts as "bytes" into a Uint8Array view.
+ * Uint8Array passes through; ArrayBuffer gets wrapped; anything else
+ * (WebAssembly.Module, string, null, …) returns null.
+ *
+ * @param {unknown} bytes
+ * @returns {Uint8Array | null}
+ */
+function bytesView(bytes) {
+  if (bytes instanceof Uint8Array) return bytes;
+  if (bytes instanceof ArrayBuffer) return new Uint8Array(bytes);
+  return null;
+}
+
+/**
+ * Classify a wasm blob by inspecting its 8-byte preamble.
+ *
+ * @param {Uint8Array | ArrayBuffer} bytes  raw wasm bytes
+ * @returns {"core-module" | "component" | "unknown"}
+ */
+export function detectWasmShape(bytes) {
+  const view = bytesView(bytes);
+  if (view === null || view.length < 8) return "unknown";
+  for (let i = 0; i < 4; i++) {
+    if (view[i] !== WASM_MAGIC[i]) return "unknown";
+  }
+  // byte[6] is the layer discriminator — 0 for core, 1 for component.
+  // (The full 4-byte suffix is `\x01\x00\x00\x00` for core modules
+  // and `\x0d\x00\x01\x00` for components; keying off byte[6] is
+  // sufficient and lenient enough to accept future version bumps.)
+  if (view[6] === 0x00) return "core-module";
+  if (view[6] === 0x01) return "component";
+  return "unknown";
+}
+
+/**
+ * Convenience predicate — `detectWasmShape(bytes) === "core-module"`.
+ * @param {Uint8Array | ArrayBuffer} bytes
+ */
+export function isCoreModule(bytes) {
+  return detectWasmShape(bytes) === "core-module";
+}
+
+/**
+ * Convenience predicate — `detectWasmShape(bytes) === "component"`.
+ * @param {Uint8Array | ArrayBuffer} bytes
+ */
+export function isComponent(bytes) {
+  return detectWasmShape(bytes) === "component";
+}
+
 /**
  * Detect the ambient JSPI capability. Chrome 137+ / Node 26 default /
  * Node 22 with `--experimental-wasm-jspi` all expose these globals.
