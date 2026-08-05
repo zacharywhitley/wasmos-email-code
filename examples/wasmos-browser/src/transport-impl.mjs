@@ -518,7 +518,21 @@ export function hostInstantiateWithImports(moduleHandle, importsFrame) {
             `imports frame references unknown func handle ${handleLo} for (${module}, ${name})`,
           );
         }
-        binding = frec.callable;
+        // Wall-27e fix: when the callable was minted via
+        // `hostCreateHostFuncSuspending` (i.e. `frec.suspending === true`),
+        // its body returns a Promise. V8 would otherwise coerce
+        // `Number(Promise) → NaN → ToInt32(NaN) = 0` for a scalar
+        // wasm import expecting `i32`, silently corrupting the wasm's
+        // observed return value. Wrap in `WebAssembly.Suspending` so
+        // the wasm frame suspends across the async chain and resumes
+        // with the resolved value. Non-suspending callables (from
+        // `hostCreateHostFunc`) return concrete values synchronously
+        // and use the plain callable as before.
+        if (frec.suspending === true && typeof WebAssembly.Suspending === "function") {
+          binding = new WebAssembly.Suspending(frec.callable);
+        } else {
+          binding = frec.callable;
+        }
         break;
       }
       case HOST_EBK_MEMORY: {
