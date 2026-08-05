@@ -11,6 +11,18 @@
 //! Unlike `wasmos-ui-runtime`'s session actor, this actor never
 //! subscribes to patches. SSR consumes exactly one `snapshot()` call
 //! per D-008 §3.
+//!
+//! ## `RetainPolicy::HoldWarm`
+//!
+//! When the caller opts into `HoldWarm`, the render function first
+//! looks the request up in the runtime's [`WarmPool`]. On a hit the
+//! pool's actor already owns a mounted view-session — the render
+//! function just asks the actor for a fresh snapshot, serializes it,
+//! and returns. On a miss the render function spawns a warm actor,
+//! waits for its first snapshot via a oneshot, serializes, and
+//! parks the actor's handle in the pool for the next request.
+//!
+//! [`WarmPool`]: crate::warm_pool::WarmPool
 
 use std::sync::Arc;
 
@@ -28,6 +40,7 @@ use crate::descriptor::{
     CapsuleAddress, ENVELOPE, Parameter, ResumeDescriptor, ViewDescriptor,
 };
 use crate::html::{emit_html, EmittedHtml};
+use crate::warm_pool::{spawn_warm_session, WarmKey, WarmPool, WarmSnapshot};
 
 /// What `SsrRuntime::render` returns.
 ///
@@ -52,28 +65,32 @@ pub enum RetainPolicy {
     /// the capsule-side instance the mount created.
     #[default]
     None,
-    /// Hold warm — the SSR crate DOES call `detach()` here in the
-    /// current implementation; the "keep session warm" hook is
-    /// reserved for a follow-up once a real churn use case demands it.
-    /// The variant exists in the API so consumers can express intent
-    /// without waiting for the feature.
+    /// Keep the session parked in the runtime's warm-pool for
+    /// [`WARM_POOL_TTL`](crate::warm_pool::WARM_POOL_TTL). A subsequent
+    /// render call for the same `(component, instance_name)` reuses
+    /// the actor's mounted resource and skips instantiate + mount.
+    /// Pool capacity is bounded at
+    /// [`WARM_POOL_MAX_ENTRIES`](crate::warm_pool::WARM_POOL_MAX_ENTRIES)
+    /// with LRU eviction.
     HoldWarm,
 }
 
 /// Execute one render pass. Called from `SsrRuntime::render`.
+///
+/// When `retain == HoldWarm` and `warm_pool` is `Some`, the render
+/// function consults the pool: hits reuse a mounted session, misses
+/// spawn a fresh warm actor and park it. When `retain == None` (or
+/// `warm_pool` is `None`), the render runs one-shot: instantiate,
+/// mount, snapshot, detach, exit.
 pub(crate) async fn render_once(
     engine: Arc<Engine>,
     linker: Arc<Linker<HostState>>,
     component: Arc<Component>,
     request: MountRequest,
     grant: CapabilityGrant,
-    _retain: RetainPolicy,
+    retain: RetainPolicy,
+    warm_pool: Option<Arc<WarmPool>>,
 ) -> Result<RenderedView, RuntimeError> {
-    // Mirror `wasmos-ui-runtime::session::run_session_actor`'s
-    // enter-run_concurrent pattern. The guest's `spawn_local` writer
-    // pump only makes progress inside run_concurrent so mount /
-    // metadata / snapshot / detach ALL have to happen inside one
-    // closure.
     let component_ident = request.component.clone();
     let projection_ident = request.projection.clone();
     let parameters = request
@@ -88,13 +105,59 @@ pub(crate) async fn render_once(
     // a stable auto-generated one for the descriptor. The guest
     // decides whether to honour the hint (per D-006); we surface
     // whatever it ends up resolving via the metadata's
-    // `applicationInstance` field. We echo the CALLER-supplied name
-    // into the descriptor (that's what the browser will pass on
-    // hydrate); when the caller didn't supply one, we emit a stable
-    // server-generated placeholder so hydration still has a name.
+    // `applicationInstance` field.
     let caller_instance = request.instance_name.clone();
 
-    let mut store = Store::new(&engine, HostState::new(grant.clone()));
+    // -----------------------------------------------------------------
+    // Warm-pool fast path (HoldWarm + a caller-supplied instance name).
+    // -----------------------------------------------------------------
+    // The pool is keyed by (component_ident, instance_name); without a
+    // caller-supplied instance-name there is no stable key to hit on,
+    // so anonymous renders always take the cold path even when the
+    // caller asked for HoldWarm. The descriptor still records what the
+    // renderer synthesizes; only the pool lookup differs.
+    if let (RetainPolicy::HoldWarm, Some(pool), Some(instance)) =
+        (retain, warm_pool.as_ref(), caller_instance.as_deref())
+    {
+        let key = WarmKey {
+            component_ident: component_ident.clone(),
+            instance_name: instance.to_string(),
+        };
+        if let Some(handle) = pool.get(&key) {
+            let warm = handle.snapshot().await?;
+            return finish_render(
+                warm,
+                component_ident,
+                projection_ident,
+                parameters,
+                caller_instance,
+            );
+        }
+        // Cold miss under HoldWarm: spawn a warm actor and park it.
+        let (handle, ready_rx) =
+            spawn_warm_session(engine, linker, component, request, grant);
+        let warm = match ready_rx.await {
+            Ok(r) => r?,
+            Err(_) => {
+                return Err(RuntimeError::internal(
+                    "warm-pool: actor dropped ready channel before initial snapshot",
+                ));
+            }
+        };
+        pool.insert(key, handle);
+        return finish_render(
+            warm,
+            component_ident,
+            projection_ident,
+            parameters,
+            caller_instance,
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // Default one-shot path.
+    // -----------------------------------------------------------------
+    let mut store = Store::new(&engine, HostState::new(grant));
 
     let run_result: Result<Result<RenderedView, RuntimeError>, wasmtime::Error> = store
         .run_concurrent(async move |accessor| -> Result<RenderedView, RuntimeError> {
@@ -142,46 +205,17 @@ pub(crate) async fn render_once(
                 .map_err(|e| RuntimeError::internal(format!("call_snapshot: {e:#}")))?
                 .0;
 
-            // ---- serialize -----------------------------------------
-            let EmittedHtml { html, nodes } = emit_html(&snapshot.tree)
-                .map_err(|e| RuntimeError::internal(format!("html emit: {e}")))?;
-
-            // Placement gets rewritten from the guest's advisory
-            // ("browser" for the counter guest) to "server" since the
-            // render actually happened server-side. Consumers that
-            // care about the guest's original value can inspect the
-            // metadata; the descriptor is about where the render
-            // happened.
-            let view = ViewDescriptor {
-                id: metadata.id.clone(),
-                application_instance: metadata.application_instance.clone(),
-                version: metadata.version.to_string(),
-                placement: "server".to_string(),
-            };
-
-            // The instance-name we embed into the descriptor: caller
-            // hint takes precedence; if none, we synthesize one from
-            // the view-id so hydration has a stable name to pass.
-            let instance_name = caller_instance
-                .clone()
-                .unwrap_or_else(|| format!("ssr-anon-{}", metadata.id));
-
-            let descriptor = ResumeDescriptor {
-                envelope: ENVELOPE.to_string(),
-                component: component_ident,
-                projection: projection_ident,
-                parameters,
-                instance_name,
-                view,
-                nodes,
-                capsule: CapsuleAddress::InPage,
-                snapshot_hash: None,
-            };
+            let rendered = finish_render(
+                WarmSnapshot { metadata, snapshot },
+                component_ident.clone(),
+                projection_ident.clone(),
+                parameters.clone(),
+                caller_instance.clone(),
+            )?;
 
             // ---- detach --------------------------------------------
-            // Under Phase 2, RetainPolicy is advisory only — we
-            // always detach. The variant is reserved so the
-            // "hold-warm" path can land without an API change.
+            // Under `RetainPolicy::None` we always detach; the
+            // HoldWarm branch is handled above via the warm-pool.
             if let Err(e) = view_session
                 .func_detach()
                 .call_concurrent(accessor, (resource,))
@@ -190,7 +224,7 @@ pub(crate) async fn render_once(
                 tracing::warn!(?e, "ssr detach errored (best-effort)");
             }
 
-            Ok(RenderedView { html, descriptor })
+            Ok(rendered)
         })
         .await;
 
@@ -198,4 +232,53 @@ pub(crate) async fn render_once(
         Ok(inner) => inner,
         Err(e) => Err(RuntimeError::internal(format!("run_concurrent: {e:#}"))),
     }
+}
+
+/// Serialize a `(metadata, snapshot)` pair into HTML + descriptor.
+///
+/// Shared between the cold path (fresh mount/snapshot in `render_once`)
+/// and the warm path (snapshot pulled off a pooled actor).
+fn finish_render(
+    warm: WarmSnapshot,
+    component_ident: String,
+    projection_ident: String,
+    parameters: Vec<Parameter>,
+    caller_instance: Option<String>,
+) -> Result<RenderedView, RuntimeError> {
+    let WarmSnapshot { metadata, snapshot } = warm;
+
+    let EmittedHtml { html, nodes } = emit_html(&snapshot.tree)
+        .map_err(|e| RuntimeError::internal(format!("html emit: {e}")))?;
+
+    // Placement gets rewritten from the guest's advisory
+    // ("browser" for the counter guest) to "server" since the render
+    // actually happened server-side. Consumers that care about the
+    // guest's original value can inspect the metadata; the
+    // descriptor is about where the render happened.
+    let view = ViewDescriptor {
+        id: metadata.id.clone(),
+        application_instance: metadata.application_instance.clone(),
+        version: metadata.version.to_string(),
+        placement: "server".to_string(),
+    };
+
+    // The instance-name we embed into the descriptor: caller hint
+    // takes precedence; if none, we synthesize one from the view-id
+    // so hydration has a stable name to pass.
+    let instance_name = caller_instance
+        .unwrap_or_else(|| format!("ssr-anon-{}", metadata.id));
+
+    let descriptor = ResumeDescriptor {
+        envelope: ENVELOPE.to_string(),
+        component: component_ident,
+        projection: projection_ident,
+        parameters,
+        instance_name,
+        view,
+        nodes,
+        capsule: CapsuleAddress::InPage,
+        snapshot_hash: None,
+    };
+
+    Ok(RenderedView { html, descriptor })
 }
