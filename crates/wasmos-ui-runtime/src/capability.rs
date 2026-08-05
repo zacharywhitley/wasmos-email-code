@@ -3,6 +3,10 @@
 //! Phase 1 exposes only the entry point — an `AllowAll` implementation
 //! ships as the default. Phase 3+ will inspect component identity,
 //! parameter values, and continuation descriptors before granting.
+//!
+//! The Phase-3 scope (checker inputs, grant enrichment, code paths that
+//! grow) is tracked as a first-class roadmap entry in `PLAN.md §14.2`
+//! rather than living only in these comments.
 
 use std::sync::Arc;
 
@@ -11,7 +15,7 @@ use crate::error::DenialReason;
 
 /// Opaque grant returned by a successful `check_mount`. Phase 1 only
 /// carries a display id; Phase 3+ will bundle audience, expiry, and any
-/// per-projection scope.
+/// per-projection scope (see `PLAN.md §14.2`).
 #[derive(Debug, Clone)]
 pub struct CapabilityGrant {
     id: Arc<str>,
@@ -38,7 +42,7 @@ pub trait CapabilityChecker: Send + Sync {
 
 /// Default checker: accepts every mount request. Convenient for the
 /// counter example and for tests; NOT appropriate for production use
-/// once Phase 3's policy layer lands.
+/// once Phase 3's policy layer lands (see `PLAN.md §14.2`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AllowAll;
 

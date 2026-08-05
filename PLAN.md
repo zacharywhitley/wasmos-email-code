@@ -421,3 +421,44 @@ Prerequisites (rough order):
 Until then: the SSE relay is the stand-in, and every reference to the
 Phase-1 caveat should point at this entry.
 
+### 14.2 Phase-3 mount-time capability policy layer
+
+`crates/wasmos-ui-runtime/src/capability.rs` documents a Phase-3 policy
+layer only in code comments (`AllowAll` is the default; the module doc
+notes `Phase 3+ will inspect component identity, parameter values, and
+continuation descriptors before granting`). Surface it here so the
+follow-through is discoverable without grepping the crate.
+
+Scope of the Phase-3 `CapabilityChecker`:
+
+- **Component identity gating** — reject `MountRequest`s for components
+  outside the caller's grant. Requires a trusted component identifier
+  scheme (content-addressed hash + optional signature envelope).
+- **Parameter-value inspection** — enforce per-projection scope on mount
+  parameters (e.g. "this session may only mount `("counter-*", user=42)`,
+  never another user's scope").
+- **Continuation-descriptor validation** — audience/expiry/scope checks
+  when Phase 4's continuation descriptors start riding on
+  `mount-request.continuation`. `wasmos-continuity` owns descriptor
+  issuance/verification; the checker consumes the verified claims.
+- **Grant enrichment** — `CapabilityGrant` today carries only a display
+  id; Phase 3 bundles audience, expiry, and per-projection scope so
+  audit records and downstream command dispatch can consult it without
+  re-running the check.
+
+Concrete code paths that grow:
+
+- `crates/wasmos-ui-runtime/src/capability.rs` — `CapabilityChecker`
+  trait gets richer inputs (component descriptor, verified continuation
+  claims); `CapabilityGrant` grows the fields listed above; `AllowAll`
+  stays as a test-only implementation.
+- `crates/wasmos-ui-runtime/src/runtime.rs` — mount path threads the
+  enriched grant into the session record; command dispatch consults it.
+- `crates/wasmos-ui-runtime/src/session.rs` — audit-only nicety (see the
+  existing `Phase 2 can thread` note) becomes load-bearing once grants
+  are non-trivial.
+
+Not in scope for this entry: FeatureCreature-driven capability rebinding
+(Phase 4/5) and FortuneCookie signing (Phase 4 continuation-descriptor
+security). Those get their own entries when their preconditions land.
+
