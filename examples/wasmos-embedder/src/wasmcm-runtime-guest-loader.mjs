@@ -1704,4 +1704,61 @@ class RuntimeGuestDriver {
       this.free(namePtr, nameBytes.length);
     }
   }
+
+  /**
+   * Drive `wasmcm_stream_read`. Returns an encoded value frame
+   * (same shape as `callExport`'s return) — a `Uint8Array` the
+   * caller decodes via the SDK's `decodeFrame`. An empty frame
+   * (0 items) means "no items ready right now"; combine with
+   * `streamIsClosed` to know when to stop polling.
+   *
+   * Not wrapped in `WebAssembly.promising` — the underlying export
+   * touches only wasm-side stream buffers, never returns to JS
+   * mid-call, so no suspender is needed.
+   *
+   * @param {number} instanceHandle
+   * @param {number} streamHandle
+   * @param {number} max
+   * @returns {Uint8Array} raw result frame bytes
+   */
+  streamRead(instanceHandle, streamHandle, max) {
+    if (typeof this.ex.wasmcm_stream_read !== "function") {
+      throw new Error(
+        "RuntimeGuestDriver: guest missing wasmcm_stream_read export " +
+          "(rebuild wasmcm-runtime-guest with Path B TAG_STREAM support)",
+      );
+    }
+    const errPtr = this.alloc(16, 4);
+    try {
+      new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+      const resultPtr = this.ex.wasmcm_stream_read(
+        instanceHandle >>> 0,
+        streamHandle >>> 0,
+        max >>> 0,
+        errPtr,
+      ) >>> 0;
+      this.#checkErr(errPtr, "wasmcm_stream_read");
+      if (resultPtr === 0) return new Uint8Array(0);
+      const dv = new DataView(this.mem.memory.buffer);
+      const totalBytes = dv.getUint32(resultPtr, true);
+      const out = new Uint8Array(this.mem.memory.buffer, resultPtr, totalBytes).slice();
+      this.free(resultPtr, totalBytes);
+      return out;
+    } finally {
+      this.free(errPtr, 16);
+    }
+  }
+
+  /**
+   * Drive `wasmcm_stream_is_closed`. Returns `true` iff the writer
+   * has dropped AND no items remain in the buffer. Used by an
+   * AsyncIterable poll loop to exit cleanly instead of polling
+   * forever.
+   */
+  streamIsClosed(instanceHandle, streamHandle) {
+    if (typeof this.ex.wasmcm_stream_is_closed !== "function") return false;
+    return (
+      this.ex.wasmcm_stream_is_closed(instanceHandle >>> 0, streamHandle >>> 0) !== 0
+    );
+  }
 }
