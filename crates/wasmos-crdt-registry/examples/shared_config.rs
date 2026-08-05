@@ -86,12 +86,14 @@ fn demo_picks(reg: &CrdtRegistry) {
         }
     }
 
-    // Failure case: counter is Loro-only, awareness is yrs-only.
-    // No single provider covers both.
+    // Failure case: tree is Loro-only, awareness is yrs-only.
+    // No single provider covers both. (Counter used to be part of
+    // this test, but the yrs provider now covers counter via a
+    // PN-counter on YMap — tree is the remaining Loro-only sub-cap.)
     println!();
-    println!("[counter + awareness] no single provider covers the closure:");
+    println!("[tree + awareness] no single provider covers the closure:");
     let err = reg
-        .pick(&[SubCap::Doc, SubCap::Counter, SubCap::Awareness])
+        .pick(&[SubCap::Doc, SubCap::Tree, SubCap::Awareness])
         .expect_err("no provider covers both");
     for line in err.explain().lines() {
         println!("  {line}");
