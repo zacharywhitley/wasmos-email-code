@@ -1,13 +1,28 @@
 # Holdout 1 — Async / Stream / Future / Error-Context / Waitables / Threads
 
-**Status:** design-only scoping doc; no runtime code changes.
+**Status:** **Resolved** 2026-08-04. The M12a-e arc this doc scoped
+landed in full (see §7); the four async-family bits it targeted
+(`Feature::ErrorContext`, `Feature::Future`, `Feature::Stream`,
+`Feature::Async`) are retired from the eager refuse-set at
+[`crates/wasmcm-runtime/src/lib.rs:2419-2429`](../crates/wasmcm-runtime/src/lib.rs).
+The remaining `Feature::Threads` / `Feature::SharedThreads` bits are
+deferred to `docs/m12f-m12g-threads-scoping.md`; the residual
+`Feature::Values` / `Feature::MapType` / `Feature::FixedLengthList`
+bits are IR-shape gaps outside this arc. All five §6 open questions
+have accepted answers — see §7.
 **Scope:** describes the sub-milestone arc that turns the blanket
 `Feature::Async|Stream|Future|ErrorContext|Threads|SharedThreads` refusal
 in `wasmcm-runtime` into per-family executable coverage.
 **Cross-refs:** ADR-008 (runtime-guest WIT canonical export),
-ADR-011 (native-CM pass-through embedders), M6-resources (the handle-
-table pattern this arc extends), `hosts/js-cm-decoder` (0086503 —
-wire-format decode of every canon in this arc already lands there).
+ADR-011 (native-CM pass-through embedders), ADR-015 (reentrancy
+invariants — the cross-instance-nesting guard the async surface
+composes with), M6-resources (the handle-table pattern this arc
+extends), `hosts/js-cm-decoder` (0086503 — wire-format decode of every
+canon in this arc already lands there),
+`docs/m12e-scheduler-design.md` (the scheduler landing that closed
+M12e), `docs/m12c-call-export-async-lift.md` §15.7 (task-ID space
+resolution), `docs/m12f-m12g-threads-scoping.md` (the "why the last
+two bits stay refused" record).
 
 ---
 
@@ -201,10 +216,150 @@ ADR each (with M12e getting two).
 
 ---
 
-## 6. Open questions (to resolve in each sub-milestone's own ADR)
+## 6. Open questions (resolved in each sub-milestone's own ADR / doc)
+
+Original wording preserved; each question now carries its landed
+resolution + code / doc pointer. Full arc closure recorded in §7.
 
 - **Handle-table scope for error-context / future / stream.** Per-instance (like M6 resources) or per-runtime? M6's per-instance decision handled cross-component transfer via re-mint; we should mirror.
+  - **Resolved:** per-instance, mirroring M6. The four handle tables
+    ([`ErrorContextTable`], [`FutureTable`], [`StreamTable`],
+    [`WaitableSetTable`]) live on `CanonResourceRegistry` alongside
+    the resource tables and are constructed fresh per
+    `RuntimeInstance` at
+    [`lib.rs:2535-2538`](../crates/wasmcm-runtime/src/lib.rs).
+    Nested "pure projection" shim-instances share the outer's
+    registry via the same M6 parent-share mechanism at
+    [`lib.rs:2509-2530`](../crates/wasmcm-runtime/src/lib.rs)
+    (commit `55ac6fc`, pinned by `wall12_nested_shim_registry_sharing`),
+    so a wit-bindgen 0.60 outer/nested split observes one shared
+    table set — exactly the M6 re-mint story generalised. Task
+    state is the deliberate exception (§Task ID space below).
 - **Fiber engine choice for M12e.** `corosensei` on native; unclear whether a CPS-transform in the runtime itself, a nested-instance re-entry, or an engine-side coroutine primitive is the right wasm32-target answer. Punt to M12e's own ADR.
+  - **Resolved:** [`corosensei` 0.2](../crates/wasmcm-runtime/Cargo.toml)
+    behind the `scheduler-fiber` cargo feature, on for native /
+    default-off for the `wasmcm-runtime-guest` wasm32 blob. Options
+    B (CPS transform), C (host-side `.await`), and D (nested-instance
+    re-entry) were rejected in
+    [`docs/m12e-scheduler-design.md`](m12e-scheduler-design.md) §3.
+    Landing: M12e-beta.1 (`00cc194`) built the scheduler; M12e-beta.2
+    (`dc4b340`) added the `unwind` feature so drop-with-parked-fiber
+    force-unwinds cleanly. Runtime-guest wasm32 keeps M12e-alpha's
+    trapping `waitable-set.wait` (see next question).
 - **`stream<T>` element-type coverage.** M12d tier A covers scalar `T` and `string` via list-copy plan reuse. Aggregate `T` may need to wait for M12d's own follow-up.
+  - **Resolved:** payload type is fully general — `StreamSlot::buffer`
+    is a `VecDeque<ComponentValue>` at
+    [`lib.rs:11748-11758`](../crates/wasmcm-runtime/src/lib.rs), and
+    aggregate marshalling into / out of that buffer rides the same
+    `Canon::Stream*` memory-mode path as scalars (see
+    `feat(runtime): stream<T> memory-mode lift + JS-side stream.read`
+    `b198e35`, follow-up `2bb895d`). No aggregate-only follow-up
+    landed separately — the tier-A `ComponentValue` slot subsumed
+    it.
 - **Task ID space.** Global `u64` counter vs per-instance recycled — likely per-instance recycled to match M6 resource-table shape, but this is a task-state ADR.
+  - **Resolved:** monotonic `u32` **per-runtime** (not per-instance —
+    the doc's presumption was wrong), Arc-shared into every
+    `RuntimeInstance` the runtime produces via
+    [`SharedAsyncTaskTable`](../crates/wasmcm-runtime/src/lib.rs)
+    at `lib.rs:351,2147,12458-12465`. Rationale is
+    [`docs/m12c-call-export-async-lift.md`](m12c-call-export-async-lift.md) §15.7 —
+    Option A picked over B (registry-share detection) and C
+    (`Weak<Mutex<..>>` back-pointer) because a wit-bindgen 0.60
+    composed guest lets an outer-owned `task.return` trampoline
+    write into an async table the nested-projection `call_export`
+    caller then reads from; a per-instance recycled counter can't
+    see across that split. Single-task-per-runtime is the M12c
+    invariant so contention is a non-issue. `IMPLICIT_TASK_ID = 0`
+    is reserved for direct host `context_get/set` traffic that
+    never brackets a task.
 - **Interaction with the wasmcm-runtime-guest wasm32 build.** M12e's fiber engine cannot ship in the guest blob (no stack switching on wasm32-unknown-unknown); tier A + M12c cover the guest-in-host path. This bounds what `wasmcm_runtime_guest.wasm` can execute vs what a native embedder can.
+  - **Resolved:** `scheduler-fiber` is `default-features = false` at
+    the workspace level so the `wasmcm-runtime-guest` wasm32 build
+    does not pull corosensei (which throws `Unsupported target` on
+    `wasm32-unknown-unknown`). The four fiber-only trampolines
+    (`waitable-set.wait`, `task.cancel`, `subtask.cancel`,
+    `subtask.drop`) fall back to the M12e-alpha trap at invocation
+    time with the scheduler-pointer diagnostic when no scheduler is
+    on the stack — see
+    [`docs/m12e-scheduler-design.md`](m12e-scheduler-design.md) §7
+    ("Feature::Async gating unchanged from M12c retirement") and the
+    matching comment at
+    [`lib.rs:2430-2443`](../crates/wasmcm-runtime/src/lib.rs).
+    Endive drives the wasm32 blob and therefore keeps the same trap
+    behaviour (recorded in
+    [`docs/m12e-scheduler-design.md`](m12e-scheduler-design.md) §8.a
+    "Endive verification"). Elena-wasm's
+    `packages/sdk/src/instantiate.ts` `LiveInstance.serialize`
+    queues concurrent `callExport`s behind a single promise chain
+    so the guard doesn't fire under React StrictMode's double-invoke
+    (see the class doc-comment at lines 63-71); no wasm-cm change
+    required for that consumer.
+
+---
+
+## 7. Resolution — landed arc
+
+M12a-e landed in the recommended order (§4) with the following
+commits. Every four-bit refusal this doc targeted
+(`Feature::ErrorContext`, `Feature::Future`, `Feature::Stream`,
+`Feature::Async`) is now retired from the eager refuse-set; the
+narrow per-op traps at trampoline invoke absorb the deferred cases.
+
+| Sub-milestone | Commit | Landed shape |
+|---|---|---|
+| M12a — Error-Context | `6269c76` | Executable `Canon::ErrorContext{New,DebugMessage,Drop}` arms; per-instance `ErrorContextTable` on `CanonResourceRegistry`. Retired `Feature::ErrorContext`. |
+| M12b — Futures tier A | `e0e99b4` | Executable `Canon::Future*` arms; per-instance `FutureTable`; `read` on `Pending` traps clean. Retired `Feature::Future`. |
+| M12c — Async-task minimal | `71c15d9` + `77806a4` + `436ef14` + `a421e30` + `cf5080a` + `ab74c1d` | `AsyncTaskTable` (backpressure + tier-B task-id-keyed context + `task.return` capture + memory-mode via `HostCallbackMemory`); `call_export_async_core` top-level driver; per-runtime `SharedAsyncTaskTable` (§15.7 option A). Retired `Feature::Async`. |
+| M12d — Streams tier A | `2530612` + `436ef14` + `b198e35` + `2bb895d` | Executable `Canon::Stream*` arms; per-instance `StreamTable` with bounded ring buffer + `{count, status}` result-word widening; general `ComponentValue` payload (any element type). Retired `Feature::Stream`. |
+| M12e-alpha — Waitables state-only | `0d4a9eb` | `WaitableSetTable`; executable `waitable-set.{new,poll,drop}` + `waitable.join`; trapping `waitable-set.wait` + `task.cancel` + `subtask.{cancel,drop}` with the "needs M12e-beta scheduler" diagnostic. |
+| M12e-alpha — callback decode + wake queue | `06dffb4` | Per-instance wake queue + `EXIT/YIELD/WAIT/POLL` callback-return decode in `call_export_async_core`. |
+| M12e-beta.1 — Fiber engine + suspending wait | `00cc194` | `corosensei` behind `scheduler-fiber`; `AsyncScheduler` with per-task `DefaultStack`; `sched::` free functions; `waitable-set.wait` suspends in-fiber; `spawn_with_callback`. |
+| M12e-beta.2 — Wake-side subscription + cancellation | `dc4b340` | `WaitableSetTable::joined_index` auto-wakes on future/stream state changes; `AsyncScheduler::cancel` + `sched::cancel_task/cancel_current` + `TaskResume::Cancelled` + executable in-fiber `task.cancel`/`subtask.cancel`; `AsyncScheduler::new_pooled`; TLS `CURRENT_YIELDER` correctness fix. |
+| M12e-beta.3 — Auto callback on canon lower | `8c811a1` | `HostFuncCallbackAsync` + `HostEngine::create_host_func_async`; `Canon::Lower` with `opts.callback = Some(_)` fires the resolved callback via `engine.call` before returning the async import's result. |
+
+Retired feature bits (§1.1 blanket-refusal list, listed here in
+retirement order): `ErrorContext → Future → Async → Stream`. The
+current refuse-set at
+[`crates/wasmcm-runtime/src/lib.rs:2419-2429`](../crates/wasmcm-runtime/src/lib.rs)
+is exactly `{Threads, SharedThreads, Values, MapType, FixedLengthList}` —
+the first two split off into
+[`docs/m12f-m12g-threads-scoping.md`](m12f-m12g-threads-scoping.md)
+(recommend keep refused indefinitely); the last three are IR-shape
+gaps outside this arc.
+
+### 7.1 Non-scope carryovers
+
+Two follow-ups noted in the M12e-beta docs are deferred to future
+milestones and are **not** open questions of this scoping doc:
+
+- **`task.yield` canon** — wasmparser 0.254 doesn't surface the
+  opcode as a distinct variant (only `ThreadYield`, which belongs
+  to the threads feature); `sched::yield_now` is reachable from
+  Rust host code. Beta.3 / a wasmparser uplift plumbs it in. Doc:
+  [`docs/m12e-scheduler-design.md`](m12e-scheduler-design.md) §8.a.
+- **Full subtask handle table** — beta.2's `subtask.cancel` maps 1:1
+  to the scheduler `TaskId`. A kind-tagged subtask table (survives
+  scheduler shutdown / restart) is a wasip3 uplift. Doc:
+  [`docs/m12e-scheduler-design.md`](m12e-scheduler-design.md) §8.a.
+
+Neither blocks the arc's closure; both are recorded there rather
+than here so a reader chasing "what does M12e still owe" finds
+one authoritative list.
+
+### 7.2 Integration receipts
+
+- `wit-js-bindgen` — the browser scaffold (`examples/wasmos-browser`)
+  drives M12c async lifts (`async func mount(...)`) end-to-end
+  through the runtime-guest wasm32 build; the trace ring
+  (`wasmcm_trace_dump`) landed alongside the M12c/M12e-alpha
+  callback-decode work to diagnose JSPI-driven suspend/resume
+  behaviour. §15.9 of
+  [`docs/m12c-call-export-async-lift.md`](m12c-call-export-async-lift.md)
+  records the outstanding browser-only investigation; the runtime
+  side is complete.
+- `elena-wasm` — `packages/sdk/src/instantiate.ts::LiveInstance`
+  serialises concurrent `callExport` calls behind a single promise
+  chain (see class doc-comment lines 63-71) so ADR-015's
+  cross-instance-nesting guard doesn't fire under React
+  StrictMode's double-invoke. No wasm-cm-side change required —
+  the guard behaves as documented; the SDK adapts.
