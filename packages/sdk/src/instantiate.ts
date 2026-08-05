@@ -263,9 +263,9 @@ export async function fetchRuntimeGuestBytes(url: string): Promise<Uint8Array> {
     const { fileURLToPath } = await import("node:url");
     const { dirname, resolve } = await import("node:path");
     // Best-effort: consumers wanting a specific location pass
-    // `runtimeGuestUrl` explicitly. In the workspace's own tests
-    // (`packages/sdk/src/spike.mjs`), the caller resolves the
-    // path itself.
+    // `runtimeGuestUrl` explicitly. The example vite configs
+    // (`examples/*/vite.config.mjs`) resolve the path themselves
+    // and serve the bytes over HTTP.
     const here = dirname(fileURLToPath(import.meta.url));
     const wasm = resolve(
       here,
