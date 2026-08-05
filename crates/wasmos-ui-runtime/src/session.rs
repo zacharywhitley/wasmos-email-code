@@ -66,12 +66,44 @@ pub(crate) enum CommandRequest {
         since: Version,
         reply: oneshot::Sender<Result<ViewSnapshot, RuntimeError>>,
     },
+    /// Cancel an in-flight command identified by its `idempotency-key`.
+    ///
+    /// The actor takes two coordinated steps:
+    ///  1. If a matching reply is still in the `inflight` map, it
+    ///     resolves that reply with `CommandResult::Rejected { code:
+    ///     "cancelled" }` and drops the guest's eventual outcome.
+    ///     The caller's `MountedSession::command().await` sees the
+    ///     cancellation as a definite outcome without waiting on the
+    ///     guest.
+    ///  2. It also calls the guest's `cancel-command(idempotency_key)`
+    ///     WIT method so a cooperating guest can unwind whatever
+    ///     spawn_local work it had in flight. The guest's boolean
+    ///     return (whether it actually observed the cancel) is
+    ///     forwarded back to the caller via `CancelOutcome`.
+    Cancel {
+        idempotency_key: String,
+        reply: oneshot::Sender<Result<CancelOutcome, RuntimeError>>,
+    },
     /// Immediate detach. Actor sends `guest.detach()`, drops the
     /// resource, exits. Sender is optional so a `Drop`-triggered detach
     /// (no waiter) is idiomatic.
     Detach {
         reply: Option<oneshot::Sender<()>>,
     },
+}
+
+/// Outcome of a `Cancel` request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CancelOutcome {
+    /// The actor matched an in-flight command's `idempotency-key`
+    /// and resolved its reply with `Rejected("cancelled")`. `true`
+    /// if the guest's `cancel-command` also reported it observed
+    /// the flag.
+    Cancelled { guest_observed: bool },
+    /// No in-flight command had a matching `idempotency-key` in the
+    /// actor's map (already completed, never dispatched, or the key
+    /// was reused). Guest was NOT called.
+    NoMatch,
 }
 
 /// Spawn the session actor. Returns immediately; the actor signals
@@ -269,7 +301,19 @@ async fn run_session_actor(
             // `select!` lets us abandon the loop when the PatchConsumer
             // signals a fault via `fault_notify`, without waiting for
             // the outer MountedSession to notice patch_rx closing.
+            //
+            // In-flight commands' reply channels are held in
+            // `inflight`, keyed by `ui-command.idempotency-key`. The
+            // Cancel arm scans the map to resolve the caller's future
+            // immediately with a synthetic `Rejected("cancelled")` —
+            // even if the guest itself keeps executing. See the WIT
+            // doc-comment on `cancel-command` for the rationale (same
+            // semantics as `fetch()` + AbortController).
             let mut detach_reason = DetachReason::Shutdown;
+            let mut inflight: std::collections::HashMap<
+                String,
+                oneshot::Sender<Result<CommandResult, RuntimeError>>,
+            > = std::collections::HashMap::new();
             loop {
                 tokio::select! {
                     _ = actor_notify.notified() => {
@@ -281,11 +325,30 @@ async fn run_session_actor(
                         match req {
                             CommandRequest::Command { cmd, reply } => {
                                 let name = cmd.name.clone();
+                                let key = cmd.idempotency_key.clone();
+                                inflight.insert(key.clone(), reply);
                                 let outcome = view_session
                                     .func_command()
                                     .call_concurrent(accessor, (resource, cmd))
                                     .await
                                     .map(|(r,)| r);
+                                // If the reply is still in the map,
+                                // the command completed without being
+                                // cancelled and we should deliver it.
+                                let Some(reply) = inflight.remove(&key) else {
+                                    // Cancelled mid-flight; the Cancel
+                                    // arm already replied. Drop the
+                                    // guest's outcome silently.
+                                    if let Ok(res) = &outcome {
+                                        tracing::debug!(
+                                            view_id = %view_id,
+                                            key = %key,
+                                            ?res,
+                                            "guest command returned after cancellation",
+                                        );
+                                    }
+                                    continue;
+                                };
 
                                 match &outcome {
                                     Ok(CommandResult::Accepted(ok)) => {
@@ -349,6 +412,56 @@ async fn run_session_actor(
                                         RuntimeError::internal(format!("call_resynchronize: {e:#}"))
                                     });
                                 let _ = reply.send(outcome);
+                            }
+                            CommandRequest::Cancel { idempotency_key, reply } => {
+                                // Actor-side cancel first — pull the
+                                // reply from the map so the caller's
+                                // future resolves immediately with a
+                                // Rejected("cancelled") result.
+                                let matched = inflight.remove(&idempotency_key);
+                                let outcome = if let Some(cmd_reply) = matched {
+                                    let _ = cmd_reply.send(Ok(CommandResult::Rejected(
+                                        crate::bindings::exports::wasmos::ui::reactive_view::CommandRejectedResult {
+                                            code: "cancelled".to_string(),
+                                            message: format!(
+                                                "cancelled by idempotency-key {idempotency_key:?}"
+                                            ),
+                                        },
+                                    )));
+                                    // Guest-side cancel next — a
+                                    // cooperating guest gets the
+                                    // signal to unwind its own
+                                    // spawn_local work. Result is
+                                    // advisory; false is fine.
+                                    let guest_observed = match view_session
+                                        .func_cancel_command()
+                                        .call_concurrent(
+                                            accessor,
+                                            (resource, idempotency_key.clone()),
+                                        )
+                                        .await
+                                    {
+                                        Ok((v,)) => v,
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                view_id = %view_id,
+                                                key = %idempotency_key,
+                                                ?e,
+                                                "guest cancel-command errored",
+                                            );
+                                            false
+                                        }
+                                    };
+                                    audit.record(AuditEvent::CommandCancelled {
+                                        view_id: view_id.clone(),
+                                        idempotency_key: idempotency_key.clone(),
+                                        guest_observed,
+                                    });
+                                    CancelOutcome::Cancelled { guest_observed }
+                                } else {
+                                    CancelOutcome::NoMatch
+                                };
+                                let _ = reply.send(Ok(outcome));
                             }
                             CommandRequest::Detach { reply } => {
                                 detach_reason = DetachReason::Explicit;

@@ -21,7 +21,7 @@ use crate::bindings::exports::wasmos::ui::reactive_view::{
 use crate::capability::{AllowAll, SharedChecker};
 use crate::error::{BuildError, RuntimeError, ShutdownError};
 use crate::resolver::SharedResolver;
-use crate::session::{spawn_session, CommandRequest, MountAck};
+use crate::session::{spawn_session, CancelOutcome, CommandRequest, MountAck};
 use crate::HostState;
 
 /// Top-level runtime handle. Cloneable — internally an `Arc`.
@@ -443,6 +443,38 @@ impl MountedSession {
         out
     }
 
+    /// Best-effort cancel of an in-flight `command()` call by its
+    /// `idempotency-key`.
+    ///
+    /// The actor performs two steps: (1) it resolves any pending
+    /// `command()` future keyed by `idempotency_key` with a synthetic
+    /// `CommandResult::Rejected { code: "cancelled" }`; (2) it calls
+    /// the guest's WIT-declared `cancel-command(idempotency-key)` so
+    /// a cooperating guest can unwind spawn_local work. Returns:
+    ///   - `Ok(true)`  — the actor matched an in-flight command AND
+    ///                   the guest reported it observed the flag.
+    ///   - `Ok(false)` — either no in-flight command matched (already
+    ///                   completed / never dispatched), or the guest
+    ///                   didn't observe the cancel (returned false or
+    ///                   errored). The distinction is captured in the
+    ///                   `CommandCancelled` audit event.
+    ///
+    /// The runtime does NOT abort the guest — the component keeps
+    /// executing the command body if it doesn't check the cancel
+    /// flag — but its return value is discarded. This matches the
+    /// semantics of `fetch()`'s AbortController in browsers.
+    pub async fn cancel(&self, idempotency_key: impl Into<String>) -> Result<bool, RuntimeError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(CommandRequest::Cancel {
+                idempotency_key: idempotency_key.into(),
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| RuntimeError::SessionGone)?;
+        let outcome = reply_rx.await.map_err(|_| RuntimeError::SessionGone)??;
+        Ok(matches!(outcome, CancelOutcome::Cancelled { guest_observed: true }))
+    }
 }
 
 impl Drop for MountedSession {

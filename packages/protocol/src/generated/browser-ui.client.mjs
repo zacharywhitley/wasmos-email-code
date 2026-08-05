@@ -835,6 +835,18 @@ export class ViewSession {
     get __handle() { return this.#handle; }
     get __live() { return this.#live; }
 
+    async cancelCommand(idempotencyKey) {
+        const _args = encodeFrame([
+            _encBorrow(this.#handle),
+            _encString(idempotencyKey),
+        ]);
+        const _raw = await this.#live.callMethod("view-session", "cancel-command", _args);
+        const _vs = decodeFrame(_raw);
+        if (_vs.length !== 1) throw new Error("typed-client: expected 1 return, got " + _vs.length);
+        const _v = _vs[0];
+        return _asBool(_v);
+    }
+
     async command(cmd) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),

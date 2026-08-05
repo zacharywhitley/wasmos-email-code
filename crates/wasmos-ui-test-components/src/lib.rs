@@ -280,6 +280,18 @@ mod component {
             self.snapshot_now()
         }
 
+        async fn cancel_command(&self, _idempotency_key: String) -> bool {
+            // Counter commands complete synchronously inside the
+            // guest's `command` body — they never yield to the
+            // wit-bindgen scheduler between "start" and "return", so
+            // by the time the runtime sends a cancel-command call the
+            // command has already resolved. Return false to signal
+            // "nothing to cancel"; the runtime still resolves the
+            // caller's pending future with a Rejected("cancelled")
+            // result so the JS side sees a definite outcome.
+            false
+        }
+
         fn detach(&self) {
             self.shared.detached.set(true);
             // Drop this session's slot in the broadcast list —

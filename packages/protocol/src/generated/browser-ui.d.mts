@@ -167,6 +167,7 @@ export interface PatchGapInfo {
 export type ViewError = { tag: "component-not-found", val: string } | { tag: "projection-not-found", val: string } | { tag: "invalid-parameter", val: string } | { tag: "invalid-continuation", val: string } | { tag: "patch-gap", val: PatchGapInfo } | { tag: "authority-denied", val: string } | { tag: "detached" } | { tag: "internal", val: string };
 
 export class ViewSession {
+    cancelCommand(idempotencyKey: string): Promise<boolean>;
     command(cmd: UiCommand): Promise<CommandResult>;
     detach(): void;
     metadata(): ViewMetadata;

@@ -426,6 +426,39 @@ interface reactive-view {
         /// `since` (not `from`) because `from` is a WIT keyword.
         resynchronize: func(since: version) -> view-snapshot;
 
+        /// Best-effort cancel of an in-flight `command` call.
+        ///
+        /// The addressable unit is the caller-supplied
+        /// `ui-command.idempotency-key`. That key is already the
+        /// runtime's de-dup handle for retries — reusing it here
+        /// keeps the wire narrow (no cmd-id counter to synchronise,
+        /// no ambiguity if two commands share a key mid-flight since
+        /// the second is already a dedup no-op).
+        ///
+        /// Returns `true` if the guest observed the flag and unwound
+        /// (or the key matched a queued command it discarded).
+        /// Returns `false` if the key is unknown to the guest —
+        /// commonly because the command already completed, the guest
+        /// has no cancellation support, or the key was never used.
+        ///
+        /// Independent of the guest's return, the runtime resolves
+        /// the caller's pending `command()` future with
+        /// `command-result::rejected { code = "cancelled" }` so the
+        /// SDK caller sees a definite outcome rather than a stuck
+        /// promise. The guest's own return value (if any) is
+        /// discarded once the cancellation has been reported.
+        ///
+        /// Declared `async` for the same wire reason `command` is:
+        /// wasmtime's `call_concurrent` (which our host runtime
+        /// drives from inside `run_concurrent`) requires all params
+        /// be `'static`, and only the async wrapper owns its
+        /// arguments. Guest-side, wit-bindgen 0.60's spawn_local
+        /// pump serialises method bodies within one resource, so a
+        /// cooperating guest's `cancel-command` runs on the same
+        /// task-set as `command` and reads / writes the same
+        /// per-key cancel flag without cross-thread synchronisation.
+        cancel-command: async func(idempotency-key: string) -> bool;
+
         /// Tear down the session. Idempotent.
         detach: func();
     }

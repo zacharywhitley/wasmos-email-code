@@ -414,6 +414,12 @@ interface reactive-view {
         /// `since` (not `from`) because `from` is a WIT keyword.
         resynchronize: func(since: version) -> view-snapshot;
 
+        /// Best-effort cancel of an in-flight `command` call, keyed
+        /// by the caller-supplied `ui-command.idempotency-key`. See
+        /// the top-level `wit/deps/wasmos-ui/reactive-view.wit` for
+        /// the full contract.
+        cancel-command: async func(idempotency-key: string) -> bool;
+
         /// Tear down the session. Idempotent.
         detach: func();
     }
