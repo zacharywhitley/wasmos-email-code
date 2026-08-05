@@ -61,6 +61,7 @@ use uuid::Uuid;
 use wasmos_time::Clock;
 
 use crate::calendar::next_fire;
+use crate::leader::{null_leader_view_slot, slot_is_leader, LeaderView, LeaderViewSlot};
 use crate::store::{ChronosStore, InsertResult, JobPage, JobsFilter};
 use crate::types::{
     occurrence_id, CatchUpPolicy, Datetime, Duration, Job, JobState, MisfirePolicy, Occurrence,
@@ -107,6 +108,21 @@ pub struct Planner {
     store: Arc<dyn ChronosStore>,
     clock: Arc<dyn Clock>,
     config: PlannerConfig,
+    /// Leader-gate for the write-side tick. Under a single-node
+    /// deployment (the default) this holds a
+    /// [`crate::leader::NullLeaderView`] which always reports leader,
+    /// so [`Planner::tick`] runs its full body. Under a distributed
+    /// deployment (see `wasmos-chronos-openraft-store`) the slot is
+    /// swapped for a consensus-backed view; a follower's `tick` sees
+    /// `false` and returns an empty [`PlannerReport`] without touching
+    /// the store, avoiding the wasted `Conflict("not leader")` round-
+    /// trip on every planner period.
+    ///
+    /// Slot rather than plain `Arc<dyn LeaderView>` so an embedder
+    /// whose consensus backend attaches *after* Chronos-boot can
+    /// late-swap the view via
+    /// [`crate::install::ChronosHandles::set_leader_view`].
+    leader_view: LeaderViewSlot,
 }
 
 impl std::fmt::Debug for Planner {
@@ -123,7 +139,11 @@ impl Planner {
     /// generate absurd numbers of occurrences within the horizon.
     pub const MAX_OCCURRENCES_PER_JOB_PER_TICK: usize = 1_024;
 
-    /// Construct a planner.
+    /// Construct a planner. The leader-view slot defaults to a
+    /// [`crate::leader::NullLeaderView`] — every tick runs unless a
+    /// caller swaps in a consensus-backed view via
+    /// [`Planner::with_leader_view_slot`] or later
+    /// [`Planner::set_leader_view`].
     pub fn new(
         store: Arc<dyn ChronosStore>,
         clock: Arc<dyn Clock>,
@@ -133,6 +153,7 @@ impl Planner {
             store,
             clock,
             config,
+            leader_view: null_leader_view_slot(),
         }
     }
 
@@ -144,9 +165,58 @@ impl Planner {
         Self::new(store, clock, PlannerConfig::default())
     }
 
+    /// Bind an already-shared [`LeaderViewSlot`] so callers holding
+    /// the outer slot can late-swap the view without unwrapping the
+    /// planner. Chainable builder — used by
+    /// [`crate::install::install_all`] to hand the same slot into
+    /// both the planner and [`crate::install::ChronosHandles`] so
+    /// runtime bootstrap late-swap goes through one path.
+    #[must_use]
+    pub fn with_leader_view_slot(mut self, slot: LeaderViewSlot) -> Self {
+        self.leader_view = slot;
+        self
+    }
+
+    /// Handle to this planner's late-swap leader-view slot.
+    /// Symmetric with
+    /// [`crate::dispatcher::Dispatcher::procedure_dispatcher_slot`].
+    #[must_use]
+    pub fn leader_view_slot(&self) -> LeaderViewSlot {
+        Arc::clone(&self.leader_view)
+    }
+
+    /// Replace the current [`LeaderView`] behind the slot. Cheap —
+    /// a single mutex swap. Used by boot code whose consensus backend
+    /// attaches after Chronos.
+    pub fn set_leader_view(&self, new: Arc<dyn LeaderView>) {
+        let mut slot = self
+            .leader_view
+            .lock()
+            .expect("chronos leader-view slot poisoned");
+        *slot = new;
+    }
+
     /// Run one planner tick. Idempotent — deterministic occurrence
     /// ids let concurrent or repeated ticks converge.
+    ///
+    /// A tick on a **follower** (leader-view returns `false`)
+    /// short-circuits with a default [`PlannerReport`] before
+    /// touching the store. This is the ADR-0015 §S6(a) fix: under a
+    /// replicated store the follower's writes would be rejected with
+    /// `SchedulerError::Conflict("not leader")` — safe but wasteful.
+    /// Read-only inspection paths (see
+    /// [`crate::planner::Planner::tick_and_list`]) remain available
+    /// on followers because they route through the store's read
+    /// surface, which is sequentially consistent per replica.
     pub fn tick(&self) -> Result<PlannerReport, SchedulerError> {
+        // Follower gate: consulted with a short-lived lock so a
+        // concurrent late-swap of the view (e.g. runtime bootstrap
+        // attaching the consensus backend after Chronos boot) is
+        // observed by the *next* tick without racing this one.
+        if !slot_is_leader(&self.leader_view) {
+            return Ok(PlannerReport::default());
+        }
+
         let now = self.datetime_now();
         let horizon = add_duration_saturating(now, self.config.planning_horizon);
 
@@ -739,5 +809,152 @@ mod tests {
         // The valid job got its occurrence materialized despite the
         // other one erroring.
         assert_eq!(r.occurrences_materialized, 1);
+    }
+
+    // -----------------------------------------------------------------
+    // Leader-view gate — ADR-0015 §S6(a).
+    // -----------------------------------------------------------------
+
+    /// Fake [`LeaderView`] whose flag flips at will. Used by the
+    /// follower-gate tests below; not part of the crate's public
+    /// surface — the production adapter lives in
+    /// `wasmos-chronos-openraft-store::openraft_leader_view`.
+    struct FixedLeaderView(std::sync::atomic::AtomicBool);
+    impl crate::leader::LeaderView for FixedLeaderView {
+        fn is_leader(&self) -> bool {
+            self.0.load(std::sync::atomic::Ordering::Acquire)
+        }
+    }
+
+    #[test]
+    fn tick_runs_when_leader_view_defaults_to_null_leader() {
+        // Default construction plants a `NullLeaderView` in the slot
+        // (always leader). The single-node behavior contract: any
+        // caller who never touches [`Planner::set_leader_view`] sees
+        // zero shape change. Materialization must happen exactly as
+        // it did before ADR-0015 §S6(a) landed.
+        let store = Arc::new(InMemoryStore::new());
+        let clock = Arc::new(VirtualClock::new());
+        clock.set_unix(1_000);
+        let planner = Planner::with_default_config(store.clone(), clock.clone());
+
+        let spec = base_spec(
+            "prod",
+            "leader-default",
+            Schedule::Once(OnceSchedule {
+                at: Datetime::from_unix_secs(1_020),
+            }),
+        );
+        seed_and_bootstrap_next_fire(
+            &store,
+            spec,
+            Datetime::from_unix_secs(900),
+            Datetime::from_unix_secs(1_020),
+        );
+
+        let r = planner.tick().unwrap();
+        assert_eq!(r.jobs_scanned, 1);
+        assert_eq!(r.occurrences_materialized, 1);
+    }
+
+    #[test]
+    fn tick_returns_empty_report_on_follower_without_touching_store() {
+        // Install a follower view (is_leader == false). The tick must
+        // short-circuit before scan_due_jobs, and the store's state
+        // must be observably unchanged.
+        let store = Arc::new(InMemoryStore::new());
+        let clock = Arc::new(VirtualClock::new());
+        clock.set_unix(1_100);
+        let follower_view: Arc<dyn crate::leader::LeaderView> = Arc::new(FixedLeaderView(
+            std::sync::atomic::AtomicBool::new(false),
+        ));
+        let planner = Planner::with_default_config(store.clone(), clock.clone())
+            .with_leader_view_slot(crate::leader::new_leader_view_slot(follower_view));
+
+        // Seed a job that WOULD be materialized on a leader tick, so
+        // the assertion below has teeth: the absence of an occurrence
+        // proves the follower gate short-circuited before the write.
+        let spec = base_spec(
+            "prod",
+            "follower-gated",
+            Schedule::Once(OnceSchedule {
+                at: Datetime::from_unix_secs(1_120),
+            }),
+        );
+        let job = seed_and_bootstrap_next_fire(
+            &store,
+            spec,
+            Datetime::from_unix_secs(900),
+            Datetime::from_unix_secs(1_120),
+        );
+        // Snapshot next_fire_at before the tick — the follower's
+        // planner must not advance it.
+        let next_before = job.next_fire_at;
+
+        let r = planner.tick().unwrap();
+        // Empty report — no scan, no materialize, no misfire, no
+        // errors.
+        assert_eq!(r, PlannerReport::default());
+
+        // Store still reports the pre-tick next_fire_at (no advance)
+        // and no occurrences for the job.
+        let job_after = store.get_job(job.id).unwrap().unwrap();
+        assert_eq!(job_after.next_fire_at, next_before);
+        let occurrences = store
+            .list_occurrences(job.id, PageRequest { cursor: None, limit: 200 })
+            .unwrap();
+        assert!(
+            occurrences.occurrences.is_empty(),
+            "follower tick must NOT materialize occurrences; got {} rows",
+            occurrences.occurrences.len(),
+        );
+    }
+
+    #[test]
+    fn tick_late_swap_from_follower_to_leader_re_enables_writes() {
+        // Late-swap contract: an embedder whose consensus backend
+        // attaches after Chronos-boot can hand a real view into the
+        // shared slot without reconstructing the planner. Subsequent
+        // ticks must observe the swap.
+        let store = Arc::new(InMemoryStore::new());
+        let clock = Arc::new(VirtualClock::new());
+        clock.set_unix(1_100);
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        struct SharedView(Arc<std::sync::atomic::AtomicBool>);
+        impl crate::leader::LeaderView for SharedView {
+            fn is_leader(&self) -> bool {
+                self.0.load(std::sync::atomic::Ordering::Acquire)
+            }
+        }
+        let view: Arc<dyn crate::leader::LeaderView> =
+            Arc::new(SharedView(Arc::clone(&flag)));
+        let planner = Planner::with_default_config(store.clone(), clock.clone())
+            .with_leader_view_slot(crate::leader::new_leader_view_slot(view));
+
+        let spec = base_spec(
+            "prod",
+            "late-swap",
+            Schedule::Once(OnceSchedule {
+                at: Datetime::from_unix_secs(1_120),
+            }),
+        );
+        seed_and_bootstrap_next_fire(
+            &store,
+            spec,
+            Datetime::from_unix_secs(900),
+            Datetime::from_unix_secs(1_120),
+        );
+
+        // Follower tick: empty report, no materialization.
+        let r_before = planner.tick().unwrap();
+        assert_eq!(r_before, PlannerReport::default());
+
+        // Flip to leader via the shared atomic — models a raft node
+        // winning an election with no restart of Chronos.
+        flag.store(true, std::sync::atomic::Ordering::Release);
+
+        let r_after = planner.tick().unwrap();
+        assert_eq!(r_after.jobs_scanned, 1);
+        assert_eq!(r_after.occurrences_materialized, 1);
     }
 }

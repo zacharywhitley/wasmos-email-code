@@ -133,17 +133,51 @@ new leader's term at apply time.
   (`SnapshotPolicy::Never`, no membership churn) this cannot fire;
   landing it is a follow-up.
 
+## Leader-owned planning (ADR-0015 §S6(a) — landed)
+
+Chronos's `Planner::tick` now consults a
+`wasmos_chronos::leader::LeaderView` slot at the top of each tick;
+followers short-circuit with an empty `PlannerReport` before touching
+the store, eliminating the wasted `Conflict("not leader")` round-trip
+on every planner period. This crate publishes the raft-backed view
+through three shapes:
+
+```rust
+use std::sync::Arc;
+use wasmos_chronos::install::{install_all, InstallOptions};
+use wasmos_chronos_openraft_store::{
+    open_openraft_chronos_store_with_leader_view, openraft_leader_view,
+    OpenRaftChronosStore,
+};
+
+// Preferred: get the store and the leader-view in one call.
+let (store, leader_view) =
+    open_openraft_chronos_store_with_leader_view(raft_factory, reader);
+
+let handles = install_all(
+    store,
+    clock,
+    procedure_dispatcher,
+    InstallOptions {
+        leader_view: Some(leader_view),
+        ..InstallOptions::default()
+    },
+);
+
+// Late-swap shape: consensus backend attached AFTER Chronos boot.
+// `handles.set_leader_view` accepts anything satisfying `LeaderView`.
+let store_handle: Arc<OpenRaftChronosStore> = /* held by outer runtime */;
+handles.set_leader_view(openraft_leader_view(&store_handle));
+```
+
+The view holds an `Arc<AtomicBool>` cloned out of the store's
+`is_leader` cell — the actor thread continues updating it from the
+raft `WatchReceiver`, so the view stays live for the store's lifetime.
+`LeaderView::is_leader()` is one relaxed-with-Acquire atomic load; the
+planner's per-tick lock+load is negligible.
+
 ## Deferred
 
-- **Leader-owned planning.** The Chronos planner's `tick()` in
-  `crates/wasmos-chronos/src/planner.rs` has no leader-awareness seam
-  today — it reads `store.scan_due_jobs`, materializes, and writes,
-  with no `is_leader()` gate. Under this store, followers' planners
-  would attempt `materialize_occurrences` writes that the raft actor
-  would reject with `Conflict("not leader")` — safe but wasteful. The
-  small Chronos-side change is: `Planner::tick` takes an optional
-  `Arc<dyn LeaderView>` and no-ops on followers. Not shipped here
-  because the planner shape is Chronos's concern.
 - **Snapshotting.** `RaftStateMachine::install_snapshot` refuses; the
   builder returns an empty payload. Requires either forking
   `InMemoryStore::State` into a `Serialize`-friendly mirror in

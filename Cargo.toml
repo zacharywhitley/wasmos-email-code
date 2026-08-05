@@ -81,16 +81,18 @@ exclude = [
     # `~/git/openraft-wasm/` checkout, matching the sibling-clone
     # convention `wasmos-chronos` already uses for `~/git/sqlink`.
     "crates/wasmos-chronos-openraft-store",
-    # Isolated workspace roots — both crates carry their own
-    # `[workspace]` block (they are wasm32-wasip2 cdylibs), so the
-    # top-level `members = ["crates/*"]` glob otherwise trips over
-    # "multiple workspace roots" and the native `cargo` walk cannot
-    # even load the workspace to check `-p wasmos-chronos`. Same
-    # isolation shape as `crates/wasmos-audit-provider/` above.
-    # Added as part of the ADR-0015 §S7 accept-path landing so
-    # `cargo check -p wasmos-chronos` works against the fresh
-    # continuity-accept branch; unrelated to the accept-path code.
+    # Isolated workspace root — `wasmos-chronos-guest` is the ADR-0015
+    # §Rollout S3 downstream wasm-component. Its own `[workspace]`
+    # block plus this exclude keep the top-level native
+    # `cargo build --workspace` walk from trying to compile a
+    # wasm32-wasip2 cdylib. Same isolation pattern as
+    # `wasmos-audit-provider`.
     "crates/wasmos-chronos-guest",
+    # Isolated workspace root — `wasmos-secure-log-admin` is the
+    # ADR-0020 wasm-component satisfying
+    # `wasmos:secure-log@0.1.0/admin-provider`. Its own `[workspace]`
+    # block plus this exclude keep the top-level walk from picking up
+    # a wasm32-wasip2-only cdylib.
     "crates/wasmos-secure-log-admin",
     # Isolated workspace root — `wasmosctl` is the ADR-0020
     # operator control-plane CLI (native bin + rlib) wrapping

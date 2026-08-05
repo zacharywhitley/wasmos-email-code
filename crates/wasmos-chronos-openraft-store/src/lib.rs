@@ -28,6 +28,14 @@
 //!   Chronos's planner will call once leader-owned planning is
 //!   wired in (see README "Leader-owned planning" for the Chronos-
 //!   side follow-up).
+//! - [`store::openraft_leader_view`] +
+//!   [`store::open_openraft_chronos_store_with_leader_view`] —
+//!   ADR-0015 §S6(a) landing: publish a
+//!   `wasmos_chronos::leader::LeaderView` backed by this store's
+//!   raft `is_leader` flag so Chronos's planner tick gates on it.
+//!   Followers observe `is_leader() == false` and short-circuit
+//!   their tick before touching the store, eliminating the wasted
+//!   `Conflict("not leader")` write on every planner period.
 //!
 //! [`ChronosStore`]: wasmos_chronos::store::ChronosStore
 
@@ -54,4 +62,7 @@ pub use network::{
     InProcessConnection, InProcessNetwork, InProcessNetworkError, NodeRegistry,
 };
 pub use state_machine::{ChronosStateMachine, ChronosStateReader};
-pub use store::{open_openraft_chronos_store, ConsistencyMode, OpenRaftChronosStore};
+pub use store::{
+    open_openraft_chronos_store, open_openraft_chronos_store_with_leader_view,
+    openraft_leader_view, ConsistencyMode, OpenRaftChronosStore,
+};

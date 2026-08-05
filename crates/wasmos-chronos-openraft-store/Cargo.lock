@@ -1611,6 +1611,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "wasmos-chronos",
+ "wasmos-time",
 ]
 
 [[package]]

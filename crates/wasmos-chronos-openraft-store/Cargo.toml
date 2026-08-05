@@ -83,6 +83,12 @@ anyerror = "0.1"
 # actually elect a leader.
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "test-util"] }
 tempfile = "3"
+# ADR-0015 §S6(a) integration test — needs a `Clock` to hand to the
+# `wasmos_chronos::planner::Planner` gated on the raft-derived
+# `LeaderView`. `wasmos-time` is a tiny dep (Clock trait + VirtualClock)
+# already reachable transitively via `wasmos-chronos`; pulling it in
+# as a direct dev-dep just makes the import path stable.
+wasmos-time = { path = "../wasmos-time" }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

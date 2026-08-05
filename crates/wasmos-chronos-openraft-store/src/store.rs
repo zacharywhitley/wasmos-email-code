@@ -65,6 +65,7 @@ use openraft::{Raft, RaftTypeConfig, ServerState};
 
 use tokio::sync::oneshot;
 
+use wasmos_chronos::leader::LeaderView;
 use wasmos_chronos::store::{
     ChronosStore, InsertResult, JobPage, JobsFilter, OccurrencePage,
 };
@@ -211,6 +212,24 @@ impl OpenRaftChronosStore {
     #[must_use]
     pub fn leader_epoch(&self) -> u64 {
         self.leader_epoch.load(Ordering::Acquire)
+    }
+
+    /// Build an `Arc<dyn LeaderView>` backed by this store's
+    /// raft-observed leader flag. The returned view holds a shared
+    /// [`std::sync::Arc<std::sync::atomic::AtomicBool>`] that the
+    /// actor thread continues updating from the raft metrics watch —
+    /// the view stays live for the lifetime of the store even after
+    /// the underlying atomic is cloned out. Chronos's planner reads
+    /// this via [`wasmos_chronos::install::ChronosHandles::set_leader_view`]
+    /// so a follower's [`wasmos_chronos::planner::Planner::tick`]
+    /// short-circuits before firing a rejected
+    /// `Conflict("not leader")` at the raft actor. See the
+    /// crate-level ADR-0015 §S6(a) note.
+    #[must_use]
+    pub fn leader_view(&self) -> Arc<dyn LeaderView> {
+        Arc::new(OpenRaftLeaderView {
+            is_leader: Arc::clone(&self.is_leader),
+        })
     }
 
     // -------------------------------------------------------------
@@ -756,9 +775,64 @@ pub fn open_openraft_chronos_store<F>(
 where
     F: FnOnce() -> Arc<Raft<ChronosRaftConfig>> + Send + 'static,
 {
-    Arc::new(OpenRaftChronosStore::spawn::<ChronosRaftConfig, _>(
-        raft_factory,
-        reader,
-        256,
-    ))
+    open_openraft_chronos_store_with_leader_view(raft_factory, reader).0
+}
+
+/// Same as [`open_openraft_chronos_store`] but also returns a
+/// [`LeaderView`] backed by this store's raft `is_leader` flag.
+///
+/// ADR-0015 §S6(a) landing: the two-tuple exists so an embedder can
+/// hand the `ChronosStore` into `wasmos_chronos::install::install_all`
+/// via `InstallOptions::store` (once that field lands — pre-that seam,
+/// via the caller's own boot plumbing) *and* the [`LeaderView`] into
+/// `InstallOptions::leader_view` in the same breath. Chronos's
+/// planner then gates its per-tick writes on the raft node's
+/// leader state — follower ticks return an empty [`PlannerReport`]
+/// without a wasted `Conflict("not leader")` round-trip.
+///
+/// # Panics
+///
+/// Same conditions as [`open_openraft_chronos_store`] — OS-level
+/// thread-spawn failure only.
+///
+/// [`PlannerReport`]: wasmos_chronos::planner::PlannerReport
+#[must_use]
+pub fn open_openraft_chronos_store_with_leader_view<F>(
+    raft_factory: F,
+    reader: ChronosStateReader,
+) -> (Arc<dyn ChronosStore>, Arc<dyn LeaderView>)
+where
+    F: FnOnce() -> Arc<Raft<ChronosRaftConfig>> + Send + 'static,
+{
+    let store = OpenRaftChronosStore::spawn::<ChronosRaftConfig, _>(raft_factory, reader, 256);
+    let leader_view = store.leader_view();
+    (Arc::new(store), leader_view)
+}
+
+/// Free-function factory returning a [`LeaderView`] backed by the
+/// given store's raft-observed leader flag. Sugar over
+/// [`OpenRaftChronosStore::leader_view`] for embedders who already
+/// hold an `&OpenRaftChronosStore` and want to hand a
+/// `LeaderView`-typed handle into
+/// [`wasmos_chronos::install::InstallOptions::leader_view`].
+#[must_use]
+pub fn openraft_leader_view(store: &OpenRaftChronosStore) -> Arc<dyn LeaderView> {
+    store.leader_view()
+}
+
+// -----------------------------------------------------------------------
+// LeaderView impl
+// -----------------------------------------------------------------------
+
+/// [`LeaderView`] backed by an `Arc<AtomicBool>` the store's actor
+/// thread updates from raft metrics. Cheap to clone (Arc bump); the
+/// `is_leader()` read is one relaxed-with-Acquire atomic load.
+struct OpenRaftLeaderView {
+    is_leader: Arc<AtomicBool>,
+}
+
+impl LeaderView for OpenRaftLeaderView {
+    fn is_leader(&self) -> bool {
+        self.is_leader.load(Ordering::Acquire)
+    }
 }

@@ -38,13 +38,16 @@
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use openraft::async_runtime::watch::WatchReceiver;
 use openraft::{BasicNode, Config, Raft, ServerState, SnapshotPolicy};
 
-use wasmos_chronos::store::ChronosStore;
+use wasmos_chronos::leader::LeaderView;
+use wasmos_chronos::planner::{Planner, PlannerReport};
+use wasmos_chronos::store::{ChronosStore, InMemoryStore};
 use wasmos_chronos::types::{
     ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, Datetime, DeliveryPolicy, Duration as CDur,
     ExecutionIdentity, ExponentialBackoff, InvocationTarget, JitterPolicy, JobSpec, LocalityPolicy,
@@ -137,6 +140,48 @@ struct SpawnedNode {
     id: u64,
     raft: Arc<Raft<ChronosRaftConfig>>,
     reader: ChronosStateReader,
+    /// Mirror of this node's raft `ServerState == Leader` bit,
+    /// updated by [`refresh_leader_flags`] between phases. Wrapped
+    /// in a [`SyncedLeaderView`] to satisfy
+    /// [`wasmos_chronos::leader::LeaderView`] — the raft handle
+    /// itself is `!Send` under the workspace's single-threaded
+    /// openraft build, so the trait-object handoff has to go through
+    /// an atomic. In production the equivalent atomic lives inside
+    /// `OpenRaftChronosStore` and is updated from a `WatchReceiver`
+    /// on the actor thread; the test mirrors that shape
+    /// out-of-band because the smoke drives raft directly (see the
+    /// module docstring on why one LocalSet hosts all 3 nodes).
+    leader_flag: Arc<AtomicBool>,
+}
+
+/// [`LeaderView`] backed by a shared atomic bit. Mirrors
+/// `OpenRaftChronosStore`'s internal `OpenRaftLeaderView` — a real
+/// deployment gets one for free from
+/// [`wasmos_chronos_openraft_store::openraft_leader_view`], but this
+/// smoke drives raft directly (no actor-thread wrapper) so we assemble
+/// one out-of-band. The behavioral contract (planner tick gates on
+/// `is_leader()`) is identical.
+struct SyncedLeaderView(Arc<AtomicBool>);
+
+impl LeaderView for SyncedLeaderView {
+    fn is_leader(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Refresh every node's `leader_flag` from its current raft metrics
+/// snapshot. The smoke calls this between phases (initial election,
+/// post-failover) rather than watching metrics continuously —
+/// simpler assertion shape, and the phase boundaries are the only
+/// points where correctness depends on the flag.
+fn refresh_leader_flags(nodes: &[SpawnedNode]) {
+    for n in nodes {
+        let leader = matches!(
+            n.raft.metrics().borrow_watched().state,
+            ServerState::Leader,
+        );
+        n.leader_flag.store(leader, Ordering::Release);
+    }
 }
 
 async fn build_cluster(n: u64) -> (Vec<SpawnedNode>, Rc<NodeRegistry<ChronosRaftConfig>>) {
@@ -170,6 +215,7 @@ async fn build_cluster(n: u64) -> (Vec<SpawnedNode>, Rc<NodeRegistry<ChronosRaft
             id: i,
             raft,
             reader,
+            leader_flag: Arc::new(AtomicBool::new(false)),
         });
     }
 
@@ -349,6 +395,131 @@ fn three_node_cluster_replicates_and_survives_leader_failover() {
             assert!(names.contains(&"beta"), "node {} sees beta", n.id);
         }
         eprintln!("smoke: no duplicate dispatch after failover");
+
+        // ------------------------------------------------------
+        // Scenario 5 — ADR-0015 §S6(a): leader-view-gated planner
+        // ticks.
+        //
+        // Behavioral contract: a follower's `Planner::tick` reads
+        // `LeaderView::is_leader()`, sees `false`, and short-circuits
+        // with a default `PlannerReport` before touching the store —
+        // eliminating the wasted `Conflict("not leader")` write the
+        // raft actor would otherwise reject on every planner period.
+        //
+        // Test shape (matches the smoke's raft-direct discipline
+        // rather than spinning up an `OpenRaftChronosStore`
+        // actor-thread — that path is exercised by the crate's unit
+        // tests around `openraft_leader_view` and by
+        // `wasmos-chronos`'s own planner tests):
+        //   - Refresh each node's `leader_flag` from its current
+        //     raft metrics.
+        //   - For each surviving node, build a Planner backed by a
+        //     fresh in-memory store + a `SyncedLeaderView` over the
+        //     node's flag, seed one job that WOULD materialize on a
+        //     leader tick, and drive one tick.
+        //   - Assert: the new leader's planner returns a non-default
+        //     report (job scanned + occurrence materialized); the
+        //     follower's planner returns exactly the default report
+        //     (no scan, no materialize, no writes).
+        // ------------------------------------------------------
+        refresh_leader_flags(&nodes);
+        // The killed node's flag stays `false` — refresh_leader_flags
+        // simply doesn't touch it because we already shut it down and
+        // its raft never observes another metric. This models the
+        // "killed-then-replaced-node no-ops until it becomes leader
+        // again" half of the acceptance criterion: the flag is
+        // authoritative, and a returning node whose flag hasn't been
+        // flipped back cannot materialize.
+
+        let leader_view_clock: Arc<dyn wasmos_time::Clock> = Arc::new(wasmos_time::SystemClock);
+
+        // Fixture: a job whose `next_fire_at` is in the immediate
+        // past so any leader planner tick materializes at least one
+        // occurrence.
+        let seed_job_spec = sample_spec("gate-fixture");
+        let seed_created = Datetime::from_unix_secs(1);
+        let seed_next_fire = Datetime::from_unix_secs(2);
+
+        for n in &survivors {
+            let is_new_leader = n.id == new_leader.id;
+            let flag_snapshot = n.leader_flag.load(Ordering::Acquire);
+            assert_eq!(
+                flag_snapshot, is_new_leader,
+                "node {} leader_flag mismatch: flag={} is_new_leader={}",
+                n.id, flag_snapshot, is_new_leader,
+            );
+
+            // Fresh per-node store — we're gating on the *view*, so
+            // pointing every planner at a private store isolates the
+            // assertion to the gate itself (writes route locally,
+            // no raft path).
+            let local_store: Arc<dyn ChronosStore> = Arc::new(InMemoryStore::new());
+            let created = local_store
+                .create_job(seed_job_spec.clone(), creator(), seed_created)
+                .expect("create_job on local store");
+            // Bootstrap next_fire_at so scan_due_jobs sees it.
+            local_store
+                .materialize_occurrences(
+                    created.id,
+                    created.revision,
+                    vec![],
+                    Some(seed_next_fire),
+                )
+                .expect("bootstrap next_fire_at");
+
+            let view: Arc<dyn LeaderView> =
+                Arc::new(SyncedLeaderView(Arc::clone(&n.leader_flag)));
+            let planner = Planner::with_default_config(
+                Arc::clone(&local_store),
+                Arc::clone(&leader_view_clock),
+            )
+            .with_leader_view_slot(wasmos_chronos::leader::new_leader_view_slot(view));
+
+            let report = planner.tick().expect("planner tick");
+
+            if is_new_leader {
+                assert!(
+                    report.jobs_scanned >= 1,
+                    "new leader node {} planner tick must scan due jobs; report = {:?}",
+                    n.id,
+                    report,
+                );
+                assert!(
+                    report.occurrences_materialized >= 1,
+                    "new leader node {} planner tick must materialize occurrences; report = {:?}",
+                    n.id,
+                    report,
+                );
+                eprintln!(
+                    "smoke: new leader node {} planner tick materialized {} occurrence(s)",
+                    n.id, report.occurrences_materialized,
+                );
+            } else {
+                assert_eq!(
+                    report,
+                    PlannerReport::default(),
+                    "follower node {} planner tick must return default report (no writes); got {:?}",
+                    n.id,
+                    report,
+                );
+                // Additionally: the follower's store must be
+                // observably unchanged — the seed job's
+                // next_fire_at was set to `seed_next_fire` and must
+                // still be there after the gated tick.
+                let job_after = local_store
+                    .get_job(created.id)
+                    .expect("get_job")
+                    .expect("job present");
+                assert_eq!(
+                    job_after.next_fire_at,
+                    Some(seed_next_fire),
+                    "follower node {} planner must not advance next_fire_at",
+                    n.id,
+                );
+                eprintln!("smoke: follower node {} planner tick no-op'd as expected", n.id);
+            }
+        }
+        eprintln!("smoke: leader-view gate correctly steered planner ticks post-failover");
 
         // Clean shutdown of remaining nodes.
         for n in &survivors {

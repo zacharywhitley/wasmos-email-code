@@ -132,6 +132,7 @@ pub mod core;
 pub mod dispatcher;
 pub mod driver;
 pub mod install;
+pub mod leader;
 pub mod planner;
 pub mod procedures;
 pub mod projections;
@@ -158,4 +159,7 @@ pub mod types;
 
 pub use install::{
     install_all, install_all_late_dispatcher, ChronosHandles, InstallOptions,
+};
+pub use leader::{
+    new_leader_view_slot, null_leader_view_slot, LeaderView, LeaderViewSlot, NullLeaderView,
 };

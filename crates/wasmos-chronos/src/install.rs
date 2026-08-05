@@ -61,6 +61,7 @@ use crate::dispatcher::{
     ComponentTargetDispatcherSlot, Dispatcher, DispatcherConfig, ProcedureDispatcherSlot,
 };
 use crate::driver::{ChronosDriver, DriverConfig};
+use crate::leader::{new_leader_view_slot, LeaderView, LeaderViewSlot, NullLeaderView};
 use crate::planner::{Planner, PlannerConfig};
 use crate::procedures::ChronosProcedureProvider;
 use crate::projections::ChronosProjectionProvider;
@@ -122,6 +123,16 @@ pub struct ChronosHandles {
     /// Late-swap slot for the component-target dispatcher. Symmetric
     /// with [`Self::actor_dispatcher_slot`].
     pub component_dispatcher_slot: ComponentTargetDispatcherSlot,
+    /// Late-swap slot for the planner's leader-view gate (ADR-0015
+    /// §Rollout S6(a)). Callers running under a replicated store
+    /// (`wasmos-chronos-openraft-store`) call
+    /// [`ChronosHandles::set_leader_view`] against this slot with a
+    /// consensus-backed view; followers' planner ticks short-circuit
+    /// before touching the store. Defaults to
+    /// [`crate::leader::NullLeaderView`] installed by `install_all`
+    /// when [`InstallOptions::leader_view`] is `None` — the
+    /// single-node "always leader" posture.
+    pub leader_view_slot: LeaderViewSlot,
 }
 
 impl ChronosHandles {
@@ -158,6 +169,21 @@ impl ChronosHandles {
             .component_dispatcher_slot
             .lock()
             .expect("chronos component-target dispatcher slot poisoned");
+        *slot = new;
+    }
+
+    /// Convenience wrapper around [`LeaderViewSlot`] — swap the
+    /// planner's leader-gate view without unwrapping the mutex by
+    /// hand. Boot code running under a replicated store
+    /// (`wasmos-chronos-openraft-store`) calls this once the raft
+    /// node's `is_leader` signal is wired up (see
+    /// `openraft_leader_view` in that crate). Every subsequent
+    /// planner tick reads the swapped-in view via a short-lived lock.
+    pub fn set_leader_view(&self, new: Arc<dyn LeaderView>) {
+        let mut slot = self
+            .leader_view_slot
+            .lock()
+            .expect("chronos leader-view slot poisoned");
         *slot = new;
     }
 }
@@ -235,6 +261,18 @@ pub struct InstallOptions {
     /// Component-target dispatcher (ADR-0015 §Rollout S5). Symmetric
     /// with [`Self::actor_dispatcher`].
     pub component_dispatcher: Option<Arc<dyn ComponentTargetDispatcher>>,
+    /// Planner leader-view gate (ADR-0015 §Rollout S6(a)). Absent
+    /// means the planner is wired with a
+    /// [`crate::leader::NullLeaderView`], which always reports leader
+    /// — the single-node "always run the tick" posture. Callers
+    /// running under a replicated store
+    /// (`wasmos-chronos-openraft-store`) that has already booted at
+    /// Chronos-boot supply the consensus-backed view here; callers
+    /// whose consensus backend attaches *after* Chronos leave this
+    /// `None` and late-swap via
+    /// [`ChronosHandles::set_leader_view`] against the returned
+    /// [`ChronosHandles::leader_view_slot`].
+    pub leader_view: Option<Arc<dyn LeaderView>>,
 }
 
 impl std::fmt::Debug for InstallOptions {
@@ -262,6 +300,10 @@ impl std::fmt::Debug for InstallOptions {
             .field(
                 "component_dispatcher",
                 &self.component_dispatcher.as_ref().map(|_| "<attached>"),
+            )
+            .field(
+                "leader_view",
+                &self.leader_view.as_ref().map(|_| "<attached>"),
             )
             .finish()
     }
@@ -377,12 +419,25 @@ pub fn install_all(
     let component_dispatcher_slot = dispatcher.component_dispatcher_slot();
     let dispatcher = Arc::new(dispatcher);
 
-    // Planner — pure store + clock consumer, no shared state.
-    let planner = Arc::new(Planner::new(
-        Arc::clone(&store),
-        Arc::clone(&clock),
-        options.planner.unwrap_or_default(),
-    ));
+    // Planner — pure store + clock consumer, plus a leader-view
+    // slot (ADR-0015 §S6(a)) so followers under a replicated store
+    // no-op instead of firing rejected writes at the raft actor.
+    // Slot is shared with `ChronosHandles::leader_view_slot` so
+    // late-swap (e.g. runtime bootstrap attaching the raft-backed
+    // view) reaches this planner without reconstruction.
+    let leader_view_slot: LeaderViewSlot = new_leader_view_slot(
+        options
+            .leader_view
+            .unwrap_or_else(|| Arc::new(NullLeaderView) as Arc<dyn LeaderView>),
+    );
+    let planner = Arc::new(
+        Planner::new(
+            Arc::clone(&store),
+            Arc::clone(&clock),
+            options.planner.unwrap_or_default(),
+        )
+        .with_leader_view_slot(Arc::clone(&leader_view_slot)),
+    );
 
     // Retention compactor — separate tokio task so a slow retention
     // pass cannot delay planner/dispatcher ticks. See
@@ -415,6 +470,7 @@ pub fn install_all(
         audit,
         actor_dispatcher_slot,
         component_dispatcher_slot,
+        leader_view_slot,
     }
 }
 
@@ -1035,6 +1091,145 @@ mod tests {
         let calls = recorder.calls.lock().unwrap();
         assert_eq!(&*calls, &[("wasmos.system".into(), "refresh".into())]);
         drop(calls);
+
+        let _ = handles.driver.shutdown().await;
+    }
+
+    // -----------------------------------------------------------------
+    // Leader-view slot — ADR-0015 §Rollout S6(a).
+    // -----------------------------------------------------------------
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn install_all_exposes_leader_view_slot_defaulting_to_always_leader() {
+        // ADR-0015 §S6(a) exit criterion: `install_all` exposes a
+        // leader-view slot on ChronosHandles pre-populated with the
+        // single-node `NullLeaderView` (always leader). An embedder
+        // running under a replicated store late-swaps in a
+        // consensus-backed view via `set_leader_view`; existing
+        // callers who never touch the slot observe zero behavior
+        // change.
+        use crate::leader::{LeaderView, NullLeaderView};
+
+        let (_store, _clock, handles) = install_for_test();
+
+        // Default: NullLeaderView in place, reports leader.
+        {
+            let slot = handles.leader_view_slot.lock().unwrap();
+            assert!(
+                slot.is_leader(),
+                "install_all default leader-view slot must report leader (single-node posture)",
+            );
+        }
+
+        // Late-swap to a follower view via the helper.
+        struct FollowerView;
+        impl LeaderView for FollowerView {
+            fn is_leader(&self) -> bool {
+                false
+            }
+        }
+        handles.set_leader_view(Arc::new(FollowerView) as Arc<dyn LeaderView>);
+        {
+            let slot = handles.leader_view_slot.lock().unwrap();
+            assert!(
+                !slot.is_leader(),
+                "post-swap slot must report follower",
+            );
+        }
+
+        // Swap back to null so tests can prove the swap channel is
+        // idempotent.
+        handles.set_leader_view(Arc::new(NullLeaderView) as Arc<dyn LeaderView>);
+        {
+            let slot = handles.leader_view_slot.lock().unwrap();
+            assert!(slot.is_leader(), "post-second-swap slot back to leader");
+        }
+
+        let _ = handles.driver.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn install_all_with_follower_leader_view_makes_planner_no_op() {
+        // End-to-end shape assertion: installing with an explicit
+        // follower view via `InstallOptions::leader_view` results in
+        // a planner whose tick short-circuits — the store is
+        // observably unchanged even after seeding a due job that
+        // would otherwise materialize. We drive the planner
+        // synchronously through `install_for_test`'s handles ancestor
+        // path rather than waiting on the ChronosDriver (long
+        // periods parked), so the test is deterministic.
+        use crate::leader::LeaderView;
+        use crate::planner::{Planner, PlannerConfig};
+        use crate::types::{Datetime, OnceSchedule, Schedule};
+
+        struct FollowerView;
+        impl LeaderView for FollowerView {
+            fn is_leader(&self) -> bool {
+                false
+            }
+        }
+
+        let store = Arc::new(InMemoryStore::new());
+        let clock = Arc::new(VirtualClock::new());
+        clock.set_unix(1_100);
+        let procedure_dispatcher: Arc<dyn ProcedureDispatcher> = Arc::new(MockDispatcher);
+        let handles = install_all(
+            Arc::clone(&store) as Arc<dyn ChronosStore>,
+            Arc::clone(&clock) as Arc<dyn wasmos_time::Clock>,
+            procedure_dispatcher,
+            InstallOptions {
+                driver: Some(DriverConfig {
+                    planner_period: Duration::from_hours(1),
+                    dispatcher_period: Duration::from_hours(1),
+                }),
+                leader_view: Some(Arc::new(FollowerView) as Arc<dyn LeaderView>),
+                ..InstallOptions::default()
+            },
+        );
+
+        // Verify the shared slot indeed reports follower.
+        {
+            let slot = handles.leader_view_slot.lock().unwrap();
+            assert!(!slot.is_leader());
+        }
+
+        // Build a fresh planner bound to the SAME slot handles
+        // published (the one install_all threaded into the driver's
+        // planner) and drive it synchronously. A gated tick returns
+        // the default report.
+        let planner = Planner::new(
+            Arc::clone(&store) as Arc<dyn ChronosStore>,
+            Arc::clone(&clock) as Arc<dyn wasmos_time::Clock>,
+            PlannerConfig::default(),
+        )
+        .with_leader_view_slot(Arc::clone(&handles.leader_view_slot));
+
+        // Seed a job that WOULD fire on a leader — establishes teeth
+        // for the no-write assertion.
+        let mut spec = valid_spec();
+        spec.namespace = "prod".into();
+        spec.name = "follower-install".into();
+        spec.schedule = Schedule::Once(OnceSchedule {
+            at: Datetime::from_unix_secs(1_120),
+        });
+        let job = store
+            .create_job(spec, creator(), Datetime::from_unix_secs(1_100))
+            .unwrap();
+        store
+            .materialize_occurrences(
+                job.id,
+                job.revision,
+                vec![],
+                Some(Datetime::from_unix_secs(1_120)),
+            )
+            .unwrap();
+
+        let report = planner.tick().unwrap();
+        assert_eq!(
+            report,
+            crate::planner::PlannerReport::default(),
+            "follower planner tick must return an empty report",
+        );
 
         let _ = handles.driver.shutdown().await;
     }
