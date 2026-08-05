@@ -1,6 +1,6 @@
 [package]
 name = "wasm-continuity-example-counter-wasm"
-description = "Browser restore adapter for the §22 counter demo. A wasm-bindgen shim that ingests a ContinuityEnvelope byte array (produced by the native `cross_process_freeze` example) and runs the full destination-side restore: envelope integrity check, Substrate::restore, Counter::hydrate. Exports a JS-visible `restore` function returning the restored counter value and activated generation. Runs on wasm32-unknown-unknown under wasm-bindgen; no wasm-cm / runtime-guest dependency."
+description = "Browser freeze + restore adapter for the §22 counter demo. A wasm-bindgen shim that (a) ingests a ContinuityEnvelope byte array produced by any freeze source (the native `cross_process_freeze` example or the shim's own `freeze` export) and runs the full destination-side restore (integrity check, Substrate::restore, Counter::hydrate), and (b) drives the source-side lifecycle in the browser via `bootstrap` / `increment` / `freeze` exports built on top of `wasm-continuity-engine-browser`. Runs on wasm32-unknown-unknown under wasm-bindgen; no wasm-cm / runtime-guest dependency."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,8 +17,10 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 wasm-continuity = { path = "../wasm-continuity" }
 wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-engine-browser = { path = "../wasm-continuity-engine-browser" }
 wasm-continuity-example-counter = { path = "../wasm-continuity-example-counter" }
 wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
 wasm-continuity-kv = { path = "../wasm-continuity-kv" }
@@ -34,6 +36,10 @@ wasm-continuity-kv = { path = "../wasm-continuity-kv" }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
 serde-wasm-bindgen = "0.6"
+# `js-sys` gives the freeze export access to `Uint8Array` for returning
+# envelope bytes. Only pulled in on wasm32 — the host-side pure-Rust
+# `freeze_counter` returns a plain `Vec<u8>` and needs no JS glue.
+js-sys = "0.3"
 # `uuid`'s wasm32-unknown-unknown build refuses to link unless a
 # randomness source is selected as a feature. The counter dep chain
 # already pulls `uuid` in with `v4`/`v7` for `Counter::increment` /

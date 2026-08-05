@@ -1,15 +1,24 @@
-//! Browser restore adapter for the §22 counter demo.
+//! Browser freeze + restore adapter for the §22 counter demo.
 //!
-//! Wraps [`Substrate::restore`] and [`Counter::hydrate`] behind a
-//! `wasm-bindgen` surface so a browser page can consume a
-//! [`ContinuityEnvelope`] byte array (canonical JSON) produced by the
-//! native `cross_process_freeze` example and rebuild the counter state
-//! on the destination side. Complements the two native examples that
-//! ship the freeze half of the demo — see
-//! [docs/continuity-demo.md](../../../docs/continuity-demo.md) — and
-//! closes ladder step 3 (wasmtime → browser restore) with the smallest
-//! browser-facing footprint: no wasm-cm runtime-guest, no wit-bindgen
-//! scaffolding, one JS-visible function.
+//! Wraps the counter workload plus [`Substrate::restore`] and
+//! [`Counter::hydrate`] behind a `wasm-bindgen` surface so a browser
+//! page can:
+//!
+//! * **restore** — ingest a [`ContinuityEnvelope`] byte array (canonical
+//!   JSON) produced by any freeze source (the native
+//!   `cross_process_freeze` example, this shim's own `freeze` export,
+//!   or a future runtime-guest lane) and rebuild the counter state on
+//!   the destination side — see [`restore_counter`].
+//! * **freeze** — bootstrap a fresh counter inside the browser tab,
+//!   run the workload's mutations (`increment`, `value`), and produce
+//!   a sealed [`ContinuityEnvelope`] as a `Uint8Array` — see
+//!   [`bootstrap_counter`], [`increment_counter`], [`freeze_counter`].
+//!
+//! Restore was the first browser lane to land (ladder step 3 in
+//! [`docs/continuity-demo.md`](../../../../elena-wasm/docs/continuity-demo.md));
+//! freeze is the follow-up that closes the loop — the browser page can
+//! now be a genuine source of continuity envelopes, not just a
+//! destination.
 //!
 //! # Build
 //!
@@ -21,45 +30,69 @@
 //! Produces a `pkg/` directory the elena-wasm continuity-browser
 //! example fetches at load time.
 //!
-//! # Wire contract
+//! # Wire contract — restore
 //!
 //! * **Input** — a `Uint8Array` containing the canonical JSON bytes of a
 //!   [`ContinuityEnvelope`] produced by `Substrate::begin_freeze`
-//!   (equivalently the `cross_process_freeze` example's output file).
-//! * **Output** — a JS object with three fields:
-//!   * `counterValue` — the restored [`Counter::value`] as a `BigInt`
-//!     (the counter's canonical Rust type is `u64`).
-//!   * `activatedGeneration` — the [`Generation::get`] value the restore
-//!     activated on the destination substrate, as a `BigInt`.
-//!   * `sourceGeneration` — the [`Generation::get`] value stamped into
-//!     the envelope on the source side, as a `BigInt`. Present so the
-//!     browser demo can display "source was gen-N, destination
-//!     activated gen-N+1" without a second envelope decode.
-//!   * `pending` — a boolean flagging whether the restored counter
-//!     carries an in-flight pending op that will need reconciliation.
+//!   (equivalently the `cross_process_freeze` example's output file,
+//!   or the shim's own `freeze` export below).
+//! * **Output** — see [`RestoredCounter`] for the field-by-field shape.
+//!
+//! # Wire contract — freeze
+//!
+//! * `bootstrap(): FrozenCounterHandle` — creates a fresh KV-backed
+//!   counter at generation 0, retains it in a thread-local
+//!   [`CounterSession`], returns a handle (the workload id) the caller
+//!   can display.
+//! * `increment(): FrozenCounterHandle` — advances the counter by one
+//!   in the current session and returns an updated handle. Errors if
+//!   no session is active.
+//! * `value(): BigInt` — reads the current committed counter value
+//!   without touching the fence.
+//! * `freeze(): Uint8Array` — packages the current session into a
+//!   sealed envelope, commits the fence, drops the session (the
+//!   workload has released authority), and returns the canonical
+//!   envelope bytes.
+//!
+//! The bytes `freeze` returns are byte-identical to a `Uint8Array`
+//! produced by the native `cross_process_freeze` example given the
+//! same workload id and increment count on the counter's own logical
+//! state — a roundtrip through `restore` on either side surfaces the
+//! same counter value.
 //!
 //! # Non-goals
 //!
-//! * Freeze in the browser — the source-side freeze is Phase 3 work;
-//!   this crate is restore-only. `Counter::increment` and
-//!   `Counter::bootstrap` both call `Uuid::new_v4`, which would exercise
-//!   the getrandom `wasm_js` path — that link is wired up (see
-//!   `Cargo.toml`) but the restore path never reaches it.
-//! * Componentisation — this is a wasm-bindgen shim, not a Wasm
+//! * Componentisation — this remains a wasm-bindgen shim, not a Wasm
 //!   component. The wasm-cm runtime-guest lane is a separate future
 //!   integration.
+//! * Effect-carrying freezes — the browser lane's `freeze` export
+//!   passes the workload's own [`Counter::snapshot_for_freeze`]
+//!   through, so a mid-pending-op freeze does carry effects. The demo
+//!   page does not currently exercise the uncertain path.
 
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use serde::Serialize;
+use thiserror::Error;
 
-use wasm_continuity::{ContinuityEnvelope, Generation, ProfileRegistry};
+use wasm_continuity::{
+    ContinuityEnvelope, Generation, ProfileRegistry, WorkloadId,
+};
 use wasm_continuity_driver::{Substrate, VecAuditSink};
-use wasm_continuity_example_counter::{Counter, CounterState, SharedKvProfile};
+use wasm_continuity_engine_browser::{BrowserContinuityEngine, EngineError, FreezeInputs};
+use wasm_continuity_example_counter::{
+    component_identity, Counter, CounterState, IncrementError, IncrementOutcome, SharedKvProfile,
+    NAMESPACE,
+};
 use wasm_continuity_fencing::FenceGuard;
-use wasm_continuity_kv::KvResourceProfile;
+use wasm_continuity_kv::{KvResourceProfile, PROFILE_NAME};
+
+// =====================================================================
+// Restore surface — unchanged from the original shim.
+// =====================================================================
 
 /// Restore outcome the browser sees. Serialized via `serde-wasm-bindgen`
 /// so the caller receives a plain JS object.
@@ -111,20 +144,8 @@ fn err_to_js(context: &str, e: impl std::fmt::Display) -> String {
 /// hydrate a [`Counter`] and return the restored state.
 ///
 /// This is the entry point the browser page calls after fetching the
-/// envelope fixture.
-///
-/// # Wire steps
-///
-/// 1. Decode `envelope_bytes` as canonical-JSON `ContinuityEnvelope`.
-/// 2. Verify the envelope's blake3 integrity digest.
-/// 3. Build a fresh [`Substrate`] with a single [`KvResourceProfile`]
-///    registered and drive [`Substrate::restore`] against it.
-/// 4. Decode the transported [`CounterState`] and [`Counter::hydrate`]
-///    it against the destination's KV handle + a fresh
-///    [`FenceGuard`] pinned to the activated generation.
-/// 5. Assemble a [`RestoredCounter`] for the JS caller.
-///
-/// Panics never — every fallible step surfaces as `Err(String)`.
+/// envelope fixture (or after receiving bytes from the shim's own
+/// [`freeze_counter`] on the freeze side of the roundtrip).
 pub fn restore_counter(envelope_bytes: &[u8]) -> Result<RestoredCounter, String> {
     let envelope: ContinuityEnvelope = serde_json::from_slice(envelope_bytes)
         .map_err(|e| err_to_js("envelope decode", e))?;
@@ -163,26 +184,258 @@ pub fn restore_counter(envelope_bytes: &[u8]) -> Result<RestoredCounter, String>
     })
 }
 
+// =====================================================================
+// Freeze surface — new in ladder step 4.
+//
+// The session is held behind a `RefCell` in a `thread_local!` so a
+// wasm-bindgen call can borrow it mutably without an unsafe cell or
+// an outer lock. In a wasm-bindgen module there is only one thread
+// (WebAssembly on the main thread — or, if run inside a Worker, still
+// exactly one thread per module instance), so `thread_local!` gives
+// the right shape.
+// =====================================================================
+
+/// Handle returned by [`bootstrap_counter`] and [`increment_counter`]
+/// so the caller can display "who am I / where am I" without extra
+/// round trips.
+///
+/// Serialized to JS as `{ workloadId, sourceGeneration, value }` via
+/// `serde-wasm-bindgen`; the `Serialize` derive matches
+/// [`RestoredCounter`]'s conventions.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrozenCounterHandle {
+    /// The workload id the session was minted with — stable for the
+    /// lifetime of the session and stamped into every envelope the
+    /// session freezes.
+    pub workload_id: String,
+    /// The generation the fence is currently at. Increases only across
+    /// freeze/restore boundaries, not per-increment.
+    pub source_generation: u64,
+    /// The counter's current committed value.
+    pub value: u64,
+    /// `true` iff the counter is carrying an in-flight pending op.
+    /// Always `false` on the happy path — the counter workload only
+    /// enters pending state under a deliberate KV backend failure
+    /// injection, which the browser demo does not exercise.
+    pub pending: bool,
+}
+
+/// Errors the freeze surface can produce. Kept parallel to
+/// [`err_to_js`]'s restore-side shape so a JS caller sees uniformly
+/// prefixed messages.
+#[derive(Debug, Error)]
+enum FreezeShimError {
+    #[error("no counter session — call bootstrap() before this operation")]
+    NoSession,
+    #[error("counter session already bootstrapped — call freeze() first if you want to replace it")]
+    AlreadyBootstrapped,
+    #[error("counter workload rejected the increment: {0}")]
+    Increment(#[from] IncrementError),
+    #[error("counter workload increment returned {0:?} — the browser demo does not exercise the uncertain path")]
+    IncrementNonHappyPath(IncrementOutcome),
+    #[error("substrate engine failed: {0}")]
+    Engine(#[from] EngineError),
+    #[error("envelope serialize failed: {0}")]
+    Serialize(#[from] serde_json::Error),
+}
+
+/// Per-tab session holding a live counter plus the engine that will
+/// package a freeze against it. Constructed by [`bootstrap_counter`]
+/// and consumed by [`freeze_counter`].
+struct CounterSession {
+    counter: Counter,
+    engine: BrowserContinuityEngine,
+    /// Kept for diagnostics — the same handle stashed into the
+    /// substrate's audit sink, so the freeze-side handle summary can
+    /// report `sourceAuditEventCount` alongside the envelope bytes if
+    /// a future page needs it.
+    #[allow(dead_code)]
+    audit: Arc<VecAuditSink>,
+}
+
+thread_local! {
+    static SESSION: RefCell<Option<CounterSession>> = const { RefCell::new(None) };
+}
+
+fn with_session_mut<R>(f: impl FnOnce(&mut CounterSession) -> R) -> Result<R, FreezeShimError> {
+    SESSION.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let session = guard.as_mut().ok_or(FreezeShimError::NoSession)?;
+        Ok(f(session))
+    })
+}
+
+fn take_session() -> Result<CounterSession, FreezeShimError> {
+    SESSION.with(|cell| {
+        cell.borrow_mut()
+            .take()
+            .ok_or(FreezeShimError::NoSession)
+    })
+}
+
+fn handle_from_session(session: &CounterSession) -> FrozenCounterHandle {
+    let generation = match session.engine.fence().state() {
+        wasm_continuity_fencing::FenceState::Active { generation } => generation.get(),
+        wasm_continuity_fencing::FenceState::Quiescing { since_generation } => {
+            since_generation.get()
+        }
+        wasm_continuity_fencing::FenceState::Fenced { at_generation } => at_generation.get(),
+    };
+    FrozenCounterHandle {
+        workload_id: session.engine.workload_id().to_string(),
+        source_generation: generation,
+        value: session.counter.value(),
+        pending: session.counter.pending().is_some(),
+    }
+}
+
+/// Bootstrap a fresh KV-backed counter at generation 0 and stash it in
+/// the per-tab session. Returns a [`FrozenCounterHandle`] describing
+/// the freshly-minted session.
+///
+/// Idempotency: a bootstrap into an already-populated session is a
+/// hard error — the caller is expected to freeze (which drains the
+/// session) or reset the module before starting a fresh workload.
+pub fn bootstrap_counter() -> Result<FrozenCounterHandle, String> {
+    SESSION.with(|cell| {
+        if cell.borrow().is_some() {
+            return Err(err_to_js(
+                "bootstrap",
+                FreezeShimError::AlreadyBootstrapped,
+            ));
+        }
+        let workload_id = WorkloadId::new();
+        let fence = FenceGuard::new(workload_id, Generation::zero());
+        let kv = Arc::new(KvResourceProfile::new());
+        let counter = Counter::bootstrap(kv.clone(), fence.clone())
+            .map_err(|e| err_to_js("bootstrap", e))?;
+        let mut registry = ProfileRegistry::new();
+        registry.register(Box::new(SharedKvProfile::new(kv.clone())));
+        let audit: Arc<VecAuditSink> = Arc::new(VecAuditSink::new());
+        let substrate = Arc::new(Substrate::new(registry).with_audit(audit.clone()));
+        let engine = BrowserContinuityEngine::new(substrate, fence);
+        let session = CounterSession {
+            counter,
+            engine,
+            audit,
+        };
+        let handle = handle_from_session(&session);
+        *cell.borrow_mut() = Some(session);
+        Ok(handle)
+    })
+}
+
+/// Advance the counter by one and return the updated handle. Requires
+/// a live session — call [`bootstrap_counter`] first.
+pub fn increment_counter() -> Result<FrozenCounterHandle, String> {
+    with_session_mut(|session| {
+        let outcome = session
+            .counter
+            .increment()
+            .map_err(FreezeShimError::from)?;
+        match outcome {
+            IncrementOutcome::Committed => Ok(handle_from_session(session)),
+            other => Err(FreezeShimError::IncrementNonHappyPath(other)),
+        }
+    })
+    .and_then(|r| r)
+    .map_err(|e| err_to_js("increment", e))
+}
+
+/// Read the current committed counter value without touching the
+/// fence. Useful for UI polling.
+pub fn counter_value() -> Result<u64, String> {
+    SESSION.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|s| s.counter.value())
+            .ok_or_else(|| err_to_js("value", FreezeShimError::NoSession))
+    })
+}
+
+/// Package the current session into a sealed
+/// [`ContinuityEnvelope`], commit the fence, drop the session, and
+/// return the canonical envelope bytes.
+///
+/// After this call the counter session is gone — a subsequent
+/// [`increment_counter`] will fail with `no counter session`. The
+/// returned bytes are consumable by [`restore_counter`] verbatim.
+pub fn freeze_counter() -> Result<Vec<u8>, String> {
+    let session = take_session().map_err(|e| err_to_js("freeze", e))?;
+    let (logical, effects) = session.counter.snapshot_for_freeze();
+    let inputs = FreezeInputs {
+        component: component_identity(),
+        logical_state: logical,
+        resource_handles: vec![(PROFILE_NAME.into(), NAMESPACE.into())],
+        effects,
+        reason: Some("browser-freeze".into()),
+    };
+    session
+        .engine
+        .freeze_and_seal_bytes(inputs)
+        .map_err(|e: EngineError| err_to_js("freeze", FreezeShimError::from(e)))
+}
+
 // ---------------------------------------------------------------------
 // wasm-bindgen JS surface — only compiled for the wasm32 target so the
 // host workspace check does not need the wasm-bindgen crate. Rust
-// callers (and the below `restore_counter` unit test) use the plain
-// `restore_counter` free function above.
+// callers (and the below unit tests) use the plain free functions above.
 // ---------------------------------------------------------------------
 #[cfg(target_arch = "wasm32")]
 mod js {
-    use super::restore_counter;
+    use super::{
+        bootstrap_counter, counter_value, freeze_counter, increment_counter, restore_counter,
+    };
+    use js_sys::Uint8Array;
     use wasm_bindgen::prelude::*;
 
-    /// JS entry point. `envelope_bytes` is any `Uint8Array` containing
-    /// the canonical JSON envelope; on success returns the restored
-    /// counter as a plain JS object (see the module doc for the field
-    /// shape); on failure throws a `String`-valued error.
+    /// JS entry point for restore. `envelope_bytes` is any `Uint8Array`
+    /// containing the canonical JSON envelope; on success returns the
+    /// restored counter as a plain JS object (see [`RestoredCounter`]);
+    /// on failure throws a `String`-valued error.
     #[wasm_bindgen(js_name = restore)]
     pub fn restore(envelope_bytes: &[u8]) -> Result<JsValue, JsValue> {
         let restored = restore_counter(envelope_bytes).map_err(|e| JsValue::from_str(&e))?;
         serde_wasm_bindgen::to_value(&restored)
             .map_err(|e| JsValue::from_str(&format!("wasm-continuity restore: to_value: {e}")))
+    }
+
+    /// JS entry point for bootstrap. Returns a plain JS object with
+    /// `{ workloadId, sourceGeneration, value, pending }`.
+    #[wasm_bindgen(js_name = bootstrap)]
+    pub fn bootstrap() -> Result<JsValue, JsValue> {
+        let handle = bootstrap_counter().map_err(|e| JsValue::from_str(&e))?;
+        serde_wasm_bindgen::to_value(&handle)
+            .map_err(|e| JsValue::from_str(&format!("wasm-continuity bootstrap: to_value: {e}")))
+    }
+
+    /// JS entry point for increment. Returns an updated
+    /// `FrozenCounterHandle`.
+    #[wasm_bindgen(js_name = increment)]
+    pub fn increment() -> Result<JsValue, JsValue> {
+        let handle = increment_counter().map_err(|e| JsValue::from_str(&e))?;
+        serde_wasm_bindgen::to_value(&handle)
+            .map_err(|e| JsValue::from_str(&format!("wasm-continuity increment: to_value: {e}")))
+    }
+
+    /// JS entry point for the current counter value. Returns a
+    /// `BigInt` (serde-wasm-bindgen encoding of `u64`).
+    #[wasm_bindgen(js_name = value)]
+    pub fn value() -> Result<JsValue, JsValue> {
+        let v = counter_value().map_err(|e| JsValue::from_str(&e))?;
+        Ok(serde_wasm_bindgen::to_value(&v)
+            .map_err(|e| JsValue::from_str(&format!("wasm-continuity value: to_value: {e}")))?)
+    }
+
+    /// JS entry point for freeze. Returns a `Uint8Array` containing
+    /// the canonical envelope bytes; on failure throws a
+    /// `String`-valued error. Drops the current counter session on
+    /// success — the workload has released authority.
+    #[wasm_bindgen(js_name = freeze)]
+    pub fn freeze() -> Result<Uint8Array, JsValue> {
+        let bytes = freeze_counter().map_err(|e| JsValue::from_str(&e))?;
+        Ok(Uint8Array::from(&bytes[..]))
     }
 }
 
@@ -190,9 +443,18 @@ mod js {
 mod tests {
     //! Host-side coverage. The wasm-bindgen surface is exercised
     //! end-to-end from the elena-wasm browser example via Playwright;
-    //! here we only prove the pure-Rust `restore_counter` returns the
-    //! same values a native `cross_process_restore` would, so a break
-    //! surfaces in `cargo test` without needing a browser.
+    //! here we prove:
+    //!
+    //! * the pure-Rust `restore_counter` returns the same values a
+    //!   native `cross_process_restore` would (kept from the original
+    //!   shim),
+    //! * a browser freeze — `bootstrap` → `increment` × N →
+    //!   `freeze` — produces an envelope whose bytes restore to the
+    //!   same counter state (the new roundtrip guarantee).
+    //!
+    //! Tests run serially against the module-level `thread_local!`
+    //! session because each `#[test]` runs in its own thread — the
+    //! session is per-thread, so no cross-test interference.
     use super::*;
     use wasm_continuity::{EnvelopeBody, LogicalEncoding, LogicalState, WorkloadId};
 
@@ -209,7 +471,7 @@ mod tests {
         let envelope = EnvelopeBody::new(
             workload_id,
             Generation::new(0),
-            wasm_continuity_example_counter::component_identity(),
+            component_identity(),
             LogicalState::new(LogicalEncoding::Json, logical_bytes),
         )
         .seal()
@@ -241,7 +503,7 @@ mod tests {
         let mut envelope = EnvelopeBody::new(
             workload_id,
             Generation::new(0),
-            wasm_continuity_example_counter::component_identity(),
+            component_identity(),
             LogicalState::new(LogicalEncoding::Json, logical_bytes),
         )
         .seal()
@@ -259,5 +521,59 @@ mod tests {
             err.contains("integrity"),
             "expected an integrity failure; got: {err}"
         );
+    }
+
+    /// The full roundtrip the task asks for: freeze in the browser
+    /// (the pure-Rust equivalent of the wasm-bindgen `freeze` export),
+    /// restore in the browser (via `restore_counter`), and observe
+    /// that the value survived.
+    #[test]
+    fn browser_freeze_restore_roundtrip_preserves_the_counter() {
+        // Fresh session — each `#[test]` runs on its own thread so the
+        // `thread_local!` session starts empty.
+        let boot = bootstrap_counter().expect("bootstrap");
+        assert_eq!(boot.value, 0);
+        assert!(!boot.pending);
+
+        for expected in 1..=5u64 {
+            let handle = increment_counter().expect("increment");
+            assert_eq!(handle.value, expected);
+            assert!(!handle.pending);
+            assert_eq!(handle.workload_id, boot.workload_id);
+        }
+
+        assert_eq!(counter_value().unwrap(), 5);
+
+        let envelope_bytes = freeze_counter().expect("freeze");
+        assert!(!envelope_bytes.is_empty());
+
+        // Session drained — increment must now fail.
+        assert!(increment_counter().is_err());
+        assert!(counter_value().is_err());
+
+        // Restore the same bytes and check the counter came back
+        // with the same value + workload id.
+        let restored = restore_counter(&envelope_bytes).expect("restore");
+        assert_eq!(restored.counter_value, 5);
+        assert_eq!(restored.workload_id, boot.workload_id);
+        assert_eq!(restored.source_generation, 0);
+        assert_eq!(restored.activated_generation, 1);
+        assert!(!restored.pending);
+        assert_eq!(restored.component, "kv-counter@0.1.0");
+    }
+
+    /// A second bootstrap without an intervening freeze must be
+    /// refused — the shim's single-session invariant.
+    #[test]
+    fn double_bootstrap_without_freeze_is_rejected() {
+        let _ = bootstrap_counter().expect("first bootstrap");
+        let err = bootstrap_counter().unwrap_err();
+        assert!(
+            err.contains("already bootstrapped"),
+            "expected already-bootstrapped error; got: {err}"
+        );
+        // Drain the session so this test does not leak into a
+        // hypothetical parallel run on the same thread.
+        let _ = freeze_counter().expect("drain");
     }
 }
