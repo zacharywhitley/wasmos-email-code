@@ -1,6 +1,6 @@
 // One booted runtime-guest + its mounted view sessions.
 
-import type { MountRequest } from "@wasmos/protocol";
+import type { MountRequest, ViewParameter } from "@wasmos/protocol";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore — generated .mjs; typed via .d.mts sibling
 import { mount } from "@wasmos/protocol/client";
@@ -24,8 +24,28 @@ export interface WasmOSInitOptions {
   componentFetcher?: ComponentFetcher;
 }
 
+/**
+ * D-004 / PLAN.md §11: a resume request re-attaches an existing view
+ * session by handing the guest a continuation descriptor rather than
+ * minting a fresh session. The descriptor is opaque to the SDK — the
+ * capsule/guest defines its shape; today the counter guest uses
+ * `resume:<instance-name>`, real capsules will use signed tokens
+ * (Phase 4 continuity descriptors from wasmos:continuity).
+ *
+ * The other fields mirror `MountRequest` because the guest needs the
+ * same routing information whether the caller is minting or resuming:
+ * `component` names the wasm to load, `projection` selects the view
+ * shape, `parameters` may still apply (e.g. resume-time overrides).
+ * `instanceName` remains a caller hint — the guest is the sole
+ * authority on whether it is honoured versus derived from the
+ * continuation.
+ */
 export interface ResumeViewRequest {
+  component: string;
+  projection: string;
   continuation: string;
+  parameters?: ViewParameter[];
+  instanceName?: string;
 }
 
 export interface WasmOSHandle {
@@ -235,11 +255,30 @@ class WasmOSHandleImpl implements WasmOSHandle {
     }) as ViewConnection;
   }
 
-  async resumeView(_req: ResumeViewRequest): Promise<ViewConnection> {
+  async resumeView(req: ResumeViewRequest): Promise<ViewConnection> {
     this.ensureAlive("resumeView");
-    throw new WasmOSError(
-      "wasmos-browser: resumeView is not implemented in Phase 1 (see PLAN.md §13 / Phase 4)",
-    );
+    // Route the continuation string through the same wire mount uses.
+    // The wasmos:ui WIT already carries `continuation: option<string>`
+    // in `mount-request`; the guest is what decides whether the
+    // descriptor refers to a live instance (resume) or a fresh one
+    // (invalid — reject with `invalid-continuation`).
+    //
+    // We deliberately go through `mountView` rather than short-
+    // circuiting a cached session: the whole point of resume is that
+    // the caller has a descriptor for a session the browser-shell may
+    // not have seen (a different tab, a fresh page load, a
+    // Continuity-migrated capsule). The guest is authoritative — if
+    // the descriptor names something live, we get the same underlying
+    // instance back; if not, the guest returns `invalid-continuation`
+    // and `mountView` surfaces that as a `WasmOSError`.
+    const mountReq: MountRequest = {
+      component: req.component,
+      projection: req.projection,
+      parameters: req.parameters ?? [],
+      continuation: req.continuation,
+      instanceName: req.instanceName,
+    };
+    return await this.mountView(mountReq);
   }
 
   async _dumpTrace(componentIdent: string): Promise<Uint8Array> {
