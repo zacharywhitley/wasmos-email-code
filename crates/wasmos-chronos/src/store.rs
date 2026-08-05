@@ -267,6 +267,43 @@ pub trait ChronosStore: Send + Sync + std::fmt::Debug {
         now: Datetime,
     ) -> Result<Execution, SchedulerError>;
 
+    /// Insert an [`Execution`] verbatim — the row's `id`, `state`,
+    /// `attempt_count`, and every other field are honoured as
+    /// supplied.
+    ///
+    /// Used by the ADR-0015 §Rollout S7 continuity-migration accept
+    /// path ([`crate::dispatcher::Dispatcher::resume_from_migration`])
+    /// so a destination worker can materialise the SAME execution the
+    /// source was running rather than minting a fresh row with a new
+    /// UUID + attempt-count. [`create_execution`] cannot be reused
+    /// here because it mints its own `id`.
+    ///
+    /// Idempotency contract: if a row with `exec.id` already exists
+    /// the store MUST return [`InsertResult::AlreadyExists`] without
+    /// mutating the existing row — a duplicate-delivered migration
+    /// payload is a legitimate operating condition, not an error.
+    /// A fresh insert returns [`InsertResult::Inserted`].
+    ///
+    /// # Default implementation
+    ///
+    /// The default returns
+    /// [`SchedulerError::InternalError`]. Store backends that intend
+    /// to support the migration-accept path must override it. The
+    /// per-store follow-ups are tracked against ADR-0015 §S7 —
+    /// [`crate::store::InMemoryStore`] implements it today; SQLite +
+    /// OpenRaft-backed stores need matching landings alongside their
+    /// distributed-migration wire-up.
+    ///
+    /// [`create_execution`]: Self::create_execution
+    fn insert_execution(&self, exec: Execution) -> Result<InsertResult, SchedulerError> {
+        let _ = exec;
+        Err(SchedulerError::InternalError(
+            "insert_execution: this ChronosStore backend does not yet implement the \
+             ADR-0015 §S7 migration-accept path (override insert_execution to enable)"
+                .into(),
+        ))
+    }
+
     /// Fetch an execution by id.
     fn get_execution(&self, id: ExecutionId) -> Result<Option<Execution>, SchedulerError>;
 
@@ -910,6 +947,15 @@ impl ChronosStore for InMemoryStore {
         };
         state.executions.insert(exec.id, exec.clone());
         Ok(exec)
+    }
+
+    fn insert_execution(&self, exec: Execution) -> Result<InsertResult, SchedulerError> {
+        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        if state.executions.contains_key(&exec.id) {
+            return Ok(InsertResult::AlreadyExists);
+        }
+        state.executions.insert(exec.id, exec);
+        Ok(InsertResult::Inserted)
     }
 
     fn get_execution(&self, id: ExecutionId) -> Result<Option<Execution>, SchedulerError> {

@@ -7,9 +7,11 @@ execution continues without re-firing the target.
 
 Closes the continuity-migration half of **ADR-0015 §Rollout S7**. Chronos
 §26 (execution-migration protocol) has been "typed but unimplemented"
-since the S0 landing; this crate ships the substrate wire-up. The
-dispatcher-side accept-a-migrated-Execution path is the immediate
-follow-up — see the crate root docs.
+since the S0 landing; this crate ships the substrate wire-up **and**
+(as of the accept-path landing) the destination-side dispatcher hook —
+`ChronosContinuityBridge::restore_and_resume` composes
+`Substrate::restore` with `Dispatcher::resume_from_migration` so a
+migrated Execution resumes in one call.
 
 ## Where the crate sits
 
@@ -77,13 +79,28 @@ let envelope = bridge.freeze_execution(
 )?;
 // send `envelope` to the destination worker (out-of-band transport).
 
-// Destination worker:
+// Destination worker — one-shot restore + dispatch. `dispatcher` is
+// the local `wasmos_chronos::dispatcher::Dispatcher` the destination
+// node already runs.
 let bridge = ChronosContinuityBridge::new(Substrate::new(ProfileRegistry::new()));
-let restored = bridge.restore_execution(&envelope, destination_generation, None)?;
+let (outcome, report) = bridge.restore_and_resume(
+    &envelope,
+    destination_generation,
+    None,
+    &dispatcher,
+)?;
 
-// Hand `restored.migration` to Chronos's destination-side accept path
-// (currently the follow-up landing) to insert the Execution row and
-// seed the cancel registry.
+// `outcome` is the substrate-side generation activation; `report` is
+// the dispatcher's `DispatcherReport` (fresh dispatch count, retries,
+// errors). The dispatcher inserts the Execution row keyed on the
+// migrated execution-id, seeds the cancellation registry from
+// `cancel_requested`, emits a `wasmos.chronos.execution.resumed`
+// audit event, and routes into the shared invoke path.
+//
+// Callers that need the two steps separately can still use
+// `bridge.restore_execution(...)` + `dispatcher.resume_from_migration(
+// restored.migration.to_resume_request()
+// )`.
 ```
 
 ## Failure modes / delegation posture
@@ -131,11 +148,19 @@ Run: `cd crates/wasmos-chronos-continuity && cargo test`.
 
 ## Deliberate gaps
 
-- The dispatcher-side accept path — inserting the destination's
-  Execution row from a `ChronosExecutionMigration`, seeding the cancel
-  registry, resuming dispatch at the migrated `attempt_number` — is not
-  in this crate. That is the Chronos-side wire-up follow-up; see
-  ADR-0015 §Consequences.
+- The dispatcher-side accept path landed alongside this crate —
+  `wasmos_chronos::dispatcher::Dispatcher::resume_from_migration`
+  materialises the destination Execution row via a new
+  `ChronosStore::insert_execution` trait method that honours the
+  supplied `execution_id`, seeds the cancellation registry from
+  `cancel_requested`, and emits a distinct
+  `wasmos.chronos.execution.resumed` audit event. **Only the
+  `InMemoryStore` implements `insert_execution` today**: the SQLite
+  and OpenRaft-backed stores fall back to the trait's default which
+  returns `SchedulerError::InternalError`, so `resume_from_migration`
+  fails clearly if you install it against a store that has not been
+  wired for the accept path yet. Wiring the SQLite + OpenRaft stores
+  is the next follow-up — the trait shape is stable.
 - No effects are declared today (`ChronosExecutionMigration` does not
   hand a `Vec<EffectState>` to the substrate). Chronos executions do
   emit side effects, but reconciling them on the destination requires a

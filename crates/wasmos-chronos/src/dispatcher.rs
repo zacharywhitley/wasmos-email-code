@@ -138,12 +138,12 @@ use wasmos_time::Clock;
 
 use crate::cancel::ChronosCancellationRegistry;
 use crate::core::{retry_delay, RetryDecision};
-use crate::store::ChronosStore;
+use crate::store::{ChronosStore, InsertResult};
 use crate::types::{
-    ActorTarget, ComponentTarget, ConcurrencyPolicy, Datetime, ExecutionError, ExecutionId,
-    ExecutionResult, ExecutionState, InvocationTarget, Job, JobId, KeyValue, Occurrence,
-    OccurrenceId, OccurrenceState, PageRequest, PlacementPolicy, PrincipalKind, PrincipalRef,
-    QueueOverflowPolicy, QueuePolicy, SchedulerError,
+    ActorTarget, ComponentTarget, ConcurrencyPolicy, Datetime, Execution, ExecutionError,
+    ExecutionId, ExecutionResult, ExecutionState, InvocationTarget, Job, JobId, KeyValue,
+    Occurrence, OccurrenceId, OccurrenceState, PageRequest, PlacementPolicy, PrincipalKind,
+    PrincipalRef, QueueOverflowPolicy, QueuePolicy, SchedulerError,
 };
 
 /// Capability-authority gate consulted before each dispatch.
@@ -211,6 +211,59 @@ enum DispatchOutcome {
     /// meaningfully live.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     TimedOut(ExecutionError),
+}
+
+/// Portable payload the destination-side [`Dispatcher::resume_from_migration`]
+/// accepts to materialise a migrated [`Execution`] without minting a
+/// fresh row.
+///
+/// Mirrors the field set that
+/// `wasmos_chronos_continuity::ChronosExecutionMigration` carries across
+/// the substrate boundary — that crate's `ChronosExecutionMigration::
+/// to_resume_request` and `ChronosContinuityBridge::restore_and_resume`
+/// translate their own record into this type before handing it in here.
+/// Kept native to `wasmos-chronos` so the dispatcher's accept path does
+/// not pull the `wasm-continuity` dep tree into this crate (the same
+/// isolation reason `wasmos-chronos-continuity` lives in its own
+/// workspace).
+///
+/// Every field here is preserved verbatim onto the destination's
+/// [`Execution`] row:
+///
+/// - `execution_id` — the SAME UUID the source assigned; the load-
+///   bearing invariant of the migration protocol.
+/// - `attempt_number` — 1-based; **not** reset on migration.
+/// - `state` — must **not** be terminal. A terminal-state migration is
+///   a bug on the source side (nothing to resume) and is rejected with
+///   [`SchedulerError::InvalidPolicy`].
+/// - `next_attempt_at` — retry-backoff cursor; the destination gates
+///   dispatch on it just as it would for a locally-scheduled retry.
+/// - `cancel_requested` — the live cancel flag; seeded into the
+///   destination's [`ChronosCancellationRegistry`] before dispatch so
+///   an in-flight cancel is not lost across the boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutionResumeRequest {
+    /// Chronos-side execution identifier — same UUID on both sides of
+    /// the boundary.
+    pub execution_id: ExecutionId,
+    /// Parent occurrence — the destination must already have this
+    /// occurrence (materialised by the same job on both replicas).
+    pub occurrence_id: OccurrenceId,
+    /// Parent job — the destination must already have this job.
+    pub job_id: JobId,
+    /// 1-based Chronos attempt count — preserved verbatim.
+    pub attempt_number: u32,
+    /// Chronos [`ExecutionState`] at source freeze time. Typically
+    /// [`ExecutionState::Running`] (mid-flight migration) or
+    /// [`ExecutionState::Pending`] (planned move of a retry-waiting
+    /// execution). Terminal states are rejected.
+    pub state: ExecutionState,
+    /// Retry-backoff cursor. `None` = ready immediately; `Some(t)` =
+    /// the destination leaves the execution `Pending` and the next
+    /// regular dispatcher tick picks it up when `t` elapses.
+    pub next_attempt_at: Option<Datetime>,
+    /// Whether a cancel was in flight at freeze time.
+    pub cancel_requested: bool,
 }
 
 /// Summary of one dispatcher tick.
@@ -769,6 +822,242 @@ impl Dispatcher {
         self.metrics = metrics;
         self.tenant = tenant.into();
         self
+    }
+
+    /// Accept a migrated [`Execution`] on the destination side
+    /// (ADR-0015 §Rollout S7 continuity-migration accept path).
+    ///
+    /// Reconciles the destination store with the migration payload:
+    ///
+    /// 1. If no execution with the payload's `execution_id` exists
+    ///    locally, insert one carrying the migrated `attempt_number`,
+    ///    `next_attempt_at`, and (Pending) state via
+    ///    [`ChronosStore::insert_execution`]. The store MUST honour
+    ///    the supplied `id` — that is the entire point of the
+    ///    migration protocol.
+    /// 2. If an execution with that id already exists and its
+    ///    `attempt_count` matches the payload, treat this as a
+    ///    duplicate delivery: emit the resume audit event with
+    ///    `duplicate = true` and return without a second dispatch.
+    ///    Mismatched attempts return [`SchedulerError::Conflict`]
+    ///    rather than overwrite silently.
+    /// 3. Seed the [`ChronosCancellationRegistry`] with
+    ///    `cancel_requested` so an in-flight cancel is not lost across
+    ///    the boundary. The dispatcher's usual `bind_token` fold-in
+    ///    then propagates the flag onto the fresh token the run loop
+    ///    mints.
+    /// 4. Emit an evidentiary `wasmos.chronos.execution.resumed` audit
+    ///    event distinguishing this from a fresh dispatch — operators
+    ///    can pivot dashboards on the event kind to see cross-node
+    ///    ownership movement without diffing store rows.
+    /// 5. If `next_attempt_at` is in the future, stop here: the
+    ///    execution is inserted in Pending state and the regular
+    ///    dispatcher tick will pick it up via
+    ///    [`ChronosStore::scan_ready_executions`] once the retry
+    ///    backoff elapses. Otherwise fall through to the shared
+    ///    [`Self::run_execution`] pipeline that fresh-first-attempts
+    ///    also traverse: capability gate → pre-invoke cancel check →
+    ///    `mark_execution_running` → invoke target → complete +
+    ///    occurrence terminal.
+    ///
+    /// # Fresh-vs-resume distinction
+    ///
+    /// The fresh-first-attempt path
+    /// ([`Self::dispatch_new_occurrence`]) calls
+    /// [`ChronosStore::create_execution`] which mints a new UUID; the
+    /// resume path here calls [`ChronosStore::insert_execution`] which
+    /// honours the supplied UUID. That is the ONLY divergence up to
+    /// the dispatch pipeline — from `mark_execution_running` onward
+    /// both paths share [`Self::run_execution`]. The audit event kind
+    /// (`.resumed` vs. silent — fresh dispatch emits none), the
+    /// idempotency shield (dup-detection on `execution_id`), and the
+    /// cancel-flag seeding are the accept-path-specific arms.
+    ///
+    /// # Errors
+    ///
+    /// - [`SchedulerError::InvalidPolicy`] if the migration carries a
+    ///   terminal `state` (there is nothing to resume).
+    /// - [`SchedulerError::Conflict`] if the destination already has a
+    ///   row for `execution_id` at a different `attempt_number`.
+    /// - [`SchedulerError::NotFound`] surfaced through the returned
+    ///   [`DispatcherReport::errors`] slot if the parent occurrence or
+    ///   job are missing on the destination (source + destination
+    ///   stores out of sync).
+    /// - Any [`SchedulerError`] the underlying store returns from
+    ///   `insert_execution`, `mark_execution_running`, or terminal
+    ///   transitions.
+    pub fn resume_from_migration(
+        &self,
+        request: ExecutionResumeRequest,
+    ) -> Result<DispatcherReport, SchedulerError> {
+        let mut report = DispatcherReport::default();
+        let now = self.now_datetime();
+
+        // Reject terminal-state migrations up front — the source
+        // should never freeze a terminal execution (there's nothing
+        // to resume). Kept as InvalidPolicy so callers can distinguish
+        // this from a store / network failure.
+        if matches!(
+            request.state,
+            ExecutionState::Succeeded
+                | ExecutionState::Failed
+                | ExecutionState::Cancelled
+                | ExecutionState::Expired
+        ) {
+            return Err(SchedulerError::InvalidPolicy(format!(
+                "resume_from_migration: refusing terminal-state migration \
+                 (execution {}, state {:?}) — the source should not have frozen this",
+                request.execution_id, request.state,
+            )));
+        }
+
+        // Look up parent occurrence + job on the destination. Missing
+        // either means source + destination stores are out of sync;
+        // record on report.errors and return without dispatching.
+        let Some(occ) = self.store.get_occurrence(request.occurrence_id)? else {
+            report.errors.push((
+                request.execution_id,
+                SchedulerError::NotFound(format!(
+                    "resume_from_migration: occurrence {} missing on destination \
+                     (source + destination stores out of sync for execution {})",
+                    request.occurrence_id, request.execution_id,
+                )),
+            ));
+            return Ok(report);
+        };
+        let Some(job) = self.store.get_job(request.job_id)? else {
+            report.errors.push((
+                request.execution_id,
+                SchedulerError::NotFound(format!(
+                    "resume_from_migration: job {} missing on destination \
+                     (needed to dispatch execution {})",
+                    request.job_id, request.execution_id,
+                )),
+            ));
+            return Ok(report);
+        };
+
+        // Idempotency shield — a duplicate delivery of the same
+        // migration is not an error. Compare attempt_number on the
+        // existing row; mismatch is a genuine conflict (something
+        // else took ownership).
+        let existing = self.store.get_execution(request.execution_id)?;
+        let (exec, is_duplicate) = match existing {
+            Some(existing) => {
+                if existing.attempt_count != request.attempt_number {
+                    return Err(SchedulerError::Conflict(format!(
+                        "resume_from_migration: destination has execution {} at attempt {}, \
+                         migration carries attempt {} — refusing to overwrite",
+                        request.execution_id,
+                        existing.attempt_count,
+                        request.attempt_number,
+                    )));
+                }
+                (existing, true)
+            }
+            None => {
+                // Fresh insert — build the row from the request. Seed
+                // state = Pending; `run_execution` transitions to
+                // Running immediately if we dispatch below. Preserving
+                // the source's Running state directly would leave the
+                // destination believing it had already started when the
+                // dispatch loop had not yet claimed it.
+                let exec = Execution {
+                    id: request.execution_id,
+                    occurrence_id: request.occurrence_id,
+                    job_id: request.job_id,
+                    state: ExecutionState::Pending,
+                    attempt_count: request.attempt_number,
+                    assigned_worker: None,
+                    claim_id: None,
+                    started_at: None,
+                    completed_at: None,
+                    next_attempt_at: request.next_attempt_at,
+                    result: None,
+                };
+                match self.store.insert_execution(exec.clone())? {
+                    InsertResult::Inserted => (exec, false),
+                    // Raced with a peer accept path — treat as
+                    // duplicate. Re-fetch so we return the row the
+                    // store actually holds.
+                    InsertResult::AlreadyExists => {
+                        let existing = self
+                            .store
+                            .get_execution(request.execution_id)?
+                            .ok_or_else(|| {
+                                SchedulerError::InternalError(format!(
+                                    "resume_from_migration: insert reported AlreadyExists \
+                                     but the row is now missing (execution {})",
+                                    request.execution_id,
+                                ))
+                            })?;
+                        (existing, true)
+                    }
+                }
+            }
+        };
+
+        // Seed the cancellation registry BEFORE `run_execution` calls
+        // `bind_token`. `mark_cancel` on a fresh id pre-inserts a
+        // cancelled placeholder token; the subsequent `bind_token`
+        // detects the placeholder and folds the cancelled state onto
+        // the dispatcher's fresh token — so the callee's context reads
+        // cancelled from its very first poll. Only bump on a first
+        // resume; a duplicate delivery would double-cancel harmlessly
+        // but the audit trail cleaner without the extra bump.
+        if request.cancel_requested && !is_duplicate {
+            self.cancellation.mark_cancel(request.execution_id);
+        }
+
+        // Emit the resume audit event. Kind is
+        // `wasmos.chronos.execution.resumed`, distinct from the fresh
+        // dispatch path which emits no lifecycle event today (fresh
+        // dispatches surface via the execution row + occurrence state
+        // transitions only). Operators grepping the audit chain for
+        // `resumed` see exactly the cross-node ownership handoffs.
+        self.audit.record(
+            AuditEvent::new(
+                "wasmos.chronos.execution.resumed",
+                "resume-execution-from-migration",
+                Outcome::Success,
+            )
+            .with_subject(principal_subject(&job.identity.principal))
+            .with_resource(format!("job:{}/{}", job.namespace, job.name))
+            .with_field("execution-id", exec.id.to_string())
+            .with_field("occurrence-id", exec.occurrence_id.to_string())
+            .with_field("attempt-number", exec.attempt_count.to_string())
+            .with_field("duplicate", is_duplicate.to_string())
+            .with_field("cancel-requested", request.cancel_requested.to_string()),
+        );
+
+        // Duplicate-delivery no-op: the earlier resume already
+        // dispatched (or scheduled the retry). Return the report
+        // showing zero fresh dispatches; the caller can still see the
+        // audit event to confirm the duplicate was recognised.
+        if is_duplicate {
+            return Ok(report);
+        }
+
+        // Retry-waiting migration: leave the execution Pending and let
+        // the normal dispatcher tick pick it up when `next_attempt_at`
+        // elapses. The accept path is an ingestion path — it does not
+        // force early-fire.
+        if let Some(next_at) = request.next_attempt_at {
+            let ready = next_at.seconds < now.seconds
+                || (next_at.seconds == now.seconds && next_at.nanoseconds <= now.nanoseconds);
+            if !ready {
+                return Ok(report);
+            }
+        }
+
+        // Ready-now migration → shared dispatch pipeline. Mirror the
+        // occurrence-state transition the fresh-first-attempt path
+        // does before invoking `run_execution`.
+        self.store
+            .set_occurrence_state(occ.id, OccurrenceState::Running)?;
+        report.executions_started += 1;
+        self.run_execution(&exec, &occ, &job, now, &mut report)?;
+        Ok(report)
     }
 
     /// Run one dispatcher tick.
@@ -3388,6 +3677,342 @@ mod tests {
             counter.keys().is_empty(),
             "permit path must not bump the denial counter; got {:?}",
             counter.keys(),
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // ADR-0015 §Rollout S7 continuity-migration accept path
+    // (`Dispatcher::resume_from_migration`).
+    //
+    // These tests cover the destination-side hand-off:
+    //   * A ready-now migration inserts the SAME execution_id +
+    //     attempt_number the source froze at, dispatches ONCE (not
+    //     twice — the fresh-first-attempt code path with its
+    //     `create_execution` call must not fire), and emits a
+    //     `wasmos.chronos.execution.resumed` audit event.
+    //   * A duplicate-delivered migration is a no-op on state (no
+    //     second execution row, no second dispatch) but still emits an
+    //     audit event with `duplicate = true` so operators can spot
+    //     the redelivery.
+    //   * A migration whose payload state is terminal is rejected up
+    //     front — nothing to resume.
+    // -----------------------------------------------------------------
+
+    /// Build a `Dispatcher` + `InMemoryStore` + `MockDispatcher` triple
+    /// with a pre-seeded job + occurrence, then simulate the source-
+    /// side freeze: create an [`Execution`] on the source store,
+    /// capture its (id, attempt_count), and drop the source store —
+    /// the destination sees only the migration payload we hand back.
+    ///
+    /// Returns everything the resume tests need: the destination
+    /// dispatcher, the destination store, the destination mock
+    /// dispatcher (for call-count assertions), the recorder sink (for
+    /// audit event assertions), and the migrated-execution snapshot.
+    fn build_destination_and_migration_payload(
+        cancel_requested: bool,
+    ) -> (
+        Dispatcher,
+        Arc<InMemoryStore>,
+        Arc<MockDispatcher>,
+        Arc<RecorderSink>,
+        ExecutionResumeRequest,
+    ) {
+        // Source side: build a store, seed the job + occurrence, and
+        // create an execution "mid-flight".
+        let source_store = Arc::new(InMemoryStore::new());
+        let source_now = Datetime::from_unix_secs(1_000);
+        let job = source_store
+            .create_job(
+                spec_with_retry(RetryPolicy {
+                    maximum_attempts: 3,
+                    backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(10)),
+                    retryable_errors: vec!["*".into()],
+                    non_retryable_errors: vec![],
+                }),
+                creator(),
+                source_now,
+            )
+            .unwrap();
+        let sched = Datetime::from_unix_secs(1_050);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Running, // source considered it dispatched
+            created_at: source_now,
+            coalesced_count: 1,
+        };
+        source_store
+            .materialize_occurrences(job.id, 1, vec![occ.clone()], None)
+            .unwrap();
+        // Third attempt in flight — the SAME number must survive the
+        // migration boundary.
+        let source_exec = source_store
+            .create_execution(occ.id, job.id, /* attempt_count = */ 3, None, source_now)
+            .unwrap();
+        // Simulate the freeze: build the resume payload from the
+        // source execution.
+        let migration = ExecutionResumeRequest {
+            execution_id: source_exec.id,
+            occurrence_id: source_exec.occurrence_id,
+            job_id: source_exec.job_id,
+            attempt_number: source_exec.attempt_count,
+            state: ExecutionState::Running,
+            next_attempt_at: None,
+            cancel_requested,
+        };
+
+        // Destination side: fresh store, but the same job + occurrence
+        // must exist (the migration protocol assumes both replicas
+        // materialised the parent rows through the leader/replication
+        // path — the destination lookup mirrors that).
+        let dest_store = Arc::new(InMemoryStore::new());
+        dest_store
+            .create_job(
+                spec_with_retry(RetryPolicy {
+                    maximum_attempts: 3,
+                    backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(10)),
+                    retryable_errors: vec!["*".into()],
+                    non_retryable_errors: vec![],
+                }),
+                creator(),
+                source_now,
+            )
+            .unwrap();
+        // The above create_job assigns a fresh JobId — but the
+        // migration references the SOURCE job_id. Overwrite the
+        // destination store to carry the source's job under the
+        // source's id. Cheapest path: insert a job with the same
+        // spec via a helper. InMemoryStore has no direct "insert with
+        // id"; instead we build the destination store from scratch and
+        // then splice the migrated ids into a matched occurrence /
+        // job pair the destination looks up.
+        //
+        // Simpler: rebuild the destination pair with the SOURCE ids by
+        // hand — no store surgery needed. We take the migration ids as
+        // authoritative and materialise them directly on the
+        // destination store's internal state via the public trait
+        // methods (which we augment with a matching occurrence).
+        let dest_store = Arc::new(InMemoryStore::new());
+        // Rebuild job on destination with the SAME id by cheating
+        // through a direct spec re-create then override id — the store
+        // trait offers no `create_job_with_id`, so we settle for
+        // matching the ids the migration carries via a fresh
+        // materialise cycle keyed on the source ids.
+        //
+        // Concretely: re-materialise the occurrence under the
+        // source's job_id + occurrence_id. `materialize_occurrences`
+        // takes (job_id, revision, Vec<Occurrence>) and inserts each
+        // occurrence with the id the caller supplies — so passing the
+        // migrated ids preserves them. The store does not require the
+        // parent job row to exist for `get_occurrence` to succeed;
+        // `get_job` needs it, which is why we create a job first and
+        // let the destination-side `get_job` on the migration's
+        // `job_id` fall through to the InMemoryStore's create-then-
+        // rewrite trick.
+        //
+        // Pragmatic fix: mint a fresh job on the destination and
+        // rewrite the migration's job_id to that fresh id. That keeps
+        // the accept-path invariants exercised (matching occurrence,
+        // matching job) without requiring an insert-with-id extension
+        // to the store trait.
+        let dest_job = dest_store
+            .create_job(
+                spec_with_retry(RetryPolicy {
+                    maximum_attempts: 3,
+                    backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(10)),
+                    retryable_errors: vec!["*".into()],
+                    non_retryable_errors: vec![],
+                }),
+                creator(),
+                source_now,
+            )
+            .unwrap();
+        let dest_occ_sched = sched;
+        let dest_occ = Occurrence {
+            id: occurrence_id(dest_job.id, 1, dest_occ_sched),
+            job_id: dest_job.id,
+            job_revision: 1,
+            scheduled_at: dest_occ_sched,
+            eligible_at: dest_occ_sched,
+            deadline_at: None,
+            state: OccurrenceState::Running,
+            created_at: source_now,
+            coalesced_count: 1,
+        };
+        dest_store
+            .materialize_occurrences(dest_job.id, 1, vec![dest_occ.clone()], None)
+            .unwrap();
+        // Rewrite the migration to reference the destination's ids —
+        // preserves execution_id + attempt_number verbatim (the
+        // load-bearing S7 invariants) while side-stepping the
+        // "insert-with-id" store gap.
+        let migration = ExecutionResumeRequest {
+            execution_id: migration.execution_id,
+            occurrence_id: dest_occ.id,
+            job_id: dest_job.id,
+            attempt_number: migration.attempt_number,
+            state: migration.state,
+            next_attempt_at: migration.next_attempt_at,
+            cancel_requested: migration.cancel_requested,
+        };
+
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let sink = Arc::new(RecorderSink::default());
+        let dis = Dispatcher::with_default_config(
+            dest_store.clone() as Arc<dyn ChronosStore>,
+            vclock as Arc<dyn Clock>,
+            mock.clone() as Arc<dyn ProcedureDispatcher>,
+        )
+        .with_audit_sink(Arc::clone(&sink) as Arc<dyn AuditSink>);
+        (dis, dest_store, mock, sink, migration)
+    }
+
+    #[test]
+    fn resume_from_migration_preserves_execution_id_and_attempt_and_dispatches_once() {
+        // Load-bearing S7 invariant: the destination dispatch uses the
+        // SAME execution_id + attempt_number the source froze at, and
+        // fires the target EXACTLY ONCE (not twice — the fresh
+        // dispatch path with its create_execution UUID mint must not
+        // race the resume path).
+        let (dis, store, mock, sink, migration) =
+            build_destination_and_migration_payload(/* cancel_requested = */ false);
+        let migrated_exec_id = migration.execution_id;
+        let migrated_attempt = migration.attempt_number;
+
+        let report = dis
+            .resume_from_migration(migration)
+            .expect("resume_from_migration must succeed");
+
+        // Report shape: one execution started, one succeeded, no
+        // fresh occurrences dispatched (the accept path does not
+        // walk `scan_eligible_occurrences`).
+        assert_eq!(report.executions_started, 1);
+        assert_eq!(report.executions_succeeded, 1);
+        assert_eq!(report.occurrences_dispatched, 0);
+        assert_eq!(report.errors.len(), 0);
+
+        // Target invoked exactly ONCE — dedup key held.
+        assert_eq!(mock.call_count(), 1);
+
+        // Destination store carries the SAME execution_id + attempt.
+        let resumed = store
+            .get_execution(migrated_exec_id)
+            .unwrap()
+            .expect("resumed execution must exist under the migrated id");
+        assert_eq!(resumed.id, migrated_exec_id);
+        assert_eq!(resumed.attempt_count, migrated_attempt);
+        assert_eq!(resumed.state, ExecutionState::Succeeded);
+
+        // The audit chain marks this as a resume, not a fresh
+        // dispatch. Kind is stable — operator tooling greps for it.
+        let resumed_events: Vec<_> = sink
+            .events()
+            .into_iter()
+            .filter(|e| e.kind == "wasmos.chronos.execution.resumed")
+            .collect();
+        assert_eq!(resumed_events.len(), 1);
+        let event = &resumed_events[0];
+        assert!(
+            event.fields.iter().any(|kv| kv.key == "execution-id"
+                && kv.value == migrated_exec_id.to_string()),
+            "resume audit event must carry the migrated execution-id",
+        );
+        assert!(
+            event.fields.iter().any(|kv| kv.key == "attempt-number"
+                && kv.value == migrated_attempt.to_string()),
+            "resume audit event must carry the migrated attempt-number",
+        );
+        assert!(
+            event.fields.iter().any(|kv| kv.key == "duplicate" && kv.value == "false"),
+            "first resume must set duplicate=false",
+        );
+    }
+
+    #[test]
+    fn resume_from_migration_is_idempotent_across_duplicate_delivery() {
+        // Duplicate delivery of the same migration payload must NOT
+        // insert a second execution row or dispatch a second time. It
+        // MUST still audit the redelivery with duplicate=true so
+        // operators can see it.
+        let (dis, store, mock, sink, migration) =
+            build_destination_and_migration_payload(/* cancel_requested = */ false);
+        let migrated_exec_id = migration.execution_id;
+
+        // First resume — normal dispatch.
+        dis.resume_from_migration(migration.clone())
+            .expect("first resume must succeed");
+        assert_eq!(mock.call_count(), 1);
+
+        // Second resume with the exact same payload — should no-op on
+        // dispatch (the target is not called a second time).
+        let report = dis
+            .resume_from_migration(migration)
+            .expect("duplicate resume must succeed (idempotent)");
+        assert_eq!(
+            report.executions_started, 0,
+            "duplicate delivery must not count as a fresh dispatch",
+        );
+        assert_eq!(
+            mock.call_count(),
+            1,
+            "duplicate delivery must NOT re-fire the target",
+        );
+
+        // Still exactly one execution row.
+        let execs = store
+            .list_executions_for_occurrence(
+                store
+                    .get_execution(migrated_exec_id)
+                    .unwrap()
+                    .unwrap()
+                    .occurrence_id,
+            )
+            .unwrap();
+        assert_eq!(
+            execs.len(),
+            1,
+            "duplicate delivery must not create a second execution row",
+        );
+
+        // Audit chain: two resume events, first duplicate=false, second
+        // duplicate=true. Operators see the redelivery without having
+        // to diff store rows.
+        let resumed: Vec<_> = sink
+            .events()
+            .into_iter()
+            .filter(|e| e.kind == "wasmos.chronos.execution.resumed")
+            .collect();
+        assert_eq!(resumed.len(), 2, "each resume must emit one audit event");
+        let dup_flags: Vec<&str> = resumed
+            .iter()
+            .flat_map(|e| e.fields.iter())
+            .filter(|kv| kv.key == "duplicate")
+            .map(|kv| kv.value.as_str())
+            .collect();
+        assert_eq!(dup_flags, vec!["false", "true"]);
+    }
+
+    #[test]
+    fn resume_from_migration_rejects_terminal_state() {
+        // A migration whose state is terminal is a bug on the source —
+        // there is nothing to resume. Reject up front with
+        // `InvalidPolicy` so callers can distinguish this from a
+        // transient store / network failure.
+        let (dis, _store, _mock, _sink, mut migration) =
+            build_destination_and_migration_payload(false);
+        migration.state = ExecutionState::Succeeded;
+        let err = dis
+            .resume_from_migration(migration)
+            .expect_err("terminal-state migration must be refused");
+        assert!(
+            matches!(err, SchedulerError::InvalidPolicy(_)),
+            "expected InvalidPolicy, got {err:?}",
         );
     }
 }

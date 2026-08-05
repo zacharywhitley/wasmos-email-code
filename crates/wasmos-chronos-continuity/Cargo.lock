@@ -913,6 +913,8 @@ dependencies = [
  "wasm-continuity-driver",
  "wasm-continuity-fencing",
  "wasmos-chronos",
+ "wasmos-sql-types",
+ "wasmos-time",
 ]
 
 [[package]]

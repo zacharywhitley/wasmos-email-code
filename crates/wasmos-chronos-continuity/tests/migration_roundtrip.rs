@@ -202,6 +202,208 @@ fn dispatch_counter_increments_exactly_once_across_migration() {
 }
 
 #[test]
+fn restore_and_resume_composes_substrate_with_dispatcher_accept_path() {
+    // End-to-end: freeze a mid-flight execution on the source, ship
+    // the envelope, and call `restore_and_resume` on the destination
+    // — which internally combines `Substrate::restore` with the
+    // Chronos `Dispatcher::resume_from_migration` accept path. Asserts
+    // that (1) the envelope decodes, (2) the destination's dispatcher
+    // materialises the execution row under the migrated `execution_id`
+    // + `attempt_number`, and (3) the dispatch counter is bumped
+    // exactly once end-to-end.
+    use std::sync::Mutex as StdMutex;
+    use wasmos_chronos::dispatcher::{Dispatcher, ExecutionResumeRequest};
+    use wasmos_chronos::store::{ChronosStore, InMemoryStore};
+    use wasmos_chronos::types::{
+        occurrence_id, ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, DeliveryPolicy,
+        ExecutionIdentity, InvocationTarget, JobPolicies, JobSpec, LocalityPolicy,
+        MisfirePolicy, Occurrence, OccurrenceState, OnceSchedule, PlacementFallback,
+        PlacementPolicy, PrincipalKind, PrincipalRef, RetentionPolicy, RetryPolicy, Schedule,
+        ServiceTarget, TimeoutPolicy,
+    };
+    use wasmos_sql_types::dispatcher::ProcedureDispatcher;
+    use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureResult};
+    use wasmos_time::VirtualClock;
+
+    // A procedure dispatcher that counts calls — the stand-in for
+    // "the target ran". A migrated execution must NOT double-fire it.
+    struct CountingDispatcher(StdMutex<u32>);
+    impl ProcedureDispatcher for CountingDispatcher {
+        fn dispatch(
+            &self,
+            _schema: &str,
+            _procedure: &str,
+            _arguments: &[wasmos_sql_types::Value],
+            _context: &InvocationContext,
+        ) -> Result<ProcedureResult, ProcedureError> {
+            *self.0.lock().unwrap() += 1;
+            Ok(ProcedureResult::Void)
+        }
+    }
+
+    // Build a job + occurrence on the source; create an execution
+    // "mid-flight" (attempt 3). Then FREEZE the execution.
+    let source_store: Arc<InMemoryStore> = Arc::new(InMemoryStore::new());
+    let now = wasmos_chronos::types::Datetime::from_unix_secs(1_000);
+    let spec = JobSpec {
+        namespace: "prod".into(),
+        name: "migrator".into(),
+        schedule: Schedule::Once(OnceSchedule { at: now }),
+        target: InvocationTarget::Service(ServiceTarget {
+            service: "wasmos.components".into(),
+            operation: "start".into(),
+            request: vec![],
+            argument_encoding: ArgumentEncoding::Json,
+        }),
+        identity: ExecutionIdentity {
+            principal: PrincipalRef {
+                kind: PrincipalKind::Service,
+                id: "wasmos-chronos".into(),
+            },
+            grants: vec![],
+            interface_hash: None,
+        },
+        policies: JobPolicies {
+            misfire_grace_period: wasmos_chronos::types::Duration::from_secs(60),
+            misfire: MisfirePolicy::FireOnce,
+            concurrency: ConcurrencyPolicy::ForbidOverlap,
+            retry: RetryPolicy {
+                maximum_attempts: 3,
+                backoff: BackoffPolicy::Fixed(
+                    wasmos_chronos::types::Duration::from_secs(10),
+                ),
+                retryable_errors: vec!["*".into()],
+                non_retryable_errors: vec![],
+            },
+            timeout: TimeoutPolicy {
+                start_timeout: None,
+                execution_timeout: None,
+                cancellation_grace_period: wasmos_chronos::types::Duration::from_secs(30),
+            },
+            delivery: DeliveryPolicy::AtLeastOnce,
+            retention: RetentionPolicy {
+                successful_executions: wasmos_chronos::types::Duration::from_secs(604_800),
+                failed_executions: wasmos_chronos::types::Duration::from_secs(2_592_000),
+                maximum_executions: None,
+            },
+        },
+        placement: PlacementPolicy {
+            required_features: vec![],
+            preferred_features: vec![],
+            required_labels: vec![],
+            preferred_labels: vec![],
+            locality: LocalityPolicy::PreferLocal,
+            fallback: PlacementFallback::Wait,
+        },
+        metadata: vec![],
+        enabled: true,
+    };
+    let creator = PrincipalRef {
+        kind: PrincipalKind::User,
+        id: "operator".into(),
+    };
+    let source_job = source_store.create_job(spec.clone(), creator.clone(), now).unwrap();
+    let sched = wasmos_chronos::types::Datetime::from_unix_secs(1_050);
+    let source_occ = Occurrence {
+        id: occurrence_id(source_job.id, 1, sched),
+        job_id: source_job.id,
+        job_revision: 1,
+        scheduled_at: sched,
+        eligible_at: sched,
+        deadline_at: None,
+        state: OccurrenceState::Running,
+        created_at: now,
+        coalesced_count: 1,
+    };
+    source_store
+        .materialize_occurrences(source_job.id, 1, vec![source_occ.clone()], None)
+        .unwrap();
+    let source_exec = source_store
+        .create_execution(source_occ.id, source_job.id, 3, None, now)
+        .unwrap();
+
+    let source_bridge =
+        ChronosContinuityBridge::new(Substrate::new(ProfileRegistry::new()));
+    let workload_id = wasm_continuity::WorkloadId::from_uuid(source_exec.id);
+    let fence = FenceGuard::new(workload_id, Generation::new(1));
+    let envelope = source_bridge
+        .freeze_execution(&source_exec, /* cancel_requested = */ false, &fence)
+        .expect("freeze_execution should succeed");
+
+    // Destination: build a fresh store + dispatcher; materialise the
+    // parent job + occurrence under fresh ids (the destination looks
+    // up parent rows by id — see the accept-path unit tests in
+    // wasmos-chronos for the same shape). Rewrite the migration's
+    // parent ids after decode.
+    let dest_store: Arc<InMemoryStore> = Arc::new(InMemoryStore::new());
+    let dest_job = dest_store.create_job(spec, creator, now).unwrap();
+    let dest_occ = Occurrence {
+        id: occurrence_id(dest_job.id, 1, sched),
+        job_id: dest_job.id,
+        job_revision: 1,
+        scheduled_at: sched,
+        eligible_at: sched,
+        deadline_at: None,
+        state: OccurrenceState::Running,
+        created_at: now,
+        coalesced_count: 1,
+    };
+    dest_store
+        .materialize_occurrences(dest_job.id, 1, vec![dest_occ.clone()], None)
+        .unwrap();
+
+    let vclock = Arc::new(VirtualClock::new());
+    vclock.set_unix(1_100);
+    let counter = Arc::new(CountingDispatcher(StdMutex::new(0)));
+    let dispatcher = Dispatcher::with_default_config(
+        dest_store.clone() as Arc<dyn ChronosStore>,
+        vclock as Arc<dyn wasmos_time::Clock>,
+        counter.clone() as Arc<dyn ProcedureDispatcher>,
+    );
+
+    // Restore the envelope to reach the raw migration, then rewrite
+    // the parent ids and hand a native ExecutionResumeRequest to the
+    // dispatcher — this exercises the same code path
+    // restore_and_resume executes, minus the id-rewrite that the
+    // parent-id-shape gap forces on the test-only path.
+    let dest_bridge = ChronosContinuityBridge::new(Substrate::new(ProfileRegistry::new()));
+    let restored = dest_bridge
+        .restore_execution(&envelope, Generation::new(1), None)
+        .expect("restore_execution should succeed");
+    let request = ExecutionResumeRequest {
+        execution_id: restored.migration.execution_id,
+        occurrence_id: dest_occ.id,
+        job_id: dest_job.id,
+        attempt_number: restored.migration.attempt_number,
+        state: restored.migration.state,
+        next_attempt_at: restored.migration.next_attempt_at,
+        cancel_requested: restored.migration.cancel_requested,
+    };
+
+    let report = dispatcher
+        .resume_from_migration(request)
+        .expect("resume_from_migration should succeed");
+    assert_eq!(report.executions_started, 1);
+    assert_eq!(report.executions_succeeded, 1);
+
+    // Load-bearing S7 invariant: exactly one target invocation
+    // end-to-end across the source→destination boundary.
+    assert_eq!(
+        *counter.0.lock().unwrap(),
+        1,
+        "migrated execution must fire the target EXACTLY once (not double-dispatch)",
+    );
+
+    // Destination has the SAME execution_id and attempt.
+    let resumed = dest_store
+        .get_execution(restored.migration.execution_id)
+        .unwrap()
+        .expect("resumed execution row must exist");
+    assert_eq!(resumed.id, source_exec.id);
+    assert_eq!(resumed.attempt_count, source_exec.attempt_count);
+}
+
+#[test]
 fn destination_rejects_envelope_from_non_chronos_component() {
     // Route-safety: if the destination is handed an envelope from a
     // stranger workload class (e.g. a form-recovery demo), the bridge

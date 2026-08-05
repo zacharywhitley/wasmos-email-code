@@ -62,6 +62,12 @@ thiserror = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 
 [dev-dependencies]
-# The smoke test round-trips a freeze envelope through a fresh
-# destination substrate and asserts a per-execution dispatch counter
-# only increments once — no extra deps beyond the crate's own.
+# The migration-accept-path smoke test drives the destination-side
+# `Dispatcher::resume_from_migration` call, which needs a real
+# `ProcedureDispatcher` (from `wasmos-sql-types`) and a `Clock`
+# (`wasmos-time::VirtualClock`) to construct a `Dispatcher`. Both
+# already ship in the top-level workspace — path-dep in so the smoke
+# runs without the runtime graph the rest of the accept-path landing
+# deliberately avoids.
+wasmos-sql-types = { path = "../wasmos-sql-types" }
+wasmos-time = { path = "../wasmos-time" }

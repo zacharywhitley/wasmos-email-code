@@ -140,8 +140,9 @@ use wasm_continuity::{
 use wasm_continuity_driver::{DriverError, RestoreOutcome, Substrate};
 use wasm_continuity_fencing::FenceGuard;
 
+use wasmos_chronos::dispatcher::{Dispatcher, DispatcherReport, ExecutionResumeRequest};
 use wasmos_chronos::types::{
-    Datetime, Execution, ExecutionId, ExecutionState, JobId, OccurrenceId,
+    Datetime, Execution, ExecutionId, ExecutionState, JobId, OccurrenceId, SchedulerError,
 };
 
 // ---------------------------------------------------------------------
@@ -261,6 +262,29 @@ impl ChronosExecutionMigration {
     #[must_use]
     pub fn workload_id(&self) -> WorkloadId {
         WorkloadId::from_uuid(self.execution_id)
+    }
+
+    /// Translate this migration record into the dispatcher-facing
+    /// [`ExecutionResumeRequest`] shape Chronos's accept path
+    /// ([`Dispatcher::resume_from_migration`]) expects.
+    ///
+    /// The mapping is verbatim on every field — the two types cover
+    /// the same on-wire payload; the split exists only so
+    /// `wasmos-chronos` need not pull the `wasm-continuity` dep tree.
+    /// The Chronos-owned `frozen_at` field drops here (advisory
+    /// destination-clock skew audit — Chronos records its own resume
+    /// wall-clock via the audit event).
+    #[must_use]
+    pub fn to_resume_request(&self) -> ExecutionResumeRequest {
+        ExecutionResumeRequest {
+            execution_id: self.execution_id,
+            occurrence_id: self.occurrence_id,
+            job_id: self.job_id,
+            attempt_number: self.attempt_number,
+            state: self.state,
+            next_attempt_at: self.next_attempt_at,
+            cancel_requested: self.cancel_requested,
+        }
     }
 }
 
@@ -498,6 +522,68 @@ impl<C: FreezeClock> ChronosContinuityBridge<C> {
         let migration = ChronosExecutionMigration::hydrate(&envelope.body.logical_state)?;
         Ok(RestoredMigration { outcome, migration })
     }
+
+    /// End-to-end destination-side accept: restore the envelope via
+    /// [`Self::restore_execution`] and hand the resulting migration to
+    /// `dispatcher.resume_from_migration` — the ADR-0015 §Rollout S7
+    /// follow-up (b) landing.
+    ///
+    /// Returns the substrate-side [`RestoreOutcome`] alongside the
+    /// dispatcher's [`DispatcherReport`] so callers can log both the
+    /// generation activation and the dispatch outcome from a single
+    /// call site. The dispatcher's own audit sink emits the
+    /// `wasmos.chronos.execution.resumed` event; this bridge does not
+    /// double-audit.
+    ///
+    /// # Errors
+    ///
+    /// - [`ResumeError::Bridge`] on any envelope integrity / decode /
+    ///   routing failure (same conditions as
+    ///   [`Self::restore_execution`]).
+    /// - [`ResumeError::Scheduler`] on any dispatcher-side failure
+    ///   (missing parent job/occurrence, store error, terminal-state
+    ///   migration, attempt-number conflict).
+    pub fn restore_and_resume(
+        &self,
+        envelope: &ContinuityEnvelope,
+        destination_generation: Generation,
+        destination_fence: Option<&FenceGuard>,
+        dispatcher: &Dispatcher,
+    ) -> Result<(RestoreOutcome, DispatcherReport), ResumeError> {
+        let restored =
+            self.restore_execution(envelope, destination_generation, destination_fence)?;
+        let request = restored.migration.to_resume_request();
+        let report = dispatcher
+            .resume_from_migration(request)
+            .map_err(ResumeError::Scheduler)?;
+        Ok((restored.outcome, report))
+    }
+}
+
+/// Error returned by
+/// [`ChronosContinuityBridge::restore_and_resume`] — the composed
+/// substrate-restore + dispatcher-accept call.
+///
+/// Distinguishes envelope-level failures ([`BridgeError`], covering
+/// integrity / generation / routing) from dispatcher-level failures
+/// ([`SchedulerError`], covering missing parent rows on the
+/// destination, attempt-number conflicts, store errors). Splitting
+/// them at the type level keeps the caller's audit / retry decision
+/// local to the failure class.
+#[derive(Debug, thiserror::Error)]
+pub enum ResumeError {
+    /// The substrate rejected the envelope, or the envelope did not
+    /// decode into a [`ChronosExecutionMigration`]. Wraps every
+    /// [`BridgeError`] variant verbatim.
+    #[error("continuity bridge: {0}")]
+    Bridge(#[from] BridgeError),
+
+    /// The destination dispatcher refused the migration payload —
+    /// typically a missing parent job/occurrence, an attempt-number
+    /// conflict against an existing row, a terminal-state migration,
+    /// or a store-level failure.
+    #[error("chronos dispatcher: {0}")]
+    Scheduler(SchedulerError),
 }
 
 /// Successful destination-side outcome from
