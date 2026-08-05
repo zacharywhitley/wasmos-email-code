@@ -34,9 +34,12 @@ export interface ViewConnection {
    * Client-side short-circuit cancel of an in-flight `command()`
    * keyed by its `idempotencyKey` (D-009).
    *
-   * Two-part semantics — the SDK-side short-circuit is the observable
-   * outcome; the wire-level cancel is a best-effort signal a
-   * cooperating guest may honour:
+   * Two shapes, selected by `opts.awaitGuestCancel`:
+   *
+   * **Default (`awaitGuestCancel` unset or `false`) — short-circuit
+   * fast path.** The observable outcome comes from the SDK; the
+   * wire-level cancel is a best-effort signal a cooperating guest
+   * may honour:
    *
    * 1. **Local short-circuit.** If a `command()` with matching
    *    `idempotencyKey` is currently awaiting on this connection,
@@ -48,14 +51,27 @@ export interface ViewConnection {
    *    guest.
    * 2. **Wire cancel (best-effort).** The generated client's
    *    `cancelCommand` is dispatched too; a cooperating guest gets
-   *    the signal and can unwind its own `spawn_local` work. The
-   *    dispatch does NOT block the local short-circuit: under
-   *    today's `LiveInstance.callChain` serialisation, the wire
-   *    call queues behind the still-executing `command()` and only
-   *    runs once the guest returns naturally. The local caller has
-   *    already been resolved by then; any patches the guest emits
-   *    after the local short-circuit are the acknowledged
-   *    partial-cancel leak documented in D-009.
+   *    the signal and can unwind its own `spawn_local` work. Under
+   *    the pre-empt call class (D-009 follow-up, wasm-cm 66c0bdc)
+   *    the wire call bypasses `LiveInstance.callChain` and reaches
+   *    the guest's `cancel-command` handler even while the outer
+   *    `command()` is still on the stack — but the local caller
+   *    has already been resolved synthetically, so the wire result
+   *    is bookkeeping. Any patches the guest keeps emitting are
+   *    the acknowledged partial-cancel leak documented in D-009.
+   *
+   * **Strict (`awaitGuestCancel: true`) — no-leaked-patches path.**
+   * D-009 follow-up: dispatch the wire `cancel-command` FIRST via
+   * the pre-empt bypass (skips `LiveInstance.callChain`, so it
+   * interleaves with the in-flight `command()`), AWAIT its return,
+   * THEN resolve the local awaiter synthetically. By the time the
+   * awaiter sees the synthetic Rejected, the guest has observed the
+   * cancel and (for a cooperating guest) dropped the patch writer
+   * for the target command's stream — so no further patches for
+   * this command can arrive on the subscribe-patches stream. Costs
+   * a round-trip's worth of latency in exchange for the stronger
+   * "no post-cancel patches" contract. Non-cooperating guests fall
+   * back to the fast path's semantics.
    *
    * Return value:
    *   - `true` if a local inflight caller was matched and resolved
@@ -64,17 +80,19 @@ export interface ViewConnection {
    *     completed, was never issued, or the key doesn't line up),
    *     AND the wire-level cancel returned false too.
    *
-   * Multi-race safety:
+   * Multi-race safety (both shapes):
    *   - Natural completion arriving BEFORE the short-circuit fires
    *     wins: the caller sees the guest's real result and cancel
    *     becomes a no-op.
    *   - Short-circuit arriving BEFORE natural completion wins: the
    *     guest's real result is dropped silently (logged at debug).
+   *   - Delete-before-resolve keeps the two races from double-
+   *     resolving the same awaiter (see D-009 §"Multi-race safety").
    *
    * Semantics mirror `AbortController` for `fetch()` — the caller
    * always sees a definite outcome regardless of guest cooperation.
    */
-  cancel(idempotencyKey: string): Promise<boolean>;
+  cancel(idempotencyKey: string, opts?: CancelOptions): Promise<boolean>;
   resynchronize(since: Version): Promise<ViewSnapshot>;
   detach(): Promise<void>;
   /**
@@ -96,6 +114,26 @@ export interface ViewConnection {
    */
   subscribePatches(): AsyncIterable<PatchSet>;
   [Symbol.dispose](): void;
+}
+
+/**
+ * Options for {@link ViewConnection#cancel}. See the method doc for
+ * the semantic differences between the default fast path and
+ * `awaitGuestCancel: true`.
+ */
+export interface CancelOptions {
+  /**
+   * Wait for the guest's `cancel-command` handler to return before
+   * resolving the awaiter. Trades a round-trip's latency for the
+   * D-009 follow-up's "no leaked patches" contract: a cooperating
+   * guest will have dropped the target command's patch writer by
+   * the time this resolves, so no further patches for the cancelled
+   * command can arrive.
+   *
+   * Default `false` — the original D-009 short-circuit behaviour,
+   * fastest but leaks patches that were in-flight in the guest.
+   */
+  awaitGuestCancel?: boolean;
 }
 
 /** One awaiter of an inflight command() promise. */
@@ -237,55 +275,102 @@ export class ViewConnectionImpl implements ViewConnection {
     return true;
   }
 
-  async cancel(idempotencyKey: string): Promise<boolean> {
+  async cancel(
+    idempotencyKey: string,
+    opts?: CancelOptions,
+  ): Promise<boolean> {
     this.ensureAlive("cancel");
+    const awaitGuestCancel = opts?.awaitGuestCancel === true;
     const entries = this.inflight.get(idempotencyKey);
     const localMatched = entries !== undefined && entries.size > 0;
-    if (localMatched) {
-      // D-009 short-circuit: resolve every awaiter with a synthetic
-      // Rejected("cancelled") whose shape matches the runtime actor's
-      // (session.rs::run_session_actor Cancel arm). Delete FIRST so
-      // the natural-completion race sees an empty map and drops its
-      // arriving result silently.
-      this.inflight.delete(idempotencyKey);
-      const synthetic: CommandResult = {
-        tag: "rejected",
-        val: {
-          code: "cancelled",
-          message: `cancelled by idempotency-key ${JSON.stringify(idempotencyKey)}`,
+
+    // Snapshot the synthetic Rejected once — both paths use the same
+    // shape, and mirror of the runtime actor's Cancel arm
+    // (crates/wasmos-ui-runtime/src/session.rs::run_session_actor).
+    const synthetic: CommandResult = {
+      tag: "rejected",
+      val: {
+        code: "cancelled",
+        message: `cancelled by idempotency-key ${JSON.stringify(idempotencyKey)}`,
+      },
+    };
+
+    // Wire dispatch factory: `cancelCommand` is a cancel-* prefixed
+    // method, so the generated client routes it through
+    // LiveInstance.callMethod which classifies it as
+    // PreemptClass.preempt — the call bypasses the callChain queue
+    // and reaches wasm-cm's dispatch even while the outer command()
+    // is still on the stack. See instantiate.ts's classifyExport for
+    // the SDK-side mirror of wasm-cm 66c0bdc's classifier.
+    const dispatchWire = (): Promise<boolean> =>
+      (this.session.cancelCommand(idempotencyKey) as Promise<boolean>).catch(
+        (err: unknown) => {
+          try {
+            // eslint-disable-next-line no-console
+            console.debug("wasmos-sdk: wire cancelCommand errored", {
+              idempotencyKey,
+              err,
+            });
+          } catch {
+            // See consumeInflight's success arm.
+          }
+          return false;
         },
-      };
+      );
+
+    if (awaitGuestCancel) {
+      // D-009 follow-up strict path — dispatch the wire cancel
+      // FIRST (via the preempt bypass), await its return, THEN
+      // resolve the local awaiter synthetically. By the time we
+      // resolve, the runtime actor's Cancel arm has dropped the
+      // target command's patch writer, so no further patches for
+      // this command reach the caller.
+      //
+      // Delete-before-resolve still holds: we remove the inflight
+      // entries just before resolving them, so a natural
+      // completion arriving during our await for the wire cancel
+      // sees an empty map and drops its result silently. (Under
+      // strict, the natural completion also can't actually complete
+      // because a cooperating guest stops before writing more —
+      // but the race safety costs nothing extra so we keep it.)
+      const guestObserved = await dispatchWire();
+      // Re-check inflight state — the guest may have completed
+      // naturally between our dispatch and its return (fast guest
+      // that finished before observing the flag), in which case
+      // the natural resolver already claimed the awaiter.
+      const currentEntries = this.inflight.get(idempotencyKey);
+      const stillMatched =
+        currentEntries !== undefined && currentEntries.size > 0;
+      if (stillMatched) {
+        this.inflight.delete(idempotencyKey);
+        for (const entry of currentEntries!) {
+          entry.resolve(synthetic);
+        }
+        return true;
+      }
+      // Local awaiter already resolved by natural completion (or
+      // never existed) — fall back to the wire result the caller
+      // asked us to observe.
+      return localMatched || guestObserved;
+    }
+
+    // Fast path — the original D-009 short-circuit. Local synthetic
+    // resolve fires immediately; wire cancel is fire-and-forget
+    // through the preempt bypass so it interleaves with the outer
+    // command's execution and reaches the guest as soon as the
+    // wasm-cm scheduler picks it up.
+    if (localMatched) {
+      // Delete FIRST so the natural-completion race sees an empty
+      // map and drops its arriving result silently.
+      this.inflight.delete(idempotencyKey);
       for (const entry of entries!) {
         entry.resolve(synthetic);
       }
     }
-    // Best-effort wire cancel — dispatched regardless of local match.
-    // A cooperating guest gets the signal to unwind; a non-cooperating
-    // guest ignores it. We do NOT block the local short-circuit on
-    // this call: the wire cancelCommand is queued behind the still-
-    // executing command() through LiveInstance.callChain (wasm-cm's
-    // cross-instance-nesting guard forbids concurrent callExports
-    // into the same instance), so waiting would defeat the whole
-    // point of the short-circuit. See D-009 for the wasm-cm site
-    // that would need to change to make full cancel possible.
-    const wirePromise = (this.session.cancelCommand(idempotencyKey) as Promise<boolean>).catch(
-      (err: unknown) => {
-        try {
-          // eslint-disable-next-line no-console
-          console.debug("wasmos-sdk: wire cancelCommand errored", {
-            idempotencyKey,
-            err,
-          });
-        } catch {
-          // See consumeInflight's success arm.
-        }
-        return false;
-      },
-    );
+    const wirePromise = dispatchWire();
     if (localMatched) {
-      // Fire-and-forget the wire cancel so we can return the
-      // short-circuit outcome immediately. Log the eventual guest
-      // response for diagnostics; a debug consumer can correlate.
+      // Log the eventual guest response for diagnostics; a debug
+      // consumer can correlate.
       void wirePromise.then((guestObserved: boolean) => {
         try {
           // eslint-disable-next-line no-console

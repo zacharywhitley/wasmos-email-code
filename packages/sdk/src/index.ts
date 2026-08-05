@@ -11,7 +11,7 @@ export type {
 } from "./handle.js";
 export { init, shared } from "./handle.js";
 
-export type { ViewConnection } from "./connection.js";
+export type { CancelOptions, ViewConnection } from "./connection.js";
 
 export { WasmOSError } from "./errors.js";
 
