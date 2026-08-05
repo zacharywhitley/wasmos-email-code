@@ -38,6 +38,12 @@ wasmosctl = { path = "../../../crates/wasmosctl" }
 tokio    = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 tempfile = "3"
 
+# WasiCtxBuilder for the per-test preopen: the smoke feeds the
+# substrate a tempdir at `/store` in the guest so `open("/store/audit.log")`
+# resolves to a real file. Pinned to the same wasmtime major
+# wasmosctl uses so we share one type set.
+wasmtime-wasi = { version = "47.0.2", default-features = false }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 

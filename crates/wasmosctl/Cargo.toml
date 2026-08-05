@@ -69,6 +69,17 @@ wasmtime = { version = "47.0.2", default-features = false, features = [
     "cranelift",
 ] }
 
+# WASI Preview 2 context + linker wiring for the composed provider
+# path. The composed graph pulls in a substrate (typically
+# `secure-log-file`) whose `secure-log:log/log.open(config)` dispatches
+# to `wasi:filesystem/*` — the CLI needs a wasi context wired into the
+# linker for that to instantiate. The client's default builder wires
+# `add_to_linker_async` with an inheriting stdio + no preopens; the
+# `AuditClient::store_with` builder lets callers add preopens (used by
+# the composed-provider e2e smoke and by any `--preopen` CLI flag a
+# future landing might grow). Pinned to the same wasmtime major.
+wasmtime-wasi = { version = "47.0.2", default-features = false }
+
 # `clap` derive for the CLI shape. `Parser` + `Subcommand` +
 # `ValueEnum` give us zero-boilerplate mapping between the WIT
 # `tier` enum + the `stream-id` decomposition and command-line

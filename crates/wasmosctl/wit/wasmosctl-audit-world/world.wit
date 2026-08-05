@@ -38,10 +38,19 @@
 package wasmos:secure-log-client-world@0.1.0;
 
 /// Caller-side mirror of `wasmos:secure-log/admin-provider`, exports
-/// only. The loaded `.wasm` component must satisfy every secure-log
-/// import inside its own composed graph — `wasmosctl` does not wire
-/// host impls for the primitive substrate.
+/// only for the substrate. The loaded `.wasm` component must satisfy
+/// every secure-log import inside its own composed graph — `wasmosctl`
+/// does not wire host impls for the primitive substrate.
+///
+/// ADR-0021: the composed provider now dispatches every control-op
+/// through a `wasmos:host/capability-authority.check(...)` gate.
+/// wasmosctl's rescue-tool posture means there is no ambient
+/// authority to enforce grants against, so the CLI wires a
+/// permit-all host impl (see `AuditClient::from_provider_bytes`).
+/// The import is declared here so bindgen emits an
+/// `add_to_linker` for it.
 world audit-client {
     export wasmos:secure-log/types@0.1.0;
     export wasmos:secure-log/control@0.1.0;
+    import wasmos:host/capability-authority@0.1.0;
 }
