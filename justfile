@@ -34,6 +34,11 @@ check:
 test:
     cargo test --workspace
 
+# Boot wasmos-daemon in the foreground for local testing.
+# For live requests: curl --unix-socket $XDG_RUNTIME_DIR/tegmentum.sock http://localhost/
+daemon-serve *ARGS:
+    cargo run -p wasmos-daemon --release -- serve {{ARGS}}
+
 # Vendored wasm-tools 1.254.0 component-model .wast files, driven
 # through our wasmtime dep. Green means our stack parses+validates
 # every CM syntactic form these tests cover; red means either a real

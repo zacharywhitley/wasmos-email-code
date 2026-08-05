@@ -1,0 +1,36 @@
+[package]
+name = "wasmos-daemon"
+version = "0.1.0"
+edition = "2021"
+description = "Runtime-hosted daemon that boots wasmos-runtime and exposes an HTTP-over-Unix-socket procedure surface. Stage G1 is a bootstrapping shell — the procedure surface wires through wasmos-component-manager in G2 and gains capability-authority-backed auth in G3."
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "wasmos-daemon"
+path = "src/main.rs"
+
+[lib]
+name = "wasmos_daemon"
+path = "src/lib.rs"
+
+[dependencies]
+# Boot entry point — `wasmos_runtime::bootstrap::init()` spins the
+# `System` handle the daemon vends state from. Root crate lives at the
+# workspace root, so the path dep points at `../..` (same shape every
+# other wasmos-runtime consumer under `crates/` uses).
+wasmos-runtime = { path = "../.." }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+axum = "0.8"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace"] }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# hyper-util 0.1 provides the `TokioIo` adapter + the `serve_connection`
+# helper the axum-over-UnixListener boot path uses. Same version already
+# resolved in Cargo.lock via wasmos-runtime's dev-deps.
+hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
