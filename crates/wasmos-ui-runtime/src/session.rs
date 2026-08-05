@@ -14,16 +14,17 @@
 //! counter guest's `spawn_local` writer pump.
 
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use wasmtime::component::{Accessor, Linker, Source, StreamConsumer, StreamResult};
 use wasmtime::{Engine, Store, StoreContextMut};
 
 use crate::audit::{AuditEvent, DetachReason, SharedSink};
 use crate::bindings::exports::wasmos::ui::reactive_view::{
-    CommandResult, MountRequest, PatchSet, UiCommand, Version, ViewMetadata, ViewSnapshot,
+    CommandResult, MountRequest, PatchGapInfo, PatchSet, UiCommand, Version, ViewError,
+    ViewMetadata, ViewSnapshot,
 };
 use crate::capability::CapabilityGrant;
 use crate::error::RuntimeError;
@@ -42,6 +43,14 @@ pub(crate) struct MountAck {
     pub cmd_tx: mpsc::Sender<CommandRequest>,
     pub patch_rx: mpsc::UnboundedReceiver<PatchSet>,
     pub grant: CapabilityGrant,
+    /// Watches the patch-stream fault state. `None` while the stream
+    /// is healthy or ended cleanly; `Some(_)` once the runtime has
+    /// terminated the stream because of an unrecoverable condition
+    /// (guest trap, patch version gap, decoding fault). The
+    /// corresponding `patch_rx` is dropped by the actor on fault so
+    /// consumers can also observe the fault by seeing `patch_rx.recv()`
+    /// return `None`.
+    pub fault_rx: watch::Receiver<Option<ViewError>>,
 }
 
 /// Message the session actor accepts on its inbound channel.
@@ -101,6 +110,13 @@ async fn run_session_actor(
 ) -> Result<(), RuntimeError> {
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<CommandRequest>(64);
     let (patch_tx, patch_rx) = mpsc::unbounded_channel::<PatchSet>();
+    // Shared fault slot the PatchConsumer writes on stream-side
+    // termination (patch gap, decoding fault). The actor drains it
+    // after `run_concurrent` returns so caller-visible fault state
+    // is set atomically with dropping `patch_tx`. `watch` gives us
+    // a broadcast, cheap-to-clone receiver for MountedSession::fault.
+    let (fault_tx, fault_rx) = watch::channel::<Option<ViewError>>(None);
+    let pending_fault: Arc<Mutex<Option<ViewError>>> = Arc::new(Mutex::new(None));
 
     let mut store = Store::new(&engine, HostState::new(grant.clone()));
 
@@ -108,6 +124,7 @@ async fn run_session_actor(
     // touching the guest — mount, initial snapshot, patch subscribe,
     // command dispatch, resync, detach — happens inside this scope so
     // the guest's spawn_local writer pump keeps making progress.
+    let consumer_fault = pending_fault.clone();
     let session_result: Result<Result<(), RuntimeError>, wasmtime::Error> = store
         .run_concurrent(async move |accessor: &Accessor<HostState>| -> Result<(), RuntimeError> {
             // ---- Instantiate the component into the store ---------
@@ -195,6 +212,8 @@ async fn run_session_actor(
                 view_id: view_id.clone(),
                 expected_from: initial_snapshot.version,
                 audit: audit.clone(),
+                fault_slot: consumer_fault.clone(),
+                faulted: false,
             };
             accessor
                 .with(|access| stream_reader.pipe(access, consumer))
@@ -215,6 +234,7 @@ async fn run_session_actor(
                 cmd_tx,
                 patch_rx,
                 grant: grant.clone(),
+                fault_rx: fault_rx.clone(),
             };
             if mount_reply.send(Ok(ack)).is_err() {
                 // Caller went away before we could hand back the ack.

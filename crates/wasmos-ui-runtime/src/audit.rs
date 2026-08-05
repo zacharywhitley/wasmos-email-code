@@ -44,6 +44,13 @@ pub enum AuditEvent {
         expected_from: u64,
         observed_from: u64,
     },
+    /// Patch stream terminated with a fault. `reason` mirrors the
+    /// `view-error` variant name (`"patch-gap"`, `"internal"`, …) so
+    /// downstream sinks can filter without matching on strings.
+    PatchStreamFaulted {
+        view_id: String,
+        reason: String,
+    },
     ResynchronizeRequested {
         view_id: String,
         since: u64,
