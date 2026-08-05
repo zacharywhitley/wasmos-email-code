@@ -1264,6 +1264,49 @@ impl ChronosStore for WitSqliteStore {
         Ok(exec)
     }
 
+    fn insert_execution(&self, exec: Execution) -> Result<InsertResult, SchedulerError> {
+        // ADR-0015 §S7 accept-path INSERT — WIT-side twin of
+        // `SqliteStore::insert_execution`. Same idempotency semantics:
+        // a PK collision on `execution_id` returns
+        // `InsertResult::AlreadyExists` rather than surfacing the
+        // constraint violation. Same S1 field-drop story for
+        // `assigned_worker` + `claim_id` (no columns).
+        let conn = self.lock()?;
+        let created_at = exec
+            .started_at
+            .or(exec.next_attempt_at)
+            .unwrap_or(Datetime::from_unix_secs(0));
+        let params: Vec<WitValue> = vec![
+            WitValue::Text(exec.id.to_string()),
+            WitValue::Text(exec.occurrence_id.to_string()),
+            WitValue::Text(exec.job_id.to_string()),
+            WitValue::Text(execution_state_str(exec.state).to_string()),
+            WitValue::Integer(i64::from(exec.attempt_count)),
+            wit_opt_ns(exec.started_at),
+            wit_opt_ns(exec.completed_at),
+            wit_opt_ns(exec.next_attempt_at),
+            match &exec.result {
+                Some(r) => WitValue::Blob(to_blob(r)?),
+                None => WitValue::Null,
+            },
+            WitValue::Integer(dt_to_ns(created_at)),
+        ];
+        match conn.execute_with_params(
+            "INSERT INTO chronos_executions
+              (execution_id, occurrence_id, job_id, state, attempt_count,
+               started_at, completed_at, next_attempt_at, result_payload,
+               created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            &params,
+        ) {
+            Ok(_) => Ok(InsertResult::Inserted),
+            Err(e) => match convert_err(e) {
+                SchedulerError::Conflict(_) => Ok(InsertResult::AlreadyExists),
+                other => Err(other),
+            },
+        }
+    }
+
     fn get_execution(&self, id: ExecutionId) -> Result<Option<Execution>, SchedulerError> {
         let conn = self.lock()?;
         read_execution_wit(&conn, id)

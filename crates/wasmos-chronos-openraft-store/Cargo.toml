@@ -89,6 +89,11 @@ tempfile = "3"
 # already reachable transitively via `wasmos-chronos`; pulling it in
 # as a direct dev-dep just makes the import path stable.
 wasmos-time = { path = "../wasmos-time" }
+# ADR-0015 §S7 insert_execution replication smoke needs to mint fresh
+# UUIDv7 ids for the migrated Execution / occurrence / job identifiers.
+# `uuid` is already a transitive dep via `wasmos-chronos`; a direct
+# dev-dep just makes `uuid::Uuid::now_v7()` reachable from tests.
+uuid = { version = "1", features = ["v7"] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

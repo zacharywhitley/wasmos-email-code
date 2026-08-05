@@ -191,6 +191,11 @@ fn apply_mutation(store: &InMemoryStore, m: ChronosMutation) -> ChronosResponse 
                 .create_execution(occurrence_id, job_id, attempt_count, next_attempt_at, now)
                 .map_err(|e| SerializableSchedulerError::from_scheduler_error(&e)),
         ),
+        M::InsertExecution { exec } => ChronosResponse::Insert(
+            store
+                .insert_execution(exec)
+                .map_err(|e| SerializableSchedulerError::from_scheduler_error(&e)),
+        ),
         M::MarkExecutionRunning { id, now } => ChronosResponse::Execution(
             store
                 .mark_execution_running(id, now)

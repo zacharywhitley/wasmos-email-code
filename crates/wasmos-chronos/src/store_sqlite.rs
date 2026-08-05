@@ -1366,6 +1366,92 @@ impl ChronosStore for SqliteStore {
         }
     }
 
+    fn insert_execution(&self, exec: Execution) -> Result<InsertResult, SchedulerError> {
+        // ADR-0015 §S7 accept-path INSERT — the row's `id`,
+        // `attempt_count`, and every other field are honoured as
+        // supplied so a migrated Execution lands on the destination
+        // under the SAME UUID the source assigned. Idempotent on
+        // duplicate delivery: a second INSERT with the same
+        // `execution_id` PK returns `InsertResult::AlreadyExists`
+        // without mutating the existing row.
+        //
+        // Fields dropped on write (matching `create_execution`'s
+        // shape): `assigned_worker` + `claim_id` — the S1 schema does
+        // not carry columns for them; `read_execution_row` always
+        // rehydrates them as `None`. Per Chronos §S1 both fields are
+        // Phase-3/4 concerns and reliably `None` on the source too.
+        let conn = self.lock()?;
+        // The `created_at` column is required but the `Execution`
+        // struct doesn't carry a distinct `created_at`; use
+        // `started_at` when set (mid-flight migration) so the row's
+        // creation timestamp matches when the source began running,
+        // otherwise fall through to `next_attempt_at` (Pending retry)
+        // and finally to the epoch. The column is never rehydrated
+        // into an `Execution`, so exact fidelity is not load-bearing.
+        let created_at = exec
+            .started_at
+            .or(exec.next_attempt_at)
+            .unwrap_or(Datetime::from_unix_secs(0));
+        let mut stmt = conn
+            .prepare(
+                "INSERT INTO chronos_executions
+                  (execution_id, occurrence_id, job_id, state, attempt_count,
+                   started_at, completed_at, next_attempt_at, result_payload,
+                   created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(1, &exec.id.to_string())
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(2, &exec.occurrence_id.to_string())
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(3, &exec.job_id.to_string())
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(4, execution_state_str(exec.state))
+            .map_err(convert_err)?;
+        stmt.bind(5, &SqliteValue::Integer(i64::from(exec.attempt_count)))
+            .map_err(convert_err)?;
+        match exec.started_at {
+            Some(dt) => stmt
+                .bind(6, &SqliteValue::Integer(dt_to_ns(dt)))
+                .map_err(convert_err)?,
+            None => stmt.bind(6, &SqliteValue::Null).map_err(convert_err)?,
+        }
+        match exec.completed_at {
+            Some(dt) => stmt
+                .bind(7, &SqliteValue::Integer(dt_to_ns(dt)))
+                .map_err(convert_err)?,
+            None => stmt.bind(7, &SqliteValue::Null).map_err(convert_err)?,
+        }
+        match exec.next_attempt_at {
+            Some(dt) => stmt
+                .bind(8, &SqliteValue::Integer(dt_to_ns(dt)))
+                .map_err(convert_err)?,
+            None => stmt.bind(8, &SqliteValue::Null).map_err(convert_err)?,
+        }
+        match &exec.result {
+            Some(r) => {
+                let blob = to_blob(r)?;
+                stmt.bind_blob_ref(9, &blob).map_err(convert_err)?;
+            }
+            None => stmt.bind(9, &SqliteValue::Null).map_err(convert_err)?,
+        }
+        stmt.bind(10, &SqliteValue::Integer(dt_to_ns(created_at)))
+            .map_err(convert_err)?;
+        match stmt.step() {
+            Ok(StepResult::Done) => Ok(InsertResult::Inserted),
+            Ok(StepResult::Row) => Err(SchedulerError::InternalError(
+                "insert_execution INSERT returned Row".into(),
+            )),
+            Err(e) => match convert_err(e) {
+                // PK collision → idempotent no-op per the trait's
+                // contract (duplicate migration delivery).
+                SchedulerError::Conflict(_) => Ok(InsertResult::AlreadyExists),
+                other => Err(other),
+            },
+        }
+    }
+
     fn get_execution(&self, id: ExecutionId) -> Result<Option<Execution>, SchedulerError> {
         let conn = self.lock()?;
         read_execution(&conn, id)
@@ -2067,6 +2153,50 @@ mod tests {
             .unwrap();
         assert_eq!(completed.state, crate::types::ExecutionState::Succeeded);
         assert!(completed.result.is_some());
+    }
+
+    #[test]
+    fn sqlite_insert_execution_honours_supplied_id_and_is_idempotent() {
+        // ADR-0015 §S7 migration-accept semantics: the destination
+        // store must insert the supplied Execution row verbatim (same
+        // UUID, same attempt_count), and a duplicate delivery must
+        // land as InsertResult::AlreadyExists rather than a PK
+        // violation surfacing to the caller.
+        let store = SqliteStore::open_in_memory().unwrap();
+        let exec = crate::types::Execution {
+            id: Uuid::now_v7(),
+            occurrence_id: Uuid::now_v7(),
+            job_id: Uuid::now_v7(),
+            state: crate::types::ExecutionState::Pending,
+            attempt_count: 4,
+            assigned_worker: None,
+            claim_id: None,
+            started_at: Some(Datetime::from_unix_secs(1_000)),
+            completed_at: None,
+            next_attempt_at: Some(Datetime::from_unix_secs(2_000)),
+            result: None,
+        };
+        assert_eq!(
+            store.insert_execution(exec.clone()).unwrap(),
+            InsertResult::Inserted,
+        );
+
+        // The row lands under the SUPPLIED id + attempt_count, not
+        // a freshly-minted one — this is the load-bearing invariant.
+        let fetched = store.get_execution(exec.id).unwrap().unwrap();
+        assert_eq!(fetched.id, exec.id);
+        assert_eq!(fetched.occurrence_id, exec.occurrence_id);
+        assert_eq!(fetched.job_id, exec.job_id);
+        assert_eq!(fetched.state, exec.state);
+        assert_eq!(fetched.attempt_count, exec.attempt_count);
+        assert_eq!(fetched.started_at, exec.started_at);
+        assert_eq!(fetched.next_attempt_at, exec.next_attempt_at);
+
+        // Second delivery of the same execution — idempotent.
+        assert_eq!(
+            store.insert_execution(exec).unwrap(),
+            InsertResult::AlreadyExists,
+        );
     }
 
     #[test]

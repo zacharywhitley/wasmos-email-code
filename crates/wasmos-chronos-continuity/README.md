@@ -150,17 +150,17 @@ Run: `cd crates/wasmos-chronos-continuity && cargo test`.
 
 - The dispatcher-side accept path landed alongside this crate —
   `wasmos_chronos::dispatcher::Dispatcher::resume_from_migration`
-  materialises the destination Execution row via a new
-  `ChronosStore::insert_execution` trait method that honours the
-  supplied `execution_id`, seeds the cancellation registry from
-  `cancel_requested`, and emits a distinct
-  `wasmos.chronos.execution.resumed` audit event. **Only the
-  `InMemoryStore` implements `insert_execution` today**: the SQLite
-  and OpenRaft-backed stores fall back to the trait's default which
-  returns `SchedulerError::InternalError`, so `resume_from_migration`
-  fails clearly if you install it against a store that has not been
-  wired for the accept path yet. Wiring the SQLite + OpenRaft stores
-  is the next follow-up — the trait shape is stable.
+  materialises the destination Execution row via
+  `ChronosStore::insert_execution`, seeds the cancellation registry
+  from `cancel_requested`, and emits a distinct
+  `wasmos.chronos.execution.resumed` audit event. **All four store
+  backends now implement `insert_execution`**: `InMemoryStore`,
+  `SqliteStore` (native rusqlite), `WitSqliteStore` (WIT-imported
+  sqlink for wasm32-wasip2), and `OpenRaftChronosStore` (Raft
+  log-committed so a migrated execution durably replicates before
+  `restore_and_resume` returns). Idempotency is uniform:
+  `InsertResult::AlreadyExists` on a duplicate delivery keyed by
+  `execution_id` — the resume path treats that as a benign no-op.
 - No effects are declared today (`ChronosExecutionMigration` does not
   hand a `Vec<EffectState>` to the substrate). Chronos executions do
   emit side effects, but reconciling them on the destination requires a

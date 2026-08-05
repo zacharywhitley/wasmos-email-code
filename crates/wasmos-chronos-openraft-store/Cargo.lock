@@ -1610,6 +1610,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "uuid",
  "wasmos-chronos",
  "wasmos-time",
 ]

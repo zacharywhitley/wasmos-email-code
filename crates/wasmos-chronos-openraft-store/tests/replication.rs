@@ -56,8 +56,8 @@ use wasmos_chronos::types::{
 };
 
 use wasmos_chronos_openraft_store::{
-    ChronosRaftConfig, ChronosStateMachine, ChronosStateReader, InProcessNetwork, MemLogStorage,
-    NodeRegistry,
+    ChronosMutation, ChronosRaftConfig, ChronosStateMachine, ChronosStateReader, InProcessNetwork,
+    MemLogStorage, NodeRegistry,
 };
 
 // ---------------------------------------------------------------------
@@ -523,6 +523,132 @@ fn three_node_cluster_replicates_and_survives_leader_failover() {
 
         // Clean shutdown of remaining nodes.
         for n in &survivors {
+            let _ = n.raft.shutdown().await;
+        }
+    });
+}
+
+// ---------------------------------------------------------------------
+// ADR-0015 §S7 insert_execution replication smoke
+// ---------------------------------------------------------------------
+
+/// Wait until every node's local state machine has hydrated the given
+/// execution id. Times out after 3s.
+async fn wait_execution_replicated(reader: &ChronosStateReader, id: uuid::Uuid) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let seen = reader
+            .lock()
+            .unwrap()
+            .get_execution(id)
+            .expect("get_execution")
+            .is_some();
+        if seen {
+            return;
+        }
+        if std::time::Instant::now() > deadline {
+            panic!("timeout waiting for execution {id} to replicate to follower");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[test]
+fn insert_execution_replicates_to_all_nodes_with_same_uuid() {
+    // Load-bearing invariant for the ADR-0015 §S7 continuity-migration
+    // accept path: `insert_execution` must (a) commit through Raft
+    // like every other write and (b) preserve the SUPPLIED
+    // `execution_id` verbatim on every replica. If the mutation
+    // minted a fresh UUID at apply time (or landed on the leader
+    // only), a migrated execution would either double-dispatch or
+    // silently regress to a fresh row after failover — exactly the
+    // shape the S7 invariant forbids.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread runtime");
+    let local = tokio::task::LocalSet::new();
+
+    local.block_on(&rt, async {
+        let (nodes, _registry) = build_cluster(3).await;
+        let leader = current_leader(&nodes).expect("initial leader");
+        eprintln!("insert_execution smoke: initial leader = node {}", leader.id);
+
+        // Craft a migration-shaped Execution with a distinctive UUID
+        // + attempt_count so the assertions can't be satisfied by a
+        // freshly-minted row.
+        let migrated_id = uuid::Uuid::now_v7();
+        let occ_id = uuid::Uuid::now_v7();
+        let job_id = uuid::Uuid::now_v7();
+        let exec = wasmos_chronos::types::Execution {
+            id: migrated_id,
+            occurrence_id: occ_id,
+            job_id,
+            state: wasmos_chronos::types::ExecutionState::Pending,
+            attempt_count: 7,
+            assigned_worker: None,
+            claim_id: None,
+            started_at: None,
+            completed_at: None,
+            next_attempt_at: Some(Datetime::from_unix_secs(1_800_000_500)),
+            result: None,
+        };
+
+        let mutation = ChronosMutation::InsertExecution { exec: exec.clone() };
+        let resp = leader
+            .raft
+            .client_write(mutation)
+            .await
+            .expect("client_write InsertExecution");
+        eprintln!(
+            "insert_execution smoke: committed via node {}, data = {:?}",
+            leader.id, resp.data,
+        );
+
+        // Every replica hydrates the row under the SAME UUID.
+        for n in &nodes {
+            wait_execution_replicated(&n.reader, migrated_id).await;
+            let fetched = n
+                .reader
+                .lock()
+                .unwrap()
+                .get_execution(migrated_id)
+                .expect("get_execution")
+                .expect("execution row must exist on replica");
+            assert_eq!(fetched.id, migrated_id, "node {}: id must be verbatim", n.id);
+            assert_eq!(
+                fetched.attempt_count, exec.attempt_count,
+                "node {}: attempt_count must be preserved", n.id,
+            );
+            assert_eq!(fetched.occurrence_id, occ_id);
+            assert_eq!(fetched.job_id, job_id);
+            assert_eq!(fetched.state, exec.state);
+            assert_eq!(fetched.next_attempt_at, exec.next_attempt_at);
+        }
+        eprintln!("insert_execution smoke: execution replicated to all 3 nodes");
+
+        // Duplicate delivery: a second InsertExecution with the SAME
+        // Execution must return AlreadyExists rather than fail with a
+        // PK violation surfacing to the caller. This is the shape
+        // `Dispatcher::resume_from_migration` relies on for
+        // idempotent re-delivery.
+        let dup_mutation = ChronosMutation::InsertExecution { exec: exec.clone() };
+        let dup_resp = leader
+            .raft
+            .client_write(dup_mutation)
+            .await
+            .expect("client_write dup InsertExecution");
+        match dup_resp.data {
+            wasmos_chronos_openraft_store::ChronosResponse::Insert(Ok(
+                wasmos_chronos::store::InsertResult::AlreadyExists,
+            )) => {}
+            other => panic!(
+                "duplicate InsertExecution should return AlreadyExists; got {other:?}",
+            ),
+        }
+        eprintln!("insert_execution smoke: duplicate delivery is idempotent");
+
+        for n in &nodes {
             let _ = n.raft.shutdown().await;
         }
     });

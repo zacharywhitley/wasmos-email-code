@@ -319,6 +319,20 @@ impl OpenRaftChronosStore {
             ))),
         }
     }
+
+    fn write_expecting_insert(
+        &self,
+        m: ChronosMutation,
+    ) -> Result<InsertResult, SchedulerError> {
+        match self.send_mutation(m)? {
+            ChronosResponse::Insert(r) => {
+                r.map_err(crate::mutation::SerializableSchedulerError::into_scheduler_error)
+            }
+            other => Err(SchedulerError::InternalError(format!(
+                "unexpected raft response variant for Insert mutation: {other:?}"
+            ))),
+        }
+    }
 }
 
 impl Drop for OpenRaftChronosStore {
@@ -542,6 +556,17 @@ impl ChronosStore for OpenRaftChronosStore {
             next_attempt_at,
             now,
         })
+    }
+
+    fn insert_execution(&self, exec: Execution) -> Result<InsertResult, SchedulerError> {
+        // ADR-0015 §S7 migration-accept path — the mutation goes
+        // through `raft.client_write` like every other write so the
+        // Execution row lands on every replica under the SAME UUID
+        // the source assigned. Idempotency (duplicate migration
+        // delivery) is handled by the underlying InMemoryStore inside
+        // the state machine: it returns InsertResult::AlreadyExists
+        // on the second apply.
+        self.write_expecting_insert(ChronosMutation::InsertExecution { exec })
     }
 
     fn mark_execution_running(

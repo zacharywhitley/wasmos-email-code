@@ -144,6 +144,16 @@ pub enum ChronosMutation {
         /// Wall-clock timestamp assigned by the client.
         now: Datetime,
     },
+    /// See `ChronosStore::insert_execution` — the ADR-0015 §S7
+    /// migration-accept path. Carries the destination-materialised
+    /// `Execution` verbatim so the row lands on every replica under
+    /// the SAME UUID the source assigned. Quorum-committed like
+    /// every other write, so a migrated execution durably replicates
+    /// before `restore_and_resume` returns.
+    InsertExecution {
+        /// The Execution row to insert verbatim.
+        exec: Execution,
+    },
     /// See `ChronosStore::mark_execution_running`.
     MarkExecutionRunning {
         /// Target execution id.
@@ -218,6 +228,13 @@ impl fmt::Display for ChronosMutation {
                     "CreateExecution(job={job_id},occ={occurrence_id},attempt={attempt_count})"
                 )
             }
+            M::InsertExecution { exec } => {
+                write!(
+                    f,
+                    "InsertExecution(id={},job={},occ={},attempt={})",
+                    exec.id, exec.job_id, exec.occurrence_id, exec.attempt_count,
+                )
+            }
             M::MarkExecutionRunning { id, .. } => {
                 write!(f, "MarkExecutionRunning({id})")
             }
@@ -254,6 +271,12 @@ pub enum ChronosResponse {
     Occurrence(Result<Occurrence, SerializableSchedulerError>),
     /// A single `Execution`.
     Execution(Result<Execution, SerializableSchedulerError>),
+    /// A single [`InsertResult`] — reply shape for
+    /// [`ChronosMutation::InsertExecution`]. Distinct from
+    /// [`ChronosResponse::Materialize`] because that variant carries
+    /// a per-row `Vec<InsertResult>` and `insert_execution` is
+    /// scalar.
+    Insert(Result<InsertResult, SerializableSchedulerError>),
 }
 
 // -----------------------------------------------------------------------
