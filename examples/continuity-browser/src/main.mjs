@@ -38,7 +38,12 @@ async function boot() {
     setStatus("loading wasm shim…");
     const shim = await import(/* @vite-ignore */ SHIM_URL);
     const init = shim.default;
-    const { restore } = shim;
+    const { restore, bootstrap, increment, value, freeze } = shim;
+    // Step-4 roundtrip wiring — bootstrap/increment/value/freeze
+    // come from the wasm-continuity-example-counter-wasm shim.
+    // wasm-continuity 3a5c606 fixed the SystemTime panic that
+    // previously blocked bootstrap on wasm32-unknown-unknown.
+    wireRoundtrip({ bootstrap, increment, value, freeze, restore });
     // The default init URL resolves relative to the shim's own JS
     // module (which lives under /pkg/), so no explicit path is
     // needed here.
@@ -96,6 +101,97 @@ async function boot() {
         ready: true,
     });
     document.documentElement.setAttribute("data-continuity-ready", "");
+}
+
+function wireRoundtrip({ bootstrap, increment, value, freeze, restore }) {
+    const q = (id) => document.querySelector(`[data-testid="${id}"]`);
+    const btnBootstrap = q("rt-bootstrap");
+    const btnIncrement = q("rt-increment");
+    const btnFreeze = q("rt-freeze");
+    const btnRestore = q("rt-restore");
+    const liveValue = q("rt-live-value");
+    const envelopeSize = q("rt-envelope-size");
+    const restoredValue = q("rt-restored-value");
+    const restoredGen = q("rt-restored-generation");
+    const rtStatus = q("rt-status");
+
+    let envelopeBytes = null;
+
+    const setRtStatus = (t) => {
+        rtStatus.textContent = t;
+    };
+    const refreshLive = () => {
+        liveValue.textContent = String(value());
+    };
+
+    btnBootstrap.addEventListener("click", () => {
+        try {
+            bootstrap();
+            btnIncrement.disabled = false;
+            btnFreeze.disabled = false;
+            btnRestore.disabled = true;
+            envelopeBytes = null;
+            envelopeSize.textContent = "—";
+            restoredValue.textContent = "—";
+            restoredGen.textContent = "—";
+            refreshLive();
+            setRtStatus("bootstrapped");
+        } catch (err) {
+            setRtStatus(`bootstrap failed: ${err?.message ?? err}`);
+        }
+    });
+
+    btnIncrement.addEventListener("click", () => {
+        try {
+            increment();
+            refreshLive();
+            setRtStatus("incremented");
+        } catch (err) {
+            setRtStatus(`increment failed: ${err?.message ?? err}`);
+        }
+    });
+
+    btnFreeze.addEventListener("click", () => {
+        try {
+            envelopeBytes = freeze();
+            envelopeSize.textContent = `${envelopeBytes.byteLength} bytes`;
+            btnRestore.disabled = false;
+            // freeze() drains the shim's session — the live counter
+            // is gone until the next bootstrap. Reflect that so a
+            // user (or the spec) can see the boundary.
+            btnIncrement.disabled = true;
+            btnFreeze.disabled = true;
+            liveValue.textContent = "— (session frozen)";
+            setRtStatus(`froze ${envelopeBytes.byteLength} bytes`);
+        } catch (err) {
+            setRtStatus(`freeze failed: ${err?.message ?? err}`);
+        }
+    });
+
+    btnRestore.addEventListener("click", () => {
+        if (envelopeBytes === null) return;
+        try {
+            const result = restore(envelopeBytes);
+            restoredValue.textContent = String(result.counterValue);
+            restoredGen.textContent = `gen-${result.activatedGeneration}`;
+            setRtStatus(
+                `restored counter = ${result.counterValue} (${result.component})`,
+            );
+            window.__continuityRoundtrip = Object.freeze({
+                counterValue: String(result.counterValue),
+                activatedGeneration: String(result.activatedGeneration),
+                sourceGeneration: String(result.sourceGeneration),
+                envelopeBytes: envelopeBytes.byteLength,
+                ready: true,
+            });
+            document.documentElement.setAttribute(
+                "data-continuity-roundtrip-ready",
+                "",
+            );
+        } catch (err) {
+            setRtStatus(`restore failed: ${err?.message ?? err}`);
+        }
+    });
 }
 
 boot().catch((err) => {

@@ -174,23 +174,21 @@ loader`) removes the loader gap. The next elena-wasm milestone is
 wiring a Vela-component version of the counter workload plus
 continuity hooks on the guest side.
 
-**Path A (wasm-bindgen lane) freeze half — landed, blocked on shim
-runtime bug.** The `wasm-continuity-example-counter-wasm` shim was
+**Path A (wasm-bindgen lane) freeze half — landed and running in
+the browser.** The `wasm-continuity-example-counter-wasm` shim was
 extended in wasm-continuity `a9779f2` + `fc30688` with
 `bootstrap()` / `increment()` / `value()` / `freeze()` exports so
-the browser can *originate* envelopes, not just consume them. All
-host-side `cargo test` roundtrips pass, but the browser build's
-`bootstrap()` currently traps with `RuntimeError: unreachable`
-inside `wasm-function[240]` on `wasm32-unknown-unknown` (repros
-with a fresh page, no prior restore — so it isn't a state
-interaction with the fixture-restore path). Likely a
-`Uuid::new_v4()`/`getrandom` runtime issue: the `wasm_js` feature
-is enabled on the shim's `getrandom`, but the trap is inside
-`Counter::bootstrap` (which calls `Uuid::new_v4()`) and the
-release-mode `panic=abort` codegen collapses the diagnostic into a
-raw `unreachable`. The elena-wasm-side freeze-in-tab demo UI is
-scoped and blocked on this being closed upstream in
-`wasm-continuity`.
+the browser can *originate* envelopes, not just consume them.
+Initial attempt at wiring the elena-wasm demo hit a shim panic —
+`WorkloadId::new` called `Uuid::now_v7`, which needs
+`std::time::SystemTime`, which panics on
+`wasm32-unknown-unknown`. Diagnosed by installing
+`console_error_panic_hook` in the shim; fixed in wasm-continuity
+`3a5c606` by falling back to `Uuid::new_v4` on that target. The
+elena-wasm continuity-browser example (port 5185) now includes a
+Ladder-Step-4 section with Bootstrap / +1 / Freeze / Restore
+buttons, and `tests/browser/continuity-browser.spec.ts` covers the
+full bootstrap → increment × 5 → freeze → restore roundtrip.
 
 ## Files touched by this session
 
