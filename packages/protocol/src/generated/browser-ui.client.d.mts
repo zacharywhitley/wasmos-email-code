@@ -173,6 +173,7 @@ export class ViewSession {
     constructor(live: LiveInstance, handle: number);
     readonly __handle: number;
     readonly __live: LiveInstance;
+    cancelCommand(idempotencyKey: string): Promise<boolean>;
     command(cmd: UiCommand): Promise<CommandResult>;
     detach(): Promise<void>;
     metadata(): Promise<ViewMetadata>;

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch, Mutex};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Config, Engine};
 
@@ -21,7 +21,7 @@ use crate::bindings::exports::wasmos::ui::reactive_view::{
 use crate::capability::{AllowAll, SharedChecker};
 use crate::error::{BuildError, RuntimeError, ShutdownError};
 use crate::resolver::SharedResolver;
-use crate::session::{spawn_session, CommandRequest, MountAck};
+use crate::session::{spawn_session, CancelOutcome, CommandRequest, MountAck};
 use crate::HostState;
 
 /// Top-level runtime handle. Cloneable — internally an `Arc`.
@@ -131,6 +131,7 @@ impl UiRuntime {
             initial_snapshot: ack.initial_snapshot,
             cmd_tx: ack.cmd_tx,
             patch_rx: Arc::new(Mutex::new(Some(ack.patch_rx))),
+            fault_rx: ack.fault_rx,
             runtime: self.clone(),
         })
     }
@@ -320,6 +321,9 @@ pub struct MountedSession {
     cmd_tx: mpsc::Sender<CommandRequest>,
     /// Wrapped so `subscribe_patches` can `take()` it (one consumer).
     patch_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<PatchSet>>>>,
+    /// Watches the session's fault state. `None` until a fault is
+    /// published; then `Some(view_error)`. Exposed via `fault()`.
+    fault_rx: watch::Receiver<Option<ViewError>>,
     runtime: UiRuntime,
 }
 
@@ -402,6 +406,74 @@ impl MountedSession {
             .try_lock()
             .expect("subscribe_patches: patch_rx mutex should not be contended");
         guard.take()
+    }
+
+    /// Await the session's fault.
+    ///
+    /// Resolves to `Some(view_error)` the first time the runtime
+    /// terminates the patch stream because of an unrecoverable
+    /// condition — a version gap the guest can't fill, a guest trap,
+    /// a codec error decoding a `PatchSet`. Resolves to `None` if the
+    /// session ends cleanly (explicit detach, sweeper reclaim,
+    /// shutdown) without ever faulting.
+    ///
+    /// The invariant we uphold on the session-actor side is: whenever
+    /// a fault occurs, `fault()` resolves to `Some` BEFORE the
+    /// `subscribe_patches()` receiver observes end-of-stream — so a
+    /// caller that races `patch_rx.recv()` against `fault()` will
+    /// always see the fault first, not a bare stream close.
+    pub async fn fault(&self) -> Option<ViewError> {
+        let mut rx = self.fault_rx.clone();
+        // Check the current value before awaiting — the fault may
+        // already have been published (e.g. actor exited before the
+        // caller got here).
+        {
+            let current = rx.borrow().clone();
+            if current.is_some() {
+                return current;
+            }
+        }
+        // `changed()` yields `Err` if all senders are dropped; that
+        // means the actor exited without publishing a fault, i.e.
+        // "clean close". Fall through to a final `borrow().clone()`
+        // in case a value was published in-between the initial check
+        // and the sender being dropped.
+        let _ = rx.changed().await;
+        let out = rx.borrow().clone();
+        out
+    }
+
+    /// Best-effort cancel of an in-flight `command()` call by its
+    /// `idempotency-key`.
+    ///
+    /// The actor performs two steps: (1) it resolves any pending
+    /// `command()` future keyed by `idempotency_key` with a synthetic
+    /// `CommandResult::Rejected { code: "cancelled" }`; (2) it calls
+    /// the guest's WIT-declared `cancel-command(idempotency-key)` so
+    /// a cooperating guest can unwind spawn_local work. Returns:
+    ///   - `Ok(true)`  — the actor matched an in-flight command AND
+    ///                   the guest reported it observed the flag.
+    ///   - `Ok(false)` — either no in-flight command matched (already
+    ///                   completed / never dispatched), or the guest
+    ///                   didn't observe the cancel (returned false or
+    ///                   errored). The distinction is captured in the
+    ///                   `CommandCancelled` audit event.
+    ///
+    /// The runtime does NOT abort the guest — the component keeps
+    /// executing the command body if it doesn't check the cancel
+    /// flag — but its return value is discarded. This matches the
+    /// semantics of `fetch()`'s AbortController in browsers.
+    pub async fn cancel(&self, idempotency_key: impl Into<String>) -> Result<bool, RuntimeError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(CommandRequest::Cancel {
+                idempotency_key: idempotency_key.into(),
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| RuntimeError::SessionGone)?;
+        let outcome = reply_rx.await.map_err(|_| RuntimeError::SessionGone)??;
+        Ok(matches!(outcome, CancelOutcome::Cancelled { guest_observed: true }))
     }
 }
 

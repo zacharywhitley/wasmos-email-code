@@ -321,6 +321,14 @@ mod component {
             self.snapshot()
         }
 
+        async fn cancel_command(&self, _idempotency_key: String) -> bool {
+            // The datatable's `command` body applies mutations
+            // synchronously and never yields — there's no window in
+            // which a cancel-command could interpose. See the counter
+            // component for the same rationale.
+            false
+        }
+
         fn detach(&self) {
             *self.detached.borrow_mut() = true;
             STATE.with(|s| s.borrow_mut().writers.clear());

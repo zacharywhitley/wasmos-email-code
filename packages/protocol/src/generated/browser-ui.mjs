@@ -988,6 +988,10 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
         static _wrap(handle) {
             return new ViewSession({ __wrap: _wrapToken, handle });
         }
+        cancelCommand(...args) {
+            const _s0 = _writeString(_memory, _realloc, args[0]);
+            return ((_instance.exports["wasmos:ui/reactive-view@0.1.0#[method]view-session.cancel-command"](this._handle, _s0[0], _s0[1])) !== 0);
+        }
         command(...args) {
             const _s0 = _writeString(_memory, _realloc, (args[0]).view);
             const _s1 = _writeString(_memory, _realloc, (args[0]).name);

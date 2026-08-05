@@ -982,6 +982,11 @@ export function createImportBag(impls = {}, memoryProvider) {
         const _r = (((impls["wasmos:ui/reactive-view@0.1.0"] ?? {})["list-instances"]) ?? (() => { throw new Error("missing import: wasmos:ui/reactive-view@0.1.0.list-instances"); }))();
         _lower_anon50(_memory, _realloc, args[0], _r);
     };
+    _wasmImports["wasmos:ui/reactive-view@0.1.0"]["[method]view-session.cancel-command"] = (...args) => {
+        const _memory = _mp.memory(); const _realloc = _mp.realloc;
+        const _self = _ht_wasmos_ui_reactive_view_0_1_0__view_session.get(args[0]);
+        return (_self.cancelCommand(_readString(_memory, args[1], args[2]))) ? 1 : 0;
+    };
     _wasmImports["wasmos:ui/reactive-view@0.1.0"]["[method]view-session.command"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
         const _self = _ht_wasmos_ui_reactive_view_0_1_0__view_session.get(args[0]);

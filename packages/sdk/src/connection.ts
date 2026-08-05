@@ -30,6 +30,23 @@ export interface ViewConnection {
   metadata(): Promise<ViewMetadata>;
   snapshot(): Promise<ViewSnapshot>;
   command(cmd: UiCommand): Promise<CommandResult>;
+  /**
+   * Best-effort cancellation of an in-flight `command()` call keyed
+   * by its `idempotencyKey`. Returns `true` if the guest observed
+   * the flag and unwound; `false` if the key is unknown (already
+   * completed, never dispatched, or guest doesn't implement
+   * cancellation). Idempotency-key reuse matches the semantics of
+   * `command()` dedup: canceling an unknown key is a legal no-op,
+   * not an error.
+   *
+   * Note that even when the guest cannot honour the cancel (returns
+   * false, or is not on a yield point), the SDK / runtime resolves
+   * the awaiting `command()` future with a `Rejected` result whose
+   * `code` is `"cancelled"` — callers get a definite outcome
+   * regardless of guest cooperation. Semantics mirror
+   * `AbortController` for `fetch()`.
+   */
+  cancel(idempotencyKey: string): Promise<boolean>;
   resynchronize(since: Version): Promise<ViewSnapshot>;
   detach(): Promise<void>;
   /**
@@ -86,6 +103,11 @@ export class ViewConnectionImpl implements ViewConnection {
   async command(cmd: UiCommand): Promise<CommandResult> {
     this.ensureAlive("command");
     return await this.session.command(cmd);
+  }
+
+  async cancel(idempotencyKey: string): Promise<boolean> {
+    this.ensureAlive("cancel");
+    return await this.session.cancelCommand(idempotencyKey);
   }
 
   async resynchronize(since: Version): Promise<ViewSnapshot> {
