@@ -53,6 +53,20 @@ export {
 } from "@wasmos/codec";
 export type { ComponentValue } from "@wasmos/codec";
 
+// D-008: ResumeDescriptor types + validator for the SSR/hydrate wire.
+export {
+  ENVELOPE_CURRENT,
+  isResumeDescriptor,
+  readResumeDescriptorFromDocument,
+} from "@wasmos/protocol";
+export type {
+  CapsuleAddress,
+  NodeIdEntry,
+  ResumeDescriptor,
+  ResumeDescriptorParameter,
+  ViewDescriptor,
+} from "@wasmos/protocol";
+
 // Re-export the WIT wire types so callers get one import for both
 // the transport handle and the shapes they'll build/consume.
 export type {

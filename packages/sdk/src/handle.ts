@@ -1,6 +1,11 @@
 // One booted runtime-guest + its mounted view sessions.
 
-import type { MountRequest, ViewParameter } from "@wasmos/protocol";
+import type {
+  MountRequest,
+  ResumeDescriptor,
+  ViewParameter,
+} from "@wasmos/protocol";
+import { isResumeDescriptor } from "@wasmos/protocol";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore — generated .mjs; typed via .d.mts sibling
 import { mount } from "@wasmos/protocol/client";
@@ -80,6 +85,34 @@ export interface WasmOSHandle {
    */
   mountViewIdempotent(key: string, req: MountRequest): Promise<ViewConnection>;
   resumeView(req: ResumeViewRequest): Promise<ViewConnection>;
+  /**
+   * D-008: attach to a server-rendered subtree.
+   *
+   * Opens a `ViewConnection` against the capsule-side instance the
+   * SSR pass created (via `MountRequest.instanceName =
+   * descriptor.instanceName` — D-006 second-attach path). Does NOT
+   * fetch a fresh snapshot; the caller is expected to have already
+   * hydrated the DOM (typically by wiring `DomPatcher.hydrate`
+   * against the SSR'd subtree).
+   *
+   * The `root` parameter is deliberately part of the signature even
+   * though `hydrate` itself doesn't touch the DOM — it establishes
+   * the contract that hydration is a coupled operation (adopt the
+   * DOM, then attach the transport). Adapter authors commonly want
+   * both.
+   */
+  hydrate(root: HTMLElement, descriptor: ResumeDescriptor): Promise<ViewConnection>;
+  /**
+   * D-008 + D-005: refcounted, idempotent hydrate. Same cache as
+   * `mountViewIdempotent`; a second call with the same key
+   * short-circuits to the already-open connection. Composition
+   * verbatim per D-008 §2.
+   */
+  hydrateIdempotent(
+    key: string,
+    root: HTMLElement,
+    descriptor: ResumeDescriptor,
+  ): Promise<ViewConnection>;
   shutdown(): Promise<void>;
   /**
    * §15.9 diagnostic — dump the wasm-cm TRACE ring from the first
@@ -278,6 +311,93 @@ class WasmOSHandleImpl implements WasmOSHandle {
       continuation: req.continuation,
       instanceName: req.instanceName,
     };
+    return await this.mountView(mountReq);
+  }
+
+  async hydrate(
+    _root: HTMLElement,
+    descriptor: ResumeDescriptor,
+  ): Promise<ViewConnection> {
+    this.ensureAlive("hydrate");
+    return await this.openHydratedSession(descriptor);
+  }
+
+  async hydrateIdempotent(
+    key: string,
+    root: HTMLElement,
+    descriptor: ResumeDescriptor,
+  ): Promise<ViewConnection> {
+    this.ensureAlive("hydrateIdempotent");
+    // Route through the same sessionByKey cache as
+    // mountViewIdempotent — a page that hydrates then re-mounts under
+    // the same key MUST see the same live ViewConnection. D-005 +
+    // D-008 §2 compose exactly this way.
+    let entry = this.sessionByKey.get(key);
+    if (entry) {
+      if (entry.sweepTimer !== null) {
+        clearTimeout(entry.sweepTimer);
+        entry.sweepTimer = null;
+      }
+      entry.refcount += 1;
+      return this.wrapWithRelease(await entry.promise, key);
+    }
+    const rawPromise = this.hydrate(root, descriptor);
+    entry = { promise: rawPromise, refcount: 1, sweepTimer: null };
+    this.sessionByKey.set(key, entry);
+    rawPromise.catch(() => {
+      if (this.sessionByKey.get(key) === entry) {
+        this.sessionByKey.delete(key);
+      }
+    });
+    return this.wrapWithRelease(await rawPromise, key);
+  }
+
+  /**
+   * D-008 §2 — open a ViewConnection for a pre-rendered subtree.
+   *
+   * The mount goes through the normal `mountView` path but with
+   * `instanceName = descriptor.instanceName` so the capsule's D-006
+   * (name, scope) registry resolves it to the SAME instance the SSR
+   * pass created. No fresh instance is minted; the server-side
+   * mount already did that work.
+   *
+   * We do NOT fetch a snapshot — the DOM already has one. The patch
+   * stream picks up from `descriptor.view.version` (the runtime's
+   * gap-detection path will `resynchronize` if the capsule has
+   * advanced further; a small drift is expected).
+   */
+  private async openHydratedSession(
+    descriptor: ResumeDescriptor,
+  ): Promise<ViewConnection> {
+    if (!isResumeDescriptor(descriptor)) {
+      throw new WasmOSError(
+        "wasmos-browser: hydrate called with a malformed ResumeDescriptor " +
+          "(envelope mismatch or missing required fields)",
+      );
+    }
+    if (descriptor.capsule.kind !== "in-page") {
+      throw new WasmOSError(
+        `wasmos-browser: hydrate: capsule.kind='${descriptor.capsule.kind}' ` +
+          "is not supported in Phase 2 (Phase 3 will add the remote transport)",
+      );
+    }
+    const mountReq: MountRequest = {
+      component: descriptor.component,
+      projection: descriptor.projection,
+      parameters: descriptor.parameters.map((p) => ({
+        name: p.name,
+        value: p.value,
+      })) as ViewParameter[],
+      continuation: undefined,
+      instanceName: descriptor.instanceName,
+    };
+    // The capsule's (name, scope) registry will return the same
+    // instance the SSR pass mounted (D-006 second-attach clause).
+    // The mountView path fetches metadata on its own — the returned
+    // connection's viewId comes from that lookup. The pre-rendered
+    // DOM is already at descriptor.view.version; the returned view's
+    // version will be equal or ahead, and the patch stream picks up
+    // from wherever the guest is.
     return await this.mountView(mountReq);
   }
 
