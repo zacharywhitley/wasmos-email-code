@@ -319,9 +319,6 @@ provider before generalising:
     * Path handling is root-container only for 0.1
       (`path: list<string>` with `len == 1`); nested-container
       create/open semantics land with the change-event follow-up.
-    * `movable-list` item ids are synthetic position-derived
-      strings; a follow-up will surface Loro's native item-identity
-      instead.
     * `set` is modelled on `LoroMap` with `Null` values
       (OR-set semantics under Loro's map).
     * Awareness sub-cap is not covered — Loro has no awareness
@@ -456,3 +453,14 @@ argues against the current call.
   goes before wasmos-graph integration — that maps
   `PickFailure::explain()` into the ResolvedGraph explanation
   surface in a follow-up ADR in the wasmos repo.
+- **2026-08-05 — Loro movable-list uses native identity.** The item
+  ids surfaced by `movable-list::insert` are now hex-encoded Loro
+  `Cursor` bytes (`loro::cursor::Cursor::encode`), decoded back on
+  `delete` / `move-item` and resolved to the current index via
+  `LoroDoc::get_cursor_pos`. Replaces the interim position-derived
+  synthetic scheme, which stored per-adapter `id → last-known-index`
+  state that did not survive the natural open-mutate-drop pattern
+  and would have addressed the wrong element after a remote insert
+  even if it had. New integration test
+  `movable_list_id_survives_remote_shift` exercises the concurrent-
+  shift case that the synthetic scheme failed on.
