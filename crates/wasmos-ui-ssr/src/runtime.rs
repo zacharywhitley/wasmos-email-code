@@ -23,6 +23,7 @@ use wasmos_ui_runtime_core::{
 };
 
 use crate::render::{render_once, RenderedView, RetainPolicy};
+use crate::warm_pool::WarmPool;
 
 /// Top-level SSR runtime handle. Cloneable — internally an `Arc`.
 #[derive(Clone)]
@@ -37,6 +38,10 @@ struct SsrRuntimeInner {
     resolver: SharedResolver,
     capability: SharedChecker,
     default_retain: RetainPolicy,
+    /// Warm-pool of parked view-sessions. Populated when a caller
+    /// asks for `RetainPolicy::HoldWarm`; consulted on subsequent
+    /// renders for the same `(component, instance_name)`.
+    warm_pool: Arc<WarmPool>,
 }
 
 impl SsrRuntime {
@@ -77,15 +82,50 @@ impl SsrRuntime {
             req,
             grant,
             self.inner.default_retain,
+            Some(self.inner.warm_pool.clone()),
         )
         .await
     }
 
-    /// Shut down. Currently a no-op — the SSR runtime holds no long-
-    /// lived tasks; keeping the signature `async Result` preserves
-    /// forward compatibility with a future warm-pool teardown path.
+    /// Render one mount request with an explicit `RetainPolicy`
+    /// override, ignoring the runtime's default. Useful when a
+    /// caller wants HoldWarm for one specific request but doesn't
+    /// want to change the runtime-wide default.
+    pub async fn render_with_retain(
+        &self,
+        req: MountRequest,
+        retain: RetainPolicy,
+    ) -> Result<RenderedView, RuntimeError> {
+        let grant = self
+            .inner
+            .capability
+            .check_mount(&req)
+            .map_err(|denial| RuntimeError::View(ViewError::AuthorityDenied(denial.0)))?;
+        let ident = req.component.clone();
+        let component: Arc<Component> = self
+            .inner
+            .components
+            .get_or_compile(&self.inner.engine, &self.inner.resolver, &ident)
+            .await?;
+        render_once(
+            self.inner.engine.clone(),
+            self.inner.linker.clone(),
+            component,
+            req,
+            grant,
+            retain,
+            Some(self.inner.warm_pool.clone()),
+        )
+        .await
+    }
+
+    /// Shut down. Drops every warm-pool entry — each pooled actor
+    /// sees its request channel close, calls guest `detach()`, and
+    /// exits. Returns once the pool is empty; individual actor
+    /// task exits are best-effort and observed via tracing.
     #[allow(clippy::unused_async)]
     pub async fn shutdown(&self) -> Result<(), ShutdownError> {
+        self.inner.warm_pool.clear();
         Ok(())
     }
 
@@ -94,6 +134,21 @@ impl SsrRuntime {
     #[must_use]
     pub fn component_cache(&self) -> ComponentCache {
         self.inner.components.clone()
+    }
+
+    /// Snapshot the warm-pool's running `(hits, misses)` counters.
+    /// Increments on every warm-pool lookup done by `render`; useful
+    /// for tests and operational dashboards that want to confirm the
+    /// HoldWarm path is doing its job.
+    #[must_use]
+    pub fn warm_pool_counters(&self) -> (u64, u64) {
+        self.inner.warm_pool.counters()
+    }
+
+    /// Current number of entries parked in the warm-pool.
+    #[must_use]
+    pub fn warm_pool_len(&self) -> usize {
+        self.inner.warm_pool.len()
     }
 }
 
@@ -153,6 +208,7 @@ impl SsrRuntimeBuilder {
                 resolver,
                 capability,
                 default_retain: self.retain.unwrap_or_default(),
+                warm_pool: Arc::new(WarmPool::new()),
             }),
         })
     }

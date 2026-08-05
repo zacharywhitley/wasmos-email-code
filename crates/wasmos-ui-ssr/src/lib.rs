@@ -52,6 +52,7 @@ pub mod html;
 pub mod protocol;
 mod render;
 mod runtime;
+mod warm_pool;
 
 pub use descriptor::{CapsuleAddress, NodeIdEntry, NodeKind, ResumeDescriptor, ViewDescriptor};
 pub use render::{RenderedView, RetainPolicy};

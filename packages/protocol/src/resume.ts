@@ -141,3 +141,124 @@ export function readResumeDescriptorFromDocument(
         return null;
     }
 }
+
+// ---------------------------------------------------------------------
+// Snapshot canonicalization + SHA-256 hash.
+//
+// Mirrors `crates/wasmos-ui-ssr/src/descriptor.rs::canonicalize_snapshot`
+// / `snapshot_hash`. The canonical form is a JSON string with fixed
+// key order — the Rust side uses `serde_json` on a proxy struct whose
+// field declaration order is [view, version, tree] for the outer
+// snapshot, [root, nodes] for the subtree, [kind, id, namespace, tag,
+// attributes, children] for element nodes, and [kind, id, value] for
+// text nodes. Reproducing that order here byte-for-byte is what
+// makes the hydrator's opt-in verify work.
+//
+// A field-order or field-set change is a wire-breaking change; bump
+// the envelope tag if you touch this.
+// ---------------------------------------------------------------------
+
+/// Lightweight local mirror of the WIT `ViewSnapshot` shape. Kept
+/// separate from the generated bindings so this module doesn't have
+/// to import them (they live in `./generated`, which isn't part of
+/// this file's dependency graph).
+interface CanonicalizableSnapshot {
+    view: string;
+    version: bigint | string | number;
+    tree: {
+        root: string;
+        nodes: readonly CanonicalizableNode[];
+    };
+}
+
+type CanonicalizableNode =
+    | {
+          tag: "element";
+          val: {
+              id: string;
+              namespace: string | undefined;
+              tag: string;
+              attributes: readonly { name: string; value: string }[];
+              children: readonly string[];
+          };
+      }
+    | {
+          tag: "text";
+          val: { id: string; value: string };
+      };
+
+/// Produce the canonical JSON string for `snapshot`. Consumers who
+/// want to compute the hash themselves (with a non-SubtleCrypto
+/// implementation) should reach for this + their own SHA-256.
+export function canonicalizeSnapshot(
+    snapshot: CanonicalizableSnapshot,
+): string {
+    const canonicalNodes = snapshot.tree.nodes.map(canonicalizeNode);
+    // Object literals in modern JS engines preserve insertion order,
+    // which is what makes `JSON.stringify` produce a deterministic key
+    // ordering here. Do NOT reorder the keys below without also
+    // updating the Rust side.
+    const canonical = {
+        view: snapshot.view,
+        version: String(snapshot.version),
+        tree: {
+            root: snapshot.tree.root,
+            nodes: canonicalNodes,
+        },
+    };
+    return JSON.stringify(canonical);
+}
+
+function canonicalizeNode(node: CanonicalizableNode): object {
+    if (node.tag === "text") {
+        return {
+            kind: "text",
+            id: node.val.id,
+            value: node.val.value,
+        };
+    }
+    const el = node.val;
+    return {
+        kind: "element",
+        id: el.id,
+        namespace: el.namespace ?? null,
+        tag: el.tag,
+        attributes: el.attributes.map((a) => ({
+            name: a.name,
+            value: a.value,
+        })),
+        children: [...el.children],
+    };
+}
+
+/// SHA-256 of `canonicalizeSnapshot(snapshot)`, hex-encoded to match
+/// the Rust side's `snapshot_hash` output. Uses
+/// `crypto.subtle.digest`, which is available in all evergreen
+/// browsers and Node ≥ 15. Rejects if SubtleCrypto is unavailable.
+export async function hashSnapshot(
+    snapshot: CanonicalizableSnapshot,
+): Promise<string> {
+    const canonical = canonicalizeSnapshot(snapshot);
+    const cryptoObj: Crypto | undefined =
+        typeof globalThis !== "undefined" && "crypto" in globalThis
+            ? (globalThis as { crypto?: Crypto }).crypto
+            : undefined;
+    if (!cryptoObj || !cryptoObj.subtle) {
+        throw new Error(
+            "@wasmos/protocol: hashSnapshot requires SubtleCrypto (crypto.subtle.digest)",
+        );
+    }
+    const bytes = new TextEncoder().encode(canonical);
+    const digest = await cryptoObj.subtle.digest("SHA-256", bytes);
+    return bufferToHex(digest);
+}
+
+function bufferToHex(buf: ArrayBuffer): string {
+    const view = new Uint8Array(buf);
+    let out = "";
+    for (let i = 0; i < view.length; i++) {
+        const byte = view[i] as number;
+        out += byte.toString(16).padStart(2, "0");
+    }
+    return out;
+}

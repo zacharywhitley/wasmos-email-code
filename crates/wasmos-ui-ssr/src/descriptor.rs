@@ -7,9 +7,23 @@
 //! schema version is `wasmos-ssr/1`; the hydrator refuses unknown
 //! majors.
 //!
+//! ## Snapshot hash
+//!
+//! `snapshot_hash` carries a SHA-256 digest of a canonicalized JSON
+//! serialization of the `ViewSnapshot` the server rendered from. The
+//! canonical form uses a fixed field order (mirrored by the TS-side
+//! canonicalizer in `@wasmos/protocol`) so the browser can verify
+//! the hash by re-computing it over a fresh `snapshot()` when the
+//! consumer opts into divergence detection. Default is off — a
+//! divergence check requires the very snapshot round-trip hydrate
+//! exists to skip, so it's dev-mode-only.
+//!
 //! [d-008]: ../../docs/decisions.md#d-008
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use wasmos_ui_runtime_core::{Attribute, ElementNode, TextNode, ViewNode, ViewSnapshot};
 
 /// Envelope schema version. Bump on any backward-incompatible field
 /// change. The hydrator refuses unknown majors — see
@@ -134,9 +148,206 @@ impl ResumeDescriptor {
     }
 }
 
+// ---------------------------------------------------------------------
+// Snapshot hash — canonical JSON serialization of a `ViewSnapshot`,
+// SHA-256 hashed and hex-encoded for the `snapshot_hash` field.
+//
+// The canonical form uses `serde_json` with fixed struct field order.
+// The TS-side canonicalizer must construct JSON with the same key
+// order (see `packages/protocol/src/resume.ts::canonicalizeSnapshot`).
+// A field-order or field-set change is a wire-breaking change and
+// requires bumping the envelope tag.
+// ---------------------------------------------------------------------
+
+/// Canonical proxy for `ViewSnapshot`. Serialized JSON is the pre-image
+/// of the SHA-256 that populates `ResumeDescriptor.snapshot_hash`.
+#[derive(Serialize)]
+struct CanonicalSnapshot<'a> {
+    view: &'a str,
+    /// u64 as decimal string — matches the wire representation the TS
+    /// side sees (JSON numbers can't safely carry u64).
+    version: String,
+    tree: CanonicalSubtree<'a>,
+}
+
+#[derive(Serialize)]
+struct CanonicalSubtree<'a> {
+    root: &'a str,
+    nodes: Vec<CanonicalNode<'a>>,
+}
+
+/// Node variants. The `kind` tag is `"element" | "text"` to match the
+/// `NodeIdEntry.kind` wire shape.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum CanonicalNode<'a> {
+    Element {
+        id: &'a str,
+        namespace: Option<&'a str>,
+        tag: &'a str,
+        attributes: Vec<CanonicalAttr<'a>>,
+        children: Vec<&'a str>,
+    },
+    Text {
+        id: &'a str,
+        value: &'a str,
+    },
+}
+
+#[derive(Serialize)]
+struct CanonicalAttr<'a> {
+    name: &'a str,
+    value: &'a str,
+}
+
+fn canonical_node<'a>(node: &'a ViewNode) -> CanonicalNode<'a> {
+    match node {
+        ViewNode::Element(ElementNode {
+            id,
+            namespace,
+            tag,
+            attributes,
+            children,
+        }) => CanonicalNode::Element {
+            id: id.as_str(),
+            namespace: namespace.as_deref(),
+            tag: tag.as_str(),
+            attributes: attributes
+                .iter()
+                .map(|Attribute { name, value }| CanonicalAttr {
+                    name: name.as_str(),
+                    value: value.as_str(),
+                })
+                .collect(),
+            children: children.iter().map(String::as_str).collect(),
+        },
+        ViewNode::Text(TextNode { id, value }) => CanonicalNode::Text {
+            id: id.as_str(),
+            value: value.as_str(),
+        },
+    }
+}
+
+/// Serialize `snapshot` to its canonical JSON representation. Public
+/// so consumers can drive the same hash pipeline for their own
+/// divergence detection.
+#[must_use]
+pub fn canonicalize_snapshot(snapshot: &ViewSnapshot) -> String {
+    let canonical = CanonicalSnapshot {
+        view: snapshot.view.as_str(),
+        version: snapshot.version.to_string(),
+        tree: CanonicalSubtree {
+            root: snapshot.tree.root.as_str(),
+            nodes: snapshot.tree.nodes.iter().map(canonical_node).collect(),
+        },
+    };
+    serde_json::to_string(&canonical).expect("canonical snapshot serializes")
+}
+
+/// SHA-256 hash of `canonicalize_snapshot(snapshot)`, hex-encoded.
+/// This is the value stamped into `ResumeDescriptor.snapshot_hash`.
+#[must_use]
+pub fn snapshot_hash(snapshot: &ViewSnapshot) -> String {
+    let canonical = canonicalize_snapshot(snapshot);
+    let digest = Sha256::digest(canonical.as_bytes());
+    hex::encode(digest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wasmos_ui_runtime_core::Subtree;
+
+    fn sample_snapshot() -> ViewSnapshot {
+        ViewSnapshot {
+            view: "v-1".to_string(),
+            version: 7,
+            tree: Subtree {
+                root: "r".to_string(),
+                nodes: vec![
+                    ViewNode::Element(ElementNode {
+                        id: "r".to_string(),
+                        namespace: None,
+                        tag: "div".to_string(),
+                        attributes: vec![Attribute {
+                            name: "class".to_string(),
+                            value: "root".to_string(),
+                        }],
+                        children: vec!["t".to_string()],
+                    }),
+                    ViewNode::Text(TextNode {
+                        id: "t".to_string(),
+                        value: "hi".to_string(),
+                    }),
+                ],
+            },
+        }
+    }
+
+    #[test]
+    fn snapshot_hash_is_stable_across_calls() {
+        let s = sample_snapshot();
+        let h1 = snapshot_hash(&s);
+        let h2 = snapshot_hash(&s);
+        assert_eq!(h1, h2, "same snapshot must produce identical hash");
+        // Hex-encoded SHA-256 is 64 chars.
+        assert_eq!(h1.len(), 64, "SHA-256 hex is 64 chars, got: {h1}");
+        assert!(
+            h1.chars().all(|c| c.is_ascii_hexdigit()),
+            "hash must be lowercase hex, got: {h1}",
+        );
+    }
+
+    #[test]
+    fn snapshot_hash_differs_on_mutation() {
+        let s = sample_snapshot();
+        let base = snapshot_hash(&s);
+
+        // Mutation 1: version bump.
+        let mut m1 = sample_snapshot();
+        m1.version = 8;
+        assert_ne!(base, snapshot_hash(&m1), "version bump must change hash");
+
+        // Mutation 2: text-node value change.
+        let mut m2 = sample_snapshot();
+        if let ViewNode::Text(t) = &mut m2.tree.nodes[1] {
+            t.value = "bye".to_string();
+        }
+        assert_ne!(base, snapshot_hash(&m2), "text change must change hash");
+
+        // Mutation 3: attribute change.
+        let mut m3 = sample_snapshot();
+        if let ViewNode::Element(e) = &mut m3.tree.nodes[0] {
+            e.attributes[0].value = "other".to_string();
+        }
+        assert_ne!(base, snapshot_hash(&m3), "attribute change must change hash");
+
+        // Mutation 4: added attribute.
+        let mut m4 = sample_snapshot();
+        if let ViewNode::Element(e) = &mut m4.tree.nodes[0] {
+            e.attributes.push(Attribute {
+                name: "id".to_string(),
+                value: "x".to_string(),
+            });
+        }
+        assert_ne!(base, snapshot_hash(&m4), "added attribute must change hash");
+    }
+
+    #[test]
+    fn canonical_json_is_deterministic_key_order() {
+        // A brittle-but-load-bearing assertion: the canonical JSON's
+        // top-level key order is view, version, tree. The TS-side
+        // canonicalizer must produce the same string byte-for-byte.
+        let s = sample_snapshot();
+        let json = canonicalize_snapshot(&s);
+        let view_pos = json.find("\"view\"").expect("has view");
+        let version_pos = json.find("\"version\"").expect("has version");
+        let tree_pos = json.find("\"tree\"").expect("has tree");
+        assert!(
+            view_pos < version_pos && version_pos < tree_pos,
+            "expected view < version < tree in {json}",
+        );
+    }
 
     #[test]
     fn round_trip_json() {

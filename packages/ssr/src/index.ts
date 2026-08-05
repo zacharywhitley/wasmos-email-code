@@ -33,6 +33,10 @@ export type {
     RenderCliResult,
     RenderCliOkResult,
     RenderCliErrResult,
+    RenderCliChunkResult,
+    RenderCliDescriptorResult,
+    RenderCliStreamFrame,
+    RenderToStreamResult,
     SupervisorOptions,
 } from "./supervisor.js";
 export { SsrSupervisor } from "./supervisor.js";
