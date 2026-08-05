@@ -1,16 +1,14 @@
-//! Error types exposed by `wasmos-ui-runtime`.
+//! Error types shared across `wasmos-ui-runtime` and `wasmos-ui-ssr`.
 //!
-//! `RuntimeError` bubbles to the caller of `UiRuntime::mount` /
-//! `MountedSession::command`. Anything that the browser adapter would want
-//! to observe as a typed `view-error` is stashed in the `view_error`
-//! variant; everything else (channel closures, wasmtime traps that we
-//! can't sensibly narrow) surfaces as `internal`.
+//! `RuntimeError` is the "one error to rule them all" per D-008 §3 —
+//! callers get one type across mount, render, and hydrate.
 
 use thiserror::Error;
 
 use crate::bindings::exports::wasmos::ui::reactive_view::ViewError;
 
-/// Error returned from `UiRuntime::mount` / `MountedSession::*`.
+/// Error returned from `UiRuntime::mount` / `SsrRuntime::render` /
+/// `MountedSession::*`.
 #[derive(Debug, Error)]
 pub enum RuntimeError {
     /// The guest returned (or the runtime synthesized) a typed
@@ -27,7 +25,8 @@ pub enum RuntimeError {
 }
 
 impl RuntimeError {
-    pub(crate) fn internal(msg: impl Into<String>) -> Self {
+    #[must_use]
+    pub fn internal(msg: impl Into<String>) -> Self {
         Self::Internal(msg.into())
     }
 
@@ -71,16 +70,16 @@ impl DenialReason {
     }
 }
 
-/// Error returned when the builder can't produce a `UiRuntime`.
+/// Error returned when a runtime builder can't produce its handle.
 #[derive(Debug, Error)]
 pub enum BuildError {
     #[error("wasmtime engine could not be constructed: {0}")]
     Engine(String),
 }
 
-/// Error returned by `UiRuntime::shutdown`. Currently infallible; kept
-/// as a distinct type so shutdown can grow richer failure modes without
-/// churning the signature.
+/// Error returned by `UiRuntime::shutdown` / `SsrRuntime::shutdown`.
+/// Currently infallible; kept as a distinct type so shutdown can grow
+/// richer failure modes without churning the signature.
 #[derive(Debug, Error)]
 pub enum ShutdownError {
     #[error("shutdown error: {0}")]

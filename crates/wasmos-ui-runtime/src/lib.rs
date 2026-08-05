@@ -6,17 +6,27 @@
 //!
 //! ## Model
 //!
-//! - One shared `wasmtime::Engine` per `UiRuntime`.
+//! - One shared `wasmtime::Engine` per `UiRuntime` (via
+//!   `wasmos-ui-runtime-core`'s `EngineBuilder`).
 //! - One `wasmtime::Store<HostState>` per mounted view session, driven
 //!   by a dedicated tokio task that stays inside a single
 //!   `store.run_concurrent(...)` closure for the session's lifetime so
 //!   the guest's `spawn_local` writer pump can keep making progress.
-//! - Compiled components cached in a `moka::future::Cache` keyed by
-//!   canonical ident, indefinite TTL.
-//! - Policy injected via three traits: [`ComponentResolver`],
-//!   [`CapabilityChecker`], [`AuditSink`]. Sensible defaults ship
+//! - Compiled components cached in a `wasmos_ui_runtime_core::ComponentCache`,
+//!   shared with any co-hosted `wasmos-ui-ssr` render actor.
+//! - Policy injected via three traits: `ComponentResolver`,
+//!   `CapabilityChecker`, [`AuditSink`]. Sensible defaults ship
 //!   for each so a Phase 1 demo can call `UiRuntime::builder().build()`
 //!   without configuration.
+//!
+//! ## D-008 extraction (Phase 2)
+//!
+//! Per D-008 §3, the engine + linker + resolver + component-cache
+//! bootstrap moved to [`wasmos-ui-runtime-core`]. This crate re-exports
+//! its public surface verbatim so consumers of `wasmos-ui-runtime`
+//! don't have to change any imports. New code that touches only the
+//! substrate (SSR render actor, future Phase-3 capsule host) depends
+//! on `wasmos-ui-runtime-core` directly.
 //!
 //! ## Phase 1 scope
 //!
@@ -28,11 +38,6 @@
 //! descriptor is unknown, which surfaces to callers as
 //! [`ViewError::InvalidContinuation`]). Phase 4 will add wasmos-continuity
 //! integration to sign descriptors before they cross the wire.
-//!
-//! No remote transport — the runtime is in-process and `MountedSession`
-//! is the caller surface. No capability rebinding on migration. No
-//! live-query integration. No patch coalescing. Mount-time capability
-//! check only; per-projection permissions are Phase 3+.
 
 #![warn(clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]
@@ -40,35 +45,26 @@
 #![allow(clippy::missing_errors_doc)]
 #![allow(clippy::missing_panics_doc)]
 
-use crate::capability::CapabilityGrant;
-
-pub(crate) mod bindings {
-    wasmtime::component::bindgen!({
-        path: "../../wit",
-        world: "browser-ui",
-        exports: { default: async },
-        imports: { default: async },
-    });
-}
-
 mod audit;
-mod capability;
-mod error;
-mod resolver;
 mod runtime;
 mod session;
 
 pub use audit::{AuditEvent, AuditSink, DetachReason, NullSink, SharedSink, TracingSink};
-pub use capability::{AllowAll, CapabilityChecker, CapabilityGrant as Grant, SharedChecker};
-pub use error::{BuildError, DenialReason, ResolveError, RuntimeError, ShutdownError};
-pub use resolver::{ComponentResolver, FilesystemResolver, SharedResolver};
 pub use runtime::{MountedSession, UiRuntime, UiRuntimeBuilder};
 
+// Re-export the shared substrate so downstream consumers keep a
+// single import path. `wasmos-ui-runtime-core` is a Phase-2 extract
+// per D-008 §3; before the extract these types lived here.
+pub use wasmos_ui_runtime_core::{
+    AllowAll, BuildError, CapabilityChecker, CapabilityGrant as Grant, ComponentResolver,
+    DenialReason, FilesystemResolver, HostState, ResolveError, RuntimeError, SharedChecker,
+    SharedResolver, ShutdownError,
+};
+
 // Re-export WIT types so consumers don't reach into the `bindings`
-// module. These are the wire shapes for the reactive view protocol.
-// Types live under `exports::wasmos::ui::reactive_view` because the
-// world only exports the interface (no import).
-pub use bindings::exports::wasmos::ui::reactive_view::{
+// module. These live under `wasmos_ui_runtime_core::bindings::…`; the
+// re-export here preserves the pre-extract import path.
+pub use wasmos_ui_runtime_core::{
     Attribute, CommandAcceptedResult, CommandRejectedResult, CommandResult, ElementNode,
     LeafValue, MountRequest, PatchGapInfo, PatchOperation, PatchSet, PayloadField,
     PropertyValue, RemoveAttributeOp, RemoveClassTokenOp, RemoveNodeOp, ReplaceNodeOp,
@@ -77,22 +73,3 @@ pub use bindings::exports::wasmos::ui::reactive_view::{
     ViewSnapshot, InsertBeforeOp, AppendChildOp, MoveNodeOp,
 };
 
-/// Per-`Store` host state.
-///
-/// Because the wasmos:ui/types import interface has no functions, the
-/// host state is (currently) just the capability grant we carry along
-/// for audit and diagnostics. Phase 3+ will add resource tables here
-/// for any host-owned resource types the WIT surface eventually gains.
-pub struct HostState {
-    #[allow(dead_code)]
-    grant: CapabilityGrant,
-}
-
-impl HostState {
-    pub(crate) fn new(grant: CapabilityGrant) -> Self {
-        Self { grant }
-    }
-}
-
-// The `browser-ui` world only exports `wasmos:ui/reactive-view`; it
-// declares no imports, so no `Host` trait needs implementing.
