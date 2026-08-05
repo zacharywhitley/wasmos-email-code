@@ -39,17 +39,37 @@ export const URL_ATTRS: ReadonlySet<string> = new Set([
   "xlink:href",
 ]);
 
-/// Property names permitted on `set-property`. Every entry corresponds
-/// to a DOM property whose live state does not reflect as an attribute
-/// — form-control values are the load-bearing case. Unknown properties
-/// warn+skip at apply time (see apply.ts::applySetProperty).
-export const ALLOWED_PROPERTIES: ReadonlySet<string> = new Set([
-  "value",
-  "checked",
-  "selectedIndex",
-  "disabled",
-  "hidden",
-]);
+/// Expected JS type for each allow-listed DOM property. Every entry
+/// corresponds to a DOM property whose live state does not reflect as
+/// an attribute — form-control values are the load-bearing case. The
+/// type discriminant lets `coercePropertyValue` refuse a
+/// wire-side value that would poison the DOM setter (e.g. a `bigint`
+/// landing on `.selectedIndex`, which the DOM refuses to coerce to a
+/// `Number`). Unknown properties warn+skip at apply time (see
+/// apply.ts::applySetProperty).
+export type AllowedPropertyType = "string" | "boolean" | "number";
+
+export const ALLOWED_PROPERTIES: ReadonlyMap<string, AllowedPropertyType> =
+  new Map<string, AllowedPropertyType>([
+    // String-typed form-control values. Even numeric inputs
+    // (`<input type=number>`) expose `.value` as a string; the guest
+    // is expected to send its own textual rendering.
+    ["value", "string"],
+    // Boolean-typed reflected DOM properties.
+    ["checked", "boolean"],
+    ["selected", "boolean"],
+    ["disabled", "boolean"],
+    ["hidden", "boolean"],
+    // Numeric-typed DOM properties. These are the ones that poison
+    // the patcher if a wire-side `bigint` reaches the setter, because
+    // the DOM refuses the implicit BigInt→Number conversion.
+    ["selectedIndex", "number"],
+    ["scrollTop", "number"],
+    ["scrollLeft", "number"],
+    ["tabIndex", "number"],
+    ["rowSpan", "number"],
+    ["colSpan", "number"],
+  ]);
 
 /// State markers the patcher will toggle on the mounted root via
 /// `set-state-marker`. Unknown markers warn+skip; new markers require a
@@ -245,24 +265,85 @@ export function nodeIdOf(node: ViewNode): NodeId {
   return node.tag === "element" ? node.val.id : node.val.id;
 }
 
+/// Outcome of coercing a wire-side `PropertyValue` to a JS primitive
+/// safe for DOM setter assignment. `err` messages are surfaced by the
+/// apply layer through the audit `warning` channel so guests get
+/// legible feedback when they emit a mistyped or out-of-range value.
+export type PropertyCoercion =
+  | { ok: true; value: string | boolean | number | null }
+  | { ok: false; message: string };
+
 /// Coerce a `PropertyValue` variant to a JS primitive suitable for
-/// element property assignment. `bytes` is intentionally NOT part of
-/// `PropertyValue` in the WIT (the variant is scalars-only), so no
-/// runtime check needed for that.
+/// element property assignment against a KNOWN property in
+/// `ALLOWED_PROPERTIES`. Enforces:
+///
+///   * Unknown property → err (caller warn+skips).
+///   * Numeric properties (e.g. `selectedIndex`, `scrollTop`) accept
+///     wire-side `integer` (bigint) or `number` (f64) and produce a
+///     JS `Number`. BigInts outside the safe-integer range err out —
+///     silently truncating would poison the setter without warning.
+///   * Boolean properties accept only wire-side `boolean`; string
+///     properties accept only `text`. Everything else errs.
+///   * `null-value` unsets any property regardless of its declared
+///     type; the DOM setter accepts `null` for all three.
+///
+/// `bytes` is intentionally NOT part of `PropertyValue` in the WIT
+/// (the variant is scalars-only), so no runtime check needed for
+/// that.
 export function coercePropertyValue(
+  property: string,
   v: import("@wasmos/protocol").PropertyValue,
-): string | boolean | number | bigint | null {
-  switch (v.tag) {
-    case "null-value":
-      return null;
+): PropertyCoercion {
+  const expected = ALLOWED_PROPERTIES.get(property);
+  if (expected === undefined) {
+    return {
+      ok: false,
+      message: `set-property: '${property}' is not in the allow-list; skipping`,
+    };
+  }
+  if (v.tag === "null-value") {
+    return { ok: true, value: null };
+  }
+  switch (expected) {
+    case "string":
+      if (v.tag !== "text") {
+        return {
+          ok: false,
+          message: `set-property: '${property}' expects a string value; got ${v.tag}`,
+        };
+      }
+      return { ok: true, value: v.val };
     case "boolean":
-      return v.val;
-    case "integer":
-      return v.val;
+      if (v.tag !== "boolean") {
+        return {
+          ok: false,
+          message: `set-property: '${property}' expects a boolean value; got ${v.tag}`,
+        };
+      }
+      return { ok: true, value: v.val };
     case "number":
-      return v.val;
-    case "text":
-      return v.val;
+      if (v.tag === "number") {
+        return { ok: true, value: v.val };
+      }
+      if (v.tag === "integer") {
+        // BigInt→Number without a bounds check silently loses
+        // precision past 2^53 — refuse instead so the guest sees a
+        // legible reject rather than a wrong DOM value.
+        if (
+          v.val > BigInt(Number.MAX_SAFE_INTEGER) ||
+          v.val < BigInt(Number.MIN_SAFE_INTEGER)
+        ) {
+          return {
+            ok: false,
+            message: `set-property: '${property}' integer ${v.val} is outside Number.MAX_SAFE_INTEGER; refusing to lose precision`,
+          };
+        }
+        return { ok: true, value: Number(v.val) };
+      }
+      return {
+        ok: false,
+        message: `set-property: '${property}' expects a numeric value; got ${v.tag}`,
+      };
   }
 }
 
