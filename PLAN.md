@@ -375,3 +375,90 @@ All resolved. Each links to the section it constrains.
 
 Rough size estimate for Phase 1: ~2500 lines Rust, ~1500 lines TS, ~200
 lines example + tests. Roughly a week of implementation if the plan holds.
+
+## 14. Deferred follow-through
+
+Tracked follow-through items that don't fit §11's "already-scaffolded seam"
+frame but must not be lost. Each entry names the concrete code paths that
+have to change and, where applicable, the decision clause it closes.
+
+### 14.1 Move capsule state out-of-tab (closes D-006 cross-tab clause properly)
+
+The multi-tab demo currently keeps two independent tab-local capsules in
+lockstep via a demo-only SSE relay. This is a Phase-1 stand-in: D-006 says
+`("counter-1", user-scope)` MUST resolve to the *same* capsule-side
+instance regardless of tab. Today's story satisfies the observable
+semantics through determinism (the counter's reducer is pure over
+`(current_value, command_payload)`, so replayed commands produce
+identical state transitions in each tab) but not the actual identity —
+each tab has its own capsule.
+
+The real fix is architectural: the capsule lives in an out-of-tab home
+(SharedWorker, a service worker, or a full Continuity-backed capsule host),
+and both tabs talk to it via `@wasmos/sdk` over the appropriate wire
+(MessagePort for SharedWorker, HTTP+SSE / WebTransport for a
+Continuity-backed capsule). At that point the bridge and its relay both
+disappear.
+
+Concrete code that goes away when the capsule moves out-of-tab:
+
+- `packages/sdk/src/cross-tab.ts` — `bridgeSessionAcrossTabs()` and the
+  associated JSON transport (see the file's header comment for the full
+  rationale, and D-006's cross-tab clause for the semantics it's
+  standing in for).
+- `examples/counter-multi-tab/vite.config.mjs` — the `crossTabRelay()`
+  Vite middleware, its `/_wasmos/cross-tab` endpoint, and the
+  `/_wasmos/cross-tab-stats` diagnostic. All demo-only infrastructure.
+
+Prerequisites (rough order):
+- Extract a `CapsuleTransport` abstraction inside `@wasmos/sdk` so `boot()`
+  can accept `{ capsule: "in-page" | "shared-worker" | { url } }` uniformly.
+- Ship a SharedWorker capsule host that speaks the same runtime-guest
+  protocol the in-page boot uses today, so no guest component code changes.
+- Move the D-006 instance registry (today in the counter's `thread_local!
+  REGISTRY`) into whatever host owns the capsule.
+
+Until then: the SSE relay is the stand-in, and every reference to the
+Phase-1 caveat should point at this entry.
+
+### 14.2 Phase-3 mount-time capability policy layer
+
+`crates/wasmos-ui-runtime/src/capability.rs` documents a Phase-3 policy
+layer only in code comments (`AllowAll` is the default; the module doc
+notes `Phase 3+ will inspect component identity, parameter values, and
+continuation descriptors before granting`). Surface it here so the
+follow-through is discoverable without grepping the crate.
+
+Scope of the Phase-3 `CapabilityChecker`:
+
+- **Component identity gating** — reject `MountRequest`s for components
+  outside the caller's grant. Requires a trusted component identifier
+  scheme (content-addressed hash + optional signature envelope).
+- **Parameter-value inspection** — enforce per-projection scope on mount
+  parameters (e.g. "this session may only mount `("counter-*", user=42)`,
+  never another user's scope").
+- **Continuation-descriptor validation** — audience/expiry/scope checks
+  when Phase 4's continuation descriptors start riding on
+  `mount-request.continuation`. `wasmos-continuity` owns descriptor
+  issuance/verification; the checker consumes the verified claims.
+- **Grant enrichment** — `CapabilityGrant` today carries only a display
+  id; Phase 3 bundles audience, expiry, and per-projection scope so
+  audit records and downstream command dispatch can consult it without
+  re-running the check.
+
+Concrete code paths that grow:
+
+- `crates/wasmos-ui-runtime/src/capability.rs` — `CapabilityChecker`
+  trait gets richer inputs (component descriptor, verified continuation
+  claims); `CapabilityGrant` grows the fields listed above; `AllowAll`
+  stays as a test-only implementation.
+- `crates/wasmos-ui-runtime/src/runtime.rs` — mount path threads the
+  enriched grant into the session record; command dispatch consults it.
+- `crates/wasmos-ui-runtime/src/session.rs` — audit-only nicety (see the
+  existing `Phase 2 can thread` note) becomes load-bearing once grants
+  are non-trivial.
+
+Not in scope for this entry: FeatureCreature-driven capability rebinding
+(Phase 4/5) and FortuneCookie signing (Phase 4 continuation-descriptor
+security). Those get their own entries when their preconditions land.
+

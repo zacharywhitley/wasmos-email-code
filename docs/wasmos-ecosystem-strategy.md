@@ -87,7 +87,9 @@ This keeps application architecture separate from runtime architecture.
 
 ## Adoption Strategy
 
-### Phase 1 — Runtime SDK
+The three adoption **layers** below describe how consumers grow into the platform. "Layer" is deliberate: it disambiguates the ecosystem-strategy stages from PLAN.md's six delivery **phases** (spec §20) and from `docs/vela-strategy.md`'s Vela product roadmap phases. Recent commit messages (`ecosystem-strategy Layer 2 …`) already use the Layer nomenclature.
+
+### Layer 1 — Runtime SDK
 
 Provide JavaScript libraries for existing frameworks.
 
@@ -113,7 +115,7 @@ They simply call APIs.
 
 ---
 
-### Phase 2 — Framework Integrations
+### Layer 2 — Framework Integrations
 
 Build lightweight adapters for major ecosystems.
 
@@ -148,9 +150,15 @@ const db = useDatabase();
 
 The goal is to make WasmOS feel like a natural extension of each framework rather than a competing replacement.
 
+#### Not shipped: contested-fit adapters
+
+Not every framework earns a first-party adapter. Frameworks whose declarative binders own the same DOM subtree `@wasmos/dom-patcher` owns land in Tier 2 of [D-007](./decisions.md#d-007--framework-adapter-fit-tiers-clean--contested--shim) and get **no adapter** — every integration path there requires ceding an ergonomic that consumers picked the framework for. The substrate stays available via `@wasmos/sdk` for consumers who want to hand-roll an integration.
+
+Concrete write-off: **Datastar** shipped as a Tier-2 adapter in `eea37b8`, was evaluated against the fit-tier audit, and was removed in `8d4f309` (`feat(datastar)!: remove Datastar adapter — contested-fit is not shipped`). See D-007's Tier 2 clause for the audit and the "closed alternatives" for why "ship with a documented workaround" was rejected.
+
 ---
 
-### Phase 3 — Native Vela Experience
+### Layer 3 — Native Vela Experience
 
 Once developers become familiar with WasmOS, offer Vela as the framework that exposes the complete platform.
 
