@@ -1,0 +1,12 @@
+{
+  "name": "nanos-boot-smoke",
+  "control-plane": {
+    "digest": "blake3:397d725b57f0ddb9e3fa6636c9548e55ead24b9b19a826f1a7f481166fc94ddd"
+  },
+  "controller": {
+    "digest": "blake3:0a2aa99a4857d717a7e3f09eccba7578738933009453ccc9dc1eabb0af8667fb"
+  },
+  "target": {
+    "digest": "blake3:91d7a48a494f1fdf62fef758f63af4214221da202ed54ae51243563cbc80e3c3"
+  }
+}

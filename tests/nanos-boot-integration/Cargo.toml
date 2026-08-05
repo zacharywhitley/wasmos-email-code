@@ -1,0 +1,51 @@
+# Isolated workspace root — the Nanos boot integration harness lives
+# outside the top-level workspace on purpose. See `../../Cargo.toml`'s
+# `exclude` list for the sibling isolations (`wasm-cm-parse-suite`,
+# `e2e-wasm32/host`, `wasmos-chronos-admin-client`, ...) that follow
+# the same pattern.
+#
+# Why isolate: this suite has no source deps on the workspace at all —
+# it drives a *built* `wasmos-nanos-node` ELF through a real QEMU boot.
+# Keeping its dev-deps (tempfile, wait-timeout, which, serde_json,
+# anyhow) out of the workspace resolution graph keeps `cargo build
+# --workspace` free of process-orchestration crates it does not need.
+[workspace]
+
+[package]
+name = "wasmos-nanos-boot-integration"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+End-to-end Nanos boot integration harness. Builds the wasmos-nanos-node
+ELF (via `just build-nanos-node-x86_64-linux`), boots it under QEMU with
+a swtpm-backed CRB TPM attached, and asserts on the JSON boot summary +
+kernel-side rprintf lines. Would have caught the ABI mismatch, syscall
+gate, ACPI TPM2 discovery, page-align, locality, manufacturer, and
+Startup bugs tracked down this session. See `README.md` for prereqs,
+skip logic, and the full commit-to-assertion map.
+"""
+license = "MIT OR Apache-2.0"
+
+[lib]
+# No production code — the entire crate is the integration test under
+# `tests/boot_smoke.rs`. Empty `src/lib.rs` keeps `cargo` happy without
+# dragging in an unused dependency graph.
+path = "src/lib.rs"
+
+[dependencies]
+
+[dev-dependencies]
+# JSON boot-summary parsing.
+serde_json = "1"
+# Ergonomic `?` on the harness's own I/O.
+anyhow = "1"
+# Per-test scratch dir — one per invocation so parallel `cargo test`
+# runs (each `#[test]` fn gets its own tmpdir) never collide on the
+# swtpm socket path or the webroot.
+tempfile = "3"
+# `Child::wait_timeout` — needed because we run QEMU with a 60s
+# hard cap and must reap it if the boot hangs.
+wait-timeout = "0.2"
+# `which::which("qemu-system-x86_64")` for the prereq probe.
+which = "6"

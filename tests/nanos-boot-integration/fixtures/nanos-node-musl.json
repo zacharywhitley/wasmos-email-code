@@ -1,0 +1,15 @@
+{
+    "Program": "${WASMOS_NODE_ELF}",
+    "Env": {
+        "WASMOS_MANIFEST_URL": "http://10.0.2.2:8000/wasmos.manifest.json",
+        "WASMOS_CAS_ORIGIN": "http://10.0.2.2:8000",
+        "WASMOS_ALLOW_UNSIGNED": "1"
+    },
+    "RunConfig": {
+        "Memory": "512M",
+        "CPUs": 1,
+        "Debug": false
+    },
+    "BaseVolumeSz": "128m",
+    "Kernel": "${WASMOS_NANOS_KERNEL}"
+}

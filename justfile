@@ -44,6 +44,15 @@ test:
 test-wasm-cm-parse:
     cd tests/wasm-cm-parse-suite && cargo test wast_cm_parse_suite -- --nocapture
 
+# End-to-end Nanos boot integration: builds ELF, boots under QEMU with
+# swtpm attached, asserts on the JSON boot summary and kernel serial
+# rprintf lines. Skips-with-warning if any prereq missing (qemu, swtpm,
+# ops, python3, kernel image). Would have caught the ABI mismatch, syscall
+# gate, ACPI discovery, page-align, locality, manufacturer, and Startup
+# bugs this session tracked down; see tests/nanos-boot-integration/README.md.
+test-nanos-boot:
+    cd tests/nanos-boot-integration && cargo test -- --nocapture --ignored --test-threads=1
+
 # Regenerate the shared signing-vector fixture both
 # `wasmos-manifest-codec` (Rust) and `@tegmentum/wasmos-shim` (TS)
 # verify against. Signatures are deterministic (fixed Ed25519 seed),

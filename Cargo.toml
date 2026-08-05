@@ -55,6 +55,19 @@ exclude = [
     # Run via `just test-wasm-cm-parse` or `cd tests/wasm-cm-parse-suite
     # && cargo test wast_cm_parse_suite -- --nocapture`.
     "tests/wasm-cm-parse-suite",
+    # Isolated workspace root — the Nanos boot integration harness
+    # drives a *built* wasmos-nanos-node ELF through a real QEMU boot
+    # with swtpm attached, and asserts on the JSON boot summary + kernel
+    # rprintf lines the guest emits over serial. Same isolation pattern
+    # as `tests/wasm-cm-parse-suite/`: its dev-deps (tempfile,
+    # wait-timeout, which, serde_json, anyhow) are process-orchestration
+    # concerns the workspace's unified feature-resolution graph does not
+    # need, and every `#[test]` fn is `#[ignore]`d so this crate never
+    # runs during `cargo test --workspace` anyway. Run via
+    # `just test-nanos-boot` or `cd tests/nanos-boot-integration &&
+    # cargo test -- --nocapture --ignored`. See its README.md for the
+    # SHA-by-SHA bug map.
+    "tests/nanos-boot-integration",
     # (Previously the 13 cargo-component guest examples lived here
     # because they declare `mod bindings;` — a file that only lands on
     # disk under `cargo component build`, not `cargo build --workspace`.
