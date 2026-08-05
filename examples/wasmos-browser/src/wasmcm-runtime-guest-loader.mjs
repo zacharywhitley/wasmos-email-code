@@ -468,6 +468,132 @@ export async function bootRuntimeGuestFromUrl(url, options = {}) {
 }
 
 /**
+ * Boot a Component Model component workload on top of the runtime-guest
+ * interpreter. Composes {@link bootRuntimeGuest},
+ * `driver.parseComponent`, and `driver.instantiateWithImports` into one
+ * call, so the natural "here's my `wasm-tools component new` output,
+ * run it" pattern collapses to a single boot.
+ *
+ * The runtime-guest is still what actually executes the component — the
+ * wasm-cm interpreter is portable Component Model machinery that lives
+ * in a plain core-Wasm binary, and this ecosystem does not transpile
+ * per component via jco. Callers therefore have to supply the runtime-
+ * guest bytes (or an already-booted bundle) in `options`:
+ *
+ *   - `options.runtimeGuestBytes` — raw bytes of
+ *     `wasmcm_runtime_guest.wasm` (or a `WebAssembly.Module` compiled
+ *     from them). One-shot: this call boots the runtime-guest, parses
+ *     the component, instantiates.
+ *   - `options.runtimeGuest` — a bundle already returned by
+ *     `bootRuntimeGuest` / `bootRuntimeGuestFromUrl`. Reuse when
+ *     loading several components against the same interpreter without
+ *     paying repeat boot cost.
+ *
+ * Exactly one of the two must be supplied. Both / neither throws.
+ *
+ * # Import resolution
+ *
+ * `options.imports` is passed straight through to
+ * `driver.instantiateWithImports`. Each entry names a WIT interface
+ * the component declares as an import plus the `providerHandle` from
+ * a prior `driver.registerHostProvider(interfaceName, funcCount)` call.
+ * The router that satisfies those imports is registered with
+ * {@link registerRouter} in `embedder-callbacks-impl` — same shape as
+ * the raw-C-ABI harness, just one wrapper layer removed. Callers whose
+ * component has no imports (form-recovery, elena-wasm counter, …) pass
+ * `[]` or omit the field.
+ *
+ * # Returned bundle
+ *
+ * The returned object extends the {@link bootRuntimeGuest} bundle with
+ * three new fields:
+ *
+ *   - `component`   — the component `Uint8Array` (verbatim, for cache
+ *                      / manifest purposes).
+ *   - `componentHandle` — the opaque handle returned by
+ *                          `driver.parseComponent`.
+ *   - `instanceHandle`  — the opaque handle returned by
+ *                          `driver.instantiateWithImports`. Use
+ *                          `driver.callExport(instanceHandle, ...)`
+ *                          against this.
+ *
+ * @param {Uint8Array | ArrayBuffer} componentBytes  component `.wasm`
+ *   blob (magic `\0asm \x0d\x00\x01\x00`). Fed to
+ *   `driver.parseComponent`.
+ * @param {{
+ *   runtimeGuestBytes?: Uint8Array | ArrayBuffer | WebAssembly.Module,
+ *   runtimeGuest?: object,
+ *   imports?: Array<{ interfaceName: string, providerHandle: number }>,
+ *   jspi?: boolean | "auto",
+ * }} [options]
+ * @returns {Promise<object>} the runtime-guest boot bundle extended
+ *   with `component`, `componentHandle`, `instanceHandle`.
+ */
+export async function bootComponentGuest(componentBytes, options = {}) {
+  const shape = detectWasmShape(componentBytes);
+  if (shape !== "component") {
+    if (shape === "core-module") {
+      throw new Error(
+        "bootComponentGuest: input is a core-Wasm module, not a Component " +
+          "Model component. If this is the runtime-guest itself, use " +
+          "`bootRuntimeGuest(bytes)`. If it is a workload, rebuild it via " +
+          "`wasm-tools component new` / `cargo component build`.",
+      );
+    }
+    throw new Error(
+      "bootComponentGuest: input does not look like a wasm blob — bytes[0..4] " +
+        "must equal \\0asm.",
+    );
+  }
+  const { runtimeGuestBytes, runtimeGuest, imports = [], jspi } = options;
+  if ((runtimeGuestBytes != null) === (runtimeGuest != null)) {
+    throw new Error(
+      "bootComponentGuest: options must supply exactly one of " +
+        "`runtimeGuestBytes` (fresh boot) or `runtimeGuest` (reuse a " +
+        "previously-booted bundle).",
+    );
+  }
+  const boot = runtimeGuest
+    ? runtimeGuest
+    : await bootRuntimeGuest(runtimeGuestBytes, jspi === undefined ? {} : { jspi });
+  const componentView = componentBytes instanceof Uint8Array
+    ? componentBytes
+    : new Uint8Array(componentBytes);
+  const componentHandle = boot.driver.parseComponent(componentView);
+  const maybeInstance = boot.driver.instantiateWithImports(componentHandle, imports);
+  // `instantiateWithImports` returns a Promise under JSPI, a number
+  // otherwise. Await unconditionally so the shape is uniform to
+  // callers — a `Promise<number>` is fine to `await` on either side.
+  const instanceHandle = await maybeInstance;
+  return {
+    ...boot,
+    component: componentView,
+    componentHandle,
+    instanceHandle,
+  };
+}
+
+/**
+ * One-shot convenience — fetch the component bytes from `url`, then
+ * hand them to {@link bootComponentGuest}. The `options` bag is the
+ * same shape (must carry `runtimeGuestBytes` or `runtimeGuest`).
+ *
+ * @param {string | URL} url  component `.wasm` URL
+ * @param {Parameters<typeof bootComponentGuest>[1]} [options]
+ * @returns {Promise<Awaited<ReturnType<typeof bootComponentGuest>>>}
+ */
+export async function bootComponentGuestFromUrl(url, options = {}) {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(
+      `bootComponentGuestFromUrl: HTTP ${res.status} ${res.statusText} for ${url}`,
+    );
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  return await bootComponentGuest(bytes, options);
+}
+
+/**
  * Instantiate a raw runtime-guest module with the WasmCM host-side
  * WIT imports satisfied by the closures in `transport-impl.mjs` /
  * `embedder-callbacks-impl.mjs`. Returns a driver bundle:
@@ -520,6 +646,24 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     jspi = jspiCap;
   } else {
     jspi = false;
+  }
+
+  // Fail fast — and helpfully — if the caller handed us a Component
+  // Model component instead of the runtime-guest core module. Without
+  // this check `WebAssembly.compile` throws deep inside the runtime
+  // with a generic "expected magic word" or "section id 0" error that
+  // gives no hint that the boot API pair was misused.
+  if (!(rawBytes instanceof WebAssembly.Module)) {
+    const shape = detectWasmShape(rawBytes);
+    if (shape === "component") {
+      throw new Error(
+        "bootRuntimeGuest: input is a Component Model component, not the " +
+          "runtime-guest core module. Use `bootComponentGuest(componentBytes, " +
+          "{ runtimeGuestBytes })` to run a componentised workload through the " +
+          "runtime-guest, or feed the raw `wasmcm_runtime_guest.wasm` bytes " +
+          "here.",
+      );
+    }
   }
 
   const module = rawBytes instanceof WebAssembly.Module

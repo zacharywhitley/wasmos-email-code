@@ -14,6 +14,8 @@ export {
   detectWasmShape,
   isCoreModule,
   isComponent,
+  bootComponentGuest,
+  bootComponentGuestFromUrl,
 } from "./wasmcm-runtime-guest-loader.mjs";
 
 export type {
@@ -28,6 +30,10 @@ export type {
   DecomposeManifest,
   DecomposeManifestEntry,
   WasmShape,
+  ComponentGuestBoot,
+  ComponentGuestJspiBoot,
+  ComponentGuestAnyBoot,
+  BootComponentGuestOptions,
 } from "./wasmcm-runtime-guest-loader.mjs";
 
 /**
