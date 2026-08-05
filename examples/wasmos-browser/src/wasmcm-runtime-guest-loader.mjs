@@ -875,19 +875,23 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     "host-memory-write-u64": (mh, offset, v, retPtr) => {
       writeResultUnit(mem, retPtr, () => t.hostMemoryWriteU64(mh, offset, v));
     },
-    "host-memory-write-f32": (mh, offset, vBits, retPtr) => {
-      writeResultUnit(mem, retPtr, () => {
-        const ab = new ArrayBuffer(4);
-        new DataView(ab).setUint32(0, vBits >>> 0, true);
-        t.hostMemoryWriteF32(mh, offset, new DataView(ab).getFloat32(0, true));
-      });
+    // Wall-27g fix: V8's WebAssembly.Function binding passes wasm f32/f64
+    // params to JS as Number VALUES (preserving the float value), NOT as
+    // the u32/u64 bit patterns. The prior code's `vBits >>> 0` + setUint32
+    // → getFloat32 round-trip assumed bit-preserving semantics, and
+    // silently truncated: `1.0 >>> 0 = 1`, then reinterpreted as f32 =
+    // 1.4e-45. Every f32/f64 memory-write on the CM canon-lift chain went
+    // through this corruption, showing up first as `length_scale = 1.0`
+    // arriving at the ORT encoder as 1.4e-45 (SDP duration collapse to
+    // 1 frame per token) in the adopt-mode audio pipeline.
+    //
+    // Fix: pass the incoming float value straight through to
+    // t.hostMemoryWrite{F32,F64} which correctly does `setFloat{32,64}(v)`.
+    "host-memory-write-f32": (mh, offset, v, retPtr) => {
+      writeResultUnit(mem, retPtr, () => t.hostMemoryWriteF32(mh, offset, v));
     },
-    "host-memory-write-f64": (mh, offset, vBits, retPtr) => {
-      writeResultUnit(mem, retPtr, () => {
-        const ab = new ArrayBuffer(8);
-        new DataView(ab).setBigUint64(0, BigInt.asUintN(64, vBits), true);
-        t.hostMemoryWriteF64(mh, offset, new DataView(ab).getFloat64(0, true));
-      });
+    "host-memory-write-f64": (mh, offset, v, retPtr) => {
+      writeResultUnit(mem, retPtr, () => t.hostMemoryWriteF64(mh, offset, v));
     },
     // Tables + globals — same shape as memory scalars.
     "host-table-type-of": (th, retPtr) => {
