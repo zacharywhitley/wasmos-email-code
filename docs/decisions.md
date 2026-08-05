@@ -561,6 +561,96 @@ Consequence: D-008's `hydrate()` and Phase-4's continuity-restore are peers, not
 
 ---
 
+## D-009 — Command cancellation: client-side short-circuit + acknowledged partial-cancel
+
+**Status:** accepted, 2026-08-05
+**Affects:** [packages/sdk/src/connection.ts](../packages/sdk/src/connection.ts), [packages/sdk/src/instantiate.ts](../packages/sdk/src/instantiate.ts), [crates/wasmos-ui-runtime/src/session.rs](../crates/wasmos-ui-runtime/src/session.rs), [wit/deps/wasmos-ui/reactive-view.wit](../wit/deps/wasmos-ui/reactive-view.wit)
+**Depends on:** [D-003](#d-003), [D-005](#d-005), [D-006](#d-006)
+
+### Decision
+
+`ViewConnection.cancel(idempotencyKey)` is a **client-side short-circuit** paired with a **best-effort wire cancel**. The SDK caller always sees a definite outcome — a synthetic `CommandResult { tag: "rejected", val: { code: "cancelled", ... } }` — within a single microtask of calling `cancel()`. Whether the guest observes the signal, and whether the guest's own execution unwinds, are separate observable facts the caller does **not** wait on.
+
+Concretely:
+
+1. **`ViewConnectionImpl.command()` tracks every in-flight caller** by its `idempotencyKey` in a `Map<string, Set<InflightEntry>>`. Callers that omit `idempotencyKey` get a synthetic tracking id the SDK holds for cleanup — cancel cannot reach those (there's no key to name).
+2. **`ViewConnectionImpl.cancel(key)`** looks up the inflight set. If it finds one, it deletes the entry immediately (winning any natural-completion race) and resolves every awaiter with a synthetic `Rejected("cancelled")` whose shape matches the runtime actor's server-side synthesis (see `session.rs::run_session_actor` Cancel arm). It then dispatches the wire-level `cancelCommand` fire-and-forget.
+3. **The wire dispatch is best-effort.** Under today's `LiveInstance.callChain` (packages/sdk/src/instantiate.ts:80-88), every `callExport` — including `cancel-command` — serializes through a single promise chain because wasm-cm's cross-instance-nesting guard rejects concurrent entries into the same instance. The cancel therefore queues **behind** the still-executing `command()` and only fires once the guest returns naturally. The local caller has been resolved by then; the wire call is essentially post-hoc bookkeeping.
+4. **Multi-race safety** is guaranteed by the delete-before-resolve pattern:
+   - **Natural completion wins first** → `consumeInflight()` succeeds; `resolve(natural)`; a later `cancel()` finds no entry and falls through to the wire (returning whatever the guest says).
+   - **Cancel wins first** → `cancel()` deletes and resolves synthetically; the natural `.then` handler sees the entry is gone and drops the guest's real result silently (logged at debug).
+
+### The partial-cancel leak we DO ship
+
+Patches the guest emits **after** the local short-circuit fires still arrive on the caller's `subscribePatches()` stream. This is by design under the current stack — the SDK cannot abort the wasm callExport that's already inside wasm-cm, and it cannot short-circuit the patches the guest writes on its own continuation. Consumers must treat post-cancel patches as legitimate ones: apply them idempotently, don't assume "no patches leak after cancel" — that stronger contract requires the wasm-cm change described below.
+
+The browser cancel spec (`tests/browser/cancel-test.spec.ts`) asserts:
+- The `command()` promise resolves as `Rejected("cancelled")` promptly (within 500 ms) of the cancel.
+- Post-cancel patches (from the still-executing loop) apply idempotently — SetText on the tick node, no state corruption.
+- Version monotonicity is preserved (the DomPatcher's `queuedVersion` gap check still holds).
+
+The spec deliberately does **not** assert:
+- That the guest's `cancel_command` was called before the loop finished (scheduling-dependent).
+- That zero patches arrive after cancel (partial-cancel leak).
+- That the guest's return value is observable (it's dropped through the runtime's `inflight` map when cancelled).
+
+### Why full cancel-with-no-leaked-patches isn't shippable today
+
+The obstacle is the cross-instance-nesting guard in wasm-cm's runtime. Specifically:
+
+- **`crates/wasmcm-runtime/src/reentrancy.rs`** (the `ReentrancyGuard` module) — a runtime-scoped `BTreeSet<InstanceOwner>` protected by `spin::Mutex`, tracking every instance currently on the call-export stack.
+- **`crates/wasmcm-runtime/src/reentrancy.rs::ReentrancyGuard::try_enter`** — the gate. If the target owner is already in the set, returns `RuntimeError::ReentryIntoInstance{ kind, .. }` where `kind` is `SameInstance` (set size 1) or `CrossInstanceNesting` (size > 1).
+- **`crates/wasmcm-runtime/src/lib.rs::RuntimeInstance::call_export` (~line 14393)** — the sole call site. Every `call_export` acquires an `EntryTicket` for its instance owner via `try_enter`; the RAII drop releases on return.
+
+Result: while `command()` is inside `call_export` for a given instance, no second `call_export` on the SAME instance can proceed. `cancel-command` on the same instance is exactly a second call. The SDK serializes them (through `LiveInstance.callChain`) rather than tripping the guard; either way, cancel can't interrupt an in-flight command.
+
+### The wasm-cm change that would unblock full cancel
+
+Loosen the guard for a designated **pre-empt call class**: any WIT method matching a `cancel-*` prefix (or bearing a future `@preempt` WIT attribute — either shape is defensible; prefix wins on "no WIT extension needed today"). A `cancel-*` call would bypass `try_enter`'s `SameInstance`/`CrossInstanceNesting` rejection, entering the instance while the outer command is still on the stack. The guest's `cancel-command` body would then run — reading a per-key flag, dropping the writer for the target command's patch stream, signaling the runtime to release the outer command's `oneshot` early.
+
+Concretely the change is a two-line addition to `try_enter` (skip the set-contains check for a designated call class) plus a shape at the callsite (`call_export_core` receives a `PreemptClass` enum). The audit changes are proportionally small — `SameInstance`/`CrossInstanceNesting` still fire for non-preempt calls, and a `Preempt` variant in the guard's error surface names the special case in tests.
+
+Once that lands:
+- The runtime actor's Cancel arm can await the guest's `cancel-command` **synchronously** and know the guest has stopped writing patches.
+- The runtime can drop the writer for the target command's patch stream before releasing the actor's inflight `oneshot`, guaranteeing no post-cancel patches reach the caller.
+- The SDK short-circuit becomes redundant for the "no patches leak" contract, though we'd keep it for the local latency win.
+- The browser cancel spec's asserted-shape becomes "no post-cancel patches" instead of "patches apply idempotently."
+
+The prefix-vs-attribute pick is: **prefix**. A WIT attribute needs codegen changes in `wit-parser` and every language binding; a naming prefix is enforced at the runtime's call-export dispatch and needs no toolchain work. The prefix is verifiable at boot (`bindings.rs` gains a `preempt_export_names()` list) so a mis-named guest method fails loudly rather than silently getting preempt semantics.
+
+### Closed alternatives
+
+- **Block `cancel()` entirely until wasm-cm ships full cancel.** Rejected. The client-side short-circuit's UX value is real: React StrictMode double-invoke, HMR-triggered unmounts, and route-change aborts all need the caller's `command()` promise to settle promptly. Waiting on the guest — which may be inside a multi-second `writer.write(...).await` loop — freezes the effect cleanup, breaks the retain-after-detach window (D-005), and cascades into unmount hangs. Ship the SDK contract that solves 80% of the problem; document the leak.
+- **Expose cancel only as an ambient "detach and reattach" pattern** (drop the ViewConnection, re-mount fresh under the same session key). Rejected. Under D-006 the shared capsule-side instance is addressable by multiple ViewConnections (multi-tab, multi-view). A `detach + reattach` inside one tab leaks the still-running command's effects to every other view on that instance — the guest's patch broadcast fans across the shared `writers` slot, so tab B watches tab A's aborted computation continue emitting. That's a worse contract than the honest partial-cancel we ship: it corrupts the isolation D-006 spent effort establishing.
+- **Add a `command().abort()` handle instead of a separate `cancel(key)`.** Rejected. Under D-005 the SDK dedups repeat mounts on a stable key and hands the same `ViewConnection` to every awaiter. `command()`-scoped abort handles imply a per-call cancellation token, which means every framework adapter needs to plumb the token through — React's `useEffect` cleanup, Vue's `onScopeDispose`, Svelte's `onDestroy`, Elena's `disconnected`. A key-addressable `cancel(idempotencyKey)` composes with the primitives every adapter already has for de-dup (the idempotency key is the D-005 handle-identity anchor); no new plumbing.
+- **Have the SDK poison LiveInstance.callChain directly** — clear the promise slot when cancel wins, unblocking anything queued behind. Rejected. `callChain` exists specifically to serialize `callExport` against wasm-cm's re-entry guard; clearing it mid-flight would cause the guard to reject the next queued `callExport` (it's still holding `EntryTicket` for the outer command). Correct handling requires the wasm-cm change; the SDK cannot fix this from userland.
+
+### Consequences
+
+- **`ViewConnection.cancel()`'s return value changes semantics.** Was: "did the guest observe and unwind" (Rust runtime's `CancelOutcome::Cancelled { guest_observed: true }`). Now: "did the SDK's local short-circuit match an inflight awaiter". False falls through to the wire and returns whatever the guest says. The interface docstring in `packages/sdk/src/connection.ts` was updated in the same commit to reflect this; consumers relying on the old boolean semantic will see `true` more often than before (any inflight match now returns true, regardless of guest cooperation).
+- **The SDK-side `inflight` map is a `Map<string, Set<InflightEntry>>`, not a `Map<string, InflightEntry>`.** Callers who supply the same `idempotencyKey` for two concurrent `command()` calls (a non-idiomatic pattern the runtime dedups on the wire) get both awaiters tracked separately; `cancel(key)` fans the synthetic Rejected across every entry in the set. Simpler `Map<string, Entry>` would have overwritten the first entry with the second and stranded the first caller's promise forever.
+- **We do NOT clear the `LiveInstance.callChain` slot early on cancel.** The wasm callExport for the in-flight command is already inside wasm-cm; the JS side cannot abort it. The chain advances naturally when the guest returns; the SDK's short-circuit only resolves the caller's outer promise. This is important to the correctness argument: any attempt to clear the chain slot would let a second `callExport` race the still-running command and trip wasm-cm's guard.
+- **The runtime actor's Cancel arm (`crates/wasmos-ui-runtime/src/session.rs`) is unchanged.** Its `inflight` map and synthetic `Rejected("cancelled")` shape are the model the SDK short-circuit copies. Both sides producing the same synthetic result means a caller talking to a remote capsule via the actor sees the same outcome shape as one going through the client-side short-circuit — no divergence to reconcile at Phase-3 remote-transport time.
+- **The browser cancel spec (`tests/browser/cancel-test.spec.ts`) documents the semantics** rather than asserting the unshippable stronger contract. Bringing full cancel online is a spec update, not a spec rewrite — the assertions that hold today (prompt short-circuit, idempotent patch application) still hold after the wasm-cm change; the "may arrive after cancel" language just becomes "must not arrive after cancel."
+- **The cancel-test guest (`crates/wasmos-cancel-test-component/`) is deliberately advisory.** Its `cancel_command` records the key but the loop MAY or MAY NOT observe it in time. This matches the runtime's contract — a cooperating guest can honour the signal, but the SDK doesn't require it to — and keeps the test's contract legible to reviewers.
+
+### Consequences for what's already built
+
+- `packages/sdk/src/connection.ts:73-273` (`ViewConnectionImpl.command` + `ViewConnectionImpl.cancel`) — the short-circuit lives here. `InflightEntry` is a private interface; `inflight` and `consumeInflight` are private members. The `ViewConnection.cancel` interface docstring was rewritten to match the new semantics.
+- `packages/sdk/src/instantiate.ts:80-88` — `LiveInstance.callChain`'s comment already explains the guard; D-009 adds the "cancel can't jump the queue" observation. No code change here.
+- `crates/wasmos-ui-runtime/src/session.rs:415-464` — the actor's Cancel arm is the model the SDK short-circuit mirrors. Unchanged; its inflight map continues to handle the "cancel wins first" race server-side for callers who go through the runtime path (SSR, tests).
+- `wit/deps/wasmos-ui/reactive-view.wit:429-460` — the `cancel-command` WIT method's doc-comment (line 444: "the runtime resolves the caller's pending `command()` future with `command-result::rejected { code = \"cancelled\" }`") accurately describes both the runtime's and the SDK's synthesis. No WIT change needed.
+- `crates/wasmos-ui-runtime/tests/wire.rs:113-174` — the runtime's wire tests exercise the actor-side cancel path directly. They stay as-is; the SDK short-circuit is orthogonal.
+
+### Follows-from
+
+- **Full-cancel decision is a future D-* (D-011 or later; D-010 is cross-world composition).** Lands once wasm-cm implements the pre-empt call class. Shape: SDK gains an `awaitGuestCancel: boolean` option on `cancel(key, opts)` for consumers who want the "no patches leak" guarantee at the cost of round-trip latency. Default remains the short-circuit for backward-compat.
+- **Wire-level cancel could ship AbortController semantics.** `session.command(cmd, { signal: abort.signal })` maps to `cancel(cmd.idempotencyKey)` on abort. Purely additive; the underlying wire is unchanged. Not blocking the D-009 landing.
+- **Adapter guidance is a `packages/react/README.md` note** (and Vue/Svelte/Elena siblings): "effect cleanup should call `session.cancel(key)` to bound the pending-command latency, but MUST tolerate late-arriving patches through the projection." Not a decision; just documentation of the D-009 contract in the place adapter authors will hit it.
+- **A wasm-cm PR wiring the pre-empt call class would obsolete this decision's leak clause but not this decision.** D-009's SDK-side short-circuit stays as the fast path; the wasm-cm change turns the "may leak patches" caveat into "guaranteed no leak" without touching the SDK's contract shape. The two evolve in lockstep, as D-004/D-008 do.
+
+---
+
 ## D-010 — Cross-world composition for Vela components: bridge world + shared substrate trait
 
 **Status:** accepted, 2026-08-05
