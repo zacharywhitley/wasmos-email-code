@@ -77,7 +77,7 @@ each of them a viable provider without leaking library-specific shapes.
 | Map | ✅ | ✅ | ✅ | ✅ | `interface map` |
 | List / Array | ✅ | ✅ | ✅ | ~ | `interface array` (see §5.2) |
 | Text | ✅ | ✅ | ✅ | ❌ | `interface text` |
-| Counter | ✅ | ~ (Map+op) | ✅ | ✅ | `interface counter` |
+| Counter | ✅ | ✅ (PN-counter on YMap) | ✅ | ✅ | `interface counter` |
 | Set | ~ | ~ | ~ | ✅ (`ORSet`) | `interface set` |
 | Tree | ✅ | ~ (XmlFragment) | ~ (nested map) | ❌ | `interface tree` (opt) |
 | Movable List | ✅ | ❌ | ~ (rm+add) | ❌ | `interface movable-list` (opt) |
@@ -327,12 +327,16 @@ provider before generalising:
     * Awareness sub-cap is not covered — Loro has no awareness
       protocol; the yrs provider in P2 will fill that gap.
 - **P2 — yrs provider.** Ships `doc`, `map`, `array`, `text`,
-  `set`, `awareness`. Forces the "not every sub-cap is covered by
-  every provider" path through the resolver — this is the test we
-  want. *Landed 2026-08-05* — scope calls carried over:
-    * `counter` **not** covered — yrs has no native counter CRDT
-      and a synthetic map-based one would need per-peer
-      accumulation semantics we haven't modelled yet.
+  `counter`, `set`, `awareness`. Forces the "not every sub-cap is
+  covered by every provider" path through the resolver — this is
+  the test we want. *Landed 2026-08-05* — scope calls carried over:
+    * `counter` covered via a positive-negative counter (PN-counter,
+      Shapiro et al. 2011) modelled on a single `YMap`. Each peer
+      writes only its own `pos:<client-id>` / `neg:<client-id>` key
+      pair, so yrs's LWW-per-key semantics degenerate to the
+      monotonic accumulator each PN-counter peer owns.
+      `sum(pos) - sum(neg)` is the total; adversarial overflow
+      saturates rather than panicking.
     * `tree` and `movable-list` **not** covered — no yrs
       equivalents. Consumers requesting `crdt-consumer-full` will
       not resolve against this provider.
@@ -439,6 +443,30 @@ argues against the current call.
   delta rejection verified against synthetic `loro`-framed input
   — the two providers' framing is uniform even though their wire
   formats are incompatible.
+- **2026-08-05 — yrs counter sub-cap.** Follow-up on the P2
+  scope call: `wasmos-crdt-yrs-provider` now covers
+  `wasmos:crdt/counter-ops@0.1.0` via a PN-counter modelled on a
+  single `YMap`. Keys are the flat `pos:<client-id>` /
+  `neg:<client-id>` scheme (chosen over nested `YMap { pos, neg }`
+  because nested-container plumbing is not yet in the 0.1 provider
+  path handling); values are `Any::BigInt(i64)`; each peer only
+  writes its own two keys so LWW-per-key is exact. `value()`
+  walks the map once, summing pos and neg with `saturating_add`;
+  adversarial overflow clamps at `i64::MAX` / `i64::MIN` rather
+  than panicking. Two provider-level unit tests plus four
+  two-peer integration tests (single-writer snapshot roundtrip,
+  concurrent `+3` / `+5` → `+8`, concurrent `+5` / `−2` → `+3`,
+  zero-then-decrement → `−4`). Registry integration test surface
+  updated in lockstep: `counter_request_picks_loro_uniquely`
+  became `counter_request_prefers_loro_over_yrs` (both providers
+  qualify; Loro still wins on Prefer with a `ChosenByRank`
+  reason); `counter_plus_awareness_finds_nobody...` was replaced
+  by `tree_plus_awareness_finds_nobody...` to keep the "no
+  single provider covers X + Y" pattern (tree is loro-only,
+  awareness is yrs-only); the pinned-yrs missing-sub-cap test now
+  uses `Tree` in place of `Counter`. §4 backend matrix reflects
+  the new coverage; §11 P2 landing note updated to remove the
+  "counter absent" caveat.
 - **2026-08-05 — Registry landed.** `wasmos-crdt-registry`
   crate — `CrdtRegistry` with `register(provider, rank)` and
   `pick(&[SubCap]) -> Result<Pick, PickFailure>`. Rank hint
