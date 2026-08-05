@@ -6,20 +6,30 @@
 //! and push them into a shared pending buffer that the polling
 //! `take_pending_changes` drains.
 //!
-//! # Path shape (v0.1)
+//! # Path shape
 //!
-//! Every emitted event carries a single-element `path = [name]` where
-//! `name` is the target's root-container name. Non-root targets (i.e.
-//! events on nested containers) are skipped in 0.1 — the same policy
-//! the container adapters enforce on `open_*`. Nested-container paths
-//! land with the nested-open surface in a follow-up.
+//! Every emitted event carries a `path: Vec<String>` walked from the
+//! document root to the container the diff fired on. For root
+//! containers this is a single-element `[name]`; for nested containers
+//! the path is the full chain of parent-map keys (or list indices /
+//! tree-node ids at intermediate hops that Loro admits — the wasmos
+//! `Path` is stringly-typed, so [`Index::Seq`] and [`Index::Node`]
+//! serialise through `Display`).
+//!
+//! The path is read straight off [`ContainerDiff::path`] — Loro
+//! populates it at event-dispatch time from the same arena walk
+//! [`LoroDoc::get_path_to_container`] would use, so we avoid the extra
+//! lock hop the standalone API would take. A container whose path is
+//! empty (a rare "detached / not yet reachable" case Loro documents on
+//! its own path helper) is skipped rather than surfaced with a bogus
+//! zero-length path.
 //!
 //! # Translation table
 //!
 //! | Loro `Diff`     | Emitted [`ChangeKind`]                                  |
 //! |-----------------|---------------------------------------------------------|
 //! | `Map`           | [`ChangeKind::MapSet`] per `Some` update, [`ChangeKind::MapDelete`] per `None` |
-//! | `List`          | [`ChangeKind::ArrayInsert`] per inserted value (position-tracked), [`ChangeKind::ArrayDelete`] per removed element |
+//! | `List`          | [`ChangeKind::ArrayInsert`] per inserted value (position-tracked), [`ChangeKind::ArrayDelete`] per removed element — covers both plain lists and movable lists (moves fold into inserts; movable-list identity is not part of [`ChangeKind`] in 0.1) |
 //! | `Text`          | [`ChangeKind::TextSplice`] per non-retain op (insert + delete coalesced when adjacent) |
 //! | `Counter`       | [`ChangeKind::CounterDelta`] with the `f64` change cast to `i64` (precision cap noted below) |
 //! | `Tree`          | Skipped in 0.1 — no tree-shaped [`ChangeKind`] exists yet and the tree diff surface is richer than the flat variants |
@@ -36,11 +46,14 @@
 //! * Text splice `deleted` / `inserted_len` are in Unicode scalar
 //!   units, matching Loro's default text API surface
 //!   (`LoroText::insert` / `delete_unicode`).
+//!
+//! [`ContainerDiff::path`]: loro::event::ContainerDiff::path
+//! [`LoroDoc::get_path_to_container`]: loro::LoroDoc::get_path_to_container
 
 use std::sync::{Arc, Mutex};
 
 use loro::event::{Diff, DiffEvent, ListDiffItem};
-use loro::{ContainerID, Subscription, TextDelta};
+use loro::{ContainerID, Index, Subscription, TextDelta};
 use wasmos_crdt_provider::{ChangeEvent, ChangeKind};
 use wasmos_crdt_types::Path;
 
@@ -64,17 +77,27 @@ pub(crate) fn subscribe(doc: &loro::LoroDoc) -> (PendingBuffer, Subscription) {
             return;
         };
         for container in event.events {
-            translate_container(&mut sink, container.target, &container.diff);
+            translate_container(&mut sink, container.path, &container.diff);
         }
     }));
     (pending, sub)
 }
 
 /// Walk one container's diff and push the corresponding
-/// [`ChangeEvent`]s into `sink`. Skips events whose target is not a
-/// root container (v0.1 path shape).
-fn translate_container(sink: &mut Vec<ChangeEvent>, target: &ContainerID, diff: &Diff<'_>) {
-    let Some(path) = root_path(target) else {
+/// [`ChangeEvent`]s into `sink`. Root and nested containers alike are
+/// translated; only the empty-path corner case is skipped (see the
+/// module comment).
+fn translate_container(
+    sink: &mut Vec<ChangeEvent>,
+    path_segments: &[(ContainerID, Index)],
+    diff: &Diff<'_>,
+) {
+    let Some(path) = walk_path(path_segments) else {
+        // Loro handed us a diff with no path — treat as unaddressable
+        // and drop. Matches the None arm of `get_path_to_container`
+        // (deleted / detached intermediate). Rare in practice; a debug
+        // build under `RUST_LOG=loro=trace` will surface Loro's own
+        // trace line at the arena-walk site.
         return;
     };
     match diff {
@@ -197,13 +220,37 @@ fn translate_text(sink: &mut Vec<ChangeEvent>, path: &Path, deltas: &[TextDelta]
     }
 }
 
-/// Extract a v0.1 single-element path from a container id. Returns
-/// `None` for non-root containers so events on nested containers are
-/// silently skipped (matches the `open_*` v0.1 policy).
-fn root_path(id: &ContainerID) -> Option<Path> {
-    match id {
-        ContainerID::Root { name, .. } => Some(vec![name.to_string()]),
-        ContainerID::Normal { .. } => None,
+/// Convert Loro's arena-walked path (`Vec<(ContainerID, Index)>`) into
+/// a wasmos `Path` (`Vec<String>`). Returns `None` for an empty slice
+/// — Loro's `get_path_to_container` uses the same convention when the
+/// target has been detached. Loro's `Index` variants stringify as:
+///
+/// * [`Index::Key`] — the map key verbatim.
+/// * [`Index::Seq`] — the numeric position as decimal.
+/// * [`Index::Node`] — the tree-node id via its `Display` impl
+///   (`peer@counter`).
+///
+/// A container reached through a list or tree hop still surfaces
+/// through the string path even though wasmos's own walker only
+/// admits map-keyed intermediates: the change stream reflects Loro's
+/// underlying structure honestly rather than filtering silently.
+fn walk_path(segments: &[(ContainerID, Index)]) -> Option<Path> {
+    if segments.is_empty() {
+        return None;
+    }
+    Some(
+        segments
+            .iter()
+            .map(|(_, idx)| index_to_string(idx))
+            .collect(),
+    )
+}
+
+fn index_to_string(idx: &Index) -> String {
+    match idx {
+        Index::Key(k) => k.to_string(),
+        Index::Seq(n) => n.to_string(),
+        Index::Node(node) => node.to_string(),
     }
 }
 

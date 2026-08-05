@@ -254,6 +254,111 @@ fn concurrent_edits_surface_on_apply() {
     );
 }
 
+/// Nested-container path resolution: writing into a map that lives
+/// two hops deep surfaces with the full `["outer", "inner"]` path,
+/// not the truncated `["outer"]` a root-only translation would give.
+#[test]
+fn nested_map_set_surfaces_at_full_path() {
+    let p = LoroProvider::new();
+    let mut d = open(&p, "docs/x");
+    {
+        let mut m = d.open_map(vec!["outer".into(), "inner".into()]).unwrap();
+        m.set("k", Value::S64(7)).unwrap();
+    }
+    let events = d.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["outer", "inner"],
+        &ChangeKind::MapSet("k".to_string()),
+    );
+    // Guard against a regression that would re-emit at the parent Map
+    // as well: a MapSet on the outer container is not what happened
+    // here (the outer only holds a container ref, not a plain value).
+    let stray = events.iter().any(|e| {
+        e.path == vec!["outer".to_string()] && matches!(&e.kind, ChangeKind::MapSet(k) if k == "k")
+    });
+    assert!(!stray, "unexpected parent-path MapSet in {events:?}");
+}
+
+/// Nested-container path resolution for a list nested inside a map.
+/// The event's `path` names the array, not the parent Map.
+#[test]
+fn nested_array_insert_surfaces_at_full_path() {
+    let p = LoroProvider::new();
+    let mut d = open(&p, "docs/x");
+    {
+        let mut a = d.open_array(vec!["root".into(), "items".into()]).unwrap();
+        a.push(Value::String("first".into())).unwrap();
+    }
+    let events = d.take_pending_changes();
+    assert_events_contain(&events, &["root", "items"], &ChangeKind::ArrayInsert(0));
+}
+
+/// Nested-container path resolution for a text container nested
+/// inside a map.
+#[test]
+fn nested_text_insert_surfaces_at_full_path() {
+    let p = LoroProvider::new();
+    let mut d = open(&p, "docs/x");
+    {
+        let mut t = d.open_text(vec!["doc".into(), "body".into()]).unwrap();
+        t.insert(0, "hello").unwrap();
+    }
+    let events = d.take_pending_changes();
+    let hit = events.iter().any(|e| {
+        e.path == vec!["doc".to_string(), "body".to_string()]
+            && matches!(
+                e.kind,
+                ChangeKind::TextSplice {
+                    at: 0,
+                    deleted: 0,
+                    inserted_len: 5,
+                }
+            )
+    });
+    assert!(
+        hit,
+        "expected TextSplice at ['doc','body'] (at=0, del=0, ins=5); got {events:?}"
+    );
+}
+
+/// Cross-peer sync of a nested write surfaces on the receiver with
+/// the full nested path — the import path exercises the same
+/// [`subscribe_root`] callback and must resolve nested containers the
+/// same way a local mutation does.
+#[test]
+fn apply_delta_surfaces_nested_events_on_receiver() {
+    let pa = LoroProvider::new();
+    let pb = LoroProvider::new();
+    let mut a = open(&pa, "docs/x");
+    let mut b = open(&pb, "docs/x");
+
+    {
+        let mut m = a.open_map(vec!["outer".into(), "inner".into()]).unwrap();
+        m.set("alice", Value::S64(1)).unwrap();
+        m.set("bob", Value::String("hi".into())).unwrap();
+    }
+    // Discard A's local events and any B baseline; we care about B
+    // observing the imported changes at the nested path.
+    let _ = a.take_pending_changes();
+    let _ = b.take_pending_changes();
+
+    let delta = a.export_state();
+    b.apply_delta(&delta).unwrap();
+
+    let events = b.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["outer", "inner"],
+        &ChangeKind::MapSet("alice".to_string()),
+    );
+    assert_events_contain(
+        &events,
+        &["outer", "inner"],
+        &ChangeKind::MapSet("bob".to_string()),
+    );
+}
+
 /// Draining twice returns an empty vec the second time — the buffer
 /// must actually be taken, not cloned.
 #[test]

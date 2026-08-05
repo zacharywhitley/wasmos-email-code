@@ -549,7 +549,12 @@ argues against the current call.
   single `subscribe_root` on the `LoroDoc` at open time; the
   callback translates each `ContainerDiff` into one or more
   `ChangeEvent`s and pushes them into an `Arc<Mutex<Vec<ChangeEvent>>>`
-  that the polling method drains. yrs wires per-root-container
+  that the polling method drains. Root and nested containers both
+  surface — the callback reads the walked path straight off
+  `ContainerDiff::path` (see the 2026-08-05 nested-events follow-up
+  below); the original landing shipped with root-only translation
+  as a v0.1-single-element-path shortcut, promptly widened once
+  the nested-container adapters landed. yrs wires per-root-container
   observers (`MapRef`/`ArrayRef`/`TextRef::observe`) installed
   lazily on the first `open_map`/`open_array`/`open_text`/
   `open_set` for a given root — chosen over a single
@@ -574,6 +579,25 @@ argues against the current call.
   the pos/neg deltas is the natural translation). §12.1 decision
   line updated to reflect the delivered shape; §11 P1/P2 stub
   caveats removed.
+- **2026-08-05 — Loro change events cover nested containers.**
+  Follow-up to the change-events landing above: the Loro callback
+  no longer skips diffs on `ContainerID::Normal` targets. Every
+  `ContainerDiff` already carries a walked `path: &[(ContainerID,
+  Index)]` populated by Loro at event-dispatch time (same arena
+  walk `LoroDoc::get_path_to_container` would take, without the
+  extra state-lock hop). The callback maps that segment vector to
+  the wasmos `Path` (`Vec<String>`) by projecting each `Index`
+  through `Display`: `Key(k) → k`, `Seq(n) → decimal`, `Node(id)
+  → peer@counter`. Root diffs continue to produce `[name]`; nested
+  diffs now surface at the full `[outer, inner, …]` path, matching
+  the walkers landed by the nested-paths change. Empty paths (a
+  rare "detached / not-yet-reachable" case Loro documents on
+  `get_path_to_container`) skip silently rather than emit a
+  zero-length wasmos path. Tree diffs stay skipped — the reason is
+  still the missing flat `ChangeKind` variant, not the path shape.
+  4 new integration tests (`nested_{map_set,array_insert,
+  text_insert}_surfaces_at_full_path` plus
+  `apply_delta_surfaces_nested_events_on_receiver`).
 - **2026-08-05 — Registry landed.** `wasmos-crdt-registry`
   crate — `CrdtRegistry` with `register(provider, rank)` and
   `pick(&[SubCap]) -> Result<Pick, PickFailure>`. Rank hint
