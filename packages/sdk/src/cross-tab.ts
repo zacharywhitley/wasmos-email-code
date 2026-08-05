@@ -88,11 +88,9 @@ export interface CrossTabBridge {
    */
   close(): void;
   /**
-   * Per-bridge origin id — random UUID assigned at construction. In
-   * the SSE stream, messages from this origin are echoed back to the
-   * sender by the relay, so the bridge filters them out client-side
-   * (belt-and-braces: the relay is also expected to drop own-origin
-   * fan-outs).
+   * Per-bridge origin id — random UUID assigned at construction.
+   * Included on outbound POSTs so the relay can drop the fan-out
+   * that would echo back to the sender.
    */
   readonly origin: string;
 }
@@ -165,9 +163,9 @@ export function bridgeSessionAcrossTabs(
         handleFatal(err);
         return;
       }
-      // Belt-and-braces: relay already filters own-origin, but drop
-      // any that slip through (e.g. a proxy that fans back).
-      if (!parsed || parsed.origin === origin || !parsed.cmd) return;
+      // The relay is authoritative for own-origin filtering (see
+      // `acceptFanout` in examples/counter-multi-tab/vite.config.mjs).
+      if (!parsed || !parsed.cmd) return;
       // Replay on the local session. This runs the peer's command
       // against THIS tab's capsule, keeping the tab-local state in
       // step. We deliberately do NOT re-broadcast — the receiver
