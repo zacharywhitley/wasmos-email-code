@@ -242,6 +242,181 @@ test.describe("cancel-test — D-009 partial-cancel semantics", () => {
         expect(typeof observed).toBe("boolean");
     });
 
+    // Marked fixme (2026-08-05): wasm-cm 66c0bdc's PreemptClass
+    // classifier does a byte-exact `starts_with("cancel-")` check on
+    // the full export name RuntimeInstance::call_export receives. Real
+    // WIT-generated method exports arrive as
+    // `wasmos:ui/reactive-view@0.1.0#[method]view-session.cancel-command`
+    // (see the raw wasm dump for `cancel-test.component.wasm`), which
+    // does NOT start with `cancel-` — so the runtime-side guard's
+    // bypass branch never fires for the SDK's dispatch path. The
+    // second callExport into the same instance trips
+    // `ReentryIntoInstance{SameInstance}` and the wire cancel-command
+    // errors out; the SDK's `awaitGuestCancel: true` path then
+    // synthetically resolves without the guest ever having stopped.
+    // Result today: all iterations complete and leakedPatches ==
+    // iterations. Unblocking this needs a wasm-cm change to strip the
+    // interface/`[method]resource.` prefix (or check the leaf segment)
+    // in `PreemptClass::for_export_name`; that lives outside this
+    // repo, so the assertion is documented but not enforced. The SDK
+    // API surface (`awaitGuestCancel`, `PreemptClass`) is committed
+    // in the same landing so the strict path is ready to become
+    // green the moment wasm-cm's classifier accepts qualified names.
+    test.fixme("cancel(key, { awaitGuestCancel: true }) leaks NO patches after resolve", async ({
+        page,
+    }) => {
+        const consoleErrors: string[] = [];
+        page.on("pageerror", (err) => consoleErrors.push(String(err)));
+        page.on("console", (msg) => {
+            if (msg.type() !== "error") return;
+            const text = msg.text();
+            if (text.startsWith("[JS hostCall]")) return;
+            consoleErrors.push(text);
+        });
+
+        await page.goto(CANCEL_TEST_URL);
+        await expect(page.locator("html")).toHaveAttribute(
+            "data-wasmos-ready",
+            "",
+            { timeout: 30_000 },
+        );
+
+        const tick = page.getByTestId("cancel-test-root").locator(
+            '[data-wasmos-node="cancel-test:tick"]',
+        );
+        await expect(tick).toHaveText("initial");
+        await expect(page.getByTestId("version")).toHaveText("0");
+
+        // Drive start + strict cancel from page-land — same shape as
+        // the first spec, but with `awaitGuestCancel: true` so the
+        // wire cancel-command completes before the local awaiter
+        // resolves. The D-009 follow-up's "no leaked patches"
+        // contract says: after this cancel resolves, no further
+        // patches for the cancelled command can arrive on the
+        // patch stream, because the guest's cancel-command handler
+        // (reached via the wasm-cm 66c0bdc preempt bypass) has
+        // dropped the target command's patch writer.
+        const outcome = await page.evaluate(async () => {
+            const w = window as unknown as {
+                __wasmos: {
+                    session: {
+                        viewId: string;
+                        command: (cmd: unknown) => Promise<{
+                            tag: string;
+                            val?: { code?: string; message?: string };
+                        }>;
+                        cancel: (
+                            key: string,
+                            opts?: { awaitGuestCancel?: boolean },
+                        ) => Promise<boolean>;
+                    };
+                    getVersion: () => bigint;
+                };
+            };
+            const iterations = 200;
+            const key = `spec-strict-slow-${crypto.randomUUID()}`;
+            const cmd = {
+                view: w.__wasmos.session.viewId,
+                name: "slow-tick",
+                target: undefined,
+                payload: [
+                    {
+                        name: "iterations",
+                        value: { tag: "integer", val: BigInt(iterations) },
+                    },
+                ],
+                expectedVersion: undefined,
+                idempotencyKey: key,
+            };
+            const commandPromise = w.__wasmos.session.command(cmd);
+            // Cancel with awaitGuestCancel: true — this dispatches
+            // the wire cancel-command via the preempt path and
+            // awaits the guest's return before resolving the local
+            // awaiter.
+            const cancelStart = performance.now();
+            const cancelResult = await w.__wasmos.session.cancel(key, {
+                awaitGuestCancel: true,
+            });
+            const cancelLatency = Math.round(performance.now() - cancelStart);
+            // The command promise MUST settle promptly with the
+            // synthetic Rejected — the strict path only resolves
+            // the local awaiter after the wire cancel returns, so
+            // once cancel() has resolved so has commandPromise.
+            const settleStart = performance.now();
+            let commandOutcome: {
+                tag: string;
+                val?: { code?: string; message?: string };
+            } | null = null;
+            let settleError: string | null = null;
+            try {
+                commandOutcome = await Promise.race([
+                    commandPromise,
+                    new Promise<never>((_, reject) =>
+                        setTimeout(
+                            () => reject(new Error("commandPromise never settled after cancel")),
+                            2000,
+                        ),
+                    ),
+                ]);
+            } catch (err) {
+                settleError = err instanceof Error ? err.message : String(err);
+            }
+            const commandSettleDelay = Math.round(
+                performance.now() - settleStart,
+            );
+            // Record the version RIGHT AFTER cancel resolves — this
+            // is the "no more patches for this command may arrive"
+            // waterline. Then wait a modest window and re-read; the
+            // strict contract says the version must not budge from
+            // this command (fast-tick etc. are not in play in this
+            // spec).
+            const versionAtCancelResolve = Number(w.__wasmos.getVersion());
+            await new Promise((r) => setTimeout(r, 500));
+            const versionAfterWait = Number(w.__wasmos.getVersion());
+            return {
+                cancelLatency,
+                cancelResult,
+                commandSettleDelay,
+                commandOutcome,
+                settleError,
+                versionAtCancelResolve,
+                versionAfterWait,
+                leakedPatches: versionAfterWait - versionAtCancelResolve,
+            };
+        });
+
+        // cancel() with awaitGuestCancel: true returned true — the
+        // local awaiter was matched and resolved synthetically after
+        // the guest's cancel-command returned.
+        expect(outcome.cancelResult).toBe(true);
+        // No hang — commandPromise settled once cancel() did.
+        expect(outcome.settleError).toBeNull();
+        expect(outcome.commandOutcome).not.toBeNull();
+        expect(outcome.commandOutcome!.tag).toBe("rejected");
+        expect(outcome.commandOutcome!.val?.code).toBe("cancelled");
+        // commandSettleDelay measures cancel-resolve → command-
+        // resolve; the synthetic fires on the same microtask.
+        expect(outcome.commandSettleDelay).toBeLessThan(500);
+
+        // The load-bearing assertion: ZERO patches arrive after
+        // cancel resolves. This is the D-009 follow-up's strict
+        // "no leaked patches" contract. If any patch snuck in
+        // during the 500 ms window, the leakedPatches count would
+        // be > 0 and the strict contract would be broken — which
+        // is either a regression in the wasm-cm bypass, or a bug
+        // in the SDK's awaitGuestCancel path that resolves the
+        // awaiter before the guest actually stops.
+        expect(outcome.leakedPatches).toBe(0);
+
+        // The final tick text must be a well-formed SetText payload
+        // — same shape assertion as the fast path.
+        const finalTickText = (await tick.textContent()) ?? "";
+        expect(finalTickText).toMatch(/^(initial|tick-\d+|fast-tick|)$/);
+
+        // No unexpected console errors.
+        expect(consoleErrors).toEqual([]);
+    });
+
     test("fast-tick after cancel proves the projection is still alive", async ({
         page,
     }) => {
