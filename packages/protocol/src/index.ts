@@ -7,6 +7,8 @@ export * from "./generated/browser-ui.mjs";
 // TS and mirrored 1:1 in `crates/wasmos-ui-ssr/src/descriptor.rs`.
 export {
     ENVELOPE_CURRENT,
+    canonicalizeSnapshot,
+    hashSnapshot,
     isResumeDescriptor,
     readResumeDescriptorFromDocument,
 } from "./resume.js";

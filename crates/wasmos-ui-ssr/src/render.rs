@@ -37,7 +37,7 @@ use wasmos_ui_runtime_core::{
 };
 
 use crate::descriptor::{
-    CapsuleAddress, ENVELOPE, Parameter, ResumeDescriptor, ViewDescriptor,
+    snapshot_hash, CapsuleAddress, ENVELOPE, Parameter, ResumeDescriptor, ViewDescriptor,
 };
 use crate::html::{emit_html, EmittedHtml};
 use crate::warm_pool::{spawn_warm_session, WarmKey, WarmPool, WarmSnapshot};
@@ -268,6 +268,14 @@ fn finish_render(
     let instance_name = caller_instance
         .unwrap_or_else(|| format!("ssr-anon-{}", metadata.id));
 
+    // Populate snapshot_hash so consumers that opt into
+    // dev-mode divergence detection have a reference to compare
+    // against. Absent-vs-present used to indicate "not implemented"
+    // vs "implemented"; now we always populate and consumers just
+    // ignore the field when they don't care. Emitted lowercase-hex
+    // SHA-256 (64 chars).
+    let snapshot_hash_value = snapshot_hash(&snapshot);
+
     let descriptor = ResumeDescriptor {
         envelope: ENVELOPE.to_string(),
         component: component_ident,
@@ -277,7 +285,7 @@ fn finish_render(
         view,
         nodes,
         capsule: CapsuleAddress::InPage,
-        snapshot_hash: None,
+        snapshot_hash: Some(snapshot_hash_value),
     };
 
     Ok(RenderedView { html, descriptor })

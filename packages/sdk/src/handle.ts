@@ -5,7 +5,7 @@ import type {
   ResumeDescriptor,
   ViewParameter,
 } from "@wasmos/protocol";
-import { isResumeDescriptor } from "@wasmos/protocol";
+import { hashSnapshot, isResumeDescriptor } from "@wasmos/protocol";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore — generated .mjs; typed via .d.mts sibling
 import { mount } from "@wasmos/protocol/client";
@@ -52,6 +52,39 @@ export interface ResumeViewRequest {
   parameters?: ViewParameter[];
   instanceName?: string;
 }
+
+/**
+ * Optional knobs for `hydrate` / `hydrateIdempotent`. Default
+ * behavior is unchanged; every field is opt-in.
+ *
+ * `verifySnapshotHash` (default `false`): after opening the view
+ * session, fetch a fresh `snapshot()` from the guest, compute its
+ * canonical SHA-256, and compare against `descriptor.snapshotHash`.
+ * On mismatch, either throw or call `onDivergence`. This is a
+ * dev-mode divergence detector — the snapshot round-trip it costs
+ * is EXACTLY what hydrate exists to skip, so keep it off in
+ * production. When the descriptor lacks a `snapshotHash` and this
+ * flag is set, verification is skipped and a warning is emitted via
+ * `onDivergence({ kind: "hash-missing" })`.
+ *
+ * `onDivergence` (default: throw on mismatch): custom handler. If
+ * unset, a mismatch throws `WasmOSError`; when set, control passes
+ * to the handler and hydrate resolves normally.
+ */
+export interface HydrateOptions {
+  verifySnapshotHash?: boolean;
+  onDivergence?: (info: HydrateDivergence) => void;
+}
+
+export type HydrateDivergence =
+  | {
+      kind: "hash-mismatch";
+      expected: string;
+      actual: string;
+    }
+  | {
+      kind: "hash-missing";
+    };
 
 export interface WasmOSHandle {
   /**
@@ -101,7 +134,11 @@ export interface WasmOSHandle {
    * DOM, then attach the transport). Adapter authors commonly want
    * both.
    */
-  hydrate(root: HTMLElement, descriptor: ResumeDescriptor): Promise<ViewConnection>;
+  hydrate(
+    root: HTMLElement,
+    descriptor: ResumeDescriptor,
+    options?: HydrateOptions,
+  ): Promise<ViewConnection>;
   /**
    * D-008 + D-005: refcounted, idempotent hydrate. Same cache as
    * `mountViewIdempotent`; a second call with the same key
@@ -112,6 +149,7 @@ export interface WasmOSHandle {
     key: string,
     root: HTMLElement,
     descriptor: ResumeDescriptor,
+    options?: HydrateOptions,
   ): Promise<ViewConnection>;
   shutdown(): Promise<void>;
   /**
@@ -317,15 +355,21 @@ class WasmOSHandleImpl implements WasmOSHandle {
   async hydrate(
     _root: HTMLElement,
     descriptor: ResumeDescriptor,
+    options?: HydrateOptions,
   ): Promise<ViewConnection> {
     this.ensureAlive("hydrate");
-    return await this.openHydratedSession(descriptor);
+    const conn = await this.openHydratedSession(descriptor);
+    if (options?.verifySnapshotHash) {
+      await this.verifySnapshotHash(conn, descriptor, options);
+    }
+    return conn;
   }
 
   async hydrateIdempotent(
     key: string,
     root: HTMLElement,
     descriptor: ResumeDescriptor,
+    options?: HydrateOptions,
   ): Promise<ViewConnection> {
     this.ensureAlive("hydrateIdempotent");
     // Route through the same sessionByKey cache as
@@ -341,7 +385,7 @@ class WasmOSHandleImpl implements WasmOSHandle {
       entry.refcount += 1;
       return this.wrapWithRelease(await entry.promise, key);
     }
-    const rawPromise = this.hydrate(root, descriptor);
+    const rawPromise = this.hydrate(root, descriptor, options);
     entry = { promise: rawPromise, refcount: 1, sweepTimer: null };
     this.sessionByKey.set(key, entry);
     rawPromise.catch(() => {
@@ -350,6 +394,52 @@ class WasmOSHandleImpl implements WasmOSHandle {
       }
     });
     return this.wrapWithRelease(await rawPromise, key);
+  }
+
+  /**
+   * Opt-in dev-mode divergence detection. Fetches a fresh snapshot
+   * from the just-opened session, hashes it identically to the SSR
+   * pass (canonical JSON → SHA-256 → hex), and compares against the
+   * descriptor's `snapshotHash`. Deliberately costs one snapshot
+   * round-trip — the very thing hydrate exists to skip — so this
+   * belongs behind an opt-in flag.
+   */
+  private async verifySnapshotHash(
+    conn: ViewConnection,
+    descriptor: ResumeDescriptor,
+    options: HydrateOptions,
+  ): Promise<void> {
+    const expected = descriptor.snapshotHash;
+    if (expected === undefined) {
+      const info: HydrateDivergence = { kind: "hash-missing" };
+      if (options.onDivergence) {
+        options.onDivergence(info);
+      } else {
+        // No handler: report as a console warning rather than throwing;
+        // absent hash is a server-configuration signal, not a live
+        // divergence.
+        // eslint-disable-next-line no-console
+        console.warn(
+          "wasmos-sdk: hydrate verifySnapshotHash enabled but descriptor has no snapshotHash",
+        );
+      }
+      return;
+    }
+    const fresh = await conn.snapshot();
+    const actual = await hashSnapshot(fresh);
+    if (actual === expected) return;
+    const info: HydrateDivergence = {
+      kind: "hash-mismatch",
+      expected,
+      actual,
+    };
+    if (options.onDivergence) {
+      options.onDivergence(info);
+    } else {
+      throw new WasmOSError(
+        `wasmos-sdk: hydrate snapshot-hash mismatch — expected ${expected}, got ${actual}`,
+      );
+    }
   }
 
   /**
