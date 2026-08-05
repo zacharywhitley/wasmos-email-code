@@ -241,15 +241,17 @@ mod component {
                         });
                     }
                     self.shared.state.borrow_mut().category = text.clone();
-                    let idx = CATEGORIES.iter().position(|c| *c == text).unwrap_or(0) as i64;
-                    vec![
-                        property_op(
-                            CATEGORY_INPUT_ID,
-                            "selectedIndex",
-                            PropertyValue::Integer(idx),
-                        ),
-                        property_op(CATEGORY_INPUT_ID, "value", PropertyValue::Text(text)),
-                    ]
+                    // Setting `.value` on a <select> already updates
+                    // `.selectedIndex` when a matching option exists —
+                    // no separate selectedIndex op needed. And
+                    // `set-property` values that hit selectedIndex land
+                    // as BigInt (s64 on the wire) which the DOM refuses
+                    // to coerce to a Number, poisoning the patcher.
+                    vec![property_op(
+                        CATEGORY_INPUT_ID,
+                        "value",
+                        PropertyValue::Text(text),
+                    )]
                 }
                 "set-subscribe" => {
                     let val = payload_boolean(&cmd.payload, "value").unwrap_or(false);
@@ -282,11 +284,8 @@ mod component {
                     };
                     *self.shared.state.borrow_mut() = restored.clone();
                     // Rewrite every field property so the DOM catches
-                    // up in one patch batch.
-                    let cat_idx = CATEGORIES
-                        .iter()
-                        .position(|c| *c == restored.category)
-                        .unwrap_or(0) as i64;
+                    // up in one patch batch. Same selectedIndex caveat
+                    // as `set-category` — only `.value` for the select.
                     vec![
                         property_op(
                             NAME_INPUT_ID,
@@ -302,11 +301,6 @@ mod component {
                             MESSAGE_INPUT_ID,
                             "value",
                             PropertyValue::Text(restored.message),
-                        ),
-                        property_op(
-                            CATEGORY_INPUT_ID,
-                            "selectedIndex",
-                            PropertyValue::Integer(cat_idx),
                         ),
                         property_op(
                             CATEGORY_INPUT_ID,
