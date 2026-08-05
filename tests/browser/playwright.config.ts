@@ -27,6 +27,7 @@ const CONTINUITY_BROWSER_DIR = resolve(HERE, "..", "..", "examples", "continuity
 const COUNTER_ELENA_DIR = resolve(HERE, "..", "..", "examples", "counter-elena");
 const COUNTER_MULTI_TAB_DIR = resolve(HERE, "..", "..", "examples", "counter-multi-tab");
 const TASK_LIST_DIR = resolve(HERE, "..", "..", "examples", "task-list");
+const FORM_WORKSPACE_DIR = resolve(HERE, "..", "..", "examples", "form-workspace");
 
 export default defineConfig({
     testDir: HERE,
@@ -151,6 +152,16 @@ export default defineConfig({
             url: "http://127.0.0.1:5191",
             reuseExistingServer: !process.env["CI"],
             timeout: 180_000,
+            stdout: "pipe",
+            stderr: "pipe",
+        },
+        {
+            // Phase-3 Vela-native showcase — form-workspace. See
+            // examples/form-workspace/README.md for the shape.
+            command: `pnpm --dir ${FORM_WORKSPACE_DIR} start`,
+            url: "http://127.0.0.1:5192",
+            reuseExistingServer: !process.env["CI"],
+            timeout: 120_000,
             stdout: "pipe",
             stderr: "pipe",
         },

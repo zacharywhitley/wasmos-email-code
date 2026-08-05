@@ -1,0 +1,15 @@
+[package]
+name = "wasmos-form-workspace-component"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Phase 3 Vela-native showcase component. A form-recovery workspace: capsule owns every field of the form; the browser drives per-keystroke commands; snapshot/hydrate lift the whole state through the same reactive-view WIT surface as the counter and task-list components. Demonstrates the vision-doc's 'applications resume execution rather than reconstruct it' story on top of the D-006 shared-instance semantics, without depending on the wasm-continuity substrate (see examples/form-workspace/README.md for corner cuts)."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen    = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }

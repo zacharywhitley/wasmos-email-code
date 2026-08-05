@@ -221,11 +221,30 @@ build-ssr-cli:
 example-task-list-ssr: build-task-list build-ssr-cli
     cd examples/task-list && pnpm start
 
+# Build the form-workspace guest wasm component. Same recipe shape
+# as build-task-list — cargo build for wasm32-unknown-unknown +
+# wasm-tools component new to wrap the core module.
+build-form-workspace:
+    cargo build -p wasmos-form-workspace-component --target wasm32-unknown-unknown --release
+    @command -v wasm-tools >/dev/null 2>&1 || { \
+        echo "error: wasm-tools not on PATH; install from https://github.com/bytecodealliance/wasm-tools" >&2; \
+        exit 1; \
+    }
+    wasm-tools component new \
+        target/wasm32-unknown-unknown/release/wasmos_form_workspace_component.wasm \
+        -o target/wasm32-unknown-unknown/release/form-workspace.component.wasm
+
+# One-command spin-up for the Phase-3 form-workspace showcase. Depends
+# on the form-workspace wasm component; dev server on
+# http://127.0.0.1:5192.
+example-form-workspace: build-form-workspace
+    cd examples/form-workspace && pnpm start
+
 # Playwright browser matrix — depends on every example's build
 # artifacts so each spec's dev server has what it needs to serve.
 # First run needs `pnpm --dir tests/browser exec playwright install
 # chromium` once.
-test-browser: build-counter build-terminal build-datatable build-continuity-restore-wasm build-task-list build-ssr-cli
+test-browser: build-counter build-terminal build-datatable build-continuity-restore-wasm build-task-list build-ssr-cli build-form-workspace
     cd tests/browser && pnpm test
 
 # Enforce D-007's "adapter packages document their fit tier" clause.
