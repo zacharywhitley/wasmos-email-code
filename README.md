@@ -19,6 +19,8 @@ for a five-minute tour of the surface.
 cargo run --example shared_config -p wasmos-crdt-registry
 ```
 
+Or `make example` if you prefer.
+
 The example
 (`crates/wasmos-crdt-registry/examples/shared_config.rs`) registers
 both providers, walks through four resolver outcomes (unique match,
@@ -68,6 +70,42 @@ wasmos-crdt/
 │       └── wasmos-crdt-design.md           # comprehensive design (this repo's spec)
 └── examples/                               # WIT-consumer components
 ```
+
+## Development
+
+The workspace is standard cargo — `cargo test --workspace` runs all
+68 tests, `cargo fmt --all --check` enforces the format, `cargo
+clippy --workspace --all-targets -- -D warnings` matches the CI
+gate. `Makefile` wraps the common combinations (`make test`,
+`make lint`, `make fmt`, `make example`).
+
+### Running CI locally
+
+The `.github/workflows/ci.yml` workflow (fmt + clippy + tests +
+WIT validation) is also runnable locally via
+[`nektos/act`](https://github.com/nektos/act) — useful while this
+repo is private and cloud Actions minutes are metered:
+
+```text
+brew install act        # one-time
+make ci                 # runs every workflow job under Docker
+make ci-wit             # just the WIT validation job (fast)
+```
+
+`.actrc` pins the runner image (`catthehacker/ubuntu:act-latest`)
+and the linux/amd64 architecture. The `wit` job uses a direct
+wasm-tools download (respecting `uname -m`) rather than the
+`taiki-e/install-action` marketplace action because act sets
+`RUNNER_ARCH` from the host, not from the emulated container, and
+install-action trusts `RUNNER_ARCH` — the mismatch fetches the
+wrong binary. Reading `uname -m` locally works both on real GitHub
+runners and under act. The `test` job also skips `Swatinem/rust-cache`
+under act (act has no persistent GHA-cache backend to talk to).
+
+Both special-cases are marked with rationale comments in
+`.github/workflows/ci.yml`. Once this repo flips public and the
+cache actually helps, only the workflow-side note about
+`RUNNER_ARCH` needs to stay.
 
 ## Related
 
