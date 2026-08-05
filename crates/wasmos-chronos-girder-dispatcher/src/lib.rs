@@ -79,7 +79,7 @@ use std::sync::Arc;
 use girder_core::{ActorName, CallError};
 use girder_runtime::Runtime;
 use wasmos_chronos::dispatcher::ActorTargetDispatcher;
-use wasmos_chronos::types::{ActorTarget, ExecutionError, KeyValue};
+use wasmos_chronos::types::{ActorTarget, ExecutionError, KeyValue, PlacementPolicy};
 use wasmos_sql_types::procedures::{InvocationContext, ProcedureResult};
 
 // ---------------------------------------------------------------------
@@ -179,6 +179,13 @@ impl ActorTargetDispatcher for GirderActorTargetDispatcher {
         &self,
         target: &ActorTarget,
         _context: &InvocationContext,
+        // Girder doesn't route across nodes — the runtime handle is a
+        // single in-process actor bus. `PlacementPolicy` is honored by
+        // the outer routing wrapper (e.g.
+        // `ZenohRoutingActorDispatcher`) that hands the pick to this
+        // bridge. Explicitly ignored here to keep the seam contract
+        // uniform across backends.
+        _policy: &PlacementPolicy,
     ) -> Result<ProcedureResult, ExecutionError> {
         // Bridge sync→async. The Chronos dispatcher already runs inside
         // a tokio worker (its own `invoke_target` uses `block_in_place`

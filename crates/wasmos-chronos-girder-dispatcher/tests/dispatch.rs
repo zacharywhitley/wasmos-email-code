@@ -44,7 +44,7 @@ use girder_runtime::Runtime;
 use wasmos_chronos::dispatcher::{
     new_actor_target_dispatcher_slot, NullActorTargetDispatcher,
 };
-use wasmos_chronos::types::{ActorTarget, ArgumentEncoding};
+use wasmos_chronos::types::{ActorTarget, ArgumentEncoding, PlacementPolicy};
 use wasmos_sql_types::procedures::{InvocationContext, ProcedureResult};
 
 use wasmos_chronos_girder_dispatcher::{
@@ -185,6 +185,7 @@ async fn echo_round_trip_via_slot() {
 
     let target = actor_target("chronos-echo", b"hello girder");
     let ctx = InvocationContext::default();
+    let policy = PlacementPolicy::default();
 
     // Dispatch through the installed slot — mirrors what the real
     // `Dispatcher::invoke_target` does for `InvocationTarget::Actor`:
@@ -194,7 +195,8 @@ async fn echo_round_trip_via_slot() {
     // internally (girder is async); the outer harness is a
     // multi-thread tokio worker.
     let dispatcher_arc = { slot.lock().unwrap().clone() };
-    let result = tokio::task::block_in_place(|| dispatcher_arc.dispatch(&target, &ctx));
+    let result =
+        tokio::task::block_in_place(|| dispatcher_arc.dispatch(&target, &ctx, &policy));
 
     let procedure_result = result.expect("dispatch should succeed");
     match procedure_result {
@@ -241,8 +243,9 @@ async fn no_such_actor_maps_to_stable_operator_code() {
 
     let target = actor_target("nobody-home", b"anyone?");
     let ctx = InvocationContext::default();
+    let policy = PlacementPolicy::default();
 
-    let err = tokio::task::block_in_place(|| dispatcher_arc.dispatch(&target, &ctx))
+    let err = tokio::task::block_in_place(|| dispatcher_arc.dispatch(&target, &ctx, &policy))
         .expect_err("dispatch to a non-existent actor must fail");
 
     assert_eq!(

@@ -155,7 +155,11 @@ let wrapped: Arc<dyn wasmos_chronos::dispatcher::ActorTargetDispatcher> =
     Arc::new(ZenohRoutingActorDispatcher::new(
         zenoh_registry.registry(),
         inner,
-        PlacementPolicy::default(), // or a per-deployment default
+        // Fallback policy applied only when a job carries no
+        // placement preferences of its own (i.e. its
+        // `job.placement` equals `PlacementPolicy::default()`).
+        // Otherwise the per-invocation `job.placement` wins.
+        PlacementPolicy::default(),
     ));
 
 let handles = install_all(
@@ -170,6 +174,25 @@ let handles = install_all(
 ```
 
 Late-swap is symmetric via `handles.set_actor_dispatcher(...)`.
+
+## Per-invocation vs. construction-time `PlacementPolicy`
+
+`ActorTargetDispatcher::dispatch` / `ComponentTargetDispatcher::dispatch`
+now carry a `policy: &PlacementPolicy` argument (ADR-0015 §S5
+follow-up). Chronos threads `job.placement` through it on every call.
+The wrapper prefers this per-invocation policy over the
+construction-time `default_policy`; the default only kicks in when the
+per-invocation policy equals `PlacementPolicy::default()` — the
+"no preferences" sentinel Chronos passes for jobs that don't specify
+placement of their own. That lets an operator wire a deployment-wide
+default without preventing per-job overrides.
+
+Call shape at the dispatch site (what the outer Chronos dispatcher
+does today for you):
+
+```rust,ignore
+wrapped.dispatch(&actor_target, &invocation_context, &job.placement)?;
+```
 
 ## Why an isolated workspace
 
@@ -191,17 +214,6 @@ opt-in: only embedders that want Zenoh-driven worker discovery pull
 it, and they wire it in via the same late-swap slot API
 `wasmos-chronos-girder-dispatcher` uses.
 
-## Trait-seam extension (ADR-0015 follow-up)
-
-The wrappers in this crate today only consult their `default_policy`
-— the per-invocation `PlacementPolicy` on `InvocationContext` is not
-yet threaded through the `ActorTargetDispatcher::dispatch` /
-`ComponentTargetDispatcher::dispatch` signatures. Callers who want
-per-invocation policy control should skip the wrapper and drive
-`WorkerRegistry::select` directly. Threading `PlacementPolicy`
-through the dispatch context is a follow-up captured in
-`docs/design/chronos-actor-targets.md`.
-
 ## Zenoh sibling-repo dep
 
 The `zenoh` dep is a path dep into
@@ -216,11 +228,17 @@ corresponding zenoh features in the embedder's Cargo.toml.
 
 ## Test recipe
 
-The two smoke tests in `tests/discovery.rs` open a peer-mode Zenoh
-session with scouting disabled and publish + subscribe on the same
-session — Zenoh delivers samples locally without needing a router or
-a peer, so the tests are self-contained (no external `zenohd`
-required).
+Two suites, both self-contained (no external `zenohd` required):
+
+- `tests/discovery.rs` — three sub-tests that open a peer-mode Zenoh
+  session with scouting disabled, publish + subscribe on the same
+  session (Zenoh delivers samples locally without a router), and
+  exercise the registry's ranking + locality-filter path.
+- `tests/dispatch.rs` — three sub-tests for the routing wrapper's
+  per-invocation `PlacementPolicy` contract: per-invocation policy
+  overrides the construction-time default, the `PlacementPolicy::default()`
+  sentinel falls back to the default, and error path reports the
+  effective policy. Pure logic — no Zenoh session, no async runtime.
 
 ```sh
 cargo test --manifest-path crates/wasmos-chronos-zenoh-workers/Cargo.toml

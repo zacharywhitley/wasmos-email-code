@@ -100,9 +100,22 @@
 //! [`wasmos_chronos::dispatcher::ComponentTargetDispatcher`]. They
 //! consume the same signature and can be dropped in via
 //! [`wasmos_chronos::install::InstallOptions::actor_dispatcher`] /
-//! `.component_dispatcher` — the trait signature already carries the
-//! full [`wasmos_sql_types::procedures::InvocationContext`] the
-//! wrappers need. See the README for the wiring recipe.
+//! `.component_dispatcher`. The trait signature now carries the
+//! per-invocation [`PlacementPolicy`] the wrappers need (ADR-0015 §S5
+//! follow-up), plus the full
+//! [`wasmos_sql_types::procedures::InvocationContext`]. See the README
+//! for the wiring recipe.
+//!
+//! ## Per-invocation vs. construction-time policy
+//!
+//! Every call to `dispatch` carries a `policy: &PlacementPolicy`
+//! resolved from the owning job. The wrapper prefers that per-call
+//! policy over the construction-time `default_policy` — the default
+//! now serves as the fallback for jobs that carry
+//! [`PlacementPolicy::default()`] (the "no preferences" sentinel).
+//! This lets an operator wire a deployment-wide default at boot
+//! (e.g. "always require `simd`") without preventing individual jobs
+//! from overriding it via `job.placement`.
 //!
 //! # Operator-greppable error codes
 //!
@@ -491,21 +504,21 @@ pub fn decode_registration(bytes: &[u8]) -> Result<WorkerRegistration, serde_jso
 ///
 /// # Selection contract
 ///
-/// The wrapper pulls the [`PlacementPolicy`] off the invocation
-/// context (currently a placeholder — the type is not yet threaded
-/// through [`InvocationContext`]; see the "Trait-seam integration" §
-/// in the crate docs for the follow-up). Until that lands the wrapper
-/// falls back to [`PlacementPolicy`]-shaped defaults constructed from
-/// the target's own hints. Callers who want fine-grained control
-/// should use [`WorkerRegistry::select`] directly and wire the pick
-/// through their own dispatcher.
+/// The wrapper receives a per-invocation [`PlacementPolicy`] via the
+/// trait signature (threaded from `job.placement` by the Chronos
+/// dispatcher). When the per-invocation policy is the "no preferences"
+/// sentinel [`PlacementPolicy::default()`], the wrapper falls back to
+/// the construction-time `default_policy` supplied via
+/// [`ZenohRoutingActorDispatcher::new`] — this lets operators wire a
+/// deployment-wide default without preventing individual jobs from
+/// overriding it via `job.placement`.
 pub struct ZenohRoutingActorDispatcher {
     registry: WorkerRegistry,
     inner: Arc<dyn ActorTargetDispatcher>,
-    /// Default placement policy applied when the invocation context
-    /// doesn't carry one. Deliberately permissive — an empty
-    /// `required_features` / `required_labels` accepts every
-    /// registered worker.
+    /// Default placement policy applied only when the per-invocation
+    /// policy is [`PlacementPolicy::default()`]. Deliberately
+    /// permissive out of the box — an empty `required_features` /
+    /// `required_labels` accepts every registered worker.
     default_policy: PlacementPolicy,
 }
 
@@ -538,18 +551,22 @@ impl ActorTargetDispatcher for ZenohRoutingActorDispatcher {
         &self,
         target: &ActorTarget,
         context: &InvocationContext,
+        policy: &PlacementPolicy,
     ) -> Result<ProcedureResult, ExecutionError> {
-        let policy = &self.default_policy;
-        match self.registry.select(policy) {
+        // Per-invocation policy wins; the construction-time
+        // `default_policy` only kicks in when the caller passed the
+        // "no preferences" sentinel `PlacementPolicy::default()`.
+        let effective = effective_policy(policy, &self.default_policy);
+        match self.registry.select(effective) {
             Some(worker) => {
                 log::debug!(
                     "chronos-zenoh-workers: routing actor `{}` to worker `{}`",
                     target.actor,
                     worker.node_id
                 );
-                self.inner.dispatch(target, context)
+                self.inner.dispatch(target, context, effective)
             }
-            None => Err(no_eligible_worker_actor(target, policy)),
+            None => Err(no_eligible_worker_actor(target, effective)),
         }
     }
 }
@@ -590,9 +607,10 @@ impl ComponentTargetDispatcher for ZenohRoutingComponentDispatcher {
         &self,
         target: &ComponentTarget,
         context: &InvocationContext,
+        policy: &PlacementPolicy,
     ) -> Result<ProcedureResult, ExecutionError> {
-        let policy = &self.default_policy;
-        match self.registry.select(policy) {
+        let effective = effective_policy(policy, &self.default_policy);
+        match self.registry.select(effective) {
             Some(worker) => {
                 log::debug!(
                     "chronos-zenoh-workers: routing component `{}.{}` to worker `{}`",
@@ -600,10 +618,30 @@ impl ComponentTargetDispatcher for ZenohRoutingComponentDispatcher {
                     target.function_name,
                     worker.node_id
                 );
-                self.inner.dispatch(target, context)
+                self.inner.dispatch(target, context, effective)
             }
-            None => Err(no_eligible_worker_component(target, policy)),
+            None => Err(no_eligible_worker_component(target, effective)),
         }
+    }
+}
+
+/// Pick between the per-invocation `policy` and the wrapper's
+/// construction-time `default_policy`. Returns a reference to
+/// whichever should be used; borrow-checker-friendly (no clones).
+///
+/// The "use default" test is strict equality against
+/// [`PlacementPolicy::default()`] — the sentinel Chronos ships jobs
+/// that carry no placement preferences of their own. Any per-job
+/// override (even a single `required_feature`) wins over the
+/// deployment-wide default.
+fn effective_policy<'a>(
+    per_invocation: &'a PlacementPolicy,
+    construction_default: &'a PlacementPolicy,
+) -> &'a PlacementPolicy {
+    if per_invocation == &PlacementPolicy::default() {
+        construction_default
+    } else {
+        per_invocation
     }
 }
 

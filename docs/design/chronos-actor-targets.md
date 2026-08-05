@@ -214,16 +214,22 @@ key-expression + ranking algorithm. Same isolation pattern as
 the crate is a `[workspace]`-excluded standalone that embedders opt
 into.
 
-### Follow-up: per-invocation `PlacementPolicy`
+### Landed: per-invocation `PlacementPolicy`
 
-The dispatcher wrappers today only apply the `default_policy`
-attached at construction — the per-invocation `PlacementPolicy` on
-`InvocationContext` is not yet threaded through the
-`ActorTargetDispatcher::dispatch` / `ComponentTargetDispatcher::dispatch`
-trait signatures. Callers who need per-invocation control should
-skip the wrapper and drive `WorkerRegistry::select` directly.
-Threading `PlacementPolicy` (and any other placement context) into
-the dispatch signature is the next-shape refinement here.
+`ActorTargetDispatcher::dispatch` and `ComponentTargetDispatcher::dispatch`
+now accept a `policy: &PlacementPolicy` argument (the existing
+`PlacementPolicy` type from `wasmos-chronos::types`, not a wrapper).
+The Chronos dispatcher threads `job.placement` through on every call
+so backends see the job's own placement without a registry-side
+default masking it. Backends that don't route across nodes (e.g.
+`wasmos-chronos-girder-dispatcher`) accept the argument and ignore
+it; routing backends (`ZenohRoutingActorDispatcher` /
+`ZenohRoutingComponentDispatcher`) prefer the per-invocation policy
+over their construction-time `default_policy`, falling back only
+when the per-call policy is `PlacementPolicy::default()` (the "no
+preferences" sentinel). See
+`crates/wasmos-chronos-zenoh-workers/tests/dispatch.rs` for the
+effective-policy contract.
 
 ## Migration from pre-S5 error codes
 

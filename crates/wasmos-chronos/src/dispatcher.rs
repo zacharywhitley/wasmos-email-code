@@ -142,8 +142,8 @@ use crate::store::ChronosStore;
 use crate::types::{
     ActorTarget, ComponentTarget, ConcurrencyPolicy, Datetime, ExecutionError, ExecutionId,
     ExecutionResult, ExecutionState, InvocationTarget, Job, JobId, KeyValue, Occurrence,
-    OccurrenceId, OccurrenceState, PageRequest, PrincipalKind, PrincipalRef, QueueOverflowPolicy,
-    QueuePolicy, SchedulerError,
+    OccurrenceId, OccurrenceState, PageRequest, PlacementPolicy, PrincipalKind, PrincipalRef,
+    QueueOverflowPolicy, QueuePolicy, SchedulerError,
 };
 
 /// Capability-authority gate consulted before each dispatch.
@@ -317,6 +317,16 @@ impl ProcedureDispatcher for BootStubDispatcher {
 pub trait ActorTargetDispatcher: Send + Sync {
     /// Dispatch an actor target and return its reply.
     ///
+    /// `policy` is the per-invocation
+    /// [`crate::types::PlacementPolicy`] resolved from the owning
+    /// job's `placement` field. Backends that route across nodes
+    /// (e.g. the Zenoh-based worker-selection wrapper in
+    /// `crates/wasmos-chronos-zenoh-workers/`) consult it to pick a
+    /// worker; single-node backends (e.g. the in-process girder
+    /// bridge) ignore it. Passing `&PlacementPolicy::default()` is
+    /// the "no preferences" case a routing wrapper may substitute a
+    /// construction-time default for.
+    ///
     /// # Errors
     ///
     /// See trait docs — the impl owns error classification for
@@ -325,6 +335,7 @@ pub trait ActorTargetDispatcher: Send + Sync {
         &self,
         target: &ActorTarget,
         context: &InvocationContext,
+        policy: &PlacementPolicy,
     ) -> Result<ProcedureResult, ExecutionError>;
 }
 
@@ -349,6 +360,9 @@ pub trait ComponentTargetDispatcher: Send + Sync {
     /// Dispatch a component target and return the exported
     /// function's return value.
     ///
+    /// `policy` mirrors [`ActorTargetDispatcher::dispatch`]'s
+    /// per-invocation placement argument — see that trait's docstring.
+    ///
     /// # Errors
     ///
     /// See trait docs.
@@ -356,6 +370,7 @@ pub trait ComponentTargetDispatcher: Send + Sync {
         &self,
         target: &ComponentTarget,
         context: &InvocationContext,
+        policy: &PlacementPolicy,
     ) -> Result<ProcedureResult, ExecutionError>;
 }
 
@@ -392,6 +407,7 @@ impl ActorTargetDispatcher for NullActorTargetDispatcher {
         &self,
         target: &ActorTarget,
         _context: &InvocationContext,
+        _policy: &PlacementPolicy,
     ) -> Result<ProcedureResult, ExecutionError> {
         Err(ExecutionError {
             domain: "chronos.actor".into(),
@@ -423,6 +439,7 @@ impl ComponentTargetDispatcher for NullComponentTargetDispatcher {
         &self,
         target: &ComponentTarget,
         _context: &InvocationContext,
+        _policy: &PlacementPolicy,
     ) -> Result<ProcedureResult, ExecutionError> {
         Err(ExecutionError {
             domain: "chronos.component".into(),
@@ -1389,7 +1406,12 @@ impl Dispatcher {
                     .lock()
                     .expect("actor-target dispatcher slot poisoned")
                     .clone();
-                return match dispatcher.dispatch(a, &context) {
+                // ADR-0015 §S5 follow-up: per-invocation
+                // `PlacementPolicy` threads through the trait
+                // signature. Backends that don't route (e.g. the
+                // in-process girder bridge) ignore it; routing
+                // backends (Zenoh worker selection) consult it.
+                return match dispatcher.dispatch(a, &context, &job.placement) {
                     Ok(r) => DispatchOutcome::Success(r),
                     Err(e) => DispatchOutcome::Failed(e),
                 };
@@ -1401,7 +1423,7 @@ impl Dispatcher {
                     .lock()
                     .expect("component-target dispatcher slot poisoned")
                     .clone();
-                return match dispatcher.dispatch(c, &context) {
+                return match dispatcher.dispatch(c, &context, &job.placement) {
                     Ok(r) => DispatchOutcome::Success(r),
                     Err(e) => DispatchOutcome::Failed(e),
                 };
@@ -2045,6 +2067,7 @@ mod tests {
             &self,
             target: &ActorTarget,
             _context: &InvocationContext,
+            _policy: &PlacementPolicy,
         ) -> Result<ProcedureResult, ExecutionError> {
             self.calls
                 .lock()
@@ -2198,7 +2221,10 @@ mod tests {
             uuid::Uuid::new_v4(),
             CancelToken::default(),
         );
-        let err = null.dispatch(&target, &ctx).expect_err("null dispatcher must fail");
+        let policy = PlacementPolicy::default();
+        let err = null
+            .dispatch(&target, &ctx, &policy)
+            .expect_err("null dispatcher must fail");
         assert_eq!(err.domain, "chronos.actor");
         assert_eq!(err.code, ACTOR_RUNTIME_UNAVAILABLE_CODE);
         assert!(!err.retryable);
@@ -2224,7 +2250,10 @@ mod tests {
             uuid::Uuid::new_v4(),
             CancelToken::default(),
         );
-        let err = null.dispatch(&target, &ctx).expect_err("null dispatcher must fail");
+        let policy = PlacementPolicy::default();
+        let err = null
+            .dispatch(&target, &ctx, &policy)
+            .expect_err("null dispatcher must fail");
         assert_eq!(err.domain, "chronos.component");
         assert_eq!(err.code, COMPONENT_RUNTIME_UNAVAILABLE_CODE);
         assert!(!err.retryable);

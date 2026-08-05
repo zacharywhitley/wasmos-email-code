@@ -705,6 +705,25 @@ pub struct PlacementPolicy {
     pub fallback: PlacementFallback,
 }
 
+impl Default for PlacementPolicy {
+    /// "No preferences" placement policy — no required or preferred
+    /// features/labels, `PreferLocal` locality, `Wait` fallback. Used
+    /// by the per-invocation dispatch seam as the sentinel that
+    /// callers may substitute a construction-time deployment default:
+    /// see `crates/wasmos-chronos-zenoh-workers/src/lib.rs` for the
+    /// wrapper's fallback behavior.
+    fn default() -> Self {
+        Self {
+            required_features: Vec::new(),
+            preferred_features: Vec::new(),
+            required_labels: Vec::new(),
+            preferred_labels: Vec::new(),
+            locality: LocalityPolicy::PreferLocal,
+            fallback: PlacementFallback::Wait,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------
 // Job
 // ---------------------------------------------------------------------

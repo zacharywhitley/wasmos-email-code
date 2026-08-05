@@ -736,7 +736,9 @@ mod tests {
             ActorTargetDispatcher, ComponentTargetDispatcher, NullActorTargetDispatcher,
             NullComponentTargetDispatcher,
         };
-        use crate::types::{ActorTarget, ArgumentEncoding, ComponentReference, ComponentTarget};
+        use crate::types::{
+            ActorTarget, ArgumentEncoding, ComponentReference, ComponentTarget, PlacementPolicy,
+        };
         use std::sync::Mutex;
         use wasmos_sql_types::procedures::{
             InvocationContext as PInvocationContext, ProcedureResult as PProcedureResult,
@@ -749,6 +751,7 @@ mod tests {
                 &self,
                 target: &ActorTarget,
                 _ctx: &PInvocationContext,
+                _policy: &PlacementPolicy,
             ) -> Result<PProcedureResult, crate::types::ExecutionError> {
                 self.0.lock().unwrap().push(target.actor.clone());
                 Ok(PProcedureResult::Void)
@@ -760,6 +763,7 @@ mod tests {
                 &self,
                 target: &ComponentTarget,
                 _ctx: &PInvocationContext,
+                _policy: &PlacementPolicy,
             ) -> Result<PProcedureResult, crate::types::ExecutionError> {
                 self.0.lock().unwrap().push(target.function_name.clone());
                 Ok(PProcedureResult::Void)
@@ -785,7 +789,10 @@ mod tests {
                 payload: vec![],
                 argument_encoding: ArgumentEncoding::Json,
             };
-            let err = slot.dispatch(&target, &ctx).expect_err("null default must fail");
+            let policy = PlacementPolicy::default();
+            let err = slot
+                .dispatch(&target, &ctx, &policy)
+                .expect_err("null default must fail");
             assert_eq!(err.domain, "chronos.actor");
         }
 
@@ -807,7 +814,9 @@ mod tests {
                 payload: vec![],
                 argument_encoding: ArgumentEncoding::Json,
             };
-            slot.dispatch(&target, &ctx).expect("swapped dispatcher must succeed");
+            let policy = PlacementPolicy::default();
+            slot.dispatch(&target, &ctx, &policy)
+                .expect("swapped dispatcher must succeed");
         }
         assert_eq!(actor_rec.0.lock().unwrap().as_slice(), &["worker-9".to_string()]);
 
@@ -833,7 +842,9 @@ mod tests {
                 arguments: vec![],
                 argument_encoding: ArgumentEncoding::Json,
             };
-            slot.dispatch(&target, &ctx).expect("swapped dispatcher must succeed");
+            let policy = PlacementPolicy::default();
+            slot.dispatch(&target, &ctx, &policy)
+                .expect("swapped dispatcher must succeed");
         }
         assert_eq!(comp_rec.0.lock().unwrap().as_slice(), &["boot".to_string()]);
 
