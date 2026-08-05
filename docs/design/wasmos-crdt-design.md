@@ -326,10 +326,22 @@ provider before generalising:
       (OR-set semantics under Loro's map).
     * Awareness sub-cap is not covered — Loro has no awareness
       protocol; the yrs provider in P2 will fill that gap.
-- **P2 — yrs provider.** Ships `doc`, `map`, `list`, `text`,
-  `counter`, `set`, `awareness`. Forces the "not every sub-cap is
-  covered by every provider" path through the resolver — this is
-  the test we want.
+- **P2 — yrs provider.** Ships `doc`, `map`, `array`, `text`,
+  `set`, `awareness`. Forces the "not every sub-cap is covered by
+  every provider" path through the resolver — this is the test we
+  want. *Landed 2026-08-05* — scope calls carried over:
+    * `counter` **not** covered — yrs has no native counter CRDT
+      and a synthetic map-based one would need per-peer
+      accumulation semantics we haven't modelled yet.
+    * `tree` and `movable-list` **not** covered — no yrs
+      equivalents. Consumers requesting `crdt-consumer-full` will
+      not resolve against this provider.
+    * `awareness` uses `yrs::sync::Awareness` (yrs 0.27's built-in;
+      the standalone `y-sync` crate pins yrs 0.17). We encode local
+      state as a flat JSON object with base64-encoded values so the
+      WIT `list<u8>` payload survives yrs's string-typed state.
+    * `take-pending-changes` returns empty vec — same 0.1 stub as
+      the Loro provider.
 - **P3 — Automerge provider.** Ships `doc`, `map`, `list`, `text`,
   `counter`. Enables Automerge sync-protocol consumers (existing
   automerge-repo integrations) without changing the WIT.
@@ -416,3 +428,14 @@ argues against the current call.
   integration tests validate framing, provider-mismatch rejection,
   concurrent-edit convergence for map / text / tree. Documented
   scope reductions folded into §11 P1 bullet.
+- **2026-08-05 — P2 landed.** yrs provider (`wasmos-crdt-yrs-
+  provider`) covers doc + map + array + text + set + awareness.
+  Counter, tree, movable-list deliberately absent — first exercise
+  of the resolver's "not every sub-cap is covered" path
+  (three unit tests assert `MissingGrant` on each). Seven
+  integration tests parallel Loro's plus the awareness-roundtrip
+  test. Awareness uses yrs 0.27's built-in `yrs::sync::Awareness`
+  (the standalone y-sync crate pins yrs 0.17). Cross-provider
+  delta rejection verified against synthetic `loro`-framed input
+  — the two providers' framing is uniform even though their wire
+  formats are incompatible.

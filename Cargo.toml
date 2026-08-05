@@ -4,6 +4,7 @@ members = [
     "crates/wasmos-crdt-types",
     "crates/wasmos-crdt-provider",
     "crates/wasmos-crdt-loro-provider",
+    "crates/wasmos-crdt-yrs-provider",
 ]
 
 [workspace.package]

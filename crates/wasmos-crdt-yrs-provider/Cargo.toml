@@ -1,0 +1,25 @@
+[package]
+name = "wasmos-crdt-yrs-provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Yjs (yrs) backend for the wasmos-crdt capability. Second provider per design §11 rollout; covers doc / map / array / text / set / awareness. Deliberately does not cover counter / tree / movable-list — that exercises the resolver's 'not every sub-cap is implemented' path (design §11 P2 note)."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-crdt-types = { path = "../wasmos-crdt-types" }
+wasmos-crdt-provider = { path = "../wasmos-crdt-provider" }
+# Enable `sync` so `yrs::sync::Awareness` uses `Arc<Mutex<_>>` +
+# `Box<dyn Fn... + Send + Sync>` under the hood — required for our
+# provider's `CrdtDocument: Send` bound.
+yrs = { version = "0.27", features = ["sync"] }
+semver = { workspace = true }
+thiserror = { workspace = true }
+rand = "0.8"
+
+[lints]
+workspace = true
