@@ -65,17 +65,51 @@ mod component {
                 .and_then(|p| p.value.parse::<i64>().ok())
                 .unwrap_or(0);
 
-            // D-006: caller-supplied logical name resolves to a
-            // shared instance. Anonymous (no instance-name) mints a
-            // fresh session-scoped id — pre-D-006 default.
-            let name = request.instance_name.unwrap_or_else(|| {
-                format!("anon-{}", NEXT_VIEW_SEQ.fetch_add(1, Ordering::Relaxed))
-            });
+            // PLAN.md §11 resume lane: when the caller passes a
+            // `continuation` we treat it as a descriptor that names
+            // an existing REGISTRY entry to re-attach to, rather than
+            // a request to mint a new session. Phase-1 descriptor
+            // shape is deliberately simple — `resume:<instance-name>`
+            // — because the counter guest doubles as the resume
+            // capsule. A real capsule would verify a signed
+            // Continuity descriptor here (Phase 4); the SDK-side
+            // wire is the same either way.
+            let continuation_name = match request.continuation.as_deref() {
+                None => None,
+                Some(desc) => match desc.strip_prefix("resume:") {
+                    Some(name) if !name.is_empty() => Some(name.to_string()),
+                    _ => {
+                        return Err(ViewError::InvalidContinuation(format!(
+                            "counter: unrecognized continuation descriptor {desc:?}"
+                        )));
+                    }
+                },
+            };
 
-            let shared = REGISTRY.with(|r| {
+            // D-006 name resolution:
+            //   - resume path: continuation carries the name; must
+            //     already exist in the REGISTRY (else invalid).
+            //   - normal path: caller-supplied instance-name resolves
+            //     to (or creates) a shared instance. Anonymous
+            //     resolves to a fresh session-scoped id.
+            let (name, must_exist) = match continuation_name {
+                Some(n) => (n, true),
+                None => (
+                    request.instance_name.unwrap_or_else(|| {
+                        format!("anon-{}", NEXT_VIEW_SEQ.fetch_add(1, Ordering::Relaxed))
+                    }),
+                    false,
+                ),
+            };
+
+            let shared = REGISTRY.with(|r| -> Result<Rc<SharedCounterState>, ViewError> {
                 let mut m = r.borrow_mut();
                 if let Some(existing) = m.get(&name) {
-                    Rc::clone(existing)
+                    Ok(Rc::clone(existing))
+                } else if must_exist {
+                    Err(ViewError::InvalidContinuation(format!(
+                        "counter: continuation names unknown instance {name:?}"
+                    )))
                 } else {
                     let view_id = format!(
                         "counter-{}",
@@ -90,9 +124,17 @@ mod component {
                         writers: RefCell::new(Vec::new()),
                     });
                     m.insert(name.clone(), Rc::clone(&fresh));
-                    fresh
+                    Ok(fresh)
                 }
-            });
+            })?;
+
+            // A resume against a detached instance is a legitimate
+            // re-attach: clear the flag so subsequent commands don't
+            // trip the "detached" guard. detach() only clears the
+            // writers slot; the SharedCounterState survives.
+            if shared.detached.get() {
+                shared.detached.set(false);
+            }
 
             // Every attach gets its own writer/reader pair. The
             // writer joins the shared broadcast list; the reader

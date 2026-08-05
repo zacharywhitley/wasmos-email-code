@@ -132,11 +132,57 @@ async function boot() {
         void refreshInstanceCount();
     });
 
+    // Resume-lane hook — the Playwright spec drives this to prove
+    // the SDK's `resumeView` re-attaches an existing instance via
+    // its continuation descriptor instead of minting a new one.
+    // Shape mirrors the counter guest's descriptor:
+    // `resume:<instance-name>`. The guest resolves the descriptor
+    // against its REGISTRY; the SDK just plumbs it through
+    // `mount-request.continuation`.
+    async function resumeInstance(instanceName) {
+        const conn = await handle.resumeView({
+            component: COMPONENT_IDENT,
+            projection: "counter",
+            continuation: `resume:${instanceName}`,
+            parameters: [],
+        });
+        try {
+            const meta = await conn.metadata();
+            return {
+                viewId: conn.viewId,
+                applicationInstance: meta.applicationInstance,
+                version: String(meta.version),
+            };
+        } finally {
+            await conn.detach();
+        }
+    }
+    async function resumeUnknown() {
+        try {
+            await handle.resumeView({
+                component: COMPONENT_IDENT,
+                projection: "counter",
+                continuation: "resume:definitely-does-not-exist",
+                parameters: [],
+            });
+            return { rejected: false };
+        } catch (err) {
+            const cause = err && err.cause;
+            return {
+                rejected: true,
+                message: err && err.message ? err.message : String(err),
+                causeTag: cause && cause.tag ? cause.tag : null,
+            };
+        }
+    }
+
     window.__mixinTest = Object.freeze({
         mountLog,
         unmount,
         remount,
         listInstances: () => listInstances(handle, COMPONENT_IDENT),
+        resumeInstance,
+        resumeUnknown,
         handle,
     });
 
