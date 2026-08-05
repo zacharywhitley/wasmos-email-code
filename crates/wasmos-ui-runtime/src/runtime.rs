@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch, Mutex};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Config, Engine};
 
@@ -131,6 +131,7 @@ impl UiRuntime {
             initial_snapshot: ack.initial_snapshot,
             cmd_tx: ack.cmd_tx,
             patch_rx: Arc::new(Mutex::new(Some(ack.patch_rx))),
+            fault_rx: ack.fault_rx,
             runtime: self.clone(),
         })
     }
@@ -320,6 +321,9 @@ pub struct MountedSession {
     cmd_tx: mpsc::Sender<CommandRequest>,
     /// Wrapped so `subscribe_patches` can `take()` it (one consumer).
     patch_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<PatchSet>>>>,
+    /// Watches the session's fault state. `None` until a fault is
+    /// published; then `Some(view_error)`. Exposed via `fault()`.
+    fault_rx: watch::Receiver<Option<ViewError>>,
     runtime: UiRuntime,
 }
 
@@ -403,6 +407,42 @@ impl MountedSession {
             .expect("subscribe_patches: patch_rx mutex should not be contended");
         guard.take()
     }
+
+    /// Await the session's fault.
+    ///
+    /// Resolves to `Some(view_error)` the first time the runtime
+    /// terminates the patch stream because of an unrecoverable
+    /// condition — a version gap the guest can't fill, a guest trap,
+    /// a codec error decoding a `PatchSet`. Resolves to `None` if the
+    /// session ends cleanly (explicit detach, sweeper reclaim,
+    /// shutdown) without ever faulting.
+    ///
+    /// The invariant we uphold on the session-actor side is: whenever
+    /// a fault occurs, `fault()` resolves to `Some` BEFORE the
+    /// `subscribe_patches()` receiver observes end-of-stream — so a
+    /// caller that races `patch_rx.recv()` against `fault()` will
+    /// always see the fault first, not a bare stream close.
+    pub async fn fault(&self) -> Option<ViewError> {
+        let mut rx = self.fault_rx.clone();
+        // Check the current value before awaiting — the fault may
+        // already have been published (e.g. actor exited before the
+        // caller got here).
+        {
+            let current = rx.borrow().clone();
+            if current.is_some() {
+                return current;
+            }
+        }
+        // `changed()` yields `Err` if all senders are dropped; that
+        // means the actor exited without publishing a fault, i.e.
+        // "clean close". Fall through to a final `borrow().clone()`
+        // in case a value was published in-between the initial check
+        // and the sender being dropped.
+        let _ = rx.changed().await;
+        let out = rx.borrow().clone();
+        out
+    }
+
 }
 
 impl Drop for MountedSession {

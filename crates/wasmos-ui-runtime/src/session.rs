@@ -17,7 +17,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 use wasmtime::component::{Accessor, Linker, Source, StreamConsumer, StreamResult};
 use wasmtime::{Engine, Store, StoreContextMut};
 
@@ -110,6 +110,11 @@ async fn run_session_actor(
 ) -> Result<(), RuntimeError> {
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<CommandRequest>(64);
     let (patch_tx, patch_rx) = mpsc::unbounded_channel::<PatchSet>();
+    // Consumer gets its own clone so `patch_tx` outlives the
+    // `run_concurrent` closure — the actor drops it explicitly after
+    // draining `pending_fault` into `fault_tx`, which pins the ordering
+    // "fault visible before stream closes" for downstream consumers.
+    let consumer_patch_tx = patch_tx.clone();
     // Shared fault slot the PatchConsumer writes on stream-side
     // termination (patch gap, decoding fault). The actor drains it
     // after `run_concurrent` returns so caller-visible fault state
@@ -117,6 +122,12 @@ async fn run_session_actor(
     // a broadcast, cheap-to-clone receiver for MountedSession::fault.
     let (fault_tx, fault_rx) = watch::channel::<Option<ViewError>>(None);
     let pending_fault: Arc<Mutex<Option<ViewError>>> = Arc::new(Mutex::new(None));
+    // Notify the actor when the PatchConsumer records a fault so the
+    // command loop drops out of `select!`, releases the wasmtime
+    // resource, and exits `run_concurrent` promptly rather than
+    // waiting for the caller to observe the fault and drop the
+    // MountedSession.
+    let fault_notify: Arc<Notify> = Arc::new(Notify::new());
 
     let mut store = Store::new(&engine, HostState::new(grant.clone()));
 
@@ -125,6 +136,12 @@ async fn run_session_actor(
     // command dispatch, resync, detach — happens inside this scope so
     // the guest's spawn_local writer pump keeps making progress.
     let consumer_fault = pending_fault.clone();
+    let consumer_notify = fault_notify.clone();
+    let actor_notify = fault_notify.clone();
+    // Keep a clone of the audit sink OUTSIDE the closure so the
+    // post-run cleanup can still record a `PatchStreamFaulted` for
+    // wasmtime-trap faults synthesized after the closure returns.
+    let audit_outer = audit.clone();
     let session_result: Result<Result<(), RuntimeError>, wasmtime::Error> = store
         .run_concurrent(async move |accessor: &Accessor<HostState>| -> Result<(), RuntimeError> {
             // ---- Instantiate the component into the store ---------
@@ -208,11 +225,12 @@ async fn run_session_actor(
             //  - a running "last to-version" for the gap check
             //  - a clone of the audit sink so gaps get logged
             let consumer = PatchConsumer {
-                tx: patch_tx.clone(),
+                tx: consumer_patch_tx,
                 view_id: view_id.clone(),
                 expected_from: initial_snapshot.version,
                 audit: audit.clone(),
                 fault_slot: consumer_fault.clone(),
+                fault_notify: consumer_notify.clone(),
                 faulted: false,
             };
             accessor
@@ -247,86 +265,99 @@ async fn run_session_actor(
             }
 
             // ---- Command dispatch loop ----------------------------
+            //
+            // `select!` lets us abandon the loop when the PatchConsumer
+            // signals a fault via `fault_notify`, without waiting for
+            // the outer MountedSession to notice patch_rx closing.
             let mut detach_reason = DetachReason::Shutdown;
-            while let Some(req) = cmd_rx.recv().await {
-                match req {
-                    CommandRequest::Command { cmd, reply } => {
-                        let name = cmd.name.clone();
-                        let outcome = view_session
-                            .func_command()
-                            .call_concurrent(accessor, (resource, cmd))
-                            .await
-                            .map(|(r,)| r);
-
-                        match &outcome {
-                            Ok(CommandResult::Accepted(ok)) => {
-                                audit.record(AuditEvent::CommandAccepted {
-                                    view_id: view_id.clone(),
-                                    name,
-                                    command_id: ok.command_id.clone(),
-                                });
-                            }
-                            Ok(CommandResult::Rejected(rej)) => {
-                                audit.record(AuditEvent::CommandRejected {
-                                    view_id: view_id.clone(),
-                                    name,
-                                    code: rej.code.clone(),
-                                });
-                            }
-                            Ok(CommandResult::Conflict(actual)) => {
-                                audit.record(AuditEvent::CommandConflict {
-                                    view_id: view_id.clone(),
-                                    name,
-                                    // We don't have `expected` here — kept as
-                                    // audit-only nicety; Phase 2 can thread
-                                    // the caller's expected value through.
-                                    expected_version: 0,
-                                    actual_version: *actual,
-                                });
-                            }
-                            Err(e) => {
-                                tracing::warn!(?e, "guest command errored");
-                            }
-                        }
-
-                        let _ = reply.send(
-                            outcome.map_err(|e| {
-                                RuntimeError::internal(format!("call_command: {e:#}"))
-                            }),
-                        );
-                    }
-                    CommandRequest::Snapshot { reply } => {
-                        let outcome = view_session
-                            .func_snapshot()
-                            .call_concurrent(accessor, (resource,))
-                            .await
-                            .map(|(r,)| r)
-                            .map_err(|e| {
-                                RuntimeError::internal(format!("call_snapshot: {e:#}"))
-                            });
-                        let _ = reply.send(outcome);
-                    }
-                    CommandRequest::Resynchronize { since, reply } => {
-                        audit.record(AuditEvent::ResynchronizeRequested {
-                            view_id: view_id.clone(),
-                            since,
-                        });
-                        let outcome = view_session
-                            .func_resynchronize()
-                            .call_concurrent(accessor, (resource, since))
-                            .await
-                            .map(|(r,)| r)
-                            .map_err(|e| {
-                                RuntimeError::internal(format!("call_resynchronize: {e:#}"))
-                            });
-                        let _ = reply.send(outcome);
-                    }
-                    CommandRequest::Detach { reply } => {
-                        detach_reason = DetachReason::Explicit;
-                        if let Some(r) = reply {
-                            let _ = r.send(());
-                        }
+            loop {
+                tokio::select! {
+                    _ = actor_notify.notified() => {
+                        detach_reason = DetachReason::ActorError;
                         break;
+                    }
+                    maybe = cmd_rx.recv() => {
+                        let Some(req) = maybe else { break; };
+                        match req {
+                            CommandRequest::Command { cmd, reply } => {
+                                let name = cmd.name.clone();
+                                let outcome = view_session
+                                    .func_command()
+                                    .call_concurrent(accessor, (resource, cmd))
+                                    .await
+                                    .map(|(r,)| r);
+
+                                match &outcome {
+                                    Ok(CommandResult::Accepted(ok)) => {
+                                        audit.record(AuditEvent::CommandAccepted {
+                                            view_id: view_id.clone(),
+                                            name,
+                                            command_id: ok.command_id.clone(),
+                                        });
+                                    }
+                                    Ok(CommandResult::Rejected(rej)) => {
+                                        audit.record(AuditEvent::CommandRejected {
+                                            view_id: view_id.clone(),
+                                            name,
+                                            code: rej.code.clone(),
+                                        });
+                                    }
+                                    Ok(CommandResult::Conflict(actual)) => {
+                                        audit.record(AuditEvent::CommandConflict {
+                                            view_id: view_id.clone(),
+                                            name,
+                                            // We don't have `expected` here — kept as
+                                            // audit-only nicety; Phase 2 can thread
+                                            // the caller's expected value through.
+                                            expected_version: 0,
+                                            actual_version: *actual,
+                                        });
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(?e, "guest command errored");
+                                    }
+                                }
+
+                                let _ = reply.send(
+                                    outcome.map_err(|e| {
+                                        RuntimeError::internal(format!("call_command: {e:#}"))
+                                    }),
+                                );
+                            }
+                            CommandRequest::Snapshot { reply } => {
+                                let outcome = view_session
+                                    .func_snapshot()
+                                    .call_concurrent(accessor, (resource,))
+                                    .await
+                                    .map(|(r,)| r)
+                                    .map_err(|e| {
+                                        RuntimeError::internal(format!("call_snapshot: {e:#}"))
+                                    });
+                                let _ = reply.send(outcome);
+                            }
+                            CommandRequest::Resynchronize { since, reply } => {
+                                audit.record(AuditEvent::ResynchronizeRequested {
+                                    view_id: view_id.clone(),
+                                    since,
+                                });
+                                let outcome = view_session
+                                    .func_resynchronize()
+                                    .call_concurrent(accessor, (resource, since))
+                                    .await
+                                    .map(|(r,)| r)
+                                    .map_err(|e| {
+                                        RuntimeError::internal(format!("call_resynchronize: {e:#}"))
+                                    });
+                                let _ = reply.send(outcome);
+                            }
+                            CommandRequest::Detach { reply } => {
+                                detach_reason = DetachReason::Explicit;
+                                if let Some(r) = reply {
+                                    let _ = r.send(());
+                                }
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -351,6 +382,35 @@ async fn run_session_actor(
         })
         .await;
 
+    // Post-run cleanup. Order matters:
+    //   1. Materialize any fault. If `run_concurrent` errored (guest
+    //      trap, host panic) synthesize an `internal` fault so the
+    //      caller's `fault()` future resolves — the wasmtime error
+    //      message goes verbatim into the string.
+    //   2. Publish it via `fault_tx.send` BEFORE dropping `patch_tx`
+    //      so a consumer that races `patch_rx.recv() == None` sees
+    //      `fault_rx.borrow() == Some(_)` too (not just a bare
+    //      close). This is the invariant `MountedSession::fault` and
+    //      `subscribe_patches` callers rely on.
+    //   3. Drop `patch_tx` — the last outer sender — so `patch_rx`
+    //      now returns `None`.
+    {
+        let mut slot = pending_fault.lock().unwrap();
+        if slot.is_none() {
+            if let Err(ref e) = session_result {
+                *slot = Some(ViewError::Internal(format!("run_concurrent: {e:#}")));
+                audit_outer.record(AuditEvent::PatchStreamFaulted {
+                    view_id: String::new(),
+                    reason: "internal".to_string(),
+                });
+            }
+        }
+        if let Some(err) = slot.take() {
+            let _ = fault_tx.send(Some(err));
+        }
+    }
+    drop(patch_tx);
+
     match session_result {
         Ok(inner) => inner,
         Err(e) => Err(RuntimeError::internal(format!("run_concurrent: {e:#}"))),
@@ -370,6 +430,41 @@ struct PatchConsumer {
     /// `to-version` on each accepted patch.
     expected_from: u64,
     audit: SharedSink,
+    /// Fault slot the actor drains after `run_concurrent` returns. The
+    /// consumer writes the `view-error` variant name here on any
+    /// stream-side termination (patch gap, source-read failure,
+    /// send-side receiver closure with fault pending).
+    fault_slot: Arc<Mutex<Option<ViewError>>>,
+    /// Wakes the session actor's `select!` so the command loop bails
+    /// out immediately on fault. Without this the actor would keep
+    /// awaiting `cmd_rx.recv()` until the caller noticed the closed
+    /// patch stream and dropped MountedSession.
+    fault_notify: Arc<Notify>,
+    /// Latched — once true, subsequent invocations short-circuit
+    /// straight to `Dropped` so we don't re-record or re-notify a
+    /// terminal fault.
+    faulted: bool,
+}
+
+impl PatchConsumer {
+    fn record_fault(&mut self, err: ViewError, reason: &'static str) {
+        if self.faulted {
+            return;
+        }
+        self.faulted = true;
+        self.audit.record(AuditEvent::PatchStreamFaulted {
+            view_id: self.view_id.clone(),
+            reason: reason.to_string(),
+        });
+        // First writer wins: if a fault was already published by a
+        // previous invocation of a different code-path we don't clobber.
+        let mut slot = self.fault_slot.lock().unwrap();
+        if slot.is_none() {
+            *slot = Some(err);
+        }
+        drop(slot);
+        self.fault_notify.notify_one();
+    }
 }
 
 impl<D: 'static> StreamConsumer<D> for PatchConsumer {
@@ -382,12 +477,22 @@ impl<D: 'static> StreamConsumer<D> for PatchConsumer {
         mut source: Source<'_, Self::Item>,
         _finish: bool,
     ) -> Poll<wasmtime::Result<StreamResult>> {
+        if self.faulted {
+            return Poll::Ready(Ok(StreamResult::Dropped));
+        }
         let remaining = source.remaining(&mut store);
         if remaining == 0 {
             return Poll::Ready(Ok(StreamResult::Completed));
         }
         let mut buf: Vec<PatchSet> = Vec::with_capacity(remaining);
-        source.read(&mut store, &mut buf)?;
+        if let Err(e) = source.read(&mut store, &mut buf) {
+            // Read-side decode error — record and terminate.
+            self.record_fault(
+                ViewError::Internal(format!("patch stream decode: {e:#}")),
+                "internal",
+            );
+            return Poll::Ready(Ok(StreamResult::Dropped));
+        }
         for patch in buf {
             if patch.from_version != self.expected_from {
                 self.audit.record(AuditEvent::PatchGap {
@@ -395,10 +500,12 @@ impl<D: 'static> StreamConsumer<D> for PatchConsumer {
                     expected_from: self.expected_from,
                     observed_from: patch.from_version,
                 });
-                // TODO(phase1-followup): propagate a stream-side error /
-                // force resync instead of just dropping the offending
-                // patch. For Phase 1 we log and drop.
-                continue;
+                let info = PatchGapInfo {
+                    have: self.expected_from,
+                    next: patch.from_version,
+                };
+                self.record_fault(ViewError::PatchGap(info), "patch-gap");
+                return Poll::Ready(Ok(StreamResult::Dropped));
             }
             self.expected_from = patch.to_version;
             if self.tx.send(patch).is_err() {
