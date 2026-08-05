@@ -211,6 +211,43 @@ fn set_add_and_remove_converge() {
 }
 
 #[test]
+fn nested_container_writes_roundtrip() {
+    let pa = YrsProvider::new();
+    let pb = YrsProvider::new();
+
+    let mut a = open(&pa, "docs/nested");
+    {
+        let mut inner = a.open_map(vec!["outer".into(), "inner".into()]).unwrap();
+        inner.set("count", Value::S64(3)).unwrap();
+        inner.set("label", Value::String("hello".into())).unwrap();
+    }
+    {
+        let mut deep = a
+            .open_array(vec!["outer".into(), "deep".into(), "items".into()])
+            .unwrap();
+        deep.push(Value::S64(10)).unwrap();
+        deep.push(Value::S64(20)).unwrap();
+    }
+
+    let mut b = open(&pb, "docs/nested");
+    b.apply_delta(&a.export_state()).expect("apply snapshot");
+
+    {
+        let inner_b = b.open_map(vec!["outer".into(), "inner".into()]).unwrap();
+        assert_eq!(inner_b.get("count"), Some(Value::S64(3)));
+        assert_eq!(inner_b.get("label"), Some(Value::String("hello".into())));
+    }
+    {
+        let deep_b = b
+            .open_array(vec!["outer".into(), "deep".into(), "items".into()])
+            .unwrap();
+        assert_eq!(deep_b.len(), 2);
+        assert_eq!(deep_b.get(0), Some(Value::S64(10)));
+        assert_eq!(deep_b.get(1), Some(Value::S64(20)));
+    }
+}
+
+#[test]
 fn awareness_local_state_roundtrips() {
     // Awareness is not part of `apply-delta`; this test asserts the
     // local state round-trips through set/get with base64-encoded

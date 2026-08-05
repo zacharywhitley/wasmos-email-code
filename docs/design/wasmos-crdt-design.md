@@ -316,9 +316,6 @@ provider before generalising:
   into follow-ups:
     * `take-pending-changes` returns an empty vec; Loro `DiffEvent`
       → wasmos `ChangeEvent` translation lands in a follow-up.
-    * Path handling is root-container only for 0.1
-      (`path: list<string>` with `len == 1`); nested-container
-      create/open semantics land with the change-event follow-up.
     * `movable-list` item ids are synthetic position-derived
       strings; a follow-up will surface Loro's native item-identity
       instead.
@@ -367,6 +364,25 @@ argues against the current call.
    containing `/`, `\`, `.` become non-issues) beats the small
    per-call encoding cost. Providers translate to their internal
    handle-lookup shape.
+
+   *Nested-container semantics — landed 2026-08-05.* A path of
+   length `N` walks the document root through `N-1` map
+   intermediates to a terminal container of the requested kind.
+   Semantics are **implicit create-or-open** (matches the
+   ergonomics of both Loro's `ensure_mergeable_*` and yrs's
+   `get_or_insert_*` at root, extended down the walk): missing
+   intermediates and the terminal are created as the requested
+   kind on first open; an existing container whose kind differs at
+   any hop returns `crdt-error::invalid-path` with a message
+   naming the observed vs. requested kinds. Intermediates on the
+   walk are always Maps because the path is `list<string>` (only
+   maps have string-keyed children). Empty paths remain rejected —
+   neither backend's model has an unnamed root container to hand
+   out. Setting a `value::container` on a map or array is
+   **rejected** in 0.1 (both providers): reference-semantics for
+   pre-existing containers leak across scopes in confusing ways;
+   consumers create nested containers by opening a handle at the
+   deeper path directly, not by embedding a `container-ref` value.
 3. **Document identity across restarts** — free-form string vs
    UUIDv5 in a well-known namespace. **Decision**: free-form
    `string` at the WIT layer; the *provider* is free to intern it
@@ -456,3 +472,16 @@ argues against the current call.
   goes before wasmos-graph integration — that maps
   `PickFailure::explain()` into the ResolvedGraph explanation
   surface in a follow-up ADR in the wasmos repo.
+- **2026-08-05 — Nested-container paths landed.** Both
+  `wasmos-crdt-loro-provider` and `wasmos-crdt-yrs-provider` now
+  accept `path: list<string>` with `len >= 1`; empty paths remain
+  rejected. Semantics: implicit create-or-open (§12.2 landed
+  note). Loro walker uses `LoroMap::ensure_mergeable_*` per hop;
+  yrs walker uses `MapRef::insert(&mut txn, key, <Prelim>::default())`
+  after a `get(txn, key)` kind check. Kind mismatch at any hop —
+  intermediate or terminal — returns `crdt-error::invalid-path`
+  naming the observed vs. requested kinds. `value::container` on
+  set/insert stays rejected in 0.1: consumers open a nested handle
+  at the deeper path instead. 8 new unit tests (4 per provider)
+  plus 2 integration tests exercising round-trip through
+  export-state / apply-delta.

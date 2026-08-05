@@ -430,6 +430,137 @@ mod tests {
     }
 
     #[test]
+    fn nested_map_at_two_levels() {
+        let p = provider();
+        let mut doc = p
+            .open(DocConfig {
+                document_id: "d".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        {
+            let mut m = doc.open_map(vec!["outer".into(), "inner".into()]).unwrap();
+            m.set("k", Value::S64(9)).unwrap();
+        }
+        let m2 = doc.open_map(vec!["outer".into(), "inner".into()]).unwrap();
+        assert_eq!(m2.get("k"), Some(Value::S64(9)));
+    }
+
+    #[test]
+    fn nested_array_inside_nested_map() {
+        let p = provider();
+        let mut doc = p
+            .open(DocConfig {
+                document_id: "d".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        {
+            let mut a = doc
+                .open_array(vec!["root".into(), "mid".into(), "items".into()])
+                .unwrap();
+            a.push(Value::String("first".into())).unwrap();
+            a.push(Value::S64(2)).unwrap();
+        }
+        let a2 = doc
+            .open_array(vec!["root".into(), "mid".into(), "items".into()])
+            .unwrap();
+        assert_eq!(a2.len(), 2);
+        assert_eq!(a2.get(0), Some(Value::String("first".into())));
+        assert_eq!(a2.get(1), Some(Value::S64(2)));
+    }
+
+    #[test]
+    #[allow(clippy::err_expect)]
+    fn kind_mismatch_at_terminal_returns_invalid_path() {
+        let p = provider();
+        let mut doc = p
+            .open(DocConfig {
+                document_id: "d".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        {
+            let _m = doc.open_map(vec!["root".into(), "child".into()]).unwrap();
+        }
+        let err = doc
+            .open_array(vec!["root".into(), "child".into()])
+            .err()
+            .expect("expected InvalidPath for kind mismatch");
+        let msg = match err {
+            CrdtError::InvalidPath(msg) => msg,
+            other => panic!("expected InvalidPath, got {other:?}"),
+        };
+        assert!(
+            msg.contains("Map") && msg.contains("Array"),
+            "message should name both kinds; got {msg:?}"
+        );
+    }
+
+    #[test]
+    #[allow(clippy::err_expect)]
+    fn kind_mismatch_at_intermediate_returns_invalid_path() {
+        let p = provider();
+        let mut doc = p
+            .open(DocConfig {
+                document_id: "d".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        {
+            let mut root = doc.open_map(vec!["root".into()]).unwrap();
+            root.set("leaf", Value::S64(1)).unwrap();
+        }
+        let err = doc
+            .open_map(vec!["root".into(), "leaf".into(), "deeper".into()])
+            .err()
+            .expect("expected InvalidPath for scalar intermediate");
+        assert!(matches!(err, CrdtError::InvalidPath(msg) if msg.contains("scalar")));
+    }
+
+    #[test]
+    #[allow(clippy::err_expect)]
+    fn empty_path_rejected() {
+        let p = provider();
+        let mut doc = p
+            .open(DocConfig {
+                document_id: "d".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let err = doc.open_map(Vec::new()).err().expect("expected error");
+        assert!(matches!(err, CrdtError::InvalidPath(_)));
+    }
+
+    #[test]
+    #[allow(clippy::err_expect)]
+    fn set_container_value_rejected() {
+        // Parity with the Loro provider — inserting a Value::Container
+        // is rejected as InvalidPath. Reference semantics for
+        // pre-existing containers are deferred past 0.1 (see design
+        // §12.2).
+        let p = provider();
+        let mut doc = p
+            .open(DocConfig {
+                document_id: "d".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut m = doc.open_map(vec!["m".into()]).unwrap();
+        let err = m
+            .set(
+                "x",
+                Value::Container(wasmos_crdt_types::ContainerRef {
+                    path: vec!["m".into(), "x".into()],
+                    kind: wasmos_crdt_types::ContainerKind::Map,
+                }),
+            )
+            .err()
+            .expect("expected error");
+        assert!(matches!(err, CrdtError::InvalidPath(_)));
+    }
+
+    #[test]
     fn implements_matches_documented_sub_caps() {
         let p = provider();
         let covered: HashSet<_> = p.implements().iter().copied().collect();

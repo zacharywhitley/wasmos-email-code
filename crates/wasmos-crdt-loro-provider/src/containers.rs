@@ -1,48 +1,190 @@
 //! Container-trait implementations backed by Loro's typed containers.
 //!
-//! Each impl is a thin adapter: convert path → root-container id,
+//! Each impl is a thin adapter: walk the path to a typed handle,
 //! translate `Value` ↔ `LoroValue`, and forward the call. Commits
 //! happen implicitly through Loro's transaction machinery — the
 //! provider commits after each mutating call so the change is
 //! reflected in subsequent `state-vector` / `export-*` outputs.
 //!
-//! # Path handling (v0.1)
+//! # Path handling
 //!
-//! For 0.1 the WIT `path: list<string>` is only accepted when its
-//! length is exactly 1 (root-container access). Empty and multi-level
-//! paths return [`CrdtError::InvalidPath`] with an explanation.
-//! Nested containers land in a follow-up together with clear
-//! create-or-open semantics.
+//! `path: list<string>` walks from the document root through nested
+//! `LoroMap` intermediates to a terminal container of the requested
+//! kind. Semantics are **implicit create-or-open** (design §12.2): a
+//! missing intermediate or terminal is created as the requested kind;
+//! an existing container whose kind differs from what is requested at
+//! that hop returns [`CrdtError::InvalidPath`] with a message naming
+//! the observed vs. requested kinds. Intermediates on the walk are
+//! always [`ContainerKind::Map`] because the path is `list<string>`
+//! (only maps have string-keyed children).
+//!
+//! Empty paths remain rejected — Loro's model has no unnamed root
+//! container to hand out.
 
 use loro::{
-    LoroCounter, LoroDoc, LoroList, LoroMap, LoroMovableList, LoroText, LoroTree, TreeID,
-    TreeParentId,
+    Container, ContainerType, LoroCounter, LoroDoc, LoroList, LoroMap, LoroMovableList, LoroText,
+    LoroTree, TreeID, TreeParentId, ValueOrContainer,
 };
 use wasmos_crdt_provider::{
     CrdtArray, CrdtCounter, CrdtMap, CrdtMovableList, CrdtSet, CrdtText, CrdtTree,
 };
-use wasmos_crdt_types::{CrdtError, Path, Value};
+use wasmos_crdt_types::{ContainerKind, CrdtError, Path, Value};
 
 use crate::value::{from_loro, to_loro};
-
-/// Extract the single root-container id from a `path`, or return
-/// `InvalidPath` for the shapes v0.1 does not yet handle.
-fn root_container_id(path: &Path) -> Result<&str, CrdtError> {
-    match path.len() {
-        1 => Ok(path[0].as_str()),
-        0 => Err(CrdtError::InvalidPath(
-            "empty path (loro provider requires a root-container id in v0.1)".into(),
-        )),
-        _ => Err(CrdtError::InvalidPath(
-            "nested paths not yet supported by loro provider (v0.1 root-container access only)"
-                .into(),
-        )),
-    }
-}
 
 fn loro_io<E: std::fmt::Display>(prefix: &str, e: E) -> CrdtError {
     CrdtError::Io(format!("{prefix}: {e}"))
 }
+
+fn invalid_empty_path() -> CrdtError {
+    CrdtError::InvalidPath(
+        "empty path (loro provider requires a root-container id; the document root itself is not \
+         a container in Loro's model)"
+            .into(),
+    )
+}
+
+fn kind_mismatch_container(
+    path: &[String],
+    observed: ContainerType,
+    expected: ContainerKind,
+) -> CrdtError {
+    CrdtError::InvalidPath(format!(
+        "path {path:?} already holds a {observed:?} container; expected {expected:?}"
+    ))
+}
+
+fn kind_mismatch_scalar(path: &[String], expected: ContainerKind) -> CrdtError {
+    CrdtError::InvalidPath(format!(
+        "path {path:?} holds a scalar value; expected a {expected:?} container"
+    ))
+}
+
+/// Walk `path[..path.len()-1]` starting at the root Map named
+/// `path[0]`, returning the terminal parent Map. Intermediate hops
+/// must be — or auto-create as — [`LoroMap`] containers because the
+/// path type is `list<string>`.
+///
+/// Callers pass a path with `path.len() >= 2`. Length 0 and length 1
+/// are dispatched by [`walk_to_container`] before this helper.
+fn walk_to_parent_map(doc: &LoroDoc, path: &[String]) -> Result<LoroMap, CrdtError> {
+    debug_assert!(path.len() >= 2, "walk_to_parent_map: expected len >= 2");
+    let mut current = doc.get_map(path[0].as_str());
+    // Everything between path[0] and path[len-1] must be a Map.
+    for (i, key) in path[1..path.len() - 1].iter().enumerate() {
+        current = ensure_child_map(&current, key, &path[..=i + 1])?;
+    }
+    Ok(current)
+}
+
+/// Get-or-create a Map child at `key`. If the slot already holds a
+/// container of a different kind, or a scalar value, return
+/// [`CrdtError::InvalidPath`] naming what was observed.
+///
+/// `so_far` is the path prefix ending at `key` — used only for the
+/// error message so the caller can see which hop failed.
+fn ensure_child_map(parent: &LoroMap, key: &str, so_far: &[String]) -> Result<LoroMap, CrdtError> {
+    match parent.get(key) {
+        Some(ValueOrContainer::Container(Container::Map(m))) => Ok(m),
+        Some(ValueOrContainer::Container(other)) => Err(kind_mismatch_container(
+            so_far,
+            other.get_type(),
+            ContainerKind::Map,
+        )),
+        Some(ValueOrContainer::Value(_)) => Err(kind_mismatch_scalar(so_far, ContainerKind::Map)),
+        None => parent
+            .ensure_mergeable_map(key)
+            .map_err(|e| loro_io("map.ensure_mergeable_map", e)),
+    }
+}
+
+/// One walker per container kind. Each returns a handle at
+/// `path`, auto-creating missing intermediates as Maps and the
+/// terminal as the requested kind. Kind mismatches at any hop —
+/// intermediate or terminal — return [`CrdtError::InvalidPath`].
+macro_rules! walker {
+    (
+        $name:ident,
+        $handle:ty,
+        $kind:expr,
+        $container_variant:ident,
+        $root_fn:ident,
+        $ensure_fn:ident $(,)?
+    ) => {
+        fn $name(doc: &LoroDoc, path: &[String]) -> Result<$handle, CrdtError> {
+            if path.is_empty() {
+                return Err(invalid_empty_path());
+            }
+            if path.len() == 1 {
+                return Ok(doc.$root_fn(path[0].as_str()));
+            }
+            let parent = walk_to_parent_map(doc, path)?;
+            let key = path
+                .last()
+                .expect("path.len() >= 2 established above")
+                .as_str();
+            match parent.get(key) {
+                Some(ValueOrContainer::Container(Container::$container_variant(x))) => Ok(x),
+                Some(ValueOrContainer::Container(other)) => {
+                    Err(kind_mismatch_container(path, other.get_type(), $kind))
+                }
+                Some(ValueOrContainer::Value(_)) => Err(kind_mismatch_scalar(path, $kind)),
+                None => parent
+                    .$ensure_fn(key)
+                    .map_err(|e| loro_io(concat!("map.", stringify!($ensure_fn)), e)),
+            }
+        }
+    };
+}
+
+walker!(
+    walk_to_map,
+    LoroMap,
+    ContainerKind::Map,
+    Map,
+    get_map,
+    ensure_mergeable_map,
+);
+walker!(
+    walk_to_list,
+    LoroList,
+    ContainerKind::Array,
+    List,
+    get_list,
+    ensure_mergeable_list,
+);
+walker!(
+    walk_to_text,
+    LoroText,
+    ContainerKind::Text,
+    Text,
+    get_text,
+    ensure_mergeable_text,
+);
+walker!(
+    walk_to_counter,
+    LoroCounter,
+    ContainerKind::Counter,
+    Counter,
+    get_counter,
+    ensure_mergeable_counter,
+);
+walker!(
+    walk_to_tree,
+    LoroTree,
+    ContainerKind::Tree,
+    Tree,
+    get_tree,
+    ensure_mergeable_tree,
+);
+walker!(
+    walk_to_movable_list,
+    LoroMovableList,
+    ContainerKind::MovableList,
+    MovableList,
+    get_movable_list,
+    ensure_mergeable_movable_list,
+);
 
 // --- Map ------------------------------------------------------------
 
@@ -54,8 +196,7 @@ pub(crate) struct LoroMapAdapter {
 
 impl LoroMapAdapter {
     pub(crate) fn open(doc: &LoroDoc, path: Path) -> Result<Self, CrdtError> {
-        let id = root_container_id(&path)?;
-        let inner = doc.get_map(id);
+        let inner = walk_to_map(doc, &path)?;
         Ok(Self {
             inner,
             doc: doc.clone(),
@@ -107,9 +248,9 @@ pub(crate) struct LoroArrayAdapter {
 
 impl LoroArrayAdapter {
     pub(crate) fn open(doc: &LoroDoc, path: Path) -> Result<Self, CrdtError> {
-        let id = root_container_id(&path)?;
+        let inner = walk_to_list(doc, &path)?;
         Ok(Self {
-            inner: doc.get_list(id),
+            inner,
             doc: doc.clone(),
             path,
         })
@@ -165,8 +306,7 @@ pub(crate) struct LoroTextAdapter {
 
 impl LoroTextAdapter {
     pub(crate) fn open(doc: &LoroDoc, path: Path) -> Result<Self, CrdtError> {
-        let id = root_container_id(&path)?;
-        let inner = doc.get_text(id);
+        let inner = walk_to_text(doc, &path)?;
         Ok(Self {
             inner,
             doc: doc.clone(),
@@ -219,8 +359,7 @@ pub(crate) struct LoroCounterAdapter {
 
 impl LoroCounterAdapter {
     pub(crate) fn open(doc: &LoroDoc, path: Path) -> Result<Self, CrdtError> {
-        let id = root_container_id(&path)?;
-        let inner = doc.get_counter(id);
+        let inner = walk_to_counter(doc, &path)?;
         Ok(Self {
             inner,
             doc: doc.clone(),
@@ -272,8 +411,12 @@ pub(crate) struct LoroSetAdapter {
 
 impl LoroSetAdapter {
     pub(crate) fn open(doc: &LoroDoc, path: Path) -> Result<Self, CrdtError> {
-        let id = root_container_id(&path)?;
-        let inner = doc.get_map(id);
+        // Set is modelled on LoroMap so its walker is `walk_to_map`.
+        // Kind-mismatch on a nested set-vs-map slot surfaces as
+        // "expected Map" (accurate at the storage level) — a caller
+        // opening a set at a path that already holds a real Map is
+        // legally reusing the same slot.
+        let inner = walk_to_map(doc, &path)?;
         Ok(Self {
             inner,
             doc: doc.clone(),
@@ -322,8 +465,7 @@ pub(crate) struct LoroTreeAdapter {
 
 impl LoroTreeAdapter {
     pub(crate) fn open(doc: &LoroDoc, path: Path) -> Result<Self, CrdtError> {
-        let id = root_container_id(&path)?;
-        let inner = doc.get_tree(id);
+        let inner = walk_to_tree(doc, &path)?;
         Ok(Self {
             inner,
             doc: doc.clone(),
@@ -428,8 +570,7 @@ pub(crate) struct LoroMovableListAdapter {
 
 impl LoroMovableListAdapter {
     pub(crate) fn open(doc: &LoroDoc, path: Path) -> Result<Self, CrdtError> {
-        let id = root_container_id(&path)?;
-        let inner = doc.get_movable_list(id);
+        let inner = walk_to_movable_list(doc, &path)?;
         Ok(Self {
             inner,
             doc: doc.clone(),
