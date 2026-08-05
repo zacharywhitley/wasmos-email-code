@@ -89,6 +89,11 @@ pub mod scheduler;
 #[cfg(feature = "scheduler-fiber")]
 pub use scheduler::{sched, AsyncScheduler, SchedulerError, TaskId, TaskOutcome};
 
+/// D-009 (elena-wasm) pre-empt call class. Re-exported so callers can
+/// name it when driving [`Runtime::__reentrancy_test_enter`] or the
+/// [`RuntimeInstance::preempt_export_names`] classifier from tests.
+pub use reentrancy::PreemptClass;
+
 /// Failure enum for the runtime.
 ///
 /// Wraps host-engine and canonical-ABI errors so callers can pattern-
@@ -2206,17 +2211,24 @@ impl<E: HostEngine> Runtime<E> {
     /// enforcement without needing a HostCallback with borrow-escaping
     /// closure state.
     ///
+    /// The `class` argument routes through the D-009 pre-empt call
+    /// classification — pass [`PreemptClass::Normal`] for the classic
+    /// Gap-A / Gap-C shapes, [`PreemptClass::Preempt`] to observe the
+    /// bypass path.
+    ///
     /// # Errors
     ///
     /// [`RuntimeError::ReentryIntoInstance`] if `owner` is already in
-    /// the guard's active set — same behaviour the runtime's own
-    /// `call_export` gate sees.
+    /// the guard's active set and `class == PreemptClass::Normal` —
+    /// same behaviour the runtime's own `call_export` gate sees.
     #[doc(hidden)]
     pub fn __reentrancy_test_enter(
         &self,
         owner: InstanceOwner,
+        class: PreemptClass,
     ) -> Result<reentrancy::EntryTicket, RuntimeError> {
-        self.reentrancy.try_enter(owner, "__reentrancy_test_enter")
+        self.reentrancy
+            .try_enter(owner, "__reentrancy_test_enter", class)
     }
 
     /// Mint the next [`InstanceOwner`] ordinal, wrapping at
@@ -13118,6 +13130,47 @@ impl RuntimeInstance {
         self.exports.keys().map(String::as_str).collect()
     }
 
+    /// D-009 (elena-wasm) pre-empt export list. Walks the export
+    /// table and returns every name classified as
+    /// [`PreemptClass::Preempt`] by
+    /// [`PreemptClass::for_export_name`] — today that is any name
+    /// beginning with the byte prefix `"cancel-"`.
+    ///
+    /// The classification is a pure function of the export name so a
+    /// mis-spelled preempt method (`cancelfoo`, `Cancel-foo`, or
+    /// `foo-cancel-x`) does NOT appear in this list — it gets the
+    /// classic Gap-A / Gap-C rejection at dispatch time rather than
+    /// silently receiving preempt semantics. That is the "verifiable
+    /// at boot" property D-009 relies on for the prefix-only shape.
+    ///
+    /// Exposed so tests + runtime introspection tools can enumerate
+    /// the preempt surface without having to grep exports themselves.
+    /// The list is computed each call (cheap: it is one linear pass
+    /// over the export map).
+    #[must_use]
+    pub fn preempt_export_names(&self) -> Vec<&str> {
+        self.exports
+            .keys()
+            .filter(|name| PreemptClass::for_export_name(name) == PreemptClass::Preempt)
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// D-009 audit accessor: how many times a preempt call bypassed
+    /// the MAY_ENTER guard on the shared runtime-scoped
+    /// [`reentrancy::ReentrancyGuard`] since the parent runtime was
+    /// created. Monotonic — every instance in the same runtime sees
+    /// the same counter (they share the guard via `Arc`).
+    ///
+    /// Operators can poll this to observe the `cancel-*` fast path
+    /// firing; tests use it to assert that a preempt call actually
+    /// took the bypass branch (versus falling through the normal
+    /// insert path when the outer owner was not already active).
+    #[must_use]
+    pub fn preempt_bypass_count(&self) -> usize {
+        self.reentrancy.bypass_count()
+    }
+
     /// Holdout-3 probe: look up an inline-core-instance func export by
     /// name and return its [`FuncHandle`], if any.
     ///
@@ -14387,10 +14440,22 @@ impl RuntimeInstance {
         // an outer→nested→callback-into-outer sequence sees the outer
         // owner already there and gets `CrossInstanceNesting`.
         //
+        // D-009 (elena-wasm): a `cancel-*` prefixed export is
+        // classified as [`PreemptClass::Preempt`] and bypasses the
+        // guard even when this owner is already active, so a
+        // `cancel-command` reentry can reach the still-executing
+        // outer `command()`'s instance. The bypass is recorded on
+        // the guard's audit counter (surfaced by
+        // [`Self::preempt_bypass_count`]).
+        //
         // The RAII ticket releases on scope exit so `?` propagation
         // still tears down. See `crate::reentrancy` for the guard
         // contract and audit §6 Gap A/C for the rules cited.
-        let _entry_ticket = self.reentrancy.try_enter(self.owner, "call_export")?;
+        let _entry_ticket = self.reentrancy.try_enter(
+            self.owner,
+            "call_export",
+            PreemptClass::for_export_name(name),
+        )?;
         // M7 composition: a Delegate binding re-exports a nested-
         // component instance's canon-lift. Drive the call through the
         // nested instance's own `call_export` (which owns the correct
@@ -14482,8 +14547,14 @@ impl RuntimeInstance {
     ) -> Result<Vec<ComponentValue>, RuntimeError> {
         // ADR-015 INV-1: same MAY_ENTER guard as the auto-post-return
         // path — see [`Self::call_export`] for the rationale.
-        let _entry_ticket =
-            self.reentrancy.try_enter(self.owner, "call_export_no_auto_post_return")?;
+        // D-009: `cancel-*` exports bypass the guard (mirrored here so
+        // the manual-mode entry point stays behaviour-parity with the
+        // automatic one).
+        let _entry_ticket = self.reentrancy.try_enter(
+            self.owner,
+            "call_export_no_auto_post_return",
+            PreemptClass::for_export_name(name),
+        )?;
         // A Delegate binding's post-return lives on the nested
         // instance; the outer cannot honour a debt against a func it
         // doesn't own. The nested's own manual-mode entry point is

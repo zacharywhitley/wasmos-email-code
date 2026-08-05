@@ -50,7 +50,8 @@ use wasmcm_ir::{
     InstanceTypeBody, InstanceTypeDecl, PrimValType, SortIdx, SortTag, TypeDef, TypeIdx, ValType,
 };
 use wasmcm_runtime::{
-    HostCallbackDispatch, HostProviderId, ImportedInstance, ReentrancyKind, Runtime, RuntimeError,
+    HostCallbackDispatch, HostProviderId, ImportedInstance, PreemptClass, ReentrancyKind, Runtime,
+    RuntimeError,
 };
 
 /// Helper — resolve a bundled fixture directory the same way the
@@ -101,7 +102,7 @@ fn reentry_into_same_instance_from_host_callback_is_rejected() {
     // an entry ticket. Any subsequent `call_export` on this instance
     // must trip the MAY_ENTER guard with SameInstance.
     let _outer_ticket = rt
-        .__reentrancy_test_enter(owner)
+        .__reentrancy_test_enter(owner, PreemptClass::Normal)
         .expect("outer entry acquires ticket");
     let err = inst
         .call_export(rt.engine_mut(), "hello", &[])
@@ -158,10 +159,10 @@ fn nested_delegate_reentry_into_outer_is_rejected() {
     // (its `call_export` in flight).  Tickets stack in acquisition
     // order and release in reverse.
     let _outer_ticket = rt
-        .__reentrancy_test_enter(outer_owner)
+        .__reentrancy_test_enter(outer_owner, PreemptClass::Normal)
         .expect("outer entry acquires ticket");
     let _nested_ticket = rt
-        .__reentrancy_test_enter(nested_owner)
+        .__reentrancy_test_enter(nested_owner, PreemptClass::Normal)
         .expect("nested entry from inside outer is LEGAL — fresh owner");
 
     // A callback body captured against `outer` tries to re-enter it
@@ -185,6 +186,204 @@ fn nested_delegate_reentry_into_outer_is_rejected() {
     // Keep the nested instance alive until end-of-scope so its ticket
     // scope matches the assertion above.
     let _ = nested.export_names();
+}
+
+// -----------------------------------------------------------------------------
+// D-009 (elena-wasm) — pre-empt call class bypasses the guard for
+// `cancel-*` prefixed exports so a `cancel-command` reentry can reach
+// the still-executing outer `command()`'s instance. See
+// `elena-wasm/docs/decisions.md#d-009`.
+// -----------------------------------------------------------------------------
+
+/// While an outer `command()` is on the stack (simulated by holding a
+/// Normal entry ticket), a `cancel-*` prefixed call MUST bypass the
+/// guard and reach dispatch. The 04-string-out fixture has no
+/// `cancel-*` export, so dispatch surfaces
+/// [`RuntimeError::MissingExport`] rather than the pre-guard
+/// [`RuntimeError::ReentryIntoInstance`] — that distinction is
+/// exactly what pins the bypass.
+#[test]
+fn preempt_call_bypasses_same_instance_guard() {
+    let bytes =
+        std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
+    let component = wasmcm_parser::parse(&bytes).expect("parse component");
+    let engine = WasmtimeCoreEngine::new().expect("wasmtime engine");
+    let mut rt = Runtime::new(engine);
+    let mut inst = rt.instantiate(Arc::new(component)).expect("instantiate");
+    let owner = inst.owner();
+
+    // Outer command still on the stack.
+    let _outer_ticket = rt
+        .__reentrancy_test_enter(owner, PreemptClass::Normal)
+        .expect("outer command acquires ticket");
+
+    // A `cancel-*` prefixed call MUST bypass the guard. There is no
+    // such export on the fixture, so we see MissingExport — proving
+    // dispatch was reached (rather than being aborted at the guard).
+    let err = inst
+        .call_export(rt.engine_mut(), "cancel-command", &[])
+        .expect_err("no such export, but the call must reach dispatch");
+    match err {
+        RuntimeError::MissingExport(name) => {
+            assert_eq!(name, "cancel-command");
+        }
+        RuntimeError::ReentryIntoInstance { kind, .. } => {
+            panic!(
+                "preempt call MUST bypass the guard — got ReentryIntoInstance {{ {kind:?} }}"
+            )
+        }
+        other => panic!("expected MissingExport (guard was bypassed), got {other:?}"),
+    }
+
+    // The bypass is visible on the audit counter.
+    assert_eq!(
+        inst.preempt_bypass_count(),
+        1,
+        "the preempt call MUST be recorded on the audit counter"
+    );
+}
+
+/// After a preempt call returns, the guard's active set MUST NOT
+/// carry a lingering entry — the outer ticket still owns its slot,
+/// and the preempt ticket's Drop is a no-op. Verified by observing
+/// that a subsequent Normal re-entry into the same owner still trips
+/// the classic Gap-A rejection (which requires the outer's entry to
+/// still be present but the preempt's phantom entry to be absent).
+#[test]
+fn preempt_call_still_records_entry() {
+    let bytes =
+        std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
+    let component = wasmcm_parser::parse(&bytes).expect("parse component");
+    let engine = WasmtimeCoreEngine::new().expect("wasmtime engine");
+    let mut rt = Runtime::new(engine);
+    let mut inst = rt.instantiate(Arc::new(component)).expect("instantiate");
+    let owner = inst.owner();
+
+    let _outer_ticket = rt
+        .__reentrancy_test_enter(owner, PreemptClass::Normal)
+        .expect("outer command acquires ticket");
+
+    // Drive the preempt call and let its RAII ticket drop at the
+    // scope exit. The bypass counter bumps; MissingExport (no
+    // fixture-side cancel-* export) is the expected dispatch error.
+    let _ = inst.call_export(rt.engine_mut(), "cancel-command", &[]);
+    assert_eq!(inst.preempt_bypass_count(), 1);
+
+    // Outer's entry MUST still be live — a Normal re-entry into the
+    // same owner still trips Gap-A. If the preempt ticket had
+    // stripped the outer's slot on drop, the following would
+    // succeed and reach MissingExport instead.
+    let err = inst
+        .call_export(rt.engine_mut(), "hello", &[])
+        .expect_err("Gap-A rejection still fires — outer's entry is intact");
+    match err {
+        RuntimeError::ReentryIntoInstance { kind, .. } => {
+            assert_eq!(
+                kind,
+                ReentrancyKind::SameInstance,
+                "the preempt drop MUST NOT leak the outer's active slot"
+            );
+        }
+        other => panic!("expected ReentryIntoInstance {{ SameInstance }}, got {other:?}"),
+    }
+}
+
+/// Regression guard: a non-preempt (`Normal`) re-entry MUST still
+/// trip the classic Gap-A / Gap-C rejection. This pins that the
+/// D-009 landing did not accidentally loosen the guard for every
+/// call — only for the `cancel-*` classification.
+#[test]
+fn normal_call_still_rejects_reentry() {
+    let bytes =
+        std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
+    let component = wasmcm_parser::parse(&bytes).expect("parse component");
+    let engine = WasmtimeCoreEngine::new().expect("wasmtime engine");
+    let mut rt = Runtime::new(engine);
+    let mut inst = rt.instantiate(Arc::new(component)).expect("instantiate");
+    let owner = inst.owner();
+
+    let _outer_ticket = rt
+        .__reentrancy_test_enter(owner, PreemptClass::Normal)
+        .expect("outer entry acquires ticket");
+
+    // `hello` is a normal export (no `cancel-` prefix) so its call
+    // MUST still be rejected by the guard.
+    let err = inst
+        .call_export(rt.engine_mut(), "hello", &[])
+        .expect_err("normal re-entry MUST still fail");
+    match err {
+        RuntimeError::ReentryIntoInstance {
+            instance,
+            kind,
+            from,
+        } => {
+            assert_eq!(instance, owner);
+            assert_eq!(kind, ReentrancyKind::SameInstance);
+            assert_eq!(from, "call_export");
+        }
+        other => panic!("expected ReentryIntoInstance, got {other:?}"),
+    }
+
+    // And no bypass was recorded — Normal calls never touch the
+    // audit counter.
+    assert_eq!(inst.preempt_bypass_count(), 0);
+}
+
+/// D-009's "verifiable at boot" clause: the `preempt_export_names()`
+/// accessor enumerates the preempt surface from the guest's declared
+/// exports at boot, using strict byte-exact prefix matching. A
+/// mis-named guest method (missing hyphen, wrong case, prefix-in-
+/// middle) does NOT get preempt semantics — it stays a normal export
+/// and would trip the guard on re-entry rather than silently
+/// bypassing it.
+///
+/// The 04-string-out fixture has no `cancel-*` export so the list is
+/// empty; the classifier is exercised directly with the mis-named
+/// variants to pin the strict-prefix contract at the API boundary.
+#[test]
+fn preempt_prefix_is_verified_at_boot() {
+    let bytes =
+        std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
+    let component = wasmcm_parser::parse(&bytes).expect("parse component");
+    let engine = WasmtimeCoreEngine::new().expect("wasmtime engine");
+    let mut rt = Runtime::new(engine);
+    let inst = rt.instantiate(Arc::new(component)).expect("instantiate");
+
+    // The fixture has one non-cancel export.
+    let all_exports = inst.export_names();
+    assert!(
+        all_exports.iter().any(|n| *n == "hello"),
+        "04-string-out fixture exports `hello`",
+    );
+    // None of the fixture's exports match the preempt prefix.
+    let preempt = inst.preempt_export_names();
+    assert!(
+        preempt.is_empty(),
+        "04-string-out fixture has no `cancel-*` exports; got {preempt:?}",
+    );
+
+    // Mis-named preempt candidates MUST NOT classify as Preempt.
+    // If they did, a guest developer who typo'd the export name
+    // would silently get preempt semantics — precisely what D-009
+    // rules out with the byte-exact prefix.
+    for mis_named in [
+        "cancelcommand",  // missing hyphen
+        "Cancel-command", // wrong case
+        "foo-cancel-x",   // prefix, not substring
+        "cancel",         // bare word — no `-` suffix
+    ] {
+        assert_eq!(
+            PreemptClass::for_export_name(mis_named),
+            PreemptClass::Normal,
+            "mis-named preempt candidate `{mis_named}` MUST NOT get preempt semantics"
+        );
+    }
+
+    // The real prefix is honoured.
+    assert_eq!(
+        PreemptClass::for_export_name("cancel-command"),
+        PreemptClass::Preempt,
+    );
 }
 
 // -----------------------------------------------------------------------------

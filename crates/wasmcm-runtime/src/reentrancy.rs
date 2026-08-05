@@ -52,6 +52,18 @@
 //!   invariants (`scheduler.rs:70-86`) and does not go through
 //!   `call_export_core`, so the guard here does not fire against
 //!   fiber-resume traffic.
+//!
+//! # D-009 pre-empt call class
+//!
+//! `elena-wasm` D-009 introduces a `cancel-*` prefixed call class
+//! that MUST bypass the MAY_ENTER guard so a `cancel-command`
+//! reentry can unblock a still-executing `command()` on the same
+//! instance. [`PreemptClass::Preempt`] is passed to
+//! [`ReentrancyGuard::try_enter`] at the call site; the guard skips
+//! the `contains` check for those and records the bypass in
+//! [`ReentrancyGuard::bypass_count`] so tests + operators can
+//! observe. Non-preempt calls still trip the classic Gap-A / Gap-C
+//! rejection.
 
 use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
@@ -65,19 +77,76 @@ use wasmcm_resources::InstanceOwner;
 
 use crate::{ReentrancyKind, RuntimeError};
 
+/// D-009 pre-empt call class. Classifies a `try_enter` attempt as
+/// either the default MAY_ENTER-guarded [`Self::Normal`] or a
+/// [`Self::Preempt`] call that bypasses the guard so a `cancel-*`
+/// reentry can reach the still-executing outer call's instance.
+///
+/// The classification is a pure function of the export name — see
+/// [`Self::for_export_name`]. Prefix matching is byte-exact, so a
+/// mis-spelled preempt method (`cancelfoo` — no hyphen; `Cancel-foo`
+/// — wrong case) stays [`Self::Normal`] and behaves like any other
+/// re-entry: it trips the guard rather than silently getting preempt
+/// semantics. That is the "verifiable at boot" property D-009 §"the
+/// wasm-cm change that would unblock full cancel" refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreemptClass {
+    /// The default. `try_enter` enforces the classic Gap-A / Gap-C
+    /// rejection when the target owner is already active.
+    Normal,
+    /// Pre-empt call — bypasses the guard even when the target owner
+    /// is already active. Reserved for `cancel-*` prefixed export
+    /// names per D-009's prefix-only shape (no WIT attribute needed).
+    Preempt,
+}
+
+impl PreemptClass {
+    /// Classify an export name. Returns [`Self::Preempt`] iff `name`
+    /// begins with the exact byte prefix `"cancel-"`.
+    ///
+    /// Consumed by [`crate::RuntimeInstance::call_export`] and
+    /// [`crate::RuntimeInstance::call_export_no_auto_post_return`] at
+    /// dispatch time, and by
+    /// [`crate::RuntimeInstance::preempt_export_names`] to compute the
+    /// boot-time preempt export list from the guest's declared
+    /// exports.
+    #[must_use]
+    pub fn for_export_name(name: &str) -> Self {
+        if name.starts_with("cancel-") {
+            Self::Preempt
+        } else {
+            Self::Normal
+        }
+    }
+}
+
+/// Interior state of the guard — the active-owner set + the D-009
+/// bypass counter, protected together by a single [`Mutex`] so a
+/// `try_enter` is one lock acquisition.
+#[derive(Debug, Default)]
+struct GuardState {
+    /// The set of currently-entered owners. `BTreeSet` (not `HashSet`)
+    /// because the runtime is `#![no_std]` and `HashSet` is not in
+    /// `alloc`. The set never grows past the call-stack depth so the
+    /// asymptotic cost is negligible.
+    active: BTreeSet<InstanceOwner>,
+    /// D-009 audit counter: how many `try_enter` calls with
+    /// [`PreemptClass::Preempt`] observed the target owner already
+    /// active and bypassed the guard. Monotonic; never reset.
+    /// Exposed via [`ReentrancyGuard::bypass_count`] and surfaced on
+    /// [`crate::RuntimeInstance::preempt_bypass_count`].
+    bypass_count: usize,
+}
+
 /// A runtime-scoped set of [`InstanceOwner`]s currently on the
-/// call-export stack.
+/// call-export stack, plus the D-009 bypass counter.
 ///
 /// One instance of this exists per [`crate::Runtime`]; every
 /// [`crate::RuntimeInstance`] the runtime produces holds an `Arc`
 /// clone. See the module doc for what it enforces.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ReentrancyGuard {
-    /// The set of currently-entered owners. `BTreeSet` (not `HashSet`)
-    /// because the runtime is `#![no_std]` and `HashSet` is not in
-    /// `alloc`. The set never grows past the call-stack depth so the
-    /// asymptotic cost is negligible.
-    active: Arc<Mutex<BTreeSet<InstanceOwner>>>,
+    inner: Arc<Mutex<GuardState>>,
 }
 
 impl ReentrancyGuard {
@@ -86,58 +155,114 @@ impl ReentrancyGuard {
         Self::default()
     }
 
-    /// Attempt to enter `owner`. On success returns an
-    /// [`EntryTicket`] whose `Drop` releases the entry; on failure
-    /// returns the ADR-015 [`RuntimeError::ReentryIntoInstance`] the
-    /// caller propagates to its own caller.
+    /// Attempt to enter `owner` with the given [`PreemptClass`]. On
+    /// success returns an [`EntryTicket`] whose `Drop` releases the
+    /// entry; on failure returns the ADR-015
+    /// [`RuntimeError::ReentryIntoInstance`] the caller propagates to
+    /// its own caller.
     ///
     /// The `from` argument names the caller for diagnostic clarity —
     /// pass a static string identifying the callsite (e.g.
     /// `"call_export_core"`).
+    ///
+    /// # Pre-empt semantics
+    ///
+    /// When `class == PreemptClass::Preempt` and the target owner is
+    /// already active, the `contains` check is skipped — the entry
+    /// succeeds. The returned ticket carries `bypassed() == true` and
+    /// the guard's [`Self::bypass_count`] is bumped. Because
+    /// [`BTreeSet`] is a set, not a multiset, the bypass path does
+    /// NOT insert a duplicate; the outer's still-live entry stays as
+    /// the sole record of `owner`'s presence, and the preempt
+    /// ticket's `Drop` intentionally leaves it in place. That way a
+    /// preempt-inside-preempt sees the outer still on the stack (for
+    /// audit) and does not accidentally strip it on early return.
     pub(crate) fn try_enter(
         &self,
         owner: InstanceOwner,
         from: &'static str,
+        class: PreemptClass,
     ) -> Result<EntryTicket, RuntimeError> {
-        let mut set = self.active.lock();
-        if set.contains(&owner) {
-            // `owner` is already on the runtime's call-stack set. Two
-            // shapes both land here:
-            //
-            //   - Gap A (SameInstance): the set is exactly `{owner}` —
-            //     a HostCallback fired from inside owner's own lift
-            //     tried to re-enter owner directly.
-            //   - Gap C (CrossInstanceNesting): the set holds `owner`
-            //     plus at least one other instance — the offending
-            //     re-entry sits inside some *other* instance's active
-            //     frame (X → Y → callback-into-X).
-            //
-            // Distinguish so tests + diagnostics can pin the M7
-            // composition case apart from the trivial one. Nested
-            // delegate entries whose owner is fresh (not yet in the
-            // set) are LEGAL (§3 row 12) and fall through to the insert
-            // below.
-            let kind = if set.len() == 1 {
-                ReentrancyKind::SameInstance
-            } else {
-                ReentrancyKind::CrossInstanceNesting
-            };
-            return Err(RuntimeError::ReentryIntoInstance {
-                instance: owner,
-                kind,
-                from,
-            });
+        let mut state = self.inner.lock();
+        if state.active.contains(&owner) {
+            match class {
+                PreemptClass::Normal => {
+                    // `owner` is already on the runtime's call-stack
+                    // set. Two shapes both land here:
+                    //
+                    //   - Gap A (SameInstance): the set is exactly
+                    //     `{owner}` — a HostCallback fired from
+                    //     inside owner's own lift tried to re-enter
+                    //     owner directly.
+                    //   - Gap C (CrossInstanceNesting): the set holds
+                    //     `owner` plus at least one other instance —
+                    //     the offending re-entry sits inside some
+                    //     *other* instance's active frame
+                    //     (X → Y → callback-into-X).
+                    //
+                    // Distinguish so tests + diagnostics can pin the
+                    // M7 composition case apart from the trivial one.
+                    // Nested delegate entries whose owner is fresh
+                    // (not yet in the set) are LEGAL (§3 row 12) and
+                    // fall through to the insert below.
+                    let kind = if state.active.len() == 1 {
+                        ReentrancyKind::SameInstance
+                    } else {
+                        ReentrancyKind::CrossInstanceNesting
+                    };
+                    return Err(RuntimeError::ReentryIntoInstance {
+                        instance: owner,
+                        kind,
+                        from,
+                    });
+                }
+                PreemptClass::Preempt => {
+                    // D-009: the outer's entry stays live in the set
+                    // (see the doc above for why we don't insert a
+                    // duplicate). Record the bypass for audit and
+                    // hand out a ticket that will NOT strip the
+                    // outer's active bit on drop.
+                    state.bypass_count = state.bypass_count.saturating_add(1);
+                    return Ok(EntryTicket {
+                        inner: Arc::clone(&self.inner),
+                        owner,
+                        inserted: false,
+                        bypassed: true,
+                    });
+                }
+            }
         }
-        set.insert(owner);
+        state.active.insert(owner);
         Ok(EntryTicket {
-            active: Arc::clone(&self.active),
+            inner: Arc::clone(&self.inner),
             owner,
+            inserted: true,
+            bypassed: false,
         })
+    }
+
+    /// D-009 audit accessor. Monotonic count of preempt-class
+    /// entries that bypassed the guard since this runtime was
+    /// created. Surfaced on
+    /// [`crate::RuntimeInstance::preempt_bypass_count`] so operators
+    /// + tests can observe whether the `cancel-*` fast path fired.
+    pub(crate) fn bypass_count(&self) -> usize {
+        self.inner.lock().bypass_count
+    }
+
+    /// Test-only accessor: how many owners are currently active. The
+    /// D-009 tests use this to confirm a preempt call did not leak an
+    /// entry after return. Not part of the stable API — kept
+    /// `pub(crate)` so the reentrancy_invariants integration test can
+    /// reach it via a thin runtime shim.
+    #[cfg(test)]
+    pub(crate) fn active_len(&self) -> usize {
+        self.inner.lock().active.len()
     }
 }
 
 /// RAII ticket for an active entry — releases the owner from the
-/// active set on drop.
+/// active set on drop iff this ticket is the one that inserted it.
 ///
 /// Deliberately no `Send`/`Sync` bounds beyond what the closed-over
 /// [`Arc`]`<Mutex>` provides: dropping on a different thread than the
@@ -150,14 +275,42 @@ impl ReentrancyGuard {
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct EntryTicket {
-    active: Arc<Mutex<BTreeSet<InstanceOwner>>>,
+    inner: Arc<Mutex<GuardState>>,
     owner: InstanceOwner,
+    /// Whether this ticket is the one that inserted `owner` into the
+    /// active set. Preempt bypass tickets set this `false` — their
+    /// `Drop` is a no-op because the outer's ticket still owns the
+    /// entry.
+    inserted: bool,
+    /// D-009 audit bit. `true` iff this ticket was produced by a
+    /// [`PreemptClass::Preempt`] entry that bypassed the guard's
+    /// contains check. Exposed via [`Self::bypassed`].
+    bypassed: bool,
+}
+
+impl EntryTicket {
+    /// Whether the entry that produced this ticket bypassed the
+    /// MAY_ENTER guard because it was classified
+    /// [`PreemptClass::Preempt`] against an already-active owner.
+    ///
+    /// Tests + operators observe bypasses via this accessor and via
+    /// [`ReentrancyGuard::bypass_count`] (surfaced on
+    /// [`crate::RuntimeInstance::preempt_bypass_count`]).
+    #[must_use]
+    pub fn bypassed(&self) -> bool {
+        self.bypassed
+    }
 }
 
 impl Drop for EntryTicket {
     fn drop(&mut self) {
-        let mut set = self.active.lock();
-        set.remove(&self.owner);
+        if self.inserted {
+            let mut state = self.inner.lock();
+            state.active.remove(&self.owner);
+        }
+        // Preempt bypass: `inserted == false`. The outer's ticket
+        // still owns the entry — leave it alone so the outer's own
+        // Drop can strip it in the correct scope.
     }
 }
 
@@ -170,18 +323,30 @@ mod tests {
         let g = ReentrancyGuard::new();
         let outer = InstanceOwner::new(1);
         let nested = InstanceOwner::new(2);
-        let _t1 = g.try_enter(outer, "test").expect("outer enters");
-        let _t2 = g.try_enter(nested, "test").expect("nested enters");
+        let _t1 = g
+            .try_enter(outer, "test", PreemptClass::Normal)
+            .expect("outer enters");
+        let _t2 = g
+            .try_enter(nested, "test", PreemptClass::Normal)
+            .expect("nested enters");
     }
 
     #[test]
     fn re_entering_same_owner_rejected() {
         let g = ReentrancyGuard::new();
         let outer = InstanceOwner::new(7);
-        let _t = g.try_enter(outer, "outer").expect("outer enters");
-        let err = g.try_enter(outer, "callback").expect_err("re-entry rejected");
+        let _t = g
+            .try_enter(outer, "outer", PreemptClass::Normal)
+            .expect("outer enters");
+        let err = g
+            .try_enter(outer, "callback", PreemptClass::Normal)
+            .expect_err("re-entry rejected");
         match err {
-            RuntimeError::ReentryIntoInstance { instance, kind, from } => {
+            RuntimeError::ReentryIntoInstance {
+                instance,
+                kind,
+                from,
+            } => {
                 assert_eq!(instance, outer);
                 assert_eq!(kind, ReentrancyKind::SameInstance);
                 assert_eq!(from, "callback");
@@ -195,10 +360,14 @@ mod tests {
         let g = ReentrancyGuard::new();
         let owner = InstanceOwner::new(11);
         {
-            let _t = g.try_enter(owner, "first").expect("enter");
+            let _t = g
+                .try_enter(owner, "first", PreemptClass::Normal)
+                .expect("enter");
         }
         // Second entry succeeds because the first ticket dropped.
-        let _t2 = g.try_enter(owner, "second").expect("re-enter after drop");
+        let _t2 = g
+            .try_enter(owner, "second", PreemptClass::Normal)
+            .expect("re-enter after drop");
     }
 
     /// Gap C — outer X delegates to nested Y whose export calls back
@@ -210,19 +379,171 @@ mod tests {
         let g = ReentrancyGuard::new();
         let outer = InstanceOwner::new(20);
         let nested = InstanceOwner::new(21);
-        let _outer_t = g.try_enter(outer, "outer_call").expect("outer enters");
-        let _nested_t = g.try_enter(nested, "delegate").expect("nested enters");
+        let _outer_t = g
+            .try_enter(outer, "outer_call", PreemptClass::Normal)
+            .expect("outer enters");
+        let _nested_t = g
+            .try_enter(nested, "delegate", PreemptClass::Normal)
+            .expect("nested enters");
         // Callback body captured `outer` — its attempt to re-enter
         // outer must be rejected as cross-instance nesting.
         let err = g
-            .try_enter(outer, "nested_callback")
+            .try_enter(outer, "nested_callback", PreemptClass::Normal)
             .expect_err("callback into outer rejected");
         match err {
-            RuntimeError::ReentryIntoInstance { instance, kind, .. } => {
+            RuntimeError::ReentryIntoInstance {
+                instance, kind, ..
+            } => {
                 assert_eq!(instance, outer);
                 assert_eq!(kind, ReentrancyKind::CrossInstanceNesting);
             }
             other => panic!("expected ReentryIntoInstance, got {other:?}"),
         }
+    }
+
+    // -----------------------------------------------------------------
+    // D-009 — pre-empt call class. See module doc + decisions.md#d-009.
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn preempt_class_recognises_cancel_prefix() {
+        assert_eq!(
+            PreemptClass::for_export_name("cancel-command"),
+            PreemptClass::Preempt
+        );
+        assert_eq!(
+            PreemptClass::for_export_name("cancel-"),
+            PreemptClass::Preempt
+        );
+        assert_eq!(
+            PreemptClass::for_export_name("cancel-something-nested"),
+            PreemptClass::Preempt
+        );
+    }
+
+    #[test]
+    fn preempt_class_rejects_mis_spelled_prefix() {
+        // Missing hyphen: not a preempt method.
+        assert_eq!(
+            PreemptClass::for_export_name("cancelcommand"),
+            PreemptClass::Normal
+        );
+        // Wrong case: byte-exact match required.
+        assert_eq!(
+            PreemptClass::for_export_name("Cancel-command"),
+            PreemptClass::Normal
+        );
+        // Prefix, not substring.
+        assert_eq!(
+            PreemptClass::for_export_name("foo-cancel-x"),
+            PreemptClass::Normal
+        );
+        // The bare `cancel` word (no `-` suffix) is not preempt.
+        assert_eq!(
+            PreemptClass::for_export_name("cancel"),
+            PreemptClass::Normal
+        );
+        assert_eq!(PreemptClass::for_export_name(""), PreemptClass::Normal);
+    }
+
+    /// D-009: a preempt call must bypass the guard even when the
+    /// target owner is already active. Both entries succeed and the
+    /// bypass is visible on the ticket + on the guard's audit
+    /// counter.
+    #[test]
+    fn preempt_bypasses_same_instance() {
+        let g = ReentrancyGuard::new();
+        let owner = InstanceOwner::new(30);
+        let outer = g
+            .try_enter(owner, "outer_command", PreemptClass::Normal)
+            .expect("outer enters");
+        assert!(!outer.bypassed());
+        assert_eq!(g.bypass_count(), 0);
+
+        let preempt = g
+            .try_enter(owner, "cancel-command", PreemptClass::Preempt)
+            .expect("preempt bypasses guard");
+        assert!(preempt.bypassed(), "preempt ticket flags the bypass");
+        assert_eq!(
+            g.bypass_count(),
+            1,
+            "audit counter records the bypass"
+        );
+        assert_eq!(
+            g.active_len(),
+            1,
+            "preempt bypass does not double-insert owner"
+        );
+    }
+
+    /// D-009: after the preempt ticket drops, the outer's active
+    /// entry MUST remain — the preempt bypass never owned it, so its
+    /// Drop is a no-op.
+    #[test]
+    fn preempt_ticket_drop_leaves_outer_active() {
+        let g = ReentrancyGuard::new();
+        let owner = InstanceOwner::new(31);
+        let _outer = g
+            .try_enter(owner, "outer_command", PreemptClass::Normal)
+            .expect("outer enters");
+        {
+            let _preempt = g
+                .try_enter(owner, "cancel-command", PreemptClass::Preempt)
+                .expect("preempt bypasses guard");
+        }
+        assert_eq!(
+            g.active_len(),
+            1,
+            "outer's entry MUST NOT be stripped by the preempt drop"
+        );
+
+        // A second Normal entry into the same owner must still be
+        // rejected — the outer is still on the stack.
+        let err = g
+            .try_enter(owner, "callback", PreemptClass::Normal)
+            .expect_err("normal re-entry still rejected after preempt drop");
+        assert!(matches!(err, RuntimeError::ReentryIntoInstance { .. }));
+    }
+
+    /// D-009: after BOTH the preempt and the outer ticket drop, the
+    /// guard's set is empty — no leaked entry from either arm.
+    #[test]
+    fn preempt_then_outer_drop_clears_set() {
+        let g = ReentrancyGuard::new();
+        let owner = InstanceOwner::new(32);
+        {
+            let _outer = g
+                .try_enter(owner, "outer_command", PreemptClass::Normal)
+                .expect("outer enters");
+            let _preempt = g
+                .try_enter(owner, "cancel-command", PreemptClass::Preempt)
+                .expect("preempt bypasses guard");
+        }
+        assert_eq!(g.active_len(), 0);
+        // Bypass counter is monotonic — it stays bumped.
+        assert_eq!(g.bypass_count(), 1);
+    }
+
+    /// D-009 regression: a Preempt call into a *fresh* owner behaves
+    /// exactly like Normal — the set gains the entry and Drop
+    /// releases it. This pins that the bypass path only triggers on
+    /// the already-active case; a first-touch preempt is not a
+    /// no-op.
+    #[test]
+    fn preempt_fresh_owner_inserts_and_releases() {
+        let g = ReentrancyGuard::new();
+        let owner = InstanceOwner::new(33);
+        {
+            let t = g
+                .try_enter(owner, "cancel-command", PreemptClass::Preempt)
+                .expect("fresh preempt enters");
+            assert!(
+                !t.bypassed(),
+                "fresh preempt did not bypass — owner was not active"
+            );
+            assert_eq!(g.active_len(), 1);
+        }
+        assert_eq!(g.active_len(), 0);
+        assert_eq!(g.bypass_count(), 0);
     }
 }
