@@ -376,7 +376,60 @@ provider before generalising:
 - **P4 — rust-crdt primitives provider.** Ships `counter`, `set`
   only. Justification: some workloads want a simple LWW / OR-set
   and shouldn't pay a document-model tax. Optional; may never ship
-  if no consumer materialises.
+  if no consumer materialises. *Landed 2026-08-05* — scope calls
+  carried over:
+    * `counter` covered via `crdts::PNCounter<u64>`. Peer identity
+      is `u64` for every primitive; the WIT `list<u8>` wire is
+      8-byte LE, matching the Loro peer-id shape. `PNCounter::read`
+      returns `BigInt`; the adapter clamps overflow at `i64::MAX` /
+      `i64::MIN` at the trait boundary via a saturating cast rather
+      than panicking. Negative deltas fold into the opposite
+      direction so `inc_many` / `dec_many` (which want `u64` steps)
+      never see a negative count.
+    * `set` covered via `crdts::Orswot<String, u64>` — a native
+      OR-set-without-tombstones. Add derives an `AddCtx` on each
+      call from the current set clock; remove derives an `RmCtx`
+      from the member's per-element clock so an observed-remove
+      "sees" every prior add. Removing an absent element is a
+      no-op.
+    * Wire is state-based (the only shape rust-crdt supports
+      without a home-rolled dot-context tracker): every
+      `export_state` serialises the whole in-memory `DocState`
+      (`HashMap<String, PNCounter>` + `HashMap<String, Orswot>`)
+      as bincode with `DefaultOptions` (varint integer encoding),
+      framed under the crate-wide `WMCRDT01` magic + the
+      `"crdts"` provider id. Varint bincode was picked over both
+      fixint bincode and serde_json after a probe: on a medium
+      workload (10 peers × 100 increments × 20 set entries) the
+      three come in at 2.6 KB / 8.8 KB / 6.7 KB respectively —
+      VClock entries store `u64` counters that typically
+      varint-encode to 1–2 bytes instead of the full 8.
+      `export_delta_since(_)` ignores its state-vector argument
+      and returns the full state — documented in the trait impl
+      doc-comment. `state_vector()` returns an empty framed
+      payload for the same reason; the frame stays so
+      cross-provider hand-off still fails fast via the
+      provider-mismatch check downstream.
+    * State-based merge is commutative + associative +
+      idempotent, so re-applying the same snapshot bytes is a
+      safe no-op — locked by an `idempotent` integration test.
+    * Path handling is root-slot only (rust-crdt has no
+      nested-container model). Empty and multi-level paths return
+      `crdt-error::invalid-path`.
+    * `map`, `array`, `text`, `tree`, `movable-list`, and
+      `awareness` **not** covered — the trait's default
+      `MissingGrant` impls are the correct answer for this
+      provider. `open_map_reports_missing_grant` locks that
+      boundary as a typed error rather than a panic.
+    * `take-pending-changes` returns empty vec — same v0.1
+      stub as automerge. A follow-up would reconstruct events
+      by diffing pre-merge and post-merge state.
+    * Registry integration test **not** updated in this
+      commit — adding `crdts` to `two_provider_resolution.rs`
+      would change several existing pick outcomes (counter goes
+      from 2-provider → 3-provider ranked, set goes from
+      loro-unique → 2-provider, etc.) and is scope-creep the
+      merge would rather not handle atomically. Follow-up.
 
 ## 12. Open questions — resolved for 0.1
 
@@ -615,3 +668,29 @@ argues against the current call.
   even if it had. New integration test
   `movable_list_id_survives_remote_shift` exercises the concurrent-
   shift case that the synthetic scheme failed on.
+- **2026-08-05 — P4 landed.** rust-crdt primitives provider
+  (`wasmos-crdt-crdts-provider`) covers doc + counter + set only —
+  the deliberately-narrow surface documented in §11 P4. Counter is
+  `crdts::PNCounter<u64>`; set is `crdts::Orswot<String, u64>`;
+  peer identity is a u64 encoded as 8-byte LE (matching Loro's
+  wire shape). Fourth exercise of the resolver's "not every
+  sub-cap is covered" path — map / array / text / tree /
+  movable-list / awareness all deliberately absent and surface
+  `MissingGrant` (locked by `open_map_reports_missing_grant`).
+  Wire is state-based (the only shape rust-crdt supports without
+  a home-rolled dot-context tracker): every `export_state`
+  serialises the whole in-memory `DocState` as bincode, framed
+  under the crate-wide `WMCRDT01` magic + the `"crdts"` provider
+  id. `export_delta_since(_)` ignores its state-vector argument
+  and returns the full state; `state_vector()` returns an empty
+  framed payload — both documented in the trait impl. State-based
+  merge is commutative + associative + idempotent, locked by a
+  double-apply integration test. Nine integration tests cover
+  snapshot roundtrip / concurrent-increment / mixed +/-
+  convergence / idempotency for counter, add-remove / observed-
+  remove / snapshot-elements convergence for set, plus the
+  cross-provider mismatch and missing-grant boundary. Registry
+  integration test **not** updated — adding a third counter/set
+  provider would change several existing pick outcomes (counter
+  2-provider → 3-provider ranked, set loro-unique → 2-provider
+  ranked); that scope-creep is deferred to a follow-up.

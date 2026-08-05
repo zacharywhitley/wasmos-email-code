@@ -1,0 +1,42 @@
+[package]
+name = "wasmos-crdt-crdts-provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "rust-crdt (`crdts`) primitives backend for the wasmos-crdt capability. Fourth provider per design §11 rollout; ships counter + set only — a deliberately narrow surface for workloads that want a PN-counter or OR-set without the document-model tax the map/array/text providers pay."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-crdt-types = { path = "../wasmos-crdt-types" }
+wasmos-crdt-provider = { path = "../wasmos-crdt-provider" }
+# `crdts` re-exports `PNCounter` and `Orswot` under its default feature
+# set (needs `num` for `PNCounter`); `merkle` and `quickcheck` are pulled
+# in with default features but never referenced from our code — kept
+# opt-out later if the workspace ever cares about tree size.
+crdts = "7.3"
+# `num-bigint` shows up on the public surface: `PNCounter::read`
+# returns a `BigInt`. Version-pinned to match `crdts`'s own transitive
+# dep (num 0.4 → num-bigint 0.4) so we don't accidentally split the
+# BigInt type on the surface between our crate and `crdts`.
+num-bigint = "0.4"
+# State-based wire shape: the whole document is one bincode blob
+# framed under the crate-wide `WMCRDT01` magic. bincode 1.3 with
+# `DefaultOptions` (varint encoding) is chosen over both fixint
+# bincode and serde_json: a representative medium workload (10 peers
+# × 100 increments × 20 set entries) drops from 8.8 KB (fixint) or
+# 6.7 KB (json) to 2.6 KB (varint) because VClock entries store a
+# `u64` counter that typically varint-encodes to 1–2 bytes instead of
+# the full 8. Neither backend needs the human-readable JSON form —
+# the bytes flow through continuity storage or Zenoh, never a console.
+bincode = "1.3"
+serde = { workspace = true }
+semver = { workspace = true }
+thiserror = { workspace = true }
+rand = "0.8"
+
+[lints]
+workspace = true
