@@ -20,6 +20,10 @@
 # ...but source WATs used by tests/examples are intentional
 !wasmtime-cli/examples/*.wat
 !examples/guest-demo-portable-run/workload.wat
+# Vendored wasm-tools 1.254.0 CM corpus — one file (gc/core-type.wat)
+# is upstream-misnamed with `.wat` but is a wast-format fixture. We
+# preserve the verbatim vendor.
+!tests/wasm-cm-parse-suite/wast/**/*.wat
 !examples/guest-demo-portable-run/workload.wasm
 !manifests/artifacts/*.wasm
 !tests/e2e-fixtures/*.wasm

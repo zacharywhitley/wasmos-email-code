@@ -34,6 +34,16 @@ check:
 test:
     cargo test --workspace
 
+# Vendored wasm-tools 1.254.0 component-model .wast files, driven
+# through our wasmtime dep. Green means our stack parses+validates
+# every CM syntactic form these tests cover; red means either a real
+# bug or a feature-gap. Isolated workspace — excluded from the top-
+# level `cargo test --workspace` in `test:` above. See
+# `tests/wasm-cm-parse-suite/README.md` for the pass/fail
+# interpretation guide.
+test-wasm-cm-parse:
+    cd tests/wasm-cm-parse-suite && cargo test wast_cm_parse_suite -- --nocapture
+
 # Regenerate the shared signing-vector fixture both
 # `wasmos-manifest-codec` (Rust) and `@tegmentum/wasmos-shim` (TS)
 # verify against. Signatures are deterministic (fixed Ed25519 seed),

@@ -11,22 +11,6 @@ exclude = [
     # wit-bindgen expansion that only makes sense on wasm-guest ABIs.
     # Same isolation pattern as tests/e2e-wasm32/guest/.
     "crates/wasmos-audit-provider",
-    # Isolated workspace root — the wasmos-chronos-guest crate is the
-    # ADR-0015 §Rollout S3 downstream wasm-component: a wasm32-wasip2
-    # cdylib satisfying the `wasmos:chronos/chronos-admin@0.1.0` world.
-    # Same isolation pattern as wasmos-audit-provider (its own
-    # `[workspace]` block plus this exclude keep the top-level native
-    # walk from tripping over a wit-bindgen expansion that only makes
-    # sense on wasm-guest ABIs). See `docs/adr/0015-chronos-scheduler.md`
-    # §Rollout S3.
-    "crates/wasmos-chronos-guest",
-    # Isolated workspace root — the wasmos-secure-log-admin crate is a
-    # wasm32-wasip2 cdylib satisfying `wasmos:secure-log@0.1.0/admin-provider`
-    # (ADR-0020 shape baseline). Its own `[workspace]` block plus this
-    # exclude keep the top-level native walk from tripping over a
-    # wit-bindgen expansion that only makes sense on wasm-guest ABIs.
-    # Same isolation pattern as `wasmos-audit-provider` (write path).
-    "crates/wasmos-secure-log-admin",
     # Isolated workspace root — the wasmos-chronos-admin-client crate
     # is a native rlib wrapping `wasmtime::component::bindgen!` for
     # ADR-0015 §Rollout S3b. Its own `[workspace]` block plus this
@@ -63,6 +47,14 @@ exclude = [
     # anyone without fortunecookie checked out next to wasmos.
     # Run via `cd examples/fc-admission-demo && cargo run`.
     "examples/fc-admission-demo",
+    # Isolated workspace root — the wasm-cm parse+validate conformance
+    # harness pins `wast = "=254.0.0"` (the exact version wasm-tools
+    # 1.254.0 uses to write the vendored .wast corpus) and needs to
+    # keep that pin isolated from the workspace's unified feature
+    # resolution. Same isolation pattern as `tests/e2e-wasm32/host/`.
+    # Run via `just test-wasm-cm-parse` or `cd tests/wasm-cm-parse-suite
+    # && cargo test wast_cm_parse_suite -- --nocapture`.
+    "tests/wasm-cm-parse-suite",
     # (Previously the 13 cargo-component guest examples lived here
     # because they declare `mod bindings;` — a file that only lands on
     # disk under `cargo component build`, not `cargo build --workspace`.

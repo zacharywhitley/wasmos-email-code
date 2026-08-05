@@ -1,0 +1,67 @@
+# Isolated workspace root — the wasm-cm parse+validate conformance
+# harness lives outside the top-level workspace on purpose. See
+# `../../Cargo.toml`'s `exclude` list for the sibling isolations
+# (`e2e-wasm32/host`, `wasmos-chronos-admin-client`, ...) that follow
+# the same pattern. The rationale: pinning `wast` at the exact version
+# wasm-tools 1.254.0 uses (254.0.0) is a conformance requirement — the
+# vendored `.wast` fixtures were written against that parser — and we
+# don't want that pin polluting or being polluted by the workspace's
+# unified feature-resolution graph.
+[workspace]
+
+[package]
+name = "wasmos-wasm-cm-parse-suite"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Runs the 79 vendored wasm-tools 1.254.0 component-model `.wast` files
+through our own `wasmtime = 47.0.2` dep so any future regression in
+component-model parsing or validation surfaces as a red test. See
+`README.md` for the pass/fail interpretation guide and `wast/SOURCE.md`
+for provenance and the refresh recipe.
+"""
+license = "MIT OR Apache-2.0"
+
+[lib]
+# No production code — the entire crate is the integration test under
+# `tests/parse_suite.rs`. Empty `src/lib.rs` keeps `cargo` happy
+# without dragging in an unused dependency graph.
+path = "src/lib.rs"
+
+[dependencies]
+
+[dev-dependencies]
+# Pinned to 254.0.0 exactly — wasm-tools 1.254.0 (the upstream that
+# wrote these tests) depends on `wast = 254.0.0`. Any newer parser
+# might reject a corner-case that 254 accepted, or vice-versa, which
+# would turn a conformance regression into a version-skew false alarm.
+# See `wast/SOURCE.md`.
+wast = { version = "=254.0.0", features = ["component-model"] }
+
+# Kept in lockstep with the top-level workspace pin at
+# `../../Cargo.toml`. The `default-features = false` + explicit feature
+# list keeps this harness from co-compiling extras (`wasi`, `pooling-allocator`,
+# `async`) that the parse+validate path doesn't need — `cranelift`
+# is required so `Component::new` runs its module-validation phase, and
+# `runtime` is the crate's baseline execution feature-set that
+# `component-model` sits on top of.
+wasmtime = { version = "=47.0.2", default-features = false, features = [
+    "component-model",
+    "component-model-async",
+    "component-model-bytes",
+    "cranelift",
+    "runtime",
+    "gc",
+    "gc-drc",
+    "gc-null",
+    "threads",
+    "stack-switching",
+    "async",
+] }
+
+# Recursive walk over `wast/**/*.wast`.
+walkdir = "2"
+
+# Ergonomic `?` on the harness's own I/O (file reads, path glob).
+anyhow = "1"
