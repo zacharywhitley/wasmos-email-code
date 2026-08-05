@@ -166,13 +166,31 @@ resolved). The driver's `SystemTime`-based `JsonlAuditSink` compiles
 on `wasm32-unknown-unknown` and is simply unused in the browser
 lane — the shim wires up a `VecAuditSink` instead.
 
-**Still open — Path B (runtime-guest lane).** The
+**Path B (runtime-guest lane) — unblocked at the wire.** The
 [`wasm-continuity-example-form-recovery`](../../wasm-continuity/crates/wasm-continuity-example-form-recovery/)
-crate is already componentised, but the wasm-cm runtime-guest loader
-lives in an out-of-tree checkout (`wit-js-bindgen`) and would need a
-Vela-component version of the counter workload plus continuity hooks
-on the guest side. That's the next milestone if we want *freeze* to
-run in the browser, not just restore.
+crate is already componentised, and `wit-js-bindgen`'s
+`bootComponentGuest` (unpushed on branch `feat/component-guest-
+loader`) removes the loader gap. The next elena-wasm milestone is
+wiring a Vela-component version of the counter workload plus
+continuity hooks on the guest side.
+
+**Path A (wasm-bindgen lane) freeze half — landed, blocked on shim
+runtime bug.** The `wasm-continuity-example-counter-wasm` shim was
+extended in wasm-continuity `a9779f2` + `fc30688` with
+`bootstrap()` / `increment()` / `value()` / `freeze()` exports so
+the browser can *originate* envelopes, not just consume them. All
+host-side `cargo test` roundtrips pass, but the browser build's
+`bootstrap()` currently traps with `RuntimeError: unreachable`
+inside `wasm-function[240]` on `wasm32-unknown-unknown` (repros
+with a fresh page, no prior restore — so it isn't a state
+interaction with the fixture-restore path). Likely a
+`Uuid::new_v4()`/`getrandom` runtime issue: the `wasm_js` feature
+is enabled on the shim's `getrandom`, but the trap is inside
+`Counter::bootstrap` (which calls `Uuid::new_v4()`) and the
+release-mode `panic=abort` codegen collapses the diagnostic into a
+raw `unreachable`. The elena-wasm-side freeze-in-tab demo UI is
+scoped and blocked on this being closed upstream in
+`wasm-continuity`.
 
 ## Files touched by this session
 
