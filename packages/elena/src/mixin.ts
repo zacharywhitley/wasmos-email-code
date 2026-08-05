@@ -91,6 +91,18 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
         #projectionUnsub: (() => void) | null = null;
         #tearDownDelegation: (() => void) | null = null;
         #connected = false;
+        // Resync guard: set for the duration of `resynchronize` so a
+        // second version-gap detected mid-resync (from a patch that
+        // slipped through the projection's for-await between
+        // detection and dispose) doesn't queue a nested resync.
+        #resyncing = false;
+        // Monotonic counter that tags every attach. Any async work
+        // scheduled during attach N (mount, snapshot, resync) checks
+        // that #attachEpoch is still N before mutating instance
+        // fields — protects against attach-detach-attach reentrancy
+        // where a stale async continuation from attach N would
+        // clobber attach N+1's freshly installed session/patcher.
+        #attachEpoch = 0;
 
         // Elena short-circuits DOM mutation when render() returns
         // `nothing`. Wasmos owns the subtree; Elena stays out.
@@ -104,6 +116,7 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
                 superFn.call(this as unknown as WasmOSHost);
             }
             this.#connected = true;
+            const epoch = ++this.#attachEpoch;
 
             const cfg = readConfig(this.constructor);
             const events = cfg.commandEvents ?? DEFAULT_COMMAND_EVENTS;
@@ -113,7 +126,7 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
 
             try {
                 const handle = await sharedWasmOSBrowser();
-                if (!this.#connected) {
+                if (!this.#connected || this.#attachEpoch !== epoch) {
                     // Element was disconnected mid-mount. Bail cleanly;
                     // the sweeper will reap the session.
                     return;
@@ -144,9 +157,8 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
                     key,
                     req,
                 )) as ViewConnection;
-                this.#session = session;
 
-                if (!this.#connected) {
+                if (!this.#connected || this.#attachEpoch !== epoch) {
                     // Same race — session established but we're gone.
                     // Release the refcount slot we just claimed so
                     // the SDK's delayed-teardown sweep can fire.
@@ -154,61 +166,33 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
                     // `released` bit and is safe to call from any
                     // teardown path.
                     void session.detach();
-                    this.#session = null;
                     return;
                 }
+                this.#session = session;
 
                 const snapshot = await session.snapshot();
+                if (!this.#connected || this.#attachEpoch !== epoch) {
+                    void session.detach();
+                    if (this.#session === session) this.#session = null;
+                    return;
+                }
                 const patcher = DomPatcher.mount(host, snapshot);
                 this.#patcher = patcher;
 
-                // D-004 fold: build the pump as a `Projection<null>`
-                // directly, no `startPump` wrapper. `onUpdate` applies
-                // each patch in place; the subscriber callback stays
-                // empty because there's nothing to signal outward —
-                // the DOM already reflects `.value` by the time
-                // subscribers fire (see Projection<T>'s onUpdate
-                // contract in packages/sdk/src/projection.ts).
-                const projection: Projection<null> = createProjection<null, PatchSet>({
-                    initialValue: null,
-                    updates: session.subscribePatches() as AsyncIterable<PatchSet>,
-                    // Reducer is identity — DOM state doesn't live in
-                    // the projection value; it lives in the DOM the
-                    // patcher owns. Same shape pump.ts uses internally.
-                    reduce: (_, __) => null,
-                    onUpdate: (patch) => {
-                        if (!this.#connected) return;
-                        const result = patcher.applyPatch(patch);
-                        if (!result.ok) {
-                            // Version gap or other non-fatal patch
-                            // result. TODO(phase1-followup): trigger
-                            // session.resynchronize() and re-mount
-                            // the patcher.
-                            setError(host, `patch: ${result.kind}`);
-                        }
-                    },
-                    // Fault-surfacing via createProjection's onError
-                    // callback — fires at most once, before any
-                    // subscriber is notified. Catches faults at any
-                    // point in the stream (initial or mid-flight),
-                    // fixing the "only first-update fault is
-                    // observable" limitation earlier versions of
-                    // this mixin worked around by inspecting
-                    // .error inside ready.then.
-                    onError: (err) => {
-                        if (!this.#connected) return;
-                        setError(host, describeError(err));
-                    },
-                });
-                this.#projection = projection;
-                // Subscribe once to satisfy the "trigger UI updates on
-                // projection changes" contract. Body is empty because
-                // the patcher already mutated the DOM in `onUpdate`;
-                // there is no outward signal to fire (matches Svelte's
-                // `projectionAsStore` shape — the only work happens
-                // inside `subscribe`'s continuation, not in the
-                // per-update body).
-                this.#projectionUnsub = projection.subscribe(() => {});
+                // The pump is a single Projection<null> built ONCE
+                // per attach against a single `subscribePatches()`
+                // AsyncIterable — the counter guest's stream
+                // contract is "one consumer per session" (see
+                // wasmos-ui-test-components/src/lib.rs's
+                // subscribe_patches: `self.reader.borrow_mut().take()`),
+                // so a resync CANNOT call subscribePatches again on
+                // the same session without receiving an
+                // already-closed stream. Instead, resync swaps the
+                // patcher out from under the projection's onUpdate
+                // — the callback reads `this.#patcher` each time,
+                // so a fresh patcher installed mid-stream just
+                // becomes the next apply target.
+                this.#installPump(host, session, epoch);
 
                 // NOTE: `installEventDelegation` is intentionally
                 // unaware of the projection. Commands flow OUT via
@@ -217,6 +201,25 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
                 // The two halves compose without a shared abstraction
                 // — refactoring dispatch onto the projection is out
                 // of scope here.
+                //
+                // Delegation stays installed across a resync — a
+                // resync swaps the patcher but keeps the same session
+                // and projection, so the outbound command path is
+                // unaffected. The mixin has no client-side pending-
+                // command queue to flush: `session.command()` is
+                // fire-and-forget from installEventDelegation's
+                // perspective (the authoritative effect arrives via
+                // the patch stream), and any in-flight guest-side
+                // command whose response would have driven a now-
+                // gapped patch is naturally reconciled by the fresh
+                // snapshot the resync fetches. Two decisions fall out:
+                //   (a) don't cancel in-flight commands on resync —
+                //       they already produced their state on the
+                //       guest and the snapshot has that state; and
+                //   (b) don't queue commands during resync — the
+                //       session is still live, they'll be accepted
+                //       and their effects will fold into the pump
+                //       when #resyncing clears.
                 this.#tearDownDelegation = installEventDelegation(
                     host,
                     session,
@@ -232,8 +235,183 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
             }
         }
 
+        /**
+         * Build the patch-stream projection for `session` and
+         * install it as the current pump. Called ONCE per attach
+         * (from `connectedCallback`) — `#resynchronize` does NOT
+         * rebuild the projection because the guest's stream
+         * contract is one-consumer-per-session; instead it hot-
+         * swaps `this.#patcher` under the onUpdate closure.
+         */
+        #installPump(host: HTMLElement, session: ViewConnection, epoch: number): void {
+            // D-004 fold: build the pump as a `Projection<null>`
+            // directly, no `startPump` wrapper. `onUpdate` applies
+            // each patch in place; the subscriber callback stays
+            // empty because there's nothing to signal outward —
+            // the DOM already reflects `.value` by the time
+            // subscribers fire (see Projection<T>'s onUpdate
+            // contract in packages/sdk/src/projection.ts).
+            const projection: Projection<null> = createProjection<null, PatchSet>({
+                initialValue: null,
+                updates: session.subscribePatches() as AsyncIterable<PatchSet>,
+                // Reducer is identity — DOM state doesn't live in
+                // the projection value; it lives in the DOM the
+                // patcher owns. Same shape pump.ts uses internally.
+                reduce: (_, __) => null,
+                onUpdate: (patch) => {
+                    if (!this.#connected || this.#attachEpoch !== epoch) return;
+                    // Skip while a resync is in flight: the patcher
+                    // is being replaced. Any patch arriving now
+                    // either (a) predates the snapshot the resync
+                    // will fetch — safe to drop — or (b) will be
+                    // reconciled by the snapshot's version + the
+                    // stream's next patch. The natural version-gap
+                    // check in DomPatcher.applyPatch handles both
+                    // once the fresh patcher is installed and this
+                    // gate lifts.
+                    if (this.#resyncing) return;
+                    // Read `this.#patcher` dynamically — a completed
+                    // resync will have swapped in a fresh one.
+                    const patcher = this.#patcher;
+                    if (patcher === null) return;
+                    const result = patcher.applyPatch(patch);
+                    if (result.ok) return;
+                    if (result.kind === "version-gap") {
+                        // Fire-and-forget: resync scheduling is
+                        // synchronous, its work is async. Errors
+                        // route through `setError` inside the helper.
+                        void this.#resynchronize(host, session, epoch);
+                        return;
+                    }
+                    // Other non-ok kinds (security / invalid-ref /
+                    // malformed) are structural — a resync would
+                    // just hit the same shape again. Surface as a
+                    // fault.
+                    setError(host, `patch: ${result.kind}`);
+                },
+                // Fault-surfacing via createProjection's onError
+                // callback — fires at most once, before any
+                // subscriber is notified. Catches faults at any
+                // point in the stream (initial or mid-flight),
+                // fixing the "only first-update fault is
+                // observable" limitation earlier versions of
+                // this mixin worked around by inspecting
+                // .error inside ready.then.
+                onError: (err) => {
+                    if (!this.#connected || this.#attachEpoch !== epoch) return;
+                    setError(host, describeError(err));
+                },
+            });
+            this.#projection = projection;
+            // Subscribe once to satisfy the "trigger UI updates on
+            // projection changes" contract. Body is empty because
+            // the patcher already mutated the DOM in `onUpdate`;
+            // there is no outward signal to fire (matches Svelte's
+            // `projectionAsStore` shape — the only work happens
+            // inside `subscribe`'s continuation, not in the
+            // per-update body).
+            this.#projectionUnsub = projection.subscribe(() => {});
+        }
+
+        /**
+         * Recover from a patch-stream version gap by hot-swapping
+         * the patcher against a fresh snapshot.
+         *
+         * Called from the projection's `onUpdate` when
+         * `patcher.applyPatch` returns `version-gap`. Steps:
+         *   1. Set `#resyncing` — the ambient projection's onUpdate
+         *      gates on this and skips patches until the swap
+         *      completes.
+         *   2. Tear down the current patcher (release its node
+         *      cache — the existing DOM subtree stays visible;
+         *      `teardown` doesn't touch the host's children).
+         *   3. Re-fetch state via `session.snapshot()`. Deliberately
+         *      uses `snapshot()` and not `resynchronize(since)`
+         *      here: the patcher is poisoned and its node cache
+         *      cleared, so a delta-since payload would have nothing
+         *      to apply against. `snapshot()` returns full state at
+         *      the current version and the SDK's `resynchronize`
+         *      primitive stays available for future callers that
+         *      can keep their cache.
+         *   4. `DomPatcher.mount` on the fresh snapshot: this calls
+         *      `root.replaceChildren(built.root)` — a single
+         *      synchronous atomic swap, so the stale DOM stays
+         *      visible until the fresh subtree is ready, avoiding
+         *      any flash between teardown and mount.
+         *   5. Clear `#resyncing`; the projection's next onUpdate
+         *      applies the next patch against the fresh patcher.
+         *
+         * The projection is NOT recreated (see `#installPump` — the
+         * guest's `subscribe_patches` is one-consumer-per-session,
+         * so calling `session.subscribePatches()` a second time
+         * returns an already-closed stream). Event delegation is
+         * unchanged — the session lives across the resync.
+         *
+         * Failures during resync (snapshot throws, mount rejects
+         * the snapshot, etc.) route through `setError` and leave
+         * the mixin in the error state; a subsequent
+         * disconnect→reconnect (D-005 refcount cycle) is the
+         * caller's next move. The projection's own onError hook
+         * remains active and resolves `Projection.faulted` if the
+         * underlying stream faults post-resync, so consumers
+         * listening on that channel continue to see faults.
+         */
+        async #resynchronize(
+            host: HTMLElement,
+            session: ViewConnection,
+            epoch: number,
+        ): Promise<void> {
+            if (this.#resyncing) return;
+            if (!this.#connected || this.#attachEpoch !== epoch) return;
+            if (this.#session !== session) return;
+            this.#resyncing = true;
+            host.setAttribute("wasmos-resyncing", "");
+            try {
+                // Release the poisoned patcher — the node cache is
+                // useless once the version gap has landed. The
+                // controlled subtree stays visible on the host until
+                // `DomPatcher.mount`'s atomic replaceChildren swaps
+                // it below. That's the "no flash" guarantee.
+                this.#patcher?.teardown();
+                this.#patcher = null;
+
+                const snapshot = await session.snapshot();
+                if (
+                    !this.#connected ||
+                    this.#attachEpoch !== epoch ||
+                    this.#session !== session
+                ) {
+                    // Race: element detached (or reattached with a
+                    // fresh session) during the async snapshot fetch.
+                    // The disconnect / new attach owns cleanup; bail.
+                    return;
+                }
+                const patcher = DomPatcher.mount(host, snapshot);
+                this.#patcher = patcher;
+                host.removeAttribute("wasmos-resyncing");
+            } catch (err) {
+                // Resync failed — surface the fault. `wasmos-error`
+                // reflects the terminal state for this attach; the
+                // projection stays alive so any later stream fault
+                // still routes through its onError to the same
+                // channel.
+                host.removeAttribute("wasmos-resyncing");
+                setError(host, `resync: ${describeError(err)}`);
+            } finally {
+                this.#resyncing = false;
+            }
+        }
+
         disconnectedCallback(): void {
             this.#connected = false;
+            // Bumping the epoch invalidates any in-flight resync
+            // (or initial-mount snapshot fetch) started under the
+            // previous attach — its `#attachEpoch !== epoch` guards
+            // will trigger before it mutates instance fields.
+            this.#attachEpoch += 1;
+            this.#resyncing = false;
+            const host = this as unknown as HTMLElement;
+            host.removeAttribute("wasmos-resyncing");
 
             // Drop the empty-body subscriber first so `dispose()`'s
             // `listeners.clear()` doesn't double-free. Order isn't
@@ -270,7 +448,6 @@ export function WasmOSView<T extends CustomElementConstructor>(Base: T): T {
                 this.#session = null;
             }
 
-            const host = this as unknown as HTMLElement;
             host.removeAttribute("wasmos-connected");
             host.setAttribute("wasmos-disconnected", "");
 
