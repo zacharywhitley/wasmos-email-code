@@ -285,8 +285,15 @@ fn component_blob_is_deterministic() {
 // spinlock body — 39 sites in the wall-21 blob, zero here — so the
 // deterministic SHA shifts. See `crates/wasmcm-runtime/src/nospin.rs`
 // for the codegen story.
+//
+// Shutdown-export refresh (2026-08-05): added the `wasmcm_shutdown`
+// export (plus supporting `try_shutdown_state` in `runtime_state` and
+// `clear` in `host_func_registry`) so the JS/embedder side can hand
+// the guest a graceful teardown pass instead of dropping refs and
+// hoping for GC. The extra export table row + code body shift the
+// deterministic SHA.
 const EXPECTED_TASK36_SHA: &str =
-    "bc93b5a3eabf63be55d78967cb177df30959317e9af8d69db57d29ac85150cba";
+    "31c13b2a7994d0b9257a6845f4e483f8202ad60949121bc2fd460e45c179f69d";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -294,9 +301,9 @@ const EXPECTED_TASK36_SHA: &str =
 /// build-runtime-guest`), this SHA — not `EXPECTED_TASK36_SHA` — is
 /// what's on disk. The test recognizes this and skips with a hint
 /// rather than failing loudly.
-// Refreshed 2026-08-01 alongside EXPECTED_TASK36_SHA (wall 26 landing).
+// Refreshed 2026-08-05 alongside EXPECTED_TASK36_SHA (shutdown export).
 const PRE_WASM_OPT_SHA: &str =
-    "583e3117c6cfdedf948cd75060a81a0d23b3208ce6bd29c86394eae4a4e948e0";
+    "76438d11fa5109d15b34bc3b3a7abb2636feb74dd7e6953931a17ab7ed9eb297";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {

@@ -89,6 +89,27 @@ pub unsafe fn register(callback: HostFuncCallback) -> u64 {
     table.insert(callback)
 }
 
+/// Drop every registered callback and reset the table to its empty
+/// state (no slots, no reserved sentinel — the next
+/// [`register`] re-inserts the sentinel).
+///
+/// Used by [`crate::exports::wasmcm_shutdown`] so a graceful-teardown
+/// pass releases the `Arc`-owned closures the runtime accumulated
+/// through `HostEngineWasm::create_host_func`. Idempotent: calling
+/// twice in a row leaves the table empty the second time as well.
+///
+/// # Safety
+///
+/// Same discipline as [`register`]: single-threaded, no re-entry
+/// while an outer borrow into this module is live. In practice the
+/// only callers are [`register`] / [`get`] / this function, so this
+/// is trivially satisfied by not calling `clear` from inside a
+/// callback the table just dispatched.
+pub unsafe fn clear() {
+    let table = &mut *TABLE.inner.get();
+    table.slots.clear();
+}
+
 /// Fetch (a clone of) the callback stored under `callback_id`.
 ///
 /// Returns [`None`] if the id is zero, out of range, or names a slot
@@ -117,8 +138,37 @@ mod tests {
     use alloc::vec;
     use wasmcm_host_api::{Error, Value};
 
+    // Both tests here share the process-wide TABLE singleton — the
+    // `clear` test drops entries a parallel `register` test would
+    // have set up. Serialise via a test-only mutex (spin, because
+    // this crate is #![no_std]).
+    static TEST_LOCK: spin::Mutex<()> = spin::Mutex::new(());
+
+    /// `clear` empties the table so subsequent `get` calls on the
+    /// pre-clear ids miss. Companion to `wasmcm_shutdown`'s
+    /// idempotency guarantee: two clears in a row leave the table
+    /// empty the second time too, and never trap.
+    #[test]
+    fn clear_empties_the_table_and_is_idempotent() {
+        let _g = TEST_LOCK.lock();
+        // SAFETY: TEST_LOCK serialises the two tests in this module.
+        let cb: HostFuncCallback = Arc::new(|_| Ok(vec![]));
+        let id = unsafe { register(cb) };
+        assert!(unsafe { get(id) }.is_some());
+        unsafe { clear() };
+        assert!(unsafe { get(id) }.is_none(), "cleared entries no longer visible");
+        // Second clear is a no-op.
+        unsafe { clear() };
+        assert!(unsafe { get(id) }.is_none());
+        // Post-clear registration re-inserts the sentinel and hands
+        // out a fresh non-zero id.
+        let id2 = unsafe { register(Arc::new(|_| Ok(vec![]))) };
+        assert_ne!(id2, 0);
+    }
+
     #[test]
     fn register_returns_positive_id_and_get_round_trips() {
+        let _g = TEST_LOCK.lock();
         // SAFETY: single-threaded test, no re-entry.
         let cb: HostFuncCallback = Arc::new(|args: &[Value]| -> Result<_, Error> {
             Ok(vec![args.first().copied().unwrap_or(Value::I32(0))])

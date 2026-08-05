@@ -34,7 +34,9 @@ use crate::codec;
 use crate::dispatch;
 use crate::host_func_registry;
 use crate::host_imports as h;
-use crate::runtime_state::{with_state, HostProviderEntry, HostProviderHandle, ABI_VERSION};
+use crate::runtime_state::{
+    try_shutdown_state, with_state, HostProviderEntry, HostProviderHandle, ABI_VERSION,
+};
 
 // -----------------------------------------------------------------------------
 // Version
@@ -51,6 +53,68 @@ pub extern "C" fn wasmcm_abi_version() -> u32 {
     ABI_VERSION
 }
 
+
+// -----------------------------------------------------------------------------
+// Graceful teardown.
+// -----------------------------------------------------------------------------
+
+/// Best-effort graceful-teardown pass.
+///
+/// Drops every registered component, live [`wasmcm_runtime::RuntimeInstance`],
+/// and host-provider entry (via the singleton [`crate::runtime_state::RuntimeState`]),
+/// clears the [`crate::precompiled_registry`], and clears the
+/// [`crate::host_func_registry`]. Meant to be called from the JS
+/// loader's `shutdown()` wrapper right before it poisons the boot
+/// bundle and lets `WebAssembly.Instance` fall out of scope for GC.
+///
+/// # Invariants
+///
+/// * **Idempotent.** Two consecutive calls return the same result;
+///   the second sees an empty state and re-clears (a no-op). Every
+///   registry / cache reached from here is safe to `clear()` on an
+///   empty container.
+/// * **Non-blocking.** Every internal step is a lock-free `take()`
+///   / `clear()`; nothing spins or waits. Safe to call during a
+///   browser-tab-close hook where the page has at most tens of ms.
+/// * **Reentrancy-safe.** If a call reaches this export while
+///   another guest export still holds the [`with_state`] borrow (for
+///   instance a JSPI-suspended call), the shutdown of the singleton
+///   state falls through as a no-op — [`try_shutdown_state`] returns
+///   `false`. The scratch registries (precompiled + host_func) are
+///   still cleared. Returns `0` on that partial-clear path so a
+///   caller can retry once the outer call unwinds.
+///
+/// # Return
+///
+/// * `1` — full teardown pass completed (state slot cleared).
+/// * `0` — could not clear the [`with_state`] singleton because a
+///   nested borrow was live; the two scratch registries have still
+///   been cleared. Callers may retry after the outer call unwinds.
+///
+/// # Safety
+///
+/// Trivial: takes no arguments and touches only guest-side globals
+/// through their documented lock / borrow discipline. Does NOT free
+/// any host-side resource handles (module / instance / func / memory
+/// tables live host-side and outlive the guest instance by
+/// construction — they are freed when the host tears down the
+/// `WebAssembly.Instance`).
+#[no_mangle]
+pub extern "C" fn wasmcm_shutdown() -> u32 {
+    // Scratch registries first — these are always safe to clear and
+    // never re-enter `with_state`. Doing them before the main state
+    // means a partial shutdown (state borrow live) still reclaims the
+    // callback / precompiled-module tables.
+    // SAFETY: single-threaded target; the caller is JS via a top-level
+    // export invocation, not a nested dispatch.
+    unsafe { host_func_registry::clear() };
+    crate::precompiled_registry::clear();
+    if try_shutdown_state() {
+        1
+    } else {
+        0
+    }
+}
 
 // -----------------------------------------------------------------------------
 // Dispatcher-frame v1 required trio.

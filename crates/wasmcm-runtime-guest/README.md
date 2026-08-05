@@ -25,6 +25,7 @@ Artifact:
 | `wasmcm_instance_export_count(instance_handle: u32) -> u32` | Number of bound exports. |
 | `wasmcm_instance_export_name(instance_handle: u32, index: u32, out_ptr: u32, out_cap: u32) -> u32` | Copy an export's name. |
 | `wasmcm_abi_version() -> u32` | ABI version this guest speaks (currently `1`). |
+| `wasmcm_shutdown() -> u32` | Best-effort graceful teardown; drops all live instances, components, host-providers, and scratch registries. Idempotent. Returns `1` on full clear, `0` on a re-entrant partial clear. |
 
 Plus `memory` (the wasm module's linear memory), which the host reads
 and writes through its own memory-view API.

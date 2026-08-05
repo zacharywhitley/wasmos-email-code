@@ -223,6 +223,41 @@ static GLOBAL: GlobalState = GlobalState {
     inner: RefCell::new(None),
 };
 
+/// Drop the singleton [`RuntimeState`], dropping every registered
+/// component / instance / host-provider entry alongside the
+/// [`Runtime`] + [`HostEngineWasm`] that owned them. Idempotent — a
+/// second call on an already-cleared slot is a no-op.
+///
+/// Used by [`crate::exports::wasmcm_shutdown`] for a graceful
+/// teardown pass. Subsequent calls to [`with_state`] will lazily
+/// re-initialise a fresh [`RuntimeState`], though callers driving
+/// through the JS loader are expected to have poisoned their handle
+/// and never look at the guest again after shutdown.
+///
+/// # Reentrancy
+///
+/// If a call to [`with_state`] is already live when this fn is
+/// invoked (i.e. shutdown is somehow being called from inside a
+/// dispatch that itself entered `with_state`), the RefCell borrow
+/// fails and this fn returns `false` without touching state. That
+/// preserves ADR-015 INV-5 — a re-entrant shutdown is a no-op
+/// rather than a trap so a browser-tab-close best-effort pass
+/// cannot brick a suspended JSPI stack.
+///
+/// Returns `true` when state was dropped (or was already empty),
+/// `false` when the borrow could not be acquired.
+pub fn try_shutdown_state() -> bool {
+    let Ok(mut slot) = GLOBAL.inner.try_borrow_mut() else {
+        return false;
+    };
+    // `take()` drops the RuntimeState (and every Arc<Component>,
+    // RuntimeInstance, HostProviderEntry, and Runtime<HostEngineWasm>
+    // it owned) at the end of this scope. Leaving the RefCell as
+    // `None` means the next `with_state` lazy-initialises fresh.
+    let _dropped = slot.take();
+    true
+}
+
 /// Borrow the singleton [`RuntimeState`], initialising it on first use.
 ///
 /// # Panics / traps
@@ -403,5 +438,41 @@ mod tests {
         assert_eq!(attached.memory.to_raw(), 0xCC);
         assert_eq!(attached.realloc.to_raw(), 0xDD);
         assert_eq!(attached.string_encoding, StringEncoding::Utf16);
+    }
+
+    /// `try_shutdown_state` clears the singleton, and re-entering
+    /// `with_state` after a shutdown lazily materialises a fresh one
+    /// — so `wasmcm_shutdown` is idempotent (safe to call twice) and
+    /// leaves the guest in a state consistent with a boot that never
+    /// ran an export.
+    #[test]
+    fn shutdown_clears_singleton_and_is_idempotent() {
+        // First `with_state` initialises. Register a provider so the
+        // state carries something we can observe getting cleared.
+        with_state(|state| {
+            state.register_host_provider(HostProviderEntry {
+                name: alloc::string::String::from("iface:will-be-cleared"),
+                num_funcs: 1,
+                memory: None,
+            });
+            assert!(state.host_providers.len() > 1);
+        });
+        assert!(try_shutdown_state(), "shutdown when idle should succeed");
+        // Second call is a no-op — the slot is already None. Still
+        // returns true (the borrow succeeded; there was just nothing
+        // to drop).
+        assert!(try_shutdown_state(), "second shutdown is a no-op success");
+        // A follow-up with_state re-lazy-initialises to a clean state.
+        with_state(|state| {
+            assert_eq!(
+                state.host_providers.len(),
+                1,
+                "post-shutdown state is a fresh RuntimeState — only the null sentinel is present"
+            );
+            assert_eq!(state.components.len(), 1);
+            assert_eq!(state.instances.len(), 1);
+        });
+        // Clean up so a follow-up test sees the same fresh-init shape.
+        assert!(try_shutdown_state());
     }
 }
