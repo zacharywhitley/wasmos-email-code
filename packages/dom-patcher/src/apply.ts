@@ -7,10 +7,7 @@
 import type { NodeId } from "@wasmos/protocol";
 import type { NodeCache } from "./lookup.js";
 import type { BuiltSubtree } from "./build.js";
-import {
-  ALLOWED_PROPERTIES,
-  coercePropertyValue,
-} from "./validate.js";
+import { coercePropertyValue } from "./validate.js";
 
 export type ResolvedOp =
   | { kind: "set-text"; targetNode: Text; value: string }
@@ -115,15 +112,20 @@ function applySetProperty(
   value: import("@wasmos/protocol").PropertyValue,
   warn: (msg: string) => void,
 ): void {
-  if (!ALLOWED_PROPERTIES.has(property)) {
-    warn(`set-property: '${property}' is not in the allow-list; skipping`);
+  const outcome = coercePropertyValue(property, value);
+  if (!outcome.ok) {
+    // Unknown property, wrong-typed value, or a bigint outside the
+    // safe-integer range: warn+skip instead of letting the raw value
+    // reach the DOM setter and poison Phase B (e.g. a bigint hitting
+    // `.selectedIndex` throws `TypeError: Cannot convert a BigInt
+    // value to a number`, which escapes the drain loop).
+    warn(outcome.message);
     return;
   }
-  const coerced = coercePropertyValue(value);
   // Property access on an Element is untyped by design — the DOM
   // exposes properties as a string-indexed bag. This is the one place
   // in the crate where we cast explicitly.
-  (el as unknown as Record<string, unknown>)[property] = coerced;
+  (el as unknown as Record<string, unknown>)[property] = outcome.value;
 }
 
 function applyStateMarker(
