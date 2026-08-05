@@ -1,0 +1,379 @@
+# wasmos-crdt — Design Document
+
+**Status**: Draft 1 — pre-implementation.
+**Owner**: Zachary Whitley (@zacharywhitley).
+**Related ADRs**: wasmos ADR-0006 (bootstrap phases), ADR-0012
+(capability grammar), ADR-0015 (Chronos), ADR-0016 (audit).
+This document does not itself constitute an ADR; a matching ADR entry
+will be filed in the `wasmos` repo once the interface stabilises past
+the questions in §12.
+
+---
+
+## 1. Purpose
+
+Give wasmos a **portable, provider-neutral CRDT capability**. Guest
+components should be able to open, mutate, and sync CRDT documents
+through a WIT interface without pinning to a particular CRDT library.
+The wasmos `ProviderRegistry` picks a concrete backend (Loro today,
+`yrs` / Automerge / hand-composed primitives tomorrow) based on the
+manifest's declared sub-capability closure.
+
+The capability is *general-purpose*: the same interface serves shared
+KV state (for the continuity substrate), live topology views (for the
+control plane's `RunningGraph`), cache-index metadata (for the artifact
+cache), and any future collaborative-editing surface.
+
+## 2. Non-goals
+
+- **Not a new CRDT algorithm.** Every backend is a published Rust
+  library. Novel merge semantics are out of scope.
+- **Not a cross-library sync bridge.** Loro bytes cannot be applied to
+  a Yjs document. The interface makes provider identity explicit; a
+  bridge that translates between wire formats is not planned.
+- **Not a networking layer.** Transport (Zenoh, WebSocket, WebRTC,
+  hand-carried snapshots) is delivered by other wasmos capabilities.
+  This capability speaks in opaque delta bytes and version vectors and
+  leaves shipping them to peers to the caller.
+- **Not tied to arborist.** The bespoke tree CRDT in
+  `arborist/plugins/treering/src/crdt/` is welded to arborist's typed
+  CST arena and does not lift out; nothing here depends on it.
+
+## 3. Constraints
+
+The design must satisfy these, in decreasing order of hardness:
+
+1. **Provider swap without consumer edits.** A component depending on
+   `wasmos:crdt/map` must not need a rebuild when the resolver picks a
+   different provider for it.
+2. **WIT-shaped values.** All types crossing the interface must be
+   expressible in WIT 0.2 (no ad-hoc trait objects, no borrowed
+   lifetimes leaking into the wire).
+3. **Guest-side WASM friendly.** The core interface must compile
+   cleanly for `wasm32-unknown-unknown` and `wasm32-wasip1/wasm32-wasip2`
+   consumers. Host-only escape hatches are permissible only when
+   labelled as such.
+4. **wasmos provider-registry pattern.** Providers must register as
+   `wasmos_capability::Provider` values and participate in the
+   Phase 6 resolution + explanation surface from `wasmos-graph`.
+5. **Capability grammar (ADR-0012).** Sub-caps must be independently
+   grantable (`wasmos:crdt/map`, `wasmos:crdt/text`, `wasmos:crdt/tree`
+   are distinct grants).
+6. **Provider-branded state.** A CRDT document opened under provider
+   *X* cannot be silently reopened under provider *Y*; misuse must be
+   a typed error, not a mid-op crash.
+7. **Auditability (ADR-0016).** Document create / destroy / cap-denied
+   events should surface through the existing `AuditSink` used by
+   Chronos and the capability authority.
+
+## 4. Backend landscape
+
+Feature coverage of the four candidate crates, condensed. The
+right-hand column is what the WIT interface must accommodate to keep
+each of them a viable provider without leaking library-specific shapes.
+
+| Feature | Loro | yrs | Automerge | rust-crdt (`crdts`) | WIT accommodation |
+|---|:-:|:-:|:-:|:-:|---|
+| Map | ✅ | ✅ | ✅ | ✅ | `interface map` |
+| List / Array | ✅ | ✅ | ✅ | ~ | `interface list` |
+| Text | ✅ | ✅ | ✅ | ❌ | `interface text` |
+| Counter | ✅ | ~ (Map+op) | ✅ | ✅ | `interface counter` |
+| Set | ~ | ~ | ~ | ✅ (`ORSet`) | `interface set` |
+| Tree | ✅ | ~ (XmlFragment) | ~ (nested map) | ❌ | `interface tree` (opt) |
+| Movable List | ✅ | ❌ | ~ (rm+add) | ❌ | `interface movable-list` (opt) |
+| Awareness (presence) | ~ | ✅ | ❌ | ❌ | `interface awareness` (opt) |
+| Delta / op sync | ✅ | ✅ | ✅ | state-based | `list<u8>` deltas + state-vector |
+| WASM target | ✅ | ✅ | ✅ | ✅ | required |
+| License | MIT | MIT | MIT | Apache-2.0 | dual MIT / Apache-2 façade |
+
+The universal baseline is **Map, List, Text, Counter**. Anything
+richer is an extension interface a provider may opt into.
+
+## 5. Architecture
+
+Three WIT layers.
+
+### 5.1 Core (mandatory)
+
+`interface doc` — universal document surface. Every provider
+implements this. It exposes:
+
+- Document lifecycle: constructor with `doc-config`, drop.
+- Wire I/O: `apply-delta`, `export-state`, `export-delta-since`,
+  `state-vector`.
+- Change subscription: `subscribe` returning a `change-stream` handle.
+
+Bytes on the wire are opaque `list<u8>`. Consumers do not attempt to
+inspect them; providers version their own encoding.
+
+### 5.2 Typed sub-interfaces (optional per provider)
+
+Each is an independent WIT interface, granted as its own sub-cap:
+
+- `interface map` — string-keyed map of `value` (see §5.4).
+- `interface list` — insert, delete, get, len, iter.
+- `interface text` — insert, delete, splice, `to-string`.
+- `interface counter` — increment, decrement, value.
+- `interface set` — add, remove, contains, iter.
+
+Handles into containers (`map-handle`, `list-handle`, …) are opened
+from a `document` at a `path: string`. Path syntax is
+provider-neutral: `/`-separated segments, each segment a container
+key at that level. Providers translate to their internal shape
+(Loro's `LoroMap` handles, Yjs's `YMap`, Automerge's `ObjId`).
+
+### 5.3 Extensions (optional, provider-specific but shape-neutral)
+
+Interfaces that only some backends implement:
+
+- `interface tree` — parent/child moves with cycle prevention. Loro
+  today; potentially Automerge tomorrow.
+- `interface movable-list` — order-preserving concurrent moves. Loro
+  today; nobody else.
+- `interface awareness` — presence / cursor / ephemeral state. Yjs
+  today; not modelled by others.
+
+These live in the same package (`wasmos:crdt`) as separate WIT
+interfaces so their absence is a resolver-time decision, not an
+`unimplemented!()` at runtime.
+
+### 5.4 Shared value type
+
+The value crossing typed sub-interfaces:
+
+```wit
+variant value {
+  null,
+  bool(bool),
+  s64(s64),
+  f64(f64),
+  string(string),
+  bytes(list<u8>),
+  container(container-ref),   // pointer to a nested map/list/text/…
+}
+
+record container-ref {
+  path: string,
+  kind: container-kind,
+}
+
+enum container-kind {
+  map, list, text, counter, set, tree, movable-list,
+}
+```
+
+Rationale: matches the JSON-shape lowest common denominator of
+Automerge / Yjs / Loro. Nested containers are referred to by path
+rather than embedded, so the wire type stays small and providers keep
+their own object identity.
+
+## 6. Provider contract
+
+Providers register via a Rust trait mirroring the existing
+`wasmos-continuity-provider` shape:
+
+```rust
+// wasmos-crdt-provider
+pub trait CrdtProvider: Send + Sync {
+    fn id(&self) -> &str;                       // e.g. "loro", "yrs"
+    fn version(&self) -> semver::Version;
+    fn implements(&self) -> &'static [SubCap];  // which sub-ifaces
+    fn open(&self, config: DocConfig)
+        -> Result<Box<dyn CrdtDocument>, CrdtError>;
+}
+
+pub enum SubCap {
+    Doc, Map, List, Text, Counter, Set,
+    Tree, MovableList, Awareness,
+}
+```
+
+Registration follows the wasmos ProviderRegistry pattern from
+`wasmos-continuity-provider`:
+
+```rust
+// crates/wasmos-crdt-loro-provider/src/lib.rs
+pub fn provider() -> Provider {
+    Provider::new("wasmos:crdt")
+        .implements("wasmos:crdt/doc@0.1.0")
+        .implements("wasmos:crdt/map@0.1.0")
+        .implements("wasmos:crdt/list@0.1.0")
+        .implements("wasmos:crdt/text@0.1.0")
+        .implements("wasmos:crdt/counter@0.1.0")
+        .implements("wasmos:crdt/tree@0.1.0")           // loro-only
+        .implements("wasmos:crdt/movable-list@0.1.0")   // loro-only
+        .rank(RankHint::Prefer)
+}
+```
+
+The resolver (`wasmos-graph` Phase 6) picks a provider such that
+every declared sub-cap in the manifest closure is covered by a
+*single* provider — mixing providers per document is not supported
+(see §7).
+
+## 7. Interop and provider branding
+
+CRDT wire formats are library-specific. Two consequences flow from
+this:
+
+1. **Document state carries its provider stamp.** `doc-config`
+   accepts an optional `provider-id`; if omitted, the resolver's pick
+   is stamped in at open time. Restore from a snapshot (via the
+   continuity substrate) refuses to open under a different
+   `provider-id` and returns `crdt-error::provider-mismatch`.
+2. **`apply-delta` is provider-checked.** A delta blob is prefixed
+   with a fixed 8-byte magic (`b"WMCRDT01"`) followed by a
+   provider-id length + bytes and then the raw provider-native
+   delta. `apply-delta` rejects blobs whose provider-id does not
+   match the document's stamp with the same typed error.
+
+The framing is defined by this crate (not by any single provider) so
+the mismatch check is uniform across backends. The framing overhead
+is fixed and small (≤ 32 B) relative to real delta payloads.
+
+An explicit sub-cap `wasmos:crdt/interop@0.1.0` is reserved but
+**not** shipped in 0.1: a future implementation could translate
+between provider wire formats (Loro ↔ Automerge, at least in
+principle) but no backend supports this today, and modelling it
+prematurely constrains the mainline interface.
+
+## 8. Capability grammar (ADR-0012)
+
+Each sub-interface is a grantable cap. Manifest fragments look like:
+
+```toml
+[capabilities."wasmos:crdt/doc@0.1.0"]
+scope = { document-id = "topology" }
+
+[capabilities."wasmos:crdt/map@0.1.0"]
+scope = { document-id = "topology", path-prefix = "/nodes" }
+
+[capabilities."wasmos:crdt/tree@0.1.0"]
+scope = { document-id = "topology", path-prefix = "/hierarchy" }
+```
+
+Scope keys the capability grants understand:
+
+- `document-id: string` — the logical document; providers keyspace
+  their storage by this.
+- `path-prefix: string` — restrict a typed handle to a subtree of
+  the document.
+- `writable: bool` — default `true` for typed handles, `false`
+  downgrades to read-only ops.
+
+Denials go through the same denial-counter path Chronos uses
+(`wasmos-metrics::DenialCounter`), so a component denied
+`wasmos:crdt/map` shows up in the same aggregates as one denied
+`wasmos:chronos/dispatch`.
+
+## 9. Audit (ADR-0016)
+
+The provider emits `AuditEvent`s at:
+
+- `crdt-document-open` — document-id, provider-id, peer-id, sub-caps
+  granted.
+- `crdt-document-close` — document-id, cumulative bytes in/out.
+- `crdt-cap-denied` — document-id, sub-cap, scope,
+  reason (path-out-of-scope, read-only-violation, missing-grant).
+- `crdt-provider-mismatch` — document-id, expected provider-id,
+  observed provider-id (fires on `apply-delta` and restore).
+
+Delta content is **not** audited by default; it can be arbitrarily
+large and often sensitive. A per-document flag
+(`audit-deltas: bool`, default `false`) can promote deltas to the
+audit stream when a workload's security posture demands it.
+
+## 10. Persistence, snapshots, and continuity integration
+
+CRDT documents plug into the existing `wasmos:continuity` substrate
+rather than defining their own storage:
+
+- `document::export-state()` is the snapshot payload the
+  `safe-point` / `freeze` handlers already write.
+- On `restore`, continuity hands the payload back and the provider
+  reconstitutes the document with the same `provider-id` stamp.
+- The KV profile in `wasm-continuity-kv` remains authoritative for
+  ordinary KV state; CRDT documents are a separate document class
+  (`substrate.crdt.<document-id>`) so the provider can keyspace
+  storage without colliding with KV keys.
+
+No new storage backend is introduced.
+
+## 11. Rollout
+
+Phased, matching the wasmos convention of shipping the WIT + one
+provider before generalising:
+
+- **P0 — WIT + types crate.** Land `wit/wasmos-crdt.wit`, the
+  shared `wasmos-crdt-types`, and the `wasmos-crdt-provider` trait /
+  registry glue. No provider yet.
+- **P1 — Loro provider.** Ships `doc`, `map`, `list`, `text`,
+  `counter`, `set`, `tree`, `movable-list`. First real consumer:
+  the RunningGraph pilot in the wasmos control plane (topology as
+  a Loro tree).
+- **P2 — yrs provider.** Ships `doc`, `map`, `list`, `text`,
+  `counter`, `set`, `awareness`. Forces the "not every sub-cap is
+  covered by every provider" path through the resolver — this is
+  the test we want.
+- **P3 — Automerge provider.** Ships `doc`, `map`, `list`, `text`,
+  `counter`. Enables Automerge sync-protocol consumers (existing
+  automerge-repo integrations) without changing the WIT.
+- **P4 — rust-crdt primitives provider.** Ships `counter`, `set`
+  only. Justification: some workloads want a simple LWW / OR-set
+  and shouldn't pay a document-model tax. Optional; may never ship
+  if no consumer materialises.
+
+## 12. Open questions
+
+1. **Change subscription shape.** WIT does not yet have a stable
+   async-stream primitive across all three adapters (Wasmtime, WAMR,
+   JS host). Options: (a) polling API (`take-pending-changes`), (b)
+   `wasi:io/poll`-based readable-stream, (c) capability-provided
+   callback interface. Pilot with (a); revisit once wasip3 streams
+   settle.
+2. **Path syntax.** `/`-separated string is simple but ambiguous when
+   keys contain `/`. Escape (`\/`)? Component-list (`list<string>`)?
+   Leaning toward `list<string>` for correctness, at the cost of a
+   slightly heavier hot path.
+3. **Document identity across restarts.** Should `document-id` be a
+   free-form string (caller's responsibility) or a typed UUIDv5 in
+   a well-known namespace (deterministic across nodes)? Chronos
+   uses UUIDv5 for occurrence-ids; leaning the same way.
+4. **Peer-id lifecycle.** Loro requires a stable numeric peer-id;
+   Yjs uses a client-id; Automerge uses ActorId. Standardise on a
+   `list<u8>` opaque token minted by the provider on first open and
+   round-tripped through continuity restore? This is the current
+   plan; needs validation against each backend's expectations.
+5. **Concurrent open in the same instance.** Should the interface
+   allow two components in the same wasmos instance to open the
+   same `document-id` simultaneously? Loro is fine with this; Yjs
+   assumes one Doc per peer; Automerge is fine. Simplest 0.1
+   answer: one document handle per `(instance, document-id)`;
+   revisit if a concrete use case forces sharing.
+
+## 13. Alternatives considered
+
+- **Adopt arborist's `plugins/treering` CRDT directly.** Rejected:
+  it is welded to arborist's typed CST arena, hardcodes
+  eg-walker-style ops for tree structure, and would require a full
+  extraction pass just to sit behind the WIT. Faster to build on a
+  general-purpose backend.
+- **Pick a single library and skip the provider layer.** Rejected:
+  a general-purpose wasmos capability outlives any single library
+  bet; the provider layer costs one indirection and buys backend
+  independence for the projected life of wasmos.
+- **Model the interface as `wasmos:continuity` extensions.**
+  Rejected: continuity is single-writer snapshot-shaped; retro-
+  fitting CRDT merge semantics into it would either bloat continuity
+  or leave CRDT documents second-class. Keeping them separate lets
+  each capability stay small.
+- **Automerge + autosurgeon as the single backend, no WIT layer.**
+  Rejected on both `list-movable` semantics (automerge models moves
+  as remove+insert, losing intent) and op-log growth (bad fit for
+  cache-index metadata that churns).
+
+## 14. Change log
+
+- **2026-08-05 — Draft 1.** Initial write-up. Covers §1–§13.
+  Blockers for Draft 2: resolution of §12 (change-subscription
+  shape, path syntax, peer-id lifecycle).

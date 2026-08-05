@@ -1,0 +1,71 @@
+# wasmos-crdt
+
+Portable CRDT capability for [wasmos]. A provider-neutral WIT interface
+(`wasmos:crdt@0.1.0`) with pluggable backends — Loro, Yjs (via `yrs`),
+Automerge, and hand-composed primitives from `rust-crdt` — registered as
+capabilities in the wasmos `ProviderRegistry`.
+
+**Status**: pre-implementation. The design is in
+[`docs/design/wasmos-crdt-design.md`](docs/design/wasmos-crdt-design.md).
+No code has been written yet; the design document is the single source
+of truth for the interface shape, provider contract, and rollout order.
+
+## What this is
+
+A wasmos capability that exposes CRDT documents to WebAssembly
+components without pinning them to a particular CRDT library. Consumers
+depend on `wasmos:crdt/doc` (and typed sub-interfaces — `map`, `list`,
+`text`, `counter`) rather than on Loro or Yjs directly. The resolver
+picks a backend at runtime based on which sub-interfaces the manifest
+declares and which provider is registered.
+
+## What this is not
+
+- **Not a new CRDT algorithm.** Every backend is an existing, published
+  library. This crate is glue and a WIT-level contract, not a research
+  project.
+- **Not a cross-library sync bridge.** Loro bytes cannot sync into a
+  Yjs document; the interface makes provider identity explicit rather
+  than pretending otherwise. See design §7 (Interop).
+- **Not tied to arborist.** The arborist project ships a bespoke
+  in-tree CRDT (`plugins/treering/src/crdt/`) welded to its typed CST
+  arena. That does not lift out; `wasmos-crdt` is designed from scratch
+  for the wasmos provider pattern.
+
+## Layout (planned)
+
+```
+wasmos-crdt/
+├── wit/                                    # WIT interfaces
+│   └── wasmos-crdt.wit                     #   core + typed sub-interfaces + extensions
+├── crates/
+│   ├── wasmos-crdt-types/                  # shared value / error / config types
+│   ├── wasmos-crdt-provider/               # Provider trait + ProviderRegistry integration
+│   ├── wasmos-crdt-loro-provider/          # Loro backend (primary)
+│   ├── wasmos-crdt-yrs-provider/           # Yjs (yrs) backend
+│   ├── wasmos-crdt-automerge-provider/     # Automerge backend (later)
+│   └── wasmos-crdt-crdts-provider/         # rust-crdt primitives (later, optional)
+├── docs/
+│   └── design/
+│       └── wasmos-crdt-design.md           # comprehensive design (this repo's spec)
+└── examples/                               # WIT-consumer components
+```
+
+## Related
+
+- [`wasmos`](https://github.com/tegmentum/wasmos) — the runtime this
+  capability plugs into.
+- [`wasm-continuity`](https://github.com/tegmentum/wasm-continuity) —
+  freeze/restore substrate wasmos already uses. Same shape of
+  provider-branded state that `wasmos-crdt` uses for CRDT documents.
+- Upstream libraries: [Loro](https://github.com/loro-dev/loro),
+  [yrs](https://github.com/y-crdt/y-crdt),
+  [Automerge](https://github.com/automerge/automerge),
+  [rust-crdt](https://github.com/rust-crdt/rust-crdt).
+
+## License
+
+Dual-licensed under MIT OR Apache-2.0, matching the rest of the wasmos
+family.
+
+[wasmos]: https://github.com/tegmentum/wasmos
