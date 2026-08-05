@@ -5,9 +5,11 @@
 //! from design §11:
 //!
 //! - both providers cover the baseline → rank wins,
-//! - only Loro covers counter/tree/movable-list,
+//! - both cover counter (loro native, yrs via a PN-counter on YMap) →
+//!   rank still picks Loro but with a `ChosenByRank` reason,
+//! - only Loro covers tree / movable-list,
 //! - only yrs covers awareness,
-//! - a request mixing "counter" and "awareness" resolves against
+//! - a request mixing "tree" and "awareness" resolves against
 //!   neither and produces a per-provider rejection reason.
 
 use std::sync::Arc;
@@ -43,11 +45,21 @@ fn baseline_request_prefers_loro() {
 }
 
 #[test]
-fn counter_request_picks_loro_uniquely() {
+fn counter_request_prefers_loro_over_yrs() {
+    // Both providers cover counter now (loro native f64; yrs via a
+    // PN-counter on YMap). Rank still puts Loro first, but the
+    // reason changes from `UniqueMatch` to `ChosenByRank` because
+    // yrs also qualifies.
     let reg = registry();
     let pick = reg.pick(&[SubCap::Doc, SubCap::Counter]).unwrap();
     assert_eq!(pick.provider_id, LORO);
-    assert!(matches!(pick.reason, PickReason::UniqueMatch));
+    match pick.reason {
+        PickReason::ChosenByRank { rank, others } => {
+            assert_eq!(rank, RankHint::Prefer);
+            assert_eq!(others, vec![YRS.to_string()]);
+        }
+        PickReason::UniqueMatch => panic!("expected ChosenByRank, got UniqueMatch"),
+    }
 }
 
 #[test]
@@ -67,10 +79,16 @@ fn tree_request_picks_loro_uniquely() {
 }
 
 #[test]
-fn counter_plus_awareness_finds_nobody_with_specific_missing_caps() {
+fn tree_plus_awareness_finds_nobody_with_specific_missing_caps() {
+    // With yrs now covering counter, the previous
+    // counter + awareness combination resolves to yrs. Tree is
+    // still loro-only and awareness is still yrs-only, so
+    // tree + awareness stays impossible for the current provider
+    // matrix — the shape the wasmos-graph explanation surface
+    // needs to keep exercising.
     let reg = registry();
     let err = reg
-        .pick(&[SubCap::Doc, SubCap::Counter, SubCap::Awareness])
+        .pick(&[SubCap::Doc, SubCap::Tree, SubCap::Awareness])
         .expect_err("no provider covers both");
     assert_eq!(err.considered.len(), 2);
     let by_id: std::collections::HashMap<_, _> = err
@@ -79,13 +97,13 @@ fn counter_plus_awareness_finds_nobody_with_specific_missing_caps() {
         .map(|r| (r.provider_id.as_str(), r.missing))
         .collect();
     assert_eq!(by_id[LORO], SubCap::Awareness);
-    assert_eq!(by_id[YRS], SubCap::Counter);
+    assert_eq!(by_id[YRS], SubCap::Tree);
     // The full explanation string is what wasmos-graph will surface;
     // sanity-check it names both providers and both missing caps.
     let msg = err.explain();
     assert!(msg.contains(LORO));
     assert!(msg.contains(YRS));
-    assert!(msg.contains(SubCap::Counter.qualified().as_str()));
+    assert!(msg.contains(SubCap::Tree.qualified().as_str()));
     assert!(msg.contains(SubCap::Awareness.qualified().as_str()));
 }
 
@@ -132,15 +150,18 @@ fn open_with_pinned_provider_missing_sub_cap_errors() {
         provider_id: Some(YRS.to_string()),
         peer_id: None,
     };
-    // Pinned yrs cannot serve counter — must fail before provider.open.
+    // Pinned yrs cannot serve tree — must fail before provider.open.
+    // (Counter used to be the canonical example here; now that yrs
+    // covers it via a PN-counter on YMap, tree is the remaining
+    // uncovered example on this provider.)
     let err = reg
-        .open(cfg, &[SubCap::Doc, SubCap::Counter])
+        .open(cfg, &[SubCap::Doc, SubCap::Tree])
         .err()
         .expect("pinned but missing");
     match err {
         OpenError::PinnedProviderMissesSubCap { pinned, missing } => {
             assert_eq!(pinned, YRS);
-            assert_eq!(missing, SubCap::Counter);
+            assert_eq!(missing, SubCap::Tree);
         }
         other => panic!("expected PinnedProviderMissesSubCap, got {other:?}"),
     }

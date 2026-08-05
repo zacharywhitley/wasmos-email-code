@@ -3,27 +3,35 @@
 //! Second provider per design §11 rollout. Covers a deliberately
 //! narrower set of sub-caps than the Loro provider —
 //! [`SubCap::Doc`], [`SubCap::Map`], [`SubCap::Array`],
-//! [`SubCap::Text`], [`SubCap::Set`], and [`SubCap::Awareness`].
-//! Notably absent:
+//! [`SubCap::Text`], [`SubCap::Counter`], [`SubCap::Set`], and
+//! [`SubCap::Awareness`]. Notably absent:
 //!
-//! * [`SubCap::Counter`] — yrs has no native counter CRDT. Modelling
-//!   one on `YMap` with per-client accumulation is possible but
-//!   requires care around per-peer identity; deferred to a follow-up.
 //! * [`SubCap::Tree`], [`SubCap::MovableList`] — yrs has no
 //!   equivalents in its published surface.
 //!
-//! The missing sub-caps are the point: the resolver's "not every
+//! The missing sub-caps still exercise the resolver's "not every
 //! sub-cap is covered by every provider" path (design §6, §11 P2
-//! note) gets its first real exercise here. Consumers requesting the
-//! `crdt-consumer-full` world do not resolve against this provider.
+//! note). Consumers requesting the `crdt-consumer-full` world do
+//! not resolve against this provider.
+//!
+//! # Counter shape
+//!
+//! yrs has no native counter CRDT. The [`SubCap::Counter`] coverage
+//! is provided by a positive-negative counter (PN-counter) modelled
+//! on a single `YMap`: each peer writes only its own
+//! `pos:<client-id>` / `neg:<client-id>` key pair, so the map's
+//! LWW-per-key semantics degenerate to the monotonic accumulator
+//! each PN-counter peer owns and `sum(pos) - sum(neg)` is the total.
+//! Adversarial overflow saturates at `i64::MAX` / `i64::MIN` rather
+//! than panicking.
 //!
 //! [`SubCap::Doc`]: wasmos_crdt_provider::SubCap::Doc
 //! [`SubCap::Map`]: wasmos_crdt_provider::SubCap::Map
 //! [`SubCap::Array`]: wasmos_crdt_provider::SubCap::Array
 //! [`SubCap::Text`]: wasmos_crdt_provider::SubCap::Text
+//! [`SubCap::Counter`]: wasmos_crdt_provider::SubCap::Counter
 //! [`SubCap::Set`]: wasmos_crdt_provider::SubCap::Set
 //! [`SubCap::Awareness`]: wasmos_crdt_provider::SubCap::Awareness
-//! [`SubCap::Counter`]: wasmos_crdt_provider::SubCap::Counter
 //! [`SubCap::Tree`]: wasmos_crdt_provider::SubCap::Tree
 //! [`SubCap::MovableList`]: wasmos_crdt_provider::SubCap::MovableList
 
@@ -40,8 +48,8 @@ use yrs::updates::encoder::Encode;
 use yrs::{ClientID, Doc, Options, ReadTxn, StateVector, Transact, Update};
 
 use wasmos_crdt_provider::{
-    ChangeEvent, CrdtArray, CrdtAwareness, CrdtDocument, CrdtMap, CrdtProvider, CrdtSet, CrdtText,
-    SubCap,
+    ChangeEvent, CrdtArray, CrdtAwareness, CrdtCounter, CrdtDocument, CrdtMap, CrdtProvider,
+    CrdtSet, CrdtText, SubCap,
 };
 use wasmos_crdt_types::{CrdtError, DocConfig, FramedDelta, Path};
 
@@ -50,7 +58,9 @@ mod containers;
 mod value;
 
 use awareness::{decode_client_id, encode_client_id, SharedAwareness, YrsAwarenessAdapter};
-use containers::{YrsArrayAdapter, YrsMapAdapter, YrsSetAdapter, YrsTextAdapter};
+use containers::{
+    YrsArrayAdapter, YrsCounterAdapter, YrsMapAdapter, YrsSetAdapter, YrsTextAdapter,
+};
 
 /// Stable provider id. Stamped into every framed delta / snapshot;
 /// changing it in place is a wire-breaking release.
@@ -63,6 +73,7 @@ pub const IMPLEMENTS: &[SubCap] = &[
     SubCap::Map,
     SubCap::Array,
     SubCap::Text,
+    SubCap::Counter,
     SubCap::Set,
     SubCap::Awareness,
 ];
@@ -261,14 +272,18 @@ impl CrdtDocument for YrsDocument {
         Ok(Box::new(YrsSetAdapter::open(self.doc.clone(), at)?))
     }
 
+    fn open_counter(&mut self, at: Path) -> Result<Box<dyn CrdtCounter + '_>, CrdtError> {
+        Ok(Box::new(YrsCounterAdapter::open(self.doc.clone(), at)?))
+    }
+
     fn open_awareness(&mut self) -> Result<Box<dyn CrdtAwareness + '_>, CrdtError> {
         Ok(Box::new(YrsAwarenessAdapter::new(Arc::clone(
             &self.awareness,
         ))))
     }
 
-    // open_counter / open_tree / open_movable_list — the default
-    // impls returning MissingGrant are the correct answer here.
+    // open_tree / open_movable_list — the default impls returning
+    // MissingGrant are the correct answer here.
 }
 
 // yrs's `Doc` and y-sync's `Awareness` both carry manual
@@ -360,11 +375,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::err_expect)]
-    fn counter_reports_missing_grant() {
-        // The whole point of the yrs provider: counter is NOT
-        // covered. Calling open_counter should return the same
-        // typed error the resolver would raise ahead of time.
+    fn counter_opens_ok_and_starts_at_zero() {
+        // Counter is now covered via a PN-counter modelled on YMap.
+        // The `MissingGrant` path stays for tree / movable-list; the
+        // matching assertions live below.
         let p = provider();
         let mut doc = p
             .open(DocConfig {
@@ -372,11 +386,25 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let err = doc
-            .open_counter(vec!["c".into()])
-            .err()
-            .expect("expected error");
-        assert!(matches!(err, CrdtError::MissingGrant(_)));
+        let c = doc.open_counter(vec!["c".into()]).unwrap();
+        assert_eq!(c.value(), 0);
+    }
+
+    #[test]
+    fn counter_increment_and_decrement_roundtrip() {
+        let p = provider();
+        let mut doc = p
+            .open(DocConfig {
+                document_id: "d".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut c = doc.open_counter(vec!["c".into()]).unwrap();
+        c.increment(5).unwrap();
+        c.decrement(2).unwrap();
+        assert_eq!(c.value(), 3);
+        c.decrement(10).unwrap();
+        assert_eq!(c.value(), -7);
     }
 
     #[test]
@@ -569,12 +597,13 @@ mod tests {
             SubCap::Map,
             SubCap::Array,
             SubCap::Text,
+            SubCap::Counter,
             SubCap::Set,
             SubCap::Awareness,
         ] {
             assert!(covered.contains(&cap), "yrs should cover {cap}");
         }
-        for cap in [SubCap::Counter, SubCap::Tree, SubCap::MovableList] {
+        for cap in [SubCap::Tree, SubCap::MovableList] {
             assert!(!covered.contains(&cap), "yrs should NOT cover {cap}");
         }
     }

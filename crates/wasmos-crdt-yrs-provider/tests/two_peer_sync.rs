@@ -248,6 +248,106 @@ fn nested_container_writes_roundtrip() {
 }
 
 #[test]
+fn counter_snapshot_import_reads_same_value() {
+    // Simple single-writer case: A increments, snapshots, B applies
+    // the snapshot and sees the same total.
+    let pa = YrsProvider::new();
+    let pb = YrsProvider::new();
+
+    let mut a = open(&pa, "docs/tally");
+    {
+        let mut c = a.open_counter(vec!["hits".into()]).unwrap();
+        c.increment(7).unwrap();
+        c.increment(3).unwrap();
+        assert_eq!(c.value(), 10);
+    }
+
+    let snapshot = a.export_state();
+    let mut b = open(&pb, "docs/tally");
+    b.apply_delta(&snapshot).expect("apply snapshot on B");
+
+    let cb = b.open_counter(vec!["hits".into()]).unwrap();
+    assert_eq!(cb.value(), 10);
+}
+
+#[test]
+fn counter_concurrent_increments_converge_to_sum() {
+    // Core PN-counter property: concurrent additions from two peers
+    // MUST converge to the exact arithmetic sum after bidirectional
+    // sync. This is mathematical, not "eventual" — each peer only
+    // writes its own `pos:<self>` key so there are no LWW conflicts.
+    let pa = YrsProvider::new();
+    let pb = YrsProvider::new();
+
+    let mut a = open(&pa, "docs/tally");
+    let mut b = open(&pb, "docs/tally");
+    // Sync the shared root container first so both peers agree on
+    // the counter's identity before diverging.
+    b.apply_delta(&a.export_state()).unwrap();
+
+    {
+        let mut ca = a.open_counter(vec!["hits".into()]).unwrap();
+        ca.increment(3).unwrap();
+    }
+    {
+        let mut cb = b.open_counter(vec!["hits".into()]).unwrap();
+        cb.increment(5).unwrap();
+    }
+
+    let a_vv = a.state_vector();
+    let b_vv = b.state_vector();
+    a.apply_delta(&b.export_delta_since(&a_vv)).unwrap();
+    b.apply_delta(&a.export_delta_since(&b_vv)).unwrap();
+
+    let ca = a.open_counter(vec!["hits".into()]).unwrap();
+    let cb = b.open_counter(vec!["hits".into()]).unwrap();
+    assert_eq!(ca.value(), 8);
+    assert_eq!(cb.value(), 8);
+}
+
+#[test]
+fn counter_concurrent_increment_and_decrement_converge() {
+    // A increments by 5, B decrements by 2 concurrently — the PN
+    // shape makes pos and neg independent per-peer accumulators, so
+    // the result is deterministically +3 on both sides after sync.
+    let pa = YrsProvider::new();
+    let pb = YrsProvider::new();
+
+    let mut a = open(&pa, "docs/tally");
+    let mut b = open(&pb, "docs/tally");
+    b.apply_delta(&a.export_state()).unwrap();
+
+    {
+        let mut ca = a.open_counter(vec!["hits".into()]).unwrap();
+        ca.increment(5).unwrap();
+    }
+    {
+        let mut cb = b.open_counter(vec!["hits".into()]).unwrap();
+        cb.decrement(2).unwrap();
+    }
+
+    let a_vv = a.state_vector();
+    let b_vv = b.state_vector();
+    a.apply_delta(&b.export_delta_since(&a_vv)).unwrap();
+    b.apply_delta(&a.export_delta_since(&b_vv)).unwrap();
+
+    let ca = a.open_counter(vec!["hits".into()]).unwrap();
+    let cb = b.open_counter(vec!["hits".into()]).unwrap();
+    assert_eq!(ca.value(), 3);
+    assert_eq!(cb.value(), 3);
+}
+
+#[test]
+fn counter_starts_at_zero_and_single_decrement_goes_negative() {
+    let p = YrsProvider::new();
+    let mut d = open(&p, "docs/tally");
+    let mut c = d.open_counter(vec!["hits".into()]).unwrap();
+    assert_eq!(c.value(), 0);
+    c.decrement(4).unwrap();
+    assert_eq!(c.value(), -4);
+}
+
+#[test]
 fn awareness_local_state_roundtrips() {
     // Awareness is not part of `apply-delta`; this test asserts the
     // local state round-trips through set/get with base64-encoded
