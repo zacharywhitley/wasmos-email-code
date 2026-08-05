@@ -8,25 +8,178 @@
 //!
 //! # Path handling
 //!
-//! Same v0.1 policy as the Loro provider: `path.len() == 1` is a
-//! root-container id; other lengths return [`CrdtError::InvalidPath`].
+//! `path: list<string>` walks from the document root through nested
+//! `MapRef` intermediates to a terminal container of the requested
+//! kind. Semantics are **implicit create-or-open** (design §12.2):
+//! missing intermediates and the terminal are created as the
+//! requested kind; an existing container whose kind differs at any
+//! hop returns [`CrdtError::InvalidPath`] with a message naming the
+//! observed vs. requested kinds. Intermediates on the walk are always
+//! [`ContainerKind::Map`] because the path is `list<string>` (only
+//! maps have string-keyed children).
+//!
+//! Empty paths remain rejected — yrs's model has no unnamed root
+//! container to hand out.
 
 use wasmos_crdt_provider::{CrdtArray, CrdtMap, CrdtSet, CrdtText};
-use wasmos_crdt_types::{CrdtError, Path, Value};
-use yrs::{Array, ArrayRef, Doc, GetString, Map, MapRef, Text, TextRef, Transact};
+use wasmos_crdt_types::{ContainerKind, CrdtError, Path, Value};
+use yrs::{
+    Array, ArrayPrelim, ArrayRef, Doc, GetString, Map, MapPrelim, MapRef, Out, Text, TextPrelim,
+    TextRef, Transact, TransactionMut,
+};
 
 use crate::value::{from_yrs_value, to_any};
 
-pub(crate) fn root_container_id(path: &Path) -> Result<&str, CrdtError> {
-    match path.len() {
-        1 => Ok(path[0].as_str()),
-        0 => Err(CrdtError::InvalidPath(
-            "empty path (yrs provider requires a root-container id in v0.1)".into(),
-        )),
-        _ => Err(CrdtError::InvalidPath(
-            "nested paths not yet supported by yrs provider (v0.1 root-container access only)"
-                .into(),
-        )),
+fn invalid_empty_path() -> CrdtError {
+    CrdtError::InvalidPath(
+        "empty path (yrs provider requires a root-container id; the document root itself is not \
+         a container in yrs's model)"
+            .into(),
+    )
+}
+
+fn kind_mismatch(path: &[String], observed: &Out, expected: ContainerKind) -> CrdtError {
+    CrdtError::InvalidPath(format!(
+        "path {path:?} already holds a {} where a {expected:?} was requested",
+        describe_out(observed)
+    ))
+}
+
+// The wildcard arm below is deliberate: yrs may add `Out` variants
+// (e.g. `YWeakLink` behind the `weak` feature) in a minor release.
+// A wildcard here labels them generically instead of forcing this
+// crate to bump on every yrs enum extension.
+#[allow(clippy::match_wildcard_for_single_variants)]
+fn describe_out(out: &Out) -> &'static str {
+    match out {
+        Out::Any(_) => "scalar value",
+        Out::YText(_) => "Text container",
+        Out::YArray(_) => "Array container",
+        Out::YMap(_) => "Map container",
+        Out::YXmlElement(_) | Out::YXmlFragment(_) | Out::YXmlText(_) => "Xml container",
+        Out::YDoc(_) => "subdocument",
+        _ => "container",
+    }
+}
+
+/// Walk `path[..path.len()-1]` from the root Map named `path[0]`,
+/// returning the terminal parent Map. Intermediates must be — or
+/// auto-create as — `MapRef` (the path is `list<string>`).
+///
+/// Caller ensures `path.len() >= 2`.
+fn walk_to_parent_map(doc: &Doc, path: &[String]) -> Result<MapRef, CrdtError> {
+    debug_assert!(path.len() >= 2, "walk_to_parent_map: expected len >= 2");
+    let mut current = doc.get_or_insert_map(path[0].as_str());
+    // Everything between path[0] and path[len-1] must be a Map.
+    // We open the mutable transaction lazily — the walker may or may
+    // not need to create intermediates, but taking a mut txn up front
+    // keeps the walk atomic (nobody else can slice through it).
+    if path.len() == 2 {
+        return Ok(current);
+    }
+    let mut txn = doc.transact_mut();
+    for (i, key) in path[1..path.len() - 1].iter().enumerate() {
+        current = ensure_child_map(&current, &mut txn, key, &path[..=i + 1])?;
+    }
+    Ok(current)
+}
+
+/// Get-or-create a Map child at `key`. If the slot already holds a
+/// container of a different kind, or a scalar value, return
+/// [`CrdtError::InvalidPath`] naming what was observed.
+///
+/// `so_far` is the path prefix ending at `key` — used only for the
+/// error message so the caller can see which hop failed.
+fn ensure_child_map(
+    parent: &MapRef,
+    txn: &mut TransactionMut<'_>,
+    key: &str,
+    so_far: &[String],
+) -> Result<MapRef, CrdtError> {
+    if let Some(existing) = parent.get(txn, key) {
+        return match existing {
+            Out::YMap(m) => Ok(m),
+            other => Err(kind_mismatch(so_far, &other, ContainerKind::Map)),
+        };
+    }
+    Ok(parent.insert(txn, key.to_string(), MapPrelim::default()))
+}
+
+/// Walker parameterised by the terminal container's Prelim + Ref
+/// types and the [`Out`] variant that unwraps to a matching handle.
+/// Length-0 paths are rejected; length-1 paths dispatch to the
+/// root-container factory; longer paths walk through intermediate
+/// maps.
+macro_rules! walker {
+    (
+        $name:ident,
+        $handle:ty,
+        $prelim:ty,
+        $kind:expr,
+        $out_variant:ident,
+        $root_fn:ident $(,)?
+    ) => {
+        fn $name(doc: &Doc, path: &[String]) -> Result<$handle, CrdtError> {
+            if path.is_empty() {
+                return Err(invalid_empty_path());
+            }
+            if path.len() == 1 {
+                return Ok(doc.$root_fn(path[0].as_str()));
+            }
+            let parent = walk_to_parent_map(doc, path)?;
+            let key = path
+                .last()
+                .expect("path.len() >= 2 established above")
+                .as_str();
+            let mut txn = doc.transact_mut();
+            match parent.get(&txn, key) {
+                Some(Out::$out_variant(x)) => Ok(x),
+                Some(other) => Err(kind_mismatch(path, &other, $kind)),
+                None => Ok(parent.insert(&mut txn, key.to_string(), <$prelim>::default())),
+            }
+        }
+    };
+}
+
+walker!(
+    walk_to_map,
+    MapRef,
+    MapPrelim,
+    ContainerKind::Map,
+    YMap,
+    get_or_insert_map,
+);
+walker!(
+    walk_to_array,
+    ArrayRef,
+    ArrayPrelim,
+    ContainerKind::Array,
+    YArray,
+    get_or_insert_array,
+);
+
+// Text needs a distinct walker because `TextPrelim::default()`
+// materialises an empty text, and its `default()` impl exists — but
+// the yrs `insert` for `TextPrelim` requires the seed be passed via
+// an `In::Text(_)` boxed shape indirectly. Explicit walker keeps the
+// call site clear.
+fn walk_to_text(doc: &Doc, path: &[String]) -> Result<TextRef, CrdtError> {
+    if path.is_empty() {
+        return Err(invalid_empty_path());
+    }
+    if path.len() == 1 {
+        return Ok(doc.get_or_insert_text(path[0].as_str()));
+    }
+    let parent = walk_to_parent_map(doc, path)?;
+    let key = path
+        .last()
+        .expect("path.len() >= 2 established above")
+        .as_str();
+    let mut txn = doc.transact_mut();
+    match parent.get(&txn, key) {
+        Some(Out::YText(t)) => Ok(t),
+        Some(other) => Err(kind_mismatch(path, &other, ContainerKind::Text)),
+        None => Ok(parent.insert(&mut txn, key.to_string(), TextPrelim::new(""))),
     }
 }
 
@@ -40,8 +193,7 @@ pub(crate) struct YrsMapAdapter {
 
 impl YrsMapAdapter {
     pub(crate) fn open(doc: Doc, path: Path) -> Result<Self, CrdtError> {
-        let id = root_container_id(&path)?;
-        let inner = doc.get_or_insert_map(id);
+        let inner = walk_to_map(&doc, &path)?;
         Ok(Self { doc, inner, path })
     }
 }
@@ -88,8 +240,7 @@ pub(crate) struct YrsArrayAdapter {
 
 impl YrsArrayAdapter {
     pub(crate) fn open(doc: Doc, path: Path) -> Result<Self, CrdtError> {
-        let id = root_container_id(&path)?;
-        let inner = doc.get_or_insert_array(id);
+        let inner = walk_to_array(&doc, &path)?;
         Ok(Self { doc, inner, path })
     }
 }
@@ -138,8 +289,7 @@ pub(crate) struct YrsTextAdapter {
 
 impl YrsTextAdapter {
     pub(crate) fn open(doc: Doc, path: Path) -> Result<Self, CrdtError> {
-        let id = root_container_id(&path)?;
-        let inner = doc.get_or_insert_text(id);
+        let inner = walk_to_text(&doc, &path)?;
         Ok(Self {
             doc,
             inner,
@@ -182,8 +332,11 @@ pub(crate) struct YrsSetAdapter {
 
 impl YrsSetAdapter {
     pub(crate) fn open(doc: Doc, path: Path) -> Result<Self, CrdtError> {
-        let id = root_container_id(&path)?;
-        let inner = doc.get_or_insert_map(id);
+        // Set is modelled on `MapRef` (see design §11 P2 note); the
+        // walker is `walk_to_map`. A caller opening a set at a path
+        // that already holds a real Map is legally reusing the same
+        // storage slot.
+        let inner = walk_to_map(&doc, &path)?;
         Ok(Self {
             doc,
             inner,
