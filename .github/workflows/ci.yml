@@ -337,3 +337,97 @@ jobs:
           name: composed-smoke
           path: composed-*.wasm
           retention-days: 7
+
+  wasm-cm-parse-suite:
+    # Runs the 79-file wasm-tools 1.254.0 CM `.wast` corpus through
+    # wasmtime — see `tests/wasm-cm-parse-suite/README.md` for the
+    # pass/fail interpretation guide. The suite lives in its own
+    # isolated `[workspace]` under `tests/wasm-cm-parse-suite/`
+    # (excluded from the top-level `cargo test --workspace` above),
+    # so `Swatinem/rust-cache@v2` gets `workspaces:` pointed at it.
+    # Green baseline at time of wiring: 880 pass, 73 expected-fail,
+    # ~1s wall. No system deps beyond Rust stable.
+    name: wasm-cm parse suite (wasm-tools 1.254.0 CM corpus)
+    if: ${{ github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tests/wasm-cm-parse-suite
+      - name: Run wasm-cm parse suite
+        run: cd tests/wasm-cm-parse-suite && cargo test wast_cm_parse_suite -- --nocapture
+
+  nanos-boot-integration:
+    # End-to-end Nanos boot smoke: builds the `wasmos-nanos-node` ELF,
+    # boots it under QEMU with swtpm attached over `tpm-crb`, and
+    # asserts on the JSON boot summary + kernel `rprintf` serial lines.
+    # See `tests/nanos-boot-integration/README.md` for the seven
+    # boundary-layer bugs this covers.
+    #
+    # KVM on GitHub-hosted ubuntu-24.04 runners: not available (Actions
+    # runners are themselves VMs; nested virt is off by default). The
+    # harness's `qemu_machine_arg()` probes `/dev/kvm` and cleanly
+    # falls back to `q35,accel=tcg` when it's absent, so the job Just
+    # Works on the shared runner — just slower (~30-40s per boot vs
+    # ~10s with KVM), which the 30-minute timeout accommodates.
+    #
+    # The Nanos kernel is built from tegmentum/nanos wasmos/tpm-crb-transport
+    # (the reference integration branch — see
+    # `deploy/nanos/patches/README.md`) and cached under $HOME/nanos-build.
+    # Cache key hashes the patch bundle: the branch and the bundle are
+    # kept in lock-step by design, so any patch-file change forces a
+    # kernel rebuild. If the branch drifts from the patch bundle
+    # without a patch-file change (unusual — the bundle is regenerated
+    # via `git format-patch` after every branch commit), the cache
+    # stays stale until the bundle is regenerated. Documented
+    # limitation.
+    name: nanos boot smoke (QEMU + swtpm)
+    if: ${{ github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable) + musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: nanos-boot-integration
+      - name: Install system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 swtpm build-essential nasm curl
+      - name: Install just
+        uses: taiki-e/install-action@just
+      - name: Install cargo-zigbuild
+        run: cargo install cargo-zigbuild --locked
+      - name: Install ops
+        run: |
+          curl -sSfL https://ops.city/get.sh | sh
+          echo "$HOME/.ops/bin" >> "$GITHUB_PATH"
+      - name: Cache Nanos kernel
+        # See job header for the drift caveat. Key intentionally
+        # rebuilds on any patch-file change under
+        # `deploy/nanos/patches/`.
+        id: cache-nanos-kernel
+        uses: actions/cache@v4
+        with:
+          path: ~/nanos-build/output/platform/pc/bin/kernel.img
+          key: nanos-kernel-${{ hashFiles('deploy/nanos/patches/*.patch') }}
+      - name: Build Nanos kernel (if cache miss)
+        if: steps.cache-nanos-kernel.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch wasmos/tpm-crb-transport \
+            https://github.com/tegmentum/nanos "$HOME/nanos-build"
+          cd "$HOME/nanos-build"
+          make PLATFORM=pc kernel
+      - name: Run boot smoke
+        env:
+          WASMOS_NANOS_KERNEL: /home/runner/nanos-build/output/platform/pc/bin/kernel.img
+        run: just test-nanos-boot
