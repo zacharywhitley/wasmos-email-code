@@ -40,7 +40,8 @@ wasmos-crdt/
 │   └── wasmos-crdt.wit                     #   core + typed sub-interfaces + extensions
 ├── crates/
 │   ├── wasmos-crdt-types/                  # shared value / error / config types
-│   ├── wasmos-crdt-provider/               # Provider trait + ProviderRegistry integration
+│   ├── wasmos-crdt-provider/               # CrdtProvider / CrdtDocument trait surface
+│   ├── wasmos-crdt-registry/               # host-side registry + resolver
 │   ├── wasmos-crdt-loro-provider/          # Loro backend (primary)
 │   ├── wasmos-crdt-yrs-provider/           # Yjs (yrs) backend
 │   ├── wasmos-crdt-automerge-provider/     # Automerge backend (later)

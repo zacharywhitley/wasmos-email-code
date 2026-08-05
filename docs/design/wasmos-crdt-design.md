@@ -439,3 +439,20 @@ argues against the current call.
   delta rejection verified against synthetic `loro`-framed input
   — the two providers' framing is uniform even though their wire
   formats are incompatible.
+- **2026-08-05 — Registry landed.** `wasmos-crdt-registry`
+  crate — `CrdtRegistry` with `register(provider, rank)` and
+  `pick(&[SubCap]) -> Result<Pick, PickFailure>`. Rank hint
+  (`Prefer` / `Neutral` / `Fallback`) with registration-order
+  tie-break inside a tier; explicit `Pick` explanation
+  (`UniqueMatch` vs `ChosenByRank { rank, others }`) and
+  `PickFailure::explain()` matching the wasmos-graph Phase 6
+  pick-explanation shape. 9 unit tests + 8 integration tests
+  (`tests/two_provider_resolution.rs` with loro + yrs registered):
+  baseline picks Loro (Prefer), counter/tree pick Loro uniquely,
+  awareness picks yrs uniquely, `counter + awareness` fails with
+  per-provider missing-cap rejections, `open(cfg, requested)`
+  wires the pick through to a live document, pinning bypasses
+  rank but is still coverage-checked before dispatch. Registry
+  goes before wasmos-graph integration — that maps
+  `PickFailure::explain()` into the ResolvedGraph explanation
+  surface in a follow-up ADR in the wasmos repo.
