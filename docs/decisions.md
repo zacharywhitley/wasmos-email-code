@@ -359,3 +359,202 @@ Peer-framework adapters over `@wasmos/sdk` sort into **three fit tiers** based o
 - **Adapter-shape reviews reference this decision.** A PR that adds `@wasmos/<framework>` is expected to state its tier in the PR description; reviewers check the tier against the two audit questions before accepting.
 - **Tier upgrades and demotions are possible.** A Tier-3 adapter can graduate to Tier 1 if the framework grows a compatible reactive primitive. A Tier-1 adapter can be demoted to Tier 2 (and dropped) if the framework's DOM model changes to contest the mount subtree. Datastar's own history — Tier 2 shipped, Tier 2 dropped — is the template for how a reevaluation flows.
 - **Documentation lives in the package, not the decision doc.** Future shim-tier adapters add their own `README.md` referencing D-007; this file doesn't grow a per-adapter section for each new one.
+
+---
+
+## D-008 — SSR renderer + hydration wire shape
+
+**Status:** accepted, 2026-08-04
+**Affects:** [PLAN.md](../PLAN.md), [vision-elena-wasmos.md](./vision-elena-wasmos.md), [vela-framework.md](./vela-framework.md), future `crates/wasmos-ui-ssr/`, future `packages/ssr/`, [packages/sdk/src/handle.ts](../packages/sdk/src/handle.ts), [packages/dom-patcher/src/patcher.ts](../packages/dom-patcher/src/patcher.ts)
+**Depends on:** [D-001](#d-001), [D-004](#d-004), [D-005](#d-005), [D-006](#d-006)
+
+### Decision
+
+Phase 2 SSR is a **server-side render pass** that produces two coupled artifacts — an HTML string for the first paint and a JSON **resume descriptor** for the browser hydrator — plus a new `hydrate(root, resumeDescriptor)` SDK method that attaches a `ViewConnection` to the pre-rendered subtree without re-fetching the initial snapshot and without minting a fresh capsule-side instance.
+
+The server render runs the same guest component the browser would, on the same `wasmos:ui/reactive-view@0.1.0` WIT surface, via a new `crates/wasmos-ui-ssr/` crate that mirrors `wasmos-ui-runtime` but replaces the long-lived session actor with a one-shot render actor. The browser bridge is a **long-lived subprocess** speaking framed JSON over stdio; NAPI is a Phase-3 optimization.
+
+#### 1. What server-render produces
+
+For one mount request, the SSR renderer returns:
+
+```typescript
+interface RenderedView {
+  /** Fragment HTML the server writes into its response body. */
+  html: string;
+  /** JSON envelope the server embeds in the same document
+   *  (typically <script type="application/json" id="wasmos-resume">…</script>)
+   *  or ships alongside for the hydrator to consume. */
+  resumeDescriptor: ResumeDescriptor;
+}
+
+interface ResumeDescriptor {
+  /** Envelope schema version. Bump on any backward-incompatible field
+   *  change. Hydrator refuses unknown majors. */
+  envelope: "wasmos-ssr/1";
+
+  /** Mount identity — what the browser will attach to. */
+  component: string;         // WIT component ident, e.g. "counter@1.2.3"
+  projection: string;        // projection name from the mount request
+  parameters: Array<{ name: string; value: string }>;
+  /** D-006 logical instance name. REQUIRED in the descriptor — SSR
+   *  without a stable name defeats "browser attaches to the same
+   *  capsule-side instance the server used." Server-generated when
+   *  the caller doesn't supply one. */
+  instanceName: string;
+
+  /** ViewMetadata the guest returned from `metadata()`. */
+  view: {
+    id: string;              // view-id assigned by the runtime
+    applicationInstance: string;
+    version: string;         // u64 as decimal string (JSON-safe)
+    placement: string;
+  };
+
+  /** Node-id table — flat list, document order matching the HTML the
+   *  server emitted. Element node-ids appear as `data-wnid="…"` on the
+   *  corresponding element; text node-ids appear as bracketing DOM
+   *  comments `<!--wnid:X--> … <!--/wnid:X-->`. The hydrator uses this
+   *  list to rebuild `DomPatcher`'s NodeCache by walking the emitted
+   *  subtree. */
+  nodes: Array<{ id: string; kind: "element" | "text" }>;
+
+  /** How the browser reaches the capsule that owns `instanceName`. Two
+   *  shapes today; more when Phase 3 transport lands. */
+  capsule:
+    | { kind: "in-page" }                          // Phase 2 default: same
+                                                   // runtime-guest the browser
+                                                   // already boots.
+    | { kind: "remote"; url: string; auth: string }; // Phase 3.
+
+  /** Optional integrity check — SHA-256 of the canonicalized snapshot
+   *  the server rendered from. Hydrator compares against a fresh
+   *  snapshot on divergence-detection paths (dev-mode only). */
+  snapshotHash?: string;
+}
+```
+
+Node identity is materialized in the HTML two ways:
+
+- **Elements** carry a `data-wnid="<node-id>"` attribute. `DomPatcher`'s existing NodeCache is populated by walking the root subtree once and reading these attributes; the walker's cost is O(nodes) with no allocation churn.
+- **Text nodes** are bracketed by comment markers `<!--wnid:t42-->hello<!--/wnid:t42-->`. Text nodes cannot carry attributes; comment markers are DOM-safe, invisible to rendering, and preserved through browser HTML parsing. Same pattern React uses for suspense fences.
+
+#### 2. What the browser does with it
+
+New method on `WasmOSHandle`:
+
+```typescript
+interface WasmOSHandle {
+  // existing…
+  mountView(req: MountRequest): Promise<ViewConnection>;
+  mountViewIdempotent(key: string, req: MountRequest): Promise<ViewConnection>;
+  resumeView(req: ResumeViewRequest): Promise<ViewConnection>;
+
+  // D-008: attach to a server-rendered subtree.
+  hydrate(root: HTMLElement, descriptor: ResumeDescriptor): Promise<ViewConnection>;
+  hydrateIdempotent(key: string, root: HTMLElement, descriptor: ResumeDescriptor): Promise<ViewConnection>;
+}
+```
+
+Semantics:
+
+- **No initial-snapshot round trip.** The descriptor's `view.version` is the version the pre-rendered HTML corresponds to. The hydrator constructs a `DomPatcher` via a new static `DomPatcher.hydrate(root, viewMeta, nodeIdMap)` that **adopts** the existing DOM subtree rather than replacing it — `NodeCache` is rebuilt from the DOM walk (elements by `data-wnid`, text nodes by their bracketing comments), and `committedVersion`/`queuedVersion` are seeded from the descriptor. No `snapshot()` guest call is made.
+- **No fresh instance creation.** The `ViewConnection` is opened with `MountRequest.instanceName = descriptor.instanceName`. Under D-006, the capsule resolves `(instanceName, scope)` and returns the same instance the server used — the very "second attach on a known name returns the same instance" clause. This is why `instanceName` is REQUIRED in the descriptor: hydration is structurally a second attach.
+- **Patch stream starts at `view.version + 1`.** Server may have advanced the capsule's state between render and hydrate; the runtime replays via the existing gap-detection path (`patch-gap-info` in `view-error`, followed by `resynchronize`). Small drift is expected; large drift falls back to full snapshot replacement — same code path as a mid-session resync.
+- **Composes with D-005.** `hydrateIdempotent(key, root, descriptor)` uses the same `sessionByKey` cache as `mountViewIdempotent`. React StrictMode-double-invoke and HMR give hydration the same refcounted teardown story mount gets. The first call opens the ViewConnection; the second short-circuits to the cached one; refcount + retain-after-detach are unchanged.
+- **Composes with D-006.** `descriptor.instanceName` becomes the wire-level identity; the capsule's `(name, scope)` registry does the resolution work. Cross-tab hydration (two tabs both hydrating the same SSR response) converges on the same capsule instance for free — no new mechanism.
+
+#### 3. The server-side runtime shape
+
+`crates/wasmos-ui-ssr/`:
+
+- **Shared engine + linker + resolver + component cache with `wasmos-ui-runtime`.** The two crates depend on a common `wasmos-ui-runtime-core` (extracted from today's `runtime.rs` bootstrap path) so a process hosting both — the eventual Phase-3 capsule that renders on-demand — pays engine startup once.
+- **Render actor, not session actor.** Where `wasmos-ui-runtime`'s session actor enters `store.run_concurrent` and stays inside it for the session's lifetime, the SSR render actor enters `run_concurrent`, calls `mount → metadata → snapshot`, serializes the returned `ViewSnapshot` to HTML + descriptor, and then either:
+  - **Detaches immediately** (`retain=none`) — the capsule-side instance survives (per D-006's "first attach on unknown name creates; subsequent return same"), but no view session hangs open on the server. This is the default: cheapest per-render, browser hydrate later re-opens a session against the still-live instance.
+  - **Holds warm** (`retain=<duration>`) — session stays open for a short window so the hydrating browser's patch stream picks up any diffs the capsule emitted between render and hydrate without a full resync. Opt-in for high-churn views.
+- **No streaming session, no `subscribe-patches` consumer.** SSR consumes exactly one `snapshot()` call and never `subscribe-patches`. This means the SSR crate needs no `PatchConsumer` and no outbound patch mpsc; it's structurally a subset of `wasmos-ui-runtime`.
+- **HTML emitter walks the flat subtree once.** Given `ViewSnapshot { tree: Subtree }`, a serializer produces HTML by resolving `element-node.children` node-id references against `subtree.nodes`. Element open tags include `data-wnid`; text nodes are bracketed with `<!--wnid:…-->` comments. Namespaces are honored (SVG, MathML) via a well-known set; unknown namespaces fall through to plain elements without namespace prefix (SSR isn't the place to invent XML). Attributes are HTML-escaped; text content is HTML-escaped; comments are stripped from allowed text-content (patch validator already forbids them in incoming subtrees, so this is defense-in-depth).
+- **Public API:**
+
+  ```rust
+  pub struct SsrRuntime { /* Arc-wrapped inner */ }
+
+  impl SsrRuntime {
+      pub fn builder() -> SsrRuntimeBuilder;
+      pub async fn render(&self, req: MountRequest) -> Result<RenderedView, RuntimeError>;
+      pub async fn shutdown(&self) -> Result<(), ShutdownError>;
+  }
+
+  pub struct RenderedView {
+      pub html: String,
+      pub descriptor: ResumeDescriptor, // serde-serializable
+  }
+  ```
+
+  Errors follow `wasmos-ui-runtime`'s `RuntimeError` variants verbatim — `RuntimeError::View(ViewError::…)` for guest-reported failures, `RuntimeError::internal(...)` for wasmtime-level. Callers get one error type across mount, render, and hydrate.
+
+- **Streaming render (optional, Phase-2b).** For very large snapshots, a `render_stream(req) -> impl Stream<Item = RenderChunk>` variant emits `RenderChunk::Head { descriptor, opening_html }`, then `RenderChunk::Body { html_fragment }`, then `RenderChunk::Tail { closing_html }`. Not required for the initial deliverable; the shape is reserved so adding it later doesn't bump the crate's semver.
+
+#### 4. Bridge choice: Node ↔ Rust
+
+The Node process that runs the SSR pipeline (Express, Fastify, Next-style adapter, whatever) needs to call into `wasmos-ui-ssr` per request. Three options were considered:
+
+- **(a) `wasmtime` CLI subprocess per request.** Spawn `wasmtime run wasmos-ui-ssr-cli.wasm` per render, pass MountRequest JSON on stdin, read HTML+descriptor on stdout. *Rejected.* Fork-per-request cost is O(ms) but engine + component-compile cost is O(hundreds of ms) — amortization to zero requires the process to live across requests. Naive subprocess-per-request throws that amortization away.
+- **(b) NAPI addon.** Compile `wasmos-ui-ssr` as a `napi-rs` native module the Node process loads directly. *Right long-term, wrong short-term.* Cross-platform prebuilds (macOS x64/arm64, Linux x64/arm64/musl, Windows x64), CI matrix, symbol-versioning, and the operational risk of native modules crashing the Node process all cost more than Phase-2's shipping timeline can afford. Deferred to Phase-3.
+- **(c) WASI-in-Node.** Compile the SSR crate to WASI, run under Node's `--experimental-wasi` or a polyfill. *Rejected outright.* `wasmtime` (which the SSR crate itself uses to instantiate guest components) cannot run inside a WASI environment; this option confuses "component-model guest" with "the wasmtime runtime that hosts one."
+
+- **(d) Long-lived subprocess with framed stdio.** Node spawns `wasmos-ui-ssr` (native binary) once per Node process, exchanges length-prefixed JSON frames over stdio (or a Unix domain socket, or a named pipe on Windows). One process, one engine, one component cache; per-request cost is deserialize + render + serialize. **Accepted.** Ships on any platform Rust builds on, no NAPI toolchain, engine cost amortized across the process lifetime, crash-isolated from Node.
+
+**Default recommendation: (d).** `packages/ssr/` owns the subprocess supervisor (spawn, restart on exit, request routing, timeouts) and exposes a plain async render function. Migration to NAPI (b) is a `packages/ssr/`-internal implementation swap — the render function's shape doesn't change.
+
+#### 5. Vision alignment: "continuity replaces hydration"
+
+`vela-framework.md` line 575 says "Continuity replaces hydration wherever possible" and `vision-elena-wasmos.md` line 311 says server-side rendering is preserved because continuation transfer eliminates hydration as a *reconstruction* process. Reconcile:
+
+**Position: Phase-2 SSR + `hydrate()` is a permanent alternative for the "capsule stays server-side" case, not a temporary bridge waiting for continuity-transfer to obsolete it.**
+
+- Under D-001, the day-one shape is **one capsule per user, hosted on the edge, browser-shell is thin**. The capsule does not migrate into the browser. In that shape there is no "reconstruction" for continuity to replace: the capsule stays where it started, the browser is a projection of it, and hydration means "browser opens a view session against the capsule instance the server-render pass already spun up." That's what D-008's `hydrate()` does. Continuity-transfer doesn't enter the picture because no execution is moving.
+- Continuity-transfer (Phase 4 per PLAN.md line 136) becomes the *third* mount shape, alongside `mountView` (fresh session, no server render) and `hydrate` (attach to server-rendered subtree, same instance). It's the answer to "start execution on the edge, migrate it to the browser once the user is interactive." It replaces hydration only for pages where the *capsule side* wants to end up in the browser — a subset of the app graph, not every page.
+- For read-heavy pages (marketing surfaces, docs, dashboards that never mutate from the browser), the capsule never needs to move. SSR+hydrate is the honest end state for these pages: server renders, browser observes patches, no wasmtime instantiation on the client for the capsule-side, no continuation descriptor.
+
+The vision-doc phrasing ("wherever possible") is precise: continuity replaces hydration **where execution wants to relocate**. Where execution stays put — the D-001 default for the near-term — hydration in the D-008 sense (attach to an already-live capsule instance from a pre-rendered subtree) is what "preserves server rendering" actually means.
+
+Consequence: D-008's `hydrate()` and Phase-4's continuity-restore are peers, not one obsoleting the other. `resumeView(continuation)` (the Phase-4 primitive already stubbed in `packages/sdk/src/handle.ts:238`) handles execution-relocation; `hydrate(root, descriptor)` handles execution-stays-put. Both compose with D-005 refcounted-idempotent and D-006 instance-identity the same way.
+
+### Closed alternatives
+
+- **Emit no HTML; ship only a descriptor and reconstruct DOM on hydrate.** Rejected. This is "client-side rendering with a marker file" — it defeats SSR's whole point (fast FCP, SEO, JS-disabled fallback readability). The HTML has to be in the document at first paint, before any script runs.
+- **Emit HTML with no node-id attribution; hydrator walks HTML and re-runs projection to reconstruct the id table.** Rejected. Requires the browser to run the guest component just to derive node-ids, which reintroduces the wasmtime-instantiation cost hydration exists to avoid. Also fragile: any capsule-side non-determinism between render passes (timestamps, ordering) produces different ids and desyncs the patcher.
+- **Hydrator fetches a fresh snapshot from the capsule and diffs against the DOM to derive the id map.** Rejected. The extra round-trip erases the SSR latency win, and diff-derived ids are ambiguous whenever multiple element children of one parent share the same tag+attributes (which is common — think `<li>` lists). Explicit ids in HTML are the only shape that scales.
+- **Ship node ids as a separate sidecar JSON file, not embedded in the HTML.** Rejected. A single-artifact HTML fragment is trivially cacheable and CDN-friendly; splitting descriptor and HTML across two responses doubles the coordination work at every layer (fetch ordering, cache invalidation, versioning). Descriptor embeds in the HTML doc via `<script type="application/json" id="wasmos-resume">…</script>`; the same document carries both.
+- **NAPI addon as the day-one bridge.** Rejected for Phase-2, kept as the Phase-3 upgrade path (§4).
+- **Fully server-owned view session; browser is display-only.** Rejected. That's LiveView / Hotwire — a legitimate architecture, but it means the browser can't take over interactivity locally when the capsule is unreachable, and it forecloses D-001's Phase-2+ "capsule can eventually run browser-side" evolution. `hydrate()` keeps the browser-shell architecture — the browser opens a real ViewConnection, dispatches commands locally, observes patches — it just doesn't pay the mount-time snapshot round-trip.
+
+### Consequences
+
+- **PLAN.md gains an SSR design cite.** §11 "Phase 2–6 skeleton hooks" and §4 "Directory layout" gain a `crates/wasmos-ui-ssr/` + `packages/ssr/` + `examples/task-list/` reference pointing at this decision.
+- **`packages/dom-patcher/` gains a `hydrate` entry point.** `DomPatcher.hydrate(root, viewMeta, nodeIdMap, options)` walks the existing subtree, rebuilds `NodeCache` from `data-wnid` attributes + comment markers, seeds versions from `viewMeta`, and returns a patcher that treats the current DOM as the mounted state. `DomPatcher.mount` is unchanged.
+- **`@wasmos/sdk` gains `hydrate` / `hydrateIdempotent`.** Shape mirrors `mountView` / `mountViewIdempotent`; wraps the D-008 attach path, delegates DOM adoption to `DomPatcher.hydrate`, wires the returned `ViewConnection` into `sessionByKey` with the same refcount semantics.
+- **`@wasmos/protocol` gains ResumeDescriptor types.** TS types + a small runtime validator (`isResumeDescriptor(x)`) live here so both `packages/ssr/` and `packages/sdk/` can import one canonical shape. Wire schema version is `wasmos-ssr/1`.
+- **`crates/wasmos-ui-runtime-core` gets extracted.** The engine + linker + resolver + component-cache bootstrap that today lives in `wasmos-ui-runtime` becomes a shared crate so `wasmos-ui-ssr` can reuse it verbatim. Migration is a `git mv` + re-export; the public surface of `wasmos-ui-runtime` is unchanged.
+- **Tests that would prove hydration works:**
+  1. **`tests/browser/ssr-counter.spec.ts`** — server renders counter to HTML+descriptor; browser loads HTML, calls `hydrate(root, descriptor)`; test asserts (a) no `replaceChildren` was called on `root` (MutationObserver check), (b) initial paint text matches the server's rendered value, (c) clicking increment produces exactly one patch, (d) the version after the click equals `descriptor.view.version + 1`.
+  2. **`tests/browser/ssr-idempotent.spec.ts`** — same page but `hydrateIdempotent(key, ...)` called twice back-to-back (StrictMode simulation); asserts one `ViewConnection` is shared, refcount reaches 2, unmounting one leaves the connection alive.
+  3. **`tests/browser/ssr-instance-continuity.spec.ts`** — two browser tabs, both hydrate the same SSR response with the same `instanceName`; asserts both see the same live projection (D-006 composition).
+  4. **`tests/browser/ssr-version-drift.spec.ts`** — server renders at version N; capsule advances to version N+5 before browser hydrates; asserts the patch stream replays cleanly (fast path) or triggers `resynchronize` (fallback path) without dropping user input.
+  5. **`crates/wasmos-ui-ssr/tests/render_shape.rs`** — Rust unit test: given a snapshot, HTML emitter produces output with correct `data-wnid` on every element and correct comment brackets on every text; descriptor's `nodes` list matches document-order walk of the HTML.
+- **What breaks if we skip SSR:** cold-page users pay full runtime-guest boot (wasm-cm + component instantiate + snapshot fetch) on FCP — measurably tens to hundreds of milliseconds per initial paint. SEO crawlers see an empty shell. Reader-view and Save-to-Reading-List surfaces see nothing. Devices with no-JS or blocked-JS (corporate proxies, some screen-reader defaults) see nothing. Any of these on its own is a shippable trade-off; together they're the reason SSR is Phase-2 and not Phase-6.
+
+### Consequences for what's already built
+
+- `packages/sdk/src/handle.ts:238` — `resumeView` stays as the Phase-4 continuation-transfer stub; D-008 adds `hydrate` / `hydrateIdempotent` alongside it. The two are peers per §5.
+- `packages/dom-patcher/src/patcher.ts:149` — today's `DomPatcher.mount(root, snapshot, options)` calls `root.replaceChildren(built.root)`. D-008's `DomPatcher.hydrate(root, viewMeta, nodeIdMap, options)` skips the replace and populates NodeCache from existing DOM. Same class; one new static constructor; existing mount path unchanged.
+- `packages/dom-patcher/src/lookup.ts:9` — `NodeCache` gains no new API. Reconstruction on hydrate walks the DOM and calls `cache.set(id, node)` for each matched node.
+- `crates/wasmos-ui-runtime/src/lib.rs:37` — the `bindings!` macro invocation and the engine/linker/component-cache setup become the substance of the new `wasmos-ui-runtime-core` crate; `wasmos-ui-runtime` and `wasmos-ui-ssr` both depend on it. Public re-exports from `wasmos-ui-runtime` continue to work.
+
+### Follows-from
+
+- **Streaming SSR (`render_stream`) is a follow-up.** The `RenderChunk` shape is reserved in the crate's public API today; the streaming path implements against it once a real large-snapshot use case demands it.
+- **NAPI upgrade path (§4 option b) is a separate decision.** Ships as a `packages/ssr-native/` sibling that fronts the same async API; the subprocess path stays as the fallback for platforms where the native module doesn't build.
+- **Cross-render capsule warm-pool.** For high-QPS SSR, keeping capsule instances warm across renders (rather than paying capsule-mint cost per page load) is a Phase-3 optimization that composes cleanly with D-006 named instances — `render(instance_name="warmed-42")` reuses the pool. Not blocking Phase-2.
+- **`hydrate` + Continuity compose.** A page that first hydrates from SSR and then migrates its capsule into the browser (Phase-4) goes: `hydrate(root, descriptor)` → open ViewConnection → later, `resumeView(continuation)` swaps the underlying transport from "browser talks to server-hosted capsule" to "browser talks to in-browser capsule" without dropping the ViewConnection. `hydrate` establishes the projection; `resumeView` relocates its backing execution. No conflict; the two decisions target different layers.

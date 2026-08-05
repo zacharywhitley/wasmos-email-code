@@ -9,7 +9,7 @@ browser reactive view) in detail and sketches the crate/package/WIT skeleton
 that Phases 2–6 will grow into without restructuring.
 
 Explicit non-goals for the first pass:
-- No SSR renderer (Phase 2).
+- No SSR renderer (Phase 2 — designed in [D-008](./docs/decisions.md#d-008)).
 - No remote view session over the network (Phase 3).
 - No Continuity transfer (Phase 4).
 - No split placement, live SQL, or dashboard examples (Phases 5–6).
@@ -133,8 +133,10 @@ elena-wasm/
 ```
 
 Phase 2 adds `examples/task-list/`, `crates/wasmos-ui-ssr/`, and
-`packages/ssr/`. Phase 4 adds `packages/continuity-transfer/` and extends
-`wasmos-ui-provider` with continuation-descriptor code.
+`packages/ssr/` — design specified in
+[D-008](./docs/decisions.md#d-008). Phase 4
+adds `packages/continuity-transfer/` and extends `wasmos-ui-provider` with
+continuation-descriptor code.
 
 ## 5. WIT protocol (`wit/wasmos-ui.wit`)
 
