@@ -362,7 +362,7 @@ jobs:
         run: cd tests/wasm-cm-parse-suite && cargo test wast_cm_parse_suite -- --nocapture
 
   nanos-boot-integration:
-    # End-to-end Nanos boot smoke: builds the `wasmos-nanos-node` ELF,
+    # End-to-end Nanos boot smoke: builds the `wasmos-node` ELF,
     # boots it under QEMU with swtpm attached over `tpm-crb`, and
     # asserts on the JSON boot summary + kernel `rprintf` serial lines.
     # See `tests/nanos-boot-integration/README.md` for the seven

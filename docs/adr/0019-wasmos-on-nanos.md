@@ -4,6 +4,23 @@
 - **Date:** 2026-08-03
 - **Supersedes:** —
 - **Superseded by:** —
+
+> **Post-Phase-N3 crate-name note (2026-08-05).** Phase N1 shipped the
+> node bin under the crate name `wasmos-nanos-node` (see the phase
+> descriptions and mapping table below, which are preserved as
+> ratified). The bin's job — drive the delivery layer, host wasmtime,
+> emit a JSON boot summary — is target-agnostic; only the `nanos-tpm`
+> feature is Nanos-specific. As the F container arc opened up
+> additional deployment targets for the same bin, the crate was
+> renamed `wasmos-node` (bin: `wasmos-node`, lib: `wasmos_node`,
+> directory: `crates/wasmos-node/`). Nanos remains one deployment
+> target among several under the same bin. The Nanos-specific
+> supporting crate `wasmos-platform-nanos` and directories
+> `deploy/nanos/` / `tests/nanos-boot-integration/` keep their names —
+> they're genuinely Nanos-scoped. The `just` recipes were renamed to
+> match: `build-node`, `build-node-x86_64-linux`,
+> `build-node-x86_64-musl`, `dev-node-nanos` (the Nanos-specific
+> QEMU-launch recipe keeps the `nanos` qualifier).
 - **Depends on:** [ADR-0004 portable adapter owns capability semantics](0004-portable-adapter-owns-capability-semantics.md),
   [ADR-0006 wasmos-init bootstrap](0006-wasmos-init-bootstrap.md),
   [ADR-0009 zerofs-wasm backing](0009-zerofs-wasm-as-fs-backing.md),

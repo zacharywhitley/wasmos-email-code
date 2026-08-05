@@ -561,12 +561,12 @@ changes.
   `deploy/nanos/scripts/swtpm-launch.sh` falls back to
   `/tmp/wasmos-tpm/<node>/` on Darwin, well under the limit.
 - **Musl cross-compile** — Nanos executes Linux-ABI binaries with a
-  musl-linkage assumption, so the `wasmos-nanos-node` binary must be
+  musl-linkage assumption, so the `wasmos-node` binary must be
   built for `x86_64-unknown-linux-musl` on the macOS host. Requires
   `brew install filosottile/musl-cross/musl-cross` and the
   `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER` environment
   variable pointing at `x86_64-linux-musl-gcc`. The pre-built binary
-  under `target/x86_64-unknown-linux-musl/release/wasmos-nanos-node`
+  under `target/x86_64-unknown-linux-musl/release/wasmos-node`
   is what feeds `ops build`.
 
 ### Kernel-side driver bugs surfaced during boot verify
@@ -630,7 +630,7 @@ The JSON boot summary, however, still carries
 `"tpm":{"present":false,"health":"absent"}`. The remaining gap is
 wasmos-side: `wasmos-platform-nanos/src/syscall.rs` gates the FFI
 declaration behind `#[cfg(target_os = "nanos")]`, but the
-`wasmos-nanos-node` binary is built for `x86_64-unknown-linux-musl`
+`wasmos-node` binary is built for `x86_64-unknown-linux-musl`
 (`target_os = "linux"`). Rust has no `target_os = "nanos"` target
 triple today, so the compile-time gate is never satisfied and both
 syscall wrappers fall through to the unconditional
@@ -642,7 +642,7 @@ Phase N3 exit criterion. Two candidate remedies, both wasmos-side:
 - Replace `#[cfg(target_os = "nanos")]` with a Cargo feature (say
   `nanos-syscall`) that the release build activates unconditionally
   and CI/dev builds leave off — matches the existing `nanos-tpm`
-  feature pattern in `wasmos-nanos-node`.
+  feature pattern in `wasmos-node`.
 - Introduce a `wasmos-nanos` Rust custom target with `target_os =
   "nanos"` and rebuild the node against it — heavier but keeps the
   runtime split honest.

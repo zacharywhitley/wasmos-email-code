@@ -1,8 +1,8 @@
-//! `wasmos-nanos-node` (library) — the pieces the `wasmos-nanos-node`
+//! `wasmos-node` (library) — the pieces the `wasmos-node`
 //! bin composes, factored out so both the bin and its tests exercise
 //! the same code paths.
 //!
-//! Phase N1 of ADR-0019. See `crates/wasmos-nanos-node/README.md` for
+//! Phase N1 of ADR-0019. See `crates/wasmos-node/README.md` for
 //! operator-facing docs and `docs/adr/0019-wasmos-on-nanos.md` for the
 //! architectural context.
 //!

@@ -64,16 +64,16 @@
 //!    [`deploy/nanos/patches/`](../../../deploy/nanos/patches/)
 //!    applied to a Nanos fork (Phase N2 — parallel work in the
 //!    tegmentum/nanos repository).
-//! 2. A `wasmos-nanos-node` ELF built with the `wasmtime-engine`
+//! 2. A `wasmos-node` ELF built with the `wasmtime-engine`
 //!    feature and this crate registered on its resolver bootstrap.
-//! 3. `just dev-nanos-node --with-tpm` (Phase N3 exit criterion).
+//! 3. `just dev-node-nanos --with-tpm` (Phase N3 exit criterion).
 //!
 //! ## Cross-references
 //!
 //! - Companion design: [`docs/design/nanos-tpm-crb-transport.md`](../../../docs/design/nanos-tpm-crb-transport.md)
 //! - Kernel patches (Phase N2 scaffold): [`deploy/nanos/patches/README.md`](../../../deploy/nanos/patches/README.md)
 //! - Catalogue this crate extends: [`wasmos_security`]
-//! - Bootstrap that composes the two: [`wasmos-nanos-node`](../../wasmos-nanos-node/)
+//! - Bootstrap that composes the two: [`wasmos-node`](../../wasmos-node/)
 
 #![warn(clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]
@@ -124,7 +124,7 @@ mod integration_tests {
 
     #[test]
     fn public_surface_exports_stable_row_id() {
-        // Downstream (wasmos-nanos-node bootstrap, future
+        // Downstream (wasmos-node bootstrap, future
         // wasmos-attestation-graph) needs `PROVIDER_ID` as the stable
         // handle for `citadel-tpm2-nanos-crb`. This test pins the
         // spelling so a rename shows up as a test break rather than

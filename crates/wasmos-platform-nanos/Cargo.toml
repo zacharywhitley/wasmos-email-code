@@ -36,7 +36,7 @@ default = []
 # **Deployment builds MUST enable this** — Nanos loads standard
 # x86_64-linux ELFs, so `target_os` reports `linux` at the ELF
 # level and a `#[cfg(target_os = "nanos")]` gate never fires.
-# Consumers (wasmos-nanos-node) opt in via their own feature that
+# Consumers (wasmos-node) opt in via their own feature that
 # forwards `wasmos-platform-nanos/nanos-syscall`.
 nanos-syscall = []
 

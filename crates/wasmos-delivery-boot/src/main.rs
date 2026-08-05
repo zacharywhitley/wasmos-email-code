@@ -13,7 +13,7 @@
 //! ```
 //!
 //! Pipeline lives in `lib.rs` as [`wasmos_delivery_boot::run_boot`] so
-//! downstream binaries (`wasmos-nanos-node`, custom embedders) drive
+//! downstream binaries (`wasmos-node`, custom embedders) drive
 //! the same sequence without re-implementing it. This module handles
 //! only argv parsing + rendering.
 //!

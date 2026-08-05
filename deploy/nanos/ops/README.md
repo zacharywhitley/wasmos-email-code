@@ -1,9 +1,9 @@
-# Ops disk-image configs for `wasmos-nanos-node`
+# Ops disk-image configs for `wasmos-node`
 
 Ops (https://ops.city/, config reference at
 https://docs.ops.city/ops/configuration) is Nanos's disk-image builder.
 This directory holds the JSON that Ops consumes to build the
-`wasmos-nanos-node` unikernel image.
+`wasmos-node` unikernel image.
 
 ## `wasmos-node.json`
 
@@ -11,7 +11,7 @@ ADR-0019 Phase N1 (see `docs/adr/0019-wasmos-on-nanos.md`).
 
 ### Notes on shape
 
-- **`Program`** is a placeholder path (`target/release/wasmos-nanos-node`).
+- **`Program`** is a placeholder path (`target/release/wasmos-node`).
   `deploy/nanos/scripts/qemu-launch.sh` overrides it at invocation time
   with the workspace's release build output, so the ELF lands in the
   image without a copy step.
@@ -21,7 +21,7 @@ ADR-0019 Phase N1 (see `docs/adr/0019-wasmos-on-nanos.md`).
   and exits 1.
 - **No `Dirs` / `MapDirs`.** Ops's `Dirs` is a list of *host* directories
   to copy verbatim into the image (not guest directories to create), and
-  requires those host paths to exist at build time. The `wasmos-nanos-node`
+  requires those host paths to exist at build time. The `wasmos-node`
   ELF creates `/wasmos/cas` and `/wasmos/snapshots` itself on first use
   via `std::fs::create_dir_all` inside the delivery-layer's `FsCache` /
   snapshot store, so an empty guest tree is enough. If persistent state

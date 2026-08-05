@@ -90,14 +90,14 @@ Requires:
    The two patch files pin the CRB driver (`0001-tpm-crb-driver.patch`)
    and the syscall ABI (`0002-tpm-syscall-abi.patch`) per the
    companion design §4 and §5.
-2. A `wasmos-nanos-node` ELF built with the `wasmtime-engine`
+2. A `wasmos-node` ELF built with the `wasmtime-engine`
    feature and this crate registered on its bootstrap.
 3. swtpm + QEMU on the host. Launcher scripts in
    [`deploy/nanos/scripts/`](../../deploy/nanos/scripts/).
 
 Exit criterion (ADR-0019 Phase N3):
 
-> `just dev-nanos-node --with-tpm` produces randoms + signatures
+> `just dev-node-nanos --with-tpm` produces randoms + signatures
 > from a swtpm-backed CRB device via the standard `crypto.*`
 > capabilities.
 

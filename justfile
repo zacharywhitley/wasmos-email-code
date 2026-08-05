@@ -337,26 +337,28 @@ validate-continuity-counter: build-continuity-counter
     wasm-tools validate "$out" && wasm-tools component wit "$out" | head -60
 
 # ---------------------------------------------------------------------
-# ADR-0019 Phase N1 — WasmOS as a Nanos unikernel application.
-# See `crates/wasmos-nanos-node/README.md` and `deploy/nanos/README.md`.
+# WasmOS node bin — target-agnostic runtime. Nanos is the first
+# deployment target (ADR-0019); F-arc container / VM targets slot in
+# behind the same bin. See `crates/wasmos-node/README.md` and
+# `deploy/nanos/README.md`.
 # ---------------------------------------------------------------------
 
-# Build the wasmos-nanos-node release ELF. Enables the
+# Build the wasmos-node release ELF. Enables the
 # `wasmtime-engine` feature so the Wasmtime-backed RuntimeProvider
-# from Phase 11 (`wasmos-runtime-provider`) is available — Phase N1's
+# from Phase 11 (`wasmos-runtime-provider`) is available — the
 # pinned engine. Also enables `nanos-tpm` so the JSON boot summary
 # carries the Phase N3 TPM probe field (see
-# `crates/wasmos-nanos-node/src/tpm.rs`). Fast rebuild after the
+# `crates/wasmos-node/src/tpm.rs`). Fast rebuild after the
 # first pass; the first pass compiles wasmtime and is slow
 # (multi-minute) on any host that hasn't built wasmtime yet.
 #
-# Pass extra features via ARGS, e.g. `just build-nanos-node
+# Pass extra features via ARGS, e.g. `just build-node
 # --no-default-features` to strip features for a leaner build.
-build-nanos-node *ARGS:
-    cargo build --release -p wasmos-nanos-node --features "wasmtime-engine,nanos-tpm" {{ARGS}}
+build-node *ARGS:
+    cargo build --release -p wasmos-node --features "wasmtime-engine,nanos-tpm" {{ARGS}}
     @echo
     @echo "artefact:"
-    @ls -la target/release/wasmos-nanos-node
+    @ls -la target/release/wasmos-node
 
 # Cross-build the Nanos node ELF for x86_64 Linux from any host
 # (typically an aarch64 macOS dev laptop). Nanos's `pc` platform runs
@@ -382,10 +384,10 @@ build-nanos-node *ARGS:
 #     && brew install FiloSottile/musl-cross/musl-cross`) work
 #     end-to-end without the ops env dependency.
 #
-# The sibling recipe `build-nanos-node-x86_64-musl` builds the musl
+# The sibling recipe `build-node-x86_64-musl` builds the musl
 # target explicitly regardless of host — use it in CI when you want a
 # host-independent artefact.
-build-nanos-node-x86_64-linux *ARGS:
+build-node-x86_64-linux *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
     case "$(uname -s)" in
@@ -393,18 +395,18 @@ build-nanos-node-x86_64-linux *ARGS:
             echo "note: macOS host detected — targeting musl (see recipe comment for rationale)." >&2
             rustup target add x86_64-unknown-linux-musl 2>/dev/null || true
             cargo zigbuild --release --target x86_64-unknown-linux-musl \
-                -p wasmos-nanos-node --features "wasmtime-engine,nanos-tpm" {{ARGS}}
+                -p wasmos-node --features "wasmtime-engine,nanos-tpm" {{ARGS}}
             echo
             echo "artefact:"
-            ls -la target/x86_64-unknown-linux-musl/release/wasmos-nanos-node
+            ls -la target/x86_64-unknown-linux-musl/release/wasmos-node
             ;;
         *)
             rustup target add x86_64-unknown-linux-gnu 2>/dev/null || true
             cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.17 \
-                -p wasmos-nanos-node --features "wasmtime-engine,nanos-tpm" {{ARGS}}
+                -p wasmos-node --features "wasmtime-engine,nanos-tpm" {{ARGS}}
             echo
             echo "artefact:"
-            ls -la target/x86_64-unknown-linux-gnu/release/wasmos-nanos-node
+            ls -la target/x86_64-unknown-linux-gnu/release/wasmos-node
             ;;
     esac
 
@@ -420,24 +422,26 @@ build-nanos-node-x86_64-linux *ARGS:
 #     brew install zig
 #     brew tap messense/macos-cross-toolchains
 #     brew install FiloSottile/musl-cross/musl-cross
-build-nanos-node-x86_64-musl *ARGS:
+build-node-x86_64-musl *ARGS:
     rustup target add x86_64-unknown-linux-musl 2>/dev/null || true
     cargo zigbuild --release --target x86_64-unknown-linux-musl \
-        -p wasmos-nanos-node --features "wasmtime-engine,nanos-tpm" {{ARGS}}
+        -p wasmos-node --features "wasmtime-engine,nanos-tpm" {{ARGS}}
     @echo
     @echo "artefact:"
-    @ls -la target/x86_64-unknown-linux-musl/release/wasmos-nanos-node
+    @ls -la target/x86_64-unknown-linux-musl/release/wasmos-node
 
 # Build the ELF, build the Nanos disk image via `ops`, and launch it
 # under QEMU (no TPM at N1 — TPM support lands in Phase N2 kernel
-# work + Phase N3 wasmos-security provider row). Fails with a
-# pointer to https://ops.city/getting-started if `ops` isn't
-# installed.
-dev-nanos-node: build-nanos-node
+# work + Phase N3 wasmos-security provider row). This recipe is
+# Nanos-target-specific (hence the qualifier) even though `build-node`
+# is generic; the wasmos-node ELF here is dropped into a Nanos disk
+# image and booted under QEMU. Fails with a pointer to
+# https://ops.city/getting-started if `ops` isn't installed.
+dev-node-nanos: build-node
     @if ! command -v ops >/dev/null 2>&1; then \
         echo "error: \`ops\` is not on PATH." >&2; \
         echo "" >&2; \
-        echo "wasmos-nanos-node ships as a Nanos ELF; Ops is Nanos's" >&2; \
+        echo "wasmos-node ships as a Nanos ELF; Ops is Nanos's" >&2; \
         echo "disk-image builder. Install with:" >&2; \
         echo "" >&2; \
         echo "    curl https://ops.city/get.sh -sSfL | sh" >&2; \
@@ -453,7 +457,7 @@ dev-nanos-node: build-nanos-node
 # `TpmSyscallError::NotSupported` on every non-Nanos host. This recipe
 # is the wasmos-side smoke test that the crate composes cleanly against
 # `wasmos-security` + `wasmos-capability`; the end-to-end validation
-# (`just dev-nanos-node --with-tpm` → randoms + signatures via
+# (`just dev-node-nanos --with-tpm` → randoms + signatures via
 # `crypto.*` from a swtpm-backed CRB device) blocks on the Phase N2
 # kernel work.
 check-nanos-platform:

@@ -5,7 +5,7 @@
 # the same pattern.
 #
 # Why isolate: this suite has no source deps on the workspace at all —
-# it drives a *built* `wasmos-nanos-node` ELF through a real QEMU boot.
+# it drives a *built* `wasmos-node` ELF through a real QEMU boot.
 # Keeping its dev-deps (tempfile, wait-timeout, which, serde_json,
 # anyhow) out of the workspace resolution graph keeps `cargo build
 # --workspace` free of process-orchestration crates it does not need.
@@ -17,8 +17,8 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 description = """
-End-to-end Nanos boot integration harness. Builds the wasmos-nanos-node
-ELF (via `just build-nanos-node-x86_64-linux`), boots it under QEMU with
+End-to-end Nanos boot integration harness. Builds the wasmos-node
+ELF (via `just build-node-x86_64-linux`), boots it under QEMU with
 a swtpm-backed CRB TPM attached, and asserts on the JSON boot summary +
 kernel-side rprintf lines. Would have caught the ABI mismatch, syscall
 gate, ACPI TPM2 discovery, page-align, locality, manufacturer, and

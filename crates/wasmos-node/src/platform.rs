@@ -35,7 +35,7 @@
 //! - Without that feature (the default for the scaffold cargo-check
 //!   flow), it returns an [`AdoptOnlyRuntimeProvider`] that declares
 //!   an intended `nanos-wasmtime` runtime without actually
-//!   provisioning one. That keeps `cargo check -p wasmos-nanos-node`
+//!   provisioning one. That keeps `cargo check -p wasmos-node`
 //!   from pulling wasmtime.
 //!
 //! Downstream N1 completions ship the release ELF with

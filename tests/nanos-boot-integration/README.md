@@ -1,7 +1,7 @@
 # `wasmos-nanos-boot-integration`
 
 End-to-end Nanos boot integration harness. Boots a real
-`wasmos-nanos-node` ELF under real QEMU with a real `swtpm` attached
+`wasmos-node` ELF under real QEMU with a real `swtpm` attached
 as a CRB TPM, and asserts on the JSON boot summary + kernel-side
 `rprintf` lines the guest emits over the serial console.
 
@@ -46,7 +46,7 @@ of the following are missing:
 * `ops` — Nanos image builder. Installer's default location is
   `~/.ops/bin/ops`; the harness accepts that OR any `$PATH` location.
 * `cargo-zigbuild` + `zig` — needed by
-  `just build-nanos-node-x86_64-linux` to cross-build the ELF. Not
+  `just build-node-x86_64-linux` to cross-build the ELF. Not
   probed directly — a failing `just` invocation surfaces the missing
   tool via stderr.
 * Nanos kernel image — defaults to
@@ -126,7 +126,7 @@ work via `-machine ...,accel=tcg`; ~30-40s per boot.
 
 Expected wall-time budget (macOS/TCG local run, both tests
 together): ~60-90s. Add ~5 minutes for the first-time
-`just build-nanos-node-x86_64-linux` cargo build; subsequent
+`just build-node-x86_64-linux` cargo build; subsequent
 invocations reuse the built ELF.
 
 ## Layout

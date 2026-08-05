@@ -1,5 +1,5 @@
 {
-    "Program": "target/release/wasmos-nanos-node",
+    "Program": "target/release/wasmos-node",
     "Args": [],
     "Env": {
         "WASMOS_MANIFEST_URL": "<fill-in>",
@@ -21,5 +21,5 @@
     },
     "BaseVolumeSz": "512m",
     "NoTrace": [],
-    "Version": "wasmos-nanos-node-0.1.0"
+    "Version": "wasmos-node-0.1.0"
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------
-# qemu-launch.sh — build (if needed) and boot the wasmos-nanos-node
+# qemu-launch.sh — build (if needed) and boot the wasmos-node
 #                  Nanos image under QEMU. ADR-0019 Phase N1.
 #
 # No TPM. That's Phase N3 — Agent B's swtpm-based launcher lands
@@ -14,9 +14,9 @@
 #   OPS_CONFIG           Path to the Ops JSON config.
 #                        Default: deploy/nanos/ops/wasmos-node.json
 #   NODE_ELF             Path to the release-built ELF.
-#                        Default: target/release/wasmos-nanos-node
+#                        Default: target/release/wasmos-node
 #   NANOS_IMAGE          Name of the built image.
-#                        Default: wasmos-nanos-node
+#                        Default: wasmos-node
 #   NO_ACCEL             If set to `1`, don't attempt KVM/HVF
 #                        (useful under nested-virt hosts).
 # ---------------------------------------------------------------------
@@ -27,8 +27,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 
 OPS_CONFIG="${OPS_CONFIG:-${REPO_ROOT}/deploy/nanos/ops/wasmos-node.json}"
-NODE_ELF="${NODE_ELF:-${REPO_ROOT}/target/release/wasmos-nanos-node}"
-NANOS_IMAGE="${NANOS_IMAGE:-wasmos-nanos-node}"
+NODE_ELF="${NODE_ELF:-${REPO_ROOT}/target/release/wasmos-node}"
+NANOS_IMAGE="${NANOS_IMAGE:-wasmos-node}"
 
 # ---- 1. sanity checks --------------------------------------------------
 
@@ -36,7 +36,7 @@ if ! command -v ops >/dev/null 2>&1; then
     cat >&2 <<'EOF'
 error: `ops` is not on PATH.
 
-wasmos-nanos-node ships as a Nanos ELF; Ops is Nanos's disk-image
+wasmos-node ships as a Nanos ELF; Ops is Nanos's disk-image
 builder. Install with:
 
     curl https://ops.city/get.sh -sSfL | sh
@@ -64,9 +64,9 @@ error: node ELF not found at ${NODE_ELF}.
 
 Build it first:
 
-    cargo build --release -p wasmos-nanos-node --features wasmtime-engine
+    cargo build --release -p wasmos-node --features wasmtime-engine
 
-Or run \`just build-nanos-node\` from the repo root.
+Or run \`just build-node\` from the repo root.
 EOF
     exit 2
 fi

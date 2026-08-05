@@ -1,16 +1,16 @@
 [package]
-name = "wasmos-nanos-node"
+name = "wasmos-node"
 version = "0.1.0"
 edition = "2021"
-description = "Phase N1 of ADR-0019 — WasmOS as a Nanos unikernel application. Small Rust bin that Nanos loads as the sole application ELF; wraps wasmos-delivery-boot's provision-mode pipeline against a Nanos-flavoured platform adapter, resolves a manifest end-to-end via the delivery layer, and emits a JSON boot summary on the Nanos console. TPM support belongs to Phase N3 (crates/wasmos-platform-nanos) — deliberately absent here."
+description = "Target-agnostic WasmOS runtime bin. Drives the delivery layer, hosts an embedded wasm engine (wasmtime), and emits a JSON boot summary. Wraps wasmos-delivery-boot's provision-mode pipeline; resolves a manifest end-to-end via the delivery layer. Nanos-specific bits live behind the `nanos-tpm` feature so the same bin serves Nanos and future F-arc container / VM targets (was `wasmos-nanos-node` under ADR-0019 Phase N1)."
 license = "MIT OR Apache-2.0"
 
 [[bin]]
-name = "wasmos-nanos-node"
+name = "wasmos-node"
 path = "src/main.rs"
 
 [lib]
-name = "wasmos_nanos_node"
+name = "wasmos_node"
 path = "src/lib.rs"
 
 [dependencies]
@@ -58,12 +58,12 @@ default = []
 # have wasmtime in target/. Phase N1's exit criterion (image boots
 # under QEMU + resolves + instantiates) requires this to be on for
 # the final image build; the scaffold flow (`cargo check -p
-# wasmos-nanos-node`) does not.
+# wasmos-node`) does not.
 wasmtime-engine = ["wasmos-runtime-provider/wasmtime"]
 # ADR-0019 Phase N3 exit criterion — probe the Nanos-CRB TPM at boot
 # and surface presence + interface + manufacturer in the JSON summary.
 # Off in the scaffold `cargo check` path so `wasmos-platform-nanos`
-# does not get pulled unnecessarily; on for every `just build-nanos-node`
+# does not get pulled unnecessarily; on for every `just build-node`
 # release build so operators watching the console see the row.
 nanos-tpm = ["dep:wasmos-platform-nanos", "wasmos-platform-nanos/nanos-syscall"]
 

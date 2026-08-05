@@ -26,7 +26,7 @@
 //! Two reasons:
 //!
 //! - Tests can pass a canned in-memory manifest without spinning a
-//!   local HTTP server. `wasmos-nanos-node`'s config-parse +
+//!   local HTTP server. `wasmos-node`'s config-parse +
 //!   mock-source resolve test uses this to exercise the pipeline
 //!   end-to-end.
 //! - A future Nanos-side boot flow may fetch the manifest through a
@@ -425,7 +425,7 @@ mod tests {
         // For a pure library test that doesn't want a live HTTP server,
         // we instead verify each seam individually — see the more
         // targeted tests below. The end-to-end mock-source resolve
-        // lives in `crates/wasmos-nanos-node/src/main.rs`.
+        // lives in `crates/wasmos-node/src/main.rs`.
         let fetcher = MapFetcher::default();
         fetcher.put("http://example.test/manifest.json", manifest_bytes.clone());
 

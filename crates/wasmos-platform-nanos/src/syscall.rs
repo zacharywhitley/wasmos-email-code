@@ -35,7 +35,7 @@
 //! entry points return [`TpmSyscallError::NotSupported`].
 //!
 //! **Deployment builds MUST enable `nanos-syscall`** — the deployment
-//! opt-in flows through `wasmos-nanos-node`'s `nanos-tpm` feature,
+//! opt-in flows through `wasmos-node`'s `nanos-tpm` feature,
 //! which forwards `wasmos-platform-nanos/nanos-syscall`. Under a
 //! non-Nanos runtime, an enabled `nanos-syscall` will simply return
 //! `ENOSYS` at runtime (mapped to `TpmSyscallError::NotSupported`),

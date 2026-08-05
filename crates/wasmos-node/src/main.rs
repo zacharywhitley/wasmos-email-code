@@ -1,9 +1,9 @@
-//! `wasmos-nanos-node` — the Nanos-loadable ELF for ADR-0019 Phase N1.
+//! `wasmos-node` — the Nanos-loadable ELF for ADR-0019 Phase N1.
 //!
 //! Nanos treats the loaded ELF as a normal Linux binary. This entry
 //! point:
 //!
-//! 1. Reads `WASMOS_*` env vars (see [`wasmos_nanos_node::config`]).
+//! 1. Reads `WASMOS_*` env vars (see [`wasmos_node::config`]).
 //! 2. Constructs the delivery-layer Composed source (FsCache +
 //!    HttpSource) via `wasmos_delivery_boot`.
 //! 3. Resolves the manifest closure end-to-end.
@@ -25,7 +25,7 @@
 
 use std::process::ExitCode;
 
-use wasmos_nanos_node::run::boot_from_env;
+use wasmos_node::run::boot_from_env;
 
 fn main() -> ExitCode {
     match boot_from_env() {
@@ -34,7 +34,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(msg) => {
-            eprintln!("wasmos-nanos-node: {msg}");
+            eprintln!("wasmos-node: {msg}");
             ExitCode::from(1)
         }
     }

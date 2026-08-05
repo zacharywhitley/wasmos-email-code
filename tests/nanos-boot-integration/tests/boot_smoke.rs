@@ -160,26 +160,26 @@ fn prepare_env() -> Result<Option<TestEnv>> {
 
     let workspace_root = workspace_root();
     let elf_path = workspace_root
-        .join("target/x86_64-unknown-linux-musl/release/wasmos-nanos-node");
+        .join("target/x86_64-unknown-linux-musl/release/wasmos-node");
     if !elf_path.exists() {
         eprintln!(
-            "wasmos-nanos-node ELF missing at {}; invoking `just build-nanos-node-x86_64-linux`...",
+            "wasmos-node ELF missing at {}; invoking `just build-node-x86_64-linux`...",
             elf_path.display()
         );
         let status = Command::new("just")
-            .arg("build-nanos-node-x86_64-linux")
+            .arg("build-node-x86_64-linux")
             .current_dir(&workspace_root)
             .status()
-            .context("failed to invoke `just build-nanos-node-x86_64-linux`")?;
+            .context("failed to invoke `just build-node-x86_64-linux`")?;
         if !status.success() {
             bail!(
-                "`just build-nanos-node-x86_64-linux` failed with {status}; \
+                "`just build-node-x86_64-linux` failed with {status}; \
                  see stderr above"
             );
         }
         if !elf_path.exists() {
             bail!(
-                "`just build-nanos-node-x86_64-linux` reported success but \
+                "`just build-node-x86_64-linux` reported success but \
                  the ELF is still not present at {}",
                 elf_path.display()
             );

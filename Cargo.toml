@@ -56,7 +56,7 @@ exclude = [
     # && cargo test wast_cm_parse_suite -- --nocapture`.
     "tests/wasm-cm-parse-suite",
     # Isolated workspace root — the Nanos boot integration harness
-    # drives a *built* wasmos-nanos-node ELF through a real QEMU boot
+    # drives a *built* wasmos-node ELF through a real QEMU boot
     # with swtpm attached, and asserts on the JSON boot summary + kernel
     # rprintf lines the guest emits over serial. Same isolation pattern
     # as `tests/wasm-cm-parse-suite/`: its dev-deps (tempfile,

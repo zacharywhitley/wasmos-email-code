@@ -1,10 +1,15 @@
-# wasmos-nanos-node
+# wasmos-node
 
-Phase N1 of [ADR-0019 — WasmOS as a Nanos unikernel application][adr].
-The tiny Rust bin that Nanos loads as its sole application ELF: it
-wraps [`wasmos-delivery-boot`][boot]'s provision-mode pipeline against
-a Nanos-flavoured platform adapter, resolves a manifest end-to-end via
+The target-agnostic WasmOS runtime bin. Wraps
+[`wasmos-delivery-boot`][boot]'s provision-mode pipeline, hosts the
+embedded wasm engine (wasmtime), resolves a manifest end-to-end via
 the delivery layer, and emits a JSON boot summary on the console.
+
+Born as `wasmos-nanos-node` in Phase N1 of
+[ADR-0019 — WasmOS as a Nanos unikernel application][adr]. The
+Nanos-specific bits (TPM probe wiring, default `/wasmos/` paths) now
+live behind the `nanos-tpm` feature so the same bin serves Nanos and
+future F-arc container / VM targets.
 
 [adr]: ../../docs/adr/0019-wasmos-on-nanos.md
 [boot]: ../wasmos-delivery-boot/
@@ -45,7 +50,7 @@ For every boot:
 ## TPM probe
 
 Behind the `nanos-tpm` crate feature (on by default in
-`just build-nanos-node`, off for the scaffold `cargo check` path) the
+`just build-node`, off for the scaffold `cargo check` path) the
 boot summary gains a `tpm` object:
 
 ```json
@@ -114,7 +119,7 @@ Optional:
                                                    |
                                                    v
                         ┌──────────────────────────────────────────────┐
-                        │  wasmos-nanos-node  (this crate, this bin)  │
+                        │  wasmos-node        (this crate, this bin)  │
                         │  ─────────────────────────────────────────  │
                         │  1. config::NodeConfig::from_env()          │
                         │  2. platform::nanos_runtime_provider()      │
@@ -148,14 +153,14 @@ Same three as the `wasmos-boot` CLI, for consistency:
 Scaffold build (no wasmtime dep, fast):
 
 ```sh
-cargo check -p wasmos-nanos-node
+cargo check -p wasmos-node
 ```
 
 Feature-complete N1 build (pulls wasmtime for the real
 `WasmtimeRuntimeProvider`, plus the Phase N3 TPM probe):
 
 ```sh
-cargo build --release -p wasmos-nanos-node \
+cargo build --release -p wasmos-node \
     --features "wasmtime-engine,nanos-tpm"
 ```
 
@@ -177,8 +182,8 @@ See [`deploy/nanos/`](../../deploy/nanos/) for the Ops disk-image
 config, the QEMU launcher (without TPM at N1), and the empty
 `patches/` directory Phase N2's Nanos-fork work will populate.
 
-- `just build-nanos-node` builds the release ELF.
-- `just dev-nanos-node` builds the ELF, builds the Nanos image via
+- `just build-node` builds the release ELF.
+- `just dev-node-nanos` builds the ELF, builds the Nanos image via
   Ops, and boots it under QEMU. Requires `ops` and `qemu-system-x86_64`
   on the host; the recipe fails gracefully with pointers if they're
   missing.
@@ -186,7 +191,7 @@ config, the QEMU launcher (without TPM at N1), and the empty
 ## Tests
 
 ```sh
-cargo test -p wasmos-nanos-node
+cargo test -p wasmos-node
 ```
 
 Covers:

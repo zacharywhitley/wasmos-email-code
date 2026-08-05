@@ -1,6 +1,6 @@
 # deploy/nanos
 
-Operator-facing scaffolding for running the `wasmos-nanos-node` ELF as
+Operator-facing scaffolding for running the `wasmos-node` ELF as
 a [Nanos](https://nanos.org/) unikernel application under QEMU.
 
 This is Phase N1 of [ADR-0019 — WasmOS as a Nanos unikernel
@@ -32,7 +32,7 @@ deploy/nanos/
 ## Prerequisites
 
 - **Rust toolchain** with a stable rustc that can build the workspace
-  (`cargo build --release -p wasmos-nanos-node`).
+  (`cargo build --release -p wasmos-node`).
 - **Ops** — the Nanos disk-image builder.
   Install via `curl https://ops.city/get.sh -sSfL | sh`. See
   <https://docs.ops.city/> for the config-reference this directory's
@@ -44,12 +44,12 @@ deploy/nanos/
 
 ```sh
 # 1. build the ELF
-just build-nanos-node
+just build-node
 # or:
-cargo build --release -p wasmos-nanos-node --features wasmtime-engine
+cargo build --release -p wasmos-node --features wasmtime-engine
 
 # 2. build + launch the image
-just dev-nanos-node
+just dev-node-nanos
 # or, breaking it down:
 bash deploy/nanos/scripts/qemu-launch.sh
 ```
@@ -69,7 +69,7 @@ present, then starts the guest with:
 ## Configuration surface
 
 The ELF reads `WASMOS_*` environment variables — see
-[`crates/wasmos-nanos-node/README.md`](../../crates/wasmos-nanos-node/README.md)
+[`crates/wasmos-node/README.md`](../../crates/wasmos-node/README.md)
 for the full list. `ops/wasmos-node.json` sets these via its `Env` map
 so the operator's edit surface is that single file.
 
