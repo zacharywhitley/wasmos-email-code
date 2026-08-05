@@ -22,6 +22,7 @@
 //! container to hand out.
 
 use loro::{
+    cursor::{Cursor, Side},
     Container, ContainerType, LoroCounter, LoroDoc, LoroList, LoroMap, LoroMovableList, LoroText,
     LoroTree, TreeID, TreeParentId, ValueOrContainer,
 };
@@ -551,21 +552,24 @@ impl CrdtTree for LoroTreeAdapter {
 
 // --- Movable list ---------------------------------------------------
 //
-// Each element gets a synthetic string id derived from its position at
-// insert time; move/delete use the id which is looked up back to the
-// current index. This is the interim shape — Loro's native movable
-// list actually preserves per-item identity through moves; a follow-up
-// can expose that identity directly instead of position-derived ids.
+// Item ids surfaced by `insert` are hex-encoded Loro `Cursor` bytes.
+// A Loro cursor binds to the item's native op-id, so it survives
+// concurrent inserts / moves that shift the item's position. A later
+// `delete(id)` / `move_item(id, to)` therefore targets the item the id
+// was minted for — not whatever happens to occupy the old index after
+// a remote peer's edits.
+//
+// This replaces an interim position-derived synthetic scheme whose
+// fatal flaw was exactly the concurrent-shift case: a remote insert
+// before a stored index shifted every downstream item, and the stored
+// index then addressed the wrong element. Loro's cursor identity fixes
+// that at the source — see the integration test in
+// `tests/two_peer_sync.rs::movable_list_id_survives_remote_shift`.
 
 pub(crate) struct LoroMovableListAdapter {
     inner: LoroMovableList,
     doc: LoroDoc,
     path: Path,
-    // item-id → last-known-index map. Rebuilt lazily on each mutation.
-    // For v0.1 we accept the naive strategy; a real implementation
-    // will use Loro's cursor / item-id API instead.
-    id_index: std::collections::HashMap<String, u32>,
-    next_id: u64,
 }
 
 impl LoroMovableListAdapter {
@@ -575,15 +579,69 @@ impl LoroMovableListAdapter {
             inner,
             doc: doc.clone(),
             path,
-            id_index: std::collections::HashMap::new(),
-            next_id: 0,
         })
     }
 
-    fn mint_id(&mut self) -> String {
-        let id = format!("i{}", self.next_id);
-        self.next_id += 1;
-        id
+    /// Encode a Loro `Cursor` as a lowercase hex string. The wire
+    /// contract is `string`; hex keeps the id ASCII-safe and reversible
+    /// without pulling in a base64 dependency.
+    fn encode_cursor_id(cursor: &Cursor) -> String {
+        use std::fmt::Write as _;
+        let bytes = cursor.encode();
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for b in &bytes {
+            // Writing into a `String` cannot fail; the result is
+            // discarded to satisfy `must_use` on `write!`.
+            let _ = write!(out, "{b:02x}");
+        }
+        out
+    }
+
+    /// Decode a hex string back into a Loro `Cursor`. Any malformed
+    /// input — non-hex characters, odd length, non-`Cursor` postcard
+    /// bytes — surfaces as [`CrdtError::InvalidPath`].
+    fn decode_cursor_id(id: &str) -> Result<Cursor, CrdtError> {
+        let src = id.as_bytes();
+        if !src.len().is_multiple_of(2) {
+            return Err(CrdtError::InvalidPath(format!(
+                "movable-list item id {id:?} is not valid hex (odd length)"
+            )));
+        }
+        let mut bytes = Vec::with_capacity(src.len() / 2);
+        for chunk in src.chunks_exact(2) {
+            let hi = hex_nibble(chunk[0]).ok_or_else(|| {
+                CrdtError::InvalidPath(format!("movable-list item id {id:?} is not valid hex"))
+            })?;
+            let lo = hex_nibble(chunk[1]).ok_or_else(|| {
+                CrdtError::InvalidPath(format!("movable-list item id {id:?} is not valid hex"))
+            })?;
+            bytes.push((hi << 4) | lo);
+        }
+        Cursor::decode(&bytes).map_err(|e| {
+            CrdtError::InvalidPath(format!(
+                "movable-list item id {id:?} does not decode as a Loro cursor: {e}"
+            ))
+        })
+    }
+
+    /// Resolve a stored cursor to the item's current index. Returns
+    /// [`CrdtError::InvalidPath`] if Loro cannot map the cursor back —
+    /// the item has been deleted, or the change history that referenced
+    /// it was compacted away.
+    fn resolve_cursor(&self, cursor: &Cursor) -> Result<usize, CrdtError> {
+        let result = self.doc.get_cursor_pos(cursor).map_err(|e| {
+            CrdtError::InvalidPath(format!("movable-list item id no longer resolvable: {e}"))
+        })?;
+        Ok(result.current.pos)
+    }
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 
@@ -599,35 +657,41 @@ impl CrdtMovableList for LoroMovableListAdapter {
         self.inner
             .insert(index as usize, lv)
             .map_err(|e| loro_io("movable_list.insert", e))?;
+        // `Side::Middle` binds the cursor to the specific op-id of the
+        // freshly-inserted element; a later remote insert shifting the
+        // index does NOT shift this handle.
+        let cursor = self
+            .inner
+            .get_cursor(index as usize, Side::Middle)
+            .ok_or_else(|| {
+                loro_io(
+                    "movable_list.insert",
+                    format!(
+                        "get_cursor returned None for freshly-inserted index {index}; \
+                         Loro invariant broken"
+                    ),
+                )
+            })?;
         self.doc.commit();
-        let id = self.mint_id();
-        self.id_index.insert(id.clone(), index);
-        Ok(id)
+        Ok(Self::encode_cursor_id(&cursor))
     }
 
     fn delete(&mut self, item_id: &str) -> Result<(), CrdtError> {
-        let Some(idx) = self.id_index.remove(item_id) else {
-            return Err(CrdtError::InvalidPath(format!(
-                "unknown movable-list item id {item_id:?}"
-            )));
-        };
+        let cursor = Self::decode_cursor_id(item_id)?;
+        let idx = self.resolve_cursor(&cursor)?;
         self.inner
-            .delete(idx as usize, 1)
+            .delete(idx, 1)
             .map_err(|e| loro_io("movable_list.delete", e))?;
         self.doc.commit();
         Ok(())
     }
 
     fn move_item(&mut self, item_id: &str, to: u32) -> Result<(), CrdtError> {
-        let Some(&from) = self.id_index.get(item_id) else {
-            return Err(CrdtError::InvalidPath(format!(
-                "unknown movable-list item id {item_id:?}"
-            )));
-        };
+        let cursor = Self::decode_cursor_id(item_id)?;
+        let from = self.resolve_cursor(&cursor)?;
         self.inner
-            .mov(from as usize, to as usize)
+            .mov(from, to as usize)
             .map_err(|e| loro_io("movable_list.mov", e))?;
-        self.id_index.insert(item_id.to_string(), to);
         self.doc.commit();
         Ok(())
     }

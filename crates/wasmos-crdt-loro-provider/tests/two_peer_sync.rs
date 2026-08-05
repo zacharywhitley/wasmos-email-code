@@ -235,6 +235,89 @@ fn nested_container_writes_roundtrip() {
     }
 }
 
+/// Movable-list item id survives a remote insert that shifts the
+/// item's position. The id `insert` returns is Loro's native per-item
+/// identity — a hex-encoded `Cursor` bound to the op-id of the
+/// freshly inserted element — so a concurrent remote insert before
+/// the item does not invalidate the id. A later `delete(id)` targets
+/// the same item the caller minted the id for, not whatever happens
+/// to be at the stale index.
+///
+/// The previous position-derived synthetic scheme was broken along
+/// two axes and this test exercises both: (1) it stored `id →
+/// last-known-index` in the adapter, and the adapter's lifetime is
+/// scoped to the doc borrow, so the map didn't survive across the
+/// natural open-mutate-drop usage pattern that appears above; (2)
+/// even if the map had persisted, the stored `last-known-index` for
+/// alpha would still say `0` after B's remote insert shifted alpha
+/// to position 1, and the delete would remove B's freshly-inserted
+/// zulu instead. The native cursor identity fixes both — the id is
+/// self-contained and follows the item.
+#[test]
+fn movable_list_id_survives_remote_shift() {
+    let pa = LoroProvider::new();
+    let pb = LoroProvider::new();
+
+    let mut a = open(&pa, "docs/roster");
+    let mut b = open(&pb, "docs/roster");
+
+    // A seeds 3 items and captures the id for the first one.
+    let id_alpha = {
+        let mut la = a.open_movable_list(vec!["items".into()]).unwrap();
+        let id = la.insert(0, Value::String("alpha".into())).unwrap();
+        la.insert(1, Value::String("beta".into())).unwrap();
+        la.insert(2, Value::String("gamma".into())).unwrap();
+        id
+    };
+
+    // Sync A → B so both peers know about the seed list.
+    b.apply_delta(&a.export_state()).unwrap();
+
+    // B inserts a new item at index 0 — this shifts A's "alpha"
+    // from position 0 to position 1 once the delta arrives on A.
+    {
+        let mut lb = b.open_movable_list(vec!["items".into()]).unwrap();
+        lb.insert(0, Value::String("zulu".into())).unwrap();
+    }
+
+    // Round-trip the shifting insert to A.
+    let a_vv = a.state_vector();
+    let delta_b_to_a = b.export_delta_since(&a_vv);
+    a.apply_delta(&delta_b_to_a).unwrap();
+
+    // A sees the shifted order: [zulu, alpha, beta, gamma].
+    {
+        let la = a.open_movable_list(vec!["items".into()]).unwrap();
+        assert_eq!(la.len(), 4);
+        assert_eq!(la.get(0), Some(Value::String("zulu".into())));
+        assert_eq!(la.get(1), Some(Value::String("alpha".into())));
+        assert_eq!(la.get(2), Some(Value::String("beta".into())));
+        assert_eq!(la.get(3), Some(Value::String("gamma".into())));
+    }
+
+    // The load-bearing assertion: `id_alpha` still resolves to
+    // "alpha", not to "zulu" — the native cursor followed the item
+    // across the remote insert.
+    {
+        let mut la = a.open_movable_list(vec!["items".into()]).unwrap();
+        la.delete(&id_alpha).unwrap();
+    }
+
+    // Sync A → B and check convergence: both peers see
+    // [zulu, beta, gamma].
+    let b_vv = b.state_vector();
+    let delta_a_to_b = a.export_delta_since(&b_vv);
+    b.apply_delta(&delta_a_to_b).unwrap();
+
+    for (name, doc) in [("a", a.as_mut()), ("b", b.as_mut())] {
+        let l = doc.open_movable_list(vec!["items".into()]).unwrap();
+        assert_eq!(l.len(), 3, "{name} should have 3 items after delete");
+        assert_eq!(l.get(0), Some(Value::String("zulu".into())), "{name}[0]");
+        assert_eq!(l.get(1), Some(Value::String("beta".into())), "{name}[1]");
+        assert_eq!(l.get(2), Some(Value::String("gamma".into())), "{name}[2]");
+    }
+}
+
 /// Tree with concurrent moves — one of the harder CRDT convergence
 /// scenarios, and Loro's headline strength. Both peers move the same
 /// child under different parents; the tree CRDT resolves.
