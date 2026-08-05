@@ -1,5 +1,7 @@
 # wasmos-crdt
 
+[![CI](https://github.com/tegmentum/wasmos-crdt/actions/workflows/ci.yml/badge.svg)](https://github.com/tegmentum/wasmos-crdt/actions/workflows/ci.yml)
+
 Portable CRDT capability for [wasmos]. A provider-neutral WIT interface
 (`wasmos:crdt@0.1.0`) with pluggable backends — Loro, Yjs (via `yrs`),
 Automerge, and hand-composed primitives from `rust-crdt` — registered as

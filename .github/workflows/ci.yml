@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  # Cancel superseded runs on the same ref, but let main and PR runs
+  # exist independently.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Not setting RUSTFLAGS=-Dwarnings globally — that would also deny
+  # warnings from transitive deps (Loro / yrs / …) whose upstream
+  # deprecations we do not control. The clippy step below promotes
+  # warnings to errors only for the workspace crates it lints.
+
+jobs:
+  test:
+    name: fmt + clippy + tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+
+      - name: cargo clippy (workspace, all targets)
+        # `-D warnings` on the clippy invocation itself catches any
+        # lints the workspace-pedantic settings surface.
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test (workspace)
+        run: cargo test --workspace --all-features
+
+      - name: cargo build --example shared_config
+        # The example is under a crate's examples/, so `cargo test`
+        # doesn't compile it. Build it explicitly so a broken example
+        # can't sneak past CI.
+        run: cargo build -p wasmos-crdt-registry --example shared_config
+
+  wit:
+    name: WIT validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install wasm-tools
+        # Prebuilt binary — much faster than `cargo install wasm-tools`.
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-tools
+
+      - name: wasm-tools component wit
+        run: wasm-tools component wit wit/wasmos-crdt.wit > /dev/null
