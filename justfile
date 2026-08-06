@@ -26,10 +26,17 @@ fmt:
 lint:
     cargo clippy --workspace --all-targets -- -D warnings
 
-# Regenerate JS bindings for @wasmos/protocol from wit/browser-ui.wit.
-# Emits consumer + implementer .mjs/.d.ts under packages/protocol/src/generated/,
-# then renames .d.ts → .d.mts so TypeScript's `bundler` resolution pairs the
-# declarations with their .mjs siblings.
+# Regenerate JS bindings for @wasmos/protocol from every world under
+# wit/. Emits consumer + implementer .mjs/.d.ts under
+# packages/protocol/src/generated/, then renames .d.ts → .d.mts so
+# TypeScript's `bundler` resolution pairs the declarations with their
+# .mjs siblings.
+#
+# Worlds regenerated together (not per-world recipes) so wit-parser's
+# anonymous-type numbering stays consistent across the whole
+# generated set — adding a new interface under wit/deps/ shifts the
+# anon-type IDs in every world's output, so generating them in one
+# pass keeps the diff local to the world that actually changed.
 gen-protocol:
     @test -x {{WIT_JS_BINDGEN}} || { \
         echo "error: wit-js-bindgen not built. Run 'cargo build --release' in ~/git/wit-js-bindgen." >&2; \
@@ -37,6 +44,9 @@ gen-protocol:
     }
     rm -rf packages/protocol/src/generated
     {{WIT_JS_BINDGEN}} wit --world browser-ui --role consumer,implementer \
+        --typed-client \
+        --out packages/protocol/src/generated
+    {{WIT_JS_BINDGEN}} wit --world auth --role consumer,implementer \
         --typed-client \
         --out packages/protocol/src/generated
     for f in packages/protocol/src/generated/*.d.ts; do \
