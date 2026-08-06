@@ -145,6 +145,37 @@ pub struct DocConfig {
     /// Persistent peer identity. When absent the provider mints one
     /// on first open (design §12.4).
     pub peer_id: Option<Vec<u8>>,
+    /// Caller's declared bootstrap posture (design §7.1). Advisory —
+    /// providers where root-container identity depends on op order
+    /// (Automerge today) warn when a peer opens a fresh document
+    /// with [`BootstrapMode::Join`]; providers whose root-container
+    /// identity is name-derived (Loro, yrs, crdts) accept the field
+    /// and ignore it. Defaults to [`BootstrapMode::Auto`] (no
+    /// advice, no warning) so existing callers see no behaviour
+    /// change.
+    pub bootstrap: BootstrapMode,
+}
+
+/// Caller's declared bootstrap posture. Mirrors the WIT
+/// `bootstrap-mode` enum. See [`DocConfig::bootstrap`] and design
+/// §7.1 for the concurrent-plant hazard this addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum BootstrapMode {
+    /// Default: no advice supplied. Providers behave exactly as they
+    /// did before the flag existed.
+    #[default]
+    Auto,
+    /// This peer is planting the initial document shape. No
+    /// concurrent-plant warning fires — the caller has committed to
+    /// being the seeder.
+    Seed,
+    /// This peer is joining an existing document and expects to sync
+    /// in before making local edits. Providers where concurrent-plant
+    /// creates real trouble (Automerge) warn when this posture is
+    /// combined with a fresh document.
+    Join,
 }
 
 // --- Framing ---------------------------------------------------------
@@ -273,6 +304,15 @@ mod tests {
         buf.extend_from_slice(&[0xFF, 0xFE]);
         let err = FramedDelta::decode(&buf).unwrap_err();
         assert!(matches!(err, CrdtError::InvalidDelta(_)));
+    }
+
+    #[test]
+    fn bootstrap_mode_default_is_auto() {
+        // `Auto` is the "no behaviour change" mode; `Default` on
+        // `DocConfig` must select it so callers upgrading through
+        // `..Default::default()` see no new warnings.
+        assert_eq!(BootstrapMode::default(), BootstrapMode::Auto);
+        assert_eq!(DocConfig::default().bootstrap, BootstrapMode::Auto);
     }
 
     #[test]

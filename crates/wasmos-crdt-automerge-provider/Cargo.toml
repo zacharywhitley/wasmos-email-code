@@ -17,6 +17,10 @@ automerge = "0.10"
 semver = { workspace = true }
 thiserror = { workspace = true }
 rand = "0.8"
+tracing = "0.1"
+
+[dev-dependencies]
+tracing-test = "0.2"
 
 [lints]
 workspace = true

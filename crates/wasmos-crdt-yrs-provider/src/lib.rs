@@ -111,6 +111,14 @@ impl CrdtProvider for YrsProvider {
     }
 
     fn open(&self, config: DocConfig) -> Result<Box<dyn CrdtDocument>, CrdtError> {
+        // `config.bootstrap` is accepted-and-ignored here: yrs's
+        // root-container identity is name-derived
+        // (`get_or_insert_map("nodes")` yields the same container on
+        // every peer), so the concurrent-plant hazard the flag
+        // addresses does not apply. See design §7.1 and the Automerge
+        // provider for the backend where the flag surfaces as a
+        // warning.
+
         if let Some(pinned) = &config.provider_id {
             if pinned != PROVIDER_ID {
                 return Err(CrdtError::ProviderMismatch {
@@ -339,7 +347,7 @@ impl CrdtDocument for YrsDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasmos_crdt_types::Value;
+    use wasmos_crdt_types::{BootstrapMode, Value};
 
     fn provider() -> YrsProvider {
         YrsProvider::new()
@@ -353,6 +361,10 @@ mod tests {
                 document_id: "d".into(),
                 provider_id: Some("yrs".into()),
                 peer_id: None,
+                // Bootstrap posture is a no-op on yrs (root name =
+                // identity); the open must still succeed with any
+                // variant set.
+                bootstrap: BootstrapMode::Seed,
             })
             .unwrap();
         assert_eq!(doc.document_id(), "d");
@@ -369,6 +381,7 @@ mod tests {
                 document_id: "d".into(),
                 provider_id: Some("loro".into()),
                 peer_id: None,
+                ..Default::default()
             })
             .err()
             .expect("expected error");

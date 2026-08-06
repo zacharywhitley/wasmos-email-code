@@ -23,6 +23,7 @@ fn open(provider: &CrdtsProvider, document_id: &str) -> Box<dyn CrdtDocument> {
             document_id: document_id.into(),
             provider_id: Some(PROVIDER_ID.into()),
             peer_id: None,
+            ..Default::default()
         })
         .expect("open fresh document")
 }

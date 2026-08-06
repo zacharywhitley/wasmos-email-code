@@ -276,11 +276,27 @@ concurrent-bootstrap divergence on Automerge (one side's container
 plus its early writes lose on merge) and just-works semantics on
 Loro/yrs.
 
-A follow-up could push this into the resolver: a
-`DocConfig::bootstrap: bool` flag that providers where the distinction
-matters (currently: Automerge) surface as a warning when the picked
-provider needs single-writer bootstrap and the caller has not
-committed to it. Not shipping in 0.1; noted for a future ADR.
+**Landed 2026-08-05** as `DocConfig::bootstrap: BootstrapMode` (see
+the change-log entry of the same date). Three variants:
+
+- `BootstrapMode::Auto` (default) — no advice supplied. Every
+  provider behaves exactly as it did before the flag existed;
+  existing callers upgrading through `..Default::default()` see no
+  new warnings.
+- `BootstrapMode::Seed` — this peer is planting the initial document
+  shape. Automerge logs a `tracing::debug!` acknowledging the intent;
+  Loro / yrs / crdts accept and ignore.
+- `BootstrapMode::Join` — this peer is joining an existing document
+  and expects to sync in before making local edits. Automerge logs a
+  `tracing::warn!` naming the concurrent-plant hazard; Loro / yrs /
+  crdts accept and ignore.
+
+The warning is advisory, not a hard error. Consumers who ignore it
+get Automerge's original behaviour; consumers who set `Seed` on
+exactly one peer avoid the concurrent-plant hazard. Enforcement is
+left to the caller because the "right" recovery differs by workload
+(retry after an `apply_delta`, block until sync, warn-and-continue,
+etc.).
 
 ## 8. Capability grammar (ADR-0012)
 
@@ -1081,3 +1097,32 @@ argues against the current call.
   pass plus the moves themselves), which is Loro's honest tree-diff
   shape, not a wasmos-crdt translation gap. README updated to list
   both examples under a shared "Try it" heading.
+- **2026-08-05 — `DocConfig::bootstrap` landed.** Closes the §7.1
+  deferred follow-up. New WIT enum `bootstrap-mode` with variants
+  `auto` / `seed` / `join` and a matching `bootstrap` field on
+  `doc-config`; mirrored in Rust as `BootstrapMode` on `DocConfig`
+  with `#[derive(Default)]` selecting `Auto` so existing callers
+  upgrading through `..Default::default()` see no behaviour change.
+  Provider posture: Automerge is the only backend where root-
+  container identity is op-order sensitive, so it logs a
+  `tracing::warn!` on `Join` against a fresh document (naming the
+  concurrent-plant hazard the design §7.1 note describes) and a
+  `tracing::debug!` on `Seed` acknowledging the seeder intent;
+  Loro / yrs / crdts accept the field, ignore it, and document at
+  the `open()` call site that their root-container identity is
+  name-derived. `tracing` added as a dep to the Automerge provider
+  only — the other three don't need to log anything. Five new
+  tests: `bootstrap_mode_default_is_auto` in
+  `wasmos-crdt-types` locks the `Default` selection;
+  `automerge_join_on_fresh_doc_logs_warning`,
+  `automerge_seed_is_silent_operation`, and
+  `automerge_auto_is_silent_operation` in the Automerge provider
+  cover the three postures via `tracing-test`'s `#[traced_test]`
+  attribute (installs a subscriber and gives us `logs_contain`);
+  the four provider `identity_and_pinning` unit tests each open
+  with `BootstrapMode::Seed` as a case, proving the field is
+  accepted without breaking the open path. The warning is advisory
+  — apply_delta from the seeder still recovers the correct shape as
+  long as it lands before the joining peer touches any root
+  container locally. §7.1 rewritten to move the "deferred" line
+  into a "landed" note documenting the three variants.

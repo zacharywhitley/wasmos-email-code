@@ -96,6 +96,13 @@ impl CrdtProvider for LoroProvider {
     }
 
     fn open(&self, config: DocConfig) -> Result<Box<dyn CrdtDocument>, CrdtError> {
+        // `config.bootstrap` is accepted-and-ignored here: Loro's
+        // root-container identity is name-derived (`get_map("nodes")`
+        // yields the same container-id on every peer), so the
+        // concurrent-plant hazard the flag addresses does not apply.
+        // See design §7.1 and the Automerge provider for the
+        // backend where the flag surfaces as a warning.
+
         // Enforce provider-pin: if the caller supplied a provider-id,
         // it must match this provider before we allocate anything.
         if let Some(pinned) = &config.provider_id {
@@ -343,7 +350,7 @@ impl CrdtDocument for LoroDocument {
 #[allow(clippy::err_expect)]
 mod tests {
     use super::*;
-    use wasmos_crdt_types::Value;
+    use wasmos_crdt_types::{BootstrapMode, Value};
 
     fn provider() -> LoroProvider {
         LoroProvider::new()
@@ -357,6 +364,10 @@ mod tests {
                 document_id: "d".into(),
                 provider_id: Some("loro".into()),
                 peer_id: None,
+                // Bootstrap posture is a no-op on Loro (root name =
+                // identity); the open must still succeed with any
+                // variant set.
+                bootstrap: BootstrapMode::Seed,
             })
             .unwrap();
         assert_eq!(doc.document_id(), "d");
@@ -372,6 +383,7 @@ mod tests {
                 document_id: "d".into(),
                 provider_id: Some("yrs".into()),
                 peer_id: None,
+                ..Default::default()
             })
             .err()
             .expect("expected error");
@@ -430,6 +442,7 @@ mod tests {
                 document_id: "d".into(),
                 provider_id: None,
                 peer_id: Some(raw_peer.to_vec()),
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(doc.peer_id(), &raw_peer[..]);
@@ -443,6 +456,7 @@ mod tests {
                 document_id: "d".into(),
                 provider_id: None,
                 peer_id: Some(vec![1, 2, 3]),
+                ..Default::default()
             })
             .err()
             .expect("expected error");

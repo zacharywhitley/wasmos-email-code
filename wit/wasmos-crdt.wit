@@ -98,6 +98,29 @@ interface types {
     /// the stamped value; a peer-id supplied here that disagrees
     /// with the stored one is a `provider-mismatch`.
     peer-id: option<list<u8>>,
+    /// Caller's declared bootstrap posture (design §7.1). Advisory —
+    /// providers where root-container identity depends on op order
+    /// (Automerge today) log a warning when a peer opens with
+    /// `join` on a fresh document; providers whose root-container
+    /// identity is name-derived (Loro, yrs, crdts) accept the field
+    /// and ignore it. Defaults to `auto` (no advice, no warning).
+    bootstrap: bootstrap-mode,
+  }
+
+  /// Caller's declared bootstrap posture. See `doc-config.bootstrap`.
+  enum bootstrap-mode {
+    /// Default: no advice supplied. Providers behave exactly as
+    /// they did before the flag existed.
+    auto,
+    /// This peer is planting the initial document shape. No
+    /// concurrent-plant warning fires — the caller has committed to
+    /// being the seeder.
+    seed,
+    /// This peer is joining an existing document and expects to
+    /// sync in before making local edits. Providers where
+    /// concurrent-plant creates real trouble (Automerge) warn when
+    /// this posture is combined with a fresh document.
+    join,
   }
 }
 

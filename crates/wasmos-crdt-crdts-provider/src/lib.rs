@@ -144,6 +144,12 @@ impl CrdtProvider for CrdtsProvider {
     }
 
     fn open(&self, config: DocConfig) -> Result<Box<dyn CrdtDocument>, CrdtError> {
+        // `config.bootstrap` is accepted-and-ignored here: rust-crdt's
+        // primitives (PNCounter, Orswot) are keyed by name at the
+        // provider surface — there is no "root container" to plant
+        // concurrently. See design §7.1 and the Automerge provider
+        // for the backend where the flag surfaces as a warning.
+
         // Provider-pin: reject cross-provider requests before we
         // allocate anything.
         if let Some(pinned) = &config.provider_id {
@@ -396,6 +402,7 @@ pub(crate) fn root_slot(path: &Path) -> Result<&str, CrdtError> {
 #[allow(clippy::err_expect)]
 mod tests {
     use super::*;
+    use wasmos_crdt_types::BootstrapMode;
 
     fn provider() -> CrdtsProvider {
         CrdtsProvider::new()
@@ -409,6 +416,10 @@ mod tests {
                 document_id: "d".into(),
                 provider_id: Some("crdts".into()),
                 peer_id: None,
+                // Bootstrap posture is a no-op on rust-crdt (state-
+                // based primitives keyed by name); the open must
+                // still succeed with any variant set.
+                bootstrap: BootstrapMode::Seed,
             })
             .unwrap();
         assert_eq!(doc.document_id(), "d");
@@ -424,6 +435,7 @@ mod tests {
                 document_id: "d".into(),
                 provider_id: Some("loro".into()),
                 peer_id: None,
+                ..Default::default()
             })
             .err()
             .expect("expected error");
@@ -482,6 +494,7 @@ mod tests {
                 document_id: "d".into(),
                 provider_id: None,
                 peer_id: Some(raw_peer.to_vec()),
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(doc.peer_id(), &raw_peer[..]);
@@ -495,6 +508,7 @@ mod tests {
                 document_id: "d".into(),
                 provider_id: None,
                 peer_id: Some(vec![1, 2, 3]),
+                ..Default::default()
             })
             .err()
             .expect("expected error");
