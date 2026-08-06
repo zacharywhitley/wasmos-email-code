@@ -488,39 +488,51 @@ argues against the current call.
    only shape that works uniformly across the three current adapters
    (Wasmtime, WAMR, JS host) without waiting on wasip3 streams.
    Revisit once `wasi:io/streams` stabilises across all three.
-   *Status 2026-08-05*: P1 (Loro), P2 (yrs), and P3 (Automerge) all
-   now deliver real events into this call — Loro via
-   `subscribe_root` on the `LoroDoc`, yrs via per-container
-   `MapRef`/`ArrayRef`/`TextRef::observe` handlers installed lazily
-   on `open_*`, Automerge via `AutoCommit::diff_incremental`
-   harvested per-mutation from the container adapters and on
-   `apply_delta`. yrs's observer keying is *path-based*
-   (`Vec<String>` + flavour), so a nested container at
-   `["outer", "inner"]` gets its own observer distinct from any
-   parent-path observer above it, and the emitted
-   `ChangeEvent.path` carries the full path from the document
-   root. Loro surfaces every root-container change; yrs surfaces
-   changes on containers the caller has opened (fine-grained
-   observer contract — a remote peer touching a never-opened
-   container does not surface until the caller opens it, at which
-   point subsequent events flow normally); Automerge — being
-   pull-based — surfaces every patch in the doc's `PatchLog`
+   *Status 2026-08-05*: all four providers now deliver real events
+   into this call. Loro via `subscribe_root` on the `LoroDoc`, yrs
+   via per-container `MapRef`/`ArrayRef`/`TextRef::observe`
+   handlers installed lazily on `open_*`, Automerge via
+   `AutoCommit::diff_incremental` harvested per-mutation from the
+   container adapters and on `apply_delta`, and crdts (rust-crdt)
+   via a **dual-path** shape — local mutations push directly from
+   the container adapters (`increment`/`decrement`/`add`/`remove` —
+   one-to-one intent-preserving translation), while remote
+   `apply_delta` reconstructs events by snapshotting each merged
+   primitive before/after and diffing the reads (`PNCounter::read`
+   BigInt totals; `Orswot::read().val` `HashSet<String>`).
+   Coarseness contract: crdts's state-based diff is coarser than
+   the callback-driven backends — a batch of remote counter
+   contributions from multiple peers surfaces as a single scalar
+   `CounterDelta` rather than one per peer or per op; consumers
+   wanting per-peer attribution should pick Loro / yrs / Automerge.
+   yrs's observer keying is *path-based* (`Vec<String>` + flavour),
+   so a nested container at `["outer", "inner"]` gets its own
+   observer distinct from any parent-path observer above it, and
+   the emitted `ChangeEvent.path` carries the full path from the
+   document root. Loro surfaces every root-container change; yrs
+   surfaces changes on containers the caller has opened
+   (fine-grained observer contract — a remote peer touching a
+   never-opened container does not surface until the caller opens
+   it, at which point subsequent events flow normally); Automerge —
+   being pull-based — surfaces every patch in the doc's `PatchLog`
    regardless of which containers have local handles, matching
-   Loro's coverage rather than yrs's fine-grained one. Text
-   splice units differ per backend (Loro: Unicode scalars; yrs:
-   UTF-8 bytes, per the doc's default `OffsetKind::Bytes`;
-   Automerge: Unicode code points, matching the default
-   `TextEncoding::UnicodeCodePoint`) — the WIT `text-splice-detail`
-   fields deliberately don't specify a unit so consumers reading
-   a provider-branded event stream stay honest about the
-   underlying backend. Tree diffs on the Loro side now surface as
-   the three flat variants `TreeCreateNode` / `TreeMoveNode` /
-   `TreeDeleteNode` (added 2026-08-05, see change-log entry);
-   yrs / Automerge / rust-crdt providers do not model a tree CRDT,
-   so the tree variants are Loro-only in practice today. The
-   Automerge translation also emits
-   [`ChangeKind::ContainerCreated`] events for planted map / list
-   / text / counter slots (the pull-based `PatchLog` surfaces
+   Loro's coverage rather than yrs's fine-grained one; crdts emits
+   only for the two primitive types it covers (Counter, Set), each
+   at a single-element `[name]` path (rust-crdt has no
+   nested-container model). Text splice units differ per backend
+   (Loro: Unicode scalars; yrs: UTF-8 bytes, per the doc's default
+   `OffsetKind::Bytes`; Automerge: Unicode code points, matching
+   the default `TextEncoding::UnicodeCodePoint`) — the WIT
+   `text-splice-detail` fields deliberately don't specify a unit
+   so consumers reading a provider-branded event stream stay honest
+   about the underlying backend. Tree diffs on the Loro side now
+   surface as the three flat variants `TreeCreateNode` /
+   `TreeMoveNode` / `TreeDeleteNode` (added 2026-08-05, see
+   change-log entry); yrs / Automerge / rust-crdt providers do not
+   model a tree CRDT, so the tree variants are Loro-only in
+   practice today. The Automerge translation also emits
+   [`ChangeKind::ContainerCreated`] events for planted map / list /
+   text / counter slots (the pull-based `PatchLog` surfaces
    `PutMap` / `PutSeq` with an object-or-Counter value, which
    maps cleanly to the wasmos variant) — Loro and yrs currently
    don't emit ContainerCreated at all; that inconsistency is
@@ -916,3 +928,47 @@ argues against the current call.
   framed delta, and `apply_delta`s it into the wasmos document to
   exercise the multi-hop path walker. §12.1 status line updated;
   §11 P3 stub caveat removed.
+- **2026-08-05 — crdts change events landed (state-based diff
+  shape).** `wasmos-crdt-crdts-provider::take_pending_changes`
+  now returns real events instead of the P4 empty-vec stub.
+  rust-crdt is state-based (`crdts::CvRDT::merge` is the entire
+  mutation surface for a remote update), so there is no per-op
+  observation callback to hook. The provider ships a *dual-path*
+  shape:
+  * **Path A (local mutations)** — the container adapters
+    (`CrdtsCounterAdapter`, `CrdtsSetAdapter`) push a
+    [`ChangeEvent`] directly into the document's
+    `Arc<Mutex<Vec<ChangeEvent>>>` pending buffer after each
+    `increment`/`decrement`/`add`/`remove` call. This is
+    intent-preserving one-to-one translation: the adapter knows
+    exactly which op was requested and emits the matching
+    `CounterDelta`/`SetAdd`/`SetDelete`. `decrement(n)` emits
+    `CounterDelta(-n)` with saturating negation for the
+    `n == i64::MAX` corner.
+  * **Path B (remote `apply_delta`)** — `apply_delta` snapshots
+    each named primitive's read view before merge, merges, then
+    diffs the two readings and emits reconstructed events.
+    Counter uses `PNCounter::read` (BigInt); if the total
+    changed, emit a single `CounterDelta(post - pre)` saturated
+    to `i64`. Set uses `Orswot::read().val` (`HashSet<String>`);
+    elements in `post \ pre` become `SetAdd`, elements in
+    `pre \ post` become `SetDelete`. Idempotent re-apply is
+    naturally quiet: `pre == post` on the second merge produces
+    no events.
+  Path B is coarser than the callback-driven backends: a batch
+  of remote counter contributions from multiple peers collapses
+  into a single scalar `CounterDelta` because the diff observes
+  the net effect on the local total, not the per-peer or per-op
+  breakdown. Consumers wanting per-peer attribution should pick
+  Loro / yrs / Automerge. Every crdts event carries a
+  single-element `[name]` path — rust-crdt has no
+  nested-container model (`root_slot` rejects `len != 1`
+  paths). Eight integration tests
+  (`local_counter_increment_surfaces_counter_delta`,
+  `local_counter_decrement_surfaces_negative_delta`,
+  `local_set_{add,remove}_surfaces_set_{add,delete}`,
+  `apply_delta_surfaces_counter_delta_diff`,
+  `apply_delta_surfaces_set_add_and_delete_from_diff`,
+  `idempotent_apply_delta_stays_quiet_on_second_apply`,
+  `second_drain_returns_empty`). §11 P4 stub caveat rewritten;
+  §12.1 status line now names all four delivering providers.
