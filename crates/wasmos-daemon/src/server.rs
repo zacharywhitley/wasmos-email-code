@@ -313,8 +313,18 @@ pub async fn serve(
     // paradox seed. The check runs regardless of the enforce_flag
     // because the seed path fires ahead of the index lock.
     let bootstrap_token_path = crate::paths::default_bootstrap_token_path();
+    // G4c — the mint dispatches CALL wasmos.capabilities.grant, which
+    // reaches capability-authority's provider; the provider emits a
+    // wasmos.capabilities.grant.create audit event via SecureLogSink,
+    // which WARNs on missing ambient AuditContext. Wrap here so the
+    // event carries a stable `bootstrap-mint` invocation-id (same
+    // shape G4b's per-request scope uses in procedures.rs::finalize).
     let bootstrap_grant_id =
-        mint_bootstrap_admin_grant(&system).map_err(|e| {
+        wasmos_audit::AuditContext::scope(
+            wasmos_audit::AuditContext::new("bootstrap-mint"),
+            || mint_bootstrap_admin_grant(&system),
+        )
+        .map_err(|e| {
             anyhow::anyhow!("failed to mint bootstrap admin grant: {e}")
         })?;
     write_bootstrap_token(&bootstrap_token_path, &bootstrap_grant_id)?;
