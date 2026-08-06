@@ -242,11 +242,30 @@ The framing is defined by this crate (not by any single provider) so
 the mismatch check is uniform across backends. The framing overhead
 is fixed and small (≤ 32 B) relative to real delta payloads.
 
-An explicit sub-cap `wasmos:crdt/interop@0.1.0` is reserved but
-**not** shipped in 0.1: a future implementation could translate
-between provider wire formats (Loro ↔ Automerge, at least in
-principle) but no backend supports this today, and modelling it
-prematurely constrains the mainline interface.
+An explicit sub-cap `wasmos:crdt/interop-ops@0.1.0` is defined and
+ships as a **value-level bridge** (landed 2026-08-06, see the §14
+change-log entry of the same date). The bridge reads every named
+root container from a source `CrdtDocument` and reconstructs the
+equivalent tree on a target `CrdtDocument` via the trait surface —
+Map / Array / Text / Counter / Set are covered for any
+(source, target) pair, including same-provider round-trips.
+
+**Wire-format translation is still out of scope.** Loro bytes still
+don't decode into a yrs document; a caller who wants that would need
+a wire-format translator no backend supports today, and modelling
+it prematurely would still constrain the mainline interface. What
+the value-level bridge deliberately does *not* preserve:
+
+- **Causal history.** The target starts fresh — no per-op
+  provenance, no vector clocks, no `state_vector` continuity across
+  the hop.
+- **Per-peer attribution.** A source `PNCounter<u64>` carrying
+  contributions from N peers arrives at the target as a single
+  `increment(total)` from the target's local peer.
+- **Tree / movable-list migration.** Both kinds are Loro-only on
+  either side today, so a value-level bridge has nothing to
+  translate; passing a `Tree` or `MovableList` root surfaces a
+  legible skip in the returned `BridgeReport` instead of an error.
 
 ### 7.1 Root-container identity
 
@@ -1200,3 +1219,50 @@ argues against the current call.
   `wit-bindgen` guest crate and a `wasm32-wasip2` toolchain, out of
   scope for 0.1. Non-scope: JS/WAMR bindings, guest-side
   wit-bindgen scaffold, `wasmos_capability::Provider` bridge.
+- **2026-08-06 — `wasmos:crdt/interop-ops@0.1.0` value-level bridge
+  landed.** Closes the §7 "reserved but not shipped" slot with the
+  honest 0.1 shape: a `wasmos-crdt-interop` crate whose
+  `ValueBridge` reads every named root container from a source
+  `CrdtDocument` and reconstructs the equivalent tree on a target
+  `CrdtDocument`, using only the trait surface. Any (source,
+  target) pair the trait covers is legal, including same-provider
+  round-trips (the design flags the more-efficient
+  `state_vector` / `export_state` / `apply_delta` path as a
+  should-prefer). Coverage: Map / Array / Text / Counter / Set,
+  which is every container kind implemented by more than one
+  backend. Tree and MovableList in the caller's roots list surface
+  as `BridgeSkip` entries in the returned `BridgeReport` — both are
+  Loro-only source *and* target, so cross-backend translation has
+  nothing to compare against. New WIT interface `interop-ops` with
+  `bridge-root` / `bridge-skip` / `bridge-report` records + a
+  `bridge(source, target, roots)` fn, exported from `crdt-provider`
+  and imported by `crdt-consumer-full`. New `SubCap::Interop`
+  variant on the provider trait — the resolver machinery now sees
+  interop as a first-class capability. Rust surface: `CrdtInterop`
+  trait, `ValueBridge` struct, `BridgeRoot` / `BridgeReport` /
+  `BridgeSkip` / `BridgeError` value types; deps limited to
+  `wasmos-crdt-types` + `wasmos-crdt-provider` + `thiserror` at
+  compile time — every backend provider crate is a **dev-dep only**
+  because bridging works over trait objects. Wire-format
+  translation stays out of scope; the framing mismatch remains the
+  honest error a caller sees when it tries to apply a Loro delta
+  to a yrs document. Ten tests: five unit
+  (`bridge_report_is_default_clean`, `total_bridged_sums_every_kind`,
+  `render_path_joins_components`, `render_path_with_key_brackets_key`,
+  `bridge_root_new_stores_fields`) + five integration
+  (`loro_to_yrs_bridges_map_and_text`,
+  `yrs_to_loro_bridges_counter_and_set`,
+  `automerge_to_crdts_bridges_counter_only`,
+  `bridge_skips_unsupported_kinds_and_reports`,
+  `bridge_within_same_provider_still_works`) covering all four
+  registered providers as source and as target. Explicit
+  `roots: &[BridgeRoot]` argument chosen over a trait-side
+  `list_roots(&self)` method because adding a listing API would
+  require every backend to expose an iteration primitive it doesn't
+  have today (Loro's arena walker, yrs's `Doc::root_refs`,
+  Automerge's `Automerge::keys` on ROOT, rust-crdt's separate
+  `DocState.counters` / `.sets` maps — four distinct shapes);
+  documented as a future revision candidate. §7 rewritten to move
+  the "reserved but not shipped" line into a "landed as a
+  value-level bridge; wire-format translation still out of scope"
+  note documenting the non-goals.

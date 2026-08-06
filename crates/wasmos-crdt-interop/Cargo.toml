@@ -1,0 +1,26 @@
+[package]
+name = "wasmos-crdt-interop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Value-level bridge for wasmos-crdt. Migrates one live document's container contents into another via the CrdtDocument trait surface — one-time snapshot, no wire-format translation. Closes the wasmos:crdt/interop@0.1.0 slot §7 reserved."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-crdt-types = { path = "../wasmos-crdt-types" }
+wasmos-crdt-provider = { path = "../wasmos-crdt-provider" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# Real backend providers used only for integration tests.
+wasmos-crdt-loro-provider = { path = "../wasmos-crdt-loro-provider" }
+wasmos-crdt-yrs-provider = { path = "../wasmos-crdt-yrs-provider" }
+wasmos-crdt-automerge-provider = { path = "../wasmos-crdt-automerge-provider" }
+wasmos-crdt-crdts-provider = { path = "../wasmos-crdt-crdts-provider" }
+
+[lints]
+workspace = true

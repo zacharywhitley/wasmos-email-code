@@ -56,6 +56,13 @@ pub enum SubCap {
     MovableList,
     /// Extension.
     Awareness,
+    /// Extension. Value-level cross-provider bridge — a one-time
+    /// snapshot migration of every named root container from one
+    /// document into another. See `wasmos-crdt-interop` for the
+    /// trait surface and design §7.1 (interop-ops) for the
+    /// deliberate non-goals (no wire-format translation, no causal
+    /// history, no per-peer attribution).
+    Interop,
 }
 
 impl SubCap {
@@ -73,6 +80,7 @@ impl SubCap {
             Self::Tree => "tree-ops",
             Self::MovableList => "movable-list-ops",
             Self::Awareness => "awareness-ops",
+            Self::Interop => "interop-ops",
         }
     }
 
@@ -88,7 +96,7 @@ impl SubCap {
     #[must_use]
     pub fn container_kind(self) -> Option<ContainerKind> {
         Some(match self {
-            Self::Doc | Self::Awareness => return None,
+            Self::Doc | Self::Awareness | Self::Interop => return None,
             Self::Map => ContainerKind::Map,
             Self::Array => ContainerKind::Array,
             Self::Text => ContainerKind::Text,
@@ -412,6 +420,12 @@ mod tests {
     fn non_container_sub_caps_return_none() {
         assert_eq!(SubCap::Doc.container_kind(), None);
         assert_eq!(SubCap::Awareness.container_kind(), None);
+        assert_eq!(SubCap::Interop.container_kind(), None);
+    }
+
+    #[test]
+    fn interop_qualified_name_is_stable() {
+        assert_eq!(SubCap::Interop.qualified(), "wasmos:crdt/interop-ops@0.1.0");
     }
 
     struct DocOnly;

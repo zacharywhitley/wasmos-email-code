@@ -341,6 +341,59 @@ interface awareness-ops {
   }
 }
 
+interface interop-ops {
+  use types.{crdt-error, container-kind, path};
+  use doc.{document};
+
+  /// A caller-supplied entry point into the source document. The 0.1
+  /// bridge has no listing API on the provider trait, so the caller
+  /// enumerates the roots it wants copied. See design §7.1
+  /// (interop-ops) for the rationale.
+  record bridge-root {
+    path: path,
+    kind: container-kind,
+  }
+
+  /// Per-root skip surfaced when a root could not be bridged. `path`
+  /// is the source-side path, rendered as a stable component string
+  /// (`"a/b/c"`). `reason` is a human-readable explanation.
+  record bridge-skip {
+    path: string,
+    reason: string,
+  }
+
+  /// Result of a bridge call. Counters are per-container-kind copy
+  /// tallies; `errors` collects the per-root skips.
+  record bridge-report {
+    maps: u32,
+    arrays: u32,
+    texts: u32,
+    counters: u32,
+    sets: u32,
+    errors: list<bridge-skip>,
+  }
+
+  /// Bridge one live document's content into another live document.
+  /// Both documents must be open on this instance. Neither is
+  /// modified except the target, which receives the source's
+  /// container-level state.
+  ///
+  /// This is a one-time snapshot migration — history, causal
+  /// ordering, and per-peer attribution do not survive the hop.
+  /// Documented shape at §7.1 of the design.
+  ///
+  /// The `roots` list names every root container the caller wants
+  /// bridged. Tree and movable-list roots surface as `bridge-skip`
+  /// entries in 0.1 rather than error out — the "translate between
+  /// backends" story does not apply when neither of those container
+  /// kinds has more than one implementing backend.
+  bridge: func(
+    source: borrow<document>,
+    target: borrow<document>,
+    roots: list<bridge-root>,
+  ) -> result<bridge-report, crdt-error>;
+}
+
 // --- Standard worlds -------------------------------------------------
 
 /// Baseline consumer world — every provider implements these.
@@ -366,6 +419,7 @@ world crdt-consumer-full {
   import tree-ops;
   import movable-list-ops;
   import awareness-ops;
+  import interop-ops;
 }
 
 /// Provider-side world — exports the interfaces a provider component
@@ -381,4 +435,5 @@ world crdt-provider {
   export tree-ops;
   export movable-list-ops;
   export awareness-ops;
+  export interop-ops;
 }
