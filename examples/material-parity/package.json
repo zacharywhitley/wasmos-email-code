@@ -1,0 +1,27 @@
+{
+  "name": "@wasmos-examples/material-parity",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Phase 2 Styling IR acceptance — cross-vendor visual parity for the Material adapter (D-007 Tier 2 / partial fit). Renders a <vela-button variant=\"primary\"> alongside a <md-filled-button>, both under the active Vela theme. Proves the token-alias-driven reach mechanism (the primary reach point for Material under Tier 2) delivers cross-vendor consistency where the parts surface can't.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@material/web": "^2.0.0",
+    "@vela/components-core": "workspace:*",
+    "@vela/material": "workspace:*",
+    "@vela/theme-dark": "workspace:*",
+    "@vela/theme-high-contrast": "workspace:*",
+    "@vela/theme-light": "workspace:*",
+    "@wasmos/styling": "workspace:*",
+    "@wasmos/styling-css": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

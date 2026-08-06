@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Vela / Material parity — third-party adapter (Tier 2)</title>
+        <style>
+            :root {
+                color-scheme: light dark;
+                font-family: system-ui, -apple-system, sans-serif;
+            }
+            body {
+                max-width: 48rem;
+                margin: 2rem auto;
+                padding: 0 1rem;
+                line-height: 1.5;
+            }
+            h1 {
+                margin: 0 0 0.25rem 0;
+            }
+            .lede {
+                color: gray;
+                margin: 0 0 1.5rem 0;
+            }
+            .tier-badge {
+                display: inline-block;
+                padding: 0.15rem 0.5rem;
+                border-radius: 4px;
+                background: rgba(128, 128, 128, 0.15);
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.8rem;
+            }
+            .pair {
+                display: grid;
+                grid-template-columns: max-content max-content;
+                gap: 1rem 1.5rem;
+                align-items: center;
+                padding: 1.25rem;
+                border: 1px solid rgba(128, 128, 128, 0.35);
+                border-radius: 0.5rem;
+                margin-bottom: 1.5rem;
+            }
+            .pair .label {
+                justify-self: end;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.85rem;
+                color: gray;
+            }
+            .divergence {
+                font-size: 0.85rem;
+                color: gray;
+                padding: 0.75rem 1rem;
+                background: rgba(128, 128, 128, 0.08);
+                border-left: 3px solid rgba(128, 128, 128, 0.4);
+                margin: 0 0 1.5rem 0;
+            }
+            .theme-picker {
+                margin-top: 1rem;
+                display: flex;
+                gap: 0.5rem;
+                align-items: center;
+                font-size: 0.9rem;
+            }
+            #status {
+                margin-top: 1rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                min-height: 1.2em;
+                color: gray;
+            }
+        </style>
+    </head>
+    <body>
+        <h1>Vela / Material parity</h1>
+        <p class="lede">
+            Two buttons, two vendors, one theme.
+            <code>&lt;vela-button&gt;</code> is a first-party
+            component; <code>&lt;md-filled-button&gt;</code> is a
+            third-party Material Web component. Both resolve their
+            visual layer through the active Vela theme via the
+            <code>@vela/material</code> adapter.
+        </p>
+        <p>
+            <span class="tier-badge">D-007 Tier 2 (partial fit)</span>
+            — Material Web's <code>::part()</code> surface doesn't
+            reach the button container, label, or icon; the adapter
+            reaches those atoms through Material's per-component
+            <code>--md-filled-button-*</code> custom properties
+            instead. See
+            <a href="https://github.com/material-components/material-web"
+                >material-web</a
+            >
+            + the adapter README for the tier evidence.
+        </p>
+
+        <div class="pair" data-testid="pair-primary">
+            <span class="label">&lt;vela-button variant="primary"&gt;</span>
+            <vela-button
+                variant="primary"
+                data-testid="vela-primary"
+            >Primary action</vela-button>
+
+            <span class="label">&lt;md-filled-button&gt;</span>
+            <md-filled-button data-testid="md-primary">
+                Primary action
+            </md-filled-button>
+        </div>
+
+        <div class="pair" data-testid="pair-secondary">
+            <span class="label">&lt;vela-button variant="secondary"&gt;</span>
+            <vela-button
+                variant="secondary"
+                data-testid="vela-secondary"
+            >Secondary</vela-button>
+
+            <span class="label">&lt;md-outlined-button&gt;</span>
+            <md-outlined-button data-testid="md-secondary">
+                Secondary
+            </md-outlined-button>
+        </div>
+
+        <div class="pair" data-testid="pair-quiet">
+            <span class="label">&lt;vela-button variant="quiet"&gt;</span>
+            <vela-button
+                variant="quiet"
+                data-testid="vela-quiet"
+            >Quiet</vela-button>
+
+            <span class="label">&lt;md-text-button&gt;</span>
+            <md-text-button data-testid="md-quiet">
+                Quiet
+            </md-text-button>
+        </div>
+
+        <div class="pair" data-testid="pair-destructive">
+            <span class="label">&lt;vela-button variant="destructive"&gt;</span>
+            <vela-button
+                variant="destructive"
+                data-testid="vela-destructive"
+            >Delete</vela-button>
+
+            <span
+                class="label"
+            >&lt;md-filled-button class="vela-material-destructive"&gt;</span>
+            <md-filled-button
+                class="vela-material-destructive"
+                data-testid="md-destructive"
+            >
+                Delete
+            </md-filled-button>
+        </div>
+
+        <p class="divergence">
+            <strong>Tier-2 divergence log.</strong> Where the two
+            surfaces don't line up under this adapter:
+            <br />- Material buttons ship a <code>state-layer</code>
+            hover treatment (thin translucent overlay) Vela doesn't
+            have a role for. Hover colours match; the overlay is
+            Material's own.
+            <br />- Material's ripple effect on click has no Vela
+            peer. Left unmapped.
+            <br />- Material's default pill shape
+            (<code>corner-full</code>) is overridden to Vela's
+            <code>radius.control</code> in the alias block so the
+            two vendors read as siblings; consumers who want the
+            pill shape unset that variable per-instance.
+            <br />- The button label typography still reads
+            slightly different because Material's default type
+            scale (<code>label-large</code>) has more letter-
+            spacing than Vela's body-m. Font family + size are
+            aligned; letter-spacing is left to Material.
+        </p>
+
+        <div class="theme-picker">
+            <label for="theme-select">Theme:</label>
+            <select id="theme-select" data-testid="theme-select">
+                <option value="light">light</option>
+                <option value="dark">dark</option>
+                <option value="high-contrast">high-contrast</option>
+            </select>
+        </div>
+
+        <p id="status" data-testid="status">booting…</p>
+
+        <script type="module" src="/src/main.mjs"></script>
+    </body>
+</html>

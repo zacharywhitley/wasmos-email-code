@@ -61,6 +61,7 @@ const CANCEL_TEST_DIR = resolve(HERE, "..", "..", "examples", "cancel-test");
 const FORM_RECOVERY_B_DIR = resolve(HERE, "..", "..", "examples", "form-recovery-b");
 const JSPI_SW_PROBE_DIR = resolve(HERE, "..", "..", "examples", "jspi-sw-probe");
 const SHOELACE_PARITY_DIR = resolve(HERE, "..", "..", "examples", "shoelace-parity");
+const MATERIAL_PARITY_DIR = resolve(HERE, "..", "..", "examples", "material-parity");
 
 export default defineConfig({
     testDir: HERE,
@@ -260,6 +261,25 @@ export default defineConfig({
             // this example took the next free port.)
             command: `pnpm --dir ${SHOELACE_PARITY_DIR} start`,
             url: "http://127.0.0.1:5196",
+            reuseExistingServer: !process.env["CI"],
+            timeout: 120_000,
+            stdout: "pipe",
+            stderr: "pipe",
+        },
+        {
+            // Phase 2+ Styling IR — @vela/material adapter parity
+            // (D-007 Tier 2 / partial fit). Renders vela-button
+            // pairs next to md-filled-button / md-outlined-button /
+            // md-text-button under the active Vela theme; the spec
+            // verifies both surfaces resolve the same
+            // --vela-color-accent AND that Material's per-component
+            // token (--md-filled-button-container-color) hops
+            // through the adapter's alias block to the Vela accent.
+            // A companion negative-coverage assertion documents
+            // that md-filled-button's parts surface exposes only
+            // decorative sub-components — the Tier-2 evidence.
+            command: `pnpm --dir ${MATERIAL_PARITY_DIR} start`,
+            url: "http://127.0.0.1:5197",
             reuseExistingServer: !process.env["CI"],
             timeout: 120_000,
             stdout: "pipe",
