@@ -96,10 +96,18 @@
                 gap: 0.5rem;
                 flex-wrap: wrap;
             }
-            button {
-                font: inherit;
-                padding: 0.4rem 1rem;
-                cursor: pointer;
+            /* Buttons are <vela-button> — every visual concern
+               (padding, colour, typography, focus ring) resolves
+               through the styling IR against the loaded theme.
+               No local button CSS. The theme picker below is a
+               plain <select> — pre-Vela, deliberately, to avoid
+               dogfooding a not-yet-shipped <vela-select>. */
+            .theme-picker {
+                margin-top: 0.5rem;
+                display: flex;
+                align-items: center;
+                gap: 0.5rem;
+                font-size: 0.85rem;
             }
             #status {
                 margin-top: 1rem;
@@ -159,15 +167,30 @@
         </div>
 
         <div class="controls">
-            <button id="btn-freeze" data-testid="btn-freeze">
-                Freeze &amp; close session
-            </button>
-            <button id="btn-restore" data-testid="btn-restore">
-                Restore latest envelope
-            </button>
-            <button id="btn-clear-storage" data-testid="btn-clear-storage">
-                Clear IndexedDB
-            </button>
+            <vela-button
+                id="btn-freeze"
+                data-testid="btn-freeze"
+                variant="primary"
+            >Freeze &amp; close session</vela-button>
+            <vela-button
+                id="btn-restore"
+                data-testid="btn-restore"
+                variant="secondary"
+            >Restore latest envelope</vela-button>
+            <vela-button
+                id="btn-clear-storage"
+                data-testid="btn-clear-storage"
+                variant="destructive"
+            >Clear IndexedDB</vela-button>
+        </div>
+
+        <div class="theme-picker">
+            <label for="theme-select">Theme:</label>
+            <select id="theme-select" data-testid="theme-select">
+                <option value="light">light</option>
+                <option value="dark">dark</option>
+                <option value="high-contrast">high-contrast</option>
+            </select>
         </div>
 
         <dl>

@@ -22,6 +22,22 @@
 import { init } from "@wasmos/sdk";
 import { DomPatcher } from "@wasmos/dom-patcher";
 import { startPump } from "@wasmos/elena";
+import { installCore } from "@vela/components-core";
+import { registerTheme, setTheme } from "@wasmos/styling";
+import { lightTheme } from "@vela/theme-light";
+import { darkTheme } from "@vela/theme-dark";
+import { highContrastTheme } from "@vela/theme-high-contrast";
+
+// Styling IR bootstrap. The Phase 1 acceptance test — this file —
+// installs @vela/components-core and applies the light theme against
+// the resolved bundle. Every button on this page is a <vela-button>
+// whose visual layer resolves through the IR (see docs/vela-styling-ir.md).
+// The dark / high-contrast themes are registered too so the theme
+// picker at the bottom of the page can swap them at runtime with
+// no unmounts.
+registerTheme(darkTheme);
+registerTheme(highContrastTheme);
+installCore({ theme: lightTheme });
 
 const RUNTIME_GUEST_URL = "/runtime-guest.wasm";
 const COMPONENT_URL = "/components/form-workspace.component.wasm";
@@ -180,6 +196,7 @@ async function boot() {
 
     wireFieldHandlers(sessionId);
     wireControls(sessionId);
+    wireThemePicker();
 
     setStatus("ready");
     document.documentElement.setAttribute("data-wasmos-ready", "");
@@ -386,6 +403,21 @@ function wireControls(sessionId) {
 
 function shortSessionId(id) {
     return id.length > 8 ? id.slice(0, 8) : id;
+}
+
+// ---- theme picker --------------------------------------------------
+
+function wireThemePicker() {
+    const sel = document.getElementById("theme-select");
+    if (!sel) return;
+    sel.addEventListener("change", () => {
+        const applied = setTheme(sel.value);
+        if (!applied) {
+            setStatus(`theme '${sel.value}' is not registered`);
+            return;
+        }
+        setStatus(`theme applied: ${sel.value}`);
+    });
 }
 
 boot().catch((err) => {
