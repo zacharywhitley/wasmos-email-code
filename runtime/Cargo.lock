@@ -1287,6 +1287,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-principal-resolver-spiffe"
+version = "0.1.0"
+dependencies = [
+ "const-oid",
+ "der",
+ "fc-manifest",
+ "fc-principal-resolver",
+ "fc-signature",
+ "p256",
+ "rcgen",
+ "sha2",
+ "thiserror 1.0.69",
+ "x509-cert",
+]
+
+[[package]]
 name = "fc-registry"
 version = "0.1.0"
 dependencies = [
