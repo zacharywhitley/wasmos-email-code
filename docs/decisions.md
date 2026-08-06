@@ -1112,3 +1112,56 @@ Concretely, five properties bind implementation:
 - **Declarative policy grammar remains a separate future decision.** D-015's follows-from noted this; D-016 also depends on it (the `require project.manage(project)` surface is what the runtime translates to `authorize()` calls). **Direction confirmed 2026-08-06: custom DSL that compiles to FortuneCookie grants** — not Cedar, not Rego. Reserved slot: D-017.
 - **Citadel integration is cross-repo.** Trust, issuance, revocation, and audit machinery live in Citadel; the specific WIT interfaces between Vela's authorization runtime and Citadel are a Citadel-side design + a Vela-side integration decision. Not shipped as part of D-016.
 - **FortuneCookie itself may need contributions.** The upstream repo is draft; Vela's Phase-2 landing may require specific WIT interfaces or verifier features FortuneCookie hasn't shipped yet. Coordinate upstream via issues / PRs, not by forking.
+
+---
+
+## D-018 — D3 as WasmOS's visual encoding layer over live data
+
+**Status:** accepted, 2026-08-06
+**Affects:** [vela-d3-integration.md](./vela-d3-integration.md), [vela-framework.md](./vela-framework.md), [vela-strategy.md](./vela-strategy.md), [vela-styling-ir.md](./vela-styling-ir.md), [vela-progressive-reactivity.md](./vela-progressive-reactivity.md)
+**Depends on:** [D-002](#d-002), [D-004](#d-004), [D-008](#d-008), [D-010](#d-010), [D-011](#d-011), [D-013](#d-013), [D-014](#d-014), [D-015](#d-015), [D-016](#d-016)
+
+### Decision
+
+Vela adopts D3 as the **visual encoding + interaction layer** over WasmOS-owned data, computation, persistence, synchronization, and capabilities. D3 is not treated as a charting library embedded in a JavaScript application — it is a programmable projection from data + state into browser-visible structure, and WasmOS owns everything beneath that projection. The full architectural outline lives at [vela-d3-integration.md](./vela-d3-integration.md); this decision binds implementation to its constraints.
+
+Concretely, six properties bind implementation:
+
+1. **The architectural split is fixed.** WasmOS owns: data, computation, persistence, synchronization, capabilities. D3 owns: visual encoding, interaction. Any Vela visualization component either respects that split or is not a Vela visualization component.
+2. **Data sources are WIT-declared.** A `dataset` interface (per outline idea #1) exposes `query` + `subscribe`; renderers consume tables + deltas without knowing whether the source is DuckDB, DBSP, Zenoh, a CRDT, a local file, or a remote WasmOS instance.
+3. **Selection is a first-class relation, not an ad-hoc JS object.** Per outline idea #9 (flagged as "the strongest conceptual idea" in the source material). Linked views become ordinary relational queries against the selection namespace; DBSP recomputes dependents. Custom event buses and application-state frameworks are not needed for cross-visualization sync.
+4. **Visualization components implement a portable ABI.** Per outline idea #6. A `visualization` WIT interface (`set-data` / `apply-delta` / `set-selection` / `resize`) lets the same visualization run in Vela / React / Vue / Svelte / WasmMachine / a VS Code panel / a native WebView / remotely.
+5. **Enter / update / exit are DBSP deltas.** Per outline idea #3. The correspondence between D3's `enter/update/exit/key/transition` and incremental dataflow's `positive-delta/paired-deltas/negative-delta/relational-identity/interpolation` is formalized, not accidental.
+6. **Expensive computation moves out of JavaScript.** Force simulations, geographic projections, large graph layouts, spatial indexing, clustering, contour generation, computational geometry — Wasm components (probably Rust); D3 handles DOM/SVG/Canvas presentation. The compute component can run locally, in a worker, in another WasmOS instance, or migrate under resource pressure.
+
+### Closed alternatives
+
+- **"D3 is just another JS dep; consumers pick their own charting."** Rejected. The value of Vela + D3 is the architectural split (WasmOS below, D3 above) — leaving that undocumented reproduces every JS dashboard framework's structural mistake of mixing data ownership with visual encoding. Vela's contribution IS the split; adopting D3 without the split adds nothing.
+- **"Replace D3 with a Wasm-native charting library."** Rejected. D3's expressive power is huge; the JS ecosystem around it is huge. A Wasm-native replacement would have to justify itself against 15 years of D3 idioms. Better to make D3 a first-class renderer in a portable visualization ABI and let consumers pick.
+- **"Ship a visualization DSL that generates D3 code."** Partially rejected: the visualization IR (outline idea #10) IS a DSL, but it's an *IR* — a portable intent representation, not a codegen target for D3 specifically. The CSS-backend / native-backend / terminal-backend pattern from D-011's Styling IR applies here too: D3 is one of several renderers.
+- **"Selection state stays as JS objects; relational-selection is over-engineering."** Rejected as the failure mode of every existing dashboard framework. Cross-view synchronization via custom event buses is a well-documented failure surface (stale-selection bugs, race conditions, half-linked views). The relational model composes with the rest of the WasmOS data machinery — same querying, same subscription, same authority scope.
+- **"Fold visualization into the Styling IR."** Rejected. The Styling IR (D-011) is about *how things look*; the visualization IR is about *what data-to-visual mapping applies*. They compose (chart palette roles live in the styling role catalog per D-011's "How to add a role" process) but the two IRs answer different questions.
+
+### Consequences
+
+- **Vela has a documented visualization tier ladder.** Ordinary D3 usage stays supported (no Vela involvement). Higher tiers (visualization component / linked selection / visualization IR / observability shell) opt in as the application demands. Documented in [vela-d3-integration.md §"Positioning against the rest of the Vela stack"](./vela-d3-integration.md#positioning-against-the-rest-of-the-vela-stack).
+- **The `dataset` and `visualization` WIT interfaces are new stable contracts.** Land them early (Phase-1 candidate: `visualization` first, `dataset` second) so downstream renderers + data sources can build against them.
+- **The Styling IR's role catalog gains chart-palette roles.** Categorical / sequential / diverging / axis-line / grid — added via D-011's "How to add a role" process. Not part of THIS decision's landing; a follow-up role catalog PR.
+- **[D-011](#d-011)'s multi-backend pattern applies.** D3 is one renderer of the visualization IR; canvas / SVG / WebGL / static PNG / terminal box-drawing are peer backends. Analogous to CSS / native / terminal / SSR / PDF for the Styling IR.
+- **[D-014](#d-014)'s tier ladder gains a visualization branch.** Ordinary D3 usage stays at the "no Vela involvement" tier; a single `vela.derive` on a chart's data source moves to the tier-1 progressive-reactivity level; a portable visualization component sits at the tier-3 "full Vela component" level. Consumers pick.
+- **[D-015](#d-015) authority applies uniformly.** Idea #5's bidirectional controls only expose commands the current principal has authority to invoke. The visualization renders the placement-move handle IFF the principal has `placement.move:instance-id`. No UI-level permission checks; the authority machinery decides at the same boundary as any other action.
+
+### Consequences for what's already built
+
+- No existing code changes as part of THIS decision. Land the `visualization` + `dataset` WIT interfaces + one reference `<vela-chart>` component in their own PRs.
+- The [vela-d3-integration.md](./vela-d3-integration.md) outline is the load-bearing spec for the split. Any implementation PR names D-018 and the specific idea # it implements in the PR body.
+- [Fieldbook](https://github.com/tegmentum/fieldbook) intersection documented in the outline (§"The Fieldbook connection") — notebooks + visualizations + selection compose into executable analytical documents. Not shipped as part of D-018; a separate cross-repo landing.
+
+### Follows-from
+
+- **Phase-1 delivery candidate: `visualization` WIT + `<vela-chart>` reference component.** The MVP is: `set-data` + `apply-delta` + `set-selection` + `resize` on the WIT side; a bar/line/scatter D3 renderer consuming a static table; a `selection` relation the renderer writes to on brush/click. Roadmap entry to add to PLAN.md alongside the Styling IR Phase-3 scope in §14.3.
+- **Phase-2 candidate: `dataset` WIT interface + DuckDB reference.** Moves query execution out of JavaScript per idea #2. Downstream: the visualization can subscribe to a live SQL query.
+- **Phase-3 candidate: DBSP delta subscription + visualization IR.** Formalizes the enter/update/exit correspondence per idea #3 and ships the declarative source/marks/interactions/style shape per idea #10.
+- **Phase-4 candidate: WasmOS observability shell.** The full "live projection of the operating system model" per idea #4. Consumes every previous tier plus WasmOS's introspection surface (not yet designed at the WasmOS side).
+- **Chart-palette roles are a D-011 process, not a D-018 sub-decision.** categorical / sequential / diverging / axis-line / chart-grid land via `docs/styling-ir/roles.md`'s "How to add a role" process — one role catalog PR referencing D-018's chart-palette requirement.
+- **The visualization IR is D-011-shaped, not policy-DSL-shaped.** D-017 is the reserved slot for the authorization DSL (D-016); the visualization IR is its own sibling decision when it ships, probably D-019 or later. Do not conflate.
