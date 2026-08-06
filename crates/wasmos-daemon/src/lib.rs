@@ -1,23 +1,40 @@
 //! Library surface for `wasmos-daemon`.
 //!
-//! Stage G1 (this crate as it stands) exposes:
+//! Modules:
 //!
-//!   - [`paths`] — XDG resolution for the socket / secret / revocation
-//!     files, preserved verbatim from the pre-refactor daemon so users
-//!     of the historical binary see the same defaults.
+//!   - [`paths`] — XDG resolution for the socket / bootstrap token
+//!     paths, preserved verbatim from the pre-refactor daemon so
+//!     users of the historical binary see the same defaults.
 //!   - [`server`] — the boot sequence (`wasmos_runtime::bootstrap::init`
-//!     followed by an axum HTTP server bound to a Unix socket) and the
-//!     handlers backing the health endpoint plus the G1 not-yet-
-//!     implemented 404 stub.
+//!     followed by an axum HTTP server bound to a Unix socket).
+//!   - [`procedures`] — POST /procedures/&lt;name&gt; → SqlService dispatch
+//!     (G2).
+//!   - [`auth`] — capability-authority-backed bearer-token auth (G3),
+//!     replacing the historical HMAC-bearer path.
+//!   - [`audit`] — audit-event emission via `wasmos-audit` +
+//!     secure-log (G4), replacing the historical custom chain.
+//!   - [`cli`] — `issue-token` / `revoke-token` subcommand transport
+//!     (G3), a handwritten HTTP client over `tokio::net::UnixStream`.
 //!
-//! Later stages fold in:
+//! ## What's DELIBERATELY absent
 //!
-//!   - G2 — a real procedure surface delegated to
-//!     `wasmos-component-manager`.
-//!   - G3 — capability-authority-backed token authentication (replacing
-//!     the historical HMAC-bearer path).
-//!   - G4 — audit-event emission via `wasmos-audit` + secure-log
-//!     (replacing the historical custom chain).
+//! **Named sessions + session TTL sweep** (G5, closed as no-op). The
+//! historical daemon grouped resources under long-lived named
+//! sessions and reaped idle sessions every 60s. The current
+//! architecture has no session concept — every HTTP request is
+//! authenticated per-grant and dispatches statelessly through
+//! SqlService. What the historical session-TTL protected against
+//! maps to two concerns handled elsewhere in the stack:
+//!
+//!   - **Grant TTL** — capability-authority sweeps expired grants.
+//!     Wired end-to-end with an audit sink via G4a; every
+//!     grant/revoke/sweep-expired mutation lands on the audit chain.
+//!   - **Instance idle reap** — component-manager tracks
+//!     `InstanceRecord::started_at_ns` but has no `last_used_ns`
+//!     and no idle-reap policy today. Loaded-then-forgotten
+//!     instances live until explicit `wasmos.components.stop`.
+//!     Real long-run leak concern, tracked as a component-manager
+//!     feature (not a daemon feature). See ADR-0010 §Rollout.
 
 pub mod audit;
 pub mod auth;
