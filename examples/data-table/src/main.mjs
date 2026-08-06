@@ -15,6 +15,23 @@
 import { init } from "@wasmos/sdk";
 import { DomPatcher } from "@wasmos/dom-patcher";
 import { startPump } from "@wasmos/elena";
+import { defineVelaTable, velaTableBundle } from "@vela/components-core";
+import { registerBundle, registerTheme, setTheme, applyBundle } from "@wasmos/styling";
+import { lightTheme } from "@vela/theme-light";
+import { darkTheme } from "@vela/theme-dark";
+import { highContrastTheme } from "@vela/theme-high-contrast";
+
+// Styling IR bootstrap. <vela-table> is registered but we don't
+// install the whole core (the demo has no vela-button etc.); just
+// the table's own bundle. Three themes are registered so the theme
+// picker at the top of the page can swap in place.
+defineVelaTable();
+registerTheme(lightTheme);
+registerTheme(darkTheme);
+registerTheme(highContrastTheme);
+registerBundle("vela-components-core-table", velaTableBundle);
+setTheme("light");
+applyBundle("vela-components-core-table");
 
 const RUNTIME_GUEST_URL = "/runtime-guest.wasm";
 const COMPONENT_URL = "/components/datatable.component.wasm";
@@ -32,6 +49,23 @@ const statusEl = el("status");
 const versionEl = el("version");
 const viewIdEl = el("view-id");
 const lastCmdEl = el("last-command");
+
+// Adopted-mode bind. The <vela-table> claims the datatable's mount
+// div as its themed presentation surface. DomPatcher still owns the
+// exact rootEl element and its subtree — the vela-table only wraps
+// and provides the theme-token CSS via a light-DOM stylesheet.
+const velaTableEl = document.querySelector('[data-testid="vela-table"]');
+velaTableEl.attach(rootEl);
+
+// Theme picker — swaps every registered bundle's host block, which
+// re-cascades through the vela-table's light-DOM adopted stylesheet.
+document.querySelector('[data-testid="theme-select"]')
+    .addEventListener("change", (ev) => {
+        const theme = ev.target.value;
+        setTheme(theme);
+        document.documentElement.setAttribute("data-vela-theme", theme);
+    });
+document.documentElement.setAttribute("data-vela-theme", "light");
 
 const setStatus = (t) => {
     statusEl.textContent = t;
