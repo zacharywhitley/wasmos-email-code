@@ -1,12 +1,32 @@
 # FC-0021 — Principal Scheme Registry
 
 - **Status:** Draft, pending real-user validation (see [spec/README.md § RFC status designations](README.md#rfc-status-designations))
-- **Version:** 0.5
+- **Version:** 0.6
 - **Depends on:** FC-0006 (Signature and Evidence Model), FC-0014 (WIT → Canonical CBOR Mapping), FC-0015 (Broker Registry — reference for the registry pattern)
 - **Enables:** Non-DID identity vocabularies without a further FC-0006 amendment.
 
 ## Change Log
 
+- **0.6** — Register `sigstore-oidc` as a reserved scheme name for
+  Fulcio-attested OIDC identities. Following the pattern set by
+  `spiffe` in v0.5, `sigstore-oidc` occupies a name in the registry
+  with a documented resolver contract but no shipped `fc-verify`
+  implementation; an embedder that needs identity binding on
+  Fulcio-signed envelopes ships the resolver under
+  `fc-principal-resolver-sigstore` following the
+  `fc-principal-resolver-pkcs11` template (see FC-0022). Adds
+  § Reserved scheme names entry for `sigstore-oidc`, extends
+  § Concrete examples with a resolver sketch, a
+  `[[principal_resolver]]` TOML block, and an `fc.signer` header
+  decode. The wire form is `type = "sigstore-oidc"` (kebab-cased per
+  the FC-0014 default — no DID-method colon exception applies), with
+  `value` shaped as `<issuer-url>#<subject>[?<claim>=<value>&...]`.
+  Motivating design note:
+  [spec/notes/sigstore-integration.md](notes/sigstore-integration.md)
+  §4.2 Option C / §5 Shape 2. Additive; no existing normative surface
+  changes, no wire bytes for the wave-1 schemes are affected, and
+  Shape-1 (`did:key` of the ephemeral pubkey) remains the default
+  spelling shipped by `fc-sign-sigstore`.
 - **0.5** — Cut the `SpiffeResolver` and `OpaqueResolver` stubs from
   the shipped default set. Both were placeholder implementations that
   returned an error for every call — `SpiffeResolver::resolve` always
@@ -325,6 +345,37 @@ embedder has real semantics to plug in.
   trust policy recognises but no generic resolver could decode. An
   embedder that ships an `opaque`-scheme resolver decides what
   "recognise" means for its deployment.
+- **`sigstore-oidc`.** Intended for Fulcio-attested OIDC identities
+  — the sigstore-integration Shape 2 spelling defined in
+  [spec/notes/sigstore-integration.md](notes/sigstore-integration.md)
+  §5. The scheme name is kebab-cased (`sigstore-oidc`) per the
+  FC-0014 §Variant default — the DID-method colon-preserving
+  exception in FC-0006 §Wire spelling of DID method case names does
+  not apply here because sigstore's own tooling never spells a
+  single-string canonical identity. The `value` half is a normalised
+  OIDC identity of the form
+  `<issuer-url>#<subject>[?<claim>=<value>[&<claim>=<value>]...]`,
+  where `<issuer-url>` is the OIDC issuer's HTTPS URL as it appears
+  in the ID token's `iss` claim, `<subject>` is the ID token's `sub`
+  claim verbatim, and the optional query string carries additional
+  workload claims the operator wants to constrain (see § Concrete
+  examples § Registering the `sigstore-oidc` resolver for the
+  GitHub-Actions example). The `#` separator is safe: OIDC issuers
+  are HTTPS URLs whose fragment component is empty by construction,
+  and no real-world identity provider emits a `sub` claim containing
+  `#`. Query keys sort bytewise ascending in the canonical form so
+  two operators computing the same principal produce byte-identical
+  wire values. An embedder that ships a `sigstore-oidc`-scheme
+  resolver walks the envelope's `x5chain` evidence (FC-0006
+  § Registered evidence labels, RFC 9360 label 33) against a
+  configured Fulcio-root anchor, parses the end-entity cert's
+  SubjectAlternativeName to recover the OIDC issuer + subject,
+  compares them (and any constrained workload claims) bytewise
+  against the parsed principal value, and returns the end-entity
+  SubjectPublicKeyInfo as the resolved key. Rekor inclusion-proof
+  verification is Stage 2 concern and remains outside the resolver's
+  contract — see the sigstore-integration note §4.3 for the paired
+  Stage-2 verifier component sketch.
 
 Registering a resolver against a reserved name follows the same
 [extension model](#extension-model) as any other scheme — the
@@ -460,6 +511,233 @@ scheme-specific `value` to a public key and trust metadata; any
 lookup failure projects onto `ResolveError::NotFound` (or another
 variant per the wave-22 error taxonomy), which the registry
 propagates to the verifier as a fail-closed diagnostic.
+
+### Registering the `sigstore-oidc` resolver
+
+The `sigstore-oidc` scheme (§ Reserved scheme names above) is a
+reserved name: the registry recognises it, but `fc-verify` ships no
+implementation. An embedder that needs identity binding on
+Fulcio-signed envelopes ships a resolver under
+`fc-principal-resolver-sigstore`, following the same shape
+`fc-principal-resolver-pkcs11` uses today (see FC-0022). The
+snippet below is a **reference sketch, not yet shipped**; it
+documents the intended shape so implementers of the follow-on crate
+have a target contract.
+
+**Wire form.** `type = "sigstore-oidc"`. `value =
+"<issuer-url>#<subject>[?<claim>=<value>&...]"`. Two examples:
+
+- Human OIDC identity:
+  `https://accounts.google.com#alice@example.com`
+- GitHub Actions workload identity, unconstrained:
+  `https://token.actions.githubusercontent.com#repo:tegmentum/fortunecookie:ref:refs/heads/main`
+- GitHub Actions workload identity, constrained to a specific
+  reusable-workflow reference:
+  `https://token.actions.githubusercontent.com#repo:tegmentum/fortunecookie:ref:refs/heads/main?job_workflow_ref=tegmentum/fortunecookie/.github/workflows/release.yml%40refs/heads/main`
+
+The query-string form encodes the operator's Stage-1 trust
+statement: "trust this OIDC subject, but only when the Fulcio cert
+also carries these workload-claim SAN entries." The resolver
+enforces bytewise-equal presence for every listed claim; an envelope
+whose cert omits any constrained claim fails as
+`ResolveError::NotFound`. Query keys sort bytewise ascending in the
+canonical form; percent-encoding follows RFC 3986 § 2.
+
+```rust
+use std::sync::Arc;
+use fc_principal_resolver::{
+    PrincipalResolver, ResolvedPrincipal, ResolveError, ResolveMetadata,
+};
+
+/// Reference sketch — not shipped in this RFC. See
+/// `spec/notes/sigstore-integration.md` §4.2 Option C for design
+/// context. The intended crate name is
+/// `fc-principal-resolver-sigstore`, following the
+/// `fc-principal-resolver-pkcs11` template.
+struct SigstoreOidcResolver {
+    /// Configured Fulcio-root trust anchors. Chain validation
+    /// terminates here; a chain that does not root to one of these
+    /// anchors surfaces as `ResolveError::NotFound`.
+    fulcio_roots: Vec<X509>,
+    /// Optional Rekor log roots. Not consulted at Stage 1; carried
+    /// so a Stage-2 verifier component (see the sigstore-integration
+    /// note §4.3) can share configuration with the resolver.
+    rekor_roots: Vec<X509>,
+    /// Allowlist of OIDC issuer URLs the resolver accepts.
+    /// Envelopes whose cert names an issuer outside this list fail
+    /// as `ResolveError::NotFound`; combined with the per-principal
+    /// issuer check this gives a two-layer allowlist (registry-wide
+    /// audience + per-signer identity).
+    trusted_issuers: Vec<String>,
+    /// Access to the envelope's `x5chain` evidence entry for the
+    /// signature currently under resolution. The exact plumbing
+    /// depends on how the follow-on crate integrates with
+    /// `fc_verify::VerifierBuilder`; the sketch treats it as an
+    /// abstract callback.
+    x5chain_fetch: Arc<dyn Fn() -> Result<Vec<Vec<u8>>, String> + Send + Sync>,
+}
+
+impl PrincipalResolver for SigstoreOidcResolver {
+    fn scheme(&self) -> &str {
+        "sigstore-oidc"
+    }
+
+    fn resolve(&self, value: &str) -> Result<ResolvedPrincipal, ResolveError> {
+        // 1. Parse `value` as `<issuer>#<subject>[?<claim>=...]`.
+        //    TODO(fc-principal-resolver-sigstore): full RFC-3986
+        //    fragment/query parsing with percent-decoding.
+        let expected = parse_sigstore_oidc_value(value)
+            .map_err(|e| ResolveError::MalformedKey(e.to_string()))?;
+
+        // 2. Walk the envelope's x5chain evidence (RFC 9360 label
+        //    33) — DER-decode, chain-validate against
+        //    `self.fulcio_roots`, extract the end-entity cert.
+        //    TODO: pkcs11-x509-style chain validation, honouring
+        //    NotBefore / NotAfter and any pinned SCT.
+        let chain = (self.x5chain_fetch)()
+            .map_err(|e| ResolveError::NetworkError(e))?;
+        let leaf = validate_fulcio_chain(&chain, &self.fulcio_roots)
+            .map_err(|e| ResolveError::NotFound(e.to_string()))?;
+
+        // 3. Parse the leaf cert's SubjectAlternativeName. Sigstore
+        //    encodes the OIDC issuer either as a URI SAN or as an
+        //    OtherName under OID 1.3.6.1.4.1.57264.1.* — the
+        //    resolver accepts both. Additional workload claims live
+        //    under the sigstore OtherName arc; see
+        //    https://github.com/sigstore/fulcio/blob/main/docs/oid-info.md
+        //    TODO: real DER walker.
+        let observed = extract_oidc_identity(&leaf)
+            .map_err(|e| ResolveError::MalformedKey(e.to_string()))?;
+
+        // 4. Compare observed identity + workload claims against the
+        //    parsed principal. Any divergence — issuer mismatch,
+        //    subject mismatch, constrained claim absent — is
+        //    `ResolveError::NotFound`. Also enforce the
+        //    registry-wide `trusted_issuers` allowlist.
+        if !self.trusted_issuers.iter().any(|iss| iss == &observed.issuer) {
+            return Err(ResolveError::NotFound(format!(
+                "issuer {} is not in the configured allowlist",
+                observed.issuer,
+            )));
+        }
+        if !observed.matches(&expected) {
+            return Err(ResolveError::NotFound(format!(
+                "Fulcio cert identity {observed} does not match principal {expected}",
+            )));
+        }
+
+        // 5. Return the end-entity SubjectPublicKeyInfo as the
+        //    resolved key. Fingerprint SHA-256 over the raw SPKI
+        //    bytes so audit paths get a stable id independent of
+        //    cert-chain reshuffles. NotBefore/NotAfter mirror the
+        //    Fulcio cert's validity window (typically ~10 minutes).
+        let (key, spki_bytes) = extract_public_key(&leaf)
+            .map_err(|e| ResolveError::MalformedKey(e.to_string()))?;
+        let (not_before, not_after) = cert_validity(&leaf);
+        Ok(ResolvedPrincipal {
+            principal: fc_manifest::Principal {
+                scheme: "sigstore-oidc".into(),
+                value: value.into(),
+            },
+            key,
+            metadata: ResolveMetadata {
+                source_scheme: "sigstore-oidc".into(),
+                fingerprint: Some(sha256(&spki_bytes)),
+                not_before: Some(not_before),
+                not_after: Some(not_after),
+                // A future ResolveMetadata revision could carry the
+                // walked cert chain for audit — see FC-0022
+                // ChainMetadata. Not on the struct today.
+            },
+        })
+    }
+}
+
+// registry.register(Arc::new(SigstoreOidcResolver::new(config)))?;
+```
+
+The concrete X.509 SAN walker, the sigstore OtherName-arc claim
+extractor, and the Rekor Stage-2 pairing are deliberately out of
+scope for this RFC; they belong in the follow-on
+`fc-principal-resolver-sigstore` crate's own reference material.
+
+**Deployer trust-config.** The wave-24 `fc-cli --trust-config`
+`[[principal_resolver]]` schema (see § CLI `[[principal_resolver]]`
+did-web transport (wave-25) for the base shape) accepts a
+`sigstore-oidc` resolver kind:
+
+```toml
+[[principal_resolver]]
+scheme = "sigstore-oidc"
+type   = "sigstore-oidc"
+
+# One or more PEM- or DER-encoded Fulcio root certificates. Chain
+# validation terminates here; envelopes whose x5chain does not root
+# to a configured anchor fail closed.
+fulcio_roots = ["/etc/fortunecookie/fulcio.public.pem"]
+
+# One or more Rekor log-root public keys. Not consulted at Stage 1;
+# carried so the paired Stage-2 verifier component can share
+# configuration.
+rekor_roots  = ["/etc/fortunecookie/rekor.public.pem"]
+
+# Allowlist of OIDC issuer URLs. Envelopes whose Fulcio cert names
+# an issuer outside this list fail as `ResolveError::NotFound`
+# (surfaced as fail-closed at Stage 1 per § Conformance).
+trusted_issuers = [
+    "https://token.actions.githubusercontent.com",
+    "https://accounts.google.com",
+]
+```
+
+The block registers exactly one resolver under the `sigstore-oidc`
+scheme; per-signer identity constraints live on the `fc.signer`
+principal value (§ Wire form above) rather than in the
+resolver-config file. This mirrors the pkcs11 pattern: the resolver
+config carries the trust anchors, and the `[[signer]]`
+`principal.value` carries the identity to bind.
+
+**Header decode.** A GitHub Actions workflow signing a FortuneCookie
+manifest writes the following `fc.signer` protected-header value:
+
+```
+Wire bytes (CBOR):
+  a2                                       # map(2)
+    64                                     # text(4)
+      74 79 70 65                          # "type"
+    6d                                     # text(13)
+      73 69 67 73 74 6f 72 65 2d 6f 69 64 63
+                                           # "sigstore-oidc"
+    65                                     # text(5)
+      76 61 6c 75 65                       # "value"
+    78 5f                                  # text(95)
+      "https://token.actions.githubusercontent.com"
+      "#repo:tegmentum/fortunecookie:ref:refs/heads/main"
+
+Post-resolution (SigstoreOidcResolver walked x5chain, matched cert
+SAN against the parsed principal value, returned the leaf SPKI):
+  ResolvedPrincipal {
+    principal: Principal {
+      scheme: "sigstore-oidc",
+      value:  "https://token.actions.githubusercontent.com\
+               #repo:tegmentum/fortunecookie:ref:refs/heads/main",
+    },
+    key: PublicKey::EcdsaP256(<end-entity SPKI bytes>),
+    metadata: ResolveMetadata {
+      source_scheme: "sigstore-oidc",
+      fingerprint:   Some(<sha256 of SPKI bytes>),
+      not_before:    Some(<Fulcio cert NotBefore>),
+      not_after:     Some(<Fulcio cert NotAfter>),
+    },
+  }
+```
+
+Stage 1 admission passes iff (a) the chain validates, (b) the
+observed OIDC issuer is on the resolver's `trusted_issuers`
+allowlist, and (c) the observed identity matches the principal
+value bytewise. Rekor inclusion-proof verification and the
+`fc.issued-at` / cert-validity cross-check remain Stage 2 concerns
+per the sigstore-integration note §4.3.
 
 ### Wiring into fc-verify
 
@@ -812,9 +1090,9 @@ A conforming runtime:
   resolver registered at start-up, or by compiling it in, at its
   option.
 - **MAY** support additional schemes via the registry, including
-  the reserved names `spiffe` and `opaque` (see § Reserved scheme
-  names). Registered schemes MUST NOT collide with the two default
-  spellings above.
+  the reserved names `spiffe`, `opaque`, and `sigstore-oidc` (see
+  § Reserved scheme names). Registered schemes MUST NOT collide
+  with the two default spellings above.
 - **SHALL** surface an `UnknownScheme` diagnostic and refuse
   verification when it receives an envelope naming a scheme for
   which no resolver is registered. Fail-closed: a runtime SHALL

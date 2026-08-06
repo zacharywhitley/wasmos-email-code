@@ -318,7 +318,14 @@ resolves the four default schemes above — plus any third-party
 schemes an embedder registers — to verification keys. FC-0006
 remains normative for how signatures reference principals on the
 wire; FC-0021 opens the set of principal schemes beyond the four
-enumerated here without amending FC-0006.
+enumerated here without amending FC-0006. As one concrete example
+of that extension surface, FC-0021 § Reserved scheme names
+registers `sigstore-oidc` for Fulcio-attested OIDC identities (wire
+form `type = "sigstore-oidc"`, `value =
+"<issuer-url>#<subject>[?<claim>=<value>&...]"`) without adding a
+fifth entry to the list above; the four historical schemes remain
+first-class here, and `sigstore-oidc` joins them via the FC-0021
+open registry.
 
 The signer principal is **not** authoritative on its own — the runtime's
 trust configuration determines whether that principal is trusted. Two
