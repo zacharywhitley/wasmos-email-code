@@ -182,6 +182,39 @@ build-continuity-restore-wasm:
 example-continuity-browser: build-continuity-restore-wasm
     cd examples/continuity-browser && pnpm start
 
+# Build the form-recovery Path B componentised guest in the sibling
+# wasm-continuity checkout. Same shape as build-continuity-restore-wasm
+# — shells out to the sibling repo — but this is Path B (runtime-guest
+# lane) rather than Path A (wasm-bindgen shim). Requires `cargo
+# component` (installed via `cargo install cargo-component`).
+#
+# The `cd` into the crate directory is deliberate — that crate ships a
+# local `.cargo/config.toml` that pins the target to
+# `wasm32-unknown-unknown` and sets `getrandom_backend="custom"`.
+# Invoking via `-p` from the wasm-continuity workspace root would miss
+# both, so the componentised output lands under `wasm32-wasip1` with
+# unresolved wasm-bindgen imports the runtime-guest cannot bind.
+build-form-recovery:
+    @test -d {{WASM_CONTINUITY_DIR}} || { \
+        echo "error: WASM_CONTINUITY_DIR={{WASM_CONTINUITY_DIR}} does not exist." >&2; \
+        echo "Clone https://github.com/wasmos/wasm-continuity or set WASM_CONTINUITY_DIR." >&2; \
+        exit 1; \
+    }
+    @command -v cargo-component >/dev/null 2>&1 || { \
+        echo "error: cargo-component not on PATH; install via 'cargo install cargo-component'." >&2; \
+        exit 1; \
+    }
+    cd {{WASM_CONTINUITY_DIR}}/crates/wasm-continuity-example-form-recovery && \
+        cargo component build --release
+
+# One-command spin-up for the Path B form-recovery demo (runtime-guest
+# lane, D-010): builds the form-recovery component in the sibling
+# wasm-continuity checkout, then launches the Vite dev server on
+# http://127.0.0.1:5194. Path A (wasm-bindgen lane, ladder step 3+4)
+# is served by `example-continuity-browser` on 5185.
+example-form-recovery-b: build-form-recovery
+    cd examples/form-recovery-b && pnpm start
+
 # Build the task-list guest wasm component. Same recipe shape as
 # build-counter — cargo build for wasm32-unknown-unknown + wasm-tools
 # component new to wrap the core module.
@@ -262,7 +295,7 @@ example-form-workspace: build-form-workspace
 # artifacts so each spec's dev server has what it needs to serve.
 # First run needs `pnpm --dir tests/browser exec playwright install
 # chromium` once.
-test-browser: build-counter build-terminal build-datatable build-continuity-restore-wasm build-task-list build-ssr-cli build-form-workspace build-cancel-test
+test-browser: build-counter build-terminal build-datatable build-continuity-restore-wasm build-task-list build-ssr-cli build-form-workspace build-cancel-test build-form-recovery
     cd tests/browser && pnpm test
 
 # Enforce D-007's "adapter packages document their fit tier" clause.
