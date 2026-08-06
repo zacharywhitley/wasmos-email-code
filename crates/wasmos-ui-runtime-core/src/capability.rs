@@ -1,16 +1,18 @@
 //! Mount-time capability check.
 //!
-//! Phase 3 enrichment lands in two steps: this commit grows the
-//! [`CapabilityGrant`] so audience, expiry, and per-projection scope
-//! ride alongside the display id, and switches the [`DenialReason`]
-//! surface to a structured enum so audit sinks and the SDK can
-//! pattern-match without parsing strings. A follow-up commit
-//! introduces a realistic checker (`ParameterSchemaChecker`) that
-//! actually refuses along those axes; the runtime's own enforcement
-//! of the grant fields lands in a third commit. `AllowAll` stays
-//! trivially permissive throughout the enrichment.
+//! Phase 3 lands here: the checker inspects component identity, mount
+//! parameters, and the continuation descriptor and produces an enriched
+//! [`CapabilityGrant`] carrying audience, expiry, and per-projection
+//! scope. The runtime layer honours those fields at mount and at every
+//! subsequent command dispatch (`crates/wasmos-ui-runtime/src/session.rs`).
 //!
-//! See D-013 in `docs/decisions.md` for the mount-time check contract.
+//! `AllowAll` still ships as the default and stays trivially permissive
+//! — every existing example and every browser test opts into the
+//! default, so the enrichment is additive.
+//!
+//! See D-013 in `docs/decisions.md` for the mount-time check contract
+//! and the follows-from relationship with D-006's instance-name
+//! authority.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -158,9 +160,22 @@ impl CapabilityGrant {
 /// projection name, mount parameters, continuation descriptor,
 /// instance-name — and produces a [`CapabilityGrant`] on success or a
 /// structured [`DenialReason`] on refusal. The runtime enforces the
-/// grant's fields on top of the checker's decision (see D-013): the
-/// checker mints a grant and walks away; the runtime is the sole
-/// authority that re-inspects the grant on every authorised operation.
+/// grant's fields on top of the checker's decision:
+///
+/// - **Projection scope** — after `check_mount` returns, the runtime
+///   verifies `grant.allows_projection(&req.projection)`. A checker
+///   that scopes a grant to `["counter"]` will find a `terminal` mount
+///   refused with `DenialReason::ProjectionOutOfScope` even though the
+///   checker itself didn't say so.
+/// - **Expiry** — the runtime verifies `!grant.is_expired()` at mount
+///   and at every subsequent command dispatch. A checker that grants a
+///   30-second window finds the session's commands rejected with
+///   `code = "authority-expired"` once the window closes, without a
+///   revocation channel between the checker and the session actor.
+///
+/// This split lets a Phase-3 checker mint a grant and hand it off; the
+/// runtime is the one authority that re-inspects the grant on every
+/// authorised operation. See D-013.
 pub trait CapabilityChecker: Send + Sync {
     fn check_mount(&self, req: &MountRequest) -> Result<CapabilityGrant, DenialReason>;
 }
@@ -179,6 +194,174 @@ impl CapabilityChecker for AllowAll {
             "allow-all:{}:{}",
             req.component, req.projection
         )))
+    }
+}
+
+/// A realistic sample checker.
+///
+/// Given a set of allowed parameter keys and an optional per-key
+/// validator, the checker accepts mounts whose parameters are all
+/// known and pass their validator; otherwise it refuses with
+/// `DenialReason::UnknownParameter` or
+/// `DenialReason::InvalidParameterValue`. It also gates continuation
+/// descriptors — if a caller-supplied `continuation` doesn't match any
+/// entry in `allowed_continuations`, the checker refuses with
+/// `DenialReason::ContinuationVerificationFailed`.
+///
+/// The projection allow-list on the grant is passed through unchanged:
+/// the runtime enforces it on top per the trait doc-comment.
+///
+/// Not intended as the production policy — a real Phase-3 checker
+/// inspects a signed auth token, a component-identity envelope, and
+/// (once Phase 4 lands) a wasmos-continuity descriptor. This is the
+/// smallest realistic checker that exercises every denial path so
+/// downstream code and tests have a something-that-actually-refuses to
+/// point at.
+pub struct ParameterSchemaChecker {
+    /// Allowed parameter names. Unknown keys refuse with
+    /// `DenialReason::UnknownParameter`.
+    allowed_parameters: Vec<Arc<str>>,
+    /// Continuation descriptors the checker accepts verbatim. Empty
+    /// means "reject every continuation". `None`-continuation (fresh
+    /// mount) is always allowed regardless of this list.
+    allowed_continuations: Vec<Arc<str>>,
+    /// Projection allow-list stamped onto every grant this checker
+    /// produces. Empty means "all projections" per
+    /// [`CapabilityGrant::allows_projection`].
+    projection_scope: Vec<Arc<str>>,
+    /// Grant's audience — stamped onto every issued grant.
+    audience: Arc<str>,
+    /// Grant's expiry — stamped onto every issued grant. `None` means
+    /// grants never expire.
+    expires_at: Option<Instant>,
+    /// Optional per-key validator. Called after the key is known to
+    /// be in `allowed_parameters`. Returns `Err(reason)` to reject the
+    /// value with `DenialReason::InvalidParameterValue`.
+    #[allow(clippy::type_complexity)]
+    validator: Option<Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>>,
+}
+
+impl ParameterSchemaChecker {
+    /// Start a fresh checker. Defaults: no allowed parameters (so any
+    /// non-empty parameter list is refused), no allowed continuations,
+    /// empty projection scope (all allowed), anonymous audience, no
+    /// expiry. Chain the builders below to configure.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            allowed_parameters: Vec::new(),
+            allowed_continuations: Vec::new(),
+            projection_scope: Vec::new(),
+            audience: Arc::from("anonymous"),
+            expires_at: None,
+            validator: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_allowed_parameters<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<Arc<str>>,
+    {
+        self.allowed_parameters = names.into_iter().map(Into::into).collect();
+        self
+    }
+
+    #[must_use]
+    pub fn with_allowed_continuations<I, S>(mut self, descriptors: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<Arc<str>>,
+    {
+        self.allowed_continuations = descriptors.into_iter().map(Into::into).collect();
+        self
+    }
+
+    #[must_use]
+    pub fn with_projection_scope<I, S>(mut self, projections: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<Arc<str>>,
+    {
+        self.projection_scope = projections.into_iter().map(Into::into).collect();
+        self
+    }
+
+    #[must_use]
+    pub fn with_audience(mut self, audience: impl Into<Arc<str>>) -> Self {
+        self.audience = audience.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_expiry(mut self, at: Instant) -> Self {
+        self.expires_at = Some(at);
+        self
+    }
+
+    #[must_use]
+    pub fn with_validator<F>(mut self, validator: F) -> Self
+    where
+        F: Fn(&str, &str) -> Result<(), String> + Send + Sync + 'static,
+    {
+        self.validator = Some(Arc::new(validator));
+        self
+    }
+}
+
+impl Default for ParameterSchemaChecker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CapabilityChecker for ParameterSchemaChecker {
+    fn check_mount(&self, req: &MountRequest) -> Result<CapabilityGrant, DenialReason> {
+        // Parameter-key schema check.
+        for p in &req.parameters {
+            let known = self
+                .allowed_parameters
+                .iter()
+                .any(|k| k.as_ref() == p.name.as_str());
+            if !known {
+                return Err(DenialReason::UnknownParameter {
+                    name: p.name.clone(),
+                });
+            }
+            if let Some(v) = &self.validator {
+                if let Err(reason) = v(&p.name, &p.value) {
+                    return Err(DenialReason::InvalidParameterValue {
+                        name: p.name.clone(),
+                        reason,
+                    });
+                }
+            }
+        }
+
+        // Continuation-descriptor gate.
+        if let Some(desc) = req.continuation.as_deref() {
+            let known = self
+                .allowed_continuations
+                .iter()
+                .any(|d| d.as_ref() == desc);
+            if !known {
+                return Err(DenialReason::ContinuationVerificationFailed {
+                    reason: format!("descriptor {desc:?} not in allow-list"),
+                });
+            }
+        }
+
+        let mut grant = CapabilityGrant::new(format!(
+            "schema:{}:{}",
+            req.component, req.projection
+        ))
+        .with_audience(self.audience.clone())
+        .with_projection_scope(self.projection_scope.iter().cloned());
+        if let Some(exp) = self.expires_at {
+            grant = grant.with_expiry(exp);
+        }
+        Ok(grant)
     }
 }
 

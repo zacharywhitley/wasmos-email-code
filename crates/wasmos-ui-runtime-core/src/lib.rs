@@ -81,7 +81,9 @@ mod error;
 mod host_state;
 mod resolver;
 
-pub use capability::{AllowAll, CapabilityChecker, CapabilityGrant, SharedChecker};
+pub use capability::{
+    AllowAll, CapabilityChecker, CapabilityGrant, ParameterSchemaChecker, SharedChecker,
+};
 pub use component_cache::ComponentCache;
 pub use engine::{EngineBuilder, LinkerBuilder};
 pub use error::{BuildError, DenialReason, ResolveError, RuntimeError, ShutdownError};
