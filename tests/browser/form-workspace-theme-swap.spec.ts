@@ -51,17 +51,30 @@ test.describe("form-workspace — runtime theme swap", () => {
     await nameField.fill("Theme-Swap Tester");
     await expect(nameField).toHaveValue("Theme-Swap Tester");
 
-    // Give every <vela-button> element a marker attribute we can
-    // check after the swap. If the element gets recreated (remount)
-    // the marker is gone.
+    // Give the three control-panel <vela-button>s a marker
+    // attribute we can check after the swap. If any element gets
+    // recreated (remount) the marker is gone. We scope the marker
+    // to the three control buttons because Phase 2 added extra
+    // vela-buttons inside the confirm-clear dialog's footer — the
+    // dialog's buttons aren't part of this spec's remount check.
     await page.evaluate(() => {
-      for (const el of document.querySelectorAll("vela-button")) {
-        el.setAttribute("data-preswap-marker", "1");
+      for (const testid of ["btn-freeze", "btn-restore", "btn-clear-storage"]) {
+        const el = document.querySelector(`[data-testid="${testid}"]`);
+        if (el) el.setAttribute("data-preswap-marker", "1");
       }
     });
 
-    // Swap to dark.
-    await themeSelect.selectOption("dark");
+    // Swap to dark. The theme picker was migrated to
+    // <vela-select> in Phase 2 — Playwright's `selectOption`
+    // helper only sees native <select> elements, so we drive the
+    // internal <select> (inside the shadow root) directly and
+    // let the component re-dispatch the change event on the host.
+    await themeSelect.evaluate((el, val) => {
+      const inner = el.shadowRoot?.querySelector('[part="field"]');
+      if (!inner) throw new Error("no internal <select> in vela-select");
+      inner.value = val;
+      inner.dispatchEvent(new Event("change", { bubbles: true }));
+    }, "dark");
     // Give the browser a tick to re-cascade.
     // The CSS backend emits transition: background 120ms — wait
     // longer than the transition so the sampled colour is settled,
@@ -90,8 +103,14 @@ test.describe("form-workspace — runtime theme swap", () => {
     );
     expect(markerCountAfterDark).toBe(3);
 
-    // Swap to high-contrast.
-    await themeSelect.selectOption("high-contrast");
+    // Swap to high-contrast. Same shadow-root pierce as the dark
+    // swap above — vela-select re-dispatches on the host.
+    await themeSelect.evaluate((el, val) => {
+      const inner = el.shadowRoot?.querySelector('[part="field"]');
+      if (!inner) throw new Error("no internal <select> in vela-select");
+      inner.value = val;
+      inner.dispatchEvent(new Event("change", { bubbles: true }));
+    }, "high-contrast");
     // The CSS backend emits transition: background 120ms — wait
     // longer than the transition so the sampled colour is settled,
     // not mid-interpolation.

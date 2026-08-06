@@ -156,6 +156,7 @@ let currentPumpAbort = null;
 let currentVersion = 0;
 
 async function boot() {
+    const bootStartedAt = Date.now();
     const sessionId = bootstrapSessionId();
     sessionIdEl.textContent = shortSessionId(sessionId);
 
@@ -197,6 +198,8 @@ async function boot() {
     wireFieldHandlers(sessionId);
     wireControls(sessionId);
     wireThemePicker();
+    wireConfirmClear(sessionId);
+    stampShowcaseTable(bootStartedAt, Date.now());
 
     setStatus("ready");
     document.documentElement.setAttribute("data-wasmos-ready", "");
@@ -408,6 +411,11 @@ function shortSessionId(id) {
 // ---- theme picker --------------------------------------------------
 
 function wireThemePicker() {
+    // The theme picker is now a <vela-select>. The custom element
+    // re-dispatches native `change` events on the host so this
+    // listener works identically to the pre-Vela version — the
+    // element handles slotting the light-DOM <option>s into its
+    // internal <select>.
     const sel = document.getElementById("theme-select");
     if (!sel) return;
     sel.addEventListener("change", () => {
@@ -418,6 +426,108 @@ function wireThemePicker() {
         }
         setStatus(`theme applied: ${sel.value}`);
     });
+}
+
+// ---- Phase 2 showcase — confirm-clear dialog wiring ---------------
+//
+// The Phase 2 showcase adds a <vela-checkbox> that toggles a
+// <vela-dialog> confirmation flow around the Clear IndexedDB
+// button. When the checkbox is checked, clicking Clear IndexedDB
+// opens the dialog; Confirm inside the dialog performs the actual
+// clear. This exercises vela-checkbox + vela-dialog + vela-button
+// together and is asserted by the Playwright specs.
+function wireConfirmClear(sessionId) {
+    const dialog = document.getElementById("confirm-clear");
+    const cancel = document.getElementById("confirm-clear-cancel");
+    const confirm = document.getElementById("confirm-clear-confirm");
+    const gate = document.getElementById("showcase-checkbox");
+    if (!dialog || !cancel || !confirm || !gate) return;
+
+    async function doClear() {
+        try {
+            await clearEnvelope(sessionId);
+        } catch (err) {
+            setStatus(
+                `clear: IndexedDB delete failed: ${err && err.message ? err.message : String(err)}`,
+            );
+            return;
+        }
+        await refreshEnvelopeDbLabel(sessionId);
+        setStatus("cleared envelope for this session id");
+    }
+
+    // Intercept clicks on Clear IndexedDB in capture phase so the
+    // existing direct-clear handler (registered in wireControls)
+    // doesn't run when the confirmation gate is on. We add this
+    // listener AFTER wireControls so the capture-phase interception
+    // still wins.
+    btnClearStorage.addEventListener(
+        "click",
+        (ev) => {
+            if (!gate.hasAttribute("checked")) return; // fall-through
+            ev.stopImmediatePropagation();
+            ev.preventDefault();
+            dialog.open();
+        },
+        { capture: true },
+    );
+
+    cancel.addEventListener("click", () => dialog.close());
+    confirm.addEventListener("click", async () => {
+        dialog.close();
+        await doClear();
+    });
+}
+
+// ---- Phase 2 showcase — timestamps into the vela-table ----------
+//
+// Rows are BUILT programmatically because the HTML parser strips
+// <tr>/<td> that appear outside a <table> ancestor. Using
+// createElement avoids that behaviour — the browser accepts the
+// elements as-is and the slots inside <vela-table>'s shadow root
+// project them into the internal <thead>/<tbody> at render time.
+function stampShowcaseTable(bootTs, readyTs) {
+    const table = document.querySelector('[data-testid="showcase-table"]');
+    if (!table) return;
+    // Idempotent — clear any previous rows on re-invocation.
+    while (table.firstChild) table.removeChild(table.firstChild);
+
+    const header = document.createElement("tr");
+    header.setAttribute("slot", "header");
+    for (const label of ["event", "timestamp"]) {
+        const th = document.createElement("th");
+        th.setAttribute("part", "header-cell");
+        th.textContent = label;
+        header.appendChild(th);
+    }
+    table.appendChild(header);
+
+    const rows = [
+        {
+            id: "showcase-boot-ts",
+            label: "boot",
+            ts: new Date(bootTs).toLocaleTimeString(),
+        },
+        {
+            id: "showcase-ready-ts",
+            label: "ready",
+            ts: new Date(readyTs).toLocaleTimeString(),
+        },
+    ];
+    for (const row of rows) {
+        const tr = document.createElement("tr");
+        tr.setAttribute("part", "row");
+        const c1 = document.createElement("td");
+        c1.setAttribute("part", "cell");
+        c1.textContent = row.label;
+        const c2 = document.createElement("td");
+        c2.setAttribute("part", "cell");
+        c2.setAttribute("data-testid", row.id);
+        c2.textContent = row.ts;
+        tr.appendChild(c1);
+        tr.appendChild(c2);
+        table.appendChild(tr);
+    }
 }
 
 boot().catch((err) => {

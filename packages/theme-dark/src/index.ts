@@ -53,6 +53,12 @@ export const darkTheme: Theme = {
     "color.focus-strong": "#93c5fd",
     "color.focus-default": "#3b82f6",
 
+    // Scrim (Phase 2 — used by <vela-dialog> backdrop). Darker
+    // scrim on dark surfaces so the modal reads as separated.
+    "color.scrim-overlay": "rgba(0, 0, 0, 0.5)",
+    "color.scrim-modal": "rgba(0, 0, 0, 0.72)",
+    "color.scrim-tooltip": "rgba(0, 0, 0, 0.24)",
+
     // Shape / spacing / typography (identical to light — resolution
     // is not colour-dependent).
     "radius.control": "6px",
