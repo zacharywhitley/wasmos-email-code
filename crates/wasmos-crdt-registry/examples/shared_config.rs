@@ -8,8 +8,8 @@
 //!
 //! The example walks through:
 //!
-//! 1. Registering both real providers (Loro + yrs) with a
-//!    `RankHint`.
+//! 1. Registering all three real providers (Loro + yrs + crdts) with
+//!    a `RankHint`.
 //! 2. Asking the resolver for four different sub-cap closures —
 //!    each demonstrates a different `PickReason` or `PickFailure`.
 //! 3. A concrete two-host convergence scenario: each host stands
@@ -18,7 +18,7 @@
 //!    peers agree.
 //!
 //! This is illustrative, not exhaustive. See
-//! `crates/wasmos-crdt-registry/tests/two_provider_resolution.rs`
+//! `crates/wasmos-crdt-registry/tests/three_provider_resolution.rs`
 //! for the assertion-shaped variants.
 
 use std::sync::Arc;
@@ -27,6 +27,7 @@ use wasmos_crdt_provider::{CrdtDocument, CrdtProvider, SubCap};
 use wasmos_crdt_registry::{CrdtRegistry, OpenError, Pick, PickReason, RankHint};
 use wasmos_crdt_types::{DocConfig, Value};
 
+use wasmos_crdt_crdts_provider::CrdtsProvider;
 use wasmos_crdt_loro_provider::LoroProvider;
 use wasmos_crdt_yrs_provider::YrsProvider;
 
@@ -39,12 +40,17 @@ fn build_registry() -> CrdtRegistry {
     let mut reg = CrdtRegistry::new();
     let loro: Arc<dyn CrdtProvider> = Arc::new(LoroProvider::new());
     let yrs: Arc<dyn CrdtProvider> = Arc::new(YrsProvider::new());
+    let crdts: Arc<dyn CrdtProvider> = Arc::new(CrdtsProvider::new());
     // Loro covers the richer sub-cap set (tree, movable-list,
-    // counter). yrs is the only provider serving awareness. Rank
-    // Loro as `Prefer` so it wins the baseline, and let yrs fall
-    // through as `Neutral` for its unique capabilities.
+    // counter). yrs is the only provider serving awareness. crdts
+    // ships a narrow counter + set surface (design §11 P4). Rank
+    // Loro as `Prefer` so it wins the baseline, let yrs fall
+    // through as `Neutral` for its unique capabilities, and register
+    // crdts as `Fallback` so it only wins when it is the sole
+    // covering provider or when the caller pins it explicitly.
     reg.register(loro, RankHint::Prefer);
     reg.register(yrs, RankHint::Neutral);
+    reg.register(crdts, RankHint::Fallback);
     reg
 }
 
@@ -86,10 +92,11 @@ fn demo_picks(reg: &CrdtRegistry) {
         }
     }
 
-    // Failure case: tree is Loro-only, awareness is yrs-only.
-    // No single provider covers both. (Counter used to be part of
-    // this test, but the yrs provider now covers counter via a
-    // PN-counter on YMap — tree is the remaining Loro-only sub-cap.)
+    // Failure case: tree is Loro-only, awareness is yrs-only, crdts
+    // covers neither — so no single provider covers both. (Counter
+    // used to be part of this test, but the yrs and crdts providers
+    // now cover counter too — tree is the remaining Loro-only
+    // sub-cap.)
     println!();
     println!("[tree + awareness] no single provider covers the closure:");
     let err = reg

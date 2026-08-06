@@ -19,6 +19,7 @@ thiserror = { workspace = true }
 semver = { workspace = true }
 wasmos-crdt-loro-provider = { path = "../wasmos-crdt-loro-provider" }
 wasmos-crdt-yrs-provider = { path = "../wasmos-crdt-yrs-provider" }
+wasmos-crdt-crdts-provider = { path = "../wasmos-crdt-crdts-provider" }
 
 [lints]
 workspace = true
