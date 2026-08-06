@@ -291,11 +291,33 @@ build-form-workspace:
 example-form-workspace: build-form-workspace
     cd examples/form-workspace && pnpm start
 
+# Build the settings-pane guest wasm component — the Phase 3
+# next-consumer for the D-008 SSR + hydrate pipeline. Same recipe
+# shape as build-form-workspace (crate-local `.cargo/config.toml`
+# for the `getrandom` custom backend, so `cd` into the crate first).
+build-settings-pane:
+    cd crates/wasmos-settings-pane-component && cargo build --target wasm32-unknown-unknown --release
+    @command -v wasm-tools >/dev/null 2>&1 || { \
+        echo "error: wasm-tools not on PATH; install from https://github.com/bytecodealliance/wasm-tools" >&2; \
+        exit 1; \
+    }
+    wasm-tools component new \
+        target/wasm32-unknown-unknown/release/wasmos_settings_pane_component.wasm \
+        -o target/wasm32-unknown-unknown/release/settings-pane.component.wasm
+
+# One-command spin-up for the Phase-3 settings-pane SSR + hydrate
+# showcase. Depends on the settings-pane wasm component AND the SSR
+# render-cli (the vite plugin's middleware calls into it via
+# @wasmos/ssr's subprocess supervisor per request). Dev server on
+# http://127.0.0.1:5198.
+example-settings-pane: build-settings-pane build-ssr-cli
+    cd examples/settings-pane && pnpm start
+
 # Playwright browser matrix — depends on every example's build
 # artifacts so each spec's dev server has what it needs to serve.
 # First run needs `pnpm --dir tests/browser exec playwright install
 # chromium` once.
-test-browser: build-counter build-terminal build-datatable build-continuity-restore-wasm build-task-list build-ssr-cli build-form-workspace build-cancel-test build-form-recovery
+test-browser: build-counter build-terminal build-datatable build-continuity-restore-wasm build-task-list build-ssr-cli build-form-workspace build-cancel-test build-form-recovery build-settings-pane
     cd tests/browser && pnpm test
 
 # Enforce D-007's "adapter packages document their fit tier" clause.
