@@ -50,6 +50,9 @@
 //! `spawn_blocking` so unrelated CALLs against distinct providers can
 //! interleave.
 
+use std::time::Instant;
+
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -61,6 +64,7 @@ use wasmos_sql_types::procedures::{
 };
 use wasmos_sql_types::Value;
 
+use crate::audit::{hash_args_body, RequestAuditRecord};
 use crate::auth::AuthError;
 use crate::server::AppState;
 
@@ -125,15 +129,32 @@ pub async fn call_procedure(
     State(state): State<AppState>,
     Path(name): Path<String>,
     headers: HeaderMap,
-    body: Option<Json<CallRequest>>,
+    body: Bytes,
 ) -> Response {
+    // G4 — capture per-request instrumentation before we touch the
+    // body. The handler emits ONE audit record on every code path
+    // (success + every error branch) so an auditor can bucket
+    // outcomes without dropping records; the closure below funnels
+    // response construction through a single emission site.
+    let started = Instant::now();
+    let request_ctx = RequestCtx::new(&name, &body);
+
     // Missing / empty body is treated as `{"args": []}` — same shape
-    // an operator would type for a zero-arg CALL. Malformed JSON at
-    // this layer is already caught by axum's `Json` extractor and
-    // surfaces as a 4xx before we're called; the extractor's default
-    // 400 body is opaque, so accepting `Option<Json<_>>` and defaulting
-    // gives the daemon a consistent envelope for the common case.
-    let req = body.map(|Json(b)| b).unwrap_or(CallRequest { args: Vec::new() });
+    // an operator would type for a zero-arg CALL. We parse ourselves
+    // (rather than an `Option<Json<CallRequest>>` extractor) because
+    // G4 needs the raw body bytes for [`hash_args_body`] before any
+    // deserialization narrows them.
+    let req = if body.is_empty() {
+        CallRequest { args: Vec::new() }
+    } else {
+        match serde_json::from_slice::<CallRequest>(&body) {
+            Ok(b) => b,
+            Err(e) => {
+                let resp = bad_request(format!("body: {e}"));
+                return finalize(&state, request_ctx, None, started, resp);
+            }
+        }
+    };
 
     // Split FQN on the LAST dot — schema names include dots
     // (`wasmos.components.list` → `wasmos.components` + `list`). Same
@@ -141,9 +162,10 @@ pub async fn call_procedure(
     let (schema, procedure) = match name.rsplit_once('.') {
         Some((s, p)) if !s.is_empty() && !p.is_empty() => (s.to_string(), p.to_string()),
         _ => {
-            return bad_request(format!(
+            let resp = bad_request(format!(
                 "procedure name `{name}` must be fully-qualified as `<schema>.<procedure>`"
             ));
+            return finalize(&state, request_ctx, None, started, resp);
         }
     };
 
@@ -157,10 +179,11 @@ pub async fn call_procedure(
         let guard = match state.system().lock() {
             Ok(g) => g,
             Err(_poisoned) => {
-                return internal_error(
+                let resp = internal_error(
                     "runtime System mutex poisoned (a prior handler panicked)"
                         .into(),
                 );
+                return finalize(&state, request_ctx, None, started, resp);
             }
         };
         // Look up the procedure definition first so a request for an
@@ -174,7 +197,8 @@ pub async fn call_procedure(
         ) {
             Some(cap) => cap,
             None => {
-                return error_response(&name, ProcedureError::NotFound);
+                let resp = error_response(&name, ProcedureError::NotFound);
+                return finalize(&state, request_ctx, None, started, resp);
             }
         };
         let authority = std::sync::Arc::clone(guard.authority());
@@ -183,7 +207,10 @@ pub async fn call_procedure(
     };
     let resolved = match auth_outcome {
         Ok(r) => r,
-        Err(err) => return auth_error_response(err),
+        Err(err) => {
+            let resp = auth_error_response(err);
+            return finalize(&state, request_ctx, None, started, resp);
+        }
     };
 
     // Decode positional JSON args → typed `Value`s. Any per-arg
@@ -193,7 +220,8 @@ pub async fn call_procedure(
         match json_to_value(jv) {
             Ok(v) => args.push(v),
             Err(msg) => {
-                return bad_request(format!("args[{idx}]: {msg}"));
+                let resp = bad_request(format!("args[{idx}]: {msg}"));
+                return finalize(&state, request_ctx, Some(&resolved), started, resp);
             }
         }
     }
@@ -214,20 +242,177 @@ pub async fn call_procedure(
         let guard = match state.system().lock() {
             Ok(g) => g,
             Err(_poisoned) => {
-                return internal_error(
+                let resp = internal_error(
                     "runtime System mutex poisoned (a prior handler panicked)"
                         .into(),
                 );
+                return finalize(&state, request_ctx, Some(&resolved), started, resp);
             }
         };
         guard.sql().dispatch_procedure(&schema, &procedure, &args, &ctx)
     };
 
-    match dispatch_result {
+    let resp = match dispatch_result {
         Ok(result) => ok_response(procedure_result_to_json(result)),
         Err(err) => error_response(&name, err),
+    };
+    finalize(&state, request_ctx, Some(&resolved), started, resp)
+}
+
+/// G4 — per-request instrumentation the handler assembles once at
+/// entry and threads through every response branch. Kept private —
+/// it exists so [`finalize`] can seal an audit record without the
+/// handler having to re-derive `args-hash` (already computed on the
+/// way in) or the fully-qualified procedure name (already parsed
+/// out of the axum `Path`).
+///
+/// The fields intentionally mirror the [`RequestAuditRecord`] shape;
+/// [`finalize`] copies them across once the handler decides on the
+/// response outcome.
+struct RequestCtx {
+    /// The `<schema>.<procedure>` string the client sent — used as
+    /// the audit record's `procedure` field for every request that
+    /// reached the handler (including the malformed-name branch,
+    /// where the fully-qualified split fails but we still want the
+    /// bad string on the audit row for the operator to spot the
+    /// typo).
+    fqn: String,
+    /// Hex-encoded SHA-256 of the raw request body — see
+    /// [`hash_args_body`]. Computed once at handler entry so a
+    /// caller cannot slip a mutated body into the audit row by
+    /// touching the buffer after we've parsed it.
+    args_hash: String,
+    /// Wall-clock nanoseconds when the request entered the handler.
+    /// Persisted on the audit record so a consumer can filter on
+    /// wall-clock time without correlating against the storage-
+    /// side timestamp the substrate stamps.
+    started_at_ns: u64,
+    /// HTTP method — `"POST"` for every request that reaches this
+    /// handler today; captured explicitly so a future
+    /// `GET /procedures/*` (introspection endpoints) records the
+    /// distinction without a handler-side rewrite.
+    method: String,
+    /// Request path, `/procedures/<name>`. Derived from `fqn` so a
+    /// caller reading the audit row does not have to concatenate.
+    path: String,
+}
+
+impl RequestCtx {
+    /// Assemble the ctx from the parsed request bits available at
+    /// handler entry.
+    fn new(fqn: &str, body: &Bytes) -> Self {
+        Self {
+            fqn: fqn.to_string(),
+            args_hash: hash_args_body(body.as_ref()),
+            started_at_ns: audit_now_ns(),
+            method: "POST".into(),
+            path: format!("/procedures/{fqn}"),
+        }
     }
 }
+
+/// Seal one [`RequestAuditRecord`] against the daemon's request
+/// auditor (if one is installed on [`AppState`]) and return the
+/// response verbatim. Called from every exit branch of
+/// [`call_procedure`] so every path emits exactly one record.
+///
+/// `resolved` is `None` on the branches that failed before auth
+/// resolved (bad name, unknown procedure, poisoned mutex before
+/// dispatch): the record still lands, `principal` reads as
+/// `"anonymous"`, `grant-id` is omitted.
+///
+/// # Panics
+///
+/// Panics if the sink refuses the append — per ADR-0016's fail-
+/// closed contract a failed audit is a failed request. axum turns
+/// the panic into a 500 for the caller and the audit trail carries
+/// the pre-panic state for triage.
+fn finalize(
+    state: &AppState,
+    ctx: RequestCtx,
+    resolved: Option<&crate::auth::ResolvedToken>,
+    started: Instant,
+    resp: Response,
+) -> Response {
+    // No auditor wired (unit-test AppState::new paths) → skip
+    // emission and return the response verbatim.
+    let Some(auditor) = state.auditor() else {
+        return resp;
+    };
+    let status = resp.status().as_u16();
+    let result_kind = result_kind_from_response(&resp);
+    let duration_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let (principal, grant_id) = match resolved {
+        Some(r) => (r.principal_wire.clone(), Some(r.grant_id.to_string())),
+        None => ("anonymous".to_string(), None),
+    };
+    let record = RequestAuditRecord {
+        timestamp_ns: ctx.started_at_ns,
+        principal,
+        grant_id,
+        procedure: ctx.fqn.clone(),
+        args_hash: ctx.args_hash.clone(),
+        result_kind,
+        duration_ns,
+        method: ctx.method.clone(),
+        path: ctx.path.clone(),
+        status,
+    };
+    auditor.record_request(&record);
+    resp
+}
+
+/// Wall-clock nanoseconds since Unix epoch. Duplicated from
+/// [`crate::auth::now_ns`] so this module does not have to reach
+/// through `auth` for a timestamp; both helpers saturate on the
+/// same edge cases.
+fn audit_now_ns() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+/// Extract the daemon's stable error-code kebab-case string from a
+/// finished response by decoding its `X-Wasmos-Result-Kind` header,
+/// with fallback to a status-code-derived string when the header is
+/// missing (the health endpoint, future non-procedure handlers).
+///
+/// The header is stamped in every response body constructor
+/// ([`ok_response`], [`bad_request`], [`error_response`],
+/// [`auth_error_response`], [`internal_error`]) so this decode
+/// never has to reparse the JSON envelope.
+fn result_kind_from_response(resp: &Response) -> String {
+    if let Some(v) = resp.headers().get(RESULT_KIND_HEADER) {
+        if let Ok(s) = v.to_str() {
+            return s.to_string();
+        }
+    }
+    // Fallback — status-code family. Kept coarse; the header path
+    // is the load-bearing one.
+    let s = resp.status();
+    if s.is_success() {
+        "ok".to_string()
+    } else if s == StatusCode::UNAUTHORIZED {
+        "unauthenticated".to_string()
+    } else if s == StatusCode::FORBIDDEN {
+        "forbidden".to_string()
+    } else if s == StatusCode::NOT_FOUND {
+        "not-found".to_string()
+    } else if s.is_client_error() {
+        "bad-request".to_string()
+    } else {
+        "internal".to_string()
+    }
+}
+
+/// Header name the response constructors stamp with the stable
+/// error-code the audit row surfaces as `result-kind`. Not part of
+/// the daemon's wire contract (no HTTP client reads it); an
+/// internal-only signal from a response constructor to
+/// [`finalize`].
+pub(crate) const RESULT_KIND_HEADER: &str = "x-wasmos-result-kind";
 
 /// Look up the `required_capability` a procedure declares. The
 /// SqlService assembles the catalog by fanning across every
@@ -263,21 +448,36 @@ fn auth_error_response(err: AuthError) -> Response {
     } else {
         StatusCode::UNAUTHORIZED
     };
-    (
+    let code = err.code();
+    let mut resp = (
         status,
         Json(ErrEnvelope {
             error: ErrBody {
-                code: err.code(),
+                code,
                 message: err.message(),
             },
         }),
     )
-        .into_response()
+        .into_response();
+    stamp_result_kind(&mut resp, code);
+    resp
 }
 
 /// Success 200 body — `{"ok": <result>}`.
 fn ok_response(result: JsonValue) -> Response {
-    (StatusCode::OK, Json(OkEnvelope { ok: result })).into_response()
+    let mut resp = (StatusCode::OK, Json(OkEnvelope { ok: result })).into_response();
+    stamp_result_kind(&mut resp, "ok");
+    resp
+}
+
+/// Stamp the [`RESULT_KIND_HEADER`] on `resp` so [`finalize`] can
+/// read it back out for the audit record without reparsing the body.
+/// Kept as a helper (rather than a per-constructor duplicated line)
+/// so a future response constructor lands with one call.
+fn stamp_result_kind(resp: &mut Response, kind: &'static str) {
+    if let Ok(v) = axum::http::HeaderValue::from_str(kind) {
+        resp.headers_mut().insert(RESULT_KIND_HEADER, v);
+    }
 }
 
 /// Map a [`ProcedureError`] to HTTP status + envelope. Status choices
@@ -311,19 +511,21 @@ fn error_response(fqn: &str, err: ProcedureError) -> Response {
             err.to_string(),
         ),
     };
-    (
+    let mut resp = (
         status,
         Json(ErrEnvelope {
             error: ErrBody { code, message },
         }),
     )
-        .into_response()
+        .into_response();
+    stamp_result_kind(&mut resp, code);
+    resp
 }
 
 /// Convenience: 400 with a `bad-request` code. Used for wire-format
 /// errors (malformed name, malformed args) before dispatch fires.
 fn bad_request(message: String) -> Response {
-    (
+    let mut resp = (
         StatusCode::BAD_REQUEST,
         Json(ErrEnvelope {
             error: ErrBody {
@@ -332,14 +534,16 @@ fn bad_request(message: String) -> Response {
             },
         }),
     )
-        .into_response()
+        .into_response();
+    stamp_result_kind(&mut resp, "bad-request");
+    resp
 }
 
 /// Convenience: 500 with an `internal` code. Reserved for daemon-side
 /// invariants (poisoned mutex) rather than provider-side failures —
 /// those flow through [`error_response`].
 fn internal_error(message: String) -> Response {
-    (
+    let mut resp = (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(ErrEnvelope {
             error: ErrBody {
@@ -348,7 +552,9 @@ fn internal_error(message: String) -> Response {
             },
         }),
     )
-        .into_response()
+        .into_response();
+    stamp_result_kind(&mut resp, "internal");
+    resp
 }
 
 /// Render a [`ProcedureResult`] into the JSON payload the `ok` envelope

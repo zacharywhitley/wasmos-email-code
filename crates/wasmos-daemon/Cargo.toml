@@ -60,6 +60,21 @@ uuid = { version = "1", features = ["v4", "v7"] }
 # result today; the encoder is present so future providers that surface
 # `Value::Bytes` land on a stable serialization without a version bump.
 base64 = "0.22"
+# G4 — evidentiary audit-emission surface. `AuditSink` trait +
+# `SecureLogSink` / `InMemoryBackend` are used both directly (daemon
+# constructs its own per-request sink for the HTTP surface) and to
+# match the shape the runtime bootstrap builds internally so a
+# daemon-side record lands in the same file the runtime's per-
+# consumer sinks target.
+wasmos-audit = { path = "../wasmos-audit" }
+# G4 — sha256 of the request `args` JSON so the recorded envelope
+# does not leak the argument bytes themselves (per ADR-0016 §Payload
+# hygiene — sensitive values must be hashed at the emission site).
+sha2 = "0.10"
+# G4 — hex encoding of the args-hash + grant-id bytes stamped into
+# the audit event's fields. `hex` is already resolved in the workspace
+# via `wasmos-artifact-cache` / `wasmos-node`; same version pin here.
+hex = "0.4"
 
 [dev-dependencies]
 # G2 integration test — drives `bootstrap::init` inline (async), builds
@@ -85,3 +100,9 @@ http-body-util = "0.1"
 # serde_json is already a runtime dep but the integration test needs
 # the `json!` macro directly.
 serde_json = "1"
+# G4 integration tests — tempdir for the SecureLog SQLite file the
+# daemon lands audit records into, and a tracing subscriber the
+# `null_sink_warnings_go_quiet_when_audit_path_is_set` test attaches
+# to observe WARN emission during bootstrap.
+tempfile = "3"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

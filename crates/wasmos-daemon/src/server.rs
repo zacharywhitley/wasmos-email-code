@@ -29,6 +29,10 @@ use wasmos_runtime::bootstrap::{self, System, SystemState};
 use wasmos_sql_types::procedures::{InvocationContext, ProcedureResult};
 use wasmos_sql_types::Value;
 
+use crate::audit::{
+    self, RequestAuditRecord, RequestAuditor, DEFAULT_TENANT, REQUEST_EVENT_KIND,
+};
+
 /// Environment variable that overrides both the CLI `--socket` flag
 /// and the XDG default. Historical daemon consulted the same var; kept
 /// here so scripts pinning `WASMOS_SOCKET=/path/to.sock` keep working.
@@ -54,13 +58,40 @@ pub const FALLBACK_SOCKET_PATH: &str = "/tmp/tegmentum.sock";
 #[derive(Clone)]
 pub struct AppState {
     system: Arc<Mutex<System>>,
+    /// G4 — request-level audit emitter. Every `POST /procedures/*`
+    /// call assembles a [`RequestAuditRecord`] and hands it here for
+    /// sealing to the daemon's SecureLog stream
+    /// (`{tenant}:audit:wasmos.daemon`). `None` on constructors that
+    /// pre-date G4 (unit-test paths that don't observe audit) — the
+    /// procedure handler skips emission when absent, keeping the
+    /// legacy shape a valid partial-composition point for tests that
+    /// only care about dispatch.
+    auditor: Option<RequestAuditor>,
 }
 
 impl AppState {
-    /// Wrap a live `System` for use as axum state.
+    /// Wrap a live `System` for use as axum state. G4-preserved
+    /// shortcut for callers that do not care about the audit
+    /// surface (unit tests, historical G1..G3 boot paths); prefer
+    /// [`AppState::with_auditor`] once you have a [`RequestAuditor`]
+    /// in hand.
     pub fn new(system: System) -> Self {
         Self {
             system: Arc::new(Mutex::new(system)),
+            auditor: None,
+        }
+    }
+
+    /// Wrap a live `System` + a request auditor. The G4
+    /// [`serve`] boot sequence uses this once
+    /// [`RequestAuditor::open_at`] has succeeded — the auditor's
+    /// underlying [`wasmos_audit::SecureLogSink`] is `Send + Sync`
+    /// (per the [`AuditSink`](wasmos_audit::AuditSink) trait), so
+    /// clones through axum's `State` extractor cost only an Arc bump.
+    pub fn with_auditor(system: System, auditor: RequestAuditor) -> Self {
+        Self {
+            system: Arc::new(Mutex::new(system)),
+            auditor: Some(auditor),
         }
     }
 
@@ -80,6 +111,13 @@ impl AppState {
     /// will pull `system.authority()`. G1 has no consumer.
     pub fn system(&self) -> &Arc<Mutex<System>> {
         &self.system
+    }
+
+    /// Handle to the G4 request auditor, if one was installed at
+    /// construction. Procedure handlers reach through this to seal
+    /// per-request audit records; the health handler ignores it.
+    pub fn auditor(&self) -> Option<&RequestAuditor> {
+        self.auditor.as_ref()
     }
 }
 
@@ -161,6 +199,18 @@ fn system_state_str(state: SystemState) -> &'static str {
     }
 }
 
+/// Wall-clock nanoseconds — same shape [`crate::auth::now_ns`] uses.
+/// Duplicated here rather than importing so `server.rs` stays free
+/// of `auth` reach-throughs (a future extraction of the audit boot
+/// event into its own module reuses this without a re-import).
+fn audit_now_ns() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
 /// Resolve the effective socket path from (env-var, CLI arg, XDG
 /// default) in that precedence order. Historical daemon read
 /// `WASMOS_SOCKET` before falling back to the CLI flag; preserved here
@@ -180,15 +230,28 @@ pub fn resolve_socket_path(cli: Option<PathBuf>) -> PathBuf {
 
 /// Full boot sequence for `wasmos-daemon serve`:
 ///
-///   1. Init the runtime via `bootstrap::init`.
-///   2. G3 — mint a bootstrap-admin grant via
+///   1. G4 — publish the resolved audit path into
+///      [`AUDIT_PATH_ENV_VAR`](crate::audit::AUDIT_PATH_ENV_VAR) so
+///      [`wasmos_runtime::bootstrap::init`] picks up the same file
+///      for its own per-consumer scoped sinks (Chronos,
+///      capability-authority, `SqlService::execute_call`). Quiets
+///      the `no [audit].storage_path configured` bootstrap WARN.
+///   2. Init the runtime via `bootstrap::init`.
+///   3. G4 — open a [`RequestAuditor`] over the same path so the
+///      daemon's HTTP surface seals records to the same SecureLog
+///      chain the runtime consumers write to (one file, one place
+///      to grep for post-hoc correlation).
+///   4. G3 — mint a bootstrap-admin grant via
 ///      `CALL wasmos.capabilities.grant(...)` and write its id to
 ///      the bootstrap-token file (0600). The CLI `issue-token` /
 ///      `revoke-token` subcommands read the file so operators can
 ///      run them against a fresh daemon without any prior `export`.
-///   3. Unlink any stale socket at `socket_path`, mkdir the parent.
-///   4. Bind a `UnixListener`, chmod the socket file to 0600.
-///   5. Serve the router until SIGINT / SIGTERM lands, then unlink.
+///      G4 — emits an audit record for the issuance so the
+///      operator sees the bootstrap-token birth in the audit
+///      chain, not just in the tracing log.
+///   5. Unlink any stale socket at `socket_path`, mkdir the parent.
+///   6. Bind a `UnixListener`, chmod the socket file to 0600.
+///   7. Serve the router until SIGINT / SIGTERM lands, then unlink.
 ///
 /// `_session_ttl` and `_revocation_path` are accepted so `serve` has
 /// the CLI surface downstream stages expect; both are inert at G3
@@ -198,7 +261,19 @@ pub async fn serve(
     socket_path: PathBuf,
     _session_ttl_secs: u64,
     _revocation_path: Option<PathBuf>,
+    audit_path: PathBuf,
 ) -> anyhow::Result<()> {
+    // G4 step 1 — plumb the audit path into the runtime bootstrap.
+    // set_var is safe here: we are on the single-threaded startup
+    // path before bootstrap::init awaits (tokio's worker threads are
+    // idle until the first `.await` that touches them).
+    audit::publish_audit_path_env(&audit_path);
+    info!(
+        path = %audit_path.display(),
+        env = crate::audit::AUDIT_PATH_ENV_VAR,
+        "wasmos-daemon audit path published to runtime bootstrap",
+    );
+
     let system = bootstrap::init()
         .await
         .map_err(|e| anyhow::anyhow!("runtime bootstrap failed: {e}"))?;
@@ -206,6 +281,29 @@ pub async fn serve(
         runtime_id = %system.id(),
         runtime_state = system_state_str(system.state()),
         "wasmos-runtime bootstrap complete"
+    );
+
+    // G4 step 3 — open the daemon-side audit sink against the same
+    // sqlite file the runtime consumers now target. The tenant lands
+    // on `DEFAULT_TENANT` (`"default"`) unless the operator overrode
+    // it via `WASMOS_AUDIT_TENANT`; the runtime bootstrap resolved
+    // its own tenant via the same helper, so both sides land on the
+    // same identity.
+    let tenant = std::env::var("WASMOS_AUDIT_TENANT")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_TENANT.to_string());
+    let auditor = RequestAuditor::open_at(&audit_path, &tenant).map_err(|e| {
+        anyhow::anyhow!(
+            "failed to open daemon audit sink at {}: {e}",
+            audit_path.display()
+        )
+    })?;
+    info!(
+        stream = %auditor.stream_id(),
+        path = %audit_path.display(),
+        tenant = %tenant,
+        "wasmos-daemon audit sink ready ({REQUEST_EVENT_KIND} records land here)",
     );
 
     // G3 — mint the bootstrap admin grant so `wasmos-daemon
@@ -225,13 +323,35 @@ pub async fn serve(
         "wasmos-daemon bootstrap admin token written; CLI subcommands read this file"
     );
 
+    // G4 — emit a boot-time audit record so the audit log carries a
+    // ground-truth event for the bootstrap-token issuance rather
+    // than an operator having to correlate the tracing log with the
+    // audit chain to prove the token existed. `procedure` reads as
+    // the CALL that minted it (matches the shape a runtime
+    // capability-authority scoped sink would emit had it been
+    // wired to receive it); `principal` is the runtime's bootstrap
+    // paradox identity.
+    let bootstrap_record = RequestAuditRecord {
+        timestamp_ns: audit_now_ns(),
+        principal: "service:wasmos-daemon-bootstrap".into(),
+        grant_id: Some(bootstrap_grant_id.clone()),
+        procedure: "wasmos.capabilities.grant".into(),
+        args_hash: audit::hash_args_body(b""),
+        result_kind: "ok".into(),
+        duration_ns: 0,
+        method: "BOOT".into(),
+        path: "/bootstrap/mint-admin-grant".into(),
+        status: 200,
+    };
+    auditor.record_request(&bootstrap_record);
+
     prepare_socket(&socket_path).await?;
     let listener = UnixListener::bind(&socket_path)
         .map_err(|e| anyhow::anyhow!("bind {}: {e}", socket_path.display()))?;
     chmod_0600(&socket_path)?;
     info!(socket = %socket_path.display(), "wasmos-daemon listening");
 
-    let state = AppState::new(system);
+    let state = AppState::with_auditor(system, auditor);
     let app = build_router(state);
 
     let serve_result = axum::serve(listener, app)

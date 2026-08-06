@@ -71,6 +71,14 @@ enum Cmd {
         /// revocations in its own store as of G3.
         #[arg(long)]
         revocation: Option<PathBuf>,
+        /// Path to the audit SecureLog SQLite file. Precedence:
+        /// `$WASMOS_AUDIT_STORAGE_PATH` > this flag >
+        /// `$XDG_STATE_HOME/wasmos-daemon/audit.db` (with the same
+        /// `$HOME/.local/state` and `.` fallbacks
+        /// [`wasmos_daemon::audit::default_audit_path`] applies).
+        /// Landed in G4.
+        #[arg(long)]
+        audit_path: Option<PathBuf>,
     },
     /// Mint a capability-authority grant and print its id to stdout.
     /// The grant-id is a bearer token — pass it in
@@ -128,9 +136,11 @@ async fn main() -> anyhow::Result<()> {
             secret: _,
             session_ttl,
             revocation,
+            audit_path,
         } => {
             let socket_path = server::resolve_socket_path(socket);
-            server::serve(socket_path, session_ttl, revocation).await
+            let audit_path = wasmos_daemon::audit::resolve_audit_path(audit_path);
+            server::serve(socket_path, session_ttl, revocation, audit_path).await
         }
         Cmd::IssueToken {
             principal,

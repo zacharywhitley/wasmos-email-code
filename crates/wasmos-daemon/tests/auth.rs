@@ -9,10 +9,9 @@
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
-use axum::Json;
 use http_body_util::BodyExt;
 use serde_json::Value as JsonValue;
-use wasmos_daemon::procedures::{call_procedure, CallRequest};
+use wasmos_daemon::procedures::call_procedure;
 use wasmos_daemon::server::{health, AppState};
 use wasmos_runtime::bootstrap;
 use wasmos_sql_types::procedures::{InvocationContext, ProcedureResult};
@@ -114,7 +113,7 @@ async fn call_without_authorization_header_returns_401() {
         State(state),
         Path("wasmos.components.list".into()),
         HeaderMap::new(),
-        Some(Json(CallRequest { args: Vec::new() })),
+        axum::body::Bytes::from_static(b"{\"args\":[]}"),
     )
     .await
     .into_response();
@@ -134,7 +133,7 @@ async fn call_with_bearer_garbage_returns_401() {
         State(state),
         Path("wasmos.components.list".into()),
         bearer("garbage-not-a-uuid"),
-        Some(Json(CallRequest { args: Vec::new() })),
+        axum::body::Bytes::from_static(b"{\"args\":[]}"),
     )
     .await
     .into_response();
@@ -157,7 +156,7 @@ async fn call_with_unknown_uuid_returns_401() {
         State(state),
         Path("wasmos.components.list".into()),
         bearer(&random),
-        Some(Json(CallRequest { args: Vec::new() })),
+        axum::body::Bytes::from_static(b"{\"args\":[]}"),
     )
     .await
     .into_response();
@@ -185,7 +184,7 @@ async fn call_with_valid_token_and_matching_grant_returns_200() {
         State(state),
         Path("wasmos.components.list".into()),
         bearer(&token),
-        Some(Json(CallRequest { args: Vec::new() })),
+        axum::body::Bytes::from_static(b"{\"args\":[]}"),
     )
     .await
     .into_response();
@@ -212,13 +211,12 @@ async fn call_with_valid_token_but_wrong_capability_returns_403() {
         State(state),
         Path("wasmos.components.load".into()),
         bearer(&token),
-        Some(Json(CallRequest {
-            args: vec![
-                serde_json::json!("demo"),
-                serde_json::json!("AAA="),
-                serde_json::json!("{}"),
-            ],
-        })),
+        axum::body::Bytes::from(
+            serde_json::to_vec(&serde_json::json!({
+                "args": ["demo", "AAA=", "{}"]
+            }))
+            .expect("serialize call body"),
+        ),
     )
     .await
     .into_response();
@@ -257,7 +255,7 @@ async fn revoked_token_returns_401() {
         State(state.clone()),
         Path("wasmos.components.list".into()),
         bearer(&token),
-        Some(Json(CallRequest { args: Vec::new() })),
+        axum::body::Bytes::from_static(b"{\"args\":[]}"),
     )
     .await
     .into_response();
@@ -269,7 +267,7 @@ async fn revoked_token_returns_401() {
         State(state),
         Path("wasmos.components.list".into()),
         bearer(&token),
-        Some(Json(CallRequest { args: Vec::new() })),
+        axum::body::Bytes::from_static(b"{\"args\":[]}"),
     )
     .await
     .into_response();

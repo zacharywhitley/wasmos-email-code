@@ -24,11 +24,10 @@
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
-use axum::Json;
 use base64::Engine as _;
 use http_body_util::BodyExt;
 use serde_json::{json, Value as JsonValue};
-use wasmos_daemon::procedures::{call_procedure, CallRequest};
+use wasmos_daemon::procedures::call_procedure;
 use wasmos_daemon::server::AppState;
 use wasmos_runtime::bootstrap;
 
@@ -130,11 +129,14 @@ async fn call_with_cap(
     args: Vec<JsonValue>,
 ) -> (StatusCode, JsonValue) {
     let token = mint_grant(&state, "user:test-caller", capability);
+    let body = axum::body::Bytes::from(
+        serde_json::to_vec(&json!({ "args": args })).expect("serialize call body"),
+    );
     let resp = call_procedure(
         State(state),
         Path(name.to_string()),
         bearer(&token),
-        Some(Json(CallRequest { args })),
+        body,
     )
     .await
     .into_response();
@@ -240,7 +242,7 @@ async fn call_unknown_procedure_returns_404_not_found_envelope() {
         State(state),
         Path("wasmos.components.nope".into()),
         bearer(&token),
-        Some(Json(CallRequest { args: Vec::new() })),
+        axum::body::Bytes::from_static(b"{\"args\":[]}"),
     )
     .await
     .into_response();
@@ -265,7 +267,7 @@ async fn call_bare_name_without_schema_returns_400_bad_request() {
         Path("bare-name".into()),
         // No auth needed — the FQN parse rejects before auth runs.
         HeaderMap::new(),
-        Some(Json(CallRequest { args: Vec::new() })),
+        axum::body::Bytes::from_static(b"{\"args\":[]}"),
     )
     .await
     .into_response();
