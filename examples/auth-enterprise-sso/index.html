@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vela auth showcase — identity-enterprise-sso (skeleton)</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      body {
+        max-width: 44rem;
+        margin: 2rem auto;
+        padding: 0 1rem;
+        line-height: 1.5;
+      }
+      section {
+        border: 1px solid currentColor;
+        border-radius: 0.375rem;
+        padding: 1rem 1.25rem;
+        margin: 1rem 0;
+      }
+      .todo {
+        border-color: darkorange;
+      }
+      button {
+        font: inherit;
+        padding: 0.5rem 1rem;
+        cursor: pointer;
+        margin: 0.5rem 0.5rem 0 0;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Vela auth showcase — <code>@vela/identity-enterprise-sso</code></h1>
+
+    <section class="todo">
+      <h2>PR-7 follow-up — in-process IdP + backend wire-up pending</h2>
+      <p>
+        The full example wires an in-process
+        <code>saml_rs::Saml&lt;Idp&gt;</code> — the same shape the
+        <code>identity-enterprise-sso</code> crate's
+        <code>tests/saml_flow.rs</code> uses — so the SP↔IdP round
+        trip runs offline. That in-process IdP + backend binary are a
+        PR-7 follow-up; today's HTML + Vite scaffold is in place so
+        <code>tests/browser/auth-enterprise-sso.spec.ts</code> has a
+        target directory.
+      </p>
+      <p>
+        See <code>examples/auth-enterprise-sso/README.md</code> for the
+        wiring outline, the test-key fixture redistribution notes, and
+        real-IdP (Okta / Entra / Ping) swap-in guidance.
+      </p>
+    </section>
+
+    <section>
+      <h2>Sign in via SAML</h2>
+      <button
+        data-testid="btn-sign-in-in-process"
+        disabled
+        title="disabled — in-process IdP is a PR-7 follow-up"
+      >
+        Sign in with in-process IdP
+      </button>
+      <button
+        data-testid="btn-sign-in-okta"
+        disabled
+        title="disabled — configure Okta metadata in README to enable"
+      >
+        Sign in with Okta (needs config)
+      </button>
+    </section>
+
+    <p id="status" data-testid="status">
+      skeleton — see PR-7 follow-up banner above
+    </p>
+
+    <script type="module" src="/src/main.mjs"></script>
+  </body>
+</html>

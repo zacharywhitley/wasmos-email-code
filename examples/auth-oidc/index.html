@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vela auth showcase — identity-oidc (skeleton)</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      body {
+        max-width: 44rem;
+        margin: 2rem auto;
+        padding: 0 1rem;
+        line-height: 1.5;
+      }
+      section {
+        border: 1px solid currentColor;
+        border-radius: 0.375rem;
+        padding: 1rem 1.25rem;
+        margin: 1rem 0;
+      }
+      .todo {
+        border-color: darkorange;
+      }
+      button {
+        font: inherit;
+        padding: 0.5rem 1rem;
+        cursor: pointer;
+        margin: 0.5rem 0.5rem 0 0;
+      }
+      pre {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.875rem;
+        background: color-mix(in srgb, currentColor 8%, transparent);
+        padding: 0.5rem 0.75rem;
+        border-radius: 0.25rem;
+        overflow: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Vela auth showcase — <code>@vela/identity-oidc</code></h1>
+
+    <section class="todo">
+      <h2>PR-7 follow-up — mock OP + backend wire-up pending</h2>
+      <p>
+        The full example wires against an in-process mock OP (a small
+        hand-rolled OpenID Provider under
+        <code>crates/identity-oidc/examples/mock_op.rs</code>) so the
+        showcase runs offline. That mock-OP + backend binary is a PR-7
+        follow-up; today's HTML + Vite scaffold is in place so
+        <code>tests/browser/auth-oidc.spec.ts</code> has a target
+        directory to reference.
+      </p>
+      <p>
+        See <code>examples/auth-oidc/README.md</code> for the wiring
+        outline the follow-up commits will implement plus notes on
+        swapping in real Google / Auth0 configuration.
+      </p>
+    </section>
+
+    <section>
+      <h2>Sign in with an OIDC provider</h2>
+      <button
+        data-testid="btn-sign-in-mock"
+        disabled
+        title="disabled — mock OP is a PR-7 follow-up"
+      >
+        Sign in with mock-op
+      </button>
+      <button
+        data-testid="btn-sign-in-google"
+        disabled
+        title="disabled — configure client_id + secret in README to enable"
+      >
+        Sign in with Google (needs config)
+      </button>
+    </section>
+
+    <p id="status" data-testid="status">
+      skeleton — see PR-7 follow-up banner above
+    </p>
+
+    <script type="module" src="/src/main.mjs"></script>
+  </body>
+</html>

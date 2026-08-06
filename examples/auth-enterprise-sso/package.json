@@ -1,0 +1,23 @@
+{
+  "name": "@wasmos-examples/auth-enterprise-sso",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PLAN.md §14.4.B PR 7 showcase — @vela/identity-enterprise-sso skeleton. SAML 2.0 SP-initiated SSO. In-process IdP + backend wire-up is a PR-7-follow-up (see README).",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "start": "vite --host --port 5304 --strictPort",
+    "dev": "vite --host --port 5304 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 5304 --strictPort",
+    "typecheck": "echo 'auth-enterprise-sso example has no typescript sources'"
+  },
+  "dependencies": {
+    "@wasmos/auth": "workspace:*",
+    "@vela/authz-dev": "workspace:*",
+    "@vela/identity-enterprise-sso": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}
