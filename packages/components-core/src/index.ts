@@ -10,7 +10,12 @@
 // component is defined. Neither the theme nor the bundle is loaded
 // at import time; the consumer opts in.
 
-import { registerBundle, registerTheme, applyBundle } from "@wasmos/styling";
+import {
+  registerBundle,
+  registerTheme,
+  applyBundle,
+  setTheme,
+} from "@wasmos/styling";
 import type { Theme } from "@wasmos/styling-css";
 import { velaButtonBundle } from "./bundle.js";
 import { defineVelaButton } from "./vela-button.js";
@@ -33,6 +38,10 @@ export function installCore(opts: { theme?: Theme } = {}): void {
   registerBundle("vela-components-core", velaButtonBundle);
   if (opts.theme) {
     registerTheme(opts.theme);
+    // Explicitly activate — registerTheme only sets the current
+    // theme if none is active, and callers may have registered other
+    // themes first (e.g. for a theme picker).
+    setTheme(opts.theme.name);
     applyBundle("vela-components-core");
   }
 }

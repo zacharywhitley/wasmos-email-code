@@ -63,7 +63,10 @@ test.describe("form-workspace — runtime theme swap", () => {
     // Swap to dark.
     await themeSelect.selectOption("dark");
     // Give the browser a tick to re-cascade.
-    await page.waitForTimeout(50);
+    // The CSS backend emits transition: background 120ms — wait
+    // longer than the transition so the sampled colour is settled,
+    // not mid-interpolation.
+    await page.waitForTimeout(300);
 
     const primaryBgDark = await freeze.evaluate((el) => {
       const root = el.shadowRoot?.querySelector('[part="root"]');
@@ -89,7 +92,10 @@ test.describe("form-workspace — runtime theme swap", () => {
 
     // Swap to high-contrast.
     await themeSelect.selectOption("high-contrast");
-    await page.waitForTimeout(50);
+    // The CSS backend emits transition: background 120ms — wait
+    // longer than the transition so the sampled colour is settled,
+    // not mid-interpolation.
+    await page.waitForTimeout(300);
 
     const primaryBgHC = await freeze.evaluate((el) => {
       const root = el.shadowRoot?.querySelector('[part="root"]');
