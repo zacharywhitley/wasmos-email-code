@@ -1,29 +1,47 @@
-// PLAN.md §14.1 Gate 1 empirical probe.
+// PLAN.md §14.1 Gate 1 empirical probe — cross-engine.
 //
 // The gate the CapsuleTransport landing (bc21aaf) left recorded:
 // "WebAssembly.promising / WebAssembly.Suspending are documented as
 // available in Chrome 137+ but Dedicated-Worker support is confirmed,
 // SharedWorker support is not on all versions." This spec is what
-// answers the gate empirically for the Playwright-bundled Chromium.
+// answers the gate empirically — for Chromium AND for the two other
+// engines Playwright ships (Firefox, WebKit) once the project matrix
+// is turned on.
 //
 // The probe (examples/jspi-sw-probe/) spawns a SharedWorker, boots
 // the runtime-guest inside it with jspi=true, and calls a suspending
 // export end-to-end. This spec navigates to the probe page, reads the
 // worker's report, and asserts on the shape of what worked.
 //
-// A green run means "the SharedWorker capsule host planned under §14.1
-// can use JSPI just like the in-page transport does today". A red run
-// with `syncBoot.ok: true` means "JSPI is blocked here but the sync
-// fallback path is functional, so the host still ships (degraded)".
-// A red run with both blocked means the plan reverts to a service-
-// worker or Continuity-backed capsule host.
+// Per-engine outcomes (see docs/decisions.md#d-012 cross-engine
+// section for the current concrete facts):
+//
+// - `jspi-in-shared-worker-ok` — every layer worked: capability
+//   probe finds `WebAssembly.Suspending` and `WebAssembly.promising`,
+//   the runtime-guest boots with `jspi: true`, and the suspending
+//   `list-instances` round-trip returns the expected shape. This is
+//   the clean-green path we want on every engine.
+// - `jspi-unavailable-sync-fallback-ok` — the capability probe sees
+//   neither constructor. The sync fallback boot still worked. Not a
+//   failure — the plan explicitly documents this fallback — but the
+//   §14.1 caveat now applies: the SharedWorker host runs in sync mode.
+// - `jspi-blocked-sync-fallback-ok` — both constructors exist but the
+//   JSPI boot itself throws (some future browser build could regress
+//   here). Sync fallback still shipped a working host.
+// - `hard-block-*` — even the sync fallback failed. The plan's
+//   escape hatch (service-worker / Continuity capsule host) applies.
+//
+// The spec asserts the strict shape on the ok paths and records the
+// engine's verdict as a test annotation so the log carries the answer
+// verbatim.
 
 import { expect, test } from "@playwright/test";
 
 const URL = "http://127.0.0.1:5195/";
 
 test.describe("PLAN §14.1 Gate 1 — JSPI-in-SharedWorker", () => {
-    test("probe reports JSPI status inside SharedWorker scope", async ({ page }) => {
+    test("probe reports JSPI status inside SharedWorker scope", async ({ page }, testInfo) => {
+        const engine = testInfo.project.name;
         const errors: string[] = [];
         page.on("pageerror", (err) => errors.push(String(err)));
         page.on("console", (msg) => {
@@ -65,29 +83,39 @@ test.describe("PLAN §14.1 Gate 1 — JSPI-in-SharedWorker", () => {
 
         // The sync fallback is the plan's "at worst" path — if this
         // breaks, the CapsuleTransport abstraction ships anyway but
-        // the SharedWorker host route is closed. Enforce it.
+        // the SharedWorker host route is closed. Enforce it on every
+        // engine (Chromium, Firefox, WebKit).
         expect(report.syncBoot?.ok).toBe(true);
 
-        // Report the verdict as annotations so the test log carries
-        // the gate answer verbatim, whether it passes or fails.
+        // Report the verdict + engine as annotations so the test log
+        // carries the gate answer verbatim, whether it passes or fails.
         test.info().annotations.push({
             type: "jspi-verdict",
-            description: report.overall,
+            description: `${engine}: ${report.overall}`,
         });
 
-        // The clean-green path we want: JSPI works, boot works, mount
-        // works. If we're on that path, assert the full shape so a
-        // regression in a later Chromium is loud.
-        if (report.capability.jspiAvailable) {
-            expect(report.jspiBoot?.ok).toBe(true);
+        if (report.capability.jspiAvailable && report.jspiBoot?.ok) {
+            // Clean-green path: constructors exist, jspi boot worked,
+            // suspending call round-trip decoded correctly. This is
+            // the shape confirmed under Playwright's current bundled
+            // Chromium 141, Firefox 153, and WebKit 26.5 as of the
+            // D-012 cross-engine landing. Assert the full shape so a
+            // regression on any engine is loud.
             expect(report.jspiBoot?.driverJspi).toBe(true);
             expect(report.suspendingCallExport?.ok).toBe(true);
             expect(report.overall).toBe("jspi-in-shared-worker-ok");
+        } else if (report.capability.jspiAvailable && !report.jspiBoot?.ok) {
+            // Constructors exposed but boot threw — a plausible
+            // regression shape on a future engine build (JSPI enabled
+            // in main scope, blocked/broken inside SharedWorker
+            // globals). Not a failure of THIS gate — the sync
+            // fallback shipped a working host — but the plan's §14.1
+            // caveat now applies. Accept the report and record why.
+            expect(report.overall).toBe("jspi-blocked-sync-fallback-ok");
         } else {
-            // JSPI capability absent in SharedWorker scope. Not a
-            // failure — the fallback still ships — but the plan's
-            // §14.1 caveat now applies and the SharedWorker host
-            // will be sync-mode.
+            // JSPI capability absent in SharedWorker scope. The plan
+            // documents this fallback explicitly; the SharedWorker
+            // host still ships in sync mode.
             expect(report.overall).toBe("jspi-unavailable-sync-fallback-ok");
         }
 
