@@ -8,6 +8,25 @@
 // supports it (Chrome 137+). Playwright ships a recent chromium so
 // this is on by default; the runtime-guest also has a sync fallback
 // path if JSPI is unavailable, so no launch flags are required.
+//
+// Screenshot snapshots (see form-workspace-styling.spec.ts):
+//
+//   snapshotPathTemplate flattens baselines under a single
+//   `tests/browser/screenshots/` directory rather than the Playwright
+//   default of `<spec-file>-snapshots/`. Only one spec (the Styling
+//   IR pixel-diff spec) commits baselines today, so a flat layout
+//   reads better than one directory per spec file; every baseline
+//   name is the `arg` passed to `toHaveScreenshot`, so the argument
+//   itself has to remain unique across specs that opt in.
+//
+//   `maxDiffPixels: 200` and `threshold: 0.2` are set globally so
+//   the pixel-diff spec inherits sane defaults. The tolerance
+//   absorbs the sub-pixel antialiasing wobble the CSS backend
+//   produces on font hinting across Chromium builds without
+//   masking a genuine token / theme regression (the assertion is
+//   on the ::part(root) surface which is a flat coloured
+//   rectangle — the noise floor is entirely from the label text
+//   and border edges).
 
 import { defineConfig, devices } from "@playwright/test";
 import { fileURLToPath } from "node:url";
@@ -38,6 +57,13 @@ export default defineConfig({
     fullyParallel: false,
     workers: 1,
     reporter: [["list"]],
+    snapshotPathTemplate: "{testDir}/screenshots/{arg}{ext}",
+    expect: {
+        toHaveScreenshot: {
+            maxDiffPixels: 200,
+            threshold: 0.2,
+        },
+    },
     use: {
         trace: "retain-on-failure",
         video: "retain-on-failure",
