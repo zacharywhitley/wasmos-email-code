@@ -90,7 +90,28 @@ just gen-protocol       # regenerate @wasmos/protocol bindings
 just test-browser       # build every example's wasm, then run 18-case matrix
 ```
 
-Try a specific example:
+Try the auth showcase (PLAN.md §14.4.B — one app per Phase-1 identity
+provider):
+
+```
+# examples/auth-local (shipped end-to-end):
+pnpm -F @wasmos-examples/auth-local server        # axum backend on :8090
+pnpm -F @wasmos-examples/auth-local dev           # Vite frontend on :5301
+# → visit http://localhost:5301, sign in as alice/sekret, hit the
+#   protected demo route (require! gated).
+
+# examples/auth-{passkeys,oidc,enterprise-sso} (Vite skeletons —
+# backend wire-up is a PR-7 follow-up; each README has the outline):
+pnpm -F @wasmos-examples/auth-passkeys dev        # :5302
+pnpm -F @wasmos-examples/auth-oidc dev            # :5303
+pnpm -F @wasmos-examples/auth-enterprise-sso dev  # :5304
+
+# scaffold a fresh app from the same shape:
+pnpm -F @vela/cli build
+node packages/cli/dist/cli.js init my-app --provider local --authz dev
+```
+
+Try a specific counter / component example:
 
 ```
 just example-counter              # 5178 — Elena counter (Phase 1 exit criterion)

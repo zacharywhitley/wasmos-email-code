@@ -15,6 +15,70 @@ importers:
         specifier: ^5.7.0
         version: 5.9.3
 
+  examples/auth-enterprise-sso:
+    dependencies:
+      '@vela/authz-dev':
+        specifier: workspace:*
+        version: link:../../packages/authz-dev
+      '@vela/identity-enterprise-sso':
+        specifier: workspace:*
+        version: link:../../packages/identity-enterprise-sso
+      '@wasmos/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
+    devDependencies:
+      vite:
+        specifier: ^6.4.3
+        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)
+
+  examples/auth-local:
+    dependencies:
+      '@vela/authz-dev':
+        specifier: workspace:*
+        version: link:../../packages/authz-dev
+      '@vela/identity-local':
+        specifier: workspace:*
+        version: link:../../packages/identity-local
+      '@wasmos/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
+    devDependencies:
+      vite:
+        specifier: ^6.4.3
+        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)
+
+  examples/auth-oidc:
+    dependencies:
+      '@vela/authz-dev':
+        specifier: workspace:*
+        version: link:../../packages/authz-dev
+      '@vela/identity-oidc':
+        specifier: workspace:*
+        version: link:../../packages/identity-oidc
+      '@wasmos/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
+    devDependencies:
+      vite:
+        specifier: ^6.4.3
+        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)
+
+  examples/auth-passkeys:
+    dependencies:
+      '@vela/authz-dev':
+        specifier: workspace:*
+        version: link:../../packages/authz-dev
+      '@vela/identity-passkeys':
+        specifier: workspace:*
+        version: link:../../packages/identity-passkeys
+      '@wasmos/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
+    devDependencies:
+      vite:
+        specifier: ^6.4.3
+        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)
+
   examples/cancel-test:
     dependencies:
       '@tegmentum/wasmos-browser':
@@ -579,6 +643,22 @@ importers:
         specifier: ^4.1.10
         version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0))
 
+  packages/cli:
+    dependencies:
+      '@clack/prompts':
+        specifier: ^0.11.0
+        version: 0.11.0
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.1
+      typescript:
+        specifier: ^5.7.0
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0))
+
   packages/codec: {}
 
   packages/components-core:
@@ -1071,6 +1151,12 @@ packages:
   '@babel/types@7.29.8':
     resolution: {integrity: sha512-Vj1jF3cPfxg7OAfoI7QnVKLoILlm2JF9pnVHrX8qx7AHMiYWT+NDAA7jChlNgRS4WTLc/fD1lXLmPixluj+3Gg==}
     engines: {node: '>=6.9.0'}
+
+  '@clack/core@0.5.0':
+    resolution: {integrity: sha512-p3y0FIOwaYRUPRcMO7+dlmLh8PSRcrjuTndsiA0WAFbWES0mLZlrjVoBRZ9DzkPFJZG6KGkJmoEAY0ZcVWTkow==}
+
+  '@clack/prompts@0.11.0':
+    resolution: {integrity: sha512-pMN5FcrEw9hUkZA4f+zLlzivQSeQf5dRGJjSUbvVYDLvpKCdQx5OaknvKzgbtXOizhP+SJJJjqEbOe55uKKfAw==}
 
   '@ctrl/tinycolor@4.2.0':
     resolution: {integrity: sha512-kzyuwOAQnXJNLS9PSyrk0CWk35nWJW/zl/6KvnTBMFK65gm7U1/Z5BqjxeapjZCIhQcM/DsrEmcbRwDyXyXK4A==}
@@ -2796,6 +2882,9 @@ packages:
     resolution: {integrity: sha512-bzyZ1e88w9O1iNJbKnOlvYTrWPDl46O1bG0D3XInv+9tkPrxrN8jUUTiFlDkkmKWgn1M6CfIA13SuGqOa9Korw==}
     engines: {node: '>=14'}
 
+  sisteransi@1.0.5:
+    resolution: {integrity: sha512-bLGGlR1QxBcynn2d5YmDX4MGjlZvy2MRBDRNHLJ8VI6l6+9FUiyTFNJ0IveOSP0bcXgVDPRcfGqA0pjaqUpfVg==}
+
   slice-ansi@5.0.0:
     resolution: {integrity: sha512-FC+lgizVPfie0kkhqUScwRu1O/lF6NOgJmlCgK+/LYxDCTk8sGelYaHDhFcDN+Sn3Cv+3VSa4Byeo+IMCzpMgQ==}
     engines: {node: '>=12'}
@@ -3340,6 +3429,17 @@ snapshots:
     dependencies:
       '@babel/helper-string-parser': 7.29.7
       '@babel/helper-validator-identifier': 7.29.7
+
+  '@clack/core@0.5.0':
+    dependencies:
+      picocolors: 1.1.1
+      sisteransi: 1.0.5
+
+  '@clack/prompts@0.11.0':
+    dependencies:
+      '@clack/core': 0.5.0
+      picocolors: 1.1.1
+      sisteransi: 1.0.5
 
   '@ctrl/tinycolor@4.2.0': {}
 
@@ -4826,6 +4926,8 @@ snapshots:
   siginfo@2.0.0: {}
 
   signal-exit@4.1.0: {}
+
+  sisteransi@1.0.5: {}
 
   slice-ansi@5.0.0:
     dependencies:
