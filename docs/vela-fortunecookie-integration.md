@@ -203,6 +203,8 @@ The policy engine and FortuneCookie do NOT compete.
 | Citadel | Trust, issuance, and revocation lifecycle. |
 | Vela runtime | Enforces authority at every protected boundary. |
 
+**Candidate enforcement runtime.** [`unified-capability-authority-framework`](../../unified-capability-authority-framework/README.md) (UCAF) is a dispatch-control layer over host-provided operations for WebAssembly components — signed manifests grant components capabilities by name; a broker enforces them; adapters expose semantic operations (`sign`, `read`, `invoke`) and backends (PKCS#11, software, …) implement them out of sight of authors. Its enforcement shape (broker + capability broker → adapter → backend) is exactly what the "Vela runtime enforces at every protected boundary" row needs. Composition sketch: FortuneCookie is the grant representation the broker consults; UCAF is the runtime that dispatches component invocations through the broker. Whether UCAF ships as the reference enforcement runtime OR as one of several supported host-provided authorization backends behind the `authorization-provider` interface is a Phase-2 design decision — noting the candidate here so the discussion has a concrete artifact to reference.
+
 ## The main architectural risk
 
 The danger is making FortuneCookie so central that Vela becomes impossible to use without the entire WasmOS/Citadel stack.
