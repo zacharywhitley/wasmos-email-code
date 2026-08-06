@@ -12,6 +12,19 @@
 // SharedWorker registry, which is what we want here — the whole point
 // of the migration is that the shared instance is structural, not
 // simulated by a relay.
+//
+// Cross-engine coverage: runs against `--project=chromium`,
+// `--project=firefox`, and `--project=webkit`. All three engines in
+// the Playwright-bundled builds (Chromium 141, Firefox 153, WebKit
+// 26.5 as of the D-012 cross-engine landing) ship
+// `SharedWorker`-with-module-scripts AND JSPI in SharedWorker global
+// scope, so the capsule host boots the runtime-guest with `jspi:true`
+// on every engine — the shared-state semantics assertions below hold
+// identically. If a later engine build regresses JSPI in SharedWorker
+// scope, the capsule host falls back to sync boot (see
+// `installSharedWorkerHost` and jspi-in-shared-worker.spec.ts); the
+// shared-state semantics this spec asserts are engine-independent
+// and are exactly what the fallback is designed to preserve.
 
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
