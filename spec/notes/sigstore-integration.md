@@ -5,7 +5,7 @@ infrastructure (Fulcio + Rekor) composes with FC-0006's COSE-based
 signature envelope, what FC already reserves for this integration, and
 what needs to be built.
 
-**Date:** 2026-07-25 (item 1 landed 2026-08-04; item 2 landed 2026-08-05)
+**Date:** 2026-07-25 (item 1 landed 2026-08-04; items 2–5 landed 2026-08-05)
 
 ## Implementation status
 
@@ -30,10 +30,58 @@ what needs to be built.
   carries only `x5chain` evidence). README documents the
   sigstore-scaffolding docker-compose recipe for local live runs
   and explains the Shape 1 (`did:key`) vs Shape 2
-  (`sigstore-oidc`, future) trust decision.
-- **Items 3–5** — not yet built. Item 3 (reference Stage-2
-  verifier component) is the natural next step now that item 2
-  gives it a working target envelope shape.
+  (`sigstore-oidc`) trust decision.
+- **Item 3 (`components/verifier-sigstore/`) — landed.** Reference
+  Stage-2 WASM verifier component. Imports
+  `fortunecookie:evidence/signatures@0.1.0`, exports
+  `fortunecookie:core/verify@0.1.0`. `build.rs` reads
+  `FC_SIGSTORE_FULCIO_ROOT_PEM_PATH`,
+  `FC_SIGSTORE_REKOR_LOG_IDS`, and
+  `FC_SIGSTORE_OIDC_ALLOWLIST_PATH` to bake configuration into
+  the WASM at build time. MVP fully enforces: x5chain +
+  rekor-inclusion CBOR decode, OIDC issuer + subject extraction
+  from Fulcio v1/v2 extensions and rfc822Name / URI SAN,
+  `(issuer, subject)` allowlist match, Rekor log-ID allowlist
+  match. Stubbed (with in-code TODOs): full X.509 chain
+  validation (currently a root-fingerprint check), Rekor Merkle
+  proof cryptographic verification, cert
+  `NotBefore`/`NotAfter` vs Rekor `integratedTime` cross-check.
+  Ships with 21 native tests (19 unit + 2 integration); the
+  released component is 32 KB unconfigured, ~317 KB with a
+  Fulcio root PEM baked in.
+- **Item 4 (`docs/guides/sigstore.md`) — landed.** Operator
+  runbook covering the three deployment options
+  (public sigstore.dev, self-hosted, full self-host with
+  bundled OIDC), sigstore-scaffolding docker-compose recipe,
+  OIDC-token sourcing for GitHub Actions / GCP / SSO, CLI +
+  library signing paths, Shape 1 vs Shape 2 verification with
+  Rust and TOML snippets, Stage 2 verifier component summary
+  cross-referenced to `components/verifier-sigstore/`, rotation
+  and revocation, common pitfalls.
+- **Item 5 (FC-0021 `sigstore-oidc` scheme) — landed.**
+  FC-0021 v0.6. Registers `sigstore-oidc` as a reserved scheme
+  name for Fulcio-attested OIDC identities. Wire form is
+  kebab-cased with value `<issuer-url>#<subject>[?<claim>=...]`.
+  Ships a reference sketch of `SigstoreOidcResolver` (crate
+  `fc-principal-resolver-sigstore` is a follow-on, following
+  the `fc-principal-resolver-pkcs11` template). FC-0006 gets a
+  single-span forward reference; the four historical schemes
+  stay first-class in FC-0006's normative surface.
+
+All five items are landed. Follow-on work that is now visible
+but out of scope for this note:
+
+- Ship `fc-principal-resolver-sigstore` per the FC-0021 v0.6
+  sketch, so verifiers can declare `sigstore-oidc` principals in
+  their trust config and get Stage-1 identity binding without a
+  separate Stage-2 component doing the same walk.
+- Harden the `components/verifier-sigstore/` MVP: full X.509
+  path validation, cryptographic Rekor Merkle-proof
+  verification, cert-validity-window cross-check.
+- Publish official pre-built `verifier-sigstore.wasm` bundles
+  keyed to the public sigstore.dev trust roots, so downstream
+  deployers can drop in a canned artifact rather than forking
+  the component crate.
 
 **Related:**
 - FC-0006 §Registered evidence labels (reserves `x5chain` and
