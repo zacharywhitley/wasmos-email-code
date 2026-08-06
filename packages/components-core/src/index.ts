@@ -25,6 +25,7 @@ import {
   velaSelectBundle,
   velaCheckboxBundle,
   velaTableBundle,
+  velaChipBundle,
 } from "./bundle.js";
 import { defineVelaButton } from "./vela-button.js";
 import { defineVelaDialog } from "./vela-dialog.js";
@@ -32,6 +33,7 @@ import { defineVelaInput } from "./vela-input.js";
 import { defineVelaSelect } from "./vela-select.js";
 import { defineVelaCheckbox } from "./vela-checkbox.js";
 import { defineVelaTable } from "./vela-table.js";
+import { defineVelaChip } from "./vela-chip.js";
 
 export {
   defineVelaButton,
@@ -65,12 +67,18 @@ export {
   VelaTable,
 } from "./vela-table.js";
 export {
+  defineVelaChip,
+  VELA_CHIP_PARTS,
+  VelaChip,
+} from "./vela-chip.js";
+export {
   velaButtonBundle,
   velaDialogBundle,
   velaInputBundle,
   velaSelectBundle,
   velaCheckboxBundle,
   velaTableBundle,
+  velaChipBundle,
 } from "./bundle.js";
 
 /** Install the whole core component set:
@@ -90,6 +98,7 @@ export function installCore(opts: { theme?: Theme } = {}): void {
   defineVelaSelect();
   defineVelaCheckbox();
   defineVelaTable();
+  defineVelaChip();
 
   registerBundle("vela-components-core", velaButtonBundle);
   registerBundle("vela-components-core-dialog", velaDialogBundle);
@@ -97,6 +106,7 @@ export function installCore(opts: { theme?: Theme } = {}): void {
   registerBundle("vela-components-core-select", velaSelectBundle);
   registerBundle("vela-components-core-checkbox", velaCheckboxBundle);
   registerBundle("vela-components-core-table", velaTableBundle);
+  registerBundle("vela-components-core-chip", velaChipBundle);
 
   if (opts.theme) {
     registerTheme(opts.theme);
@@ -110,5 +120,6 @@ export function installCore(opts: { theme?: Theme } = {}): void {
     applyBundle("vela-components-core-select");
     applyBundle("vela-components-core-checkbox");
     applyBundle("vela-components-core-table");
+    applyBundle("vela-components-core-chip");
   }
 }

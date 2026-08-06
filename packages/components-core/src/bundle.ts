@@ -659,3 +659,214 @@ export const velaTableBundle: ResolvedBundle = {
     buildTableHeader("compact"),
   ],
 };
+
+// -------------------------------------------------------------------
+// vela-chip (Phase 2)
+//
+// Roles used:
+//   - chip.background / chip.text / chip.border → the neutral chip
+//     surface + text + hairline. Every theme publishes the
+//     `color.chip-background / color.chip-text / color.chip-border`
+//     tokens (added alongside the second-batch role catalog PR), so
+//     the neutral variant reads through tokens end-to-end and swaps
+//     properly on setTheme.
+//   - status.info / status.success / status.warning / status.error →
+//     the recoloured chip surface for the status variants. The seed
+//     themes do NOT publish per-status tokens today (the seed roles
+//     ship with reference-light values only), so those variants
+//     resolve through role references — the CSS backend bakes the
+//     role's `resolved` value at compile time. On theme swap the
+//     neutral chip still tracks the active theme; the status
+//     variants keep the reference-light value until a theme grows
+//     status.* tokens. That's the honest posture per the role
+//     catalog's "role is used, not aspirational" clause — the
+//     variant vocabulary is real (existing status.* roles), the
+//     first consumer has landed (this component), and per-theme
+//     status token publication becomes its own follow-on when a
+//     theme's design work motivates it.
+//
+// The `remove-button` part is not styled by the bundle: the
+// primitive's shadow-root CSS covers its layout, and the current
+// role catalog has no "close-affordance" role that would map cleanly
+// onto it. Consumers who want to recolour the remove button reach
+// through ::part(remove-button) themselves; wiring a role here
+// without a first consumer would violate the same catalog clause.
+// -------------------------------------------------------------------
+
+function buildChipNeutral(): ResolvedStyle {
+  return {
+    component: "vela-chip",
+    part: "root",
+    variant: ["variant", "neutral"],
+    role: "chip.background",
+    base: [
+      {
+        axis: "content",
+        kind: {
+          tag: "static-token",
+          name: "typography.body.m.family",
+          resolved: "system-ui, sans-serif",
+        },
+      },
+      {
+        axis: "content",
+        kind: {
+          tag: "static-token",
+          name: "typography.body.m.line-height",
+          resolved: "1.4",
+        },
+      },
+    ],
+    states: [
+      {
+        name: "default",
+        properties: [
+          {
+            axis: "surface",
+            kind: {
+              tag: "token",
+              name: "color.chip-background",
+              resolved: "",
+            },
+          },
+          {
+            axis: "content",
+            kind: { tag: "token", name: "color.chip-text", resolved: "" },
+          },
+          {
+            axis: "border",
+            kind: { tag: "token", name: "color.chip-border", resolved: "" },
+          },
+        ],
+      },
+      {
+        name: "focus-visible",
+        properties: [
+          {
+            axis: "focus",
+            kind: { tag: "role", id: "focus.default", resolved: "" },
+          },
+        ],
+      },
+      {
+        name: "disabled",
+        properties: [
+          {
+            axis: "opacity",
+            kind: {
+              tag: "token",
+              name: "opacity.disabled",
+              resolved: "",
+            },
+          },
+          { axis: "interaction", kind: { tag: "literal", value: "blocked" } },
+        ],
+      },
+    ],
+    extensions: [],
+  };
+}
+
+function buildChipStatus(
+  variant: "info" | "success" | "warning" | "error",
+  statusReference: string,
+): ResolvedStyle {
+  // Reference-light values from the seed role catalog
+  // (docs/styling-ir/roles.md status rows) — baked in at compile
+  // time. See the section header for why we don't reach through a
+  // per-theme token here.
+  const statusColors: Record<typeof variant, string> = {
+    info: "#2563eb",
+    success: "#16a34a",
+    warning: "#d97706",
+    error: "#dc2626",
+  };
+  const resolved = statusColors[variant];
+  return {
+    component: "vela-chip",
+    part: "root",
+    variant: ["variant", variant],
+    role: statusReference,
+    base: [
+      {
+        axis: "content",
+        kind: {
+          tag: "static-token",
+          name: "typography.body.m.family",
+          resolved: "system-ui, sans-serif",
+        },
+      },
+      {
+        axis: "content",
+        kind: {
+          tag: "static-token",
+          name: "typography.body.m.line-height",
+          resolved: "1.4",
+        },
+      },
+    ],
+    states: [
+      {
+        name: "default",
+        properties: [
+          {
+            axis: "surface",
+            kind: { tag: "role", id: statusReference, resolved },
+          },
+          {
+            // status variants pair the status surface with on-accent
+            // text (white); WCAG AA is already validated for the four
+            // status colours against white in the contrast tests.
+            axis: "content",
+            kind: {
+              tag: "token",
+              name: "color.on-accent",
+              resolved: "",
+            },
+          },
+          {
+            axis: "border",
+            kind: { tag: "role", id: statusReference, resolved },
+          },
+        ],
+      },
+      {
+        name: "focus-visible",
+        properties: [
+          {
+            axis: "focus",
+            kind: { tag: "role", id: "focus.default", resolved: "" },
+          },
+        ],
+      },
+      {
+        name: "disabled",
+        properties: [
+          {
+            axis: "opacity",
+            kind: {
+              tag: "token",
+              name: "opacity.disabled",
+              resolved: "",
+            },
+          },
+          { axis: "interaction", kind: { tag: "literal", value: "blocked" } },
+        ],
+      },
+    ],
+    extensions: [],
+  };
+}
+
+/** vela-chip style bundle. */
+export const velaChipBundle: ResolvedBundle = {
+  themeName: "light",
+  themeTokens: {},
+  styles: [
+    buildChipNeutral(),
+    buildChipStatus("info", "status.info"),
+    buildChipStatus("success", "status.success"),
+    buildChipStatus("warning", "status.warning"),
+    buildChipStatus("error", "status.error"),
+  ],
+};
