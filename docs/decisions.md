@@ -778,3 +778,78 @@ Two supporting docs land alongside this decision: [`docs/styling-ir/roles.md`](.
 - **Grammar-spec completions travel with the parser.** [`docs/styling-ir/grammar.md`](./styling-ir/grammar.md) starts as a skeleton; Phase 1's parser fills in the `TBD` marks as the implementation resolves each ambiguity. The doc is authoritative for the surface; the parser must not diverge from it silently.
 - **Third-party adapter shape audit is required before any `@vela/<library>/` package lands.** Same audit shape as D-007's framework audit: (1) does the library's DOM expose named parts the IR can reach? (2) does the library resist runtime theme swaps? Answers determine the tier (clean / partial / shim); the tier determines whether an adapter ships and what shape it takes. Adapter READMEs document the tier alongside D-011's link.
 - **Contrast and accessibility validation ship in the compiler.** The design doc names contrast + focus-ring checks as Phase 1 deliverables; the seed role catalog's `contrast-target-role` field is the input this validation reads. Every role that carries `contrast-target-role` gets a compile-time check that its reference-light-value hits AA against the target role's reference-light-value. Failures block the compile.
+
+---
+
+## D-013 — Mount-time capability check: enriched grant + runtime enforcement
+
+**Status:** accepted, 2026-08-05
+**Affects:** [PLAN.md](../PLAN.md) §14.2, `crates/wasmos-ui-runtime-core/src/capability.rs`, `crates/wasmos-ui-runtime/src/{runtime.rs,session.rs}`, `crates/wasmos-ui-ssr/src/runtime.rs`
+**Depends on:** [D-006](#d-006), [D-008](#d-008)
+
+### Decision
+
+The Phase-3 mount-time capability check is a **two-party contract** between a pluggable `CapabilityChecker` and the runtime's own enforcement layer. The checker inspects the full `MountRequest` and issues a structured `CapabilityGrant`; the runtime re-inspects the grant's fields at mount and at every subsequent authorised operation. Neither party's decision suffices on its own.
+
+- **The checker sees the full mount request** — component ident, projection, parameters, continuation descriptor, instance-name — and returns either a `CapabilityGrant` or a structured `DenialReason`. Denial reasons are an enum (`Expired`, `ProjectionOutOfScope`, `AudienceMismatch`, `UnknownParameter`, `InvalidParameterValue`, `ContinuationVerificationFailed`, `Other`) so audit sinks and the SDK can pattern-match instead of parsing strings.
+- **`CapabilityGrant` carries `id`, `audience`, `expires_at`, and `projection_scope`.** Empty `projection_scope` means "all projections allowed"; a `None` expiry means "never expires". Every field is `Arc`-wrapped or a copy type — cloning is cheap so the grant travels with every audit event and lives in the session record for the whole session.
+- **The runtime is the sole enforcement authority for the grant's fields.** After `check_mount` returns, `UiRuntime::mount` and `SsrRuntime::render` re-check `is_expired()` and `allows_projection(&req.projection)`. Each violation surfaces as `ViewError::AuthorityDenied(reason.to_string())` — the WIT variant already exists (no WIT change).
+- **Expiry is checked at every command dispatch, not only at mount.** The session actor tests `grant.is_expired()` on every `CommandRequest::Command / Snapshot / Resynchronize` and refuses with `code = "authority-expired"`. Cancel and Detach are unconditional — a caller must be able to reclaim a stuck session regardless of authority state.
+
+Sample checker `ParameterSchemaChecker` ships alongside `AllowAll`: it validates parameter keys against an allow-list (with an optional per-key validator), gates continuation descriptors against a caller-provided list, and stamps every issued grant with the configured audience / expiry / projection scope. Not intended as production policy; it exists so downstream code and tests have a something-that-actually-refuses.
+
+### Consequences
+
+- **`AllowAll` remains the default.** Every existing example and every browser test opts into it. Enrichment is strictly additive — nothing needs to be re-wired to keep working.
+- **`DenialReason` becoming an enum breaks any code that pattern-matched on the old tuple-struct form.** Only the runtime and SSR crates did so (`denial.0`); both are updated to `denial.to_string()`. No public consumer relies on the old shape.
+- **The WIT `view-error` variant does NOT change.** `authority-denied(string)` already carries the wrapped denial. Structured denial lives host-side; the wire stays stable. If a future SDK needs the enum tag on the wire, the follow-up decision extends the variant rather than reusing this one.
+- **The checker is not called mid-session.** Once a grant is issued the runtime enforces its own copy — the checker is offline as far as ongoing dispatch is concerned. A revocation channel (checker notifies the runtime to expire a grant early) is deferred; today an operator sets a tight `expires_at` at mount if they need short-lived authority.
+- **Composes with [D-006](#d-006).** The checker's parameter/continuation gates run BEFORE `instance-name` resolution; the capsule's `(instance-name, scope)` authority runs on top. The checker cannot see the capsule's instance registry — it works from the mount request alone — which keeps the two authorities on non-overlapping concerns.
+- **Composes with [D-008](#d-008).** `SsrRuntime::render` runs the same check-then-enforce pipeline as `UiRuntime::mount`. Warm-pool entries are keyed by `(component, instance)` — the grant is not part of the key, so a second render must pass its own capability check (grants don't leak across renders).
+
+### What the checker can inspect
+
+- `req.component` — the ident string the caller wants to load.
+- `req.projection` — the projection name the ident should expose.
+- `req.parameters` — the flat `list<view-parameter>` of `{name, value}` string pairs (WIT limits them to strings deliberately).
+- `req.continuation` — the opaque descriptor, or `None` for a fresh mount. The checker is where Phase-4's signed Continuity descriptors get verified.
+- `req.instance_name` — the D-006 logical name, or `None` for an anonymous instance.
+
+Deliberately absent (checker inputs the runtime does not surface today):
+- **Caller identity.** No `caller_id` / auth-token parameter. A production checker that needs one requires an SDK-side surface change — likely a new field on `MountRequest`, likely gated behind D-006's follows-from bullet on instance-registry-inspection getting a diagnostic capability. Adding it here without the SDK change is out-of-scope for this decision.
+- **Guest-side state.** The checker runs before the wasm component is compiled — it cannot ask the capsule anything.
+
+### What the checker can reject
+
+Any subset of the following. Denial paths that don't fit a specific variant use `DenialReason::Other(String)`, but new recurring shapes should get their own variant rather than reusing `Other`.
+
+- Parameter keys not in the schema → `UnknownParameter`.
+- Parameter values that fail a validator → `InvalidParameterValue`.
+- Continuation descriptors the checker cannot verify → `ContinuationVerificationFailed`.
+- Audience the caller cannot prove → `AudienceMismatch` (a Phase-3 checker that inspects an auth token).
+- Anything expressible as a shorter, structured message via a future variant.
+
+### What the runtime enforces on top
+
+- `grant.is_expired()` at mount and at every command / snapshot / resynchronize dispatch → `Expired`. Refusing at mount catches checkers that mint an already-past grant; refusing mid-session catches grants that expire while the session is live.
+- `grant.allows_projection(&req.projection)` at mount → `ProjectionOutOfScope`. A grant scoped to `["counter"]` refuses `terminal` even if the checker itself didn't say so.
+
+### Audit surface on denial
+
+- `runtime.mount()` refusals surface as `RuntimeError::View(ViewError::AuthorityDenied(reason.to_string()))`. Callers pattern-match on the variant; the string is human-readable and starts with `capability denied: <specific reason>`.
+- Mid-session command refusals additionally fire an `AuditEvent::CommandRejected { code: reason.tag(), ... }` so audit sinks see the structured tag (e.g. `"expired"`) alongside the command name. `code` on the wire (in `CommandResult::Rejected`) uses the human-facing string `"authority-expired"` to distinguish it from a guest-side rejection.
+- Refusals at mount time do NOT fire a `ViewMounted` event — nothing was mounted. A production audit sink that wants to record refused mounts subscribes to `RuntimeError` at the caller boundary; a mount-refused event on the sink is a follow-up decision.
+
+### Closed alternatives
+
+- **Denial reason as a bare `String`.** Rejected. The runtime and SDK both want to filter on the shape (denial for a bad parameter is an authoring bug in the mount request; denial for an expired token is a re-login prompt); string-matching regressed twice during Phase-2 spikes before the enum landed.
+- **Checker returns a `grant + view-error`** (wire types) directly. Rejected. Mixes the mount-time gate with the wire surface; a checker returning a `view-error::patch-gap` is nonsensical. The two-type split (`DenialReason` host-side, `ViewError::AuthorityDenied` wire-side) keeps the checker's contract narrow.
+- **Grant enforcement done inside the checker.** Rejected. A checker that also does its own enforcement would rerun `is_expired()` at every dispatch, which requires threading the checker into the session actor. The current split lets the checker be effectively stateless — issue the grant, walk away — and the runtime own the ongoing enforcement.
+- **Extend the WIT `view-error` variant with a structured `denied` arm.** Rejected for this decision. `authority-denied(string)` already round-trips the denial reason via its `Display` impl; wire consumers today don't need the tag. When a Phase-4 SDK path grows a reason it needs to branch on, that's the moment to extend the WIT — and it becomes a follow-up decision, not a bonus feature bundled here.
+
+### Follows-from
+
+- **Caller identity is an SDK-side surface change.** A production checker that binds grants to a caller ID needs a new field on `MountRequest` (or a sibling method). That belongs in D-006's follows-from clause on capsule-side authority, not this decision. Attempting to bolt it on here would ship a checker input nothing on the caller side populates.
+- **Revocation channel is deferred.** Today short-lived grants approximate revocation via tight `expires_at`. A `RevocationSignal` broadcast (checker → session actor) becomes worth building when a real capsule has a revoke button; the shape is likely a `tokio::sync::watch` the actor can pop into its `select!`, alongside the existing `fault_notify`.
+- **Structured audit for refused mounts.** A `MountRefused { component, projection, denial_tag }` audit event pairs naturally with the runtime's mount-refusal path. Not shipped in this decision because no existing consumer would notice the absence; add it when a sink actually consumes structured mount-refusal counts.
+- **Signed Continuity descriptors.** Phase 4 wires `wasmos-continuity`'s descriptor verifier into a real checker. The variant it produces on failure is `ContinuationVerificationFailed`; the shape landed with this decision so Phase 4's plumbing has a place to land without churning the enum.
