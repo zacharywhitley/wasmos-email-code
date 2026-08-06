@@ -711,7 +711,7 @@ Per D-015. Landing scope:
 - **Four first-party identity providers, all shipped together:** — ⏳ In flight, unblocked by PR 2.
   - `@vela/identity-local` — local dev identities + `vela dev --as <name>`.
   - `@vela/identity-passkeys` — WebAuthn passkeys as the modern default. **Server side** consumes [`passkey-server`](../passkey-server/README.md) (axum-native, `webauthn-rs` 0.5, `~300 LOC` route surface, `AuthedPrincipal` extractor, pluggable `SessionBackend`, `install_revocation_hook` for D-015 revocation semantics). Vela side is the thin adapter mapping `passkey-server`'s `Principal` onto the `identity` WIT interface's `principal` type. **Browser side** for wasm-component consumers has [`pkcs11-webauthn-adapter`](../pkcs11-webauthn-adapter/README.md) as an optional stack: exports a subset of `pkcs11:host` backed by `navigator.credentials.{create, get}` so wasm components can use YubiKey / Touch ID / Windows Hello / Android Biometric as PKCS#11 keys — no gateway server, no HSM.
-  - `@vela/identity-oidc` — OpenID Connect for the broadest external-provider reach. Consumes [`jwt-wasm`](../jwt-wasm/README.md) (`tegmentum:jwt/tokens@0.1.0` Wasm component; RustCrypto — no `ring`; wasm32-wasip2 native) for id-token verification, plus a crates.io client crate for the OAuth 2 flow (candidates: [`openidconnect`](https://crates.io/crates/openidconnect), [`oauth2`](https://crates.io/crates/oauth2)).
+  - `@vela/identity-oidc` — OpenID Connect for the broadest external-provider reach. — ✅ Shipped 2026-08-06 (PR 5: `crates/identity-oidc` + `packages/identity-oidc`; Authorization Code + PKCE, `.well-known/openid-configuration` discovery, JWKS cache with kid-miss refresh, id_token verify via a vendored RustCrypto path mirroring `jwt-wasm/src/ops.rs`; wiremock-driven integration tests against a Google/Auth0-shaped mock OP). See PR 5 checkpoint below for the crate-choice + jwt-wasm-consumption notes.
   - `@vela/identity-enterprise-sso` — SAML / enterprise SSO for corporate deployments. Candidates: [`samael`](https://crates.io/crates/samael) or [`samuel`](https://crates.io/crates/samuel) for SAML 2.0, plus `jwt-wasm` for the SAML-assertion-to-session-token bridge.
 - One example app per provider + a combined `vela init` prompt surfacing all four.
 
@@ -918,6 +918,74 @@ consumer:
   (currently `MetadataTrustPolicy::UnsignedForCompatibility` —
   callers rely on HTTPS TLS chain-of-trust to bootstrap the IdP
   metadata URL).
+**PR 5 checkpoint (2026-08-06):** `identity-oidc` shipped —
+`crates/identity-oidc` + `packages/identity-oidc`. Cargo:
+`cargo test -p identity-oidc` — 23 tests green (15 unit + 8
+integration). JS: `pnpm -F @vela/identity-oidc test` — 16 tests green
+(happy-dom env; `authenticate` → navigate + `refresh` fetch + `logout`
+POST + `currentPrincipal` cache). Full workspace `just check` clean.
+
+- **OAuth client crate.** Neither `openidconnect` nor `oauth2` shipped
+  as a dep. Hand-rolled the authorization-code + PKCE + discovery +
+  token-exchange flow directly on `reqwest` + `url` + `serde_json` +
+  the `PkceChallenge` helper already in `wasmos_auth::session` — the
+  Vela-side flow needs discovery + JWKS fetches over HTTP anyway, so
+  `reqwest` was going to be a dep either way, and hand-rolling the
+  ~200-line authorize/callback pair keeps the crate's `[dependencies]`
+  section short and every decision auditable in one place (see
+  `src/routes.rs`). The `openidconnect` crate is a fit and compiles
+  cleanly (verified in a scratch workspace), but its opinionated
+  types would have collided with the "verify id_token via jwt-wasm"
+  requirement below — the direct route ships the intent with fewer
+  moving parts.
+- **jwt-wasm integration.** Not consumed as a `path = "../../../jwt-wasm"`
+  Rust dep — cargo's workspace-root walk-up canonicalizes the
+  `.claude/worktrees/jwt-wasm` symlink and lands inside elena-wasm's
+  workspace, which then triggers a re-parse of the sibling
+  `wasm-continuity` (also symlinked) with wrong-workspace inheritance
+  and blows up on `workspace.package.rust-version was not defined`
+  (this brittleness pre-exists PR 5 and is unrelated to jwt-wasm's
+  own manifest — it's a well-known cargo behavior with cross-workspace
+  symlinked path-deps). **Ship-side workaround:** vendored a small
+  `src/jwt.rs` module implementing exactly the subset Vela needs
+  (RS256 / ES256 / EdDSA verify + `decode`) directly on top of the
+  same RustCrypto primitives (`rsa`, `p256`, `ed25519-dalek`, `sha2`)
+  that `jwt-wasm/src/ops.rs` uses. Same crypto path, same encodings
+  (SPKI DER for RSA, SEC1 uncompressed for EC, 32-byte raw for
+  Ed25519), same test-vector answers; the only divergence is which
+  crate module owns the `ops`. Public shape is deliberately
+  compatible with `jwt_wasm::ops::{Algorithm, decode}` so the swap
+  back — when the cargo/symlink resolution is settled upstream OR a
+  crates.io release of jwt-wasm lets us drop the path-dep entirely
+  — is a mechanical import rename. Follow-up: file cargo/tracking
+  issue linking rust-lang/cargo#5030 + successor threads on
+  cross-workspace symlinked path-deps.
+- **Configurable metadata caches.** Discovery TTL
+  (`OidcConfig::metadata_ttl_secs`, default 3600s), JWKS min/max TTL
+  (`jwks_min_ttl_secs`, default 300s / `jwks_max_ttl_secs`, default
+  3600s), clock skew (`clock_skew_secs`, default 60s), session TTL
+  (`session_ttl_secs`, default 86_400s), plus opt-in
+  `rp_initiated_logout` and Google-only `hd` hint. State store is
+  pluggable via `install_oidc_with_state_store(router, registry,
+  session_layer, store)`; the in-memory default suits single-pod
+  dev, a Redis-backed impl is the shape a multi-pod deployment plugs
+  in.
+- **Reference-tested OPs.** Google (`https://accounts.google.com`) +
+  Auth0 (`https://<tenant>.<region>.auth0.com`) via
+  `crates/identity-oidc/examples/reference-configs.rs` — build-only,
+  no live network calls; the wiremock-driven integration tests cover
+  the actual protocol. Both OPs' documented `alg=RS256` id_tokens
+  round-trip through the JWK-to-SPKI-DER conversion path (asserted
+  in `jwks::tests::rsa_jwk_round_trips_through_spki`).
+- **Transitive-dep gotchas.** Chose `reqwest` `native-tls` over
+  `rustls-tls` — the latter pulls `ring` into the workspace, which
+  the task brief flags as blocker-shaped. `native-tls` uses the
+  system TLS (Secure Transport on macOS, OpenSSL on Linux) and adds
+  no `ring` transitively. Also had to add
+  `rust-version = "1.85"` to the workspace root's `[workspace.package]`
+  to keep the wasm-continuity manifest-parse happy under the new
+  member-count; this was a latent brittleness that PR 5's member
+  addition surfaced. No other cross-workspace churn.
 
 **D. Declarative policy grammar — reserved D-017 slot.**
 
