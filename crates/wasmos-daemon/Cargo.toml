@@ -75,6 +75,18 @@ sha2 = "0.10"
 # the audit event's fields. `hex` is already resolved in the workspace
 # via `wasmos-artifact-cache` / `wasmos-node`; same version pin here.
 hex = "0.4"
+# F5 — platform crates whose env-driven discover_providers_from_env()
+# entry points fire once at boot. Unlike wasmos-node's `nanos-tpm`
+# Cargo-feature gating, the daemon depends on BOTH platform crates
+# unconditionally: one daemon binary must run on any container target
+# and auto-detect the platform via env probes at boot rather than at
+# compile time. The runtime cost is ~2 MB of unused HTTP-client code
+# when the daemon runs on a target that isn't CF or Fly — the ops
+# trade-off (single build artifact, no per-target daemon) is the
+# right one for F5. See `src/server.rs::serve` for the two calls
+# that consume these deps.
+wasmos-platform-cloudflare = { path = "../wasmos-platform-cloudflare" }
+wasmos-platform-fly = { path = "../wasmos-platform-fly" }
 
 [dev-dependencies]
 # G2 integration test — drives `bootstrap::init` inline (async), builds

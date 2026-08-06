@@ -129,6 +129,8 @@ pub use security::{
 pub use transport::{PlatformError, PlatformResult};
 pub use volume::{FlyVolumeCatalog, FlyVolumeInfo};
 
+use wasmos_capability::Provider;
+
 // ---------------------------------------------------------------------
 // Env vars
 // ---------------------------------------------------------------------
@@ -234,6 +236,39 @@ fn non_empty(s: String) -> Option<String> {
     } else {
         Some(t.to_string())
     }
+}
+
+// ---------------------------------------------------------------------
+// Top-level env-driven discovery entry point.
+// ---------------------------------------------------------------------
+
+/// Top-level env-driven discovery — the wasmos-daemon boot flow calls
+/// this once after `bootstrap::init` to pick up the Fly platform rows
+/// this crate contributes.
+///
+/// Rule of emission (same shape as
+/// [`security::discover_providers`], which this wraps):
+///
+/// * A `platform-fly-machines` row is emitted iff BOTH the Fly API
+///   token AND the Fly app name resolved from the env. Either one alone
+///   is treated as "operator did not enable the Machines API on this
+///   node" — no fake success. See [`FlyEnv`] for the fallback env-var
+///   walk.
+/// * A `platform-fly-volume` row is emitted for every entry the
+///   [`FlyVolumeCatalog::from_env`] resolver returned. That resolver
+///   uses [`VOLUMES_ENV`] first, then falls back to `/proc/mounts`
+///   on Linux (never emits rows on macOS/Windows because the file
+///   does not exist).
+/// * With no Fly-adjacent env set at all, returns an empty vec.
+///
+/// Idempotent — depends only on the current env snapshot, so a daemon
+/// that re-enters the boot path in dev iteration will not accumulate
+/// duplicate rows.
+#[must_use]
+pub fn discover_providers_from_env() -> Vec<Provider> {
+    let env = resolve_env();
+    let catalog = volume::FlyVolumeCatalog::from_env(&env);
+    security::discover_providers(&env, &catalog)
 }
 
 #[cfg(test)]

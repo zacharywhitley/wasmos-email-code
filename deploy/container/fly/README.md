@@ -90,6 +90,58 @@ curl -H "Authorization: Bearer $TOKEN" \
     https://your-app-name.fly.dev/procedures/wasmos.components.list
 ```
 
+## Enabling the wasmos-platform-fly capabilities
+
+F5 wires
+[`wasmos-platform-fly`](../../../crates/wasmos-platform-fly/) into
+the wasmos-daemon boot flow so the Fly Machines API + volume
+capability rows land in the daemon's provider catalogue on every
+boot. The daemon depends on the crate unconditionally — no
+compile-time feature — and auto-detects which surfaces to enable via
+the env vars operators set in `fly.toml`.
+
+Set the env vars in `fly.toml`'s `[env]` block:
+
+| Env var                | Fallback           | Notes                                                                                                       |
+|------------------------|--------------------|-------------------------------------------------------------------------------------------------------------|
+| `WASMOS_FLY_APP_NAME`  | `FLY_APP_NAME`     | The Fly app name the machine belongs to. Required for the machines row. Fly stamps `FLY_APP_NAME` on every machine, so no explicit override is normally needed. |
+| `WASMOS_FLY_API_TOKEN` | `FLY_API_TOKEN`    | Fly-provided machine-scoped API token. Required for the machines row. Also normally stamped by Fly's runtime — override only if a different token scope is needed. |
+| `WASMOS_FLY_API_BASE`  | `http://_api.internal:4280` | Machines API base URL. Overridable so tests can point at a local mock server; production defaults are correct. |
+| `WASMOS_FLY_VOLUMES`   | (auto-detect via /proc/mounts) | Optional volume manifest, `name1:/mount1,name2:/mount2`. When set, wins over `/proc/mounts` autodetection. |
+
+Rule of emission — the machines row (`platform-fly-machines`)
+requires BOTH app name AND API token; either one alone is treated
+as "operator did not enable the Machines API on this node" (no fake
+success). The volume row (`platform-fly-volume`) is emitted once per
+catalogue entry — one per `WASMOS_FLY_VOLUMES` manifest entry, or
+one per detected Fly-shaped mount in `/proc/mounts`.
+
+Wire the mount alongside the env var so `discover_providers_from_env`
+finds it:
+
+```toml
+# In deploy/container/fly/fly.toml:
+[env]
+WASMOS_FLY_VOLUMES = "state:/var/lib/wasmos"
+# WASMOS_FLY_APP_NAME + WASMOS_FLY_API_TOKEN pick up the standard
+# FLY_* fallbacks Fly's runtime stamps on every machine.
+
+[[mounts]]
+source      = "wasmos_state"
+destination = "/var/lib/wasmos"
+```
+
+On boot the daemon logs one line summarising what was discovered:
+
+```text
+INFO wasmos-daemon platform-crate discovery: 2 providers registered — platform-fly-volume,platform-fly-machines
+```
+
+If the log line shows `0 providers registered (no platform env vars
+set)`, either the machine is running outside Fly's env (local dev
+without the fly-shape env vars set) or the operator has not
+declared any volumes AND has not wired the app/token pair.
+
 ## Scaling
 
 Fly supports both horizontal (multiple machines) and vertical (bigger

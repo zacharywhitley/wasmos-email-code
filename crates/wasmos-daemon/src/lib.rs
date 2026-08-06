@@ -40,5 +40,6 @@ pub mod audit;
 pub mod auth;
 pub mod cli;
 pub mod paths;
+pub mod platform;
 pub mod procedures;
 pub mod server;

@@ -122,9 +122,12 @@ pub use durable_object::CloudflareDurableObject;
 pub use kv::CloudflareKv;
 pub use r2::CloudflareR2;
 pub use security::{
-    discover_providers, DO_PROVIDER_ID, KV_PROVIDER_ID, PROVIDER_VERSION, R2_PROVIDER_ID,
+    discover_providers, DO_PROVIDER_ID, KV_PROVIDER_ID, PlatformConfig, PROVIDER_VERSION,
+    R2_PROVIDER_ID,
 };
 pub use transport::{PlatformError, PlatformResult};
+
+use wasmos_capability::Provider;
 
 /// Environment variable the daemon reads to locate the sibling
 /// Cloudflare Worker. Set inside the container by `entrypoint.sh` when
@@ -138,6 +141,23 @@ pub const WORKER_URL_ENV: &str = "WASMOS_CF_WORKER_URL";
 /// `https://<worker>.<account>.workers.dev` into it).
 pub const DEFAULT_WORKER_URL: &str = "http://localhost:8787";
 
+/// Env var: R2 bucket binding name. When set, the daemon's boot-time
+/// discovery emits a `platform-cloudflare-r2` provider row against
+/// this binding. Unset → no R2 row. Mirrors the `[[r2_buckets]]`
+/// binding operators declare in `wrangler.jsonc`.
+pub const R2_BINDING_ENV: &str = "WASMOS_CF_R2_BINDING";
+
+/// Env var: Workers KV namespace binding name. Same shape as
+/// [`R2_BINDING_ENV`] — presence gates a `platform-cloudflare-kv`
+/// provider row. Mirrors the `[[kv_namespaces]]` binding operators
+/// declare in `wrangler.jsonc`.
+pub const KV_BINDING_ENV: &str = "WASMOS_CF_KV_BINDING";
+
+/// Env var: Durable Object binding name. Presence gates a
+/// `platform-cloudflare-do` provider row. Mirrors the `[[durable_objects.bindings]]`
+/// entry operators declare in `wrangler.jsonc`.
+pub const DO_BINDING_ENV: &str = "WASMOS_CF_DO_BINDING";
+
 /// Resolve the Worker URL from the environment.
 ///
 /// Reads [`WORKER_URL_ENV`] and falls back to [`DEFAULT_WORKER_URL`]
@@ -148,6 +168,69 @@ pub fn worker_url_from_env() -> String {
     match env::var(WORKER_URL_ENV) {
         Ok(v) if !v.trim().is_empty() => v.trim().trim_end_matches('/').to_string(),
         _ => DEFAULT_WORKER_URL.to_string(),
+    }
+}
+
+/// Env-driven [`PlatformConfig`] resolver — reads [`WORKER_URL_ENV`],
+/// [`R2_BINDING_ENV`], [`KV_BINDING_ENV`], and [`DO_BINDING_ENV`] and
+/// composes them into the config [`discover_providers`] consumes.
+///
+/// Trims whitespace and rejects blank values — an env var stamped with
+/// an empty string counts as "not set" (the shape a shell `export FOO=`
+/// yields).
+///
+/// Idempotent — call it as many times as you like from the daemon's
+/// boot path, the returned config depends only on the current env
+/// snapshot.
+#[must_use]
+pub fn platform_config_from_env() -> PlatformConfig {
+    let mut cfg = PlatformConfig::new(worker_url_from_env());
+    if let Some(v) = non_empty_env(R2_BINDING_ENV) {
+        cfg = cfg.with_r2(v);
+    }
+    if let Some(v) = non_empty_env(KV_BINDING_ENV) {
+        cfg = cfg.with_kv(v);
+    }
+    if let Some(v) = non_empty_env(DO_BINDING_ENV) {
+        cfg = cfg.with_durable_object(v);
+    }
+    cfg
+}
+
+/// Top-level env-driven discovery entry point — the wasmos-daemon
+/// boot flow calls this once after `bootstrap::init` to pick up the
+/// Cloudflare platform rows this crate contributes.
+///
+/// Rule of emission:
+///
+/// * [`WORKER_URL_ENV`] alone does NOT emit rows. The worker URL only
+///   describes where to reach the sibling Worker; it does not itself
+///   describe which bindings the operator wired.
+/// * Each of [`R2_BINDING_ENV`] / [`KV_BINDING_ENV`] / [`DO_BINDING_ENV`]
+///   gates the corresponding `platform-cloudflare-*` provider row.
+/// * With every binding env var unset, returns an empty vec — no fake
+///   success, matching the sibling `wasmos-platform-nanos::discover_providers`
+///   contract.
+///
+/// Idempotent — calling twice with the same env produces the same rows
+/// (see `platform_config_from_env`); the daemon may re-enter the boot
+/// path in dev iteration without accumulating duplicates.
+#[must_use]
+pub fn discover_providers_from_env() -> Vec<Provider> {
+    security::discover_providers(&platform_config_from_env())
+}
+
+fn non_empty_env(var: &str) -> Option<String> {
+    match env::var(var) {
+        Ok(v) => {
+            let t = v.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        }
+        Err(_) => None,
     }
 }
 
@@ -163,5 +246,14 @@ mod env_tests {
     #[test]
     fn worker_url_env_constant_matches_readme() {
         assert_eq!(WORKER_URL_ENV, "WASMOS_CF_WORKER_URL");
+    }
+
+    #[test]
+    fn binding_env_constants_match_documented_names() {
+        // These constants land verbatim in operator docs; a rename in
+        // one place without the other silently breaks the deploy README.
+        assert_eq!(R2_BINDING_ENV, "WASMOS_CF_R2_BINDING");
+        assert_eq!(KV_BINDING_ENV, "WASMOS_CF_KV_BINDING");
+        assert_eq!(DO_BINDING_ENV, "WASMOS_CF_DO_BINDING");
     }
 }

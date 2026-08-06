@@ -273,6 +273,49 @@ The daemon-side counterpart lives on
 from `WASMOS_CF_WORKER_URL` (default `http://localhost:8787` for
 `wrangler dev`).
 
+### Enabling the wasmos-platform-cloudflare capabilities
+
+F5 wires
+[`wasmos-platform-cloudflare`](../../../crates/wasmos-platform-cloudflare/)
+into the wasmos-daemon boot flow so the R2 / KV / DO capability rows
+land in the daemon's provider catalogue on every boot. The daemon
+depends on the crate unconditionally — no compile-time feature — and
+auto-detects which surfaces to enable via the env vars operators set
+on the Container.
+
+Set the env vars in `wrangler.jsonc`'s `[containers.env]` block (or
+in `Dockerfile` for a hardcoded default):
+
+| Env var                | Notes                                                                                            |
+|------------------------|--------------------------------------------------------------------------------------------------|
+| `WASMOS_CF_WORKER_URL` | Base URL of THIS Worker (`https://<worker>.<account>.workers.dev`). Default `http://localhost:8787` for `wrangler dev`. |
+| `WASMOS_CF_R2_BINDING` | R2 bucket binding name from `wrangler.jsonc` (e.g. `MY_BUCKET`). Presence gates the R2 capability row. |
+| `WASMOS_CF_KV_BINDING` | Workers KV namespace binding name. Presence gates the KV capability row.                          |
+| `WASMOS_CF_DO_BINDING` | Durable Object binding name. Presence gates the DO capability row.                                |
+
+Rule of emission — `WASMOS_CF_WORKER_URL` alone does not enable any
+capability. Each binding env var independently gates one row. An
+absent binding env var means "operator did not wire this on this
+container" and the corresponding row is not emitted; the resolver
+never sees fake success.
+
+On boot the daemon logs one line summarising what was discovered:
+
+```text
+INFO wasmos-daemon platform-crate discovery: 3 providers registered — platform-cloudflare-r2,platform-cloudflare-kv,platform-cloudflare-do
+```
+
+If the log line shows `0 providers registered (no platform env vars
+set)`, the daemon is running (probably locally) with no binding env
+vars — set the ones above to enable the corresponding capabilities.
+
+The `WASMOS_CF_*_BINDING` name MUST match the binding declared in
+`wrangler.jsonc`. A mismatch produces the `404 { "error": "binding
+\"X\" is not present in wrangler.jsonc" }` diagnostic on the first
+request that goes through the platform crate — a wasmos-security
+capability resolution succeeds because the row is present in the
+catalogue, but the wire call fails with the operator-legible 404.
+
 ### Reaching R2/KV/DO locally with `wrangler dev`
 
 `wrangler dev` supports the R2 and KV bindings via local simulators

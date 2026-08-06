@@ -283,6 +283,18 @@ pub async fn serve(
         "wasmos-runtime bootstrap complete"
     );
 
+    // F5 — env-driven platform-crate discovery. Both underlying calls
+    // are idempotent, so a repeat boot on the same env produces the
+    // same rows without accumulating duplicates. Rows are logged into
+    // the boot trace — the runtime `System` does not currently expose
+    // a `wasmos_capability::ProviderRegistry` seam for external row
+    // injection (see `crate::platform` docstring for the gap
+    // description). Operators watching `journalctl` see one line per
+    // boot with `provider_count = <n>` and the discovered provider
+    // ids.
+    let platform_rows = crate::platform::discover_platform_providers();
+    crate::platform::log_discovery_summary(&platform_rows);
+
     // G4 step 3 — open the daemon-side audit sink against the same
     // sqlite file the runtime consumers now target. The tenant lands
     // on `DEFAULT_TENANT` (`"default"`) unless the operator overrode
