@@ -153,9 +153,13 @@ engine adapter shipping is
 [`wasm-continuity-preemption-wasmtime`](../../wasm-continuity/crates/wasm-continuity-preemption-wasmtime/src/lib.rs).
 Path A dodges this because the counter workload runs *inside* the
 same shim as the substrate itself — no separate guest instance to
-adapt. Path B (a real browser engine adapter binding
-`WebAssembly.Instance` to the freeze pipeline) is still open and the
-right way to bring source-side freezes into the browser.
+adapt. Path B (below) dodges it a different way — the substrate lives
+*inside* the componentised guest, so the JS side only talks to the
+guest's own WIT-declared freeze/restore exports. A future
+`WebAssembly.Instance`-driving engine adapter binding a
+browser-hosted `Substrate` to arbitrary out-of-guest workloads is
+still open and would be the right way to bring source-side freezes
+of *other* guest shapes into the browser.
 
 **Gap 2 — the counter workload didn't build for
 `wasm32-unknown-unknown`.** Closed by the new shim crate: `uuid`'s
@@ -166,13 +170,37 @@ resolved). The driver's `SystemTime`-based `JsonlAuditSink` compiles
 on `wasm32-unknown-unknown` and is simply unused in the browser
 lane — the shim wires up a `VecAuditSink` instead.
 
-**Path B (runtime-guest lane) — unblocked at the wire.** The
-[`wasm-continuity-example-form-recovery`](../../wasm-continuity/crates/wasm-continuity-example-form-recovery/)
-crate is already componentised, and `wit-js-bindgen`'s
-`bootComponentGuest` (unpushed on branch `feat/component-guest-
-loader`) removes the loader gap. The next elena-wasm milestone is
-wiring a Vela-component version of the counter workload plus
-continuity hooks on the guest side.
+**Path B (runtime-guest lane) — shipped as `examples/form-recovery-b`.**
+The [`wasm-continuity-example-form-recovery`](../../wasm-continuity/crates/wasm-continuity-example-form-recovery/)
+componentised guest is now driven end-to-end through the browser
+by [`examples/form-recovery-b/`](../examples/form-recovery-b/) on
+port 5194. The demo boots `@tegmentum/wasmos-browser`'s
+`bootRuntimeGuestFromUrl` for the wasmcm runtime-guest core module,
+hands the form-recovery `.wasm` (built by `just build-form-recovery`
+which shells out to `cargo component build --release` in the sibling
+wasm-continuity checkout) to `bootComponentGuestFromUrl`, then
+drives the `wasm-continuity:form-recovery/form` WIT surface
+(`set-title` / `set-body` / `set-priority` / `set-cursor` /
+`snapshot` / `hydrate` / `read-*`) via the runtime-guest's raw
+C-ABI `driver.callExport` — no wasm-bindgen in the lane. The
+Playwright spec at [`tests/browser/form-recovery-b.spec.ts`](../tests/browser/form-recovery-b.spec.ts)
+walks the golden path (mount → populate → freeze → destroy → restore
+→ verify) and asserts field-level round-trip through a genuinely
+fresh guest instance — Destroy discards the current instance handle
+and Restore stands up a new one from the same componentHandle so the
+hydrate lands against a `Form::default()` state, not a
+checkpoint-in-place round-trip.
+
+The `bootComponentGuest` API was added on wit-js-bindgen commit
+`0ae8371` (branch `feat/component-guest-loader`), later refined on
+subsequent branches; the elena-wasm consumer picks it up via the
+`link:../../../wit-js-bindgen/examples/wasmos-browser` dep in
+`examples/form-recovery-b/package.json`, so whichever branch is
+checked out under `~/git/wit-js-bindgen` is what the demo sees. If
+that branch is not yet merged to wit-js-bindgen `main` when this
+demo runs, the local checkout must be on a branch that contains the
+`0ae8371` commit (any of `feat/component-guest-loader`,
+`feat/shutdown-boot-bundle`, or the eventual merge).
 
 **Path A (wasm-bindgen lane) freeze half — landed and running in
 the browser.** The `wasm-continuity-example-counter-wasm` shim was
@@ -203,8 +231,12 @@ In `elena-wasm` (this repo):
 
 - `examples/continuity/run-demo.sh`
 - `examples/continuity-browser/` (new — the browser restore demo)
+- `examples/form-recovery-b/` (new — Path B runtime-guest lane)
 - `tests/browser/continuity-browser.spec.ts` (new)
-- `tests/browser/playwright.config.ts` (added 5185 webServer entry)
+- `tests/browser/form-recovery-b.spec.ts` (new)
+- `tests/browser/playwright.config.ts` (added 5185 + 5194
+  webServer entries)
 - `justfile` (added `build-continuity-restore-wasm`,
-  `example-continuity-browser`, and the new dep on `test-browser`)
+  `example-continuity-browser`, `build-form-recovery`,
+  `example-form-recovery-b`, and the new deps on `test-browser`)
 - `docs/continuity-demo.md` (this file)
