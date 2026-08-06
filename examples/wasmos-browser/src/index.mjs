@@ -36,6 +36,19 @@ export {
   // wasmcm-decompose in wasm-cm for the build-time half of the flow.
   preRegisterPrecompiledModules,
   hostRegisterPrecompiledModule,
+  // Wasm-shape detection — lets callers decide whether an incoming
+  // blob is a core module (the runtime-guest itself) or a Component
+  // Model component (a workload the runtime-guest will parse and run).
+  // See `bootComponentGuest` for the boot-side counterpart.
+  detectWasmShape,
+  isCoreModule,
+  isComponent,
+  // Componentised-guest boot path. Wraps
+  // `bootRuntimeGuest` + `parseComponent` + `instantiateWithImports`
+  // into one call so callers with a `wasm-tools component new` /
+  // `cargo component build` output can boot it as a single unit.
+  bootComponentGuest,
+  bootComponentGuestFromUrl,
 } from './wasmcm-runtime-guest-loader.mjs'
 
 // Embedder-callbacks router registry — consumers register a callback

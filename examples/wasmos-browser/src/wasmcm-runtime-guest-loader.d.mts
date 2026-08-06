@@ -278,6 +278,39 @@ export declare function readRuntimeGuestBytes(
 ): Promise<Uint8Array>;
 
 /**
+ * Classification of a wasm blob by its 8-byte preamble.
+ *
+ * - `"core-module"` — plain `WebAssembly.compile`-shaped bytes. In
+ *   this loader's context that means the runtime-guest interpreter
+ *   binary itself (`wasmcm_runtime_guest.wasm`).
+ * - `"component"` — a Component Model component (`\0asm\x0d\x00\x01\x00`
+ *   preamble), typically the output of `wasm-tools component new` or
+ *   `cargo component build`. Boot it via `bootComponentGuest` (or the
+ *   auto-dispatch behaviour of `bootRuntimeGuest`).
+ * - `"unknown"` — buffer is too short, magic is wrong, or the layer
+ *   byte matches neither shape.
+ */
+export type WasmShape = "core-module" | "component" | "unknown";
+
+/**
+ * Classify a wasm blob by inspecting its 8-byte preamble. Cheap and
+ * synchronous — the entire preamble is inspected, no compilation.
+ */
+export declare function detectWasmShape(
+  bytes: Uint8Array | ArrayBuffer,
+): WasmShape;
+
+/** Convenience predicate — `detectWasmShape(bytes) === "core-module"`. */
+export declare function isCoreModule(
+  bytes: Uint8Array | ArrayBuffer,
+): boolean;
+
+/** Convenience predicate — `detectWasmShape(bytes) === "component"`. */
+export declare function isComponent(
+  bytes: Uint8Array | ArrayBuffer,
+): boolean;
+
+/**
  * Detect the ambient JSPI capability. Chrome 137+, Node 26 default,
  * and Node 22 with `--experimental-wasm-jspi` all expose the two
  * global constructors this checks.
@@ -329,6 +362,89 @@ export declare function bootRuntimeGuest(
   bytesOrModule: Uint8Array | ArrayBuffer | WebAssembly.Module,
   options?: { jspi?: false | undefined } | BootRuntimeGuestOptions,
 ): Promise<RuntimeGuestBoot>;
+
+/**
+ * Common shape returned by {@link bootComponentGuest} — the runtime-
+ * guest boot bundle plus the parse / instantiate handles for the
+ * component that was loaded on top of it.
+ */
+export interface ComponentGuestBoot extends RuntimeGuestBoot {
+  /** The component `Uint8Array` (verbatim). */
+  component: Uint8Array;
+  /** `driver.parseComponent(componentBytes)` result. */
+  componentHandle: number;
+  /** `driver.instantiateWithImports(componentHandle, imports)` result. */
+  instanceHandle: number;
+}
+
+/** JSPI-mode {@link ComponentGuestBoot} — mirrors it with an async driver. */
+export interface ComponentGuestJspiBoot extends RuntimeGuestJspiBoot {
+  component: Uint8Array;
+  componentHandle: number;
+  instanceHandle: number;
+}
+
+/** Union returned when the JSPI capability is decided at runtime. */
+export interface ComponentGuestAnyBoot extends RuntimeGuestAnyBoot {
+  component: Uint8Array;
+  componentHandle: number;
+  instanceHandle: number;
+}
+
+/**
+ * Options accepted by {@link bootComponentGuest} /
+ * {@link bootComponentGuestFromUrl}. Exactly one of `runtimeGuestBytes`
+ * or `runtimeGuest` must be supplied — either fresh-boot the runtime-
+ * guest interpreter from raw bytes, or reuse a bundle a prior call
+ * returned so several components share one interpreter.
+ */
+export interface BootComponentGuestOptions extends BootRuntimeGuestOptions {
+  /** Raw bytes / precompiled module for `wasmcm_runtime_guest.wasm`. */
+  runtimeGuestBytes?: Uint8Array | ArrayBuffer | WebAssembly.Module;
+  /** Reuse a previously-booted runtime-guest bundle. */
+  runtimeGuest?: RuntimeGuestBoot | RuntimeGuestJspiBoot | RuntimeGuestAnyBoot;
+  /**
+   * Component-level import wiring — one entry per WIT interface the
+   * component declares as an import. `providerHandle` must come from
+   * a prior `driver.registerHostProvider(interfaceName, funcCount)`
+   * call. Omit or `[]` for a component that declares no imports.
+   */
+  imports?: readonly RuntimeImportBinding[];
+}
+
+/**
+ * Boot a Component Model component on top of the runtime-guest
+ * interpreter. See the loader's JSDoc for the full contract.
+ *
+ * Overloaded on the `jspi` option so `{ jspi: true }` yields the async
+ * driver bundle without a cast.
+ */
+export declare function bootComponentGuest(
+  componentBytes: Uint8Array | ArrayBuffer,
+  options: BootComponentGuestOptions & { jspi: true },
+): Promise<ComponentGuestJspiBoot>;
+export declare function bootComponentGuest(
+  componentBytes: Uint8Array | ArrayBuffer,
+  options: BootComponentGuestOptions & { jspi: "auto" },
+): Promise<ComponentGuestAnyBoot>;
+export declare function bootComponentGuest(
+  componentBytes: Uint8Array | ArrayBuffer,
+  options?: BootComponentGuestOptions,
+): Promise<ComponentGuestBoot>;
+
+/** URL-fetching sibling of {@link bootComponentGuest}. */
+export declare function bootComponentGuestFromUrl(
+  url: string | URL,
+  options: BootComponentGuestOptions & { jspi: true },
+): Promise<ComponentGuestJspiBoot>;
+export declare function bootComponentGuestFromUrl(
+  url: string | URL,
+  options: BootComponentGuestOptions & { jspi: "auto" },
+): Promise<ComponentGuestAnyBoot>;
+export declare function bootComponentGuestFromUrl(
+  url: string | URL,
+  options?: BootComponentGuestOptions,
+): Promise<ComponentGuestBoot>;
 
 /**
  * Register every module in a `wasmcm-decompose`-emitted manifest with

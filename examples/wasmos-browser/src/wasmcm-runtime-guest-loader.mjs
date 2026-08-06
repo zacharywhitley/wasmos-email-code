@@ -368,6 +368,74 @@ export async function readRuntimeGuestBytes(url) {
   return new Uint8Array(buf);
 }
 
+// -----------------------------------------------------------------
+// Wasm shape detection — core module vs Component Model component.
+//
+// Both binaries start with the same 4-byte magic `\0asm`. The next
+// 4 bytes carry the version + layer discriminator:
+//
+//   core module:  `\x01\x00\x00\x00`  (version=1,  layer=0)
+//   component:    `\x0d\x00\x01\x00`  (version=13, layer=1)
+//
+// The layer byte at offset 6 is the one we key off — the
+// wasm-tools crate uses the same discriminator (`Parser::is_component`
+// etc.). Anything else (short buffer, wrong magic) is `"unknown"`;
+// callers decide whether that's fatal or a graceful pass-through.
+// -----------------------------------------------------------------
+
+const WASM_MAGIC = [0x00, 0x61, 0x73, 0x6d];
+
+/**
+ * Coerce anything the loader accepts as "bytes" into a Uint8Array view.
+ * Uint8Array passes through; ArrayBuffer gets wrapped; anything else
+ * (WebAssembly.Module, string, null, …) returns null.
+ *
+ * @param {unknown} bytes
+ * @returns {Uint8Array | null}
+ */
+function bytesView(bytes) {
+  if (bytes instanceof Uint8Array) return bytes;
+  if (bytes instanceof ArrayBuffer) return new Uint8Array(bytes);
+  return null;
+}
+
+/**
+ * Classify a wasm blob by inspecting its 8-byte preamble.
+ *
+ * @param {Uint8Array | ArrayBuffer} bytes  raw wasm bytes
+ * @returns {"core-module" | "component" | "unknown"}
+ */
+export function detectWasmShape(bytes) {
+  const view = bytesView(bytes);
+  if (view === null || view.length < 8) return "unknown";
+  for (let i = 0; i < 4; i++) {
+    if (view[i] !== WASM_MAGIC[i]) return "unknown";
+  }
+  // byte[6] is the layer discriminator — 0 for core, 1 for component.
+  // (The full 4-byte suffix is `\x01\x00\x00\x00` for core modules
+  // and `\x0d\x00\x01\x00` for components; keying off byte[6] is
+  // sufficient and lenient enough to accept future version bumps.)
+  if (view[6] === 0x00) return "core-module";
+  if (view[6] === 0x01) return "component";
+  return "unknown";
+}
+
+/**
+ * Convenience predicate — `detectWasmShape(bytes) === "core-module"`.
+ * @param {Uint8Array | ArrayBuffer} bytes
+ */
+export function isCoreModule(bytes) {
+  return detectWasmShape(bytes) === "core-module";
+}
+
+/**
+ * Convenience predicate — `detectWasmShape(bytes) === "component"`.
+ * @param {Uint8Array | ArrayBuffer} bytes
+ */
+export function isComponent(bytes) {
+  return detectWasmShape(bytes) === "component";
+}
+
 /**
  * Detect the ambient JSPI capability. Chrome 137+ / Node 26 default /
  * Node 22 with `--experimental-wasm-jspi` all expose these globals.
@@ -397,6 +465,132 @@ export function jspiAvailable() {
 export async function bootRuntimeGuestFromUrl(url, options = {}) {
   const bytes = await readRuntimeGuestBytes(url);
   return await bootRuntimeGuest(bytes, options);
+}
+
+/**
+ * Boot a Component Model component workload on top of the runtime-guest
+ * interpreter. Composes {@link bootRuntimeGuest},
+ * `driver.parseComponent`, and `driver.instantiateWithImports` into one
+ * call, so the natural "here's my `wasm-tools component new` output,
+ * run it" pattern collapses to a single boot.
+ *
+ * The runtime-guest is still what actually executes the component — the
+ * wasm-cm interpreter is portable Component Model machinery that lives
+ * in a plain core-Wasm binary, and this ecosystem does not transpile
+ * per component via jco. Callers therefore have to supply the runtime-
+ * guest bytes (or an already-booted bundle) in `options`:
+ *
+ *   - `options.runtimeGuestBytes` — raw bytes of
+ *     `wasmcm_runtime_guest.wasm` (or a `WebAssembly.Module` compiled
+ *     from them). One-shot: this call boots the runtime-guest, parses
+ *     the component, instantiates.
+ *   - `options.runtimeGuest` — a bundle already returned by
+ *     `bootRuntimeGuest` / `bootRuntimeGuestFromUrl`. Reuse when
+ *     loading several components against the same interpreter without
+ *     paying repeat boot cost.
+ *
+ * Exactly one of the two must be supplied. Both / neither throws.
+ *
+ * # Import resolution
+ *
+ * `options.imports` is passed straight through to
+ * `driver.instantiateWithImports`. Each entry names a WIT interface
+ * the component declares as an import plus the `providerHandle` from
+ * a prior `driver.registerHostProvider(interfaceName, funcCount)` call.
+ * The router that satisfies those imports is registered with
+ * {@link registerRouter} in `embedder-callbacks-impl` — same shape as
+ * the raw-C-ABI harness, just one wrapper layer removed. Callers whose
+ * component has no imports (form-recovery, elena-wasm counter, …) pass
+ * `[]` or omit the field.
+ *
+ * # Returned bundle
+ *
+ * The returned object extends the {@link bootRuntimeGuest} bundle with
+ * three new fields:
+ *
+ *   - `component`   — the component `Uint8Array` (verbatim, for cache
+ *                      / manifest purposes).
+ *   - `componentHandle` — the opaque handle returned by
+ *                          `driver.parseComponent`.
+ *   - `instanceHandle`  — the opaque handle returned by
+ *                          `driver.instantiateWithImports`. Use
+ *                          `driver.callExport(instanceHandle, ...)`
+ *                          against this.
+ *
+ * @param {Uint8Array | ArrayBuffer} componentBytes  component `.wasm`
+ *   blob (magic `\0asm \x0d\x00\x01\x00`). Fed to
+ *   `driver.parseComponent`.
+ * @param {{
+ *   runtimeGuestBytes?: Uint8Array | ArrayBuffer | WebAssembly.Module,
+ *   runtimeGuest?: object,
+ *   imports?: Array<{ interfaceName: string, providerHandle: number }>,
+ *   jspi?: boolean | "auto",
+ * }} [options]
+ * @returns {Promise<object>} the runtime-guest boot bundle extended
+ *   with `component`, `componentHandle`, `instanceHandle`.
+ */
+export async function bootComponentGuest(componentBytes, options = {}) {
+  const shape = detectWasmShape(componentBytes);
+  if (shape !== "component") {
+    if (shape === "core-module") {
+      throw new Error(
+        "bootComponentGuest: input is a core-Wasm module, not a Component " +
+          "Model component. If this is the runtime-guest itself, use " +
+          "`bootRuntimeGuest(bytes)`. If it is a workload, rebuild it via " +
+          "`wasm-tools component new` / `cargo component build`.",
+      );
+    }
+    throw new Error(
+      "bootComponentGuest: input does not look like a wasm blob — bytes[0..4] " +
+        "must equal \\0asm.",
+    );
+  }
+  const { runtimeGuestBytes, runtimeGuest, imports = [], jspi } = options;
+  if ((runtimeGuestBytes != null) === (runtimeGuest != null)) {
+    throw new Error(
+      "bootComponentGuest: options must supply exactly one of " +
+        "`runtimeGuestBytes` (fresh boot) or `runtimeGuest` (reuse a " +
+        "previously-booted bundle).",
+    );
+  }
+  const boot = runtimeGuest
+    ? runtimeGuest
+    : await bootRuntimeGuest(runtimeGuestBytes, jspi === undefined ? {} : { jspi });
+  const componentView = componentBytes instanceof Uint8Array
+    ? componentBytes
+    : new Uint8Array(componentBytes);
+  const componentHandle = boot.driver.parseComponent(componentView);
+  const maybeInstance = boot.driver.instantiateWithImports(componentHandle, imports);
+  // `instantiateWithImports` returns a Promise under JSPI, a number
+  // otherwise. Await unconditionally so the shape is uniform to
+  // callers — a `Promise<number>` is fine to `await` on either side.
+  const instanceHandle = await maybeInstance;
+  return {
+    ...boot,
+    component: componentView,
+    componentHandle,
+    instanceHandle,
+  };
+}
+
+/**
+ * One-shot convenience — fetch the component bytes from `url`, then
+ * hand them to {@link bootComponentGuest}. The `options` bag is the
+ * same shape (must carry `runtimeGuestBytes` or `runtimeGuest`).
+ *
+ * @param {string | URL} url  component `.wasm` URL
+ * @param {Parameters<typeof bootComponentGuest>[1]} [options]
+ * @returns {Promise<Awaited<ReturnType<typeof bootComponentGuest>>>}
+ */
+export async function bootComponentGuestFromUrl(url, options = {}) {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(
+      `bootComponentGuestFromUrl: HTTP ${res.status} ${res.statusText} for ${url}`,
+    );
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  return await bootComponentGuest(bytes, options);
 }
 
 /**
@@ -452,6 +646,24 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     jspi = jspiCap;
   } else {
     jspi = false;
+  }
+
+  // Fail fast — and helpfully — if the caller handed us a Component
+  // Model component instead of the runtime-guest core module. Without
+  // this check `WebAssembly.compile` throws deep inside the runtime
+  // with a generic "expected magic word" or "section id 0" error that
+  // gives no hint that the boot API pair was misused.
+  if (!(rawBytes instanceof WebAssembly.Module)) {
+    const shape = detectWasmShape(rawBytes);
+    if (shape === "component") {
+      throw new Error(
+        "bootRuntimeGuest: input is a Component Model component, not the " +
+          "runtime-guest core module. Use `bootComponentGuest(componentBytes, " +
+          "{ runtimeGuestBytes })` to run a componentised workload through the " +
+          "runtime-guest, or feed the raw `wasmcm_runtime_guest.wasm` bytes " +
+          "here.",
+      );
+    }
   }
 
   const module = rawBytes instanceof WebAssembly.Module
@@ -663,19 +875,23 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     "host-memory-write-u64": (mh, offset, v, retPtr) => {
       writeResultUnit(mem, retPtr, () => t.hostMemoryWriteU64(mh, offset, v));
     },
-    "host-memory-write-f32": (mh, offset, vBits, retPtr) => {
-      writeResultUnit(mem, retPtr, () => {
-        const ab = new ArrayBuffer(4);
-        new DataView(ab).setUint32(0, vBits >>> 0, true);
-        t.hostMemoryWriteF32(mh, offset, new DataView(ab).getFloat32(0, true));
-      });
+    // Wall-27g fix: V8's WebAssembly.Function binding passes wasm f32/f64
+    // params to JS as Number VALUES (preserving the float value), NOT as
+    // the u32/u64 bit patterns. The prior code's `vBits >>> 0` + setUint32
+    // → getFloat32 round-trip assumed bit-preserving semantics, and
+    // silently truncated: `1.0 >>> 0 = 1`, then reinterpreted as f32 =
+    // 1.4e-45. Every f32/f64 memory-write on the CM canon-lift chain went
+    // through this corruption, showing up first as `length_scale = 1.0`
+    // arriving at the ORT encoder as 1.4e-45 (SDP duration collapse to
+    // 1 frame per token) in the adopt-mode audio pipeline.
+    //
+    // Fix: pass the incoming float value straight through to
+    // t.hostMemoryWrite{F32,F64} which correctly does `setFloat{32,64}(v)`.
+    "host-memory-write-f32": (mh, offset, v, retPtr) => {
+      writeResultUnit(mem, retPtr, () => t.hostMemoryWriteF32(mh, offset, v));
     },
-    "host-memory-write-f64": (mh, offset, vBits, retPtr) => {
-      writeResultUnit(mem, retPtr, () => {
-        const ab = new ArrayBuffer(8);
-        new DataView(ab).setBigUint64(0, BigInt.asUintN(64, vBits), true);
-        t.hostMemoryWriteF64(mh, offset, new DataView(ab).getFloat64(0, true));
-      });
+    "host-memory-write-f64": (mh, offset, v, retPtr) => {
+      writeResultUnit(mem, retPtr, () => t.hostMemoryWriteF64(mh, offset, v));
     },
     // Tables + globals — same shape as memory scalars.
     "host-table-type-of": (th, retPtr) => {
@@ -984,12 +1200,114 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     }
   }
 
-  return {
+  const driver = new RuntimeGuestDriver(ex, mem, { jspi });
+  const bundle = {
     module,
     instance,
     memory,
     ex,
-    driver: new RuntimeGuestDriver(ex, mem, { jspi }),
+    driver,
+  };
+  // Graceful-teardown pass — see the block comment on `shutdown` for
+  // why the bundle owns this rather than the driver.
+  installShutdownOnBundle(bundle);
+  return bundle;
+}
+
+// -----------------------------------------------------------------
+// Graceful-teardown pass (`shutdown` method on the boot bundle).
+//
+// Composes two halves:
+//
+//   1. The wasm-cm runtime-guest export `wasmcm_shutdown() -> u32`
+//      drops every registered component / RuntimeInstance / host-
+//      provider entry, clears the pre-compiled module registry, and
+//      clears the host-func callback registry. Idempotent — best-
+//      effort in a browser tab-close hook.
+//
+//   2. The JS-side bundle marks itself as `poisoned` so any
+//      subsequent call to `parseComponent`, `instantiateWithImports`,
+//      or `callExport` throws a clear "boot bundle after shutdown"
+//      error instead of blowing up deeper inside the guest.
+//
+// The `shutdown` method lives on the bundle rather than the driver
+// because poisoning is a bundle-wide state — the wasm memory /
+// exports / driver are all conceptually torn down together.
+//
+// Idempotent: repeat calls resolve to the same result without ever
+// re-driving `wasmcm_shutdown`.
+// -----------------------------------------------------------------
+
+/** Sentinel used by the driver method-wrappers below. */
+const POISONED_MESSAGE =
+  "runtime-guest boot bundle: operation invoked after shutdown() — this " +
+  "bundle is poisoned. Call bootRuntimeGuest(...) again to obtain a fresh " +
+  "bundle.";
+
+/**
+ * Bolt a `shutdown()` method + method-wrappers onto a freshly-built
+ * boot bundle. Called from `bootRuntimeGuest` right before return —
+ * the bundle sees these attachments as if they had always been there.
+ *
+ * @param {ReturnType<typeof bootRuntimeGuest> extends Promise<infer T> ? T : never} bundle
+ */
+function installShutdownOnBundle(bundle) {
+  const { driver, ex } = bundle;
+  let poisoned = false;
+  let shutdownResult = null;
+
+  // Wrap every driver method that would touch the guest post-shutdown
+  // so it throws a clear error instead of trapping deep inside wasm.
+  // The list mirrors the runtime-guest exports the SDK actually calls;
+  // helpers that only touch dispatch scratch (streamRead, streamIsClosed)
+  // are wrapped too since they'd hit the cleared instances table.
+  const guardedMethods = [
+    "parseComponent",
+    "instantiateWithImports",
+    "callExport",
+    "registerHostProvider",
+    "streamRead",
+    "streamIsClosed",
+  ];
+  for (const name of guardedMethods) {
+    const original = driver[name];
+    if (typeof original !== "function") continue;
+    driver[name] = function guarded(...args) {
+      if (poisoned) {
+        throw new Error(`${POISONED_MESSAGE} (blocked call: driver.${name})`);
+      }
+      return original.apply(this, args);
+    };
+  }
+
+  bundle.shutdown = function shutdown() {
+    if (poisoned) return shutdownResult;
+    poisoned = true;
+    // Drive the wasm-side teardown export. Absent (older guest blob)
+    // is not a hard error — we still poison the bundle so downstream
+    // calls fail loudly, matching the "always safe to call twice"
+    // idempotency guarantee even when the wire pre-dates the export.
+    let exportRc = null;
+    if (typeof ex.wasmcm_shutdown === "function") {
+      try {
+        exportRc = ex.wasmcm_shutdown() >>> 0;
+      } catch (err) {
+        // Best-effort — a hung / trapping guest must not prevent tab
+        // close. Swallow and report through the return value so a
+        // caller inspecting the result can see what happened.
+        exportRc = null;
+        shutdownResult = { ok: false, trapped: true, error: err };
+        return shutdownResult;
+      }
+    }
+    shutdownResult = {
+      ok: true,
+      // `null` when the guest predates the export; `1` on a clean
+      // pass; `0` when the guest reported a re-entrant partial clear
+      // (state slot borrow held, scratch registries still cleared).
+      exportRc,
+    };
+    return shutdownResult;
   };
 }
 
