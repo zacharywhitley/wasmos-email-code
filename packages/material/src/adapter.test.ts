@@ -194,14 +194,44 @@ describe("remapBundleForMaterial", () => {
 
     // vela-select is the one entry with a real part reach; its
     // partsUnreachable still names the atoms that DON'T reach so
-    // the coverage story stays complete.
+    // the coverage story stays complete. The second-batch role
+    // additions (text.help / text.error) don't unblock any new
+    // Material parts — supporting-text still reaches through the
+    // token-alias block — so the description + error atoms land
+    // in partsUnreachable alongside input + prefix.
     const selectMap = MATERIAL_MAP["vela-select"];
     expect(selectMap).toBeDefined();
     expect(selectMap!.parts).toEqual({ root: "field" });
     expect(Object.keys(selectMap!.partsUnreachable ?? {}).sort()).toEqual([
+      "description",
+      "error",
       "input",
       "prefix",
     ]);
+  });
+
+  it("MATERIAL_MAP declares vela-input's supporting-text atoms as token-reached", () => {
+    // Sanity: the description + error atoms have the right rationale
+    // pointing at the supporting-text-color aliases the token-aliases
+    // block redirects at --vela-color-text-help / --vela-color-text-error.
+    const inputMap = MATERIAL_MAP["vela-input"];
+    expect(inputMap).toBeDefined();
+    expect(inputMap!.parts).toEqual({});
+    const unreachable = inputMap!.partsUnreachable ?? {};
+    expect(Object.keys(unreachable).sort()).toEqual([
+      "description",
+      "error",
+      "field",
+      "input",
+      "prefix",
+      "root",
+      "suffix",
+    ]);
+    // Cross-reference: the rationale text names the token the alias
+    // block uses. Not a strict string-equality check — the intent
+    // is to catch a rationale that drifts away from the alias block.
+    expect(unreachable.description).toMatch(/supporting-text-color/);
+    expect(unreachable.error).toMatch(/error-supporting-text-color/);
   });
 
   it("tagPerVariant splits vela-button across md-*-button tags", () => {
