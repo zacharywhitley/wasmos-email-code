@@ -81,6 +81,14 @@ exclude = [
     # `~/git/openraft-wasm/` checkout, matching the sibling-clone
     # convention `wasmos-chronos` already uses for `~/git/sqlink`.
     "crates/wasmos-chronos-openraft-store",
+    # Isolated workspace root — `wasmos-chronos-http-server` is the
+    # HTTP server counterpart to `wasmos-chronos-browser-delegate`'s
+    # `WasiHttpBackend`. Pulls axum + tokio + transitively hyper,
+    # which would inflate every top-level `cargo check --workspace`.
+    # Downstream embedders link it as a normal path dep. Same
+    # isolation rationale as sibling isolated `wasmos-chronos-*`
+    # crates.
+    "crates/wasmos-chronos-http-server",
     # Isolated workspace root — `wasmos-chronos-guest` is the ADR-0015
     # §Rollout S3 downstream wasm-component. Its own `[workspace]`
     # block plus this exclude keep the top-level native

@@ -1,0 +1,45 @@
+# Isolated workspace root — this crate pulls axum + tokio +
+# transitively hyper for the HTTP server side and would inflate every
+# top-level `cargo check --workspace` if it lived under the workspace
+# `members = ["crates/*"]` glob. Same isolation rationale as
+# `crates/wasmos-chronos-admin-client/`, `crates/wasmos-chronos-openraft-store/`,
+# and the `crates/wasmos-chronos-*` sibling isolated crates.
+[workspace]
+
+[package]
+name = "wasmos-chronos-http-server"
+version = "0.1.0"
+edition = "2021"
+description = "HTTP server counterpart to wasmos-chronos-browser-delegate's WasiHttpBackend. Serves the ADR-0015 §S7 wire format defined in wasmos-chronos-browser-delegate::wire, backed by any wasmos_chronos::store::ChronosStore."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Wire types + status-mapping table. Depending on the delegate crate
+# without the `wasi-http` feature pulls in only `wire` — no wit-bindgen
+# expansion, no wasi-sysroot deps. This is the SINGLE SOURCE OF TRUTH
+# for the wire schema on both client + server sides.
+wasmos-chronos-browser-delegate = { path = "../wasmos-chronos-browser-delegate", default-features = false }
+
+# Provider surface: create-job / get-job / list-jobs land against a
+# `ChronosStore` implementation the embedder plugs in.
+wasmos-chronos = { path = "../wasmos-chronos" }
+wasmos-sql-types = { path = "../wasmos-sql-types" }
+
+# HTTP stack. `axum` is the idiomatic tokio/tower choice for a
+# handler-per-route service; keeps the surface small and the compile
+# tractable relative to a lower-level `hyper::Server` scaffold.
+axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros"] }
+serde_json = "1"
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+uuid = { version = "1", features = ["v7", "serde"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"

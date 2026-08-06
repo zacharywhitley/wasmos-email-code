@@ -211,22 +211,30 @@ and compose with `browser-wasi` via `wac plug`.
 
 ### Building the remote server
 
-There's no HTTP server-side counterpart in this workspace yet.
-`wasmos-chronos-admin-client` is a wasmtime-side embedder that
-instantiates the `chronos-admin.wasm` component and drives its WIT
-export in-process — it does not expose an HTTP surface. A dedicated
-`chronos-http-server` crate that terminates HTTP with any Rust web
-framework (axum / warp / hyper) and dispatches into a native
-`ChronosProcedureProvider` is tracked as a follow-up. Until then, a
-downstream integrator writes their own HTTP handler that:
+Server counterpart:
+[`wasmos-chronos-http-server`](../wasmos-chronos-http-server/) —
+axum-based, isolated-workspace, depends on this crate for the
+`wire` types (single source of truth) so both sides stay in
+lock-step. Backend is any `Arc<dyn ChronosStore>` (in-memory,
+SQLite, OpenRaft-backed).
 
-1. Accepts `POST /<procedure>` for the three procedures above.
-2. Deserialises the request body per the `wire::*Request` struct.
-3. Calls into a native `wasmos_chronos::procedures::ChronosProcedureProvider`
-   or an equivalent Rust surface backed by a real `ChronosStore`.
-4. Serialises the return value per the `wire::*Response` struct on
-   success, or emits `wire::status_for_error(&err)` + the JSON body
-   `serde_json::to_vec(&err)?` on failure.
+```rust
+use std::sync::Arc;
+use wasmos_chronos::store::InMemoryStore;
+
+let store = Arc::new(InMemoryStore::new());
+let listener = tokio::net::TcpListener::bind("0.0.0.0:9871").await?;
+wasmos_chronos_http_server::serve(store, listener).await?;
+```
+
+See the [http-server crate's README](../wasmos-chronos-http-server/README.md)
+for full wiring options (custom `axum::Router::layer` middleware,
+routing composition, etc.).
+
+If you'd rather roll your own HTTP handler against a different
+framework (warp / hyper / cloudflare-worker), depend on this crate
+without the `wasi-http` feature to pull in only the wire types +
+`status_for_error`, and dispatch to your own `ChronosStore`.
 
 ## Browser smoke test
 
@@ -237,10 +245,11 @@ runtime.
 
 An end-to-end smoke against `browser-wasi` + a real HTTP server
 belongs in a browser test harness (Playwright / headless Chrome
-driving a `wac plug`-composed wasm-component). Tracked as a follow-up
-alongside the `chronos-http-server` server crate; the wire-format
-round-trip tests in `src/wire.rs` cover the fuzz-friendly boundaries
-in the meantime.
+driving a `wac plug`-composed wasm-component) — that's the remaining
+follow-up. The `wasmos-chronos-http-server` sibling ships its own
+loopback smoke (`create → get → list` round-trip + error mapping
+via plain `reqwest`) so the server side is already covered
+independently.
 
 ## Failure modes
 
