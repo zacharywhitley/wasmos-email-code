@@ -643,7 +643,43 @@ importers:
         specifier: ^2.0.0
         version: 2.0.10
 
+  packages/identity-enterprise-sso:
+    dependencies:
+      '@wasmos/auth':
+        specifier: workspace:*
+        version: link:../auth
+    devDependencies:
+      happy-dom:
+        specifier: ^20.11.1
+        version: 20.11.1
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0))
+
+  packages/identity-local:
+    dependencies:
+      '@wasmos/auth':
+        specifier: workspace:*
+        version: link:../auth
+    devDependencies:
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0))
+
   packages/identity-oidc:
+    dependencies:
+      '@wasmos/auth':
+        specifier: workspace:*
+        version: link:../auth
+    devDependencies:
+      happy-dom:
+        specifier: ^20.11.1
+        version: 20.11.1
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0))
+
+  packages/identity-passkeys:
     dependencies:
       '@wasmos/auth':
         specifier: workspace:*
