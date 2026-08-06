@@ -18,12 +18,42 @@ use wasmos_ui_runtime_core::bindings::exports::wasmos::ui::reactive_view::{
     MountRequest, ViewError,
 };
 use wasmos_ui_runtime_core::{
-    AllowAll, BuildError, ComponentCache, EngineBuilder, FilesystemResolver, HostState,
-    LinkerBuilder, RuntimeError, SharedChecker, SharedResolver, ShutdownError,
+    AllowAll, BuildError, CapabilityGrant, ComponentCache, DenialReason, EngineBuilder,
+    FilesystemResolver, HostState, LinkerBuilder, RuntimeError, SharedChecker, SharedResolver,
+    ShutdownError,
 };
 
 use crate::render::{render_once, RenderedView, RetainPolicy};
 use crate::warm_pool::WarmPool;
+
+/// Re-check the mount-time grant fields the checker itself may have
+/// already validated. Cheap belt-and-suspenders — see D-013 for the
+/// contract shape and `crates/wasmos-ui-runtime/src/runtime.rs::mount`
+/// for the sister enforcement.
+fn enforce_grant_at_mount(
+    grant: &CapabilityGrant,
+    req: &MountRequest,
+) -> Result<(), RuntimeError> {
+    if grant.is_expired() {
+        return Err(RuntimeError::View(ViewError::AuthorityDenied(
+            DenialReason::Expired.to_string(),
+        )));
+    }
+    if !grant.allows_projection(&req.projection) {
+        return Err(RuntimeError::View(ViewError::AuthorityDenied(
+            DenialReason::ProjectionOutOfScope {
+                projection: req.projection.clone(),
+                scope: grant
+                    .projection_scope()
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect(),
+            }
+            .to_string(),
+        )));
+    }
+    Ok(())
+}
 
 /// Top-level SSR runtime handle. Cloneable — internally an `Arc`.
 #[derive(Clone)]
@@ -67,6 +97,7 @@ impl SsrRuntime {
             .capability
             .check_mount(&req)
             .map_err(|denial| RuntimeError::View(ViewError::AuthorityDenied(denial.to_string())))?;
+        enforce_grant_at_mount(&grant, &req)?;
 
         let ident = req.component.clone();
         let component: Arc<Component> = self
@@ -101,6 +132,7 @@ impl SsrRuntime {
             .capability
             .check_mount(&req)
             .map_err(|denial| RuntimeError::View(ViewError::AuthorityDenied(denial.to_string())))?;
+        enforce_grant_at_mount(&grant, &req)?;
         let ident = req.component.clone();
         let component: Arc<Component> = self
             .inner
