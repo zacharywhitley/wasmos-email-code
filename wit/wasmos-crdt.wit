@@ -167,12 +167,31 @@ interface doc {
     set-delete(string),
     container-created(container-kind),
     container-destroyed,
+    /// A tree node was created; carries the new node id and its
+    /// parent (absent when the node is a tree root).
+    tree-create-node(tree-create-node-detail),
+    /// A tree node was moved; carries the node id and its new parent
+    /// (absent when the node was moved to the tree root).
+    tree-move-node(tree-move-node-detail),
+    /// A tree node — and, transitively, its subtree — was deleted.
+    /// Payload is the deleted node id.
+    tree-delete-node(string),
   }
 
   record text-splice-detail {
     at: u32,
     deleted: u32,
     inserted-len: u32,
+  }
+
+  record tree-create-node-detail {
+    node: string,
+    parent: option<string>,
+  }
+
+  record tree-move-node-detail {
+    node: string,
+    new-parent: option<string>,
   }
 }
 

@@ -502,9 +502,11 @@ argues against the current call.
    `OffsetKind::Bytes`) — the WIT `text-splice-detail` fields
    deliberately don't specify a unit so consumers reading a
    provider-branded event stream stay honest about the underlying
-   backend. Tree diffs on the Loro side are skipped in 0.1 (no
-   flat [`ChangeKind`] variant fits); a follow-up can widen
-   `change-kind` if a consumer needs tree observation.
+   backend. Tree diffs on the Loro side now surface as the three
+   flat variants `TreeCreateNode` / `TreeMoveNode` /
+   `TreeDeleteNode` (added 2026-08-05, see change-log entry);
+   yrs / Automerge / rust-crdt providers do not model a tree CRDT,
+   so the tree variants are Loro-only in practice today.
 2. **Path syntax** — string with escapes vs component list.
    **Decision**: `type path = list<string>`. Correctness (keys
    containing `/`, `\`, `.` become non-issues) beats the small
@@ -692,8 +694,10 @@ argues against the current call.
   the walkers landed by the nested-paths change. Empty paths (a
   rare "detached / not-yet-reachable" case Loro documents on
   `get_path_to_container`) skip silently rather than emit a
-  zero-length wasmos path. Tree diffs stay skipped — the reason is
-  still the missing flat `ChangeKind` variant, not the path shape.
+  zero-length wasmos path. Tree diffs stayed skipped at this landing
+  purely because no matching flat `ChangeKind` variant existed yet;
+  that gap was closed in the 2026-08-05 tree-events follow-up
+  further down.
   4 new integration tests (`nested_{map_set,array_insert,
   text_insert}_surfaces_at_full_path` plus
   `apply_delta_surfaces_nested_events_on_receiver`).
@@ -790,3 +794,41 @@ argues against the current call.
   `counter_apply_delta_surfaces_counter_delta_on_receiver`,
   `nested_{map_set,text_insert,counter_increment}_surfaces_at_full_path`);
   §12.1 status line updated to note the path-based keying.
+- **2026-08-05 — Loro tree mutations surface as `ChangeKind`.**
+  Follow-up to the change-events landing above: `Diff::Tree` no
+  longer skips. The Loro callback walks the batch's
+  `TreeDiff::diff: Vec<TreeDiffItem>` and translates each item's
+  `TreeExternalDiff` action — `Create { parent, .. }` →
+  `TreeCreateNode { node, parent }`, `Move { parent, .. }` →
+  `TreeMoveNode { node, new_parent }`, `Delete { .. }` →
+  `TreeDeleteNode { node }`. Node ids surface as
+  `TreeID::to_string()` (`peer@counter`), the same shape
+  `LoroTreeAdapter` already hands back from `create_node`, so a
+  consumer can feed a `TreeCreateNode.node` straight back into
+  `tree.move_node(node, …)` without conversion. `TreeParentId::Root`
+  maps to `None` (the natural "no parent" the caller passed to
+  `create_node`); `TreeParentId::Deleted` and `TreeParentId::Unexist`
+  also collapse to `None` — neither is round-trippable through
+  `move_node`, matching the projection `LoroTreeAdapter::parent`
+  already applies. Emission order within a batch follows Loro's
+  `TreeDiff::diff` order, which is the causal order the underlying
+  operations were applied in (append-order in
+  `loro_internal::delta::tree::TreeDiff::compose`); a parent-create
+  therefore precedes its child-create in the emitted stream,
+  matching the order a downstream consumer needs to rebuild a
+  mirror tree. `ChangeKind` grew three variants
+  (`TreeCreateNode { node, parent }`,
+  `TreeMoveNode { node, new_parent }`, `TreeDeleteNode { node }`);
+  the WIT `change-kind` variant grew the matching three arms via
+  new `tree-create-node-detail` / `tree-move-node-detail` records
+  plus a bare-string `tree-delete-node(string)` (single-field
+  variants don't need a named record). Five new integration tests
+  in `crates/wasmos-crdt-loro-provider/tests/change_events.rs`
+  (`local_tree_create_node_surfaces_tree_create_node`,
+  `local_tree_child_create_surfaces_with_parent`,
+  `local_tree_move_node_surfaces_tree_move_node`,
+  `local_tree_delete_node_surfaces_tree_delete_node`,
+  `apply_delta_surfaces_tree_events_on_receiver`). §12.1 status
+  line updated: tree diffs are no longer skipped on the Loro side;
+  yrs/Automerge/rust-crdt providers do not model a tree CRDT, so
+  the new variants are Loro-only in practice today.
