@@ -221,9 +221,73 @@ is the transport (TCP -> socat -> UDS on the container side).
   workload can't tolerate cold starts, at the cost of more billable
   container-minutes.
 
+## Platform routes — R2, KV, Durable Objects
+
+The Worker also serves a second surface, `/platform/*`, that is NOT
+forwarded to the container. These routes expose the CF-native bindings
+(R2 buckets, Workers KV namespaces, Durable Object stubs) to the
+wasmos-daemon, which runs as a native Rust process inside the container
+and therefore has no direct handle on `env.MY_BUCKET.get(...)`.
+
+The daemon-side client for these routes is the sibling Rust crate
+[`wasmos-platform-cloudflare`](../../../crates/wasmos-platform-cloudflare/)
+— it makes HTTP calls to the routes below via `reqwest`, and emits
+`wasmos-security` Provider rows (`platform-cloudflare-{r2,kv,do}`) for
+each binding the operator has configured.
+
+Wire shape:
+
+| Route                                       | Method | Notes |
+|---------------------------------------------|--------|-------|
+| `/platform/r2/{binding}/{key}`              | GET    | Response: `{ present: bool, value_base64?: string }` |
+| `/platform/r2/{binding}/{key}`              | PUT    | Body: raw bytes; response: 204 |
+| `/platform/r2/{binding}/{key}`              | DELETE | Response: 204 |
+| `/platform/r2/{binding}?prefix=<...>`       | GET    | Response: `{ keys: string[], truncated: bool }` |
+| `/platform/kv/{binding}/{key}`              | GET    | Response: `{ present: bool, value_base64?: string }` |
+| `/platform/kv/{binding}/{key}[?ttl=<sec>]`  | PUT    | Body: raw bytes; response: 204 |
+| `/platform/kv/{binding}/{key}`              | DELETE | Response: 204 |
+| `/platform/kv/{binding}?prefix=<...>&limit=<n>` | GET | Response: `{ keys: string[], list_complete: bool, cursor?: string }` |
+| `/platform/do/{binding}/{id}`               | POST   | Body: `{ method, path, body_base64? }`; response: `{ status, body_base64 }` |
+
+Key segments are percent-decoded on arrival, so a wasmos-daemon key of
+`session/42` (which the platform crate encodes as `session%2F42` on the
+wire) round-trips correctly to the R2/KV binding.
+
+Missing binding → `404 { "error": "binding \"X\" is not present in wrangler.jsonc" }`.
+This is the diagnostic operators see when they add a binding to the
+daemon's Provider config but forget to add the matching entry to
+`wrangler.jsonc`.
+
+### Enabling the platform bindings
+
+`wrangler.jsonc` ships with the R2 / KV / additional-DO bindings
+commented out — operators uncomment + fill in the ones they need. See
+the "Platform bindings" section at the bottom of the file for the
+template values.
+
+The daemon-side counterpart lives on
+[`wasmos-platform-cloudflare::PlatformConfig`](../../../crates/wasmos-platform-cloudflare/src/security.rs)
+— construct one, chain `.with_r2("MY_BUCKET")` / `.with_kv("MY_KV")` /
+`.with_durable_object("MY_DO")` for each binding, and pass it to
+`discover_providers` at boot. The daemon reads the sibling Worker's URL
+from `WASMOS_CF_WORKER_URL` (default `http://localhost:8787` for
+`wrangler dev`).
+
+### Reaching R2/KV/DO locally with `wrangler dev`
+
+`wrangler dev` supports the R2 and KV bindings via local simulators
+(disk-backed, per-project). See
+<https://developers.cloudflare.com/workers/wrangler/configuration/#r2-buckets>
+and <https://developers.cloudflare.com/workers/wrangler/configuration/#kv-namespaces>
+for the local dev flags. Durable Objects run against a local SQLite
+inside `.wrangler/state/`.
+
 ## Cross-references
 
 - `deploy/container/base/README.md` — F1 base image contract.
 - `deploy/container/generic/README.md` — F4 reference (docker-compose + K8s).
 - `deploy/container/fly/` — F3 Fly.io adapter (TBD).
 - `crates/wasmos-daemon/README.md` — daemon HTTP surface, env vars, ADRs.
+- `crates/wasmos-platform-cloudflare/` — the daemon-side client crate
+  for the `/platform/*` routes on this Worker. See the crate-root
+  rustdoc (`cargo doc -p wasmos-platform-cloudflare --open`).

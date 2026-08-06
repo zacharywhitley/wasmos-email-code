@@ -1,0 +1,67 @@
+[package]
+name = "wasmos-platform-cloudflare"
+version = "0.1.0"
+edition = "2021"
+description = "Platform crate exposing Cloudflare-native runtime facilities (R2 object storage, Workers KV, Durable Objects) as `wasmos-security` / `wasmos-capability` catalogue rows. Companion to the Cloudflare Containers adapter under `deploy/container/cloudflare/`: the wasmos-daemon runs INSIDE the CF container as a native Rust process and does NOT have first-class JS `env.<binding>.get(...)` access, so this crate reaches CF bindings via HTTP calls to the sibling Worker's `/platform/*` proxy routes (added by the same task that authored this crate). Deliberately narrow dep graph — reqwest + serde_json + the shared wasmos-capability / wasmos-security types."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Phase 4 types (Provider / ProviderId / ProviderProvenance /
+# ProviderTrust / TrustProperty) — the entire integration surface for
+# every wasmos-security-shaped catalogue row.
+wasmos-capability = { path = "../wasmos-capability" }
+# Phase 7 catalogue — reuses the `caps::*` vocabulary shape (dotted
+# `<namespace>.<facet>` string ids) so the emitted rows land alongside
+# the sibling `crypto.*` / `http-server` rows without a namespace
+# collision. This crate contributes a `storage.*` + `runtime.*` slice
+# to that vocabulary — see the `caps` module for the exact strings.
+wasmos-security = { path = "../wasmos-security" }
+# HTTP transport for the platform capabilities. Every operation in this
+# crate is one HTTP round-trip to the sibling Cloudflare Worker's
+# `/platform/*` proxy. reqwest is already the workspace-root's chosen
+# outbound HTTP client (rustls-tls, no OpenSSL, blocking + async +
+# streaming lanes all present) — reusing it keeps the workspace on one
+# HTTP stack rather than pulling in hyper-util as a second one just
+# for this crate. Async lane only here; the `blocking` feature is off
+# because every wasmos-daemon call site is already inside a tokio
+# runtime.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json"] }
+# The Worker proxy replies with structured JSON envelopes (`{"present":
+# true, "value_base64": "..."}` for KV/R2 gets, `{"keys": [...]}` for
+# lists). serde + serde_json parse them; both are already resolved in
+# the workspace via wasmos-runtime.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The KV/R2 get responses ferry opaque bytes as base64 (JSON has no
+# native byte-array type). Same crate the daemon uses for the same
+# reason; version pinned to the daemon's pin.
+base64 = "0.22"
+# Structured URL construction (`{worker}/platform/r2/{binding}/{key}`)
+# with proper URL-encoding of the key segment. Already a transitive
+# dep of reqwest; the direct dep here just makes the use explicit.
+url = "2"
+thiserror = "2"
+
+[dev-dependencies]
+# Async runtime for the tests — the wire helpers this crate produces
+# are all `async fn`, so the test harness needs a tokio.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+# Minimal in-test HTTP server for the request/response cycle asserts.
+# Same pattern the workspace root's `dev-dependencies` block uses for
+# `tests/e2e_wasmos_host.rs` (a tiny hyper server on 127.0.0.1) — kept
+# offline and deterministic, no wiremock. Pinned identically to the
+# root pin so the workspace-wide hyper version stays single.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Same allow-set the sibling wasmos-* crates carry; keeps the family
+# consistent and stops pedantic from flagging brand nouns / by-design
+# module names.
+module_name_repetitions = "allow"
+doc_markdown = "allow"

@@ -60,6 +60,18 @@
   // Durable Object binding — CF requires the DO class_name to match
   // the container's class_name. `WASMOS_DAEMON` is the JS-side binding
   // name the Worker reads from `env`.
+  //
+  // Additional DO bindings (for the `/platform/do/{binding}/{id}`
+  // route exposed to the wasmos-daemon via wasmos-platform-cloudflare)
+  // land here alongside `WASMOS_DAEMON`. Example commented-out entry —
+  // uncomment + rename to the DO class you actually deploy, then add
+  // the class to `migrations[]` below if it's a new class:
+  //
+  //   {
+  //     "name": "MY_DO",
+  //     "class_name": "MyDurableObject",
+  //     "script_name": "wasmos-daemon"
+  //   }
   "durable_objects": {
     "bindings": [
       {
@@ -77,4 +89,31 @@
       "new_sqlite_classes": ["WasmosDaemonContainer"]
     }
   ]
+
+  // -------------------------------------------------------------------
+  // Platform bindings — R2, KV, additional DOs
+  // -------------------------------------------------------------------
+  //
+  // These are the bindings the `/platform/*` Worker routes proxy to
+  // the wasmos-daemon (see `src/index.ts`). All optional: uncomment
+  // and fill in the ones your deployment needs, then register a
+  // matching binding name in the daemon's Provider configuration
+  // (wasmos-platform-cloudflare::PlatformConfig::{with_r2, with_kv,
+  // with_durable_object}).
+  //
+  // R2 buckets — create via `wrangler r2 bucket create <name>`. The
+  // `binding` is what the Worker sees as `env.MY_BUCKET`; the
+  // `bucket_name` is the CF-side bucket you already created.
+  //
+  //   "r2_buckets": [
+  //     { "binding": "MY_BUCKET", "bucket_name": "my-bucket" }
+  //   ],
+  //
+  // Workers KV namespaces — create via `wrangler kv namespace create
+  // <name>` and paste the printed `id` back here. `preview_id` is
+  // required only for `wrangler dev`.
+  //
+  //   "kv_namespaces": [
+  //     { "binding": "MY_KV", "id": "<64-char hex>", "preview_id": "<64-char hex>" }
+  //   ],
 }
