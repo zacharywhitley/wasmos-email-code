@@ -28,12 +28,30 @@
 //!
 //! | Loro `Diff`     | Emitted [`ChangeKind`]                                  |
 //! |-----------------|---------------------------------------------------------|
-//! | `Map`           | [`ChangeKind::MapSet`] per `Some` update, [`ChangeKind::MapDelete`] per `None` |
-//! | `List`          | [`ChangeKind::ArrayInsert`] per inserted value (position-tracked), [`ChangeKind::ArrayDelete`] per removed element — covers both plain lists and movable lists (moves fold into inserts; movable-list identity is not part of [`ChangeKind`] in 0.1) |
+//! | `Map` w/ scalar `Some` | [`ChangeKind::MapSet`] at `path` per updated key   |
+//! | `Map` w/ container `Some` | [`ChangeKind::ContainerCreated`] at `path + [key]` — a nested container just got planted at that slot |
+//! | `Map` w/ `None`  | [`ChangeKind::MapDelete`] at `path` per removed key    |
+//! | `List` w/ scalar insert | [`ChangeKind::ArrayInsert`] per inserted value (position-tracked); [`ChangeKind::ArrayDelete`] per removed element — covers both plain lists and movable lists (moves fold into inserts; movable-list identity is not part of [`ChangeKind`] in 0.1) |
+//! | `List` w/ container insert | [`ChangeKind::ContainerCreated`] at `path + [pos]` per inserted container; running index still advances for subsequent siblings |
 //! | `Text`          | [`ChangeKind::TextSplice`] per non-retain op (insert + delete coalesced when adjacent) |
 //! | `Counter`       | [`ChangeKind::CounterDelta`] with the `f64` change cast to `i64` (precision cap noted below) |
 //! | `Tree`          | Per [`TreeDiffItem`]: `Create` → [`ChangeKind::TreeCreateNode`], `Move` → [`ChangeKind::TreeMoveNode`], `Delete` → [`ChangeKind::TreeDeleteNode`]. Node ids surface as `TreeID::to_string()` (`peer@counter`) — the same shape the [`crate::containers::LoroTreeAdapter`] hands to callers, so consumers can feed a `TreeCreateNode.node` straight back into `tree.move_node(node, …)` |
 //! | `Unknown`       | Skipped                                                 |
+//!
+//! # ContainerCreated path shape
+//!
+//! Matches [`wasmos_crdt_automerge_provider::events`]: the emitted
+//! event's path names the **new** container (parent path + slot),
+//! not the parent. That keeps the three delivering backends aligned
+//! (Loro / yrs / Automerge all emit at the child's own path); a
+//! consumer wanting the parent walks `path[..path.len()-1]`.
+//!
+//! Root-container creation (`doc.get_map("outer")` or the equivalent
+//! `open_map(["outer"])` on a fresh document) does NOT surface a
+//! `ContainerCreated` event: Loro treats named root handles as
+//! ambient and the `subscribe_root` callback fires only when data
+//! flows through them. Same posture as Automerge, whose root
+//! `PutMap` patches sit at an empty wasmos path and are dropped.
 //!
 //! # Precision notes
 //!
@@ -54,9 +72,12 @@
 use std::sync::{Arc, Mutex};
 
 use loro::event::{Diff, DiffEvent, ListDiffItem};
-use loro::{ContainerID, Index, Subscription, TextDelta, TreeExternalDiff, TreeParentId};
+use loro::{
+    Container, ContainerID, Index, Subscription, TextDelta, TreeExternalDiff, TreeParentId,
+    ValueOrContainer,
+};
 use wasmos_crdt_provider::{ChangeEvent, ChangeKind};
-use wasmos_crdt_types::Path;
+use wasmos_crdt_types::{ContainerKind, Path};
 
 /// Buffer of pending events shared between the `subscribe_root`
 /// callback and [`crate::LoroDocument::take_pending_changes`].
@@ -104,15 +125,7 @@ fn translate_container(
     match diff {
         Diff::Map(map_delta) => {
             for (key, updated) in &map_delta.updated {
-                let kind = if updated.is_some() {
-                    ChangeKind::MapSet(key.to_string())
-                } else {
-                    ChangeKind::MapDelete(key.to_string())
-                };
-                sink.push(ChangeEvent {
-                    path: path.clone(),
-                    kind,
-                });
+                translate_map_entry(sink, &path, key, updated.as_ref());
             }
         }
         Diff::List(items) => {
@@ -191,11 +204,61 @@ fn parent_id_to_option(parent: &TreeParentId) -> Option<String> {
     }
 }
 
+/// Translate one entry of a `Diff::Map.updated` map into the
+/// matching [`ChangeKind`]:
+///
+/// * A `None` update marks the key as deleted → [`ChangeKind::MapDelete`].
+/// * A `Some(ValueOrContainer::Value(_))` update is a scalar
+///   set → [`ChangeKind::MapSet`] at the parent's `path`.
+/// * A `Some(ValueOrContainer::Container(c))` update is a container
+///   being planted at that slot → [`ChangeKind::ContainerCreated`]
+///   at `path + [key]` (the new container's own path), matching
+///   the Automerge provider's convention.
+///
+/// A container-plant with an unrecognised [`Container`] variant
+/// (currently only [`Container::Unknown`]) is dropped — there is no
+/// wasmos [`ContainerKind`] for it and any downstream consumer will
+/// observe the child's own diff separately anyway.
+fn translate_map_entry(
+    sink: &mut Vec<ChangeEvent>,
+    path: &Path,
+    key: &str,
+    updated: Option<&ValueOrContainer>,
+) {
+    match updated {
+        None => sink.push(ChangeEvent {
+            path: path.clone(),
+            kind: ChangeKind::MapDelete(key.to_string()),
+        }),
+        Some(ValueOrContainer::Value(_)) => sink.push(ChangeEvent {
+            path: path.clone(),
+            kind: ChangeKind::MapSet(key.to_string()),
+        }),
+        Some(ValueOrContainer::Container(c)) => {
+            if let Some(kind) = container_kind_of(c) {
+                let mut event_path = path.clone();
+                event_path.push(key.to_string());
+                sink.push(ChangeEvent {
+                    path: event_path,
+                    kind: ChangeKind::ContainerCreated(kind),
+                });
+            }
+        }
+    }
+}
+
 /// Translate a list-diff into per-position [`ChangeKind::ArrayInsert`] /
-/// [`ChangeKind::ArrayDelete`] events. Retain advances the running
-/// index; `Insert{is_move: true}` (movable-list moves) is folded into
-/// plain inserts here — movable-list identity does not surface in
-/// [`ChangeKind`] in 0.1.
+/// [`ChangeKind::ArrayDelete`] / [`ChangeKind::ContainerCreated`]
+/// events. Retain advances the running index; `Insert{is_move: true}`
+/// (movable-list moves) is folded into plain inserts here — movable-list
+/// identity does not surface in [`ChangeKind`] in 0.1.
+///
+/// An insert whose value is a nested container becomes a
+/// [`ChangeKind::ContainerCreated`] at `path + [pos]` (the new
+/// container's own path) rather than an [`ChangeKind::ArrayInsert`]
+/// — the array-insert variant is for scalar slots, and the child
+/// container's own subsequent changes surface as their own
+/// [`ContainerDiff`] on the same or a later callback fire.
 fn translate_list(sink: &mut Vec<ChangeEvent>, path: &Path, items: &[ListDiffItem]) {
     let mut pos: u32 = 0;
     for item in items {
@@ -204,11 +267,23 @@ fn translate_list(sink: &mut Vec<ChangeEvent>, path: &Path, items: &[ListDiffIte
                 pos = pos.saturating_add(u32_try(*retain));
             }
             ListDiffItem::Insert { insert, .. } => {
-                for _ in 0..insert.len() {
-                    sink.push(ChangeEvent {
-                        path: path.clone(),
-                        kind: ChangeKind::ArrayInsert(pos),
-                    });
+                for value in insert {
+                    match value {
+                        ValueOrContainer::Container(c) => {
+                            if let Some(kind) = container_kind_of(c) {
+                                let mut event_path = path.clone();
+                                event_path.push(pos.to_string());
+                                sink.push(ChangeEvent {
+                                    path: event_path,
+                                    kind: ChangeKind::ContainerCreated(kind),
+                                });
+                            }
+                        }
+                        ValueOrContainer::Value(_) => sink.push(ChangeEvent {
+                            path: path.clone(),
+                            kind: ChangeKind::ArrayInsert(pos),
+                        }),
+                    }
                     pos = pos.saturating_add(1);
                 }
             }
@@ -224,6 +299,24 @@ fn translate_list(sink: &mut Vec<ChangeEvent>, path: &Path, items: &[ListDiffIte
             }
         }
     }
+}
+
+/// Map a Loro [`Container`] variant to the wasmos
+/// [`ContainerKind`] the change-event surface exposes.
+/// Returns `None` for [`Container::Unknown`] — reserved for future
+/// container kinds Loro may add; the wasmos surface can't name them
+/// without a new [`ContainerKind`] variant, so those plants drop
+/// silently and the child's own diffs (if any) surface untranslated.
+fn container_kind_of(c: &Container) -> Option<ContainerKind> {
+    Some(match c {
+        Container::Map(_) => ContainerKind::Map,
+        Container::List(_) => ContainerKind::Array,
+        Container::Text(_) => ContainerKind::Text,
+        Container::Counter(_) => ContainerKind::Counter,
+        Container::Tree(_) => ContainerKind::Tree,
+        Container::MovableList(_) => ContainerKind::MovableList,
+        Container::Unknown(_) => return None,
+    })
 }
 
 /// Translate a text-diff into [`ChangeKind::TextSplice`] events.

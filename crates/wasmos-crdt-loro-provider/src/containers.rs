@@ -66,6 +66,9 @@ fn kind_mismatch_scalar(path: &[String], expected: ContainerKind) -> CrdtError {
 /// must be — or auto-create as — [`LoroMap`] containers because the
 /// path type is `list<string>`.
 ///
+/// Each newly-planted intermediate is committed against `doc` before
+/// the walk moves on — see [`ensure_child_map`] for the rationale.
+///
 /// Callers pass a path with `path.len() >= 2`. Length 0 and length 1
 /// are dispatched by [`walk_to_container`] before this helper.
 fn walk_to_parent_map(doc: &LoroDoc, path: &[String]) -> Result<LoroMap, CrdtError> {
@@ -73,7 +76,7 @@ fn walk_to_parent_map(doc: &LoroDoc, path: &[String]) -> Result<LoroMap, CrdtErr
     let mut current = doc.get_map(path[0].as_str());
     // Everything between path[0] and path[len-1] must be a Map.
     for (i, key) in path[1..path.len() - 1].iter().enumerate() {
-        current = ensure_child_map(&current, key, &path[..=i + 1])?;
+        current = ensure_child_map(doc, &current, key, &path[..=i + 1])?;
     }
     Ok(current)
 }
@@ -84,7 +87,19 @@ fn walk_to_parent_map(doc: &LoroDoc, path: &[String]) -> Result<LoroMap, CrdtErr
 ///
 /// `so_far` is the path prefix ending at `key` — used only for the
 /// error message so the caller can see which hop failed.
-fn ensure_child_map(parent: &LoroMap, key: &str, so_far: &[String]) -> Result<LoroMap, CrdtError> {
+///
+/// A newly-planted intermediate is committed against `doc` before
+/// returning so the plant surfaces as its own `ContainerCreated`
+/// event on the `subscribe_root` callback. Without that, the plant
+/// would sit in `AutoCommit`'s pending buffer until the caller's
+/// first real mutation, and consumers polling `take_pending_changes`
+/// immediately after `open_*` would miss it.
+fn ensure_child_map(
+    doc: &LoroDoc,
+    parent: &LoroMap,
+    key: &str,
+    so_far: &[String],
+) -> Result<LoroMap, CrdtError> {
     match parent.get(key) {
         Some(ValueOrContainer::Container(Container::Map(m))) => Ok(m),
         Some(ValueOrContainer::Container(other)) => Err(kind_mismatch_container(
@@ -93,9 +108,13 @@ fn ensure_child_map(parent: &LoroMap, key: &str, so_far: &[String]) -> Result<Lo
             ContainerKind::Map,
         )),
         Some(ValueOrContainer::Value(_)) => Err(kind_mismatch_scalar(so_far, ContainerKind::Map)),
-        None => parent
-            .ensure_mergeable_map(key)
-            .map_err(|e| loro_io("map.ensure_mergeable_map", e)),
+        None => {
+            let planted = parent
+                .ensure_mergeable_map(key)
+                .map_err(|e| loro_io("map.ensure_mergeable_map", e))?;
+            doc.commit();
+            Ok(planted)
+        }
     }
 }
 
@@ -103,6 +122,11 @@ fn ensure_child_map(parent: &LoroMap, key: &str, so_far: &[String]) -> Result<Lo
 /// `path`, auto-creating missing intermediates as Maps and the
 /// terminal as the requested kind. Kind mismatches at any hop —
 /// intermediate or terminal — return [`CrdtError::InvalidPath`].
+///
+/// A newly-planted terminal is committed against `doc` before
+/// returning so the plant surfaces as its own `ContainerCreated`
+/// event on the `subscribe_root` callback — matches the intermediate
+/// behaviour in [`ensure_child_map`].
 macro_rules! walker {
     (
         $name:ident,
@@ -130,9 +154,13 @@ macro_rules! walker {
                     Err(kind_mismatch_container(path, other.get_type(), $kind))
                 }
                 Some(ValueOrContainer::Value(_)) => Err(kind_mismatch_scalar(path, $kind)),
-                None => parent
-                    .$ensure_fn(key)
-                    .map_err(|e| loro_io(concat!("map.", stringify!($ensure_fn)), e)),
+                None => {
+                    let planted = parent
+                        .$ensure_fn(key)
+                        .map_err(|e| loro_io(concat!("map.", stringify!($ensure_fn)), e))?;
+                    doc.commit();
+                    Ok(planted)
+                }
             }
         }
     };

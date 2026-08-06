@@ -10,7 +10,7 @@
 
 use wasmos_crdt_loro_provider::{LoroProvider, PROVIDER_ID};
 use wasmos_crdt_provider::{ChangeEvent, ChangeKind, CrdtDocument, CrdtProvider};
-use wasmos_crdt_types::{DocConfig, Value};
+use wasmos_crdt_types::{ContainerKind, DocConfig, Value};
 
 fn open(provider: &LoroProvider, document_id: &str) -> Box<dyn CrdtDocument> {
     provider
@@ -553,6 +553,204 @@ fn apply_delta_surfaces_tree_events_on_receiver() {
             node: child_id,
             parent: Some(root_id),
         },
+    );
+}
+
+// --- ContainerCreated tests ---------------------------------------
+//
+// Detection points: `Diff::Map` `updated` entries whose new value is
+// a `ValueOrContainer::Container(_)`, and `Diff::List` `Insert` items
+// carrying container values. Both surface as `ContainerCreated(kind)`
+// at the child's own path (parent + slot), matching the Automerge
+// provider's convention.
+
+/// Planting a nested Map inside an already-observed root map surfaces
+/// `ContainerCreated(Map)` at the new container's own path
+/// (`["outer", "inner"]`). Loro's `subscribe_root` sees the parent
+/// map's `Diff::Map` with a `Some(Container::Map)` update at the
+/// planted key.
+#[test]
+fn nested_map_plant_surfaces_container_created() {
+    let p = LoroProvider::new();
+    let mut d = open(&p, "docs/x");
+    // Open the root map first so the walker has already materialised
+    // it (otherwise the plant fires on the same commit as the root's
+    // silent creation and Loro coalesces).
+    {
+        let _ = d.open_map(vec!["outer".into()]).unwrap();
+    }
+    let _ = d.take_pending_changes();
+    // Plant a nested Map by opening a deeper path — the walker calls
+    // `ensure_mergeable_map` on the parent slot, which is the exact
+    // `PutMap`-shaped op the DiffEvent surfaces.
+    {
+        let _ = d.open_map(vec!["outer".into(), "inner".into()]).unwrap();
+    }
+    let events = d.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["outer", "inner"],
+        &ChangeKind::ContainerCreated(ContainerKind::Map),
+    );
+    // Regression guard: no MapSet("inner") at ["outer"] — that would
+    // be the pre-ContainerCreated shape, mistranslating a container
+    // plant as a scalar map set.
+    let stray = events.iter().any(|e| {
+        e.path == vec!["outer".to_string()]
+            && matches!(&e.kind, ChangeKind::MapSet(k) if k == "inner")
+    });
+    assert!(
+        !stray,
+        "unexpected MapSet('inner') at ['outer'] in {events:?}"
+    );
+}
+
+/// Planting a nested Array inside a root map surfaces
+/// `ContainerCreated(Array)` at the array's own path.
+#[test]
+fn nested_array_plant_surfaces_container_created() {
+    let p = LoroProvider::new();
+    let mut d = open(&p, "docs/x");
+    {
+        let _ = d.open_map(vec!["outer".into()]).unwrap();
+    }
+    let _ = d.take_pending_changes();
+    {
+        let _ = d.open_array(vec!["outer".into(), "items".into()]).unwrap();
+    }
+    let events = d.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["outer", "items"],
+        &ChangeKind::ContainerCreated(ContainerKind::Array),
+    );
+}
+
+/// Planting a nested Text inside a root map surfaces
+/// `ContainerCreated(Text)` at the text's own path.
+#[test]
+fn nested_text_plant_surfaces_container_created() {
+    let p = LoroProvider::new();
+    let mut d = open(&p, "docs/x");
+    {
+        let _ = d.open_map(vec!["outer".into()]).unwrap();
+    }
+    let _ = d.take_pending_changes();
+    {
+        let _ = d.open_text(vec!["outer".into(), "body".into()]).unwrap();
+    }
+    let events = d.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["outer", "body"],
+        &ChangeKind::ContainerCreated(ContainerKind::Text),
+    );
+}
+
+/// Planting a nested Counter — Loro's counter is a first-class
+/// container in the [`Container`] enum, so the DiffEvent tags it as
+/// `Container::Counter` and we emit `ContainerCreated(Counter)`.
+#[test]
+fn nested_counter_plant_surfaces_container_created() {
+    let p = LoroProvider::new();
+    let mut d = open(&p, "docs/x");
+    {
+        let _ = d.open_map(vec!["outer".into()]).unwrap();
+    }
+    let _ = d.take_pending_changes();
+    {
+        let _ = d.open_counter(vec!["outer".into(), "hits".into()]).unwrap();
+    }
+    let events = d.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["outer", "hits"],
+        &ChangeKind::ContainerCreated(ContainerKind::Counter),
+    );
+}
+
+/// A container planted three levels deep surfaces at its own
+/// (immediate-parent + slot) path, not at any shorter prefix. This
+/// locks the walker's plant-per-hop shape: opening `[a, b, c, d]`
+/// plants `b` into `a`, `c` into `b`, and `d` into `c`, and each
+/// intermediate plant appears at the deeper of the two paths it
+/// straddles.
+#[test]
+fn deeply_nested_plant_surfaces_at_immediate_parent() {
+    let p = LoroProvider::new();
+    let mut d = open(&p, "docs/x");
+    // Bootstrap each ancestor so the parent's Diff::Map arrives
+    // without piggy-backing off the same commit that created the
+    // ancestor itself.
+    {
+        let _ = d.open_map(vec!["a".into()]).unwrap();
+        let _ = d.open_map(vec!["a".into(), "b".into()]).unwrap();
+        let _ = d
+            .open_map(vec!["a".into(), "b".into(), "c".into()])
+            .unwrap();
+    }
+    let _ = d.take_pending_changes();
+    // Plant the deep-level container.
+    {
+        let _ = d
+            .open_map(vec!["a".into(), "b".into(), "c".into(), "d".into()])
+            .unwrap();
+    }
+    let events = d.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["a", "b", "c", "d"],
+        &ChangeKind::ContainerCreated(ContainerKind::Map),
+    );
+    // Regression guard: the plant must NOT surface at the doc root
+    // (empty path is dropped anyway) nor at any shorter prefix — the
+    // parent's Diff::Map is on `c`, whose path is `["a", "b", "c"]`,
+    // so we emit at that + ["d"], not at `["d"]` alone.
+    let stray_short = events.iter().any(|e| {
+        matches!(&e.kind, ChangeKind::ContainerCreated(_)) && e.path == vec!["d".to_string()]
+    });
+    assert!(
+        !stray_short,
+        "plant at deep path leaked to bare ['d'] in {events:?}"
+    );
+    let stray_root = events.iter().any(|e| {
+        matches!(&e.kind, ChangeKind::ContainerCreated(_))
+            && (e.path.is_empty() || e.path == vec!["a".to_string()])
+    });
+    assert!(
+        !stray_root,
+        "plant at deep path leaked to doc root / ['a'] in {events:?}"
+    );
+}
+
+/// Cross-peer sync: A plants a nested container, B applies A's
+/// delta, and B's `take_pending_changes` includes the same
+/// `ContainerCreated` event. Loro's `subscribe_root` fires on
+/// `import`, so the receiver's view mirrors the sender's for this
+/// class of event.
+#[test]
+fn apply_delta_surfaces_container_created_on_receiver() {
+    let pa = LoroProvider::new();
+    let pb = LoroProvider::new();
+    let mut a = open(&pa, "docs/x");
+    let mut b = open(&pb, "docs/x");
+
+    {
+        let _ = a.open_map(vec!["outer".into()]).unwrap();
+        let _ = a.open_map(vec!["outer".into(), "inner".into()]).unwrap();
+    }
+    // Discard A's local plant events and B's baseline.
+    let _ = a.take_pending_changes();
+    let _ = b.take_pending_changes();
+
+    let delta = a.export_state();
+    b.apply_delta(&delta).unwrap();
+
+    let events = b.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["outer", "inner"],
+        &ChangeKind::ContainerCreated(ContainerKind::Map),
     );
 }
 
