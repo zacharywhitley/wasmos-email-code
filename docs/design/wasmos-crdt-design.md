@@ -400,8 +400,10 @@ provider before generalising:
       encoding used by Loro/yrs would need a shared spec
       before it could be exposed here without provider-specific
       caveats, and that is deferred.
-    * `take-pending-changes` returns empty vec — same 0.1 stub
-      as the Loro / yrs providers.
+    * `take-pending-changes` now delivers real events (2026-08-05
+      landing) via `AutoCommit::diff_incremental` harvested
+      per-mutation from the container adapters and on
+      `apply_delta`; see §12.1 status line for the shape.
     * Path handling is root-slot only (v0.1); Automerge stores
       root-level containers as properties of the `ROOT` map, so
       `path=["nodes"]` maps to `ROOT["nodes"]` as a Map/List/
@@ -463,9 +465,10 @@ provider before generalising:
       `MissingGrant` impls are the correct answer for this
       provider. `open_map_reports_missing_grant` locks that
       boundary as a typed error rather than a panic.
-    * `take-pending-changes` returns empty vec — same v0.1
-      stub as automerge. A follow-up would reconstruct events
-      by diffing pre-merge and post-merge state.
+    * `take-pending-changes` returns empty vec at P4 land time.
+      A follow-up landed the state-based translation (see the
+      "state-based change-event translation for the rust-crdt
+      provider" change-log entry below).
     * Registry integration test surface updated in the follow-up
       landing (see change-log entry "P4 registry integration"
       below): the two-provider test file was renamed to
@@ -485,28 +488,43 @@ argues against the current call.
    only shape that works uniformly across the three current adapters
    (Wasmtime, WAMR, JS host) without waiting on wasip3 streams.
    Revisit once `wasi:io/streams` stabilises across all three.
-   *Status 2026-08-05*: both P1 (Loro) and P2 (yrs) now deliver
-   real events into this call — Loro via `subscribe_root` on the
-   `LoroDoc`, yrs via per-container `MapRef`/`ArrayRef`/
-   `TextRef::observe` handlers installed lazily on `open_*`. yrs's
-   observer keying is *path-based* (`Vec<String>` + flavour), so a
-   nested container at `["outer", "inner"]` gets its own observer
-   distinct from any parent-path observer above it, and the emitted
-   `ChangeEvent.path` carries the full path from the document root.
-   Loro surfaces every root-container change; yrs surfaces changes
-   on containers the caller has opened (fine-grained observer
-   contract — a remote peer touching a never-opened container does
-   not surface until the caller opens it, at which point subsequent
-   events flow normally). Text splice units differ per backend
-   (Loro: Unicode scalars; yrs: UTF-8 bytes, per the doc's default
-   `OffsetKind::Bytes`) — the WIT `text-splice-detail` fields
-   deliberately don't specify a unit so consumers reading a
-   provider-branded event stream stay honest about the underlying
-   backend. Tree diffs on the Loro side now surface as the three
-   flat variants `TreeCreateNode` / `TreeMoveNode` /
+   *Status 2026-08-05*: P1 (Loro), P2 (yrs), and P3 (Automerge) all
+   now deliver real events into this call — Loro via
+   `subscribe_root` on the `LoroDoc`, yrs via per-container
+   `MapRef`/`ArrayRef`/`TextRef::observe` handlers installed lazily
+   on `open_*`, Automerge via `AutoCommit::diff_incremental`
+   harvested per-mutation from the container adapters and on
+   `apply_delta`. yrs's observer keying is *path-based*
+   (`Vec<String>` + flavour), so a nested container at
+   `["outer", "inner"]` gets its own observer distinct from any
+   parent-path observer above it, and the emitted
+   `ChangeEvent.path` carries the full path from the document
+   root. Loro surfaces every root-container change; yrs surfaces
+   changes on containers the caller has opened (fine-grained
+   observer contract — a remote peer touching a never-opened
+   container does not surface until the caller opens it, at which
+   point subsequent events flow normally); Automerge — being
+   pull-based — surfaces every patch in the doc's `PatchLog`
+   regardless of which containers have local handles, matching
+   Loro's coverage rather than yrs's fine-grained one. Text
+   splice units differ per backend (Loro: Unicode scalars; yrs:
+   UTF-8 bytes, per the doc's default `OffsetKind::Bytes`;
+   Automerge: Unicode code points, matching the default
+   `TextEncoding::UnicodeCodePoint`) — the WIT `text-splice-detail`
+   fields deliberately don't specify a unit so consumers reading
+   a provider-branded event stream stay honest about the
+   underlying backend. Tree diffs on the Loro side now surface as
+   the three flat variants `TreeCreateNode` / `TreeMoveNode` /
    `TreeDeleteNode` (added 2026-08-05, see change-log entry);
    yrs / Automerge / rust-crdt providers do not model a tree CRDT,
-   so the tree variants are Loro-only in practice today.
+   so the tree variants are Loro-only in practice today. The
+   Automerge translation also emits
+   [`ChangeKind::ContainerCreated`] events for planted map / list
+   / text / counter slots (the pull-based `PatchLog` surfaces
+   `PutMap` / `PutSeq` with an object-or-Counter value, which
+   maps cleanly to the wasmos variant) — Loro and yrs currently
+   don't emit ContainerCreated at all; that inconsistency is
+   noted for a follow-up sweep.
 2. **Path syntax** — string with escapes vs component list.
    **Decision**: `type path = list<string>`. Correctness (keys
    containing `/`, `\`, `.` become non-issues) beats the small
@@ -862,3 +880,39 @@ argues against the current call.
   `— rank Prefer, other qualifying providers: yrs, crdts`; the
   tree + awareness failure demo continues to fire because crdts
   covers neither.
+- **2026-08-05 — Automerge change events landed.**
+  `wasmos-crdt-automerge-provider::take_pending_changes` no longer
+  returns an empty vec — the new `events` module translates
+  Automerge patches into `ChangeEvent`s and drains them into a
+  shared `Arc<Mutex<Vec<ChangeEvent>>>` on the document. Wire is
+  `AutoCommit::diff_incremental()` harvested opportunistically:
+  every container-adapter mutation (`map.set`, `array.insert`,
+  `text.splice_text`, `counter.increment`, …) runs one
+  `diff_incremental` after its op is applied so
+  `AutoCommit`'s naturally-batched transactions become
+  per-mutation commits — without that step, a `push; push;
+  delete` sequence would coalesce inside Automerge's
+  `patch_builder` into a single `Insert` patch with a trimmed
+  value list and the individual events would never surface.
+  `apply_delta` runs the same harvest so remote-origin patches
+  land in the same buffer. Chose `diff_incremental` over an
+  observer pattern because Automerge 0.10 exposes no callback
+  surface — the observation model is pull-based (`make_patches`,
+  `diff_incremental`), and the internal `PatchLog` already
+  captures ops from local `Transactable` calls *and* from
+  `load_incremental` uniformly, so no per-container observer
+  bookkeeping is needed. Translation table lives in
+  `events::translate_patch` and covers `PutMap` / `DeleteMap` /
+  `PutSeq` / `Insert` / `SpliceText` / `DeleteSeq` (parent-type
+  disambiguation on the DeleteSeq → Text/List route via
+  `AutoCommit::object_type`) / `Increment` — `PutMap`/`PutSeq`
+  with an object or `ScalarValue::Counter` value emit
+  `ContainerCreated` rather than `MapSet`/`PutSeq`; empty-path
+  events (patches on the unnamed root) are dropped so consumers
+  only see events at wasmos-addressable paths. Nine integration
+  tests parallel the Loro / yrs coverage plus a
+  `nested_map_set_surfaces_at_full_path` case that mints a nested
+  structure through a bare `AutoCommit`, wraps it as a wasmos
+  framed delta, and `apply_delta`s it into the wasmos document to
+  exercise the multi-hop path walker. §12.1 status line updated;
+  §11 P3 stub caveat removed.

@@ -28,6 +28,15 @@
 //! "root-container-only" mental model callers already have for the
 //! other providers even though Automerge doesn't strictly need a
 //! nested object to host a counter.
+//!
+//! # Per-mutation event harvest
+//!
+//! Every mutation method calls [`crate::events::harvest`] after the
+//! doc-side op is applied. This turns `AutoCommit`'s naturally-batched
+//! transactions into per-mutation commits so the change-event stream
+//! records one patch group per call instead of a coalesced tail — see
+//! [`crate::events`] for why coalescing would otherwise drop
+//! interleaved insert/delete pairs.
 
 use std::sync::{Arc, Mutex};
 
@@ -36,6 +45,7 @@ use automerge::{AutoCommit, ObjId, ObjType, ReadDoc, ScalarValue, Value as AmVal
 use wasmos_crdt_provider::{CrdtArray, CrdtCounter, CrdtMap, CrdtText};
 use wasmos_crdt_types::{CrdtError, Path, Value};
 
+use crate::events::{harvest, PendingBuffer};
 use crate::value::{from_am_value, scalar_to_value, to_scalar};
 
 /// Extract the single root-level slot name from a `path`, or return
@@ -101,16 +111,28 @@ pub(crate) struct AutomergeMapAdapter {
     doc: Arc<Mutex<AutoCommit>>,
     obj: ObjId,
     path: Path,
+    pending: PendingBuffer,
 }
 
 impl AutomergeMapAdapter {
-    pub(crate) fn open(doc: Arc<Mutex<AutoCommit>>, path: Path) -> Result<Self, CrdtError> {
+    pub(crate) fn open(
+        doc: Arc<Mutex<AutoCommit>>,
+        pending: PendingBuffer,
+        path: Path,
+    ) -> Result<Self, CrdtError> {
         let slot = root_slot(&path)?;
         let obj = {
             let mut g = lock(&doc)?;
-            ensure_root_object(&mut g, slot, ObjType::Map)?
+            let obj = ensure_root_object(&mut g, slot, ObjType::Map)?;
+            harvest(&mut g, &pending);
+            obj
         };
-        Ok(Self { doc, obj, path })
+        Ok(Self {
+            doc,
+            obj,
+            path,
+            pending,
+        })
     }
 }
 
@@ -128,12 +150,17 @@ impl CrdtMap for AutomergeMapAdapter {
         let scalar = to_scalar(value)?;
         let mut g = lock(&self.doc)?;
         g.put(&self.obj, key, scalar)
-            .map_err(|e| am_io("map.put", e))
+            .map_err(|e| am_io("map.put", e))?;
+        harvest(&mut g, &self.pending);
+        Ok(())
     }
 
     fn delete(&mut self, key: &str) -> Result<(), CrdtError> {
         let mut g = lock(&self.doc)?;
-        g.delete(&self.obj, key).map_err(|e| am_io("map.delete", e))
+        g.delete(&self.obj, key)
+            .map_err(|e| am_io("map.delete", e))?;
+        harvest(&mut g, &self.pending);
+        Ok(())
     }
 
     fn keys(&self) -> Vec<String> {
@@ -157,16 +184,28 @@ pub(crate) struct AutomergeArrayAdapter {
     doc: Arc<Mutex<AutoCommit>>,
     obj: ObjId,
     path: Path,
+    pending: PendingBuffer,
 }
 
 impl AutomergeArrayAdapter {
-    pub(crate) fn open(doc: Arc<Mutex<AutoCommit>>, path: Path) -> Result<Self, CrdtError> {
+    pub(crate) fn open(
+        doc: Arc<Mutex<AutoCommit>>,
+        pending: PendingBuffer,
+        path: Path,
+    ) -> Result<Self, CrdtError> {
         let slot = root_slot(&path)?;
         let obj = {
             let mut g = lock(&doc)?;
-            ensure_root_object(&mut g, slot, ObjType::List)?
+            let obj = ensure_root_object(&mut g, slot, ObjType::List)?;
+            harvest(&mut g, &pending);
+            obj
         };
-        Ok(Self { doc, obj, path })
+        Ok(Self {
+            doc,
+            obj,
+            path,
+            pending,
+        })
     }
 }
 
@@ -181,13 +220,17 @@ impl CrdtArray for AutomergeArrayAdapter {
         let scalar = to_scalar(value)?;
         let mut g = lock(&self.doc)?;
         g.insert(&self.obj, index as usize, scalar)
-            .map_err(|e| am_io("list.insert", e))
+            .map_err(|e| am_io("list.insert", e))?;
+        harvest(&mut g, &self.pending);
+        Ok(())
     }
 
     fn delete(&mut self, index: u32) -> Result<(), CrdtError> {
         let mut g = lock(&self.doc)?;
         g.delete(&self.obj, index as usize)
-            .map_err(|e| am_io("list.delete", e))
+            .map_err(|e| am_io("list.delete", e))?;
+        harvest(&mut g, &self.pending);
+        Ok(())
     }
 
     fn push(&mut self, value: Value) -> Result<(), CrdtError> {
@@ -196,7 +239,9 @@ impl CrdtArray for AutomergeArrayAdapter {
         // Automerge has no push helper; insert at the current length.
         let n = (*g).length(&self.obj);
         g.insert(&self.obj, n, scalar)
-            .map_err(|e| am_io("list.push", e))
+            .map_err(|e| am_io("list.push", e))?;
+        harvest(&mut g, &self.pending);
+        Ok(())
     }
 
     fn len(&self) -> u32 {
@@ -215,19 +260,27 @@ pub(crate) struct AutomergeTextAdapter {
     // Stored for parity with the map/array adapters and to give the
     // change-event follow-up a place to record where the text lives.
     _path: Path,
+    pending: PendingBuffer,
 }
 
 impl AutomergeTextAdapter {
-    pub(crate) fn open(doc: Arc<Mutex<AutoCommit>>, path: Path) -> Result<Self, CrdtError> {
+    pub(crate) fn open(
+        doc: Arc<Mutex<AutoCommit>>,
+        pending: PendingBuffer,
+        path: Path,
+    ) -> Result<Self, CrdtError> {
         let slot = root_slot(&path)?;
         let obj = {
             let mut g = lock(&doc)?;
-            ensure_root_object(&mut g, slot, ObjType::Text)?
+            let obj = ensure_root_object(&mut g, slot, ObjType::Text)?;
+            harvest(&mut g, &pending);
+            obj
         };
         Ok(Self {
             doc,
             obj,
             _path: path,
+            pending,
         })
     }
 }
@@ -236,7 +289,9 @@ impl CrdtText for AutomergeTextAdapter {
     fn insert(&mut self, at: u32, s: &str) -> Result<(), CrdtError> {
         let mut g = lock(&self.doc)?;
         g.splice_text(&self.obj, at as usize, 0, s)
-            .map_err(|e| am_io("text.insert", e))
+            .map_err(|e| am_io("text.insert", e))?;
+        harvest(&mut g, &self.pending);
+        Ok(())
     }
 
     fn delete(&mut self, at: u32, len: u32) -> Result<(), CrdtError> {
@@ -247,7 +302,9 @@ impl CrdtText for AutomergeTextAdapter {
         #[allow(clippy::cast_possible_wrap)]
         let del = len as isize;
         g.splice_text(&self.obj, at as usize, del, "")
-            .map_err(|e| am_io("text.delete", e))
+            .map_err(|e| am_io("text.delete", e))?;
+        harvest(&mut g, &self.pending);
+        Ok(())
     }
 
     fn to_string(&self) -> String {
@@ -285,10 +342,15 @@ pub(crate) struct AutomergeCounterAdapter {
     doc: Arc<Mutex<AutoCommit>>,
     slot: String,
     _path: Path,
+    pending: PendingBuffer,
 }
 
 impl AutomergeCounterAdapter {
-    pub(crate) fn open(doc: Arc<Mutex<AutoCommit>>, path: Path) -> Result<Self, CrdtError> {
+    pub(crate) fn open(
+        doc: Arc<Mutex<AutoCommit>>,
+        pending: PendingBuffer,
+        path: Path,
+    ) -> Result<Self, CrdtError> {
         let slot = root_slot(&path)?.to_string();
         {
             let mut g = lock(&doc)?;
@@ -320,11 +382,13 @@ impl AutomergeCounterAdapter {
                         .map_err(|e| am_io("put counter seed", e))?;
                 }
             }
+            harvest(&mut g, &pending);
         }
         Ok(Self {
             doc,
             slot,
             _path: path,
+            pending,
         })
     }
 }
@@ -333,13 +397,17 @@ impl CrdtCounter for AutomergeCounterAdapter {
     fn increment(&mut self, by: i64) -> Result<(), CrdtError> {
         let mut g = lock(&self.doc)?;
         g.increment(ROOT, self.slot.as_str(), by)
-            .map_err(|e| am_io("counter.increment", e))
+            .map_err(|e| am_io("counter.increment", e))?;
+        harvest(&mut g, &self.pending);
+        Ok(())
     }
 
     fn decrement(&mut self, by: i64) -> Result<(), CrdtError> {
         let mut g = lock(&self.doc)?;
         g.increment(ROOT, self.slot.as_str(), -by)
-            .map_err(|e| am_io("counter.decrement", e))
+            .map_err(|e| am_io("counter.decrement", e))?;
+        harvest(&mut g, &self.pending);
+        Ok(())
     }
 
     fn value(&self) -> i64 {
