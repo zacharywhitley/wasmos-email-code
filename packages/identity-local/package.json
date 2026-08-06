@@ -1,0 +1,31 @@
+{
+  "name": "@vela/identity-local",
+  "version": "0.1.0",
+  "description": "@vela/identity-local — first-party local username/password identity provider. The dev-friendly baseline for `vela init` with no external dependencies. Implements the @wasmos/auth IdentityProvider contract (mirroring wasmos:auth/identity). Talks JSON to the identity-local Rust crate's mounted routes (`POST /identity/local/{register,login,logout}` + `GET /identity/local/current`). Sibling of @vela/identity-passkeys, @vela/identity-oidc, @vela/identity-enterprise-sso; ships alongside @vela/authz-dev as the Phase-1 default pair.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@wasmos/auth": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "^4.1.10"
+  }
+}
