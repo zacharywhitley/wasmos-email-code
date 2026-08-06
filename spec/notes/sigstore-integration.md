@@ -68,16 +68,29 @@ what needs to be built.
   single-span forward reference; the four historical schemes
   stay first-class in FC-0006's normative surface.
 
-All five items are landed. Follow-on work that is now visible
-but out of scope for this note:
+All five items are landed. Verifier hardening progress
+(2026-08-05): the three MVP TODOs the shipped
+`components/verifier-sigstore/` called out are all closed —
+full X.509 path validation (leaf → intermediate → root ECDSA-P256
+signature chaining + name chaining + EKU + basicConstraints),
+Rekor Merkle-proof cryptographic verification (RFC 6962 §2.1.1),
+and the cert-validity window cross-check against Rekor
+`integratedTime` (with a configurable skew tolerance). Native
+test count grew from 21 → 50; WASM component size held at 32 KB
+because ECDSA-verify code is small.
+
+Follow-on work still visible but out of scope for this note:
 
 - Ship `fc-principal-resolver-sigstore` per the FC-0021 v0.6
   sketch, so verifiers can declare `sigstore-oidc` principals in
   their trust config and get Stage-1 identity binding without a
   separate Stage-2 component doing the same walk.
-- Harden the `components/verifier-sigstore/` MVP: full X.509
-  path validation, cryptographic Rekor Merkle-proof
-  verification, cert-validity-window cross-check.
+- Rekor `checkpoint` witness verification (the reconstructed
+  root is currently anchored via the operator-configured
+  `log_id` allowlist, not a signed checkpoint).
+- Wider signature-algorithm support in the path validator
+  (ECDSA-P384, RSA-PSS) — Fulcio issues P-256 universally today
+  so this is deferred until a deployment actually needs it.
 - Publish official pre-built `verifier-sigstore.wasm` bundles
   keyed to the public sigstore.dev trust roots, so downstream
   deployers can drop in a canned artifact rather than forking
