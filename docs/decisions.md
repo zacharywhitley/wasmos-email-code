@@ -1002,3 +1002,113 @@ Concretely, seven properties bind any code Vela ships:
 - **Phase-1 delivery: `@vela/reactive` package + `vela.derive`.** Roadmap entry to be added to PLAN.md alongside the Styling IR Phase-3 scope in §14.3. The MVP is: selector-target + selector-dependencies + pure-function computation + one `<script>` tag to load. No framework overhead; measurable via bundle size (target ≤ 10 KB gzipped).
 - **Documentation onboarding.** README.md gains a "Two entry points" section: "Progressive reactivity for a static page" (D-014) and "Full Vela component" (D-002). Currently the README pitches only the higher tier; D-014 formalizes that the lower tier is a first-class entry point.
 - **A future decision could formalize the tier ladder as a standing contract.** If reactive-region annotations, computed selectors, or event-delegation-as-reactive-input reach the design stage, they land as their own decisions cross-referencing D-014's constraints rather than as sub-clauses of this one.
+
+---
+
+## D-015 — Authentication, authorization, and capability model as first-class Vela architecture
+
+**Status:** accepted, 2026-08-06
+**Affects:** [vela-auth.md](./vela-auth.md), [vela-framework.md](./vela-framework.md), [vela-strategy.md](./vela-strategy.md), [vela-progressive-reactivity.md](./vela-progressive-reactivity.md), [wasmos-ecosystem-strategy.md](./wasmos-ecosystem-strategy.md)
+**Depends on:** [D-002](#d-002), [D-006](#d-006), [D-013](#d-013), [D-014](#d-014)
+
+### Decision
+
+Vela ships **authentication and authorization as part of the application model, routing model, state model, and deployment environment** — not as middleware every application assembles independently. The five concerns (authentication, authorization, delegation, audit, revocation) are distinguished explicitly; identity is a runtime service exposed via a WIT interface; authority is capability-shaped explicit data; policy is declarative; enforcement occurs at every protected boundary. The full architectural outline lives at [vela-auth.md](./vela-auth.md); this decision binds implementation to its constraints.
+
+Concretely, seven properties bind any code Vela ships in the auth surface:
+
+1. **Identity is a host service.** A WIT `identity` interface with `authenticate` / `current-principal` / `refresh` / `logout`. Applications depend on the contract, not on any provider (Auth0, Okta, Cognito, Keycloak, etc.).
+2. **`principal` is more general than "user".** Human user, service, device, application, workload, delegated agent — one type covers them all.
+3. **Authorization is declarative at the protected boundary.** `require capability(resource)` decorates routes, component actions, state subscriptions, and data queries — the runtime enforces uniformly regardless of the request origin. Hiding a button in the browser is not authorization.
+4. **Capabilities are the native model, not roles.** Roles compile into capabilities. A capability carries subject/resource/operation/scope/expiration/delegation-constraints/issuer/audience/revocation-id/provenance. Composes with [D-013](#d-013)'s existing `CapabilityGrant`.
+5. **Enforcement crosses four boundaries.** Route, component, state, data. State subscriptions and data queries are authorized independently — a user MUST NOT be able to subscribe to unauthorized data merely because the UI hides it.
+6. **Server-side and client-side policy share one source.** Policy is defined once and compiled into representations for server enforcement, Wasm component enforcement, client presentation, static analysis, docs, and tests. The browser may present based on policy; the authoritative decision remains at the protected boundary.
+7. **Secure defaults, opt-out not opt-in.** HttpOnly/Secure cookies, SameSite defaults, CSRF, PKCE, strict redirect validation, session rotation, short-lived access authority, refresh-token isolation, audience validation, no tokens in browser storage, constant-time comparisons, rate-limiting hooks, audit logging, explicit trust-proxy config.
+
+### Closed alternatives
+
+- **"Auth is a userland library; every Vela app assembles it."** Rejected. That's the exact failure mode this decision closes — every framework's "we have login helpers" claim leaves authorization scattered across route handlers and UI conditionals. Vela's differentiation is treating auth as architecture, not middleware.
+- **"Role-based access control as the primary model."** Rejected. Roles are administrative groupings; the authority actually presented to a component is a capability. RBAC ships as a compilation target (roles → capabilities), not as the primitive. Preserves ABAC / ReBAC / capability-native styles under one policy interface.
+- **"Bearer tokens in browser storage."** Rejected. Universal bearer tokens break the capability model's scope + delegation properties and violate the "browser code does not receive a universal bearer token" secure-default. Capability caching in-memory + refresh-token isolation server-side is the shipping shape.
+- **"Server-only authorization; UI just hides things."** Rejected. Enforcement at every boundary (route/component/state/data) is non-negotiable — hiding the UI is a presentation choice, not a security boundary. But: policy is defined ONCE and compiled to both sides; developers don't hand-write it twice.
+- **"Vela depends on a specific identity provider."** Rejected. Applications depend on the `identity` WIT contract. Provider integration ships as first-party adapters (`@vela/identity-oidc`, `@vela/identity-passkeys`, `@vela/identity-local`, ...) that consumers pick.
+- **"Delegation is a Phase-2 concern."** Rejected as a scoping choice; the capability shape MUST accommodate delegation from day one (`delegation-constraints` field on the capability record) even if the runtime doesn't exercise it until later. Retrofitting delegation into a capability model that never planned for it is architectural pain.
+
+### Consequences
+
+- **Vela has a documented identity + authority tier now.** Applications adopt in stages: Phase-1 `identity` WIT + route boundary + local dev identities; later phases add declarative policy grammar, Citadel/FortuneCookie wiring, delegation, live revocation.
+- **[D-013](#d-013)'s `CapabilityGrant` is the mount-time slice of D-015's larger model.** No API break — `audience/expires_at/projection_scope` are already capability-shaped. Route + component + data boundaries land alongside without touching the mount-time surface.
+- **The identity WIT interface is a new, stable contract.** Land it early so providers can start writing adapters against it; iterate the provider adapters (`@vela/identity-*`) independently.
+- **Testing gets its own affordance.** `assert alice can document.read(doc1)` / `assert bob cannot document.write(doc1)` — the policy matrix becomes machine-analyzable. Vela can detect unprotected routes, UI operations without server authority, dead capabilities, always-fail policies, overly broad wildcards, conflicting rules, and state subscriptions broader than route permissions.
+- **`vela init` grows an authentication choice.** None / Local dev identity / Passkeys / OpenID Connect / Enterprise SSO / Custom. The generated project includes login/logout routes, session management, principal types, policy definitions, protected examples, dev identities, authorization tests, and audit hooks.
+- **Layering is fixed:** Vela application policy → Vela authorization runtime → Citadel capability service → FortuneCookie signed grants → WasmOS identity/transport/storage/audit. Vela developers don't need to understand the full stack to protect a route; the full machinery is available for delegation / attenuated authority / offline grants / workload identity / cross-node authorization.
+
+### Consequences for what's already built
+
+- Existing `CapabilityGrant` (D-013) stays correct and gains a "route-boundary" peer surface. No breaking changes.
+- Existing peer adapters (`@wasmos/react`, `@wasmos/vue`, `@wasmos/svelte`, `@wasmos/angular`, `@wasmos/htmx`, `@wasmos/elena`) do not implement their own authn/authz — they consume from the `identity` host service. Adapter READMEs get a "reads identity from the host, does not implement its own" note.
+- `docs/vela-progressive-reactivity.md` gains an auth example (login indicator as `vela.derive(...)` on `identity.current`) — auth state is ordinary reactive state; it composes with the D-014 tier ladder.
+- No existing code changes as part of THIS decision. Deferring the actual `identity` WIT + route decorator + policy compiler + Citadel wiring to their own landing PRs keeps the decision itself scoped to architectural commitment.
+
+### Follows-from
+
+- **Phase-1 delivery: `identity` WIT + route boundary + local dev identities.** Roadmap entry to be added to PLAN.md. The MVP is: `identity` interface + `principal` type + `AllowAll`-shaped Phase-1 checker + route boundary `require` decorator (server-side; browser reflection is presentational) + `vela dev --as <name>` + session defaults (cookies + CSRF) + one example demonstrating the contract.
+- **Documentation onboarding.** README.md gains an "Auth" section pointing at D-015 + vela-auth.md so contributors know auth is first-class, not an afterthought.
+- **Provider adapters ship as separate packages** (`@vela/identity-oidc`, `@vela/identity-passkeys`, `@vela/identity-local`, `@vela/identity-webauthn`, `@vela/identity-enterprise-sso`). Each declares which principal-source it wires into the `identity` interface. Not part of this decision's scope; each adapter is its own landing.
+- **Declarative policy grammar is a future decision.** The declarative `require project.manage(project)` / `allow document.read(document) when ...` shape needs its own D-* — parser design, compilation targets, how it composes with capability grants, how it stays analyzable. Reserved slot: probably D-016 or later.
+- **Citadel + FortuneCookie wiring is cross-repo.** The layering above establishes the boundary; the specific WIT interfaces between Vela's authorization runtime and Citadel are a Citadel-side design + a Vela-side integration decision. Neither ships as part of D-015.
+- **Delegation / attenuated authority / live revocation are all in-scope for THIS model but out-of-scope for the initial landing.** The capability shape accommodates them from day one (see Closed alternatives); the runtime enforces them when Citadel exposes the machinery.
+
+---
+
+## D-016 — Provider-neutral authorization interface; FortuneCookie as canonical implementation
+
+**Status:** accepted, 2026-08-06
+**Affects:** [vela-fortunecookie-integration.md](./vela-fortunecookie-integration.md), [vela-auth.md](./vela-auth.md), [vela-framework.md](./vela-framework.md)
+**Depends on:** [D-002](#d-002), [D-006](#d-006), [D-013](#d-013), [D-014](#d-014), [D-015](#d-015)
+**External:** [~/git/fortunecookie/](../../fortunecookie/README.md) — portable executable capabilities for distributed authorization
+
+### Decision
+
+Vela defines a **provider-neutral `authorization-provider` WIT interface** and adopts [FortuneCookie](../../fortunecookie/README.md) as the **canonical implementation**. Applications write declarative `require capability(resource)`; the runtime translates that to an `authorize()` call on the active provider. FortuneCookie ships as `@vela/authz-fortunecookie`; an in-process `@vela/authz-dev` provider ships alongside for development and for applications that don't need the full distributed authority machinery. Custom providers (enterprise policy engines, host-provided authorization, session/RBAC providers) plug into the same interface.
+
+The full architectural outline lives at [vela-fortunecookie-integration.md](./vela-fortunecookie-integration.md); this decision binds implementation to its constraints.
+
+Concretely, five properties bind implementation:
+
+1. **Provider-neutral interface.** `authorization-provider` WIT exposes `authorize(request) -> result<decision, error>` + `derive(authority, restriction) -> result<authority, error>`. Every provider implements this contract; consumers depend on the interface, not any provider.
+2. **FortuneCookie is the canonical implementation, not a hard dependency.** Applications MAY use `@vela/authz-fortunecookie` for portable, delegable, cryptographically-verifiable authority; they MAY use `@vela/authz-dev` for a small standalone site; they MAY plug custom providers. Vela does not force the full WasmOS/Citadel stack.
+3. **Vela speaks in principals, resources, actions, policy.** Not in `verify_fc_signature` / `inspect_caveat` / `resolve_issuer_key`. The provider's raw machinery is directly accessible for advanced cases, but ordinary applications write only the declarative surface.
+4. **Attenuated grants across component boundaries.** Session authority (`project.admin:alpha`) is never passed whole to a document component; the runtime derives a narrower grant (`document.write:doc-123`) via the provider's `derive()`. Composes with D-002's WIT wire and D-006's instance-name scope.
+5. **Identity and authority are separate.** FortuneCookie grants do NOT carry profile fields (display name, preferences, org metadata, email) unless policy requires them. The identity provider owns identity; the authorization provider owns authority; policy decides which fields cross the boundary.
+
+### Closed alternatives
+
+- **"FortuneCookie is Vela's public API."** Rejected. That collapses Vela's incremental-adoption story from D-014 — a small standalone site or a React consumer loading WasmOS would have to deploy the entire trust infrastructure on day one. FortuneCookie is the mechanism BELOW; the declarative `require ...` surface is what Vela developers see.
+- **"No provider abstraction; only support FortuneCookie."** Rejected. The abstraction is cheap and preserves alternatives (dev provider, session/RBAC, enterprise, custom). Locking in one provider architecturally is a mistake even when that provider is the strongest option.
+- **"Session cookies obsolete FortuneCookie."** Rejected. Sessions and FortuneCookie coexist per the layering: browser cookie → session → FortuneCookie authority set (server-backed) OR browser/component carries an attenuated FortuneCookie (holder-carried) OR WasmOS identity service → locally cached grants (WasmOS-local). Vela picks the representation based on deployment and threat model, not universal transport.
+- **"FortuneCookie replaces the policy engine."** Rejected. Policy engines decide whether authority MAY be issued or exercised. FortuneCookie represents authority that WAS granted. They compose; they don't compete.
+- **"Delegation ships in Phase 3, so the capability shape doesn't need to accommodate it now."** Rejected. Same reasoning as D-015: retrofitting delegation into a capability model that never planned for it is architectural pain. The FortuneCookie grant shape carries `delegation-constraints` from day one even though runtime enforcement lands later.
+
+### Consequences
+
+- **Vela has one authority representation for browser + server + WasmOS + native hosts.** No more per-host authority formats; the FortuneCookie grant crosses transport boundaries unchanged.
+- **[D-013](#d-013)'s `CapabilityGrant` is a proper subset of the FortuneCookie grant shape.** Same fields (audience / expires_at / projection_scope) carry through; new fields (delegation-constraints / revocation-handle / issuer signature) layer on additively. No API break; consumers of D-013's runtime shape continue to work while gaining access to the deeper capability model.
+- **`vela init` grows a provider choice.** In-process dev provider (default) / FortuneCookie / custom. Downstream additions (`@vela/authz-oidc-session-backed`, etc.) plug in without changing the developer-facing shape.
+- **FortuneCookie's own status is upstream.** Its README describes it as draft with no production runtime yet. Vela's Phase-2 landing depends on FortuneCookie reaching production readiness. Phase-1 (`authorization-provider` interface + dev provider) is independent.
+- **Adapter READMEs stay honest.** Every peer-framework adapter (`@wasmos/react`, `@wasmos/vue`, `@wasmos/svelte`, `@wasmos/angular`, `@wasmos/htmx`, `@wasmos/elena`) reads the current provider from the host; adapters do not embed a provider.
+
+### Consequences for what's already built
+
+- Existing `CapabilityGrant` (D-013) stays correct. It ships as the effective in-process dev provider's capability shape; the FortuneCookie provider layers on the additional fields.
+- No existing code changes as part of THIS decision. Deferring the actual `authorization-provider` WIT + dev provider + FortuneCookie provider to their own landing PRs keeps the decision scoped to architectural commitment.
+- The [vela-auth.md](./vela-auth.md) outline references the provider abstraction; the [vela-fortunecookie-integration.md](./vela-fortunecookie-integration.md) outline references the layering above.
+
+### Follows-from
+
+- **Phase 1 — Provider-neutral interfaces + dev provider.** `authorization-provider` WIT interface + `@vela/authz-dev` in-process provider + one example demonstrating `require ...` translation to `authorize()` calls. FortuneCookie is not yet wired. Roadmap entry to add to PLAN.md alongside D-015's Phase-1.
+- **Phase 2 — FortuneCookie as reference implementation.** `@vela/authz-fortunecookie` ships as the canonical provider. Consumers pick between it and the dev provider via `vela init`. Basic verification + grant issuance work; delegation is present in the capability shape but not yet enforced.
+- **Phase 3 — Deep runtime integration.** Attenuation across component calls (D-002's WIT wire carries attenuated grants); delegation between users / services / agents; offline authority with bounded intervals; live revocation via Citadel; migration-aware caveats (a workload that migrates across WasmOS instances re-checks its grants at the destination).
+- **Declarative policy grammar remains a separate future decision.** D-015's follows-from noted this; D-016 also depends on it (the `require project.manage(project)` surface is what the runtime translates to `authorize()` calls). Reserved slot: probably D-017 or later.
+- **Citadel integration is cross-repo.** Trust, issuance, revocation, and audit machinery live in Citadel; the specific WIT interfaces between Vela's authorization runtime and Citadel are a Citadel-side design + a Vela-side integration decision. Not shipped as part of D-016.
+- **FortuneCookie itself may need contributions.** The upstream repo is draft; Vela's Phase-2 landing may require specific WIT interfaces or verifier features FortuneCookie hasn't shipped yet. Coordinate upstream via issues / PRs, not by forking.
