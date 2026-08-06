@@ -398,6 +398,37 @@ importers:
         specifier: ^6.4.3
         version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)
 
+  examples/material-parity:
+    dependencies:
+      '@material/web':
+        specifier: ^2.0.0
+        version: 2.5.0
+      '@vela/components-core':
+        specifier: workspace:*
+        version: link:../../packages/components-core
+      '@vela/material':
+        specifier: workspace:*
+        version: link:../../packages/material
+      '@vela/theme-dark':
+        specifier: workspace:*
+        version: link:../../packages/theme-dark
+      '@vela/theme-high-contrast':
+        specifier: workspace:*
+        version: link:../../packages/theme-high-contrast
+      '@vela/theme-light':
+        specifier: workspace:*
+        version: link:../../packages/theme-light
+      '@wasmos/styling':
+        specifier: workspace:*
+        version: link:../../packages/styling
+      '@wasmos/styling-css':
+        specifier: workspace:*
+        version: link:../../packages/styling-css
+    devDependencies:
+      vite:
+        specifier: ^6.4.3
+        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)
+
   examples/shoelace-parity:
     dependencies:
       '@shoelace-style/shoelace':
