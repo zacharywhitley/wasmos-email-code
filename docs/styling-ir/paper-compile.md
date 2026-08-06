@@ -220,7 +220,7 @@ Steps the resolver takes, in order:
 3. Fetch `state.default.content on-accent` → `theme.color.on-accent` → `#ffffff`.
 4. Fetch `state.default.border none` → literal, emit `none`.
 5. Fetch `state.default.elevation raised` → `theme.elevation.raised` → `0 1px 2px rgba(0,0,0,0.06)`.
-6. Validate contrast: `#ffffff` on `#2563eb` = 4.83:1 → passes WCAG AA for large text (3:1) and normal text (4.5:1). Pass.
+6. Validate contrast: `#ffffff` on `#2563eb` = ~5.17:1 → passes WCAG AA for large text (3:1) and normal text (4.5:1). Pass. *(Paper compile's original figure "4.83:1" was an approximation; the Phase 1 WCAG 2.1 implementation in `crates/wasmos-styling-ir/src/contrast.rs` computes ~5.17:1 for this pair. Above the AA threshold either way; verdict unchanged.)*
 
 Resulting `StyleSet` for `state.default`:
 
