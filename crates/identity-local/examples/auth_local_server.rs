@@ -33,7 +33,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
-use identity_local::{dev_login, install_local, InMemoryStore, LocalConfig};
+use identity_local::{dev_login, install_local, InMemoryStore, LocalConfig, LocalIdentityStore};
 use wasmos_auth::{
     require,
     session::{SessionLayer, SigningKey, SESSION_COOKIE_NAME},
