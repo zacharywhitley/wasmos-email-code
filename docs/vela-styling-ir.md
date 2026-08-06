@@ -470,7 +470,7 @@ The runtime is a small JS module (`@wasmos/styling`) plus a Rust core (`wasmos-s
 
 Phase 0 — **Scope & spec** (done, 2026-08-05). This doc. Role catalog draft. Theme grammar draft. One example component (`button`) rendered to walk through the compile path end-to-end on paper. Decision doc D-011 formally adopting the IR.
 
-Phase 1 — **MVP** (done, 2026-08-05). IR grammar + parser (Rust, `crates/wasmos-styling-ir/`); compiler + validation with WCAG-conformant contrast checks; runtime (`packages/@wasmos/styling/`) loads a theme and applies it via the CSS backend (`packages/@wasmos/styling-css/`); three reference themes shipped (`@vela/theme-light`, `@vela/theme-dark`, `@vela/theme-high-contrast`); working `<vela-button>` component (`packages/@vela/components-core/`) with primary / secondary / quiet / destructive variants + disabled + loading states. First consumer: `examples/form-workspace` migrated end-to-end (`refactor(form-workspace): migrate to <vela-button>`). Acceptance: Playwright visual assertion passes (computed styles + bounding boxes match); runtime theme swap survives a form field's value (no unmount) and rewrites host custom-property block only.
+Phase 1 — **MVP** (done, 2026-08-05). IR grammar + parser (Rust, `crates/wasmos-styling-ir/`); compiler + validation with WCAG-conformant contrast checks; runtime (`packages/@wasmos/styling/`) loads a theme and applies it via the CSS backend (`packages/@wasmos/styling-css/`); three reference themes shipped (`@vela/theme-light`, `@vela/theme-dark`, `@vela/theme-high-contrast`); working `<vela-button>` component (`packages/@vela/components-core/`) with primary / secondary / quiet / destructive variants + disabled + loading states. First consumer: `examples/form-workspace` migrated end-to-end (`refactor(form-workspace): migrate to <vela-button>`). Acceptance: Playwright pixel-diff assertion passes against committed baselines (`tests/browser/form-workspace-styling.spec.ts` — light + dark theme baselines under `tests/browser/screenshots/`); runtime theme swap survives a form field's value (no unmount) and rewrites host custom-property block only.
 
 Phase 2 — **Component set**. `<vela-dialog>`, `<vela-input>`, `<vela-select>`, `<vela-checkbox>`, `<vela-table>` (leaning on the existing `wasmos-datatable-component`). Ship `@vela/shoelace` adapter as the first proof that third-party libraries can plug in.
 
@@ -486,7 +486,7 @@ Migrate `examples/form-workspace` (port 5192) as the Phase 1 acceptance test.
 
 Before: hand-rolled classes and inline styles in `examples/form-workspace/index.html`; every field's shape/spacing is a magic number.
 
-After: the guest emits ordinary DOM (which it already does via `DomPatcher`); the styling IR compiles to a CSS bundle the example loads; the theme is a `light` bundle. The visual output must be pixel-identical, verified by a Playwright screenshot spec added alongside `form-workspace.spec.ts`.
+After: the guest emits ordinary DOM (which it already does via `DomPatcher`); the styling IR compiles to a CSS bundle the example loads; the theme is a `light` bundle. The visual output is verified by a Playwright pixel-diff screenshot spec against committed baselines — `tests/browser/form-workspace-styling.spec.ts` snapshots the button row under both the light theme and after a runtime `setTheme('dark')` swap, so the spec doubles as the visual half of the theme-swap guarantee.
 
 Then swap themes at runtime:
 
@@ -617,6 +617,7 @@ The Phase 1 implementation landed in this order (Conventional Commits):
 7. `refactor(form-workspace): migrate to <vela-button>` — the acceptance test consumer. Inline button CSS removed; theme picker added.
 8. `test(styling): runtime theme swap spec` — Playwright coverage: colour change verified, form-field value survives, element identity survives.
 9. `fix(styling): installCore explicitly activates its opts.theme` — small bug the browser suite exposed on first run.
+10. `test(browser): wire Playwright screenshot snapshot infra` + `test(browser): pixel-diff form-workspace-styling spec` — replaced the bounding-box + computed-style fallback the initial `form-workspace-styling.spec.ts` shipped with (Playwright snapshot infra wasn't wired at Phase 1 landing) with real `toHaveScreenshot` compares against committed baselines under `tests/browser/screenshots/` for both the light theme and the runtime-swapped dark theme.
 
 The paper compile's contrast numbers were approximations (e.g. "4.83:1" for white on #2563eb); the WCAG 2.1 implementation returns ~5.17:1 for the same pair. Both above the AA threshold — the pass verdict is unchanged. See `crates/wasmos-styling-ir/src/contrast.rs` for the reference implementation the compiler validates against.
 
