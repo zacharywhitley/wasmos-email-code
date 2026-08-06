@@ -59,6 +59,22 @@ export const darkTheme: Theme = {
     "color.scrim-modal": "rgba(0, 0, 0, 0.72)",
     "color.scrim-tooltip": "rgba(0, 0, 0, 0.24)",
 
+    // Help / error text (seed roles text.help + text.error). Help
+    // uses the secondary-text tone (light gray on the dark surface);
+    // error is a lighter red so red-on-dark passes AA. Both
+    // pass WCAG AA against surface #0b1220 (see contrast.rs).
+    "color.text-help": "#d1d5db",
+    "color.text-error": "#f87171",
+
+    // Chip surface / text / border (seed roles chip.*). On dark
+    // surfaces the chip uses the same dark-gray tone as
+    // action.secondary so a chip and a secondary button read as
+    // siblings; label is light for contrast; border is a lighter
+    // gray hairline separating chips from adjacent surfaces.
+    "color.chip-background": "#374151",
+    "color.chip-text": "#f9fafb",
+    "color.chip-border": "#4b5563",
+
     // Shape / spacing / typography (identical to light — resolution
     // is not colour-dependent).
     "radius.control": "6px",

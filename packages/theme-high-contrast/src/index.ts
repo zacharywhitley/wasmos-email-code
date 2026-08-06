@@ -52,6 +52,22 @@ export const highContrastTheme: Theme = {
     "color.scrim-modal": "rgba(0, 0, 0, 0.92)",
     "color.scrim-tooltip": "rgba(0, 0, 0, 0.7)",
 
+    // Help / error text (seed roles text.help + text.error). Help
+    // collapses to pure black (same as text.secondary in this
+    // theme) — HC users can't rely on tone shifts for hierarchy so
+    // help text uses the same maximum-contrast pairing as body.
+    // Error is the destructive red already tuned for AA on white.
+    "color.text-help": "#000000",
+    "color.text-error": "#c00000",
+
+    // Chip surface / text / border (seed roles chip.*). In HC the
+    // chip surface flattens to the same paper white as the panel —
+    // saliency comes from typography weight and the strong border,
+    // not tone. Text is pure black for max legibility.
+    "color.chip-background": "#ffffff",
+    "color.chip-text": "#000000",
+    "color.chip-border": "#000000",
+
     // Shape / spacing / typography
     "radius.control": "6px",
     "radius.container": "12px",
