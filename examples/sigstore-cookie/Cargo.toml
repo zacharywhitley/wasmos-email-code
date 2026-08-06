@@ -1,0 +1,29 @@
+[package]
+name        = "sigstore-cookie"
+version     = "0.1.0"
+edition     = "2021"
+publish     = false
+description = "End-to-end demo: sign a FortuneCookie manifest with a Fulcio-issued ephemeral cert + Rekor inclusion proof, then verify it under a did:key trust list. Runs against a mocked Fulcio + Rekor by default (no infra); `--live` mode hits configured endpoints."
+
+[dependencies]
+fc-manifest      = { path = "../../runtime/crates/fc-manifest" }
+fc-artifact      = { path = "../../runtime/crates/fc-artifact" }
+fc-signature     = { path = "../../runtime/crates/fc-signature" }
+fc-issuer        = { path = "../../runtime/crates/fc-issuer" }
+fc-verify        = { path = "../../runtime/crates/fc-verify" }
+fc-testing       = { path = "../../runtime/crates/fc-testing" }
+fc-sign-sigstore = { path = "../../runtime/crates/fc-sign-sigstore" }
+# `mockito` provides the loopback Fulcio + Rekor mocks in the default
+# (offline) run mode. `pem` re-encodes the synthetic cert bytes as PEM
+# for the mock response body; `base64` mirrors the encoding sigstore
+# uses on the wire. `ciborium` walks the CBOR-encoded evidence bytes
+# the demo pulls out of the signed envelope.
+mockito     = "1"
+pem         = "3"
+base64      = "0.22"
+ciborium    = "0.2"
+hex         = "0.4"
+serde_json  = "1"
+# CLI parsing kept minimal — one boolean flag, one string, one
+# optional URL pair. `clap` derive-mode keeps the surface tiny.
+clap        = { version = "4", features = ["derive"] }
