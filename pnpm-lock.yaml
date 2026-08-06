@@ -569,6 +569,16 @@ importers:
         specifier: ^4.1.10
         version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0))
 
+  packages/authz-dev:
+    dependencies:
+      '@wasmos/auth':
+        specifier: workspace:*
+        version: link:../auth
+    devDependencies:
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0))
+
   packages/codec: {}
 
   packages/components-core:

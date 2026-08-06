@@ -1,0 +1,31 @@
+{
+  "name": "@vela/authz-dev",
+  "version": "0.1.0",
+  "description": "In-process @vela/authz-dev authorization provider — Phase-1 sibling of the D-013 AllowAll capability checker at the route/component/state/data boundaries. Permissive-by-default; developer-safety-net checks only via optional withPolicy(policyFn). Implements the @wasmos/auth AuthorizationProvider contract (mirroring wasmos:auth/authorization-provider). Ships alongside the JS runtime so a form-workspace-scale app can adopt Vela's auth surface without deploying the full FortuneCookie / Citadel stack (Phase-2).",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@wasmos/auth": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "^4.1.10"
+  }
+}
