@@ -348,7 +348,13 @@ pub async fn serve(
     prepare_socket(&socket_path).await?;
     let listener = UnixListener::bind(&socket_path)
         .map_err(|e| anyhow::anyhow!("bind {}: {e}", socket_path.display()))?;
-    chmod_0600(&socket_path)?;
+    // Socket chmod is soft — some filesystems (macOS APFS shared under
+    // colima/OrbStack bind mounts) don't support the Linux chmod
+    // syscall on files. Access control falls back to parent-directory
+    // permissions in that case; the parent dir MUST be secured by the
+    // operator when the socket lives on such a filesystem. F1a in
+    // deploy/container/base/README.md documents the gotcha.
+    chmod_0600_soft(&socket_path, "listener socket");
     info!(socket = %socket_path.display(), "wasmos-daemon listening");
 
     let state = AppState::with_auditor(system, auditor);
@@ -473,9 +479,11 @@ async fn prepare_socket(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Chmod the freshly-bound socket to 0600 so only the current user can
-/// connect. Single-tenant default — multi-user access is a separate
-/// design choice for a later stage.
+/// Strict chmod 0600 — errors on failure. Use for files whose access
+/// control is BEARER-shaped (e.g. the bootstrap token file, which is a
+/// literal secret). If the underlying filesystem rejects chmod, the
+/// file may be world-readable, which for a bearer-token file is a
+/// security failure and must abort startup.
 #[cfg(unix)]
 fn chmod_0600(path: &Path) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -487,6 +495,40 @@ fn chmod_0600(path: &Path) -> anyhow::Result<()> {
 #[cfg(not(unix))]
 fn chmod_0600(_path: &Path) -> anyhow::Result<()> {
     Ok(())
+}
+
+/// Soft chmod 0600 — logs WARN and continues on failure. Use for files
+/// whose access control is REGISTRY-shaped: a per-file mode is
+/// belt-and-suspenders on top of the parent-directory permissions.
+/// If chmod fails the daemon MUST NOT die — some filesystems
+/// (colima/OrbStack shared macOS APFS bind mounts) don't support the
+/// Linux chmod syscall on files, and the daemon still needs to serve
+/// on those hosts. The parent-directory permissions become the sole
+/// access-control layer in that case; the operator is responsible for
+/// securing the parent, and the WARN makes the fallback visible.
+///
+/// The `purpose` arg is a short human label (e.g. `"listener socket"`)
+/// stamped into the WARN message.
+#[cfg(unix)]
+fn chmod_0600_soft(path: &Path, purpose: &'static str) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Err(err) =
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+    {
+        tracing::warn!(
+            path = %path.display(),
+            purpose,
+            errno = %err,
+            "chmod 0600 failed — filesystem may not support the Linux chmod \
+             syscall on files (e.g. macOS APFS under colima/OrbStack bind \
+             mounts). Access control now falls back to parent-directory \
+             permissions; secure the parent."
+        );
+    }
+}
+
+#[cfg(not(unix))]
+fn chmod_0600_soft(_path: &Path, _purpose: &'static str) {
 }
 
 /// Resolve the first of {SIGINT, SIGTERM} to arrive. Both are graceful
