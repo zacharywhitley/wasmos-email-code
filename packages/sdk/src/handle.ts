@@ -6,27 +6,37 @@ import type {
   ViewParameter,
 } from "@wasmos/protocol";
 import { hashSnapshot, isResumeDescriptor } from "@wasmos/protocol";
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore — generated .mjs; typed via .d.mts sibling
-import { mount } from "@wasmos/protocol/client";
 
 import { WasmOSError } from "./errors.js";
-import type { ComponentFetcher, LiveInstance } from "./instantiate.js";
+import type { ComponentFetcher } from "./instantiate.js";
 import {
-  bootAndLoad,
   DEFAULT_RUNTIME_GUEST_URL,
   defaultComponentFetcher,
   fetchRuntimeGuestBytes,
 } from "./instantiate.js";
 import type { ViewConnection } from "./connection.js";
-import { ViewConnectionImpl } from "./connection.js";
-
-const INTERFACE = "wasmos:ui/reactive-view@0.1.0";
+import type { CapsuleTransport } from "./transport.js";
+import { InPageTransport } from "./transport.js";
 
 export interface WasmOSInitOptions {
   runtimeGuestUrl?: string;
   runtimeGuestBytes?: Uint8Array;
   componentFetcher?: ComponentFetcher;
+  /**
+   * PLAN.md §14.1 — the capsule wire. Callers who want the default
+   * in-page runtime-guest omit this and pass
+   * `runtimeGuestBytes`/`runtimeGuestUrl`/`componentFetcher` as
+   * before. Callers who wire up an out-of-tab transport
+   * (SharedWorker, service worker, remote capsule) pass a ready
+   * {@link CapsuleTransport} here; the other options are ignored
+   * because the transport owns booting.
+   *
+   * The `SharedWorkerTransport` implementation is a follow-up
+   * commit under §14.1; today the only shipped transport is
+   * {@link InPageTransport}, which `init()` builds implicitly when
+   * this field is unset.
+   */
+  transport?: CapsuleTransport;
 }
 
 /**
@@ -163,13 +173,19 @@ export interface WasmOSHandle {
 }
 
 class WasmOSHandleImpl implements WasmOSHandle {
-  private readonly runtimeGuestBytes: Uint8Array;
-  private readonly componentFetcher: ComponentFetcher;
-  // One LiveInstance per (component ident) — we cache by ident so
-  // repeat mounts of the same component reuse the instance. The
-  // interface-name is fixed to `wasmos:ui/reactive-view@0.1.0` for
-  // Phase 1; the world only exports that one.
-  private readonly instanceByComponent = new Map<string, Promise<LiveInstance>>();
+  // PLAN.md §14.1: wire concerns live behind {@link CapsuleTransport}.
+  // The wire may be in-page ({@link InPageTransport}, today's default)
+  // or out-of-tab (SharedWorker / service worker / Continuity —
+  // follow-up commits under §14.1). The D-005 sessionByKey cache
+  // below stays on the handle because it's a browser-shell concern
+  // (D-005 vs D-006 in docs/decisions.md).
+  //
+  // The transport is exposed at the internal seam only —
+  // `@wasmos/sdk/dev`'s diagnostic helpers route through it via a
+  // narrow accessor rather than importing it out of band. Callers
+  // pass their own transport in `WasmOSInitOptions.transport` when
+  // they want to swap the wire.
+  private readonly transport: CapsuleTransport;
   // D-005: keyed session cache with refcount + delayed teardown.
   // Same key → same Promise across concurrent + repeat callers.
   private readonly sessionByKey = new Map<
@@ -187,9 +203,18 @@ class WasmOSHandleImpl implements WasmOSHandle {
   private readonly RETAIN_AFTER_DETACH_MS = 30_000;
   private shutdownCalled = false;
 
-  constructor(runtimeGuestBytes: Uint8Array, componentFetcher: ComponentFetcher) {
-    this.runtimeGuestBytes = runtimeGuestBytes;
-    this.componentFetcher = componentFetcher;
+  constructor(transport: CapsuleTransport) {
+    this.transport = transport;
+  }
+
+  /**
+   * Internal accessor for `@wasmos/sdk/dev` and other in-tree
+   * diagnostics that need to route through the same transport the
+   * handle uses. Not part of the public surface — the type isn't
+   * re-exported from `index.ts`.
+   */
+  _transport(): CapsuleTransport {
+    return this.transport;
   }
 
   private ensureAlive(op: string): void {
@@ -198,44 +223,9 @@ class WasmOSHandleImpl implements WasmOSHandle {
     }
   }
 
-  private async liveFor(componentIdent: string): Promise<LiveInstance> {
-    let pending = this.instanceByComponent.get(componentIdent);
-    if (pending) return pending;
-    pending = (async () => {
-      const componentBytes = await this.componentFetcher(componentIdent);
-      const { live } = await bootAndLoad({
-        runtimeGuestBytes: this.runtimeGuestBytes,
-        componentBytes,
-        interfaceName: INTERFACE,
-      });
-      return live;
-    })();
-    this.instanceByComponent.set(componentIdent, pending);
-    return await pending;
-  }
-
   async mountView(req: MountRequest): Promise<ViewConnection> {
     this.ensureAlive("mountView");
-    const live = await this.liveFor(req.component);
-    const result = await mount(live, req);
-    if (result.tag === "err") {
-      const err = result.val;
-      throw new WasmOSError(
-        `wasmos-browser: mount rejected by guest: ${err.tag}` +
-          ("val" in err ? ` — ${JSON.stringify(err.val)}` : ""),
-        { cause: err },
-      );
-    }
-    // Fetch metadata to know the view-id assigned by the guest. We
-    // reuse the ViewSession the generated `mount` returned for that
-    // single lookup, then rewrap its handle in a ViewConnectionImpl
-    // that carries the discovered view-id. The throwaway session is
-    // GC'd without dispose — the handle it wraps is now owned by the
-    // returned ViewConnectionImpl's own ViewSession, so there's no
-    // double-drop.
-    const session = result.val;
-    const meta = await session.metadata();
-    return new ViewConnectionImpl(live, session.__handle, meta.id);
+    return await this.transport.openSession(req);
   }
 
   async mountViewIdempotent(
@@ -492,17 +482,14 @@ class WasmOSHandleImpl implements WasmOSHandle {
   }
 
   async _dumpTrace(componentIdent: string): Promise<Uint8Array> {
-    const pending = this.instanceByComponent.get(componentIdent);
-    if (!pending) return new Uint8Array(0);
-    const live = await pending;
-    return live.dumpTrace();
+    return await this.transport.dumpTrace(componentIdent);
   }
 
   async shutdown(): Promise<void> {
     if (this.shutdownCalled) return;
     this.shutdownCalled = true;
     // Cancel any pending idempotent-mount sweep timers so a delayed
-    // detach cannot fire against a torn-down boot bundle.
+    // detach cannot fire against a torn-down transport.
     for (const entry of this.sessionByKey.values()) {
       if (entry.sweepTimer !== null) {
         clearTimeout(entry.sweepTimer);
@@ -510,26 +497,11 @@ class WasmOSHandleImpl implements WasmOSHandle {
       }
     }
     this.sessionByKey.clear();
-    // Drive each cached LiveInstance's shutdown() — which in turn
-    // drives the boot bundle's `shutdown()` and the runtime-guest's
-    // `wasmcm_shutdown` export. `liveFor` returns a Promise, so we
-    // may have a still-pending live instance; await settlement then
-    // shut down anything that made it through, and swallow rejections
-    // so a failing boot doesn't wedge the teardown path.
-    const pendings = Array.from(this.instanceByComponent.values());
-    this.instanceByComponent.clear();
-    await Promise.allSettled(
-      pendings.map(async (p) => {
-        try {
-          const live = await p;
-          live.shutdown();
-        } catch {
-          // Boot never completed — nothing to tear down. The pending
-          // promise's rejection has already been observed by whichever
-          // mountView call awaited it.
-        }
-      }),
-    );
+    // Drive the transport's own shutdown path — it owns the live
+    // capsule instances (in-page LiveInstances today, worker ports
+    // + host-side registries in the SharedWorker follow-up) and
+    // knows how to unwind them safely.
+    await this.transport.shutdown();
   }
 }
 
@@ -537,11 +509,21 @@ let sharedPromise: Promise<WasmOSHandle> | null = null;
 
 /** Boot a fresh runtime-guest and return a handle. */
 export async function init(opts: WasmOSInitOptions = {}): Promise<WasmOSHandle> {
-  const runtimeGuestBytes =
-    opts.runtimeGuestBytes ??
-    (await fetchRuntimeGuestBytes(opts.runtimeGuestUrl ?? DEFAULT_RUNTIME_GUEST_URL));
-  const componentFetcher = opts.componentFetcher ?? defaultComponentFetcher();
-  return new WasmOSHandleImpl(runtimeGuestBytes, componentFetcher);
+  // PLAN.md §14.1: caller-supplied transport wins — they've
+  // already booted whatever wire they want (SharedWorker etc.). If
+  // unset, build the default in-page transport from the legacy
+  // boot options, preserving today's behaviour exactly.
+  const transport =
+    opts.transport ??
+    new InPageTransport({
+      runtimeGuestBytes:
+        opts.runtimeGuestBytes ??
+        (await fetchRuntimeGuestBytes(
+          opts.runtimeGuestUrl ?? DEFAULT_RUNTIME_GUEST_URL,
+        )),
+      componentFetcher: opts.componentFetcher ?? defaultComponentFetcher(),
+    });
+  return new WasmOSHandleImpl(transport);
 }
 
 /**

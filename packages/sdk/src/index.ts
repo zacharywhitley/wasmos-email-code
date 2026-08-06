@@ -32,6 +32,19 @@ export type {
   CrossTabBridgeOptions,
 } from "./cross-tab.js";
 
+// PLAN.md §14.1 — the CapsuleTransport interface behind
+// `WasmOSHandle`. Callers plug in `SharedWorkerTransport` (or a
+// remote-capsule transport) via `init({ transport })` when they
+// want the wire behind mountView to leave the tab. The default
+// `InPageTransport` ships in this module too so tests and
+// integrations that need to build a handle from an explicit
+// transport can do so without touching internals.
+export { InPageTransport } from "./transport.js";
+export type {
+  CapsuleTransport,
+  InPageTransportOptions,
+} from "./transport.js";
+
 // Low-level surface for non-reactive-view WIT interfaces. Example:
 // `bootAndLoad({ ..., interfaceName: "wasmos:terminal/terminal@0.1.0" })`
 // returns a LiveInstance the caller drives via callTopLevel /
