@@ -833,6 +833,91 @@ The passkey WebAuthn adapter — Rust `identity-passkeys` crate +
   path landing. Deferring keeps PR 4 focused on the passkey ceremony
   itself; the follow-up will surface a `packages/identity-passkeys/src/pkcs11-bridge.ts`
   shim behind a build flag once the plugin is a first-class dep.
+**PR 6 checkpoint (2026-08-06):** `@vela/identity-enterprise-sso`
+(the SAML 2.0 SP adapter) is landed and green (`cargo test -p
+identity-enterprise-sso` — 22 tests; `pnpm -F
+@vela/identity-enterprise-sso test` — 16 tests). Notes for the next
+consumer:
+
+- **SAML crate picked: `saml-rs = "0.3.0"`, NOT the primary
+  candidate `samael`.** Rationale (verified via build probe on
+  2026-08-06): `samael 0.0.22`'s default features hard-require the
+  `xmlsec1` / `libxml2` / `openssl` C toolchain — its `build.rs`
+  shells out to `xmlsec1-config` and panics when the tool isn't on
+  PATH. Its no-default-features path does not compile at all (37
+  build errors — `XmlEvent` and friends behind `cfg`s that never
+  activate). The workspace has zero other C-toolchain deps and no CI
+  plumbing for one; adding `libxml2` for a single provider would
+  ripple across every downstream consumer and every developer's
+  local setup. `saml-rs 0.3.0` is pure-Rust — its XML-DSIG backend
+  is `bergshamra` (pure Rust) — so it drops in with zero system
+  deps. No C toolchain required, no build.rs shell-outs.
+
+- **jwt-wasm bridge shape.** After successful ACS, the crate mints a
+  compact JWT (`EdDSA` / Ed25519) via `jwt_wasm::ops::encode` with
+  claims `{sub, iss, saml_iss, aud, iat, exp, sid}` — `sub` is the
+  SAML `NameID` value, `iss` is `"vela:enterprise-sso"` (the SP's
+  own identity), `saml_iss` is the IdP entity id prefixed `saml:`,
+  `aud` is the SP entity id, `sid` is the `wasmos_auth::SessionId`
+  string (lets a receiver correlate the JWT with the server-side
+  session and revoke both together). `exp` = `min(NotOnOrAfter, now
+  + jwt_session_ttl)`. Purpose: downstream request boundaries
+  (microservice hops, WebSocket / gRPC that can't carry the session
+  cookie) verify the JWT with `bridge.decode(...)` instead of
+  re-parsing the SAML XML.
+
+- **NameIdFormat launch set:** `EmailAddress` (default —
+  Okta/Entra/Ping/Google interactive-user default), `Persistent`
+  (privacy-preserving opaque per-SP identifier), `Unspecified` (for
+  IdPs that emit whatever they emit). `Transient`, `Kerberos`,
+  `WindowsDomainQualifiedName`, `X509SubjectName`, `Custom(uri)` are
+  deferred — each carries its own audit / lifecycle story (transient
+  breaks account linking; Kerberos wants GSSAPI integration; etc.)
+  and shipping them without a matching e2e test story would mislead
+  callers about the launch-tested surface.
+
+- **Attribute allowlist (D-016 identity/authority split).** Only
+  three attribute names — `email`, `display_name`, `groups` — are
+  translated into `PrincipalClaim` entries on `PrincipalRecord`. All
+  other IdP-emitted attributes are dropped. Extending is a
+  deliberate follow-up: adding `role`, `department`, `manager`,
+  etc. wants an audit review to confirm each new claim doesn't leak
+  authority-shaped data into the identity boundary.
+
+- **Assertion-validity checks enforced** (via saml-rs's
+  `SpValidationPolicy::strict()` inside `finish_sso`, plus explicit
+  pre-checks in the ACS route): XML-DSIG signature verification on
+  both Response and inner Assertion, `NotBefore` /  `NotOnOrAfter`
+  with the config's `clock_skew` (default 60s), `Audience` match
+  against the SP entity id, `Recipient` match against the ACS URL,
+  `InResponseTo` match against the AuthnRequest id (mitigates
+  response replay), and a shared per-adapter `ReplayCache` that
+  refuses a second submission of the same assertion id even within
+  the pending-request TTL. `require_signed_response` /
+  `require_signed_assertion` both default to `true`; the override
+  helper (`SamlConfig::insecure_disable_signature_checks`) is
+  `#[cfg(test)]`-gated so production callers cannot compile against
+  it.
+
+- **Not tested against a real IdP in this PR.** Per the PR-6 brief,
+  real IdP integration (Okta, Entra ID, PingID, ADFS) is deferred to
+  PR 7 (the first end-to-end example app). Tests here drive a full
+  round-trip against an in-process `saml_rs::Saml<Idp>` with the SP
+  keypair from `tests/fixtures/key/` (samlify-origin, MIT-licensed,
+  test-only keys — see `tests/fixtures/PROVENANCE`).
+
+- **Deferred to a follow-up:** IdP-side Single Logout (SLO) — the JS
+  package exposes an inert `enableSlo: true` option shaped for it;
+  the Rust `POST /identity/saml/logout` handler currently does a
+  plain server-side session clear. IdP-initiated SSO
+  (`saml_rs::Sp::accept_unsolicited_sso` — deliberately out of
+  Phase-1 scope; SP-initiated is the CVE-safer default and
+  IdP-initiated has known response-replay classes that need
+  additional protections). Extended attribute allowlist beyond
+  {email, display_name, groups}. Pinned-cert IdP metadata trust
+  (currently `MetadataTrustPolicy::UnsignedForCompatibility` —
+  callers rely on HTTPS TLS chain-of-trust to bootstrap the IdP
+  metadata URL).
 
 **D. Declarative policy grammar — reserved D-017 slot.**
 
