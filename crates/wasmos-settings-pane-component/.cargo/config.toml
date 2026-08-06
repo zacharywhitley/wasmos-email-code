@@ -1,0 +1,19 @@
+# `getrandom` (pulled in by `uuid` via `wasm-continuity`) refuses to
+# link on wasm32-unknown-unknown unless a backend is selected. The
+# `wasm_js` backend brings in `wasm-bindgen`, whose
+# `__wbindgen_placeholder__` imports the wasmos-ui runtime-guest
+# cannot resolve. The `custom` cfg lets us register our own
+# `__getrandom_v03_custom` shim (see `src/lib.rs`) — no
+# wasm-bindgen, no WASI, and no runtime path actually reaches the
+# call.
+#
+# Only applied to wasm32-unknown-unknown; native workspace `cargo
+# check` / `cargo test` uses the host target unaltered. Mirrors
+# wasmos-form-workspace-component's crate-local .cargo/config.toml.
+#
+# Cargo config resolution: this file is picked up when cargo is
+# invoked from within the crate directory. The `justfile`
+# `build-settings-pane` recipe `cd`s into the crate first for that
+# reason.
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="custom"']
