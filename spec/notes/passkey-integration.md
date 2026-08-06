@@ -12,11 +12,27 @@ smallest useful first step.
 
 ## Implementation status
 
-Nothing landed yet. `passkey-server` (`~/git/passkey-server/`) is
-standalone and stable at v0.1 (~300 LOC of core surface). No
-FortuneCookie crate consumes it. This note exists so the design space
-is discoverable before someone starts building against it. Full
-cross-references at §10.
+Shape B items 1 and 2 landed 2026-08-06. Items 3, 4-8, and 9-11
+remain.
+
+- **Shape B item 1 (`fc-issuer-server` crate) — landed.** See
+  [`runtime/crates/fc-issuer-server/`](../../runtime/crates/fc-issuer-server/).
+  Axum service mounting passkey-server's four ceremony routes
+  under `/passkey/*` plus a passkey-authed `POST /sign` that
+  accepts a canonical CBOR manifest and returns the base64-
+  encoded `.fc` envelope. Signer is Ed25519 via
+  `fc-signer-software`, seed from TOML config
+  (`seed_hex` / `seed_path`). 8 unit + 7 integration tests, all
+  passing. Ships with a `fc-issuer-server --config <PATH>`
+  binary and a graceful-shutdown loop.
+- **Shape B item 2 (deployer guide) — landed.** See
+  [`docs/guides/passkey-issuer.md`](../../docs/guides/passkey-issuer.md).
+  Covers RP config, TLS termination, session TTL, seed rotation,
+  the "Shape B binds to request, not artifact" trust caveat, and
+  common pitfalls.
+- **Shape B item 3 (end-to-end example) — not yet built.**
+- **Shape A items 4-8 — not yet built.**
+- **Shape C items 9-11 — not yet built.**
 
 ## 1. Why this note exists
 
