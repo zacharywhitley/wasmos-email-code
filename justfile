@@ -215,11 +215,16 @@ build-form-recovery:
 example-form-recovery-b: build-form-recovery
     cd examples/form-recovery-b && pnpm start
 
-# Build the task-list guest wasm component. Same recipe shape as
-# build-counter — cargo build for wasm32-unknown-unknown + wasm-tools
-# component new to wrap the core module.
+# Build the task-list guest wasm component.
+#
+# `cd` into the crate directory so cargo picks up the crate-local
+# `.cargo/config.toml` — D-010's substrate pulls `getrandom` via
+# `wasm-continuity`'s `uuid` dep, and the crate config sets the
+# `getrandom_backend="custom"` cfg the stub in `src/lib.rs` binds
+# against. Building via `-p` from workspace root would miss the
+# config entirely. Mirrors `build-form-workspace`.
 build-task-list:
-    cargo build -p wasmos-task-list-component --target wasm32-unknown-unknown --release
+    cd crates/wasmos-task-list-component && cargo build --target wasm32-unknown-unknown --release
     @command -v wasm-tools >/dev/null 2>&1 || { \
         echo "error: wasm-tools not on PATH; install from https://github.com/bytecodealliance/wasm-tools" >&2; \
         exit 1; \

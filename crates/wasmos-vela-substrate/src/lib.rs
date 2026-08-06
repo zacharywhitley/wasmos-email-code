@@ -383,4 +383,150 @@ mod tests {
         let b = freeze(&source).unwrap();
         assert_eq!(a, b, "canonical JSON must be byte-stable");
     }
+
+    // -----------------------------------------------------------------
+    // D-010 invariant proof: task-list-shaped state (second consumer)
+    //
+    // The Counter case above proves the substrate handles a
+    // scalar-shaped workload. The task-list case below proves the
+    // pattern generalises to collection-shaped state (a Vec of
+    // mutable records + a monotonic id source). This is the shape
+    // `wasmos-task-list-component` sits on — mirrored here so the
+    // substrate's own test suite carries the invariant proof for
+    // its second consumer without cross-crate test wiring. If a
+    // future substrate change breaks the task-list shape, this
+    // test fires before the browser spec even runs.
+    // -----------------------------------------------------------------
+
+    #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    struct TaskListLike {
+        tasks: Vec<TaskLike>,
+        next_id: u32,
+        workload_id: WorkloadId,
+        generation: Generation,
+    }
+
+    #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    struct TaskLike {
+        id: u32,
+        text: String,
+        done: bool,
+    }
+
+    impl TaskListLike {
+        fn bootstrap() -> Self {
+            let uuid = ::uuid::Uuid::from_bytes(*b"tasklist00000v01");
+            Self {
+                tasks: Vec::new(),
+                next_id: 1,
+                workload_id: WorkloadId::from_uuid(uuid),
+                generation: Generation::zero(),
+            }
+        }
+        fn add(&mut self, text: &str) -> u32 {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.tasks.push(TaskLike {
+                id,
+                text: text.to_string(),
+                done: false,
+            });
+            id
+        }
+        fn toggle(&mut self, id: u32) -> bool {
+            match self.tasks.iter_mut().find(|t| t.id == id) {
+                Some(t) => {
+                    t.done = !t.done;
+                    true
+                }
+                None => false,
+            }
+        }
+        fn remove(&mut self, id: u32) -> bool {
+            let before = self.tasks.len();
+            self.tasks.retain(|t| t.id != id);
+            self.tasks.len() != before
+        }
+    }
+
+    impl VelaComponentState for TaskListLike {
+        fn component_identity() -> ComponentIdentity {
+            ComponentIdentity {
+                name: "vela-substrate-test-task-list".into(),
+                version: "0.1.0".into(),
+                digest: ComponentDigest::blake3_of(b"vela-substrate-test-task-list@0.1.0"),
+            }
+        }
+        fn workload_id(&self) -> WorkloadId {
+            self.workload_id
+        }
+        fn set_workload_id(&mut self, id: WorkloadId) {
+            self.workload_id = id;
+        }
+        fn generation(&self) -> Generation {
+            self.generation
+        }
+        fn set_generation(&mut self, generation: Generation) {
+            self.generation = generation;
+        }
+    }
+
+    /// Task-list D-010 invariant proof — the second-consumer shape.
+    /// Walks the state through add / toggle / remove commands, freezes,
+    /// restores in a peer, asserts every observable field matches.
+    /// Failing here means either the substrate broke, or the
+    /// task-list state can no longer ride the shared scaffold — both
+    /// gate the pattern's claim to "generalises past form-workspace".
+    #[test]
+    fn invariant_freeze_restore_roundtrip_task_list() {
+        let mut source = TaskListLike::bootstrap();
+        // A realistic mutation trajectory — add three, toggle the
+        // middle one, remove the first. Exercises every command shape
+        // the WIT surface exposes.
+        let a = source.add("buy milk");
+        let b = source.add("write blog");
+        let c = source.add("ship it");
+        assert!(source.toggle(b), "toggle must succeed for an existing id");
+        assert!(source.remove(a), "remove must succeed for an existing id");
+        // After the trajectory: [b (done), c (open)]; next_id = 4.
+        assert_eq!(source.tasks.len(), 2);
+        assert_eq!(source.tasks[0].id, b);
+        assert!(source.tasks[0].done);
+        assert_eq!(source.tasks[1].id, c);
+        assert!(!source.tasks[1].done);
+        assert_eq!(source.next_id, 4);
+
+        // Freeze the state the reactive-view side just mutated.
+        let envelope_bytes =
+            freeze(&source).expect("freeze must succeed on a task-list-shaped state");
+        assert!(!envelope_bytes.is_empty());
+
+        // Restore into a fresh peer — cold-start on the destination.
+        let mut peer = TaskListLike::bootstrap();
+        // Make the peer start at a distinct workload_id so we can
+        // detect a stale restore.
+        peer.workload_id = WorkloadId::from_uuid(::uuid::Uuid::from_bytes(*b"tasklist00000v02"));
+        assert_ne!(peer.workload_id, source.workload_id);
+        assert!(peer.tasks.is_empty());
+        assert_eq!(peer.next_id, 1);
+
+        restore(&mut peer, &envelope_bytes)
+            .expect("restore must succeed on valid envelope bytes");
+
+        // Logical state matches, field-for-field.
+        assert_eq!(peer.tasks, source.tasks);
+        assert_eq!(peer.next_id, source.next_id);
+        // Substrate identity was adopted from the envelope.
+        assert_eq!(peer.workload_id, source.workload_id);
+        // Generation advanced source_generation.next() (source was 0).
+        assert_eq!(peer.generation, Generation::new(1));
+
+        // The peer can immediately continue driving commands from the
+        // restored state — the `add` picks up next_id correctly and
+        // the resulting id doesn't collide with any existing task.
+        let d = peer.add("also test the restore side");
+        assert_eq!(d, 4);
+        assert_eq!(peer.next_id, 5);
+        assert_eq!(peer.tasks.len(), 3);
+    }
 }
