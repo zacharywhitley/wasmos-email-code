@@ -33,8 +33,9 @@ does not apply to them).
 | `(issuer, subject)` matches compile-time allowlist   | Full        | exact-string equality |
 | Presented chain root's SHA-256 matches configured Fulcio root fingerprint | **Stub — TODO** | MVP fingerprints the last cert only; a follow-up must reach for `x509-path` and do full leaf→root signature-chain validation |
 | Rekor `logID` matches compile-time allowlist         | Full        | case-insensitive |
-| Rekor Merkle inclusion-proof cryptographic verify    | **Stub — TODO** | MVP checks only the log-ID; a follow-up must reconstruct the root from `inclusionProof.hashes` and verify the signed `checkpoint` against a witness pubkey |
-| Fulcio cert `NotBefore`/`NotAfter` window vs Rekor `integratedTime` | **Stub — TODO** | requires reading `ctx.now()` and `tbs_certificate.validity` |
+| Rekor Merkle inclusion-proof cryptographic verify    | Full        | RFC 6962 §2.1.1 audit-path walk from leaf body → root, matched against the log-signed `rootHash`. Signed `checkpoint` witness verification is still TODO |
+| Fulcio cert `NotBefore`/`NotAfter` window vs Rekor `integratedTime` | Full        | leaf-cert validity extracted via `x509-cert`; skew tolerance configurable via `FC_SIGSTORE_CLOCK_SKEW_SECS` |
+| Presented chain root's SHA-256 matches configured Fulcio root fingerprint | **Stub — TODO** | full leaf→root signature-chain validation is a follow-on (see below) |
 | Path-constraint enforcement (`codeSigning` EKU, cert-validity ≤ ~10 min, …) | **Stub — TODO** | Fulcio-specific policy; requires full path validator |
 
 **Every stub is fail-closed in its own dimension:** a mis-matched Fulcio-root
@@ -65,6 +66,7 @@ for its embedded Rego policy.
 | `FC_SIGSTORE_FULCIO_ROOT_PEM_PATH` | Path to a PEM file containing one `CERTIFICATE` block — the Fulcio root the verifier will accept.    | Fingerprint check disabled  |
 | `FC_SIGSTORE_REKOR_LOG_IDS`        | Comma-separated hex log IDs the verifier will accept in `rekor-inclusion` evidence.                  | Empty (all Rekor logs deny) |
 | `FC_SIGSTORE_OIDC_ALLOWLIST_PATH`  | Path to a text file, one `<issuer>|<subject>` pair per line. Lines starting with `#` are ignored.    | Empty (all identities deny) |
+| `FC_SIGSTORE_CLOCK_SKEW_SECS`      | Seconds of clock skew tolerated on either edge of the Fulcio cert's `NotBefore` / `NotAfter` window when checking Rekor's `integratedTime`. Set to `30`–`300` if signer/Rekor clocks drift. | `0` (strict) |
 
 ### Unconfigured-build behaviour
 
@@ -156,16 +158,18 @@ Called out in-code with `TODO` markers; summarised here:
 1. **Full X.509 path validation** against the configured Fulcio root. The
    `x509-path` crate (already vendored via
    `runtime/crates/fc-principal-resolver-pkcs11`) is the natural fit.
-2. **Rekor Merkle-proof verification**: walk `inclusionProof.hashes` to
-   reconstruct the root, verify the signed `checkpoint` note against a
-   configured witness public key.
-3. **Cert-validity window check**: enforce that
-   `rekor-inclusion.integratedTime` falls inside the leaf cert's
-   `NotBefore`..`NotAfter` — Fulcio certs are ~10 minutes long, so this
-   catches replay of ancient signatures.
-4. **Wider SAN shapes**: support `OtherName` SANs carrying Sigstore-registered
+   The MVP only fingerprints the presented chain root; a full validator
+   would walk leaf→root, verify each cert's signature under the next
+   cert's public key, and enforce path/EKU constraints.
+2. **Rekor `checkpoint` witness verification**: the reconstructed root
+   is currently trusted via the `log_id` allowlist (transport trust
+   over a configured operator identity). A hardened check would
+   verify the signed `checkpoint` note against a configured Rekor
+   log-root public key, anchoring the reconstructed root to a
+   cryptographic witness signature rather than a name.
+3. **Wider SAN shapes**: support `OtherName` SANs carrying Sigstore-registered
    type OIDs (uncommon in practice today, but part of the Fulcio surface).
-5. **`sigstore-oidc` principal scheme** (Shape 2 from the design note): once
-   FC-0021 is amended, a `SigstoreOidcResolver` in the runtime would let
-   Stage 1 do identity binding natively, narrowing this component's job to
-   Rekor + revocation.
+4. **`sigstore-oidc` principal scheme** (Shape 2 from the design note,
+   registered in FC-0021 v0.6): a `SigstoreOidcResolver` in the runtime
+   would let Stage 1 do identity binding natively, narrowing this
+   component's job to Rekor witness verification + revocation.

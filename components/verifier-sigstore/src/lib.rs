@@ -86,7 +86,9 @@ mod guest {
     use crate::bindings::fortunecookie::evidence::signatures as sigs;
     use crate::bindings::fortunecookie::types::context::Ctx;
 
-    use crate::config::{FULCIO_ROOT_DER_SHA256, OIDC_ALLOWLIST, REKOR_TRUSTED_LOG_IDS};
+    use crate::config::{
+        CLOCK_SKEW_SECS, FULCIO_ROOT_DER_SHA256, OIDC_ALLOWLIST, REKOR_TRUSTED_LOG_IDS,
+    };
     use crate::{fulcio, oidc, rekor, x5chain};
 
     // The FC-0006 evidence-kind spelling MUST be `x5chain` and
@@ -228,11 +230,57 @@ mod guest {
                             ),
                         );
                     }
-                    // TODO: reconstruct the Merkle root from
-                    // `inclusionProof.hashes` and compare against
-                    // `inclusionProof.rootHash`; verify the
-                    // Rekor-operator-signed `checkpoint` against a
-                    // configured witness public key.
+                    // Cryptographic inclusion check: reconstruct the
+                    // RFC 6962 Merkle root from the leaf body + audit
+                    // path and compare against the log-signed
+                    // rootHash. Skipped when the Rekor deployment
+                    // returned an entry without a proof (some queue-
+                    // signing configurations do); the log-ID
+                    // allowlist is the only trust signal we get in
+                    // that case.
+                    if let Some(proof) = &inclusion.inclusion_proof {
+                        if let Err(e) = rekor::verify_inclusion(&inclusion.body, proof) {
+                            return deny(
+                                "fc.verifier-sigstore.rekor-inclusion-invalid",
+                                format!("signature {}: {}", id.index, e),
+                            );
+                        }
+                    }
+
+                    // Cert-validity window cross-check: Rekor's
+                    // integratedTime MUST fall inside the leaf
+                    // cert's [NotBefore, NotAfter] window. Fulcio
+                    // certs are ~10 minutes long, so a Rekor entry
+                    // outside that window is replay of an ancient
+                    // signing event. Clock skew tolerance is
+                    // configurable via FC_SIGSTORE_CLOCK_SKEW_SECS.
+                    match fulcio::extract_validity(&chain[0]) {
+                        Ok(validity) => {
+                            if let Err(e) = fulcio::validate_integrated_time_in_window(
+                                &validity,
+                                inclusion.integrated_time,
+                                CLOCK_SKEW_SECS,
+                            ) {
+                                return deny(
+                                    "fc.verifier-sigstore.rekor-time-outside-cert-window",
+                                    format!("signature {}: {}", id.index, e),
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            return deny(
+                                "fc.verifier-sigstore.cert-validity-parse",
+                                format!("signature {}: {}", id.index, e),
+                            );
+                        }
+                    }
+
+                    // TODO: verify the Rekor-operator-signed
+                    // `checkpoint` (proof.checkpoint) against a
+                    // configured witness public key so the
+                    // reconstructed root is anchored to a signed
+                    // witness rather than trusted purely via the
+                    // log-ID allowlist.
                 }
 
                 // TODO: rekor.integrated_time must fall inside the
