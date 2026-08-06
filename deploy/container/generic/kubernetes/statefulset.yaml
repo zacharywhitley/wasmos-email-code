@@ -1,0 +1,93 @@
+# wasmos-daemon reference StatefulSet (F4 of the container arc).
+#
+# StatefulSet, not Deployment: the daemon owns per-instance persistent
+# audit state via secure-log-sqlite, and a Deployment's rolling-update
+# semantics can leave two pods contending for the same PVC. One
+# replica per StatefulSet member; scale horizontally by adding new
+# member indexes (each gets its own audit chain).
+#
+# The daemon serves on a Unix socket only — no ports. Reach it from
+# other pods either via a hostPath ReadWriteOncePod volume (same-node
+# sidecar) or via `kubectl exec`. If you need cluster-wide RPC,
+# layer a Service + a socat sidecar; see the "HTTP ingress" section
+# in README.md.
+
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: wasmos
+  labels:
+    app.kubernetes.io/name: wasmos-daemon
+    app.kubernetes.io/component: runtime
+spec:
+  serviceName: wasmos-headless   # headless — no ports, matches pods for DNS only
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: wasmos-daemon
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: wasmos-daemon
+        app.kubernetes.io/component: runtime
+    spec:
+      securityContext:
+        # Match the distroless base image's default nonroot uid.
+        # fsGroup makes the mounted PVC writable by that uid.
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: wasmos
+          image: wasmos-daemon-base:latest
+          # No ports: Unix socket only. Kubernetes has no first-class
+          # UDS mechanism across pods; sidecars or hostPath are the
+          # standard patterns.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 1000m
+              memory: 512Mi
+          volumeMounts:
+            - name: wasmos-run
+              mountPath: /var/run/wasmos
+            - name: audit-storage
+              mountPath: /var/lib/wasmos
+          # No liveness / readiness probes because distroless has no
+          # shell or curl. Add a probe container in a sidecar that
+          # curls the Unix socket if you need one:
+          #   image: curlimages/curl
+          #   command: [curl, --unix-socket, /sock/tegmentum.sock, http://localhost/]
+          # OR layer a debug variant of the base image with a
+          # dedicated wasmos-daemon-health binary.
+      volumes:
+        - name: wasmos-run
+          emptyDir:
+            medium: Memory    # tmpfs — the socket file has no state
+                              # worth persisting across pod restarts,
+                              # and the bootstrap-token regenerates.
+  volumeClaimTemplates:
+    - metadata:
+        name: audit-storage
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi        # tune per audit-volume expectation
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: wasmos-headless
+  labels:
+    app.kubernetes.io/name: wasmos-daemon
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: wasmos-daemon
+  # No `ports` — this Service exists only so the StatefulSet pods get
+  # stable DNS names (wasmos-0.wasmos-headless.<ns>.svc.cluster.local),
+  # not so anything reaches them over TCP.

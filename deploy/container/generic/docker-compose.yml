@@ -1,0 +1,56 @@
+# wasmos-daemon reference docker-compose (F4 of the container arc).
+#
+# Boots the daemon on a Unix socket + persistent audit-log volume.
+# Reference shape for self-hosted / CI / dev — a target-specific
+# adapter (F2 Cloudflare, F3 Fly.io) overrides only what its host
+# needs.
+#
+# Usage:
+#   docker compose -f deploy/container/generic/docker-compose.yml up -d
+#   # Read the bootstrap admin token from the shared volume:
+#   docker compose -f deploy/container/generic/docker-compose.yml exec \
+#       --user 65532 wasmos cat /var/run/wasmos/wasmos-daemon.bootstrap-token
+#
+# Talking to the daemon: attach a curl sidecar to the same volume:
+#   docker run --rm --user 65532 \
+#       -v generic_wasmos-run:/sock curlimages/curl:latest \
+#       --unix-socket /sock/tegmentum.sock http://localhost/
+#
+# The base image documents the socket + audit env vars + uid gotcha —
+# see deploy/container/base/README.md.
+
+services:
+  wasmos:
+    image: wasmos-daemon-base:latest
+    # Reference deployment leaves the entrypoint from the base image
+    # (`wasmos-daemon serve`). Override CMD to pass extra flags if
+    # needed (e.g. `--session-ttl 3600`).
+    #
+    # No ports: the daemon listens on a Unix socket only. Reach it via
+    # a sidecar container mounted on the same volume, or via
+    # `docker compose exec`.
+    restart: unless-stopped
+    volumes:
+      # Socket + bootstrap token — reader containers mount this to
+      # talk to the daemon.
+      - wasmos-run:/var/run/wasmos
+      # Audit SQLite (secure-log-sqlite backend) — persistent so
+      # audit records survive container restarts.
+      - wasmos-state:/var/lib/wasmos
+    # Set resource limits per your host — the daemon plus a modest
+    # workload footprint is well under 512 MiB / 1 vCPU at idle.
+    # Uncomment to enforce:
+    # deploy:
+    #   resources:
+    #     limits:
+    #       memory: 512M
+    #       cpus: '1.0'
+
+volumes:
+  # Named volumes chosen instead of bind-mounts: the base image's
+  # /var/run/wasmos and /var/lib/wasmos are pre-created uid 65532 in
+  # the builder stage, and named volumes inherit that ownership.
+  # Bind-mounted host dirs would require operator-side chown; not
+  # worth the friction for a reference compose file.
+  wasmos-run:
+  wasmos-state:
