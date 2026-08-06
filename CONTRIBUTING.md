@@ -122,12 +122,18 @@ the design doc.
 
 ## Change-log discipline
 
-The design doc's §14 is the change log. New landings append a
-dated entry there — one entry per landing, matching the tone of the
-existing bullets (present tense, definite, links to the specific
-tests that lock the behaviour, notes on scope reductions or
-follow-ups). §1–§13 change only when a shape decision changes;
-prefer appending to §14 first and folding into §11 (rollout) when
-a follow-up closes a caveat noted on land day. The `README.md`
-status paragraph and the layout tree stay in sync with §11 when a
-new provider ships.
+[`CHANGELOG.md`](CHANGELOG.md) at the repo root is the change log.
+New landings append an entry under `## Unreleased` — one entry per
+landing, matching the tone of the existing bullets (present tense,
+definite, links to the specific tests that lock the behaviour,
+notes on scope reductions or follow-ups). When a release lands,
+group `Unreleased` entries under the release header (see the
+0.1.0 subheadings — `Wire contract`, `Backends`, `Registry and
+consumers`, `Change events`, `Nested paths`, `Testing and tooling`,
+`Docs` — for the shape). Design-doc §1–§13 change only when a
+shape decision changes; prefer appending to `CHANGELOG.md` first
+and folding into §11 (rollout) when a follow-up closes a caveat
+noted on land day. The `README.md` status paragraph and the layout
+tree stay in sync with §11 when a new provider ships. Design §14
+now holds only a pointer to `CHANGELOG.md` — do not add entries
+there.
