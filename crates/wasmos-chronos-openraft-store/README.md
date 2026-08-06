@@ -24,14 +24,78 @@ replica directly.
 - `src/log_storage.rs` — in-crate `MemLogStorage<C>` (mirror of
   `openraft-wasm-storage::MemLogStorage`; see the Cargo.toml note for
   why we don't take that dep transitively).
+- `src/log_storage_disk.rs` — [`DiskLogStorage`] re-export of
+  `openraft-wasm-storage-disk::DiskLogStorage<ChronosRaftConfig>`.
+  The production on-disk log; see [Storage backends](#storage-backends).
 - `src/network.rs` — `NodeRegistry<C>` + `InProcessNetwork<C>` for
-  the smoke test. Real deployments swap in a TCP/HTTP/QUIC network
-  factory (openraft-wasm ships a `TcpNetwork` in its `network` crate).
+  the smoke test.
+- `src/network_http.rs` — [`HttpNetwork`] / [`HttpConnection`] +
+  `bind` / `serve_node` re-exports of
+  `openraft-wasm-continuity-network-http`. Production HTTP transport;
+  see [Transports](#transports).
 - `src/store.rs` — `OpenRaftChronosStore` and the
   `open_openraft_chronos_store()` factory. The `Send + Sync`
   `ChronosStore` façade over a raft node that runs on a dedicated
   actor thread.
-- `tests/replication.rs` — 3-node in-process cluster smoke test.
+- `tests/replication.rs` — 3-node in-process cluster smoke test
+  (memory log + in-process transport).
+- `tests/replication_disk.rs` — 3-node cluster smoke with the
+  production on-disk log (`DiskLogStorage`); kills the leader, then
+  restarts it under a fresh `Raft::new` handle at the SAME disk path
+  and asserts convergence.
+- `tests/replication_http.rs` — 3-node cluster smoke over the
+  production HTTP transport (`HttpNetwork` + `serve_node` on real
+  loopback sockets).
+
+## Storage backends
+
+Pick a log storage at raft-factory construction time:
+
+| backend | when | trait |
+|---|---|---|
+| [`MemLogStorage`] | tests, in-process demos, ephemeral clusters | zero deps, no `fsync`, faster |
+| [`DiskLogStorage`] | production nodes that must survive restart | redb-backed, `fsync`-flushed per commit |
+
+Both satisfy `RaftLogStorage<ChronosRaftConfig>`; the store code is
+agnostic. `DiskLogStorage::open(path)` opens (or creates) a redb file
+at `path`; a returning node's log picks up where the crash left off.
+
+```rust,ignore
+use wasmos_chronos_openraft_store::{DiskLogStorage, ChronosRaftConfig};
+let log: DiskLogStorage = DiskLogStorage::open("/var/lib/wasmos-chronos/node-1/raft.redb")?;
+```
+
+Snapshots are NOT stored in this file — see [Snapshotting](#snapshotting).
+
+## Transports
+
+Pick a network factory at raft-factory construction time:
+
+| transport | when | trait |
+|---|---|---|
+| [`InProcessNetwork`] | tests where all nodes share one process / `LocalSet` | shared `NodeRegistry`, direct method dispatch |
+| [`HttpNetwork`] | production nodes across hosts | reqwest client + hyper server, JSON over HTTP/1 |
+
+`HttpNetwork` derives each peer's endpoint from
+`BasicNode::addr` — populate the initial membership map with
+`http://host:port` (or `https://…` with `serve_node_tls`). The
+[`serve_node`] async loop binds a hyper server on a caller-supplied
+`std::net::TcpListener` (obtained via [`bind`], synchronously, so
+`127.0.0.1:0` callers can discover the actual port before spawning
+the serve loop).
+
+```rust,ignore
+use wasmos_chronos_openraft_store::{bind, serve_node, HttpNetwork};
+let (bound, listener) = bind("0.0.0.0:8081".parse()?)?;
+let network: HttpNetwork = HttpNetwork::new();
+// ... Raft::new(node_id, cfg, network, log, sm).await? ...
+tokio::task::spawn_local(async move { serve_node(listener, raft).await; });
+```
+
+TLS via [`serve_node_tls`] / [`bind_tls`] with a [`TlsConfig`]
+(cert + key `PathBuf`s). Chunked-snapshot delivery via
+`HttpNetwork::with_snapshot_chunk_size` — see the sibling crate's
+docs for the full wire-format detail.
 
 ## Wiring recipe — booting a 3-node cluster and plugging it into Chronos
 
@@ -179,16 +243,32 @@ planner's per-tick lock+load is negligible.
 ## Deferred
 
 - **Snapshotting.** `RaftStateMachine::install_snapshot` refuses; the
-  builder returns an empty payload. Requires either forking
-  `InMemoryStore::State` into a `Serialize`-friendly mirror in
-  `wasmos-chronos` or an upstream `snapshot_bytes()` accessor.
-- **Production transport.** In-process `InProcessNetwork` only.
-  Swap in openraft-wasm's `TcpNetwork` (or a fresh HTTP-shaped
-  factory) at boot; the store code is transport-agnostic.
-- **On-disk log + state machine.** In-memory only.
-  `openraft-wasm-storage-disk::DiskLogStorage` and
-  `openraft-wasm-continuity-state-machine-disk::DiskEnvelopeStateMachine`
-  (adapted to Chronos state) are the swap targets.
+  builder returns an empty payload. The immediate blocker is
+  Chronos-side: `wasmos_chronos::store::InMemoryStore` does not expose
+  its internal `State` shape for serialization, and forking a
+  `Serialize`-friendly mirror inside this crate would double the
+  storage surface and drift on every upstream schema change. Landing
+  it correctly needs one of:
+    - An upstream `InMemoryStore::snapshot_bytes(&self) -> Vec<u8>`
+      accessor + a paired `apply_snapshot(bytes)` — the openraft-side
+      `RaftStateMachine::install_snapshot` then wraps the accessor.
+    - Or exposing the `State` type in `wasmos_chronos::store` so it
+      can be `#[derive(Serialize, Deserialize)]`ed there.
+  Until either lands, `SnapshotPolicy::Never` + no membership churn
+  is the operationally safe wiring (the current smoke fixtures use
+  this). A follower that falls arbitrarily far behind cannot catch
+  up by snapshot install — a full log replay from the last
+  checkpoint is the only recovery path.
+- **Production transport.** ✅ Landed via
+  [`network_http`] — `HttpNetwork` + `serve_node`. Also
+  [`serve_node_tls`] for rustls termination and chunked-snapshot
+  delivery via `HttpNetwork::with_snapshot_chunk_size`.
+- **On-disk log.** ✅ Landed via [`log_storage_disk::DiskLogStorage`].
+  The state-machine-disk sibling
+  (`openraft-wasm-continuity-state-machine-disk`) is *not* wired
+  because its schema is envelope-shaped for the wasm-continuity
+  workload; adapting it to Chronos state is the same forking cost
+  as the snapshot problem above.
 - **`ConsistencyMode::Linearizable` read path.** Enum variant exists;
   the code path doesn't. Landing means a channel round-trip into the
   actor thread to await `raft.ensure_linearizable()` before the read.

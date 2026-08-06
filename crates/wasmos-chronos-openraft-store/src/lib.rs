@@ -19,6 +19,15 @@
 //!   [`network::NodeRegistry`] — the in-process transport the
 //!   integration test uses (real deployments swap in a
 //!   TCP/HTTP/QUIC network factory).
+//! - [`log_storage_disk::DiskLogStorage`] — ADR-0015 §S6 follow-up
+//!   (d): the production on-disk raft log, backed by redb. Same
+//!   `RaftLogStorage<C>` shape as [`log_storage::MemLogStorage`] —
+//!   swap at raft-factory construction time.
+//! - [`network_http::HttpNetwork`] + [`network_http::serve_node`] —
+//!   ADR-0015 §S6 follow-up (c): the production HTTP transport.
+//!   Same `RaftNetworkFactory<C>` shape as
+//!   [`network::InProcessNetwork`] — swap at raft-factory construction
+//!   time. `serve_node` binds the peer's inbound RPC surface.
 //! - [`store::OpenRaftChronosStore`] +
 //!   [`store::open_openraft_chronos_store`] — the `Send + Sync`
 //!   `ChronosStore` impl that Chronos plugs in via
@@ -47,19 +56,26 @@
 
 pub mod config;
 pub mod log_storage;
+pub mod log_storage_disk;
 pub mod mutation;
 pub mod network;
+pub mod network_http;
 pub mod state_machine;
 pub mod store;
 
 pub use config::ChronosRaftConfig;
 pub use log_storage::MemLogStorage;
+pub use log_storage_disk::{DiskLogStorage, DiskLogStorageGeneric};
 pub use mutation::{
     ChronosMutation, ChronosResponse, ChronosSnapshotData, SchedulerErrorKind,
     SerializableJobsFilter, SerializableSchedulerError,
 };
 pub use network::{
     InProcessConnection, InProcessNetwork, InProcessNetworkError, NodeRegistry,
+};
+pub use network_http::{
+    bind, bind_tls, serve_node, serve_node_tls, HttpConnection, HttpConnectionGeneric,
+    HttpNetwork, HttpNetworkGeneric, TlsConfig,
 };
 pub use state_machine::{ChronosStateMachine, ChronosStateReader};
 pub use store::{

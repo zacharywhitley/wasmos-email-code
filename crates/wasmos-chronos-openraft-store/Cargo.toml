@@ -34,19 +34,31 @@ crate-type = ["rlib"]
 # full (not just its `types` sub-surface).
 wasmos-chronos = { path = "../wasmos-chronos" }
 
-# OpenRaft, same git rev + feature set the sibling `~/git/openraft-wasm/`
-# workspace uses. `tokio-rt` adds the `openraft::impls::TokioRuntime`
-# alias so `RaftTypeConfig::AsyncRuntime` can bind to it; the workspace
-# `single-threaded` bit still propagates, so tokio-based execution goes
-# through `tokio::task::spawn_local` on a `LocalSet`.
-# Pinned to the exact revision the sibling `~/git/openraft-wasm/`
-# workspace uses (per its Cargo.lock). Openraft's `main` branch has
-# had breaking changes since; without the pin, cargo resolves to a
-# newer rev whose trait shape openraft-wasm-runtime hasn't been
-# updated for and the `openraft-wasm-runtime` build fails on missing
-# `WatchReceiver::borrow_and_update` / `rand::Rng` bounds. Update in
-# lockstep with the sibling repo.
-openraft = { git = "https://github.com/databendlabs/openraft", rev = "548a4496a0a2201548dbd36b95049147c793bf4d", default-features = false, features = ["single-threaded", "serde", "tokio-rt"] }
+# OpenRaft, same git source + feature set the sibling `~/git/openraft-wasm/`
+# workspace uses (`branch = "main"`). `tokio-rt` adds the
+# `openraft::impls::TokioRuntime` alias so `RaftTypeConfig::AsyncRuntime`
+# can bind to it; the workspace `single-threaded` bit still propagates,
+# so tokio-based execution goes through `tokio::task::spawn_local` on a
+# `LocalSet`.
+#
+# CRITICAL: we intentionally use `branch = "main"` here — NOT a
+# `rev = "..."` pin — so cargo unifies this source with the sibling
+# `openraft-wasm-*` crates' own `openraft = { branch = "main" }`
+# specs. Cargo treats a `branch` source and a `rev` source as DISTINCT
+# even at the same commit; without unification the sibling
+# storage-disk / network-http crates compile against `main`-HEAD while
+# our own code compiles against the pinned rev, and the graph ends up
+# with two openraft copies whose trait shapes don't line up.
+#
+# The specific commit is pinned via `Cargo.lock` — see the entry for
+# `openraft` (source `?branch=main#548a4496…`). Refresh with:
+#   cargo update -p openraft --precise <rev>
+# and update the sibling `~/git/openraft-wasm/` in lockstep. Openraft's
+# `main` has had breaking trait changes since `548a4496…`; the sibling
+# repo has not kept up, so bumping the rev without also bumping the
+# sibling repo breaks the storage-disk / continuity-types builds with
+# missing `Serialize`/`Deserialize` bounds on `RaftCommittedLeaderId`.
+openraft = { git = "https://github.com/databendlabs/openraft", branch = "main", default-features = false, features = ["single-threaded", "serde", "tokio-rt"] }
 
 # NOTE: we deliberately do NOT depend on `openraft-wasm-storage`
 # (which would give us its `MemLogStorage<C>`). That crate depends on
@@ -58,6 +70,30 @@ openraft = { git = "https://github.com/databendlabs/openraft", rev = "548a4496a0
 # `RaftLogStorage` mirror in `src/log_storage.rs`; it's ~120 lines,
 # stays pinned to our own openraft rev, and avoids pulling any of the
 # openraft-wasm workspace's `main`-tracking deps.
+#
+# The production on-disk log + HTTP transport crates below are
+# structurally different: `openraft-wasm-storage-disk` has zero
+# `openraft-wasm-runtime` runtime dependency (only dev-dep), so it
+# builds natively; `openraft-wasm-continuity-network-http` similarly
+# only references `openraft-wasm-continuity` in doc comments (its
+# runtime graph is openraft + reqwest + hyper + tokio-rustls). Both
+# transitively resolve openraft to the same rev this crate pins,
+# because the sibling workspace's `branch = "main"` currently
+# points at exactly `548a4496…` — cargo unifies them at that rev.
+# If openraft's `main` moves ahead of our pin, this may break: pull
+# the sibling repo forward in lockstep or bump the rev here.
+
+# Persistent on-disk raft log — ADR-0015 §S6 follow-up (d), production
+# storage swap for `MemLogStorage`. Backed by redb (embedded KV file);
+# survives process restart, `fsync`-flushes votes + entries per commit.
+# See `src/log_storage_disk.rs` for the Chronos-flavoured wrapper.
+openraft-wasm-storage-disk = { path = "../../../openraft-wasm/crates/openraft-wasm-storage-disk" }
+
+# Production HTTP transport — ADR-0015 §S6 follow-up (c), swap for
+# `InProcessNetwork`. Hyper 1 server + reqwest client, `!Send`-friendly
+# so it runs on the actor thread's `LocalSet`. See
+# `src/network_http.rs` for the Chronos-flavoured re-exports.
+openraft-wasm-continuity-network-http = { path = "../../../openraft-wasm/crates/openraft-wasm-continuity-network-http" }
 
 # tokio: `current_thread` runtime + `LocalSet` host the raft node on a
 # dedicated OS thread. Feature-union: `rt` (single-thread), `sync`
