@@ -30,6 +30,7 @@ const TASK_LIST_DIR = resolve(HERE, "..", "..", "examples", "task-list");
 const FORM_WORKSPACE_DIR = resolve(HERE, "..", "..", "examples", "form-workspace");
 const CANCEL_TEST_DIR = resolve(HERE, "..", "..", "examples", "cancel-test");
 const FORM_RECOVERY_B_DIR = resolve(HERE, "..", "..", "examples", "form-recovery-b");
+const JSPI_SW_PROBE_DIR = resolve(HERE, "..", "..", "examples", "jspi-sw-probe");
 
 export default defineConfig({
     testDir: HERE,
@@ -189,6 +190,18 @@ export default defineConfig({
             // wit-js-bindgen checkout.
             command: `pnpm --dir ${FORM_RECOVERY_B_DIR} start`,
             url: "http://127.0.0.1:5194",
+            reuseExistingServer: !process.env["CI"],
+            timeout: 120_000,
+            stdout: "pipe",
+            stderr: "pipe",
+        },
+        {
+            // PLAN §14.1 Gate 1 empirical probe — SharedWorker boots
+            // the runtime-guest with jspi=true and reports whether the
+            // full suspend chain works in SharedWorker global scope.
+            // Used by tests/browser/jspi-in-shared-worker.spec.ts.
+            command: `pnpm --dir ${JSPI_SW_PROBE_DIR} start`,
+            url: "http://127.0.0.1:5195",
             reuseExistingServer: !process.env["CI"],
             timeout: 120_000,
             stdout: "pipe",

@@ -349,6 +349,19 @@ importers:
         specifier: ^6.4.3
         version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)
 
+  examples/jspi-sw-probe:
+    dependencies:
+      '@tegmentum/wasmos-browser':
+        specifier: link:../../../wit-js-bindgen/examples/wasmos-browser
+        version: link:../../../wit-js-bindgen/examples/wasmos-browser
+      '@wasmos/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+    devDependencies:
+      vite:
+        specifier: ^6.4.3
+        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)
+
   examples/task-list:
     dependencies:
       '@tegmentum/wasmos-browser':
