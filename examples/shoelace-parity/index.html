@@ -56,11 +56,11 @@
     <body>
         <h1>Vela ↔ Shoelace parity</h1>
         <p class="lede">
-            Two buttons, two vendors, one theme. The
-            <code>&lt;vela-button&gt;</code> below is a first-party
-            component; the <code>&lt;sl-button&gt;</code> is a
-            third-party Shoelace 2 component. Both resolve their visual
-            layer through the active Vela theme via the
+            Two vendors, one theme. The <code>&lt;vela-*&gt;</code>
+            elements below are first-party components; the
+            <code>&lt;sl-*&gt;</code> elements are third-party
+            Shoelace 2 components. Both resolve their visual layer
+            through the active Vela theme via the
             <code>@vela/shoelace</code> adapter — the roles are the
             contract, so the two surfaces should look like siblings.
         </p>
@@ -91,6 +91,20 @@
                 variant="danger"
                 data-testid="sl-destructive"
             >Delete</sl-button>
+        </div>
+
+        <div class="pair" data-testid="pair-chip-neutral">
+            <span class="label">&lt;vela-chip variant="neutral"&gt;</span>
+            <vela-chip
+                variant="neutral"
+                data-testid="vela-chip-neutral"
+            >Beta</vela-chip>
+
+            <span class="label">&lt;sl-tag variant="neutral"&gt;</span>
+            <sl-tag
+                variant="neutral"
+                data-testid="sl-tag-neutral"
+            >Beta</sl-tag>
         </div>
 
         <div class="theme-picker">
