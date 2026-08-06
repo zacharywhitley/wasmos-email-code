@@ -1,0 +1,32 @@
+{
+  "name": "@wasmos/auth",
+  "version": "0.1.0",
+  "description": "JS runtime for Vela's auth surface. Peer to @wasmos/sdk. Consumes the generated wasmos:auth WIT bindings from @wasmos/protocol/auth. Ships installAuth({ provider }) for provider registration, require(action, resource) as a presentational-only browser gate (the wire-level check is server-side per D-015), and useAuth() / getPrincipal() accessors framework adapters wrap. Framework-adapter integration (React/Vue/Svelte/Angular/Elena) is out of scope for this package.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@wasmos/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "happy-dom": "^20.11.1",
+    "vitest": "^4.1.10"
+  }
+}

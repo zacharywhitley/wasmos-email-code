@@ -18,6 +18,18 @@
     "./client": {
       "types": "./dist/generated/browser-ui.client.d.mts",
       "default": "./dist/generated/browser-ui.client.mjs"
+    },
+    "./auth": {
+      "types": "./dist/generated/auth.d.mts",
+      "default": "./dist/generated/auth.mjs"
+    },
+    "./auth/implementer": {
+      "types": "./dist/generated/auth.impl.d.mts",
+      "default": "./dist/generated/auth.impl.mjs"
+    },
+    "./auth/client": {
+      "types": "./dist/generated/auth.client.d.mts",
+      "default": "./dist/generated/auth.client.mjs"
     }
   },
   "files": ["dist", "src"],
