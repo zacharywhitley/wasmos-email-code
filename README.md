@@ -71,7 +71,8 @@ wasmos-crdt/
 │   ├── wasmos-crdt-loro-provider/          # Loro backend       (doc + map + array + text + counter + set + tree + movable-list)
 │   ├── wasmos-crdt-yrs-provider/           # Yjs (yrs) backend  (doc + map + array + text + counter + set + awareness)
 │   ├── wasmos-crdt-automerge-provider/     # Automerge backend  (doc + map + array + text + counter)
-│   └── wasmos-crdt-crdts-provider/         # rust-crdt primitives (doc + counter + set)
+│   ├── wasmos-crdt-crdts-provider/         # rust-crdt primitives (doc + counter + set)
+│   └── wasmos-crdt-bench/                  # criterion benchmarks across every backend
 └── docs/
     └── design/
         └── wasmos-crdt-design.md           # comprehensive design (this repo's spec)
@@ -116,6 +117,14 @@ Both special-cases are marked with rationale comments in
 `.github/workflows/ci.yml`. Once this repo flips public and the
 cache actually helps, only the workflow-side note about
 `RUNNER_ARCH` needs to stay.
+
+## Benchmarks
+
+Criterion benchmarks comparing all four providers on map / text /
+counter / sync operations live in
+[`crates/wasmos-crdt-bench`](crates/wasmos-crdt-bench/README.md).
+Not wired into CI — `cargo bench -p wasmos-crdt-bench` runs them
+and criterion writes HTML reports under `target/criterion/`.
 
 ## Related
 

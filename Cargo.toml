@@ -8,6 +8,7 @@ members = [
     "crates/wasmos-crdt-automerge-provider",
     "crates/wasmos-crdt-crdts-provider",
     "crates/wasmos-crdt-registry",
+    "crates/wasmos-crdt-bench",
 ]
 
 [workspace.package]
