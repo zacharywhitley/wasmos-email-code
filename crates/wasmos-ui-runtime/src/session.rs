@@ -22,10 +22,10 @@ use wasmtime::component::{Accessor, Linker, Source, StreamConsumer, StreamResult
 use wasmtime::{Engine, Store, StoreContextMut};
 
 use wasmos_ui_runtime_core::bindings::exports::wasmos::ui::reactive_view::{
-    CommandResult, MountRequest, PatchGapInfo, PatchSet, UiCommand, Version, ViewError,
-    ViewMetadata, ViewSnapshot,
+    CommandRejectedResult, CommandResult, MountRequest, PatchGapInfo, PatchSet, UiCommand,
+    Version, ViewError, ViewMetadata, ViewSnapshot,
 };
-use wasmos_ui_runtime_core::{CapabilityGrant, HostState, RuntimeError};
+use wasmos_ui_runtime_core::{CapabilityGrant, DenialReason, HostState, RuntimeError};
 
 use crate::audit::{AuditEvent, DetachReason, SharedSink};
 
@@ -323,6 +323,28 @@ async fn run_session_actor(
                         let Some(req) = maybe else { break; };
                         match req {
                             CommandRequest::Command { cmd, reply } => {
+                                // Grant-expiry gate — a grant that
+                                // expired mid-session refuses every
+                                // subsequent command with a Rejected
+                                // outcome whose code names the
+                                // structured denial. The audit path
+                                // still records the rejection so
+                                // operators can trace the revocation.
+                                // See D-013.
+                                if grant.is_expired() {
+                                    audit.record(AuditEvent::CommandRejected {
+                                        view_id: view_id.clone(),
+                                        name: cmd.name.clone(),
+                                        code: DenialReason::Expired.tag().to_string(),
+                                    });
+                                    let _ = reply.send(Ok(CommandResult::Rejected(
+                                        CommandRejectedResult {
+                                            code: "authority-expired".to_string(),
+                                            message: DenialReason::Expired.to_string(),
+                                        },
+                                    )));
+                                    continue;
+                                }
                                 let name = cmd.name.clone();
                                 let key = cmd.idempotency_key.clone();
                                 inflight.insert(key.clone(), reply);
@@ -387,6 +409,14 @@ async fn run_session_actor(
                                 );
                             }
                             CommandRequest::Snapshot { reply } => {
+                                if grant.is_expired() {
+                                    let _ = reply.send(Err(RuntimeError::View(
+                                        ViewError::AuthorityDenied(
+                                            DenialReason::Expired.to_string(),
+                                        ),
+                                    )));
+                                    continue;
+                                }
                                 let outcome = view_session
                                     .func_snapshot()
                                     .call_concurrent(accessor, (resource,))
@@ -398,6 +428,14 @@ async fn run_session_actor(
                                 let _ = reply.send(outcome);
                             }
                             CommandRequest::Resynchronize { since, reply } => {
+                                if grant.is_expired() {
+                                    let _ = reply.send(Err(RuntimeError::View(
+                                        ViewError::AuthorityDenied(
+                                            DenialReason::Expired.to_string(),
+                                        ),
+                                    )));
+                                    continue;
+                                }
                                 audit.record(AuditEvent::ResynchronizeRequested {
                                     view_id: view_id.clone(),
                                     since,

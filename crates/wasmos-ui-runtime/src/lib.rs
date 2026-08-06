@@ -57,8 +57,8 @@ pub use runtime::{MountedSession, UiRuntime, UiRuntimeBuilder};
 // per D-008 §3; before the extract these types lived here.
 pub use wasmos_ui_runtime_core::{
     AllowAll, BuildError, CapabilityChecker, CapabilityGrant as Grant, ComponentResolver,
-    DenialReason, FilesystemResolver, HostState, ResolveError, RuntimeError, SharedChecker,
-    SharedResolver, ShutdownError,
+    DenialReason, FilesystemResolver, HostState, ParameterSchemaChecker, ResolveError,
+    RuntimeError, SharedChecker, SharedResolver, ShutdownError,
 };
 
 // Re-export WIT types so consumers don't reach into the `bindings`

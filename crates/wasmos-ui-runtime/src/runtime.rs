@@ -17,8 +17,8 @@ use wasmtime::component::{Component, Linker};
 use wasmtime::Engine;
 
 use wasmos_ui_runtime_core::{
-    AllowAll, CapabilityGrant, ComponentCache, EngineBuilder, FilesystemResolver, HostState,
-    LinkerBuilder, RuntimeError, SharedChecker, SharedResolver, ShutdownError,
+    AllowAll, CapabilityGrant, ComponentCache, DenialReason, EngineBuilder, FilesystemResolver,
+    HostState, LinkerBuilder, RuntimeError, SharedChecker, SharedResolver, ShutdownError,
 };
 use wasmos_ui_runtime_core::bindings::exports::wasmos::ui::reactive_view::{
     CommandResult, MountRequest, PatchSet, UiCommand, Version, ViewError, ViewMetadata,
@@ -94,8 +94,34 @@ impl UiRuntime {
             .capability
             .check_mount(&req)
             .map_err(|denial| {
-                RuntimeError::View(ViewError::AuthorityDenied(denial.0))
+                RuntimeError::View(ViewError::AuthorityDenied(denial.to_string()))
             })?;
+
+        // Post-check grant enforcement (see D-013). The checker
+        // itself may have already refused any of these paths; doing
+        // the re-check here means a checker that mints a grant with
+        // an already-past `expires_at`, or a scope that doesn't cover
+        // the requested projection, still yields a specific denial
+        // rather than a stuck mount later. Belt-and-suspenders is
+        // cheap on the mount path — it runs once per session.
+        if grant.is_expired() {
+            return Err(RuntimeError::View(ViewError::AuthorityDenied(
+                DenialReason::Expired.to_string(),
+            )));
+        }
+        if !grant.allows_projection(&req.projection) {
+            return Err(RuntimeError::View(ViewError::AuthorityDenied(
+                DenialReason::ProjectionOutOfScope {
+                    projection: req.projection.clone(),
+                    scope: grant
+                        .projection_scope()
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
+                }
+                .to_string(),
+            )));
+        }
 
         // Resolve + compile.
         let ident = req.component.clone();
