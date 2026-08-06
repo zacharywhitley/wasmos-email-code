@@ -972,3 +972,27 @@ argues against the current call.
   `idempotent_apply_delta_stays_quiet_on_second_apply`,
   `second_drain_returns_empty`). §11 P4 stub caveat rewritten;
   §12.1 status line now names all four delivering providers.
+- **2026-08-05 — Benchmarks landed.** New crate
+  `wasmos-crdt-bench` stands up a criterion-based suite across
+  the four registered providers. Six groups: `map_insert`
+  (100 / 1 000 / 10 000 entries, Loro / yrs / Automerge),
+  `map_read` (10 000-entry population, 256 pseudo-random gets,
+  same three providers), `text_splice` (1 000 fixed 10-byte
+  chunks, same three), `counter_increment` (10 000 `+1` calls,
+  all four), `snapshot_roundtrip` (`export_state` +
+  `apply_delta` on a medium map+text workload for the op-based
+  three, counter+set for crdts), and `concurrent_merge`
+  (two peers × 100 disjoint edits then bidirectional
+  `export_delta_since` / `apply_delta`; op-based three use maps,
+  crdts uses OR-set). Not wired into CI — consumers run
+  `cargo bench -p wasmos-crdt-bench` and read the HTML reports
+  criterion writes under `target/criterion/`. Fairness caveats
+  are documented in the harness comments and the crate README:
+  yrs's counter is a `YMap`-based PN-counter (three map ops per
+  `increment`, expected to run behind the other three on the
+  counter group); crdts is state-based (`export_delta_since`
+  transfers full state on every sync, O(state) rather than
+  O(new-ops)); and Loro's `f64` counter matches Automerge's
+  `i64` throughput but loses precision above `2^53` (a
+  correctness constraint that never surfaces in the bench
+  range but always matters at pick-a-backend time).
