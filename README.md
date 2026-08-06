@@ -7,9 +7,11 @@ Portable CRDT capability for [wasmos]. A provider-neutral WIT interface
 Automerge, and hand-composed primitives from `rust-crdt` — registered as
 capabilities in the wasmos `ProviderRegistry`.
 
-**Status**: 0.1 in progress. The wire contract, both baseline
-backends (Loro and yrs), and the host-side resolver are landed and
-tested. See [`docs/design/wasmos-crdt-design.md`](docs/design/wasmos-crdt-design.md)
+**Status**: 0.1 substantially landed. The wire contract, all four
+backends (Loro, yrs, Automerge, rust-crdt), the host-side registry
+with pick / explanation surface, and change-event subscriptions
+across every provider are in tree and tested. See
+[`docs/design/wasmos-crdt-design.md`](docs/design/wasmos-crdt-design.md)
 for the interface shape and rollout, and the worked example below
 for a five-minute tour of the surface.
 
@@ -23,19 +25,24 @@ Or `make example` if you prefer.
 
 The example
 (`crates/wasmos-crdt-registry/examples/shared_config.rs`) registers
-both providers, walks through four resolver outcomes (unique match,
-rank-based pick, three flavours of missing coverage), and syncs a
-shared config between two hosts making concurrent edits. Output is
-about forty lines of narration and shows both peers converging to
-the same state after a bidirectional delta exchange.
+three providers (Loro, yrs, rust-crdt — the shipped default set the
+resolver picks from), walks four resolver decisions plus one
+impossible-combo failure demo, and syncs a shared config between two
+hosts making concurrent edits. Output is about forty lines of
+narration and shows both peers converging to the same state after a
+bidirectional delta exchange. The Automerge provider ships as its
+own crate but is not registered by this example; consumers pin it
+by id via `DocConfig::provider_id`.
 
 ## What this is
 
 A wasmos capability that exposes CRDT documents to WebAssembly
 components without pinning them to a particular CRDT library. Consumers
-depend on `wasmos:crdt/doc` (and typed sub-interfaces — `map`, `list`,
-`text`, `counter`) rather than on Loro or Yjs directly. The resolver
-picks a backend at runtime based on which sub-interfaces the manifest
+depend on `wasmos:crdt/doc` (and typed sub-interfaces — `map-ops`,
+`array-ops`, `text-ops`, `counter-ops`, `set-ops`, plus provider-
+specific `tree-ops` / `movable-list-ops` / `awareness-ops`
+extensions) rather than on Loro or Yjs directly. The resolver picks
+a backend at runtime based on which sub-interfaces the manifest
 declares and which provider is registered.
 
 ## What this is not
@@ -51,7 +58,7 @@ declares and which provider is registered.
   arena. That does not lift out; `wasmos-crdt` is designed from scratch
   for the wasmos provider pattern.
 
-## Layout (planned)
+## Layout
 
 ```
 wasmos-crdt/
@@ -60,21 +67,24 @@ wasmos-crdt/
 ├── crates/
 │   ├── wasmos-crdt-types/                  # shared value / error / config types
 │   ├── wasmos-crdt-provider/               # CrdtProvider / CrdtDocument trait surface
-│   ├── wasmos-crdt-registry/               # host-side registry + resolver
-│   ├── wasmos-crdt-loro-provider/          # Loro backend (primary)
-│   ├── wasmos-crdt-yrs-provider/           # Yjs (yrs) backend
-│   ├── wasmos-crdt-automerge-provider/     # Automerge backend (later)
-│   └── wasmos-crdt-crdts-provider/         # rust-crdt primitives (later, optional)
-├── docs/
-│   └── design/
-│       └── wasmos-crdt-design.md           # comprehensive design (this repo's spec)
-└── examples/                               # WIT-consumer components
+│   ├── wasmos-crdt-registry/               # host-side registry + pick/explain resolver
+│   ├── wasmos-crdt-loro-provider/          # Loro backend       (doc + map + array + text + counter + set + tree + movable-list)
+│   ├── wasmos-crdt-yrs-provider/           # Yjs (yrs) backend  (doc + map + array + text + counter + set + awareness)
+│   ├── wasmos-crdt-automerge-provider/     # Automerge backend  (doc + map + array + text + counter)
+│   └── wasmos-crdt-crdts-provider/         # rust-crdt primitives (doc + counter + set)
+└── docs/
+    └── design/
+        └── wasmos-crdt-design.md           # comprehensive design (this repo's spec)
 ```
+
+The `shared_config` worked example lives at
+`crates/wasmos-crdt-registry/examples/shared_config.rs`; there is no
+top-level `examples/` directory yet.
 
 ## Development
 
 The workspace is standard cargo — `cargo test --workspace` runs all
-68 tests, `cargo fmt --all --check` enforces the format, `cargo
+187 tests, `cargo fmt --all --check` enforces the format, `cargo
 clippy --workspace --all-targets -- -D warnings` matches the CI
 gate. `Makefile` wraps the common combinations (`make test`,
 `make lint`, `make fmt`, `make example`).

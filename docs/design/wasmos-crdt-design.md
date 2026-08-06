@@ -1,6 +1,10 @@
 # wasmos-crdt — Design Document
 
-**Status**: Draft 1 — pre-implementation.
+**Status**: Draft 3 — 0.1 substantially landed. All four providers
+(Loro, yrs, Automerge, rust-crdt), the host-side registry, and
+change-event subscriptions across every backend are in tree and
+tested. Open items are ergonomic follow-ups (§12 status lines) rather
+than shape decisions.
 **Owner**: Zachary Whitley (@zacharywhitley).
 **Related ADRs**: wasmos ADR-0006 (bootstrap phases), ADR-0012
 (capability grammar), ADR-0015 (Chronos), ADR-0016 (audit).
@@ -15,9 +19,10 @@ the questions in §12.
 Give wasmos a **portable, provider-neutral CRDT capability**. Guest
 components should be able to open, mutate, and sync CRDT documents
 through a WIT interface without pinning to a particular CRDT library.
-The wasmos `ProviderRegistry` picks a concrete backend (Loro today,
-`yrs` / Automerge / hand-composed primitives tomorrow) based on the
-manifest's declared sub-capability closure.
+The wasmos `ProviderRegistry` picks a concrete backend — Loro, `yrs`,
+Automerge, or the hand-composed primitives from `rust-crdt`, all four
+shipped in 0.1 — based on the manifest's declared sub-capability
+closure.
 
 The capability is *general-purpose*: the same interface serves shared
 KV state (for the continuity substrate), live topology views (for the
@@ -108,31 +113,34 @@ inspect them; providers version their own encoding.
 
 ### 5.2 Typed sub-interfaces (optional per provider)
 
-Each is an independent WIT interface, granted as its own sub-cap:
+Each is an independent WIT interface, granted as its own sub-cap.
+The WIT-file names carry an `-ops` suffix (`map-ops`, `array-ops`,
+`text-ops`, `counter-ops`, `set-ops`) because `map` / `set` / `list`
+collide with WIT-reserved type keywords; the suffix is a naming
+discipline, not semantic, and applied uniformly so every sub-interface
+reads as "operations for a T container":
 
-- `interface map` — string-keyed map of `value` (see §5.4).
-- `interface array` — indexed sequence: insert, delete, get, len,
-  iter. (Named `array` rather than `list` because `list<T>` is a
-  reserved WIT built-in type constructor.)
-- `interface text` — insert, delete, splice, `to-string`.
-- `interface counter` — increment, decrement, value.
-- `interface set` — add, remove, contains, iter.
+- `map-ops` — string-keyed map of `value` (see §5.4).
+- `array-ops` — indexed sequence: insert, delete, get, len, iter.
+- `text-ops` — insert, delete, splice, `to-string`.
+- `counter-ops` — increment, decrement, value.
+- `set-ops` — add, remove, contains, iter.
 
-Handles into containers (`map-handle`, `list-handle`, …) are opened
-from a `document` at a `path: string`. Path syntax is
-provider-neutral: `/`-separated segments, each segment a container
-key at that level. Providers translate to their internal shape
-(Loro's `LoroMap` handles, Yjs's `YMap`, Automerge's `ObjId`).
+Handles into containers (`map-handle`, `array-handle`, …) are opened
+from a `document` at a `path: list<string>` (see §12.2). Path syntax
+is provider-neutral: each element is a container key at that level.
+Providers translate to their internal shape (Loro's `LoroMap` handles,
+Yjs's `YMap`, Automerge's `ObjId`).
 
 ### 5.3 Extensions (optional, provider-specific but shape-neutral)
 
 Interfaces that only some backends implement:
 
-- `interface tree` — parent/child moves with cycle prevention. Loro
+- `tree-ops` — parent/child moves with cycle prevention. Loro
   today; potentially Automerge tomorrow.
-- `interface movable-list` — order-preserving concurrent moves. Loro
+- `movable-list-ops` — order-preserving concurrent moves. Loro
   today; nobody else.
-- `interface awareness` — presence / cursor / ephemeral state. Yjs
+- `awareness-ops` — presence / cursor / ephemeral state. Yjs
   today; not modelled by others.
 
 These live in the same package (`wasmos:crdt`) as separate WIT
@@ -151,16 +159,16 @@ variant value {
   f64(f64),
   string(string),
   bytes(list<u8>),
-  container(container-ref),   // pointer to a nested map/list/text/…
+  container(container-ref),   // pointer to a nested map/array/text/…
 }
 
 record container-ref {
-  path: string,
+  path: path,                 // path = list<string>, see §12.2
   kind: container-kind,
 }
 
 enum container-kind {
-  map, list, text, counter, set, tree, movable-list,
+  map, array, text, counter, set, tree, movable-list,
 }
 ```
 
@@ -185,7 +193,7 @@ pub trait CrdtProvider: Send + Sync {
 }
 
 pub enum SubCap {
-    Doc, Map, List, Text, Counter, Set,
+    Doc, Map, Array, Text, Counter, Set,
     Tree, MovableList, Awareness,
 }
 ```
@@ -198,12 +206,13 @@ Registration follows the wasmos ProviderRegistry pattern from
 pub fn provider() -> Provider {
     Provider::new("wasmos:crdt")
         .implements("wasmos:crdt/doc@0.1.0")
-        .implements("wasmos:crdt/map@0.1.0")
-        .implements("wasmos:crdt/list@0.1.0")
-        .implements("wasmos:crdt/text@0.1.0")
-        .implements("wasmos:crdt/counter@0.1.0")
-        .implements("wasmos:crdt/tree@0.1.0")           // loro-only
-        .implements("wasmos:crdt/movable-list@0.1.0")   // loro-only
+        .implements("wasmos:crdt/map-ops@0.1.0")
+        .implements("wasmos:crdt/array-ops@0.1.0")
+        .implements("wasmos:crdt/text-ops@0.1.0")
+        .implements("wasmos:crdt/counter-ops@0.1.0")
+        .implements("wasmos:crdt/set-ops@0.1.0")
+        .implements("wasmos:crdt/tree-ops@0.1.0")           // loro-only
+        .implements("wasmos:crdt/movable-list-ops@0.1.0")   // loro-only
         .rank(RankHint::Prefer)
 }
 ```
@@ -281,10 +290,10 @@ Each sub-interface is a grantable cap. Manifest fragments look like:
 [capabilities."wasmos:crdt/doc@0.1.0"]
 scope = { document-id = "topology" }
 
-[capabilities."wasmos:crdt/map@0.1.0"]
+[capabilities."wasmos:crdt/map-ops@0.1.0"]
 scope = { document-id = "topology", path-prefix = "/nodes" }
 
-[capabilities."wasmos:crdt/tree@0.1.0"]
+[capabilities."wasmos:crdt/tree-ops@0.1.0"]
 scope = { document-id = "topology", path-prefix = "/hierarchy" }
 ```
 
@@ -299,7 +308,7 @@ Scope keys the capability grants understand:
 
 Denials go through the same denial-counter path Chronos uses
 (`wasmos-metrics::DenialCounter`), so a component denied
-`wasmos:crdt/map` shows up in the same aggregates as one denied
+`wasmos:crdt/map-ops` shows up in the same aggregates as one denied
 `wasmos:chronos/dispatch`.
 
 ## 9. Audit (ADR-0016)
@@ -341,8 +350,11 @@ Phased, matching the wasmos convention of shipping the WIT + one
 provider before generalising:
 
 - **P0 — WIT + types crate.** Land `wit/wasmos-crdt.wit`, the
-  shared `wasmos-crdt-types`, and the `wasmos-crdt-provider` trait /
-  registry glue. No provider yet.
+  shared `wasmos-crdt-types`, and the `wasmos-crdt-provider` trait
+  crate. *Landed 2026-08-05* — no provider yet at land time; the
+  host-side registry crate (`wasmos-crdt-registry`) followed as its
+  own landing (see change-log entry "Registry landed") once the
+  trait shape was validated by P1/P2.
 - **P1 — Loro provider.** Ships `doc`, `map`, `array`, `text`,
   `counter`, `set`, `tree`, `movable-list`. First real consumer:
   the RunningGraph pilot in the wasmos control plane (topology as
@@ -531,7 +543,7 @@ argues against the current call.
    change-log entry); yrs / Automerge / rust-crdt providers do not
    model a tree CRDT, so the tree variants are Loro-only in
    practice today. The Automerge translation also emits
-   [`ChangeKind::ContainerCreated`] events for planted map / list /
+   [`ChangeKind::ContainerCreated`] events for planted map / array /
    text / counter slots (the pull-based `PatchLog` surfaces
    `PutMap` / `PutSeq` with an object-or-Counter value, which
    maps cleanly to the wasmos variant) — Loro and yrs currently
