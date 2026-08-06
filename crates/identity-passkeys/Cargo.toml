@@ -1,0 +1,51 @@
+[package]
+name = "identity-passkeys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Vela's @vela/identity-passkeys adapter — thin projection of `passkey-server`'s WebAuthn ceremony surface onto the `wasmos:auth/identity` WIT interface. Wraps the sibling `passkey-server` crate (axum-native, `webauthn-rs` 0.5, ~300 LOC route surface) and reconciles its `Principal` shape (session_id + expires_at_ms + credential_id inline) with `wasmos_auth::PrincipalRecord` (id + kind + issuer + opt-in claims). Bridges `passkey_server::SessionBackend` to `wasmos_auth::SessionStore` so both surfaces share one session table, and wires `install_revocation_hook` so Vela's revocation semantics (D-015 §revocation) fire when a passkey session is invalidated."
+
+[lib]
+
+[dependencies]
+wasmos-auth      = { path = "../wasmos-auth" }
+# NOTE: `path = "../../../passkey-server"` — from crates/identity-passkeys/,
+# three `..` traversals resolve to $HOME/git/ (main tree) or to
+# .claude/worktrees/ (fleet worktree). Sibling-checkout convention — mirrored
+# on wasmos-{ui-provider,vela-substrate}'s wasmos + wasm-continuity deps.
+# Worktrees need a symlink at .claude/worktrees/passkey-server so the same
+# path resolves both ways:
+#   ln -s $HOME/git/passkey-server .claude/worktrees/passkey-server
+passkey-server   = { path = "../../../passkey-server" }
+axum             = { version = "0.8", features = [] }
+tokio            = { version = "1", features = ["sync", "rt", "macros"] }
+async-trait      = "0.1"
+tracing          = "0.1"
+thiserror        = "2"
+serde            = { version = "1", features = ["derive", "rc"] }
+serde_json       = "1"
+
+[dev-dependencies]
+tokio            = { version = "1", features = ["full", "test-util", "macros"] }
+
+[lints.clippy]
+pedantic                = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown            = "allow"
+missing_errors_doc      = "allow"
+missing_panics_doc      = "allow"
+# needless_pass_by_value: projection helpers here take ownership by
+# design — the projected `PrincipalRecord` moves fields off the
+# passkey Principal, and forcing callers to `.clone()` before passing
+# would defeat the intent. Same rationale as wasmos-auth's Arc-heavy
+# type surface.
+needless_pass_by_value  = "allow"
+# manual_contains: the `iter().any()` shape is easier to read in
+# tests that already build a Vec<&str>.
+manual_contains         = "allow"
+# redundant_closure: the revocation-hook wiring wraps a `&str`-taking
+# closure inside a `SessionId`-taking closure — clippy sees the
+# outer closure as redundant but the inner conversion is load-bearing.
+redundant_closure       = "allow"
