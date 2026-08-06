@@ -378,17 +378,21 @@ This directly serves the Vela design maxim: **maximize semantic power while mini
 
 This document is architecture, not a shipping schedule. Actually landing the `identity` WIT interface, the declarative `require ...` grammar, the policy compiler, `vela init` auth choices, and Citadel wiring is [D-015](./decisions.md#d-015) work — the decision entry adopts the constraints; concrete deliverables come in subsequent PLAN.md entries.
 
-Anticipated Phase-1 slice (subject to revision when the delivery decision lands):
+Confirmed Phase-1 slice (per 2026-08-06 scoping — commits itself will land as separate PRs):
 - `identity` WIT interface + `principal` type + `AllowAll`-shaped Phase-1 checker.
 - Route boundary `require` decorator (server-side; browser reflection is presentational only).
-- Local development identities + `vela dev --as <name>`.
 - Session management defaults (cookies + CSRF).
-- One example app demonstrating the identity contract.
+- **Four first-party identity providers ship together:**
+  - `@vela/identity-local` — local development identities + `vela dev --as <name>`.
+  - `@vela/identity-passkeys` — WebAuthn passkeys as the modern default.
+  - `@vela/identity-oidc` — OpenID Connect for the broadest external-provider reach.
+  - `@vela/identity-enterprise-sso` — SAML / enterprise SSO for corporate deployments.
+- One example app per provider, plus a combined `vela init` prompt that surfaces the four as opt-in choices.
 
 Deferred to later phases:
-- Declarative policy grammar + compiler.
-- Citadel / FortuneCookie wiring.
-- Delegation and attenuated authority.
+- Declarative policy grammar + compiler — **direction confirmed 2026-08-06: custom DSL that compiles to FortuneCookie grants** (see [D-016](./decisions.md#d-016)). Parser + compiler design lands as its own decision (reserved D-017 slot).
+- Citadel / FortuneCookie wiring — Phase 2+ per [vela-fortunecookie-integration.md](./vela-fortunecookie-integration.md).
+- Delegation and attenuated authority — capability shape ships from day one, runtime enforcement lands with Citadel.
 - Live revocation.
 - ReBAC / ABAC style predicates.
 - Cross-device session coordination.

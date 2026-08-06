@@ -679,3 +679,83 @@ multi-server config hits SIGKILL under host memory pressure,
 against a hand-started dev server via
 `tests/browser/playwright.isolated.config.ts`.
 
+
+### 14.4 Auth + FortuneCookie + progressive reactivity — Phase-1 delivery scope
+
+Phase-1 landings for the three architectural outlines added 2026-08-06
+([D-014](./docs/decisions.md#d-014) progressive reactivity,
+[D-015](./docs/decisions.md#d-015) auth as first-class architecture,
+[D-016](./docs/decisions.md#d-016) FortuneCookie as canonical
+authorization provider). Scope confirmed 2026-08-06 via user decision;
+each subsection below is one landing PR (or a related set), NOT one
+monolithic commit.
+
+**A. Progressive reactivity — `@vela/reactive` full triad.**
+
+Ships `vela.derive` + `vela.effect` + `vela.compute` together — the
+full basic reactive triad, not a one-primitive MVP. Bundle-size target
+loosens from ≤10 KB to **≤25 KB gzipped** to accommodate the three
+primitives; tree-shaking keeps a page that only uses `derive` from
+paying for `effect` + `compute`. Consumer surface remains a single
+`<script>` tag + selector-target + selector-dependencies + one-line
+dependency declaration per D-014's constraints (HTML remains primary,
+cost scales with feature, reactive boundaries explicit).
+
+**B. Auth Phase-1 — four providers ship together.**
+
+Per D-015. Landing scope:
+
+- `identity` WIT interface + `principal` type + `AllowAll`-shaped Phase-1 checker.
+- Route boundary `require` decorator (server-side; browser reflection presentational).
+- Session management defaults (cookies + CSRF + SameSite + Secure + HttpOnly + PKCE).
+- **Four first-party identity providers, all shipped together:**
+  - `@vela/identity-local` — local dev identities + `vela dev --as <name>`.
+  - `@vela/identity-passkeys` — WebAuthn passkeys as the modern default.
+  - `@vela/identity-oidc` — OpenID Connect for the broadest external-provider reach.
+  - `@vela/identity-enterprise-sso` — SAML / enterprise SSO for corporate deployments.
+- One example app per provider + a combined `vela init` prompt surfacing all four.
+
+Explicitly out of Phase-1 scope: declarative policy grammar (see §14.4
+D below), Citadel wiring, delegation runtime enforcement (capability
+shape ships from day one), live revocation, ReBAC/ABAC predicates.
+
+**C. FortuneCookie — provider-neutral interface + dev provider first.**
+
+Per D-016. Landing scope:
+
+- `authorization-provider` WIT interface (`authorize` + `derive`).
+- `@vela/authz-dev` in-process provider — small, deployable, zero-external-dep default.
+- One example demonstrating `require ...` translation to `authorize()` calls.
+- FortuneCookie itself remains upstream draft; `@vela/authz-fortunecookie` is a Phase-2 landing that depends on FortuneCookie reaching production readiness.
+
+**D. Declarative policy grammar — reserved D-017 slot.**
+
+Direction confirmed 2026-08-06: **custom DSL that compiles to
+FortuneCookie grants** — not Cedar, not Rego. Purpose-built for Vela's
+role/capability/attribute mix; FortuneCookie grants are the compilation
+target. Parser + compiler + tooling land as their own decision (D-017)
+after the auth + FortuneCookie Phase-1 landings so the grammar has a
+real runtime to compile against.
+
+### 14.5 wit-js-bindgen push coordination
+
+Local `main` is 18 commits ahead of `origin/main` after the branch-
+promotion pass (merged `feat/shutdown-boot-bundle` +
+`feat/component-guest-loader` per D-012 / D-015 groundwork). Direction
+confirmed 2026-08-06: **push after the user commits their `src/emit/*`
+WIP first** — the emitter changes need `auto_alias_wasi` wiring into
+`tests/jspi.rs` (3 sites) before they land. Sequence:
+
+1. User completes `src/emit/{js,mod}.rs` + `src/main.rs` emitter WIP,
+   adds the `auto_alias_wasi` field to the 3 `tests/jspi.rs` fixture
+   sites, verifies `cargo test --workspace` passes.
+2. User commits the emitter work under whatever scope they prefer.
+3. `git push origin main` publishes the full 19-commit lead in one shot
+   (18 loader/embedder/shutdown commits + the emitter commit).
+
+Downstream (elena-wasm's `@wasmos/sdk` link-dep) picks up the changes
+automatically on the next boot. The alternative — pushing origin now
+and leaving the emitter WIP uncommitted — was rejected because a
+published main should not omit the WIP the user is actively iterating
+on; consumers would see a partial improvement and downstream might
+depend on the intermediate state.
