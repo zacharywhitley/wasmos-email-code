@@ -317,6 +317,16 @@ importers:
         specifier: ^6.4.3
         version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)
 
+  examples/form-recovery-b:
+    dependencies:
+      '@tegmentum/wasmos-browser':
+        specifier: link:../../../wit-js-bindgen/examples/wasmos-browser
+        version: link:../../../wit-js-bindgen/examples/wasmos-browser
+    devDependencies:
+      vite:
+        specifier: ^6.4.3
+        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)
+
   examples/form-workspace:
     dependencies:
       '@tegmentum/wasmos-browser':

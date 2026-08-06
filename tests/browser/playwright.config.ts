@@ -29,6 +29,7 @@ const COUNTER_MULTI_TAB_DIR = resolve(HERE, "..", "..", "examples", "counter-mul
 const TASK_LIST_DIR = resolve(HERE, "..", "..", "examples", "task-list");
 const FORM_WORKSPACE_DIR = resolve(HERE, "..", "..", "examples", "form-workspace");
 const CANCEL_TEST_DIR = resolve(HERE, "..", "..", "examples", "cancel-test");
+const FORM_RECOVERY_B_DIR = resolve(HERE, "..", "..", "examples", "form-recovery-b");
 
 export default defineConfig({
     testDir: HERE,
@@ -173,6 +174,21 @@ export default defineConfig({
             // client-side short-circuit fires promptly.
             command: `pnpm --dir ${CANCEL_TEST_DIR} start`,
             url: "http://127.0.0.1:5193",
+            reuseExistingServer: !process.env["CI"],
+            timeout: 120_000,
+            stdout: "pipe",
+            stderr: "pipe",
+        },
+        {
+            // Continuity Path B — form-recovery componentised guest
+            // driven through @tegmentum/wasmos-browser's
+            // bootComponentGuest. `just build-form-recovery`
+            // (dep of test-browser) produces the componentised
+            // .wasm; the dev server serves it plus the wasmcm
+            // runtime-guest core module from the sibling
+            // wit-js-bindgen checkout.
+            command: `pnpm --dir ${FORM_RECOVERY_B_DIR} start`,
+            url: "http://127.0.0.1:5194",
             reuseExistingServer: !process.env["CI"],
             timeout: 120_000,
             stdout: "pipe",
