@@ -1,0 +1,80 @@
+// Cloudflare Containers deployment config for wasmos-daemon — F2.
+//
+// Deploys the F2 image (this dir's Dockerfile) as a container-enabled
+// Durable Object. Every request the Worker forwards to
+// `getContainer(env.WASMOS_DAEMON, <name>).fetch(req)` reaches the
+// container's TCP :8080 (socat) which bridges to the daemon's Unix
+// socket.
+//
+// Requires: Workers Paid plan (Containers is not on Free), an
+// authenticated `wrangler login`, and the daemon ELF cross-compiled at
+// target/x86_64-unknown-linux-musl/release/wasmos-daemon (the Dockerfile
+// COPYs it in — same prerequisite as the F1 base image build).
+//
+// Deploy walkthrough (from this directory, `deploy/container/cloudflare/`):
+//   (cd ../../.. && just build-daemon-x86_64-linux)
+//   wrangler deploy
+//
+// Local dev (Docker required; wrangler pulls up a real container):
+//   wrangler dev
+//
+// Dry-run validation (no upload, no billing):
+//   wrangler deploy --dry-run
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wasmos-daemon",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+
+  // Observability: enable Workers Logs so a bad deploy is visible in
+  // the dashboard without operators having to run `wrangler tail`.
+  "observability": {
+    "enabled": true
+  },
+
+  // Container definition. `image` is the Dockerfile *relative to the
+  // build context*, and `image_build_context` overrides the default
+  // (which would be the directory containing this wrangler.jsonc).
+  //
+  // We need the repo root as the build context because the Dockerfile
+  // COPYs `target/x86_64-unknown-linux-musl/release/wasmos-daemon` and
+  // `deploy/container/cloudflare/entrypoint.sh` — both are inside the
+  // repo, neither is inside this adapter dir alone.
+  //
+  // `../../..` from this file lands at the repo root.
+  "containers": [
+    {
+      "class_name": "WasmosDaemonContainer",
+      "image": "./Dockerfile",
+      "image_build_context": "../../..",
+      // `basic` fits the daemon + a small wasm workload (idle ~50 MiB
+      // RSS, one component under load ~150 MiB). Bump to standard-1
+      // if the workload's linear memory or audit throughput demands it.
+      "instance_type": "basic",
+      // Cap concurrent live instances to 3 for early testing so the CF
+      // bill stays predictable. Raise once traffic profile is known.
+      "max_instances": 3
+    }
+  ],
+
+  // Durable Object binding — CF requires the DO class_name to match
+  // the container's class_name. `WASMOS_DAEMON` is the JS-side binding
+  // name the Worker reads from `env`.
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "WASMOS_DAEMON",
+        "class_name": "WasmosDaemonContainer"
+      }
+    ]
+  },
+
+  // Container-enabled DOs must use SQLite-backed storage
+  // (new_sqlite_classes, not new_classes).
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["WasmosDaemonContainer"]
+    }
+  ]
+}
