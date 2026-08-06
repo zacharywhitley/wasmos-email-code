@@ -27,6 +27,14 @@ axum        = { version = "0.8", features = ["macros"] }
 axum-test   = "17"
 tokio       = { version = "1", features = ["full", "test-util", "macros"] }
 tower       = { version = "0.5", features = ["util"] }
+# Dev deps needed by `examples/auth_local_server.rs` (the backend for
+# the `examples/auth-local` Vite frontend — see PLAN.md §14.4.B PR 7).
+tower-http  = { version = "0.6", features = ["cors"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[[example]]
+name = "auth-local-server"
+path = "examples/auth_local_server.rs"
 
 [lints.clippy]
 pedantic                = { level = "warn", priority = -1 }
