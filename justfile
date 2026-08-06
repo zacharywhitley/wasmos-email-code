@@ -322,8 +322,41 @@ example-settings-pane: build-settings-pane build-ssr-cli
 # artifacts so each spec's dev server has what it needs to serve.
 # First run needs `pnpm --dir tests/browser exec playwright install
 # chromium` once.
+#
+# The matrix is sharded per spec-file via TEST_SPECS (see
+# tests/browser/playwright.config.ts SPECS map). Booting all ~19
+# example dev servers in one Playwright run drives peak node
+# memory past 4 GB and macOS memorystatus (jetsam) then SIGKILLs
+# the pnpm/playwright parent as free memory drops into the low
+# tens of MB (observed as `just test-browser` exiting with signal
+# 9 / code 137). Running one spec at a time keeps at most one
+# Vite dev server alive alongside Chromium, so peak footprint
+# stays well under the machine's free-memory headroom.
+#
+# The four form-workspace specs share the port-5192 server, so
+# they run together in one invocation that reuses the Vite.
 test-browser: build-counter build-terminal build-datatable build-continuity-restore-wasm build-task-list build-ssr-cli build-form-workspace build-cancel-test build-form-recovery build-settings-pane
-    cd tests/browser && pnpm test
+    cd tests/browser && TEST_SPECS=counter pnpm test
+    cd tests/browser && TEST_SPECS=counter-resume pnpm test
+    cd tests/browser && TEST_SPECS=terminal pnpm test
+    cd tests/browser && TEST_SPECS=counter-multi-view pnpm test
+    cd tests/browser && TEST_SPECS=counter-multi-tab pnpm test
+    cd tests/browser && TEST_SPECS=counter-elena pnpm test
+    cd tests/browser && TEST_SPECS=counter-react pnpm test
+    cd tests/browser && TEST_SPECS=counter-vue pnpm test
+    cd tests/browser && TEST_SPECS=counter-svelte pnpm test
+    cd tests/browser && TEST_SPECS=counter-angular pnpm test
+    cd tests/browser && TEST_SPECS=counter-htmx pnpm test
+    cd tests/browser && TEST_SPECS=data-table,themed-data-table pnpm test
+    cd tests/browser && TEST_SPECS=continuity-browser pnpm test
+    cd tests/browser && TEST_SPECS=form-recovery-b pnpm test
+    cd tests/browser && TEST_SPECS=jspi-in-shared-worker pnpm test
+    cd tests/browser && TEST_SPECS=form-workspace,form-workspace-styling,form-workspace-theme-swap,form-workspace-vela-components pnpm test
+    cd tests/browser && TEST_SPECS=cancel-test pnpm test
+    cd tests/browser && TEST_SPECS=task-list-ssr pnpm test
+    cd tests/browser && TEST_SPECS=shoelace-parity pnpm test
+    cd tests/browser && TEST_SPECS=material-parity pnpm test
+    cd tests/browser && TEST_SPECS=settings-pane pnpm test
 
 # Enforce D-007's "adapter packages document their fit tier" clause.
 # Any packages/<name>/ whose package.json describes it as an adapter
