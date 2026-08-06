@@ -47,7 +47,7 @@ use semver::Version;
 use wasmos_crdt_provider::{
     ChangeEvent, CrdtArray, CrdtCounter, CrdtDocument, CrdtMap, CrdtProvider, CrdtText, SubCap,
 };
-use wasmos_crdt_types::{CrdtError, DocConfig, FramedDelta, Path};
+use wasmos_crdt_types::{BootstrapMode, CrdtError, DocConfig, FramedDelta, Path};
 
 mod containers;
 mod events;
@@ -131,6 +131,40 @@ impl CrdtProvider for AutomergeProvider {
                 .map_err(|e| CrdtError::Io(format!("open-registry lock poisoned: {e}")))?;
             if !open.insert(config.document_id.clone()) {
                 return Err(CrdtError::AlreadyOpen(config.document_id.clone()));
+            }
+        }
+
+        // Bootstrap-posture advisory (design §7.1). Automerge's
+        // root-container identity is op-order sensitive, so a peer
+        // that opens a fresh document with `Join` will materialise
+        // its own root containers concurrently with whatever the
+        // seeder plants — losing one side on merge. We log rather
+        // than reject: `apply_delta` from the seeder still recovers
+        // the correct shape as long as it lands *before* the caller
+        // touches any root container locally. The design leaves
+        // enforcement to the caller.
+        //
+        // "Fresh document" here is unambiguous: `AutoCommit::new()`
+        // below is about to run and no `apply_delta` has been
+        // attempted yet. There is no prior state to consult, so the
+        // check is purely on the declared posture.
+        match config.bootstrap {
+            BootstrapMode::Auto => {}
+            BootstrapMode::Seed => {
+                tracing::debug!(
+                    provider = PROVIDER_ID,
+                    document_id = %config.document_id,
+                    "bootstrap=seed: caller is the designated seeder for this document",
+                );
+            }
+            BootstrapMode::Join => {
+                tracing::warn!(
+                    provider = PROVIDER_ID,
+                    document_id = %config.document_id,
+                    "bootstrap=join on a fresh Automerge document: root containers this \
+                     peer opens before apply_delta from the seeder will materialise as \
+                     concurrent plants and lose one side on merge (design §7.1)",
+                );
             }
         }
 
@@ -402,6 +436,7 @@ mod tests {
                 document_id: "d".into(),
                 provider_id: Some("automerge".into()),
                 peer_id: None,
+                bootstrap: BootstrapMode::Seed,
             })
             .unwrap();
         assert_eq!(doc.document_id(), "d");
@@ -418,6 +453,7 @@ mod tests {
                 document_id: "d".into(),
                 provider_id: Some("loro".into()),
                 peer_id: None,
+                ..Default::default()
             })
             .err()
             .expect("expected error");
@@ -478,6 +514,7 @@ mod tests {
                 document_id: "d".into(),
                 provider_id: None,
                 peer_id: Some(raw_peer.clone()),
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(doc.peer_id(), &raw_peer[..]);
@@ -491,10 +528,74 @@ mod tests {
                 document_id: "d".into(),
                 provider_id: None,
                 peer_id: Some(Vec::new()),
+                ..Default::default()
             })
             .err()
             .expect("expected error");
         assert!(matches!(err, CrdtError::InvalidDelta(_)));
+    }
+
+    // The bootstrap-mode advisory (design §7.1). Warning/debug
+    // messages fire through `tracing`; the `#[traced_test]` macro
+    // installs a subscriber and gives us `logs_contain` + `logs_assert`
+    // to inspect the captured output. `tracing-test` is a dev-only
+    // dep — production consumers install their own subscriber.
+    #[test]
+    #[tracing_test::traced_test]
+    fn automerge_join_on_fresh_doc_logs_warning() {
+        let p = provider();
+        let _doc = p
+            .open(DocConfig {
+                document_id: "join-doc".into(),
+                bootstrap: BootstrapMode::Join,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            logs_contain("bootstrap=join on a fresh Automerge document"),
+            "expected join warning to fire on fresh document open",
+        );
+        assert!(
+            logs_contain("join-doc"),
+            "warning should carry the document id",
+        );
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn automerge_seed_is_silent_operation() {
+        let p = provider();
+        let _doc = p
+            .open(DocConfig {
+                document_id: "seed-doc".into(),
+                bootstrap: BootstrapMode::Seed,
+                ..Default::default()
+            })
+            .unwrap();
+        // Seed acknowledges at debug level (not warn/error). The
+        // `logs_contain` shape treats the whole captured output as
+        // one string; we just want to confirm no WARN-level
+        // concurrent-plant message showed up.
+        assert!(
+            !logs_contain("bootstrap=join on a fresh Automerge document"),
+            "seed posture must not emit the join warning",
+        );
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn automerge_auto_is_silent_operation() {
+        let p = provider();
+        let _doc = p
+            .open(DocConfig {
+                document_id: "auto-doc".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            !logs_contain("bootstrap="),
+            "Auto posture is the pre-flag default and must emit nothing",
+        );
     }
 
     #[test]

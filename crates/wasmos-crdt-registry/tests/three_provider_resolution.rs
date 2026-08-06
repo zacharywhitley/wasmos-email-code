@@ -167,6 +167,7 @@ fn open_with_pinned_provider_bypasses_rank() {
         document_id: "d".into(),
         provider_id: Some(YRS.to_string()),
         peer_id: None,
+        ..Default::default()
     };
     let doc = reg
         .open(cfg, &[SubCap::Doc, SubCap::Map])
@@ -181,6 +182,7 @@ fn open_with_pinned_provider_missing_sub_cap_errors() {
         document_id: "d".into(),
         provider_id: Some(YRS.to_string()),
         peer_id: None,
+        ..Default::default()
     };
     // Pinned yrs cannot serve tree — must fail before provider.open.
     // (Counter used to be the canonical example here; now that yrs
@@ -210,6 +212,7 @@ fn pinning_crdts_bypasses_rank_for_counter_and_set() {
         document_id: "d".into(),
         provider_id: Some(CRDTS.to_string()),
         peer_id: None,
+        ..Default::default()
     };
     let doc = reg
         .open(cfg, &[SubCap::Doc, SubCap::Counter, SubCap::Set])
@@ -227,6 +230,7 @@ fn counter_only_pick_with_crdts_pinned_uses_crdts() {
         document_id: "d".into(),
         provider_id: Some(CRDTS.to_string()),
         peer_id: None,
+        ..Default::default()
     };
     let doc = reg
         .open(cfg, &[SubCap::Doc, SubCap::Counter])

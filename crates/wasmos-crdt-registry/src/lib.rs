@@ -486,6 +486,7 @@ mod tests {
             document_id: "d".into(),
             provider_id: Some("nobody".into()),
             peer_id: None,
+            ..Default::default()
         };
         let err = reg.open(cfg, &[SubCap::Doc]).err().expect("not registered");
         assert!(matches!(err, OpenError::ProviderNotRegistered(id) if id == "nobody"));
@@ -499,6 +500,7 @@ mod tests {
             document_id: "d".into(),
             provider_id: Some("bare".into()),
             peer_id: None,
+            ..Default::default()
         };
         let err = reg
             .open(cfg, &[SubCap::Doc, SubCap::Map])
