@@ -44,28 +44,20 @@
                 margin-bottom: 0.5rem;
                 font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
                 font-size: 0.8rem;
-                color: #58a6ff;
+                color: var(--vela-color-text-secondary, #58a6ff);
             }
-            .wasmos-datatable__table {
-                width: 100%;
-                border-collapse: collapse;
-                font-size: 0.9rem;
-            }
-            .wasmos-datatable__table th,
-            .wasmos-datatable__table td {
-                text-align: left;
-                padding: 0.35rem 0.6rem;
-                border-bottom: 1px solid rgba(127, 127, 127, 0.25);
-            }
-            .wasmos-datatable__table th {
-                font-weight: 600;
-                background: rgba(127, 127, 127, 0.08);
-                position: sticky;
-                top: 0;
-            }
-            .wasmos-datatable__table td[data-column="monthly_spend"] {
+            /* Layout only; colour + typography come from the Vela IR
+               bundle via <vela-table>'s adopted-mode stylesheet. The
+               monospace override for the spend column is kept in this
+               page because it's an application-level presentation
+               choice, not a theme concern. */
+            .wasmos-datatable td[data-column="monthly_spend"] {
                 font-variant-numeric: tabular-nums;
                 text-align: right;
+            }
+            .wasmos-datatable th {
+                position: sticky;
+                top: 0;
             }
             #status {
                 margin-top: 1rem;
@@ -108,9 +100,24 @@
             <button data-testid="btn-filter-free">Filter plan=free</button>
             <button data-testid="btn-filter-pro">Filter plan=pro</button>
             <button data-testid="btn-clear-filter">Clear filter</button>
+            <label style="margin-left:auto; display:inline-flex; gap:0.4rem; align-items:center;">
+                theme
+                <select data-testid="theme-select">
+                    <option value="light">light</option>
+                    <option value="dark">dark</option>
+                    <option value="high-contrast">high-contrast</option>
+                </select>
+            </label>
         </div>
 
-        <div id="dt-root" data-testid="dt-root"></div>
+        <!-- The wasm capsule renders its own <table part="root">
+             subtree; <vela-table variant="striped"> adopts that
+             subtree in main.mjs via velaTable.attach(rootEl). The
+             mount div is the same DomPatcher target as before —
+             adopted mode wraps, it doesn't replace. -->
+        <vela-table variant="striped" data-testid="vela-table">
+            <div id="dt-root" data-testid="dt-root"></div>
+        </vela-table>
 
         <dl>
             <dt>view-id</dt>

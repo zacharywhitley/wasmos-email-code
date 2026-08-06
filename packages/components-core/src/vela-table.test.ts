@@ -76,4 +76,44 @@ describe("<vela-table>", () => {
     // the IR selector shape is queryable.
     expect(t.getAttribute("data-vela-state")).toBe("");
   });
+
+  it("attach(mountEl) adopts the mount and marks attached mode", () => {
+    const t = document.createElement("vela-table") as VelaTable;
+    document.body.appendChild(t);
+    const mount = document.createElement("div");
+    mount.setAttribute("data-testid", "dt-mount");
+    t.attach(mount);
+    expect(t.getAttribute("data-vela-mount")).toBe("attached");
+    expect(mount.parentElement).toBe(t);
+    // Shadow chrome is swapped for a bare <slot> — no internal
+    // <table part=root> in adopted mode, because the datatable's
+    // own <table> is the visible surface.
+    const shadowTable = t.shadowRoot?.querySelector("table");
+    expect(shadowTable).toBeNull();
+    const slot = t.shadowRoot?.querySelector("slot");
+    expect(slot).not.toBeNull();
+  });
+
+  it("attach injects the adopted-mode stylesheet exactly once per doc", () => {
+    const a = document.createElement("vela-table") as VelaTable;
+    const b = document.createElement("vela-table") as VelaTable;
+    document.body.appendChild(a);
+    document.body.appendChild(b);
+    a.attach(document.createElement("div"));
+    b.attach(document.createElement("div"));
+    const styles = document.head.querySelectorAll(
+      "style[data-vela-table-adopted-css]",
+    );
+    expect(styles.length).toBe(1);
+  });
+
+  it("attach is idempotent for the same mount but rejects a swap", () => {
+    const t = document.createElement("vela-table") as VelaTable;
+    document.body.appendChild(t);
+    const first = document.createElement("div");
+    const second = document.createElement("div");
+    t.attach(first);
+    t.attach(first); // idempotent — no throw
+    expect(() => t.attach(second)).toThrow(/one datatable mount per vela-table/);
+  });
 });

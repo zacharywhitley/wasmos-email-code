@@ -95,10 +95,16 @@ export default defineConfig({
     optimizeDeps: {
         exclude: [
             "@tegmentum/wasmos-browser",
-            "@wasmos/sdk",
+            "@vela/components-core",
+            "@vela/theme-dark",
+            "@vela/theme-high-contrast",
+            "@vela/theme-light",
             "@wasmos/dom-patcher",
             "@wasmos/elena",
             "@wasmos/protocol",
+            "@wasmos/sdk",
+            "@wasmos/styling",
+            "@wasmos/styling-css",
         ],
     },
 });
