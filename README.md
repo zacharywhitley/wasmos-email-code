@@ -111,7 +111,8 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) for coding conventions,
 the local CI story, commit format, and the pointer to
 [`docs/adding-a-provider.md`](docs/adding-a-provider.md) — the
 step-by-step recipe distilled from the four existing provider
-landings.
+landings. [`CHANGELOG.md`](CHANGELOG.md) at the repo root carries
+the release-shaped landing notes previously kept in design §14.
 
 ### Running CI locally
 
