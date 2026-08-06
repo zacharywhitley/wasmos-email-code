@@ -1,10 +1,24 @@
 //! Task-list guest component — the Phase-2 example that exercises
-//! D-008's SSR + hydrate round-trip.
+//! D-008's SSR + hydrate round-trip, now sitting on the D-010
+//! cross-world substrate.
 //!
-//! The guest owns a list of `{ id: u32, text: String, done: bool }`
-//! tasks. Commands: `add(text)`, `toggle(id)`, `remove(id)`. The
-//! initial subtree is a `<ul>` with one `<li>` per task; toggling
-//! moves the classname on the `<li>` and rewrites its display text.
+//! One guest, TWO exported worlds' worth of interfaces:
+//!
+//! * `wasmos:ui/reactive-view` — browser drives `add(text)`,
+//!   `toggle(id)`, `remove(id)` per-command; a `<ul>` with one
+//!   `<li>` per task is the initial subtree; snapshot() rebuilds the
+//!   full tree from `TaskListState.tasks`.
+//! * `wasmos:continuity/freeze-restore` — the browser (or a native
+//!   `cross_process_freeze` peer) drives `freeze()` / `restore()` on
+//!   the same instance. Bytes are canonical JSON of a
+//!   `wasm-continuity::ContinuityEnvelope` — a blake3 integrity
+//!   digest, a stable `WorkloadId`, and a `Generation` counter that
+//!   advances across restore boundaries.
+//!
+//! Bridge world: `elena-wasm:worlds-continuity/browser-ui-continuity`.
+//! Both `Guest` impls read the same `Rc<RefCell<TaskListState>>` —
+//! one canonical state, no shadow copies. See D-010 in
+//! `docs/decisions.md` for the invariant.
 //!
 //! The projection is DELIBERATELY constructed so hydrate has real
 //! work to do — element data-wnid attributes for every list item,
@@ -20,7 +34,7 @@ pub fn _placeholder() {}
 #[cfg(target_family = "wasm")]
 mod component {
     wit_bindgen::generate!({
-        world: "browser-ui",
+        world: "browser-ui-continuity",
         path: "../../wit",
         generate_all,
     });
@@ -30,32 +44,145 @@ mod component {
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    use exports::wasmos::continuity::freeze_restore::Guest as FreezeRestoreGuest;
     use exports::wasmos::ui::reactive_view::{
         Attribute, CommandAcceptedResult, CommandRejectedResult, CommandResult, ElementNode,
         Guest as ProviderGuest, GuestViewSession, InsertBeforeOp, LeafValue, MountRequest,
-        PatchOperation, PatchSet, PayloadField, RemoveNodeOp, SetAttributeOp, Subtree,
-        TextNode, UiCommand, Version, ViewError, ViewMetadata, ViewNode,
-        ViewSession as ExportedViewSession, ViewSnapshot,
+        PatchOperation, PatchSet, PayloadField, RemoveNodeOp, SetAttributeOp, Subtree, TextNode,
+        UiCommand, Version, ViewError, ViewMetadata, ViewNode, ViewSession as ExportedViewSession,
+        ViewSnapshot,
     };
+
+    use serde::{Deserialize, Serialize};
+    use wasmos_vela_substrate::{
+        ComponentDigest, ComponentIdentity, Generation, SubstrateError, VelaComponentState,
+        WorkloadId,
+    };
+
+    // --- getrandom stub -------------------------------------------------------
+    //
+    // `wasm-continuity` (via `wasmos-vela-substrate`) pulls `uuid` v4/v7 which
+    // links `getrandom 0.3`. The `custom` cfg (see `.cargo/config.toml`) means
+    // the linker demands a `__getrandom_v03_custom` symbol; we satisfy it
+    // with a zero-fill stub because NO randomness path is reached at runtime
+    // (the workload_id is a deterministic byte sequence and the integrity
+    // digest is deterministic blake3). Same pattern as
+    // `wasmos-form-workspace-component::__getrandom_v03_custom`.
+    #[unsafe(no_mangle)]
+    unsafe extern "Rust" fn __getrandom_v03_custom(
+        dest: *mut u8,
+        len: usize,
+    ) -> Result<(), ::getrandom::Error> {
+        // SAFETY: getrandom's contract states `dest` points to at least
+        // `len` writable bytes.
+        unsafe {
+            ::core::ptr::write_bytes(dest, 0, len);
+        }
+        Ok(())
+    }
 
     static NEXT_VIEW_SEQ: AtomicU64 = AtomicU64::new(1);
 
     thread_local! {
         static REGISTRY: RefCell<HashMap<String, Rc<SharedList>>> =
             RefCell::new(HashMap::new());
+        /// The instance the freeze/restore surface acts on. Set on
+        /// every `mount()` (last-wins) so the WIT surface has an
+        /// instance to freeze — the freeze-restore interface has no
+        /// resource handle of its own (unlike reactive-view's
+        /// `view-session`), so it needs a well-known target. Mirrors
+        /// the form-workspace `ACTIVE_FORM` shape.
+        static ACTIVE_LIST: RefCell<Option<Rc<SharedList>>> =
+            RefCell::new(None);
     }
 
+    // ---- Canonical state (D-010 invariant target) ---------------------------
+    //
+    // `TaskListState` is what the reactive-view side mutates AND what
+    // the freeze/restore side serialises. One `RefCell` per instance.
+    // No shadow copies. Any impl that adds a cached-last-frozen-state
+    // alongside the live state is a D-010 invariant violation.
+    //
+    // The session-only fields (view_id, instance_name, version,
+    // detached, writers) live on `SharedList`, NOT on this struct:
+    // they are reactive-view session metadata (per-mount) rather than
+    // durable workload state, so they don't ride the continuity
+    // envelope. `version` in particular is a reactive-view protocol
+    // counter — a restored instance keeps its session-side version
+    // and simply bumps it once so subscribers know to resynchronize.
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    struct TaskListState {
+        tasks: Vec<Task>,
+        next_id: u32,
+        // D-010 substrate identity — travels in every envelope.
+        workload_id: WorkloadId,
+        generation: Generation,
+    }
+
+    #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
     struct Task {
         id: u32,
         text: String,
         done: bool,
     }
 
+    impl TaskListState {
+        fn bootstrap(initial: &[&str]) -> Self {
+            let mut tasks = Vec::<Task>::with_capacity(initial.len());
+            let mut next_id: u32 = 1;
+            for text in initial {
+                tasks.push(Task {
+                    id: next_id,
+                    text: (*text).to_string(),
+                    done: false,
+                });
+                next_id += 1;
+            }
+            Self {
+                tasks,
+                next_id,
+                // Deterministic bootstrap workload_id — the demo does
+                // not need per-instance randomness, and a stable id
+                // makes the envelope bytes deterministic. 16 bytes
+                // exactly — the ASCII of "tasklist00000v01" gives
+                // every TaskListState::bootstrap() the same
+                // WorkloadId so the demo's envelope bytes are
+                // deterministic without needing a randomness source.
+                // Mirrors form-workspace's deterministic bootstrap.
+                workload_id: WorkloadId::from_uuid(::uuid::Uuid::from_bytes(
+                    *b"tasklist00000v01",
+                )),
+                generation: Generation::zero(),
+            }
+        }
+    }
+
+    impl VelaComponentState for TaskListState {
+        fn component_identity() -> ComponentIdentity {
+            ComponentIdentity {
+                name: "wasmos-task-list-component".into(),
+                version: "0.1.0".into(),
+                digest: ComponentDigest::blake3_of(b"wasmos-task-list-component@0.1.0"),
+            }
+        }
+        fn workload_id(&self) -> WorkloadId {
+            self.workload_id
+        }
+        fn set_workload_id(&mut self, id: WorkloadId) {
+            self.workload_id = id;
+        }
+        fn generation(&self) -> Generation {
+            self.generation
+        }
+        fn set_generation(&mut self, generation: Generation) {
+            self.generation = generation;
+        }
+    }
+
     struct SharedList {
         view_id: String,
         instance_name: String,
-        tasks: RefCell<Vec<Task>>,
-        next_id: Cell<u32>,
+        state: RefCell<TaskListState>,
         version: Cell<u64>,
         detached: Cell<bool>,
         writers: RefCell<Vec<wit_bindgen::StreamWriter<PatchSet>>>,
@@ -71,7 +198,7 @@ mod component {
             ViewSnapshot {
                 view: self.shared.view_id.clone(),
                 version: self.shared.version.get(),
-                tree: build_full_tree(&self.shared.tasks.borrow()),
+                tree: build_full_tree(&self.shared.state.borrow().tasks),
             }
         }
     }
@@ -113,21 +240,10 @@ mod component {
                         "task-list-{}",
                         NEXT_VIEW_SEQ.fetch_add(1, Ordering::Relaxed)
                     );
-                    let mut tasks = Vec::<Task>::new();
-                    let mut next_id: u32 = 1;
-                    for text in initial {
-                        tasks.push(Task {
-                            id: next_id,
-                            text: text.to_string(),
-                            done: false,
-                        });
-                        next_id += 1;
-                    }
                     let fresh = Rc::new(SharedList {
                         view_id,
                         instance_name: name.clone(),
-                        tasks: RefCell::new(tasks),
-                        next_id: Cell::new(next_id),
+                        state: RefCell::new(TaskListState::bootstrap(&initial)),
                         version: Cell::new(0),
                         detached: Cell::new(false),
                         writers: RefCell::new(Vec::new()),
@@ -142,6 +258,12 @@ mod component {
             }
             let (writer, reader) = wit_stream::new::<PatchSet>();
             shared.writers.borrow_mut().push(writer);
+
+            // Point the freeze-restore surface at this instance.
+            // Last-wins so the newest mount is what freeze() acts on.
+            ACTIVE_LIST.with(|slot| {
+                *slot.borrow_mut() = Some(Rc::clone(&shared));
+            });
 
             Ok(ExportedViewSession::new(ListSession {
                 shared,
@@ -205,9 +327,10 @@ mod component {
                             message: "add requires payload.text".to_string(),
                         });
                     }
-                    let id = self.shared.next_id.get();
-                    self.shared.next_id.set(id + 1);
-                    self.shared.tasks.borrow_mut().push(Task {
+                    let mut state = self.shared.state.borrow_mut();
+                    let id = state.next_id;
+                    state.next_id += 1;
+                    state.tasks.push(Task {
                         id,
                         text: text.clone(),
                         done: false,
@@ -232,8 +355,8 @@ mod component {
                             });
                         }
                     };
-                    let mut tasks = self.shared.tasks.borrow_mut();
-                    let Some(t) = tasks.iter_mut().find(|t| t.id == id) else {
+                    let mut state = self.shared.state.borrow_mut();
+                    let Some(t) = state.tasks.iter_mut().find(|t| t.id == id) else {
                         return CommandResult::Rejected(CommandRejectedResult {
                             code: "not-found".to_string(),
                             message: format!("no task with id {id}"),
@@ -257,10 +380,10 @@ mod component {
                             });
                         }
                     };
-                    let mut tasks = self.shared.tasks.borrow_mut();
-                    let before = tasks.len();
-                    tasks.retain(|t| t.id != id);
-                    if tasks.len() == before {
+                    let mut state = self.shared.state.borrow_mut();
+                    let before = state.tasks.len();
+                    state.tasks.retain(|t| t.id != id);
+                    if state.tasks.len() == before {
                         return CommandResult::Rejected(CommandRejectedResult {
                             code: "not-found".to_string(),
                             message: format!("no task with id {id}"),
@@ -303,6 +426,76 @@ mod component {
         fn detach(&self) {
             self.shared.detached.set(true);
             self.shared.writers.borrow_mut().clear();
+        }
+    }
+
+    // ---- freeze-restore world impl ------------------------------------------
+    //
+    // The second exported world's Guest impl. Reads / writes the same
+    // canonical state as the reactive-view side (via `ACTIVE_LIST` +
+    // `SharedList::state`) — no shadow copies. That IS the D-010
+    // invariant.
+    impl FreezeRestoreGuest for TaskList {
+        fn freeze() -> Result<Vec<u8>, String> {
+            with_active(|shared| {
+                wasmos_vela_substrate::freeze(&*shared.state.borrow())
+                    .map_err(|e| format!("freeze: {e}"))
+            })
+        }
+
+        fn restore(envelope: Vec<u8>) -> Result<(), String> {
+            with_active(|shared| {
+                let mut state = shared.state.borrow_mut();
+                wasmos_vela_substrate::restore(&mut *state, &envelope)
+                    .map_err(|e| format!("restore: {e}"))?;
+                // Bump the reactive-view version so subscribers know
+                // to resynchronize. Same pattern as form-workspace.
+                shared.version.set(shared.version.get() + 1);
+                Ok(())
+            })
+        }
+
+        fn workload_id() -> String {
+            ACTIVE_LIST.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .map(|s| s.state.borrow().workload_id.to_string())
+                    .unwrap_or_default()
+            })
+        }
+
+        fn generation() -> u64 {
+            ACTIVE_LIST.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .map(|s| s.state.borrow().generation.get())
+                    .unwrap_or(0)
+            })
+        }
+    }
+
+    fn with_active<R>(f: impl FnOnce(&SharedList) -> Result<R, String>) -> Result<R, String> {
+        ACTIVE_LIST.with(|slot| {
+            let borrow = slot.borrow();
+            let shared = borrow
+                .as_ref()
+                .ok_or_else(|| "no active task-list instance — mount one first".to_string())?;
+            f(shared.as_ref())
+        })
+    }
+
+    /// Referenced from tests via `SubstrateError`-shaped classification.
+    /// Kept as dead code because the reactive-view surface does not
+    /// tunnel envelope-bytes through a UI command today (unlike
+    /// form-workspace's `hydrate` command) — restore travels only via
+    /// the WIT freeze-restore export. Guarantees the classification
+    /// stays wired if a future command grows a `hydrate` variant.
+    #[allow(dead_code)]
+    fn classify_error(err: &SubstrateError) -> (String, String) {
+        match err {
+            SubstrateError::Serialize(m) => ("envelope-serialize".into(), m.clone()),
+            SubstrateError::Decode(m) => ("envelope-parse".into(), m.clone()),
+            SubstrateError::Integrity(m) => ("envelope-integrity".into(), m.clone()),
         }
     }
 
