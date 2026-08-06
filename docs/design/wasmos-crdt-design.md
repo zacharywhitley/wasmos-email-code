@@ -542,13 +542,25 @@ argues against the current call.
    `TreeMoveNode` / `TreeDeleteNode` (added 2026-08-05, see
    change-log entry); yrs / Automerge / rust-crdt providers do not
    model a tree CRDT, so the tree variants are Loro-only in
-   practice today. The Automerge translation also emits
-   [`ChangeKind::ContainerCreated`] events for planted map / array /
-   text / counter slots (the pull-based `PatchLog` surfaces
-   `PutMap` / `PutSeq` with an object-or-Counter value, which
-   maps cleanly to the wasmos variant) — Loro and yrs currently
-   don't emit ContainerCreated at all; that inconsistency is
-   noted for a follow-up sweep.
+   practice today. All three callback / diff backends now emit
+   [`ChangeKind::ContainerCreated`] events for planted map / list /
+   text (plus counter on Loro, which models a native counter
+   container). Automerge sources these from `PutMap` / `PutSeq`
+   patches whose value is an object or `ScalarValue::Counter`;
+   Loro from `Diff::Map` `updated` entries and `Diff::List`
+   `Insert` items carrying a `ValueOrContainer::Container(_)`;
+   yrs from `EntryChange::Inserted` / `Change::Added` payloads
+   whose `Out` variant is `YMap` / `YArray` / `YText`. The event
+   path names the **new** container (parent path + slot) on all
+   three backends. Loro / Automerge see every plant regardless of
+   what's been opened; yrs only sees the plant if the parent
+   container's observer is already installed (documented
+   fine-grained observer contract). The rust-crdt provider does
+   not model nested containers and therefore never emits this
+   variant. Root-container get-or-insert (`open_map(["outer"])`
+   on a fresh document) does not surface `ContainerCreated` on
+   any backend — Loro/yrs treat named root handles as ambient
+   and Automerge drops empty-path patches.
 2. **Path syntax** — string with escapes vs component list.
    **Decision**: `type path = list<string>`. Correctness (keys
    containing `/`, `\`, `.` become non-issues) beats the small
@@ -984,3 +996,44 @@ argues against the current call.
   `idempotent_apply_delta_stays_quiet_on_second_apply`,
   `second_drain_returns_empty`). §11 P4 stub caveat rewritten;
   §12.1 status line now names all four delivering providers.
+- **2026-08-05 — ContainerCreated parity across Loro / yrs.**
+  Closes the §12.1 follow-up flagged earlier ("Loro and yrs
+  currently don't emit ContainerCreated at all"). Both providers
+  now translate container-plant events into
+  [`ChangeKind::ContainerCreated`] with the same path shape the
+  Automerge provider uses: parent path + slot, i.e. the new
+  container's own path. Loro sources these from the existing
+  `subscribe_root` batch — `Diff::Map` `updated` entries carrying
+  a `Some(ValueOrContainer::Container(_))` and `Diff::List`
+  `Insert` items carrying a container payload become
+  ContainerCreated instead of the pre-existing MapSet /
+  ArrayInsert; a `Container::Counter` / `Container::Tree` /
+  `Container::MovableList` payload lands with the corresponding
+  wasmos `ContainerKind`. To make the plant observable
+  immediately after `open_*` (rather than waiting for a
+  subsequent mutation to trigger `AutoCommit`'s buffer flush),
+  `walk_to_parent_map` and the walker macro now call
+  `doc.commit()` right after any newly-planted intermediate or
+  terminal — a no-op when no plant happened, so pre-existing
+  containers pay nothing. yrs sources ContainerCreated from the
+  per-container observer callbacks — `EntryChange::Inserted` /
+  `EntryChange::Updated` on Map flavour whose new-value `Out`
+  variant is `YMap` / `YArray` / `YText`, and `Change::Added`
+  values with the same discrimination on the Array observer. The
+  Set flavour never sees a container (adapter writes `Any::Null`
+  only) so it stays on the SetAdd route. Two new caveats
+  documented on the yrs `events` module: the fine-grained
+  observer contract means the **parent** container must have been
+  opened at least once for the plant to surface (no observer
+  covers an un-opened parent); and root-container get-or-insert
+  does not surface ContainerCreated on either backend — Loro/yrs
+  treat named root handles as ambient (matches Automerge's
+  empty-path drop). Five integration tests per provider
+  (`nested_map_plant_surfaces_container_created`,
+  `nested_array_plant_surfaces_container_created`,
+  `nested_text_plant_surfaces_container_created`,
+  `deeply_nested_plant_surfaces_at_immediate_parent`,
+  `apply_delta_surfaces_container_created_on_receiver`) plus a
+  Loro-specific `nested_counter_plant_surfaces_container_created`
+  covering the native counter container. §12.1 status line
+  updated; the follow-up caveat is resolved.

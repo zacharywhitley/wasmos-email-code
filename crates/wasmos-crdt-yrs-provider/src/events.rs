@@ -40,11 +40,40 @@
 //!
 //! | yrs event              | Emitted [`ChangeKind`]                                                                   |
 //! |------------------------|-------------------------------------------------------------------------------------------|
-//! | `MapEvent.keys()`      | `Inserted`/`Updated` → [`ChangeKind::MapSet`], `Removed` → [`ChangeKind::MapDelete`]      |
-//! | `ArrayEvent.delta()`   | `Added(vec)` → one [`ChangeKind::ArrayInsert`] per element; `Removed(n)` → n [`ChangeKind::ArrayDelete`] at the running position |
+//! | `MapEvent.keys()` scalar `Inserted`/`Updated` | [`ChangeKind::MapSet`] at `path`                                    |
+//! | `MapEvent.keys()` container `Inserted`/`Updated` | [`ChangeKind::ContainerCreated`] at `path + [key]` — a nested map/array/text just got planted at that slot |
+//! | `MapEvent.keys()` `Removed`     | [`ChangeKind::MapDelete`] at `path`                                    |
+//! | `ArrayEvent.delta()` scalar `Added` | one [`ChangeKind::ArrayInsert`] per element                        |
+//! | `ArrayEvent.delta()` container `Added` | [`ChangeKind::ContainerCreated`] at `path + [pos]` per planted container; running index still advances |
+//! | `ArrayEvent.delta()` `Removed(n)` | n [`ChangeKind::ArrayDelete`] at the running position                |
 //! | `TextEvent.delta()`    | one [`ChangeKind::TextSplice`] per non-`Retain` op; adjacent `Inserted` + `Deleted` coalesced |
-//! | `YrsSet` (=`MapEvent`) | `Inserted` → [`ChangeKind::SetAdd`], `Removed` → [`ChangeKind::SetDelete`], `Updated` folded into `SetAdd` |
+//! | `YrsSet` (=`MapEvent`) | `Inserted` → [`ChangeKind::SetAdd`], `Removed` → [`ChangeKind::SetDelete`], `Updated` folded into `SetAdd`. yrs sets never carry container values (the Set adapter writes `Any::Null` only) so no `ContainerCreated` event is possible on this flavour. |
 //! | `YrsCounter` (=`MapEvent`) | one [`ChangeKind::CounterDelta`] summing `pos:*` (positive) and `neg:*` (negative) contributions across the callback fire |
+//!
+//! # ContainerCreated path shape and observer contract
+//!
+//! Matches the Automerge / Loro providers: the event's path names
+//! the **new** container (parent path + slot), not the parent
+//! itself. A consumer wanting the parent walks `path[..path.len()-1]`.
+//!
+//! Because this backend attaches observers per container on
+//! `open_*`, a container plant only surfaces if the **parent**
+//! container already has an observer installed — i.e. it must have
+//! been opened at least once. A caller opening `["a", "b", "c"]`
+//! directly (with no prior `open_*(["a"])` / `open_*(["a", "b"])`)
+//! will not see `ContainerCreated` events for the intermediate `b`
+//! or terminal `c` plants; those plants happened before any
+//! observer covered their respective parents. This is the same
+//! fine-grained observer contract that applies to every other
+//! `ChangeEvent` this backend emits.
+//!
+//! Root-container creation (`doc.get_or_insert_map("outer")` via a
+//! first `open_map(["outer"])`) does NOT surface a
+//! `ContainerCreated` event: the observer is installed after the
+//! walker has already handed back the (possibly-newly-created)
+//! root handle, and there is no parent observer to fire against
+//! anyway. Matches Loro's posture on root containers and
+//! Automerge's empty-path drop.
 //!
 //! Text `deleted` / `inserted_len` are in whatever unit the doc's
 //! `OffsetKind` uses (default `Bytes`); yrs is UTF-8 byte-indexed
@@ -55,7 +84,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use wasmos_crdt_provider::{ChangeEvent, ChangeKind};
-use wasmos_crdt_types::Path;
+use wasmos_crdt_types::{ContainerKind, Path};
 use yrs::types::map::MapEvent;
 use yrs::types::text::TextEvent;
 use yrs::types::{array::ArrayEvent, Change, Delta, EntryChange, Observable};
@@ -204,15 +233,37 @@ fn push_map_event(
     };
     for (key, change) in event.keys(txn) {
         let key_str = key.to_string();
-        let kind = match (flavour, change) {
-            (ObservedAs::Map, EntryChange::Inserted(_) | EntryChange::Updated(_, _)) => {
+        // Container-plant discrimination on the Map flavour: an
+        // `Inserted` / `Updated` whose new value is a yrs container
+        // handle surfaces as `ContainerCreated` at the child's own
+        // path (parent + slot), matching the Automerge / Loro
+        // providers. Set flavour never sees a container (adapter
+        // writes `Any::Null` only), so it stays on the SetAdd
+        // route; the `entry_container_kind` guard is a defensive
+        // check rather than a real branch on that path.
+        let new_value = match change {
+            EntryChange::Inserted(v) | EntryChange::Updated(_, v) => Some(v),
+            EntryChange::Removed(_) => None,
+        };
+        let container_kind = new_value.and_then(entry_container_kind);
+        let kind = match (flavour, change, container_kind) {
+            (ObservedAs::Map, EntryChange::Inserted(_) | EntryChange::Updated(_, _), Some(k)) => {
+                let mut event_path = path.to_vec();
+                event_path.push(key_str);
+                sink.push(ChangeEvent {
+                    path: event_path,
+                    kind: ChangeKind::ContainerCreated(k),
+                });
+                continue;
+            }
+            (ObservedAs::Map, EntryChange::Inserted(_) | EntryChange::Updated(_, _), None) => {
                 ChangeKind::MapSet(key_str)
             }
-            (ObservedAs::Map, EntryChange::Removed(_)) => ChangeKind::MapDelete(key_str),
-            (ObservedAs::Set, EntryChange::Inserted(_) | EntryChange::Updated(_, _)) => {
+            (ObservedAs::Map, EntryChange::Removed(_), _) => ChangeKind::MapDelete(key_str),
+            (ObservedAs::Set, EntryChange::Inserted(_) | EntryChange::Updated(_, _), _) => {
                 ChangeKind::SetAdd(key_str)
             }
-            (ObservedAs::Set, EntryChange::Removed(_)) => ChangeKind::SetDelete(key_str),
+            (ObservedAs::Set, EntryChange::Removed(_), _) => ChangeKind::SetDelete(key_str),
             // Array / Text / Counter flavours never route here; the
             // debug_assert in ensure_map_observer + the Counter arm
             // in the observer closure guard installation and dispatch.
@@ -222,6 +273,29 @@ fn push_map_event(
             path: path.to_vec(),
             kind,
         });
+    }
+}
+
+/// Map a yrs [`Out`] variant to the wasmos [`ContainerKind`] it
+/// represents, or `None` for scalars (`Out::Any`) and container
+/// shapes with no wasmos analogue in 0.1
+/// ([`Out::YXmlElement`]/[`Out::YXmlFragment`]/[`Out::YXmlText`] —
+/// xml is not part of the wasmos surface — plus [`Out::YDoc`]
+/// subdocuments and [`Out::UndefinedRef`]; the "weak"-feature
+/// [`Out::YWeakLink`] variant is not compiled in). A `None` here
+/// means "don't emit a `ContainerCreated` event"; the caller falls
+/// back to the scalar-appropriate variant.
+fn entry_container_kind(out: &Out) -> Option<ContainerKind> {
+    match out {
+        Out::YMap(_) => Some(ContainerKind::Map),
+        Out::YArray(_) => Some(ContainerKind::Array),
+        Out::YText(_) => Some(ContainerKind::Text),
+        Out::Any(_)
+        | Out::YXmlElement(_)
+        | Out::YXmlFragment(_)
+        | Out::YXmlText(_)
+        | Out::YDoc(_)
+        | Out::UndefinedRef(_) => None,
     }
 }
 
@@ -345,11 +419,28 @@ fn push_array_event(
                 pos = pos.saturating_add(*n);
             }
             Change::Added(values) => {
-                for _ in values {
-                    sink.push(ChangeEvent {
-                        path: event_path.clone(),
-                        kind: ChangeKind::ArrayInsert(pos),
-                    });
+                for value in values {
+                    // Container-plant discrimination: an added value
+                    // that is a nested container handle surfaces as
+                    // `ContainerCreated` at `path + [pos]` — the new
+                    // container's own path — matching the Automerge /
+                    // Loro providers. A scalar added value stays on
+                    // the `ArrayInsert(pos)` route. Running index
+                    // advances regardless of the value shape so
+                    // subsequent siblings' positions stay honest.
+                    if let Some(kind) = entry_container_kind(value) {
+                        let mut child_path = event_path.clone();
+                        child_path.push(pos.to_string());
+                        sink.push(ChangeEvent {
+                            path: child_path,
+                            kind: ChangeKind::ContainerCreated(kind),
+                        });
+                    } else {
+                        sink.push(ChangeEvent {
+                            path: event_path.clone(),
+                            kind: ChangeKind::ArrayInsert(pos),
+                        });
+                    }
                     pos = pos.saturating_add(1);
                 }
             }

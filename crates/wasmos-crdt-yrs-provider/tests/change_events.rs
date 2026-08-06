@@ -12,7 +12,7 @@
 //! Tests use ASCII inputs so byte-length equals char-length.
 
 use wasmos_crdt_provider::{ChangeEvent, ChangeKind, CrdtDocument, CrdtProvider};
-use wasmos_crdt_types::{DocConfig, Value};
+use wasmos_crdt_types::{ContainerKind, DocConfig, Value};
 use wasmos_crdt_yrs_provider::{YrsProvider, PROVIDER_ID};
 
 fn open(provider: &YrsProvider, document_id: &str) -> Box<dyn CrdtDocument> {
@@ -454,6 +454,176 @@ fn nested_counter_increment_surfaces_at_full_path() {
     assert!(
         hit,
         "expected CounterDelta(11) on [metrics, hits]; got {events:?}"
+    );
+}
+
+// --- ContainerCreated tests ---------------------------------------
+//
+// Detection point: the `MapEvent` / `ArrayEvent` observer sees an
+// `EntryChange::Inserted(Out::YMap|YArray|YText)` or `Change::Added`
+// entry carrying a container handle. Emitted as
+// `ContainerCreated(kind)` at the child's own path (parent + slot),
+// matching the Automerge / Loro providers.
+//
+// The fine-grained observer contract applies: the **parent** must
+// have been opened at least once before the plant lands, otherwise
+// no observer covers the parent and the plant surfaces no event.
+// The tests below open each ancestor in sequence, drain the
+// bootstrap events, and then plant the container under test.
+
+/// Planting a nested Map inside an already-observed root map surfaces
+/// `ContainerCreated(Map)` at the new map's own path
+/// (`["outer", "inner"]`).
+#[test]
+fn nested_map_plant_surfaces_container_created() {
+    let p = YrsProvider::new();
+    let mut d = open(&p, "docs/x");
+    // Install an observer on the parent BEFORE the plant. Without
+    // this, the walker's insert of `inner` into `outer` fires no
+    // event (no observer covers `outer` yet).
+    {
+        let _ = d.open_map(vec!["outer".into()]).unwrap();
+    }
+    let _ = d.take_pending_changes();
+    {
+        let _ = d.open_map(vec!["outer".into(), "inner".into()]).unwrap();
+    }
+    let events = d.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["outer", "inner"],
+        &ChangeKind::ContainerCreated(ContainerKind::Map),
+    );
+    // Regression guard: no MapSet('inner') at ['outer'] — that would
+    // be the pre-ContainerCreated shape treating a container plant as
+    // a scalar set.
+    let stray = events.iter().any(|e| {
+        e.path == vec!["outer".to_string()]
+            && matches!(&e.kind, ChangeKind::MapSet(k) if k == "inner")
+    });
+    assert!(
+        !stray,
+        "unexpected MapSet('inner') at ['outer'] in {events:?}"
+    );
+}
+
+/// Planting a nested Array surfaces `ContainerCreated(Array)`.
+#[test]
+fn nested_array_plant_surfaces_container_created() {
+    let p = YrsProvider::new();
+    let mut d = open(&p, "docs/x");
+    {
+        let _ = d.open_map(vec!["outer".into()]).unwrap();
+    }
+    let _ = d.take_pending_changes();
+    {
+        let _ = d.open_array(vec!["outer".into(), "items".into()]).unwrap();
+    }
+    let events = d.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["outer", "items"],
+        &ChangeKind::ContainerCreated(ContainerKind::Array),
+    );
+}
+
+/// Planting a nested Text surfaces `ContainerCreated(Text)`.
+#[test]
+fn nested_text_plant_surfaces_container_created() {
+    let p = YrsProvider::new();
+    let mut d = open(&p, "docs/x");
+    {
+        let _ = d.open_map(vec!["outer".into()]).unwrap();
+    }
+    let _ = d.take_pending_changes();
+    {
+        let _ = d.open_text(vec!["outer".into(), "body".into()]).unwrap();
+    }
+    let events = d.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["outer", "body"],
+        &ChangeKind::ContainerCreated(ContainerKind::Text),
+    );
+}
+
+/// A container planted three levels deep surfaces at its own
+/// (immediate-parent + slot) path, not at any shorter prefix.
+/// Each ancestor is opened in sequence so its observer is in place
+/// before its child is planted — that's the fine-grained observer
+/// contract documented in the `events` module.
+#[test]
+fn deeply_nested_plant_surfaces_at_immediate_parent() {
+    let p = YrsProvider::new();
+    let mut d = open(&p, "docs/x");
+    {
+        let _ = d.open_map(vec!["a".into()]).unwrap();
+        let _ = d.open_map(vec!["a".into(), "b".into()]).unwrap();
+        let _ = d
+            .open_map(vec!["a".into(), "b".into(), "c".into()])
+            .unwrap();
+    }
+    let _ = d.take_pending_changes();
+    {
+        let _ = d
+            .open_map(vec!["a".into(), "b".into(), "c".into(), "d".into()])
+            .unwrap();
+    }
+    let events = d.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["a", "b", "c", "d"],
+        &ChangeKind::ContainerCreated(ContainerKind::Map),
+    );
+    // Regression guard: no leak to bare ["d"] or to ["a"] alone.
+    let stray_short = events.iter().any(|e| {
+        matches!(&e.kind, ChangeKind::ContainerCreated(_)) && e.path == vec!["d".to_string()]
+    });
+    assert!(!stray_short, "plant leaked to bare ['d'] in {events:?}");
+    let stray_root = events.iter().any(|e| {
+        matches!(&e.kind, ChangeKind::ContainerCreated(_))
+            && (e.path.is_empty() || e.path == vec!["a".to_string()])
+    });
+    assert!(
+        !stray_root,
+        "plant leaked to doc root / ['a'] in {events:?}"
+    );
+}
+
+/// Cross-peer sync: A plants a nested container, B applies A's
+/// delta, and B's `take_pending_changes` includes the same
+/// `ContainerCreated` event. B must have opened `outer` before the
+/// delta arrives — otherwise no observer covers the parent and the
+/// plant of `inner` into `outer` surfaces silently (documented
+/// fine-grained observer contract; parallels the other per-flavour
+/// cross-peer tests).
+#[test]
+fn apply_delta_surfaces_container_created_on_receiver() {
+    let pa = YrsProvider::new();
+    let pb = YrsProvider::new();
+    let mut a = open(&pa, "docs/x");
+    let mut b = open(&pb, "docs/x");
+
+    // Install the parent observer on B before the delta arrives.
+    {
+        let _ = b.open_map(vec!["outer".into()]).unwrap();
+    }
+    // A plants the nested container.
+    {
+        let _ = a.open_map(vec!["outer".into()]).unwrap();
+        let _ = a.open_map(vec!["outer".into(), "inner".into()]).unwrap();
+    }
+    let _ = a.take_pending_changes();
+    let _ = b.take_pending_changes();
+
+    let delta = a.export_state();
+    b.apply_delta(&delta).unwrap();
+
+    let events = b.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["outer", "inner"],
+        &ChangeKind::ContainerCreated(ContainerKind::Map),
     );
 }
 
