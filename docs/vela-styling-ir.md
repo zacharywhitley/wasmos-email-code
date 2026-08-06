@@ -516,35 +516,22 @@ docs/
 5. **Terminal backend before native backend.** Terminal is a good pressure test — if the abstraction survives ANSI + Unicode box-drawing, native toolkits are easy. If it doesn't survive terminal, the abstraction is CSS-in-disguise.
 6. **No screenshot pixel-diffs in adapter tests.** Adapter conformance is "the theme's tokens reach every part," not "the pixels match." Adapters wrap third-party components — those components' rendering is not Vela's contract.
 
-## Appendix: role catalog (first-pass draft)
+## Appendix: role catalog
 
-The full catalog lives at `docs/styling-ir/roles.md` (to be created in Phase 0). This is the seed set for review:
+The seed catalog lives at [`docs/styling-ir/roles.md`](./styling-ir/roles.md). Adopted formally by [D-011](./decisions.md#d-011--formal-adoption-of-the-vela-styling-ir); Phase 0 shipped it as 39 roles across 8 categories (surface, text/content, actions, status, borders, focus, selection, interactive scrim). Every row carries `id`, `intent` (≤10 words), `owner`, `reference-light-value`, and `contrast-target-role`.
 
-### Surface
-`surface.application` `surface.panel` `surface.panel-alt` `surface.overlay` `surface.raised` `surface.sunken` `surface.inverse`
+Category coverage in the seed:
 
-### Text / content
-`text.primary` `text.secondary` `text.tertiary` `text.disabled` `text.inverse` `text.on-accent` `text.on-destructive`
+- **Surface** — `surface.application`, `surface.panel`, `surface.panel-alt`, `surface.overlay`, `surface.raised`, `surface.sunken`, `surface.inverse`
+- **Text / content** — `text.primary`, `text.secondary`, `text.tertiary`, `text.disabled`, `text.inverse`, `text.on-accent`, `text.on-destructive`
+- **Actions** — `action.primary`, `action.secondary`, `action.quiet`, `action.destructive`, `action.link`, `action.toggle`
+- **Status** — `status.info`, `status.success`, `status.warning`, `status.error`, `status.neutral`
+- **Borders** — `border.subtle`, `border.default`, `border.strong`, `border.focus`, `border.error`
+- **Focus** — `focus.default`, `focus.strong`, `focus.inset`
+- **Selection** — `selection.background`, `selection.text`, `selection.text-secondary`
+- **Interactive scrim** — `scrim.overlay`, `scrim.modal`, `scrim.tooltip`
 
-### Actions
-`action.primary` `action.secondary` `action.quiet` `action.destructive` `action.link` `action.toggle`
-
-### Status
-`status.info` `status.success` `status.warning` `status.error` `status.neutral`
-
-### Borders
-`border.subtle` `border.default` `border.strong` `border.focus` `border.error`
-
-### Focus
-`focus.default` `focus.strong` `focus.inset`
-
-### Selection
-`selection.background` `selection.text` `selection.text-secondary`
-
-### Interactive scrim
-`scrim.overlay` `scrim.modal` `scrim.tooltip`
-
-Every role must have: an id, a one-sentence intent, an owner (person or team responsible for its stability), an example theme value under the reference light theme, and a contrast-target-vs (which role it's expected to sit against).
+The roles-doc is the single source of truth. Adding a role is a docs-PR against that file; the process, required fields, and review criteria are documented in its "How to add a role" section.
 
 ---
 
