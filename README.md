@@ -79,6 +79,7 @@ wasmos-crdt/
 │   ├── wasmos-crdt-yrs-provider/           # Yjs (yrs) backend  (doc + map + array + text + counter + set + awareness)
 │   ├── wasmos-crdt-automerge-provider/     # Automerge backend  (doc + map + array + text + counter)
 │   ├── wasmos-crdt-crdts-provider/         # rust-crdt primitives (doc + counter + set)
+│   ├── wasmos-crdt-host/                   # wasmtime host bindings — wires CrdtRegistry into a Linker<HostCrdt>
 │   └── wasmos-crdt-bench/                  # criterion benchmarks across every backend
 └── docs/
     └── design/
@@ -89,10 +90,19 @@ The `shared_config` worked example lives at
 `crates/wasmos-crdt-registry/examples/shared_config.rs`; there is no
 top-level `examples/` directory yet.
 
+## Host embedder
+
+Runtime embedders wire the capability into a wasmtime component via
+[`wasmos-crdt-host`](crates/wasmos-crdt-host/README.md): construct
+a `HostCrdt`, call `add_to_linker` once against a
+`Linker<HostCrdt>`, and every guest `wasmos:crdt/doc + map-ops +
+array-ops + text-ops + counter-ops + set-ops` call dispatches to
+the registered provider.
+
 ## Development
 
 The workspace is standard cargo — `cargo test --workspace` runs all
-187 tests, `cargo fmt --all --check` enforces the format, `cargo
+217 tests, `cargo fmt --all --check` enforces the format, `cargo
 clippy --workspace --all-targets -- -D warnings` matches the CI
 gate. `Makefile` wraps the common combinations (`make test`,
 `make lint`, `make fmt`, `make example`).

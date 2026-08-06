@@ -1,0 +1,24 @@
+[package]
+name = "wasmos-crdt-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "wasmtime host-side WIT bindings for the wasmos-crdt capability. Wires a CrdtRegistry into a wasmtime Linker so components importing wasmos:crdt/doc + typed sub-interfaces get their calls dispatched to the registered provider."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-crdt-types = { path = "../wasmos-crdt-types" }
+wasmos-crdt-provider = { path = "../wasmos-crdt-provider" }
+wasmos-crdt-registry = { path = "../wasmos-crdt-registry" }
+wasmtime = { version = "47", default-features = false, features = ["component-model", "runtime", "cranelift", "std"] }
+
+[dev-dependencies]
+semver = { workspace = true }
+wasmos-crdt-loro-provider = { path = "../wasmos-crdt-loro-provider" }
+
+[lints]
+workspace = true
