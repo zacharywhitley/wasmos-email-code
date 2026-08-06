@@ -268,4 +268,84 @@ export const MATERIAL_MAP: Record<string, PartMap> = {
       // AND the corresponding role.
     },
   },
+
+  // vela-chip → four Material chip tags per intended affordance:
+  //
+  //   neutral / info / success / warning → md-assist-chip
+  //     Assist is the general-purpose "labelled affordance" flavour;
+  //     it's the closest Material peer for a Vela chip that is not
+  //     specifically a filter, input, or suggestion.
+  //   error                              → md-assist-chip
+  //     Same tag; the error variant retint lands via the
+  //     .vela-material-chip-error scoped block in the alias file
+  //     (parallels the destructive button's .vela-material-destructive
+  //     block).
+  //
+  // Beyond that per-variant routing, the Vela primitive maps
+  // conceptually onto three Material chip tags depending on the
+  // affordance the consumer needs:
+  //
+  //   md-assist-chip      — the default, general-purpose chip.
+  //                         Non-selectable, non-removable.
+  //   md-filter-chip      — for filter-toggle chips (selected boolean).
+  //                         Vela's chip has no selected state today;
+  //                         a consumer that wires their own selection
+  //                         handling still gets a filter chip themed
+  //                         through the aliases.
+  //   md-input-chip       — for removable chips (has a trailing X).
+  //                         Vela's `removable` chip lines up here.
+  //   md-suggestion-chip  — for suggestion pills (interactive but
+  //                         non-selection). Themed through aliases;
+  //                         Vela has no `suggestion` intent knob so
+  //                         no per-variant routing.
+  //
+  // A single Vela variant maps to ONE tag per row (Material's tag IS
+  // the variant); the mapping table's `tagPerVariant` therefore all
+  // resolve to md-assist-chip. Consumers who want the removable
+  // affordance render <md-input-chip> directly and pick up the
+  // adapter's alias block; the token aliases below cover assist +
+  // input variants explicitly so both are theme-swept.
+  //
+  // Every md-*-chip exposes only `focus-ring` (via <md-focus-ring
+  // part="focus-ring">) — same Tier-2 posture as md-*-button.
+  // Container colour, label colour, outline colour all reach
+  // through the `--md-<variant>-chip-*` custom-property tokens the
+  // alias block redirects at the Vela chip tokens.
+  //
+  // TODO: `remove-button` — vela-chip's remove-button part has no
+  // md-input-chip part peer (Material's remove affordance is
+  // internal and reached through --md-input-chip-trailing-icon-color).
+  // The alias block covers colour; the part itself is not reachable
+  // via ::part(). Same Tier-2 posture as md-*-button parts.
+  // TODO: `icon` — Vela's chip has an optional icon slot; Material
+  // chips slot a leading-icon (colour via
+  // --md-<variant>-chip-leading-icon-color). No part peer; alias
+  // covers colour.
+  "vela-chip": {
+    tagName: "md-assist-chip",
+    tagPerVariant: {
+      neutral: "md-assist-chip",
+      info: "md-assist-chip",
+      success: "md-assist-chip",
+      warning: "md-assist-chip",
+      // Error falls back to md-assist-chip; the retint lands via
+      // the .vela-material-chip-error scoped block in the alias
+      // block. Parallels the destructive-button posture.
+      error: "md-assist-chip",
+    },
+    parts: {
+      // Empty — same as vela-button. Chip atoms reach through the
+      // token-alias block; the CSS backend still emits a host block
+      // per target tag thanks to the seeder pass.
+    },
+    partsUnreachable: {
+      root: "no part on md-*-chip; use --md-<variant>-chip-container-color / --md-<variant>-chip-outline-color",
+      label:
+        "no part on md-*-chip; use --md-<variant>-chip-label-text-color",
+      icon:
+        "no part on md-*-chip; leading icon reaches through --md-<variant>-chip-leading-icon-color",
+      "remove-button":
+        "no part on md-input-chip for the trailing remove affordance; use --md-input-chip-trailing-icon-color (bound to chip.text via the alias block)",
+    },
+  },
 };

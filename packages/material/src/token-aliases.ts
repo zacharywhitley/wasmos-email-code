@@ -224,6 +224,75 @@ export const MATERIAL_TOKEN_ALIASES = `
   --md-checkbox-selected-hover-container-color: var(--vela-color-accent-hover);
   --md-checkbox-container-shape: var(--vela-radius-control);
   --md-checkbox-focus-outline-color: var(--vela-color-focus-strong);
+
+  /* md-assist-chip / md-filter-chip / md-input-chip /
+     md-suggestion-chip — Material's chip family. Container colour
+     stays transparent by default in Material (outlined look);
+     Vela's neutral chip fills. We bind container-color to the Vela
+     chip surface AND leave outline-color pointing at the chip
+     border so the outlined + filled look reads sibling-similar.
+     Label + leading-icon colour bind to the Vela chip text token.
+     Consumers who want the pill shape override
+     --md-<variant>-chip-container-shape to a large value; Vela's
+     chip primitive itself uses a 999px radius. */
+  --md-assist-chip-container-color: var(--vela-color-chip-background);
+  --md-assist-chip-outline-color: var(--vela-color-chip-border);
+  --md-assist-chip-label-text-color: var(--vela-color-chip-text);
+  --md-assist-chip-leading-icon-color: var(--vela-color-chip-text);
+  --md-assist-chip-focus-label-text-color: var(--vela-color-chip-text);
+  --md-assist-chip-focus-outline-color: var(--vela-color-focus-strong);
+
+  --md-filter-chip-container-color: var(--vela-color-chip-background);
+  --md-filter-chip-outline-color: var(--vela-color-chip-border);
+  --md-filter-chip-label-text-color: var(--vela-color-chip-text);
+  --md-filter-chip-leading-icon-color: var(--vela-color-chip-text);
+  --md-filter-chip-selected-container-color: var(--vela-color-accent);
+  --md-filter-chip-selected-label-text-color: var(--vela-color-on-accent);
+  --md-filter-chip-selected-leading-icon-color: var(--vela-color-on-accent);
+
+  --md-input-chip-container-color: var(--vela-color-chip-background);
+  --md-input-chip-outline-color: var(--vela-color-chip-border);
+  --md-input-chip-label-text-color: var(--vela-color-chip-text);
+  --md-input-chip-leading-icon-color: var(--vela-color-chip-text);
+  --md-input-chip-trailing-icon-color: var(--vela-color-chip-text);
+  --md-input-chip-selected-container-color: var(--vela-color-accent);
+  --md-input-chip-selected-label-text-color: var(--vela-color-on-accent);
+
+  --md-suggestion-chip-container-color: var(--vela-color-chip-background);
+  --md-suggestion-chip-outline-color: var(--vela-color-chip-border);
+  --md-suggestion-chip-label-text-color: var(--vela-color-chip-text);
+  --md-suggestion-chip-leading-icon-color: var(--vela-color-chip-text);
+}
+
+/* Error-variant chip scope — Vela's <vela-chip variant="error"> maps
+   to md-assist-chip per the mapping table; because Material has no
+   dedicated error chip tag, the retint is scoped by the consumer
+   applying class="vela-material-chip-error" to a <md-assist-chip> (or
+   any other chip tag) for the destructive-ramp variant. Parallels
+   the .vela-material-destructive posture on md-filled-button. */
+.vela-material-chip-error md-assist-chip,
+md-assist-chip.vela-material-chip-error,
+.vela-material-chip-error md-input-chip,
+md-input-chip.vela-material-chip-error,
+.vela-material-chip-error md-filter-chip,
+md-filter-chip.vela-material-chip-error,
+.vela-material-chip-error md-suggestion-chip,
+md-suggestion-chip.vela-material-chip-error {
+  --md-assist-chip-container-color: var(--vela-color-destructive);
+  --md-assist-chip-label-text-color: var(--vela-color-on-destructive);
+  --md-assist-chip-leading-icon-color: var(--vela-color-on-destructive);
+  --md-assist-chip-outline-color: var(--vela-color-destructive);
+  --md-input-chip-container-color: var(--vela-color-destructive);
+  --md-input-chip-label-text-color: var(--vela-color-on-destructive);
+  --md-input-chip-leading-icon-color: var(--vela-color-on-destructive);
+  --md-input-chip-trailing-icon-color: var(--vela-color-on-destructive);
+  --md-input-chip-outline-color: var(--vela-color-destructive);
+  --md-filter-chip-container-color: var(--vela-color-destructive);
+  --md-filter-chip-label-text-color: var(--vela-color-on-destructive);
+  --md-filter-chip-outline-color: var(--vela-color-destructive);
+  --md-suggestion-chip-container-color: var(--vela-color-destructive);
+  --md-suggestion-chip-label-text-color: var(--vela-color-on-destructive);
+  --md-suggestion-chip-outline-color: var(--vela-color-destructive);
 }
 
 /* Destructive variant scope — Vela's <vela-button variant="destructive">
