@@ -1,33 +1,55 @@
-// Phase 1 Styling IR acceptance spec — form-workspace visual assertion.
+// Phase 1 Styling IR acceptance spec — form-workspace pixel diff.
 //
 // The migration replaces the host <button> elements with
 // <vela-button variant="primary|secondary|destructive">, backed by
-// @vela/components-core + @vela/theme-light (via @wasmos/styling).
+// @vela/components-core + @vela/theme-light|dark (via @wasmos/styling).
 //
-// This file has TWO jobs:
+// This spec asserts on real pixel-diff baselines committed under
+// `tests/browser/screenshots/`. Each screenshot targets the button
+// row (the three vela-button variants) rather than the full page —
+// the surrounding form frame is behavioural chrome the other
+// form-workspace specs already cover, and cropping to the button row
+// keeps the antialiasing surface small.
 //
-//   1. Verify the visual output the IR resolves to for each button
-//      variant matches the paper-compile expectations under the light
-//      theme (computed CSS custom-property values on the host + the
-//      internal ::part(root) button's computed background / color).
+// TWO baselines are committed:
 //
-//   2. Serve as the pixel-diff fallback: rather than a full-page
-//      screenshot compare against a committed golden (which would
-//      require Playwright's snapshot infrastructure the tree does not
-//      have wired), we assert on a small set of bounding-box +
-//      computed-style checks per button. If a future PR breaks the
-//      IR resolution or the theme's token values, these assertions
-//      break.
+//   * `form-workspace-buttons-light.png`  — page loads under the
+//     light theme (form-workspace's boot default). Verifies the IR
+//     compile output for the primary / secondary / destructive
+//     variants resolves to the exact colour surfaces the paper
+//     compile calls for.
 //
-// Non-goals: pixel-perfect chrome (font antialiasing, kerning,
-// sub-pixel padding) — those are OS-dependent and would flake in CI.
+//   * `form-workspace-buttons-dark.png`   — after `setTheme('dark')`
+//     via the theme-select control. Verifies the runtime theme swap
+//     produces the expected dark-theme surfaces on the same DOM
+//     nodes (the theme-swap spec already asserts on element identity
+//     / state survival; this is the visual half of that guarantee).
+//
+// Regenerating baselines:
+//
+//   pnpm exec playwright test --update-snapshots \
+//     form-workspace-styling.spec.ts
+//
+// CI note: the baselines committed here are captured on the local
+// developer host (macOS Chromium 141). Chromium on CI Linux paints
+// text with a different font-rasteriser (freetype vs. CoreText), so
+// the byte-level pixels of the button label glyphs will differ.
+// `toHaveScreenshot`'s `threshold: 0.2` + `maxDiffPixels: 200`
+// (playwright.config.ts) absorbs sub-pixel antialiasing wobble on
+// the small ~180x36 button crop. If CI still fails the compare on
+// text-glyph noise, the follow-up is to (a) commit a second baseline
+// per platform via `{-linux,-darwin}` suffixes in the snapshot name,
+// or (b) mask the label text with a `.mask` locator on the assertion
+// and keep only the coloured surface + border in the diff. Do NOT
+// silently raise the threshold above ~0.25 — that would let a
+// genuine token regression pass.
 
 import { expect, test } from "@playwright/test";
 
 const URL = "http://127.0.0.1:5192/";
 
-test.describe("form-workspace — Styling IR visual assertion", () => {
-  test("vela-button variants resolve against the light theme", async ({
+test.describe("form-workspace — Styling IR pixel-diff", () => {
+  test("vela-button variants match committed baselines (light + dark)", async ({
     page,
   }) => {
     await page.goto(URL);
@@ -41,60 +63,62 @@ test.describe("form-workspace — Styling IR visual assertion", () => {
     const restore = page.getByTestId("btn-restore");
     const clearStorage = page.getByTestId("btn-clear-storage");
 
-    // All three are <vela-button> now.
+    // Structural preconditions — every button is a <vela-button>
+    // with the variant the paper compile expects. These are cheap
+    // and give a fast, clear failure if the migration ever
+    // regresses to plain <button> elements before the pixel-diff
+    // has a chance to notice.
     for (const btn of [freeze, restore, clearStorage]) {
       const tagName = await btn.evaluate((el) => el.tagName);
       expect(tagName.toLowerCase()).toBe("vela-button");
     }
-
-    // Variants are set correctly on the hosts.
     await expect(freeze).toHaveAttribute("variant", "primary");
     await expect(restore).toHaveAttribute("variant", "secondary");
     await expect(clearStorage).toHaveAttribute("variant", "destructive");
 
-    // Custom properties reach the host from the light theme.
-    const primaryAccent = await freeze.evaluate((el) =>
-      window
-        .getComputedStyle(el)
-        .getPropertyValue("--vela-color-accent")
-        .trim(),
-    );
-    expect(primaryAccent).toBe("#2563eb");
-
-    const destructive = await clearStorage.evaluate((el) =>
-      window
-        .getComputedStyle(el)
-        .getPropertyValue("--vela-color-destructive")
-        .trim(),
-    );
-    expect(destructive).toBe("#dc2626");
-
-    // ::part(root) resolves to the accent surface + white text on
-    // the primary button.
-    const primaryRootBg = await freeze.evaluate((el) => {
-      const root = el.shadowRoot?.querySelector('[part="root"]');
-      if (!root) return null;
-      return window.getComputedStyle(root as HTMLElement).backgroundColor;
+    // Give hover/focus state a stable value before the compare so
+    // an :hover from cursor position (or an :focus-visible from
+    // the last programmatic focus) doesn't flip the surface.
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur();
     });
-    // rgb(37, 99, 235) is #2563eb.
-    expect(primaryRootBg).toBe("rgb(37, 99, 235)");
 
-    const primaryRootColor = await freeze.evaluate((el) => {
-      const root = el.shadowRoot?.querySelector('[part="root"]');
-      if (!root) return null;
-      return window.getComputedStyle(root as HTMLElement).color;
-    });
-    expect(primaryRootColor).toBe("rgb(255, 255, 255)");
+    // Wait for the transition budget the CSS backend emits
+    // (transition: background 120ms) so nothing is mid-tween.
+    await page.waitForTimeout(200);
 
-    // Bounding box sanity — the button should have non-zero
-    // dimensions (unstyled inline vs. styled block sanity check).
+    // Bounding-box sanity — the button surface must exist before
+    // we screenshot the row that contains it.
     const box = await freeze.boundingBox();
     expect(box).not.toBeNull();
     expect(box!.width).toBeGreaterThan(50);
     expect(box!.height).toBeGreaterThan(20);
 
-    // No console errors on the styling path.
-    // (The freeze/restore golden spec asserts on hostcall noise
-    // separately; we're only screening for styling-related throws.)
+    // The three buttons live inside a shared row (.controls in
+    // examples/form-workspace/index.html); snapshot that parent
+    // element so the diff surface is the button strip only (not
+    // the whole form frame).
+    const buttonRow = page.locator(".controls");
+    await expect(buttonRow).toHaveScreenshot(
+      "form-workspace-buttons-light.png",
+    );
+
+    // Swap to the dark theme via the picker the theme-swap spec
+    // already covers. This exercises the setTheme path end-to-end
+    // — a Phase-1 invariant is that the swap is a host-level
+    // custom-property rewrite, so the same DOM nodes we just
+    // screenshot must repaint under new tokens.
+    const themeSelect = page.getByTestId("theme-select");
+    await themeSelect.selectOption("dark");
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur();
+    });
+    await page.waitForTimeout(300);
+
+    await expect(buttonRow).toHaveScreenshot(
+      "form-workspace-buttons-dark.png",
+    );
   });
 });
