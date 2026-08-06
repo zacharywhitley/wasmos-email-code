@@ -58,6 +58,12 @@ export const lightTheme: Theme = {
     "color.focus-strong": "#1e3a8a",
     "color.focus-default": "#2563eb",
 
+    // Scrim (Phase 2 — used by <vela-dialog> backdrop). Values
+    // mirror the seed catalog's scrim.* rows.
+    "color.scrim-overlay": "rgba(17, 24, 39, 0.32)",
+    "color.scrim-modal": "rgba(17, 24, 39, 0.56)",
+    "color.scrim-tooltip": "rgba(17, 24, 39, 0.16)",
+
     // Shape
     "radius.control": "6px",
     "radius.container": "12px",

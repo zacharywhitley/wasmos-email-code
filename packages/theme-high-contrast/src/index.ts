@@ -46,6 +46,12 @@ export const highContrastTheme: Theme = {
     "color.focus-strong": "#ff0000",
     "color.focus-default": "#ff0000",
 
+    // Scrim — full black in high-contrast mode so the modal
+    // surface is unambiguous against the backdrop.
+    "color.scrim-overlay": "rgba(0, 0, 0, 0.85)",
+    "color.scrim-modal": "rgba(0, 0, 0, 0.92)",
+    "color.scrim-tooltip": "rgba(0, 0, 0, 0.7)",
+
     // Shape / spacing / typography
     "radius.control": "6px",
     "radius.container": "12px",
