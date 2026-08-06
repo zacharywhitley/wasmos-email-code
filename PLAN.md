@@ -744,6 +744,39 @@ will need to project `passkey-server`'s `Principal` shape onto
 + opt-in `claims`) so the passkey adapter is the natural place for
 that mapping.
 
+**PR 3 checkpoint (2026-08-06): `@vela/identity-local` shipped.** The
+first of the four first-party identity providers landed and green
+(`cargo test -p identity-local` — 20 tests; `pnpm -F @vela/identity-local
+test` — 15 tests). Pieces:
+
+- `crates/identity-local/` — Rust crate. `LocalIdentityStore` trait
+  (`create_user` / `verify` / `get` / `list`) + `InMemoryStore`
+  reference impl; argon2id password hashing via the `argon2` crate at
+  defaults; axum routes (`install_local`): `POST /identity/local/register`
+  (dev-only, guarded by `LocalConfig::dev_mode`), `POST /identity/local/login`
+  (mints a session via `SessionLayer::mint_session`), `POST
+  /identity/local/logout` (revokes server-side + expires the cookie
+  client-side), `GET /identity/local/current` (rehydrates the browser
+  cache); `dev_login(store, layer, name)` short-circuit the CLI's
+  `vela dev --as <name>` calls.
+- `packages/identity-local/` — `@vela/identity-local` JS package.
+  Implements the `@wasmos/auth` `IdentityProvider` contract. Talks
+  JSON to the mounted Rust routes; injectable `fetch` so tests drive
+  the provider without a network round trip; maps HTTP statuses onto
+  the `AuthError` discriminated-union variants (401 →
+  `invalid-credentials`, fetch throw → `provider-unavailable`, 204 on
+  `refresh` → `not-authenticated`). `passwordRequest(username, password)`
+  convenience builder for the opaque WIT `AuthRequest.payload` shape.
+
+Design calls resolved during PR 3: (a) `SessionLayer::mint_session`
+from PR 2 was the right entry point for the login handler — no
+extension to `wasmos-auth` was required. (b) Login collapses
+`UnknownUser` + `WrongPassword` at the wire boundary to a single 401
+so response content doesn't leak which of the two failed; the store
+trait still distinguishes them so admin / audit paths can branch. (c)
+`dev_login` is a free function that does NOT re-check `dev_mode` — the
+gating is the caller's responsibility (route wiring, CLI harness).
+
 **D. Declarative policy grammar — reserved D-017 slot.**
 
 Direction confirmed 2026-08-06: **custom DSL that compiles to
