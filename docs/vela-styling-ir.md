@@ -472,9 +472,9 @@ Phase 0 — **Scope & spec** (done, 2026-08-05). This doc. Role catalog draft. T
 
 Phase 1 — **MVP** (done, 2026-08-05). IR grammar + parser (Rust, `crates/wasmos-styling-ir/`); compiler + validation with WCAG-conformant contrast checks; runtime (`packages/@wasmos/styling/`) loads a theme and applies it via the CSS backend (`packages/@wasmos/styling-css/`); three reference themes shipped (`@vela/theme-light`, `@vela/theme-dark`, `@vela/theme-high-contrast`); working `<vela-button>` component (`packages/@vela/components-core/`) with primary / secondary / quiet / destructive variants + disabled + loading states. First consumer: `examples/form-workspace` migrated end-to-end (`refactor(form-workspace): migrate to <vela-button>`). Acceptance: Playwright pixel-diff assertion passes against committed baselines (`tests/browser/form-workspace-styling.spec.ts` — light + dark theme baselines under `tests/browser/screenshots/`); runtime theme swap survives a form field's value (no unmount) and rewrites host custom-property block only.
 
-Phase 2 — **Component set**. `<vela-dialog>`, `<vela-input>`, `<vela-select>`, `<vela-checkbox>`, `<vela-table>` (leaning on the existing `wasmos-datatable-component`). Ship `@vela/shoelace` adapter as the first proof that third-party libraries can plug in. **Adapter shipped 2026-08-05** (see [Phase 2 delivery notes](#phase-2-delivery-notes) below); the additional component set remains outstanding.
+Phase 2 — **Component set + third-party adapters** (adapters shipped 2026-08-05 / 2026-08-06; first-party component set still outstanding). `<vela-dialog>`, `<vela-input>`, `<vela-select>`, `<vela-checkbox>`, `<vela-table>` (leaning on the existing `wasmos-datatable-component`) remain to land. Third-party adapters landed first: `@vela/shoelace` and `@vela/material` are both live under `packages/shoelace/` and `packages/material/` respectively — see [Phase 2 delivery notes](#phase-2-delivery-notes) below.
 
-Phase 3 — **SSR + hydrate integration**. IR compiler emits an SSR-safe CSS bundle; hydrate path preserves `data-vela-state` attributes without reflow. Deterministic output verified via snapshot tests. Integrates with D-008's `ResumeDescriptor`.
+Phase 3 — **SSR + hydrate integration** (scope defined; not shipped). IR compiler emits an SSR-safe CSS bundle; hydrate path preserves `data-vela-state` attributes without reflow. Deterministic output verified via snapshot tests. Integrates with D-008's `ResumeDescriptor`. Component-adoption criteria, adapter-tier graduation triggers, and next-consumer scoping for this phase are written up in [PLAN.md §14.3](../PLAN.md#143-styling-ir-phase-3-scope) — Phase 3 lands against those bars.
 
 Phase 4 — **Alternative backends**. Terminal (ANSI) as the first non-web target — proves the abstraction is real. Native toolkit (GTK first, macOS AppKit second) once terminal is validated.
 
@@ -482,7 +482,7 @@ Phase 5 — **Analysis + tooling**. Contrast validation. Unused-role detection. 
 
 ## First consumer
 
-Migrate `examples/form-workspace` (port 5192) as the Phase 1 acceptance test.
+**Phase 1 (shipped 2026-08-05):** `examples/form-workspace` (port 5192) migrated as the acceptance test.
 
 Before: hand-rolled classes and inline styles in `examples/form-workspace/index.html`; every field's shape/spacing is a magic number.
 
@@ -496,6 +496,8 @@ await setTheme("dark");   // fetches or picks the dark bundle; re-resolves
 ```
 
 The pixel snapshot changes; no components remount; no state loss.
+
+**Phase 3 next consumer (scope defined; not yet chosen):** Phase 3 needs a harder, product-shaped consumer to pressure-test the SSR emitter — the criteria for picking one (product-shaped, ≥2 `components-core` widgets in combination, SSR round-trip, dark-mode first-load without a re-render round-trip) are written up in [PLAN.md §14.3](../PLAN.md#143-styling-ir-phase-3-scope). Candidates that fit the bar: `task-list-styled`, `continuity-browser-styled`. The consumer choice itself is a Phase 3 landing concern, not this doc's.
 
 ## Testing strategy
 

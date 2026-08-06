@@ -508,3 +508,142 @@ Not in scope for this entry: FeatureCreature-driven capability rebinding
 (Phase 4/5) and FortuneCookie signing (Phase 4 continuation-descriptor
 security). Those get their own entries when their preconditions land.
 
+### 14.3 Styling IR Phase-3 scope
+
+Phase 1 of the Styling IR shipped `<vela-button>` + three reference
+themes + the CSS backend and migrated `examples/form-workspace` as the
+acceptance test ([design doc §Phase 1 delivery notes](./docs/vela-styling-ir.md#phase-1-delivery-notes)).
+Phase 2 shipped the Shoelace and Material adapters as the first two
+third-party proofs ([design doc §Phase 2 delivery notes](./docs/vela-styling-ir.md#phase-2-delivery-notes));
+the first-party `<vela-*>` component set is still outstanding.
+
+Phase 3 in the [design doc](./docs/vela-styling-ir.md#delivery-phases)
+scopes to SSR + hydrate integration. That work lands under the D-008
+`ResumeDescriptor` shape — no changes to the design doc needed there.
+What Phase 3 needs *first*, before either of the two remaining component
+sets or the SSR emitter is worth building, is a written bar for three
+recurring judgement calls that today are ad hoc:
+
+**A. Component adoption criteria — when does a new component join
+`@vela/components-core`?**
+
+`@vela/components-core` is first-party; every component in it commits
+Vela to shipping, versioning, and A11y-supporting that component
+indefinitely. The bar is deliberately steep — third-party consumers
+that need a bespoke widget compose it themselves against the same IR.
+A component qualifies for `components-core` iff:
+
+1. **Covers a general-purpose Vela pattern** — `button`, `dialog`,
+   `input`, `select`, `checkbox`, `table` (the Phase 2 target set) all
+   qualify because every non-trivial app uses them. A domain-specific
+   widget (`user-picker`, `form-workspace-toolbar`) does not qualify —
+   it lives in its consumer's package.
+2. **Parts map onto ≥3 seed roles** — the component's anatomy exercises
+   the IR meaningfully. A wrapper with one part and one role is not
+   pulling its weight; a compose-out-of-existing-components approach
+   is better.
+3. **Ships with a Playwright spec under `tests/browser/`** — light +
+   dark theme baselines committed under `tests/browser/screenshots/`,
+   matching the existing `form-workspace-styling.spec.ts` shape.
+4. **Ships with a Vitest unit suite** — for the component's imperative
+   surface (open/close, focus-trap, keyboard navigation). Playwright
+   proves rendering; Vitest proves behaviour.
+5. **A11y basics land in the initial PR** — keyboard reachability,
+   focus-ring visible in `high-contrast`, role/name/state exposed to
+   the a11y tree. Retrofitting a11y is a smell; the review bar is
+   "shipped with these" not "shipped and iterating".
+
+A component that fails any bar becomes a candidate for a consumer-owned
+package under `packages/@<consumer>/…`. That path is normal, not a
+demotion — `components-core` is not the only place components live.
+
+**B. Adapter tier graduation — when does a Tier-3 shim promote, or a
+Tier-1 clean fit demote?**
+
+[D-007](./docs/decisions.md#d-007) sorts framework adapters into three
+tiers based on how the framework's reactive primitive and DOM-ownership
+model map onto `Projection<T>` + `DomPatcher`. The tiers are a
+*classification* — D-007 doesn't say what triggers a re-evaluation.
+Phase 3 documents the graduation triggers:
+
+*Promotion triggers.* A tier is re-audited when the framework ships a
+change that flips one of D-007's two audit answers:
+
+- Tier 3 → Tier 1: the framework introduces a compatible reactive
+  primitive that maps onto `Projection<T>` without adapter-side
+  pumping (e.g. HTMX adopting a signal-shaped primitive would
+  qualify; a new adapter package sitting next to `packages/htmx/`
+  ships as Tier 1 and the shim adapter's README calls out the
+  supersession).
+- Tier 2 → Tier 1 (if we ever had a Tier 2, which today we don't):
+  the framework grows a mount-region opt-out that cedes the mount
+  subtree to `DomPatcher`. Both audit answers now flip; the previously
+  "not shipped" framework becomes a clean-fit adapter candidate.
+- Tier 3 → Tier 2 is not a real promotion: gaining a reactive primitive
+  without ceding the mount subtree lands the adapter in "not shipped"
+  territory, not a higher tier.
+
+Same shape for styling adapters (per D-011's re-use of D-007's
+vocabulary): Tier 3 shim → Tier 2 partial when the framework exposes
+new Shadow-DOM parts; Tier 2 partial → Tier 1 clean when the entire
+anatomy becomes part-reachable.
+
+*Demotion triggers.* A tier is re-audited when a framework's
+next-major release removes exposed parts, changes its reactive
+primitive to fight `Projection<T>`, or introduces DOM-owning binders
+that contest the mount subtree. Demotion consequences are visible:
+
+- The adapter's `README.md` re-declares the tier and the reason (matches
+  the SCOPE / FIT block shape `packages/htmx/README.md` already uses).
+- If demotion crosses the Tier-2 boundary in either direction, the
+  package's status changes (Tier 2 = "not shipped" per D-007 — a
+  demoted adapter is deprecated with a pinned last-supported version).
+- The `scripts/check-adapter-tiers.sh` count updates.
+
+*What triggers a re-audit.* The framework ships a major release that
+changes anything named in D-007's two audit questions. Reviewers on
+`bump(<framework>)` PRs check the release notes for either change;
+the PR either affirms the tier hasn't moved or opens a follow-up.
+Datastar's own history — Tier 2 shipped, Tier 2 dropped in the same
+day once the "siblings only" workaround was validated as bad — is
+the template for how a re-evaluation flows.
+
+**C. Next-consumer scoping — beyond `form-workspace`.**
+
+The [design doc's First-consumer section](./docs/vela-styling-ir.md#first-consumer)
+names `examples/form-workspace` as the Phase 1 acceptance test. Phase 1
+shipped, Phase 2 shipped its two adapters and a `shoelace-parity` /
+`material-parity` example. Phase 3's SSR + hydrate integration needs a
+harder consumer — the criteria:
+
+1. **Product-shaped, not proof-of-concept-shaped** — the consumer
+   should look like a real screen a user would use, not a matrix of
+   buttons under a theme picker. Candidates: `task-list-styled`
+   (real forms, real list rendering, real interactive state);
+   `continuity-browser-styled` (a screen that inspects live snapshots,
+   exercises focus + selection + keyboard nav under a real workload).
+2. **Exercises at least two `@vela/components-core` components in
+   combination** — a screen that only uses `<vela-button>` doesn't
+   pressure-test the resolver's cross-component composition rules.
+3. **Runs under the SSR emitter** — Phase 3's ship criterion is that
+   the CSS bundle emits inline `<style>` at server render, `data-vela-state`
+   attributes survive hydrate without reflow, and the Playwright spec's
+   pixel-diff passes byte-identical against a client-only baseline.
+4. **Covers a runtime theme swap AND a dark-mode media query** — Phase
+   1 covered runtime swap; Phase 3 adds first-load-in-dark via
+   `prefers-color-scheme` without a re-render round-trip.
+
+Sketching, not building: the actual consumer choice is a Phase 3 landing
+concern (matches the "hard stop for review" shape of §12 O2). This
+entry commits Phase 3 to *having* a written next-consumer bar before a
+consumer PR opens, not to which consumer.
+
+*Cross-link.* Role catalog additions (chip, tag, indeterminate,
+help-text, …) are their own concern. They flow through the "How to add
+a role" process in [`docs/styling-ir/roles.md`](./docs/styling-ir/roles.md#how-to-add-a-role)
+per [D-011](./docs/decisions.md#d-011)'s "role catalog is a living
+document" clause — a docs-PR against the catalog, not code, not a
+component-adoption gate. §14.3 does not gate on any specific role
+landing; adapters raise role TODOs against their own README mapping
+tables when they need one.
+
