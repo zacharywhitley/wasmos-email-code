@@ -14,6 +14,59 @@ follow-ups.
 
 ## Unreleased
 
+### 2026-08-06 — dual wasip2 + wasip3 host wiring
+
+- **Simultaneous wasip2 + wasip3 target support on the host
+  landed.** The wasmos:crdt WIT interface is version-neutral (no
+  `wasi:io` imports, no `stream<T>` / `future<T>`), so a single
+  `wasmos-crdt-host` binary can wire a guest component through
+  either WASI ABI without any change to the CRDT surface — only the
+  linker step branches. The `guest` cargo feature on
+  `wasmos-crdt-host` split into two mutually-additive successors:
+  `guest-wasip2` (pairs the host bindings with
+  `wasmtime_wasi::p2::add_to_linker_sync`, the shape the shipped
+  guest example targets today) and `guest-wasip3` (pairs them with
+  `wasmtime_wasi::p3::add_to_linker` and also flips on
+  `wasmtime/component-model-async` + `wasmtime/component-model-bytes`
+  because the p3 canonical-ABI lowerings depend on them).
+  `guest = ["guest-wasip2"]` stays as an alias so pre-split
+  `--features guest` invocations do not change behaviour. The
+  optional `wasmtime-wasi = "47"` dep flipped to
+  `default-features = false` so each feature explicitly opts in to
+  the p2 or p3 axis rather than silently inheriting the crate's
+  `default = ["p1", "p2"]`. The wasip2 test
+  (`tests/guest_integration.rs`) retains its behaviour and asserts
+  unchanged — 2 passing tests when the toolchain is present. A
+  parallel wasip3 test (`tests/guest_integration_wasip3.rs`) is
+  scaffolded: its `build_linker` free function actually wires
+  `wasmtime_wasi::p3::add_to_linker` alongside the CRDT bindings
+  and compiles cleanly under `cargo test --workspace --all-features`,
+  proving the p3 linker path composes with the shared `WasiView`
+  trait projection. Runtime execution is `#[ignore]d` with a
+  descriptive reason because the *guest* half of the round-trip
+  cannot be built today — `rustup target list | grep wasm32-wasip`
+  returns only `wasm32-wasip1` and `wasm32-wasip2`, and
+  cargo-component 0.21.1 has no wasip3 build path either. When
+  either tooling gap closes, removing the `#[ignore]` attribute and
+  pointing a `load_guest_wasm_p3` helper at the new artefact is a
+  one-line runtime change; every other piece of the wiring is
+  already in place and exercised by the type checker on every CI
+  run. `wasmtime_wasi::p3` itself is marked *"experimental,
+  unstable and incomplete"* by upstream — this landing takes on
+  that same stability boundary for the p3 path. The guest crate
+  (`wasmos-crdt-guest-example`) is unchanged — its wasm32-wasip1
+  build satisfies the wasip2 test, and there is no equivalent
+  wasip3 build target today. `make guest-test` unchanged (aliased
+  to `make guest-test-wasip2`); `make guest-test-wasip3` added,
+  filters through to "0 passed / 1 ignored" until the tooling
+  arrives. Design §11.1 (new subsection) records the shape,
+  README's Host embedder section documents the two features, and
+  CONTRIBUTING's Guest-component integration test section walks
+  the tooling block for the wasip3 half. The
+  `wasi:io/streams`-based change-event redesign flagged in §12.1
+  stays deferred — this landing is host wiring only, not a WIT
+  interface change.
+
 ### 2026-08-06 — deferred follow-ups closing out
 
 - **`wasmos:crdt/interop-ops@0.1.0` value-level bridge landed.**

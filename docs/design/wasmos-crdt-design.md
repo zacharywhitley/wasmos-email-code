@@ -523,6 +523,51 @@ provider before generalising:
       `RankHint::Fallback` so it never beats Loro (Prefer) or yrs
       (Neutral) on a rank tie and only wins the pinned path.
 
+### 11.1 Host-side dual wasip2 + wasip3 support
+
+The `wasmos:crdt` WIT interface is deliberately WASI-version-neutral:
+no `wasi:io` imports, no `stream<T>`, no `future<T>`. That neutrality
+means the same host binary — the same `wasmos-crdt-host` crate — can
+wire a guest component through either the wasip2 or the wasip3 WASI
+ABI without touching the CRDT surface at all. Only the linker-wiring
+step branches.
+
+Two mutually-additive Cargo features encode the split on the host
+crate:
+
+- `guest-wasip2` — pulls in `wasmtime-wasi` with the `p2` feature and
+  wires `wasmtime_wasi::p2::add_to_linker_sync` alongside the CRDT
+  bindings. This is the ABI the shipped guest example targets today
+  (via cargo-component + `wasm32-wasip1`), where the wasip1 →
+  component adapter emits `wasi:cli/0.2` / `wasi:io/0.2` imports.
+- `guest-wasip3` — pulls in `wasmtime-wasi` with the `p3` feature and
+  wires `wasmtime_wasi::p3::add_to_linker`. Also enables
+  `wasmtime/component-model-async` + `wasmtime/component-model-bytes`
+  because the p3 canonical-ABI lowerings depend on them. Compiles
+  cleanly today; the runtime test is scaffolded but `#[ignore]d`
+  because no `wasm32-wasip3` rustc target exists yet and
+  `cargo-component` 0.21.1 has no wasip3 build path either. The
+  `wasmtime_wasi::p3` module is marked *"experimental, unstable and
+  incomplete"* by upstream, so this feature carries the same caveat.
+
+The `WasiView` trait wasmtime-wasi exposes is shared across both
+versions — a single `impl WasiView for TestState` satisfies both
+linker wire-ups. That is why the split lives on the linker call and
+not on the store data.
+
+`guest = ["guest-wasip2"]` remains as a backwards-compatibility alias
+so callers that previously did `--features guest` see no behaviour
+change. New callers targeting wasip3 opt in with `--features
+guest-wasip3` explicitly.
+
+The **change-event → `wasi:io/streams` migration** noted in §12.1 as
+a "revisit once `wasi:io/streams` stabilises" follow-up remains
+deferred. The dual-target support here is host-side plumbing only;
+the WIT interface stays polling-shaped, and the decision to move
+`take-pending-changes` to a stream shape is a separate one gated on
+`wasi:io/0.3` semantics settling across wasmtime, WAMR, and the JS
+host.
+
 ## 12. Open questions — resolved for 0.1
 
 Each question below carries the Draft 1 discussion and the Draft 2

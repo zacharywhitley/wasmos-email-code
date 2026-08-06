@@ -106,10 +106,31 @@ A live-guest proof lives at
 `.wasm` component (built from `crates/wasmos-crdt-guest-example`)
 imports `wasmos:crdt/*`, gets wired through the host bindings, and
 round-trips a real Loro-backed document. Feature-gated behind
-`--features guest` because it needs `cargo-component` plus a
+`--features guest-wasip2` (still reachable as `--features guest`
+via the alias) because it needs `cargo-component` plus a
 `wasm32-wasip1` (or `wasm32-wasip2`) target — see
 [CONTRIBUTING.md](CONTRIBUTING.md) for the toolchain setup and
 `make guest-test` shortcut.
+
+The wasmos:crdt WIT interface is version-neutral (no `wasi:io`
+imports, no `stream<T>`), so the same host binary can wire a
+component through either the wasip2 or the wasip3 WASI ABI.
+`wasmos-crdt-host` carries two mutually-additive features encoding
+that split:
+
+- `guest-wasip2` — wires `wasmtime_wasi::p2::add_to_linker_sync`
+  alongside the CRDT bindings. This is the ABI the shipped guest
+  example targets today.
+- `guest-wasip3` — wires `wasmtime_wasi::p3::add_to_linker` (the
+  newer async-native ABI) alongside the CRDT bindings. Compiles
+  and links today against wasmtime 47; the round-trip test
+  (`tests/guest_integration_wasip3.rs`) is scaffolded and
+  `#[ignore]d` until a `wasm32-wasip3` rustc target or a
+  wasip3-flavour `wit-bindgen` adapter ships. See that test's
+  module doc for the tooling block.
+
+`guest = ["guest-wasip2"]` stays as an alias so existing embedders
+depending on `--features guest` do not have to change anything.
 
 ## Development
 

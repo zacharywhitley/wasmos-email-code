@@ -63,16 +63,53 @@ rustup target add wasm32-wasip1   # or wasm32-wasip2
 make guest-test                   # runs the feature-gated test
 ```
 
-Under the hood `make guest-test` runs
-`cargo test -p wasmos-crdt-host --features guest --test
-guest_integration`. The test drives `cargo component build
---release` on the guest crate on first run; if `cargo-component`
-is not installed it prints a diagnostic and passes rather than
-failing — a missing toolchain is not a regression. The guest crate
-is excluded from the workspace (root `Cargo.toml`'s
-`workspace.exclude`) and carries a nested `[workspace]` stub in
-its own manifest so its `wit-bindgen-rt` dependency does not
-attempt to compile against the host toolchain.
+Under the hood `make guest-test` (an alias for `make guest-test-
+wasip2`) runs `cargo test -p wasmos-crdt-host --features guest-
+wasip2 --test guest_integration`. The test drives `cargo component
+build --release` on the guest crate on first run; if `cargo-
+component` is not installed it prints a diagnostic and passes
+rather than failing — a missing toolchain is not a regression.
+The guest crate is excluded from the workspace (root
+`Cargo.toml`'s `workspace.exclude`) and carries a nested
+`[workspace]` stub in its own manifest so its `wit-bindgen-rt`
+dependency does not attempt to compile against the host toolchain.
+
+The wasmos:crdt WIT interface is version-neutral, so the host can
+wire a guest component through either WASI ABI. Two host features
+encode the split:
+
+- `guest-wasip2` — pairs the host bindings with
+  `wasmtime_wasi::p2::add_to_linker_sync`. This is the shape the
+  shipped guest example targets today (wasm32-wasip1 build via
+  cargo-component; the wasip1 → component adapter emits wasi:cli
+  0.2 / wasi:io 0.2 imports that p2 satisfies).
+- `guest-wasip3` — pairs the host bindings with
+  `wasmtime_wasi::p3::add_to_linker` (the newer async-native
+  ABI). Also flips on `wasmtime/component-model-async` +
+  `wasmtime/component-model-bytes` because the p3 linker's
+  canonical-ABI lowerings need them. The runtime test
+  (`tests/guest_integration_wasip3.rs`) is scaffolded and
+  `#[ignore]d` today — the module doc records what's blocking:
+
+  - No `wasm32-wasip3` rustc target exists as of writing.
+    `rustup target list | grep wasm32-wasip` returns only
+    `wasm32-wasip1` and `wasm32-wasip2`.
+  - `cargo-component` 0.21.1 defaults to `wasm32-wasip1` and
+    only knows about `wasm32-wasip2` when passed `--target`
+    explicitly. It has no wasip3 build path today.
+  - `wasmtime_wasi::p3` is marked *"experimental, unstable and
+    incomplete"* by upstream.
+
+  Once either tooling gap is closed, the test's `#[ignore]`
+  attribute comes off and the guest artefact loader is repointed
+  at the wasip3 build; every other piece of the wiring —
+  `TestState` struct, `WasiView` impl, `HostCrdt` projection —
+  is already in place and exercised at compile time.
+
+  `make guest-test-wasip3` runs just this path.
+
+`guest = ["guest-wasip2"]` remains as an alias so pre-split
+`--features guest` invocations do not need to change.
 
 ## Coding conventions
 
