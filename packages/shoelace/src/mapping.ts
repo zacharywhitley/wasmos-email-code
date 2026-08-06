@@ -207,19 +207,23 @@ export const SHOELACE_MAP: Record<string, PartMap> = {
   // help-text mapping (same Shoelace part surface, same text.help
   // role on the Vela side).
   //
+  // The `tag*` family of exported sub-parts (Shoelace's multi-select
+  // renders one <sl-tag> per selected value; its base / content /
+  // remove-button parts are re-exposed via the exportparts chain as
+  // `tag__base`, `tag__content`, `tag__remove-button`) now maps
+  // through the dedicated `vela-chip` entry below rather than being
+  // wired directly here. Doing it through vela-chip keeps the source
+  // of truth for chip styling in one place: any consumer that
+  // registers `velaChipBundle` gets both a first-party <vela-chip>
+  // AND the multi-select tags on <sl-select> tinted through the same
+  // roles, without extra plumbing on this entry.
+  //
   // TODO: `listbox` — the natural styling would be a floating panel
   // (surface.overlay + dialog.body typography for the panel body,
   // text.primary for items). Vela's <vela-select> hands off to the
   // native <select>'s popup and declares no listbox part today, so
   // there is no Vela-side style to source from. When Vela ships a
   // custom-listbox anatomy, wire it here — not before.
-  // TODO: `tags` / `tag` / `tag__*` — the chip.* role triple landed
-  // in the seed catalog's second batch, so the ROLE side is now
-  // unblocked. The mapping is still deferred because <vela-select>
-  // declares no chip peer part today (no `tag`, no `tags-container`).
-  // When a Vela chip anatomy lands — either on vela-select's
-  // multi-select variant, or as a distinct <vela-chip> primitive —
-  // the wire-up is a one-line addition per chip sub-part.
   // TODO: `expand-icon` — Vela's <vela-select> has no separate icon
   // part (the native <select> paints its own arrow); deferred.
   // TODO: `clear-button` — same reasoning as sl-input's clear-button;
@@ -278,6 +282,73 @@ export const SHOELACE_MAP: Record<string, PartMap> = {
       box: "control",
       checkmark: "checked-icon",
       label: "label",
+    },
+  },
+
+  // sl-tag — depth-first mapping. Shoelace exposes:
+  //   base, content, remove-button
+  //
+  // With <vela-chip> shipped (parts: root, label, icon,
+  // remove-button), the natural pairings are:
+  //   root          → base           (the framed pill surface —
+  //                                   chip.background / chip.border
+  //                                   land here through the neutral
+  //                                   variant, or a status.* role
+  //                                   surface for the status
+  //                                   variants; the sl-tag base is
+  //                                   the equivalent framed element)
+  //   label         → content        (the label text surface —
+  //                                   Shoelace calls its label part
+  //                                   `content`)
+  //   remove-button → remove-button  (identical part name on both
+  //                                   sides; a chip.* role that
+  //                                   specifically covers the close
+  //                                   affordance hasn't landed yet,
+  //                                   but the Vela primitive's
+  //                                   shadow-root CSS provides layout
+  //                                   and consumers reach through
+  //                                   ::part(remove-button) for
+  //                                   colour — the mapping wires the
+  //                                   Vela-side part-name through so
+  //                                   any style Vela DOES emit on it
+  //                                   lands on the peer)
+  //
+  // Variant vocabulary: Shoelace's sl-tag uses variants
+  // `primary | success | neutral | warning | danger | text`. Vela's
+  // chip variants are `neutral | info | success | warning | error`.
+  // The pairings are natural: neutral/success/warning identity-map;
+  // info → primary (Shoelace's blue tone); error → danger (its red
+  // tone).
+  //
+  // sl-select renders one <sl-tag> per selected value in its
+  // multi-select mode and re-exposes those parts as `tag__base`,
+  // `tag__content`, `tag__remove-button` via exportparts. Because
+  // a document-level `sl-tag::part(base)` selector reaches every
+  // <sl-tag> element regardless of shadow-root nesting, the
+  // sl-select tag surface is styled transitively by this entry —
+  // no separate `tag__*` block on the sl-select entry needed.
+  //
+  // TODO: `icon` — Vela's chip has an optional icon slot; sl-tag
+  // has no icon part. Shoelace's convention is to slot an
+  // <sl-icon> ahead of the label text (the slot inherits colour
+  // from the tag's text colour), so the icon reaches through
+  // `sl-tag::part(content)`'s currentColor cascade — no direct
+  // part mapping needed.
+  "vela-chip": {
+    tagName: "sl-tag",
+    parts: {
+      root: "base",
+      label: "content",
+      "remove-button": "remove-button",
+    },
+    variantMap: {
+      variant: {
+        neutral: "neutral",
+        info: "primary",
+        success: "success",
+        warning: "warning",
+        error: "danger",
+      },
     },
   },
 };

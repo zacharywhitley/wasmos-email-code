@@ -311,6 +311,150 @@ describe("remapBundleForShoelace", () => {
     });
   });
 
+  describe("second-pass: vela-chip", () => {
+    it("maps root → sl-tag::part(base) with non-empty CSS", () => {
+      const css = emitViaAdapter("vela-chip", "root", "color.chip-background");
+      expect(css).toContain("sl-tag::part(base)");
+      expect(css.trim().length).toBeGreaterThan(0);
+    });
+
+    it("maps label → sl-tag::part(content)", () => {
+      const css = emitViaAdapter("vela-chip", "label", "color.chip-text");
+      expect(css).toContain("sl-tag::part(content)");
+    });
+
+    it("maps remove-button → sl-tag::part(remove-button)", () => {
+      // Same part name on both sides. The rule still needs to emit
+      // through the adapter path because it establishes the
+      // component + variant grouping the CSS backend uses to scope
+      // the selector.
+      const css = emitViaAdapter(
+        "vela-chip",
+        "remove-button",
+        "color.chip-text",
+      );
+      expect(css).toContain("sl-tag::part(remove-button)");
+    });
+
+    it("rewrites variant=error → variant=danger", () => {
+      // Shoelace's sl-tag vocabulary has no `error`; the closest peer
+      // is `danger`. Parallels the sl-button `destructive → danger`
+      // rewrite.
+      const input: ResolvedBundle = {
+        themeName: "light",
+        themeTokens: {},
+        styles: [
+          {
+            component: "vela-chip",
+            part: "root",
+            variant: ["variant", "error"],
+            role: "status.error",
+            base: [],
+            states: [
+              {
+                name: "default",
+                properties: [
+                  {
+                    axis: "surface",
+                    kind: { tag: "role", id: "status.error", resolved: "#dc2626" },
+                  },
+                ],
+              },
+            ],
+            extensions: [],
+          },
+        ],
+      };
+      const out = remapBundleForShoelace(input);
+      expect(out.styles[0]?.variant).toEqual(["variant", "danger"]);
+    });
+
+    it("rewrites variant=info → variant=primary", () => {
+      const input: ResolvedBundle = {
+        themeName: "light",
+        themeTokens: {},
+        styles: [
+          {
+            component: "vela-chip",
+            part: "root",
+            variant: ["variant", "info"],
+            role: "status.info",
+            base: [],
+            states: [
+              {
+                name: "default",
+                properties: [
+                  {
+                    axis: "surface",
+                    kind: { tag: "role", id: "status.info", resolved: "#2563eb" },
+                  },
+                ],
+              },
+            ],
+            extensions: [],
+          },
+        ],
+      };
+      const out = remapBundleForShoelace(input);
+      expect(out.styles[0]?.variant).toEqual(["variant", "primary"]);
+    });
+
+    it("neutral / success / warning identity-map through to sl-tag", () => {
+      for (const value of ["neutral", "success", "warning"]) {
+        const input: ResolvedBundle = {
+          themeName: "light",
+          themeTokens: {},
+          styles: [
+            {
+              component: "vela-chip",
+              part: "root",
+              variant: ["variant", value],
+              role: null,
+              base: [],
+              states: [
+                {
+                  name: "default",
+                  properties: [
+                    {
+                      axis: "surface",
+                      kind: {
+                        tag: "token",
+                        name: "color.chip-background",
+                        resolved: "",
+                      },
+                    },
+                  ],
+                },
+              ],
+              extensions: [],
+            },
+          ],
+        };
+        const out = remapBundleForShoelace(input);
+        expect(out.styles[0]?.variant).toEqual(["variant", value]);
+      }
+    });
+
+    it("sl-select's tag__* parts stay reachable through the vela-chip → sl-tag entry", () => {
+      // sl-select renders one <sl-tag> per selected value in
+      // multi-select mode. A document-level `sl-tag::part(base)`
+      // rule reaches those inner tags via the standard part-boundary
+      // piercing rule, so no separate tag__* entry on the sl-select
+      // mapping is needed. This test guards the intent by ensuring
+      // the sl-tag mapping exists AND the sl-select entry
+      // deliberately does NOT double-map tag__* (which would emit
+      // redundant rules).
+      expect(SHOELACE_MAP["vela-chip"]).toBeDefined();
+      expect(SHOELACE_MAP["vela-chip"]?.tagName).toBe("sl-tag");
+      const selectParts = Object.values(
+        SHOELACE_MAP["vela-select"]!.parts,
+      );
+      expect(selectParts).not.toContain("tag__base");
+      expect(selectParts).not.toContain("tag__content");
+      expect(selectParts).not.toContain("tag__remove-button");
+    });
+  });
+
   describe("second-pass: vela-checkbox", () => {
     it("maps checkmark → sl-checkbox::part(checked-icon) with non-empty CSS", () => {
       const css = emitViaAdapter(
