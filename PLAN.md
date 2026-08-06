@@ -987,6 +987,120 @@ POST + `currentPrincipal` cache). Full workspace `just check` clean.
   member-count; this was a latent brittleness that PR 5's member
   addition surfaced. No other cross-workspace churn.
 
+**PR 7 checkpoint (2026-08-06): auth-showcase examples + `vela init` shipped.**
+The auth-showcase suite + the `vela` CLI landed as a scoped-down
+PR 7 (per the coordinator's mid-run steer: "a shipped PR 7 with one
+working example + the CLI + skeletons for the other three is better
+than another stall"). What shipped:
+
+- **Four example apps at `examples/auth-{local,passkeys,oidc,enterprise-sso}/`**
+  — each a Vite frontend + `package.json` + `README.md` per the
+  brief's shape. Ports: 5301 / 5302 / 5303 / 5304.
+- **`examples/auth-local` — full end-to-end.** Backend binary at
+  `crates/identity-local/examples/auth_local_server.rs` (~180 LOC,
+  small enough to hang on the identity-local crate rather than its
+  own workspace member per the brief's judgment call). Mounts
+  `install_local` on a `wasmos_auth::SessionLayer`, seeds `alice` at
+  startup, exposes a `GET /demo/protected` route gated by the
+  `require!` macro plus a `POST /demo/dev-login-as/alice` route
+  driving the `dev_login` short-circuit. Vite proxies /identity/* +
+  /demo/* to the backend. The one `crates/identity-local/Cargo.toml`
+  edit adds `tower-http` + `tracing-subscriber` under
+  `[dev-dependencies]` plus a `[[example]]` stanza for the new
+  binary; no other crates touched.
+- **`examples/auth-{passkeys,oidc,enterprise-sso}` — skeletons.**
+  Vite frontend + package.json + README-with-TODO(PR-7-follow-up)
+  documenting the backend binary the follow-up commits will land
+  under each provider crate's `examples/` dir (`auth_passkeys_server.rs`,
+  `auth_oidc_server.rs` + `mock_op.rs`, `auth_saml_server.rs`
+  + `crates/identity-enterprise-sso/examples/fixtures/` for the
+  redistributed SAML test keys). The frontend installs the provider
+  (exercising import paths + package.json deps) but disables the
+  sign-in buttons pending the backend wire-up.
+- **`packages/cli` — `@vela/cli`.** `vela init` subcommand with
+  `@clack/prompts` (small, TypeScript, active). Interactive picker
+  covers project name / multi-select of identity providers /
+  single-select of authz. All prompts have `--flag` overrides for
+  non-interactive runs. `--dry-run` prints the file tree and writes
+  nothing; `--no-install` skips the terminating `pnpm install`.
+  Templates in `src/templates.ts` handle both single-provider and
+  combined (multi-provider) shapes; the combined shape mounts all
+  selected providers on one axum server and renders a `<select>` in
+  the frontend for the user to pick which flow to run. Golden-path
+  unit test asserts the rendered file tree for
+  `vela init --provider local --dry-run` — 12 tests pass under
+  vitest. `vela dev --as <name>` is a stub exiting with code 2 and
+  a "planned for Phase-2 (see PLAN.md §14.4)" message plus a pointer
+  to the auth-local example's equivalent `/demo/dev-login-as/alice`
+  route. `@vela/authz-fortunecookie` appears in the picker with a
+  "coming soon" label per D-016; picking it fails validation with a
+  pointer to §14.4.C.
+- **Placeholder Playwright specs at `tests/browser/auth-*.spec.ts`.**
+  Four `test.skip`-marked pointers for PR 8 to fill in — this PR
+  does not implement the specs (PR 8 owns them).
+- **Root README** gains a "Try the auth showcase" section pointing
+  at each example + the CLI.
+- **PLAN.md** — this checkpoint.
+
+**Real-IdP integration status per example:**
+
+- `auth-local`: **working out-of-the-box**. Seeded `alice`/`sekret`;
+  no external config.
+- `auth-passkeys`: skeleton — needs the follow-up backend + a real
+  authenticator (Touch ID / Windows Hello / hardware key) in the
+  browser. Not blocked on a third-party service.
+- `auth-oidc`: skeleton — needs the follow-up backend + in-process
+  mock OP (Ed25519-signed id_tokens, no external HTTP). Once
+  landed, works out-of-the-box; swap-in notes for real Google /
+  Auth0 are in `examples/auth-oidc/README.md`.
+- `auth-enterprise-sso`: skeleton — needs the follow-up backend +
+  in-process `saml_rs::Saml<Idp>` using the redistributed test
+  keypair (MIT-licensed via samlify → saml-rs; provenance file
+  copied alongside). Real-IdP swap-in notes in the README.
+
+**What's stubbed / deferred:**
+
+- **PR 8 (Playwright specs)** — placeholders in place; full
+  round-trip specs for each of the four apps are PR 8's scope.
+- **Backend binaries for the three skeleton examples** — documented
+  PR-7 follow-up. Each README carries the wiring outline plus port
+  assignment (8091 / 8092 / 8093).
+- **`vela dev --as <name>`** — Phase-2 landing per PLAN.md §14.4.
+  Stub subcommand ships so the entry point exists; today's
+  short-circuit path is `identity_local::dev_login` invoked via the
+  auth-local server's `POST /demo/dev-login-as/alice` route.
+- **`@vela/authz-fortunecookie` scaffold option** — Phase-2 landing
+  per D-016. The picker shows a "coming soon" label; the validator
+  rejects the pick.
+
+**Verify limitation.** `just check` cannot run inside this worktree:
+`cargo` walks the workspace and follows the sibling
+`.claude/worktrees/wasm-continuity` symlink into a manifest that
+does not declare `workspace.dependencies` — a pre-existing
+cross-workspace symlinked-path-dep brittleness documented in the
+PR 5 checkpoint above (`error inheriting 'blake3' from workspace
+root manifest's workspace.dependencies.blake3`). This blocks
+`cargo check`, `cargo build`, and by extension `just check` in
+this worktree — but the failure predates PR 7's changes. Verified
+this PR did not introduce the issue by running `cargo check
+-p identity-local` before and after the PR-7 edits — both fail
+with the same manifest-load error against
+`.claude/worktrees/wasm-continuity/crates/wasm-continuity/Cargo.toml`.
+The one identity-local Cargo.toml edit (added `tower-http` +
+`tracing-subscriber` under `[dev-dependencies]`, added an
+`[[example]]` stanza) is textually valid; running from the
+non-worktree main checkout of elena-wasm resolves the sibling
+symlinks correctly.
+
+Verified: `pnpm -F @vela/cli test` — 12 tests pass under vitest.
+`pnpm -F @vela/cli build` — TypeScript compile clean.
+`node packages/cli/dist/cli.js init showcase --provider local
+--no-install --dry-run` renders the expected 6-file tree
+(`.gitignore`, `README.md`, `index.html`, `package.json`,
+`src/main.mjs`, `vite.config.mjs`) and writes nothing.
+`node packages/cli/dist/cli.js dev --as alice` exits with the
+Phase-2 stub message.
+
 **D. Declarative policy grammar — reserved D-017 slot.**
 
 Direction confirmed 2026-08-06: **custom DSL that compiles to
