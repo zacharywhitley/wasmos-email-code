@@ -1,7 +1,7 @@
 # Vela Styling IR — Role Catalog
 
 **Status:** seed, 2026-08-05
-**Adopted by:** [D-011](../decisions.md#d-011--formal-adoption-of-the-vela-styling-ir)
+**Adopted by:** [D-011](../decisions.md#d-011)
 **Referenced from:** [`docs/vela-styling-ir.md`](../vela-styling-ir.md) (Appendix)
 
 The role catalog is Vela's shared vocabulary for visual intent. A component names a role (`role: action.primary`); a theme provides the value the role resolves to (`accent = #2563eb`); the resolver combines the two. Roles are the substrate the styling IR is portable across — every backend (CSS, SSR, terminal, native, PDF) reads the same role names.
@@ -176,4 +176,4 @@ Deliberately excluded from the seed until a real consumer motivates them:
 - [`docs/vela-styling-ir.md`](../vela-styling-ir.md) — the design proposal. The Appendix section links here rather than duplicating the seed.
 - [`docs/styling-ir/paper-compile.md`](./paper-compile.md) — the paper compile of `<vela-button>` that walks these roles through the resolver end-to-end.
 - [`docs/styling-ir/grammar.md`](./grammar.md) — the IR grammar spec skeleton; roles are cited in `role` declarations per the grammar.
-- [`docs/decisions.md#d-011`](../decisions.md#d-011--formal-adoption-of-the-vela-styling-ir) — the decision that adopts this catalog.
+- [`docs/decisions.md#d-011`](../decisions.md#d-011) — the decision that adopts this catalog.

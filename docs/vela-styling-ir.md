@@ -328,7 +328,7 @@ vela-button[data-vela-state~="disabled"]::part(root) {
 
 The `data-vela-state` attribute list is IR-managed. Consumers never write it.
 
-**Auto-generated transitions.** For every axis where a `state.*` block overrides a value declared in `state.default`, the CSS backend emits a `transition:` for the corresponding CSS property using `theme.motion.standard.duration` + `theme.motion.standard.easing` as defaults. An explicit `motion <token>` declaration inside a `state` block overrides the default. Under `context.motion = reduced` the resolver emits `transition: none` for every part regardless of theme values. Established by the [paper compile](./styling-ir/paper-compile.md#gap-8-implicit-transitions-under-motion-reduced).
+**Auto-generated transitions.** For every axis where a `state.*` block overrides a value declared in `state.default`, the CSS backend emits a `transition:` for the corresponding CSS property using `theme.motion.standard.duration` + `theme.motion.standard.easing` as defaults. An explicit `motion <token>` declaration inside a `state` block overrides the default. Under `context.motion = reduced` the resolver emits `transition: none` for every part regardless of theme values. Established by the [paper compile](./styling-ir/paper-compile.md#gap-8-implicit-transitions-under-reduced-motion).
 
 ### Native toolkits (Phase 4)
 
@@ -585,7 +585,7 @@ docs/
 
 ## Appendix: role catalog
 
-The seed catalog lives at [`docs/styling-ir/roles.md`](./styling-ir/roles.md). Adopted formally by [D-011](./decisions.md#d-011--formal-adoption-of-the-vela-styling-ir); Phase 0 shipped it as 39 roles across 8 categories (surface, text/content, actions, status, borders, focus, selection, interactive scrim). Every row carries `id`, `intent` (≤10 words), `owner`, `reference-light-value`, and `contrast-target-role`.
+The seed catalog lives at [`docs/styling-ir/roles.md`](./styling-ir/roles.md). Adopted formally by [D-011](./decisions.md#d-011); Phase 0 shipped it as 39 roles across 8 categories (surface, text/content, actions, status, borders, focus, selection, interactive scrim). Every row carries `id`, `intent` (≤10 words), `owner`, `reference-light-value`, and `contrast-target-role`.
 
 Category coverage in the seed:
 

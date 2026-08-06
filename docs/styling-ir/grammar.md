@@ -1,7 +1,7 @@
 # Vela Styling IR — Grammar Spec (Skeleton)
 
 **Status:** skeleton, 2026-08-05
-**Adopted by:** [D-011](../decisions.md#d-011--formal-adoption-of-the-vela-styling-ir)
+**Adopted by:** [D-011](../decisions.md#d-011)
 **Referenced from:** [`docs/vela-styling-ir.md`](../vela-styling-ir.md), [`docs/styling-ir/paper-compile.md`](./paper-compile.md)
 
 This is the grammar spec for the IR source syntax the design proposal sketches. It is deliberately incomplete — a skeleton, not a finished grammar. The purpose is to give a Phase 1 parser author a clear map of where the terminal boundaries are; unresolved cases are marked `TBD` rather than papered over. The parser gets to resolve them with the design doc's Non-goals in hand, and to update this file as each `TBD` is settled.
@@ -307,4 +307,4 @@ CSS colour syntax is unbounded (`hsl()`, `oklch()`, `color-mix()`, named colours
 - [`docs/vela-styling-ir.md`](../vela-styling-ir.md) — the design proposal. The Syntax section is the informal counterpart to this grammar.
 - [`docs/styling-ir/paper-compile.md`](./paper-compile.md) — the paper compile that walks a style block through the resolver. Every example there conforms to this grammar's terminal boundaries.
 - [`docs/styling-ir/roles.md`](./roles.md) — the role catalog cited by `<role-id>` productions.
-- [`docs/decisions.md#d-011`](../decisions.md#d-011--formal-adoption-of-the-vela-styling-ir) — the decision that adopts this grammar as the going-in Phase 1 target.
+- [`docs/decisions.md#d-011`](../decisions.md#d-011) — the decision that adopts this grammar as the going-in Phase 1 target.

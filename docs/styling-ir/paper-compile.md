@@ -1,7 +1,7 @@
 # Vela Styling IR — Paper Compile of `<vela-button variant="primary">`
 
 **Status:** Phase 0 acceptance artefact, 2026-08-05
-**Referenced from:** [D-011](../decisions.md#d-011--formal-adoption-of-the-vela-styling-ir), [`docs/vela-styling-ir.md`](../vela-styling-ir.md)
+**Referenced from:** [D-011](../decisions.md#d-011), [`docs/vela-styling-ir.md`](../vela-styling-ir.md)
 
 The design doc's closing paragraph names two Phase 0 gates. One of them: "at least one dry-run compile of an existing example against a paper theme + resolver." This file is that dry-run.
 
@@ -476,7 +476,7 @@ The design doc says "contrast-ratio ≥ target" but doesn't distinguish text-con
 
 **Resolution:** the role's `contrast-target-role` field in the [role catalog](./roles.md) is enough to name the pair; the compiler determines the applicable threshold from the ROLE type — text roles use text thresholds, non-text roles (surface / focus / border) use 3:1 non-text thresholds. Design doc's Compiler-validation section gains this clause; roles-doc's "How to add a role" section notes the implicit threshold selection.
 
-### Gap 8: Implicit transitions under `motion.reduced`
+### Gap 8: Implicit transitions under reduced motion
 
 The design doc's Backends section shows a CSS example without transitions, but a real button hover would need one. Where does the transition come from, and how does `motion.reduced` suppress it?
 
@@ -493,4 +493,4 @@ The compile also confirmed the design doc's Open Question 8 recommendation: emit
 - [`docs/vela-styling-ir.md`](../vela-styling-ir.md) — the design proposal this compile audits.
 - [`docs/styling-ir/roles.md`](./roles.md) — the seed role catalog cited throughout.
 - [`docs/styling-ir/grammar.md`](./grammar.md) — the grammar spec; every syntax example above conforms to the grammar's terminal boundaries.
-- [`docs/decisions.md#d-011`](../decisions.md#d-011--formal-adoption-of-the-vela-styling-ir) — the decision that named this paper compile as a Phase 0 acceptance artefact.
+- [`docs/decisions.md#d-011`](../decisions.md#d-011) — the decision that named this paper compile as a Phase 0 acceptance artefact.
