@@ -1,5 +1,5 @@
 //! End-to-end proof that `wasmos-crdt-host` works as a real
-//! wasmtime embedder.
+//! wasmtime embedder — **wasip2 wiring**.
 //!
 //! The `host_wiring.rs` sibling covers everything reachable without a
 //! compiled component — trait dispatch, table shape, resource cast,
@@ -12,21 +12,26 @@
 //!
 //! This module runs `cargo component build --release` on
 //! `crates/wasmos-crdt-guest-example`, loads the resulting .wasm,
-//! wires `wasmos_crdt_host::add_to_linker` + `wasmtime-wasi` into a
-//! `Linker<TestState>`, instantiates the component, and calls the
-//! guest's exported `run(document-id) -> string`. The returned string
-//! is a compact JSON-ish summary of what the guest observed while
-//! writing and reading through the host — the assertion is that
-//! every field lines up with the values the guest wrote.
+//! wires `wasmos_crdt_host::add_to_linker` + `wasmtime_wasi::p2`
+//! into a `Linker<TestState>`, instantiates the component, and calls
+//! the guest's exported `run(document-id) -> string`. The returned
+//! string is a compact JSON-ish summary of what the guest observed
+//! while writing and reading through the host — the assertion is
+//! that every field lines up with the values the guest wrote.
 //!
-//! Feature-gated on `guest` because the guest .wasm build needs
+//! Feature-gated on `guest-wasip2` (kept reachable as `guest` via
+//! the alias in `Cargo.toml`) because the guest .wasm build needs
 //! `cargo-component` plus a `wasm32-wasip1` or `wasm32-wasip2`
 //! target — neither of which is part of the baseline CI toolchain.
 //! When the artefact is missing AND the toolchain cannot build it,
 //! the test emits a diagnostic and passes: absence of the toolchain
 //! is not a regression.
+//!
+//! The wasip3 counterpart lives in `guest_integration_wasip3.rs` and
+//! is scaffolded but currently `#[ignore]d` — see that file's module
+//! doc for the tooling block.
 
-#![cfg(feature = "guest")]
+#![cfg(feature = "guest-wasip2")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
