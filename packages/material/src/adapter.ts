@@ -41,6 +41,29 @@ import { MATERIAL_MAP, type PartMap } from "./mapping.js";
  * consumer's Material extension does add an attribute variant to a
  * shipped component. That's a permissive fall-through; the shipped
  * seed map only uses tagPerVariant on vela-button today.
+ *
+ * TOKEN SEEDING (Tier-2-specific): after the direct remap, the
+ * function appends one "seeder" style per unique Material target
+ * tag. Each seeder style targets a non-part-reachable pseudo-part
+ * (`vela-tokens`) and copies the input style's token references
+ * verbatim. The CSS backend responds by emitting a host block per
+ * component tag that carries every referenced `--vela-*` custom
+ * property — which is exactly what the alias block's
+ * `var(--vela-*)` lookups need to resolve against.
+ *
+ * Without seeding, the alias block sets e.g.
+ * `--md-filled-button-container-color: var(--vela-color-accent)`
+ * on `:root` but `--vela-color-accent` is only defined on
+ * `vela-button` hosts (per the CSS backend's per-component host-
+ * block emission), so the var chain resolves to empty on
+ * md-filled-button. With seeding, md-filled-button gets its own
+ * host block with the same Vela token declarations, and the alias
+ * chain resolves correctly.
+ *
+ * The seeder pseudo-part is deliberately named `vela-tokens` so
+ * the emitted `md-filled-button::part(vela-tokens)` rule matches
+ * nothing (Material components have no such part) — the rule is
+ * inert; only the accompanying host block matters.
  */
 export function remapBundleForMaterial(
   velaBundle: ResolvedBundle,
@@ -54,11 +77,90 @@ export function remapBundleForMaterial(
     if (!materialPart) continue;
     mappedStyles.push(rewriteOne(style, entry, materialPart));
   }
+
+  const seeders = buildTokenSeeders(velaBundle, mapping);
+
   return {
     themeName: velaBundle.themeName,
     themeTokens: velaBundle.themeTokens,
-    styles: mappedStyles,
+    styles: [...mappedStyles, ...seeders],
   };
+}
+
+/**
+ * Build one "host block seeder" style per unique Material target
+ * tag. Each seeder pulls the input bundle's token references into
+ * a fresh style with `component = <md-*>` so the CSS backend
+ * emits a `md-*` host block populated with the Vela token
+ * declarations. See the docstring above for why this is needed.
+ *
+ * The seeder's target part is `vela-tokens`, chosen to be a name
+ * no Material component exposes so the accompanying
+ * `::part(vela-tokens)` rule matches nothing at runtime; only its
+ * host-block side-effect matters.
+ */
+function buildTokenSeeders(
+  velaBundle: ResolvedBundle,
+  mapping: Record<string, PartMap>,
+): ResolvedStyle[] {
+  const targetTags = new Set<string>();
+  const referencedProperties: ResolvedStyle["states"][number]["properties"] =
+    [];
+  const seenTokens = new Set<string>();
+
+  for (const style of velaBundle.styles) {
+    const entry = mapping[style.component];
+    if (!entry) continue;
+    // Every possible target tag for this component (default + all
+    // tagPerVariant values) needs a host block.
+    targetTags.add(entry.tagName);
+    if (entry.tagPerVariant) {
+      for (const t of Object.values(entry.tagPerVariant)) targetTags.add(t);
+    }
+
+    // Collect token-carrying properties. Base + every state.
+    for (const state of style.states) {
+      for (const p of state.properties) {
+        if (
+          (p.kind.tag === "token" || p.kind.tag === "static-token") &&
+          !seenTokens.has(p.kind.name)
+        ) {
+          seenTokens.add(p.kind.name);
+          referencedProperties.push(p);
+        }
+      }
+    }
+    for (const p of style.base) {
+      if (
+        (p.kind.tag === "token" || p.kind.tag === "static-token") &&
+        !seenTokens.has(p.kind.name)
+      ) {
+        seenTokens.add(p.kind.name);
+        referencedProperties.push(p);
+      }
+    }
+  }
+
+  if (targetTags.size === 0 || referencedProperties.length === 0) return [];
+
+  const seeders: ResolvedStyle[] = [];
+  for (const tag of targetTags) {
+    seeders.push({
+      component: tag,
+      part: "vela-tokens",
+      variant: null,
+      role: null,
+      base: [],
+      states: [
+        {
+          name: "default",
+          properties: referencedProperties,
+        },
+      ],
+      extensions: [],
+    });
+  }
+  return seeders;
 }
 
 function rewriteOne(

@@ -633,3 +633,17 @@ Phase 2 kicks off with the third-party adapter path — first-party `<vela-*>` c
 4. `docs(styling-ir): mark Shoelace adapter shipped` — this note.
 
 Adapter conformance is deliberately tokens-not-pixels: Shoelace's shipped stylesheet still owns the button's exact focus-ring geometry, letter-spacing, and padding rhythm; our contract is that the accent surface + on-accent content + focus colour resolve from the same theme tokens as `<vela-button>`. Visual parity was close on first try — the primary/destructive backgrounds and text colours land to the RGB, and the two buttons read as siblings in the paired example.
+
+### Material Web adapter — Tier 2, shipped 2026-08-06
+
+Second third-party adapter: `@vela/material` in `packages/material/`. Follows the same install shape as `@vela/shoelace` (`installMaterialAdapter({ bundles: [velaButtonBundle] })` after `installCore({ theme })`), plus a companion `installMaterialTokenAliases()` that does the primary reach.
+
+**Tier 2 — Partial fit** (per [D-007](./decisions.md#d-007--framework-adapter-fit-tiers-clean--contested--shim)) because Material Web's public `part=""` surface is genuinely sparse: across the covered components (`md-*-button`, `md-dialog`, `md-outlined-text-field`, `md-outlined-select`, `md-checkbox`) only `focus-ring`, `ripple`, `elevation`, and `md-outlined-select`'s `field`/`menu` are `::part()`-reachable — none of the load-bearing surface atoms (button container, dialog container/headline, text-field container/outline, checkbox box/checkmark) expose parts. Material's shipped theming API is per-component custom properties (`--md-filled-button-container-color`, `--md-outlined-text-field-focus-outline-color`, ...) plus a system-level colour scheme (`--md-sys-color-primary`, `--md-sys-color-on-primary`, ...).
+
+The adapter honours the split:
+- **`installMaterialTokenAliases`** redirects every `--md-*` token the covered components read to `var(--vela-*)`. This is the WHOLE game for Material — a theme swap re-cascades every Material component in one step because the aliases are `:where(:root)` custom properties that inherit into every Shadow DOM.
+- **`remapBundleForMaterial`** does the small `::part()` reach the parts surface actually supports (only `vela-select::part(root) → md-outlined-select::part(field)` today). Every other Vela part drops through with a documented `partsUnreachable` rationale in `MATERIAL_MAP` — no invented roles, no lies about what the adapter can theme.
+
+`examples/material-parity/` on port 5197 puts a `<vela-button>` next to `<md-filled-button>` (and analogues) under the same active theme. `tests/browser/material-parity.spec.ts` asserts token flow across both surfaces — same theme, same `--md-sys-color-primary` = `var(--vela-color-accent)` computed values. Cross-vendor visual parity is looser than Shoelace's because Material's ripple + elevation shadows land through its own theming API, and neither reads exactly the same surface RGB as `<vela-button>` under every state — the honest assertion is "tokens flow", not "pixels match".
+
+Adapter package count via `scripts/check-adapter-tiers.sh`: **8** (react, vue, svelte, angular, elena, htmx, shoelace, material).
