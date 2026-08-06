@@ -1081,3 +1081,26 @@ argues against the current call.
   pass plus the moves themselves), which is Loro's honest tree-diff
   shape, not a wasmos-crdt translation gap. README updated to list
   both examples under a shared "Try it" heading.
+- **2026-08-05 — Contributor docs landed.** Two new files at the
+  top level. `CONTRIBUTING.md` is the entry point: how the tree
+  gets built (the multi-agent fan-out pattern that explains the
+  same-day change-log clustering, with the standard-PR path
+  called out equally), the `make test` / `make lint` /
+  `make fmt` / `make ci` cargo-plus-act loop, the workspace
+  clippy-pedantic + `#![forbid(unsafe_code)]` conventions, and
+  conventional-commit discipline. `docs/adding-a-provider.md` is
+  the recipe distilled from the P1/P2/P3/P4 landings: crate
+  layout, `PROVIDER_ID` + `IMPLEMENTS` const shape, framing
+  contract (`FramedDelta::encode` on export, `decode` +
+  `ProviderMismatch` on import), peer-identity encoding (each
+  provider's chosen shape flattened to `list<u8>` at the wire),
+  the `Arc<Mutex<HashSet<String>>>` single-open registry, the
+  four change-event shapes the existing providers landed
+  (Loro single-subscription, yrs per-container observers,
+  Automerge pull-based diff, rust-crdt local-emit + pre/post-
+  diff), registration into
+  `three_provider_resolution.rs` + `shared_config.rs`, and the
+  two-peer-sync + change-events integration-test baselines. Both
+  documents are prose-first and pointer-heavy; they reference the
+  existing provider crates by path rather than inlining code
+  larger than a ten-line skeleton.

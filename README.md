@@ -97,6 +97,12 @@ clippy --workspace --all-targets -- -D warnings` matches the CI
 gate. `Makefile` wraps the common combinations (`make test`,
 `make lint`, `make fmt`, `make example`).
 
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for coding conventions,
+the local CI story, commit format, and the pointer to
+[`docs/adding-a-provider.md`](docs/adding-a-provider.md) — the
+step-by-step recipe distilled from the four existing provider
+landings.
+
 ### Running CI locally
 
 The `.github/workflows/ci.yml` workflow (fmt + clippy + tests +
