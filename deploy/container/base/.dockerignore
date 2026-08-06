@@ -1,0 +1,9 @@
+# Exclude everything by default; whitelist only what the Dockerfile
+# actually needs (a pre-built musl ELF). Keeps the build context tiny
+# (~2 MB) so `docker build` sends fewer bytes to the daemon.
+
+*
+
+# The one file the Dockerfile COPY needs — cross-compiled by
+# `just build-daemon-x86_64-linux` before the docker build step.
+!target/x86_64-unknown-linux-musl/release/wasmos-daemon
