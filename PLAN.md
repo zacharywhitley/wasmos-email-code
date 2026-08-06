@@ -705,10 +705,10 @@ cost scales with feature, reactive boundaries explicit).
 
 Per D-015. Landing scope:
 
-- `identity` WIT interface + `principal` type + `AllowAll`-shaped Phase-1 checker.
-- Route boundary `require` decorator (server-side; browser reflection presentational).
-- Session management defaults (cookies + CSRF + SameSite + Secure + HttpOnly + PKCE).
-- **Four first-party identity providers, all shipped together:**
+- `identity` WIT interface + `principal` type + `AllowAll`-shaped Phase-1 checker. — ✅ Shipped 2026-08-06 (PR 1: `wit/deps/wasmos-auth/{identity,authorization-provider}.wit` + generated JS bindings under `packages/protocol/src/generated/auth.*.mjs`).
+- Route boundary `require` decorator (server-side; browser reflection presentational). — ✅ Shipped 2026-08-06 (PR 2: `crates/wasmos-auth` + `packages/auth` + `packages/authz-dev`).
+- Session management defaults (cookies + CSRF + SameSite + Secure + HttpOnly + PKCE). — ✅ Shipped 2026-08-06 (PR 2: `wasmos_auth::session` — HMAC-signed cookies, CSRF double-submit, PKCE S256 helpers).
+- **Four first-party identity providers, all shipped together:** — ⏳ In flight, unblocked by PR 2.
   - `@vela/identity-local` — local dev identities + `vela dev --as <name>`.
   - `@vela/identity-passkeys` — WebAuthn passkeys as the modern default. **Server side** consumes [`passkey-server`](../passkey-server/README.md) (axum-native, `webauthn-rs` 0.5, `~300 LOC` route surface, `AuthedPrincipal` extractor, pluggable `SessionBackend`, `install_revocation_hook` for D-015 revocation semantics). Vela side is the thin adapter mapping `passkey-server`'s `Principal` onto the `identity` WIT interface's `principal` type. **Browser side** for wasm-component consumers has [`pkcs11-webauthn-adapter`](../pkcs11-webauthn-adapter/README.md) as an optional stack: exports a subset of `pkcs11:host` backed by `navigator.credentials.{create, get}` so wasm components can use YubiKey / Touch ID / Windows Hello / Android Biometric as PKCS#11 keys — no gateway server, no HSM.
   - `@vela/identity-oidc` — OpenID Connect for the broadest external-provider reach. Consumes [`jwt-wasm`](../jwt-wasm/README.md) (`tegmentum:jwt/tokens@0.1.0` Wasm component; RustCrypto — no `ring`; wasm32-wasip2 native) for id-token verification, plus a crates.io client crate for the OAuth 2 flow (candidates: [`openidconnect`](https://crates.io/crates/openidconnect), [`oauth2`](https://crates.io/crates/oauth2)).
@@ -723,10 +723,26 @@ shape ships from day one), live revocation, ReBAC/ABAC predicates.
 
 Per D-016. Landing scope:
 
-- `authorization-provider` WIT interface (`authorize` + `derive`).
-- `@vela/authz-dev` in-process provider — small, deployable, zero-external-dep default.
-- One example demonstrating `require ...` translation to `authorize()` calls.
+- `authorization-provider` WIT interface (`authorize` + `derive`). — ✅ Shipped 2026-08-06 (PR 1).
+- `@vela/authz-dev` in-process provider — small, deployable, zero-external-dep default. — ✅ Shipped 2026-08-06 (PR 2: `packages/authz-dev` — permissive-by-default, `withPolicy(policyFn)` for developer safety-net rules, `DevProvider` peer in `wasmos_auth::provider` for the Rust side).
+- One example demonstrating `require ...` translation to `authorize()` calls. — ⏳ In flight (PR 7 — first app app end-to-end).
 - FortuneCookie itself remains upstream draft; `@vela/authz-fortunecookie` is a Phase-2 landing that depends on FortuneCookie reaching production readiness.
+
+**PR 2 checkpoint (2026-08-06):** the auth runtime crate + JS runtime +
+in-process provider + session middleware are all landed and green
+(`cargo test -p wasmos-auth` — 16 tests; `pnpm -F @wasmos/auth test` —
+11 tests; `pnpm -F @vela/authz-dev test` — 8 tests). PRs 3-6 (the four
+first-party identity providers) are unblocked; each depends only on
+this PR's public surface (`wasmos_auth::{Principal, RuntimeAuth,
+SessionLayer, SessionStore, require!}` on the Rust side;
+`@wasmos/auth`'s `installAuth({ provider })` + `AuthProviderBundle`
+contract on the JS side). The `@vela/identity-passkeys` adapter (PR 4)
+will need to project `passkey-server`'s `Principal` shape onto
+`wasmos_auth::PrincipalRecord` — the fields don't line up 1:1
+(passkey-server carries `session_id` + `expires_at_ms` +
+`credential_id` inline; the WIT record carries `id` + `kind` + `issuer`
++ opt-in `claims`) so the passkey adapter is the natural place for
+that mapping.
 
 **D. Declarative policy grammar — reserved D-017 slot.**
 
