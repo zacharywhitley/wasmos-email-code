@@ -60,8 +60,10 @@ use wasmos_crdt_provider::{ChangeEvent, CrdtCounter, CrdtDocument, CrdtProvider,
 use wasmos_crdt_types::{CrdtError, DocConfig, FramedDelta, Path};
 
 mod containers;
+mod events;
 
 use containers::{CrdtsCounterAdapter, CrdtsSetAdapter};
+use events::PendingBuffer;
 
 /// Stable provider id. Stamped into every framed delta / snapshot;
 /// changing it in place is a wire-breaking release.
@@ -175,6 +177,7 @@ impl CrdtProvider for CrdtsProvider {
             peer_id_bytes: encode_peer_id(peer_id),
             open_registry: Arc::clone(&self.open_docs),
             state: DocState::default(),
+            pending: events::new_buffer(),
         }))
     }
 }
@@ -221,6 +224,13 @@ pub struct CrdtsDocument {
     peer_id_bytes: Vec<u8>,
     open_registry: Arc<Mutex<HashSet<String>>>,
     state: DocState,
+    /// Shared buffer of pending change-events. Local mutations
+    /// (via the container adapters) push directly; `apply_delta`
+    /// pushes reconstructed events by diffing pre/post state on
+    /// each merged primitive. Drained by
+    /// [`Self::take_pending_changes`]. See [`crate::events`] for
+    /// the dual-path shape.
+    pending: PendingBuffer,
 }
 
 impl Drop for CrdtsDocument {
@@ -267,16 +277,24 @@ impl CrdtDocument for CrdtsDocument {
 
         // Merge each named primitive. State-based merge is
         // commutative + associative + idempotent, so ordering and
-        // repetition are safe.
+        // repetition are safe. Around each merge we snapshot the
+        // local primitive's read-view, merge, then diff — this is
+        // the Path B (pre/post-state diff) branch of the
+        // change-event surface; see [`crate::events`] for the
+        // per-kind rules and coarseness caveats.
         for (name, other_counter) in incoming.counters {
-            self.state
-                .counters
-                .entry(name)
-                .or_default()
-                .merge(other_counter);
+            let local = self.state.counters.entry(name.clone()).or_default();
+            let pre = events::counter_snapshot(local);
+            local.merge(other_counter);
+            let post = events::counter_snapshot(local);
+            events::diff_counter(&self.pending, &name, &pre, &post);
         }
         for (name, other_set) in incoming.sets {
-            self.state.sets.entry(name).or_default().merge(other_set);
+            let local = self.state.sets.entry(name.clone()).or_default();
+            let pre = events::set_snapshot(local);
+            local.merge(other_set);
+            let post = events::set_snapshot(local);
+            events::diff_set(&self.pending, &name, &pre, &post);
         }
         Ok(())
     }
@@ -312,24 +330,40 @@ impl CrdtDocument for CrdtsDocument {
     }
 
     fn take_pending_changes(&mut self) -> Vec<ChangeEvent> {
-        // v0.1 stub — matches automerge. The state-based merge
-        // above does not natively produce per-entry change events;
-        // reconstructing them by diffing pre-merge and post-merge
-        // state is a follow-up (an add-only diff of the two ORSet
-        // reads plus a PN-counter value delta would cover it).
-        Vec::new()
+        // Drain the buffer that both the container adapters (Path A)
+        // and `apply_delta` (Path B) push into. See the
+        // [`crate::events`] module docs for the dual-path shape and
+        // the state-based coarseness caveat on `CounterDelta`.
+        events::drain(&self.pending)
     }
 
     fn open_counter(&mut self, at: Path) -> Result<Box<dyn CrdtCounter + '_>, CrdtError> {
         let name = root_slot(&at)?.to_string();
-        let pnc = self.state.counters.entry(name).or_default();
-        Ok(Box::new(CrdtsCounterAdapter::new(pnc, self.peer_id)))
+        // Clone the pending-buffer handle *before* we borrow the
+        // state map — the `entry(...)` borrow is exclusive on
+        // `self.state.counters`, which would otherwise prevent us
+        // from touching `self.pending` for the clone. The Arc
+        // itself lives independently of the map borrow.
+        let pending = Arc::clone(&self.pending);
+        let pnc = self.state.counters.entry(name.clone()).or_default();
+        Ok(Box::new(CrdtsCounterAdapter::new(
+            pnc,
+            self.peer_id,
+            name,
+            pending,
+        )))
     }
 
     fn open_set(&mut self, at: Path) -> Result<Box<dyn CrdtSet + '_>, CrdtError> {
         let name = root_slot(&at)?.to_string();
-        let orswot = self.state.sets.entry(name).or_default();
-        Ok(Box::new(CrdtsSetAdapter::new(orswot, self.peer_id)))
+        let pending = Arc::clone(&self.pending);
+        let orswot = self.state.sets.entry(name.clone()).or_default();
+        Ok(Box::new(CrdtsSetAdapter::new(
+            orswot,
+            self.peer_id,
+            name,
+            pending,
+        )))
     }
 
     // open_map / open_array / open_text / open_tree / open_movable_list
