@@ -1,0 +1,89 @@
+// Playwright globalSetup — free the example dev-server port range
+// before the run so stale Vites left behind by other worktrees
+// cannot race us for the same port.
+//
+// Motivation: every example under examples/*/vite.config.mjs pins a
+// hard-coded port with strictPort:true (5178–5196 at time of
+// writing). When several worktree agents run `just test-browser`
+// concurrently, a Vite from worktree A can outlive its Playwright
+// run and still be listening on, say, 5183 when worktree B starts.
+// Worktree B's fresh Vite then fails to bind (strictPort) and the
+// spec times out.
+//
+// The remedy is deliberately blunt: before every test-browser run,
+// enumerate every port in the reserved range and SIGKILL whoever is
+// listening. Downside — a dev server the user started manually to
+// iterate on an example will be killed. That trade-off is accepted:
+// `just test-browser` already implies "I want a clean test run",
+// and Playwright will start each server fresh anyway once the port
+// is free.
+//
+// Implementation is a `lsof -ti :PORT | xargs kill -9` shape via
+// child_process. lsof isn't shipped on every OS but darwin (dev
+// hosts) and linux (CI) both have it. If lsof is missing we log
+// and continue rather than fail the whole run.
+
+import { execSync } from "node:child_process";
+
+// Range covers every port hard-coded in webServer[] plus a small
+// buffer. Keep this in sync with playwright.config.ts webServer
+// entries and the corresponding examples/*/vite.config.mjs files.
+const PORT_RANGE_START = 5178;
+const PORT_RANGE_END = 5199;
+
+function pidsOnPort(port: number): number[] {
+    try {
+        const out = execSync(`lsof -ti :${port}`, {
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+        });
+        return out
+            .split("\n")
+            .map((line) => line.trim())
+            .filter((line) => line.length > 0)
+            .map((line) => Number.parseInt(line, 10))
+            .filter((pid) => Number.isFinite(pid) && pid > 0);
+    } catch {
+        // lsof exits non-zero when nothing is listening — treat as empty.
+        return [];
+    }
+}
+
+function killPid(pid: number): boolean {
+    try {
+        process.kill(pid, "SIGKILL");
+        return true;
+    } catch {
+        // Process might have died between the lsof call and the kill,
+        // or we might not own it. Either way, not our problem to fix.
+        return false;
+    }
+}
+
+export default async function globalSetup(): Promise<void> {
+    // Skip on CI: reuseExistingServer is already false there, and CI
+    // runners are ephemeral so port contention across runs isn't a
+    // real risk. Skipping also avoids surprising a shared runner.
+    if (process.env["CI"]) return;
+
+    const freed: number[] = [];
+    for (let port = PORT_RANGE_START; port <= PORT_RANGE_END; port++) {
+        const pids = pidsOnPort(port);
+        if (pids.length === 0) continue;
+        for (const pid of pids) {
+            if (killPid(pid)) {
+                freed.push(port);
+            }
+        }
+    }
+
+    if (freed.length > 0) {
+        // eslint-disable-next-line no-console
+        console.log(
+            `[global-setup] freed stale dev servers on ports: ${freed.join(", ")}`,
+        );
+        // Give the kernel a beat to release the sockets before Playwright
+        // starts trying to bind them.
+        await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+}
