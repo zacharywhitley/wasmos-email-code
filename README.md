@@ -80,6 +80,7 @@ wasmos-crdt/
 │   ├── wasmos-crdt-automerge-provider/     # Automerge backend  (doc + map + array + text + counter)
 │   ├── wasmos-crdt-crdts-provider/         # rust-crdt primitives (doc + counter + set)
 │   ├── wasmos-crdt-host/                   # wasmtime host bindings — wires CrdtRegistry into a Linker<HostCrdt>
+│   ├── wasmos-crdt-interop/                # value-level cross-provider bridge (map / array / text / counter / set)
 │   └── wasmos-crdt-bench/                  # criterion benchmarks across every backend
 └── docs/
     └── design/
@@ -102,7 +103,7 @@ the registered provider.
 ## Development
 
 The workspace is standard cargo — `cargo test --workspace` runs all
-217 tests, `cargo fmt --all --check` enforces the format, `cargo
+232 tests, `cargo fmt --all --check` enforces the format, `cargo
 clippy --workspace --all-targets -- -D warnings` matches the CI
 gate. `Makefile` wraps the common combinations (`make test`,
 `make lint`, `make fmt`, `make example`).

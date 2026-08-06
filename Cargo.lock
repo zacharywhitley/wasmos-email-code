@@ -2612,6 +2612,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-crdt-interop"
+version = "0.1.0"
+dependencies = [
+ "thiserror 1.0.69",
+ "wasmos-crdt-automerge-provider",
+ "wasmos-crdt-crdts-provider",
+ "wasmos-crdt-loro-provider",
+ "wasmos-crdt-provider",
+ "wasmos-crdt-types",
+ "wasmos-crdt-yrs-provider",
+]
+
+[[package]]
 name = "wasmos-crdt-loro-provider"
 version = "0.1.0"
 dependencies = [

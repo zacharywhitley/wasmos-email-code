@@ -10,6 +10,7 @@ members = [
     "crates/wasmos-crdt-registry",
     "crates/wasmos-crdt-host",
     "crates/wasmos-crdt-bench",
+    "crates/wasmos-crdt-interop",
 ]
 
 [workspace.package]
