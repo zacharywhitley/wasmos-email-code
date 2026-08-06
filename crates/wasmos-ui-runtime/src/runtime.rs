@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
-use tokio::sync::{mpsc, oneshot, watch, Mutex};
+use tokio::sync::{mpsc, oneshot, watch, Mutex, Notify};
 use wasmtime::component::{Component, Linker};
 use wasmtime::Engine;
 
@@ -46,7 +46,24 @@ struct UiRuntimeInner {
     /// task can hold a clone that keeps the map alive across the
     /// runtime's own lifecycle.
     sessions: Arc<DashMap<String, SessionRecord>>,
-    _sweeper: tokio::task::JoinHandle<()>,
+    /// Signalled by `shutdown()` after sessions have been drained. The
+    /// sweeper `select!`s between its ticker and `notified()` so it
+    /// exits promptly instead of running forever after the runtime is
+    /// torn down. `Notify::notify_one` stores a permit if the sweeper
+    /// isn't currently parked in `notified()`, so the signal isn't lost
+    /// even if it lands mid-iteration.
+    shutdown_notify: Arc<Notify>,
+    /// Handle to the sweeper task. `shutdown()` `take()`s it under a
+    /// std `Mutex` (dropped before awaiting) and joins the task with a
+    /// short grace period; if it doesn't exit, we abort it. The
+    /// `Mutex<Option<_>>` shape is what lets `shutdown(&self)` consume
+    /// the handle through the `Arc<UiRuntimeInner>`.
+    sweeper: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Held alongside `sweeper` so callers (and regression tests) can
+    /// observe whether the sweeper task has exited after `shutdown()`
+    /// has already consumed the `JoinHandle`. Cheap: `AbortHandle` is
+    /// a `Clone` reference to the task's abort/status cell.
+    sweeper_abort: tokio::task::AbortHandle,
 }
 
 struct SessionRecord {
@@ -167,6 +184,15 @@ impl UiRuntime {
     /// detach, awaits acks with a short grace period. Consumers should
     /// call this before dropping the runtime; forgetting to just orphans
     /// the sessions until process exit.
+    ///
+    /// Also stops the sweeper task: after sessions drain we signal
+    /// `shutdown_notify` and join the sweeper's `JoinHandle` with a
+    /// short grace period. If the sweeper doesn't observe the notify
+    /// within that window we abort it — the task's inner work is a
+    /// coarse-tick sweep and shouldn't be blocking on anything.
+    /// Without this the `tokio::spawn`'d sweeper would keep ticking
+    /// after the runtime is otherwise dead (dropping a `JoinHandle`
+    /// detaches, it doesn't abort).
     pub async fn shutdown(&self) -> Result<(), ShutdownError> {
         let view_ids: Vec<String> = self
             .inner
@@ -183,6 +209,28 @@ impl UiRuntime {
                 let _ = tokio::time::timeout(Duration::from_secs(2), reply_rx).await;
             }
         }
+
+        // Signal the sweeper and reclaim its task. Take the handle
+        // under the std Mutex (guard dropped before we await).
+        self.inner.shutdown_notify.notify_one();
+        let sweeper = self
+            .inner
+            .sweeper
+            .lock()
+            .expect("sweeper mutex poisoned")
+            .take();
+        if let Some(handle) = sweeper {
+            let abort_handle = handle.abort_handle();
+            if tokio::time::timeout(Duration::from_millis(100), handle)
+                .await
+                .is_err()
+            {
+                abort_handle.abort();
+                tracing::warn!(
+                    "sweeper task did not exit within 100ms of shutdown signal; aborted"
+                );
+            }
+        }
         Ok(())
     }
 
@@ -191,6 +239,15 @@ impl UiRuntime {
             .components
             .get_or_compile(&self.inner.engine, &self.inner.resolver, ident)
             .await
+    }
+
+    /// Whether the sweeper task has exited. Exposed for regression
+    /// tests that assert `shutdown()` reliably stops the sweeper —
+    /// callers should treat this as an implementation detail.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn sweeper_is_finished(&self) -> bool {
+        self.inner.sweeper_abort.is_finished()
     }
 
     fn mark_detached(&self, view_id: &str) {
@@ -259,21 +316,27 @@ impl UiRuntimeBuilder {
         let components = self.components.unwrap_or_default();
         let sessions: Arc<DashMap<String, SessionRecord>> = Arc::new(DashMap::new());
 
-        // Set up the sweeper. It holds a weak-ish reference (via a
-        // cloned Arc) to the sessions map and audit sink; when
-        // `UiRuntime` is dropped, sessions goes to zero refs (from the
-        // outer Arc's perspective) — but the sweeper task hangs onto
-        // its clone, keeping the map alive until the task exits. That
-        // exit happens via `shutdown()` cancelling nothing (there's no
-        // cancel channel yet — TODO(phase1-followup)). For Phase 1 the
-        // sweeper leaks its task on runtime drop, which is fine for a
-        // demo and tests but should be cleaned up before Phase 3.
+        // Set up the sweeper. It holds a cloned `Arc` of the sessions
+        // map and audit sink so the map stays alive across the loop's
+        // lifetime. The task exits when `shutdown()` fires
+        // `shutdown_notify` — dropping a `JoinHandle` only *detaches*
+        // a tokio task, so without an explicit signal this loop would
+        // keep ticking after the runtime is otherwise gone.
         let sweeper_sessions = sessions.clone();
         let sweeper_audit = audit.clone();
+        let shutdown_notify = Arc::new(Notify::new());
+        let sweeper_notify = shutdown_notify.clone();
         let sweeper = tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(10));
             loop {
-                ticker.tick().await;
+                tokio::select! {
+                    // `notify_one()` stores a permit if we're not
+                    // currently awaiting `notified()`, so a signal
+                    // that lands between iterations is picked up on
+                    // the next select round.
+                    () = sweeper_notify.notified() => break,
+                    _ = ticker.tick() => {}
+                }
                 let now = Instant::now();
                 let to_remove: Vec<String> = sweeper_sessions
                     .iter()
@@ -301,6 +364,7 @@ impl UiRuntimeBuilder {
             }
         });
 
+        let sweeper_abort = sweeper.abort_handle();
         Ok(UiRuntime {
             inner: Arc::new(UiRuntimeInner {
                 engine,
@@ -310,7 +374,9 @@ impl UiRuntimeBuilder {
                 capability,
                 audit,
                 sessions,
-                _sweeper: sweeper,
+                shutdown_notify,
+                sweeper: std::sync::Mutex::new(Some(sweeper)),
+                sweeper_abort,
             }),
         })
     }
