@@ -25,37 +25,38 @@
 //! substrate to honour the guarantee. This crate is the client-side
 //! seam for that delegation.
 //!
-//! # Shape-baseline landing
-//!
-//! **The real browser transport is not wired here.** browser-wasi's
-//! Phase 1 primitives (stdio + fs + crypto + fetch) do not yet expose
-//! a message-channel suitable for outbound RPC to a wasmos node; a
-//! Phase 2 landing that grows `browser:fetch` streaming request bodies
-//! (or a purpose-built `browser:rpc` primitive) is the transport
-//! prerequisite. See ADR-0015 §Rollout S7 escape hatches + the crate
-//! README's "Deliberate gaps" § for the follow-up plan.
-//!
-//! What this crate SHIPS today:
+//! # What this crate ships
 //!
 //! * [`RemoteChronosBackend`] — the trait a browser embedder implements
 //!   against whatever transport it has (WebSocket, HTTP fetch,
 //!   postMessage, in-process channel). Semantic API mirroring Chronos
-//!   spec §28's scheduler surface, one method per procedure.
-//!   `create-job` is the wired-through path for the shape-baseline;
-//!   `update-job` / `pause-job` / `resume-job` / `delete-job` /
-//!   `trigger-now` / `cancel-execution` have default methods that
-//!   return [`SchedulerError::UnsupportedGuarantee`] so a caller who
+//!   spec §28's scheduler surface, one method per procedure. The
+//!   trait's minimum viable subset (`create-job`, `get-job`,
+//!   `list-jobs`) has a real HTTP transport wired below; the mutating
+//!   ops (`update-job` / `pause-job` / `resume-job` / `delete-job` /
+//!   `cancel-execution`) have default methods that return
+//!   [`SchedulerError::UnsupportedGuarantee`] so a caller who
 //!   accidentally exercises them gets a stable, operator-greppable
-//!   error rather than a compile break (extending the trait in a
-//!   later landing will not break existing impls).
+//!   error rather than a compile break — extending the trait in a
+//!   later landing will not break existing impls.
 //! * [`BrowserChronosDelegate`] — the browser-side facade. Wraps a
-//!   `RemoteChronosBackend` and exposes the mutating scheduler surface
+//!   `RemoteChronosBackend` and exposes the scheduler surface
 //!   Chronos-in-browser calls instead of hitting a local
 //!   [`ChronosStore`](wasmos_chronos::store::ChronosStore).
 //! * [`InProcessBackend`] — a testing / smoke backend that wraps a
 //!   local `InMemoryStore`. Proves that the delegation seam round-trips
-//!   `create-job` faithfully; used by the smoke test in
+//!   faithfully; used by the smoke test in
 //!   `tests/browser_delegate_roundtrip.rs`.
+//! * `wire` — the JSON envelope shape a remote WasmOS node must
+//!   accept + emit to be compatible with the HTTP backend below. Pure
+//!   serde types, no transport dep.
+//! * `wasi_http::WasiHttpBackend` (behind the `wasi-http` feature) —
+//!   the real HTTP transport. POSTs each RPC's [`wire`]-serialized
+//!   request to `<endpoint>/<procedure>` via
+//!   `wasi:http/outgoing-handler`. Under `~/git/browser-wasi/` Phase
+//!   2 that surface is backed by `browser:fetch/fetch@0.2.0`; a
+//!   wasm-component built for `wasm32-wasip2` and linked against this
+//!   crate runs in a browser verbatim.
 //!
 //! # Trait choice: why NOT impl `ChronosStore` directly
 //!
@@ -95,8 +96,9 @@
 //!
 //! * `browser-delegate: backend rejected {op}: ...` —
 //!   [`SchedulerError::StorageError`] carrying the wrapped backend
-//!   error.
-//! * `browser-delegate: shape-baseline covers create-job only ...` —
+//!   error (transport-level failure, JSON decode failure, HTTP 5xx
+//!   without a decodable [`SchedulerError`] body).
+//! * `browser-delegate: {op} not wired by this backend ...` —
 //!   [`SchedulerError::UnsupportedGuarantee`] returned by the default
 //!   impls of the not-yet-wired methods on [`RemoteChronosBackend`].
 //!
@@ -133,8 +135,18 @@
 
 use std::sync::Arc;
 
-use wasmos_chronos::store::ChronosStore;
-use wasmos_chronos::types::{Datetime, ExecutionId, Job, JobId, JobSpec, PrincipalRef, SchedulerError};
+use wasmos_chronos::store::{ChronosStore, JobPage, JobsFilter};
+use wasmos_chronos::types::{
+    Datetime, ExecutionId, Job, JobId, JobSpec, PrincipalRef, SchedulerError,
+};
+
+pub mod wire;
+
+#[cfg(feature = "wasi-http")]
+pub mod wasi_http;
+
+#[cfg(feature = "wasi-http")]
+pub use wasi_http::WasiHttpBackend;
 
 // ---------------------------------------------------------------------
 // The delegation seam
@@ -170,11 +182,16 @@ pub const BROWSER_DELEGATE_ERROR_PREFIX: &str = "browser-delegate";
 /// Every method except [`create_job`](Self::create_job) has a default
 /// impl that returns
 /// [`SchedulerError::UnsupportedGuarantee`] with a stable message.
-/// This is deliberate: the shape-baseline landing wires only
-/// `create-job` end-to-end; embedders that impl more methods override
+/// This is deliberate: embedders that impl more methods override
 /// them, and the trait can grow additional methods without breaking
-/// existing impls. When the real browser transport lands, every
-/// default will be replaced with a delegated call.
+/// existing impls. The bundled [`WasiHttpBackend`](wasi_http::WasiHttpBackend)
+/// overrides the minimum viable subset —
+/// [`create_job`](Self::create_job), [`get_job`](Self::get_job),
+/// [`list_jobs`](Self::list_jobs) — for the ADR-0015 §S7 real-
+/// transport landing; mutating ops beyond `create-job`
+/// (`update-job`, `pause-job`, `resume-job`, `delete-job`,
+/// `cancel-execution`) stay defaults until the wire protocol grows
+/// their envelopes.
 pub trait RemoteChronosBackend: Send + Sync {
     /// Delegate `create-job` to the remote node. Returns the [`Job`]
     /// row the remote wrote — MUST be the same row a caller
@@ -194,6 +211,26 @@ pub trait RemoteChronosBackend: Send + Sync {
         now: Datetime,
     ) -> Result<Job, SchedulerError>;
 
+    /// Delegate `get-job` to the remote node. Default:
+    /// [`SchedulerError::UnsupportedGuarantee`].
+    ///
+    /// # Errors
+    ///
+    /// See [`create_job`](Self::create_job).
+    fn get_job(&self, _id: JobId) -> Result<Option<Job>, SchedulerError> {
+        Err(unwired("get-job"))
+    }
+
+    /// Delegate `list-jobs` to the remote node. Default:
+    /// [`SchedulerError::UnsupportedGuarantee`].
+    ///
+    /// # Errors
+    ///
+    /// See [`create_job`](Self::create_job).
+    fn list_jobs(&self, _filter: JobsFilter) -> Result<JobPage, SchedulerError> {
+        Err(unwired("list-jobs"))
+    }
+
     /// Delegate `update-job` to the remote node. Default:
     /// [`SchedulerError::UnsupportedGuarantee`].
     ///
@@ -208,7 +245,7 @@ pub trait RemoteChronosBackend: Send + Sync {
         _updated_by: PrincipalRef,
         _now: Datetime,
     ) -> Result<Job, SchedulerError> {
-        Err(shape_baseline("update-job"))
+        Err(unwired("update-job"))
     }
 
     /// Delegate `pause-job` to the remote node. Default:
@@ -224,7 +261,7 @@ pub trait RemoteChronosBackend: Send + Sync {
         _updated_by: PrincipalRef,
         _now: Datetime,
     ) -> Result<Job, SchedulerError> {
-        Err(shape_baseline("pause-job"))
+        Err(unwired("pause-job"))
     }
 
     /// Delegate `resume-job` to the remote node. Default:
@@ -240,7 +277,7 @@ pub trait RemoteChronosBackend: Send + Sync {
         _updated_by: PrincipalRef,
         _now: Datetime,
     ) -> Result<Job, SchedulerError> {
-        Err(shape_baseline("resume-job"))
+        Err(unwired("resume-job"))
     }
 
     /// Delegate `delete-job` to the remote node. Default:
@@ -250,7 +287,7 @@ pub trait RemoteChronosBackend: Send + Sync {
     ///
     /// See [`create_job`](Self::create_job).
     fn delete_job(&self, _id: JobId, _expected_revision: u64) -> Result<(), SchedulerError> {
-        Err(shape_baseline("delete-job"))
+        Err(unwired("delete-job"))
     }
 
     /// Delegate `cancel-execution` to the remote node. Default:
@@ -264,14 +301,19 @@ pub trait RemoteChronosBackend: Send + Sync {
         _id: ExecutionId,
         _reason: Option<String>,
     ) -> Result<(), SchedulerError> {
-        Err(shape_baseline("cancel-execution"))
+        Err(unwired("cancel-execution"))
     }
 }
 
-fn shape_baseline(op: &str) -> SchedulerError {
+/// Build the stable [`SchedulerError::UnsupportedGuarantee`] returned
+/// by the not-yet-wired default-methoded ops on [`RemoteChronosBackend`].
+/// Exposed via `pub(crate)` so [`wasi_http::WasiHttpBackend`]'s
+/// unimplemented arms carry the same operator-greppable message.
+pub(crate) fn unwired(op: &str) -> SchedulerError {
     SchedulerError::UnsupportedGuarantee(format!(
-        "{BROWSER_DELEGATE_ERROR_PREFIX}: shape-baseline covers create-job only; \
-         `{op}` is a follow-up landing (see ADR-0015 §Rollout S7)"
+        "{BROWSER_DELEGATE_ERROR_PREFIX}: `{op}` not wired by this backend; \
+         embedder must override the `RemoteChronosBackend` default \
+         (see ADR-0015 §Rollout S7)"
     ))
 }
 
@@ -331,6 +373,30 @@ impl BrowserChronosDelegate {
         now: Datetime,
     ) -> Result<Job, SchedulerError> {
         self.backend.create_job(spec, created_by, now)
+    }
+
+    /// Delegate `get-job` to the remote node.
+    ///
+    /// # Errors
+    ///
+    /// Whatever [`RemoteChronosBackend::get_job`] returned. The
+    /// default backend impl returns
+    /// [`SchedulerError::UnsupportedGuarantee`] with the stable
+    /// `browser-delegate:` prefix.
+    pub fn get_job(&self, id: JobId) -> Result<Option<Job>, SchedulerError> {
+        self.backend.get_job(id)
+    }
+
+    /// Delegate `list-jobs` to the remote node.
+    ///
+    /// # Errors
+    ///
+    /// Whatever [`RemoteChronosBackend::list_jobs`] returned. The
+    /// default backend impl returns
+    /// [`SchedulerError::UnsupportedGuarantee`] with the stable
+    /// `browser-delegate:` prefix.
+    pub fn list_jobs(&self, filter: JobsFilter) -> Result<JobPage, SchedulerError> {
+        self.backend.list_jobs(filter)
     }
 
     /// Delegate `update-job` to the remote node.
@@ -459,6 +525,14 @@ impl RemoteChronosBackend for InProcessBackend {
     ) -> Result<Job, SchedulerError> {
         self.store.create_job(spec, created_by, now)
     }
+
+    fn get_job(&self, id: JobId) -> Result<Option<Job>, SchedulerError> {
+        self.store.get_job(id)
+    }
+
+    fn list_jobs(&self, filter: JobsFilter) -> Result<JobPage, SchedulerError> {
+        self.store.list_jobs(filter)
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -486,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn shape_baseline_defaults_return_unsupported_guarantee() {
+    fn not_wired_defaults_return_unsupported_guarantee() {
         // Every default-methoded op returns UnsupportedGuarantee with
         // the browser-delegate prefix — pinned so a future edit that
         // silently changes the error surface fails loudly.
@@ -500,19 +574,30 @@ mod tests {
         };
         let dummy_now = Datetime::from_unix_secs(0);
 
-        for res in [
-            del.pause_job(dummy_id, 1, dummy_principal.clone(), dummy_now),
-            del.resume_job(dummy_id, 1, dummy_principal.clone(), dummy_now),
+        // pause-job and resume-job must carry the standard prefix.
+        for (label, res) in [
+            (
+                "pause-job",
+                del.pause_job(dummy_id, 1, dummy_principal.clone(), dummy_now),
+            ),
+            (
+                "resume-job",
+                del.resume_job(dummy_id, 1, dummy_principal.clone(), dummy_now),
+            ),
         ] {
             match res.unwrap_err() {
                 SchedulerError::UnsupportedGuarantee(msg) => {
                     assert!(
                         msg.contains(BROWSER_DELEGATE_ERROR_PREFIX),
-                        "error must carry the browser-delegate prefix; got: {msg}"
+                        "{label} error must carry the browser-delegate prefix; got: {msg}"
                     );
                     assert!(
-                        msg.contains("shape-baseline"),
-                        "error must name the shape-baseline gap; got: {msg}"
+                        msg.contains("not wired"),
+                        "{label} error must name the unwired-op gap; got: {msg}"
+                    );
+                    assert!(
+                        msg.contains(label),
+                        "{label} error must name the op; got: {msg}"
                     );
                 }
                 other => panic!("expected UnsupportedGuarantee, got {other:?}"),

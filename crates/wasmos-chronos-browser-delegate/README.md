@@ -2,7 +2,8 @@
 
 Browser-flavour Chronos client that delegates every mutating scheduler
 call to a remote WasmOS node satisfying durability requirements. Closes
-the browser-delegation half of **ADR-0015 §Rollout S7**.
+the browser-delegation half of **ADR-0015 §Rollout S7**, including the
+real HTTP transport built on `wasi:http/outgoing-handler`.
 
 ## Why delegate
 
@@ -20,14 +21,7 @@ is safe to honour locally in a browser. For every other tier, the
 browser flavour delegates to a remote node that DOES have the substrate
 to satisfy the guarantee. This crate is the client-side seam.
 
-## Shape-baseline landing
-
-**The real browser transport is not wired here.** `browser-wasi`'s
-Phase 1 primitives (stdio + fs + crypto + fetch) do not yet expose a
-message-channel primitive suitable for outbound RPC to a wasmos node.
-See "Deliberate gaps" below for the follow-up plan.
-
-What ships today:
+## What ships
 
 - `RemoteChronosBackend` — the client-side trait a browser embedder
   impls against whatever transport it has (WebSocket, HTTP fetch,
@@ -39,18 +33,122 @@ What ships today:
 - `InProcessBackend` — the smoke / dev mock, wrapping a real
   `wasmos_chronos::store::InMemoryStore`. Proves the delegation seam
   round-trips faithfully.
+- `wire` — the JSON envelope schema (request + response types + HTTP
+  status-code mapping) any remote-server implementation MUST honour.
+  Pure serde types, no transport dep. Consumers writing the server
+  side can pull this crate as a schema-only dep.
+- `WasiHttpBackend` (feature `wasi-http`) — POSTs JSON envelopes over
+  `wasi:http/outgoing-handler`. `browser-wasi` Phase 2 satisfies this
+  interface via `browser:fetch/fetch@0.2.0`; a wasm-component built
+  for `wasm32-wasip2` and linked against this crate runs in a browser
+  verbatim.
 
-## What's wired vs shape-baseline
+## Feature flags
 
-| Op | Status |
-|---|---|
-| `create-job` | wired through the trait method (real forwarding) |
-| `update-job`, `pause-job`, `resume-job`, `delete-job`, `cancel-execution` | trait default returns `SchedulerError::UnsupportedGuarantee` with a stable `browser-delegate: shape-baseline covers create-job only ...` message |
+| Flag        | Default | Effect                                                                                                          |
+| ----------- | ------- | --------------------------------------------------------------------------------------------------------------- |
+| _(none)_    | on      | Ships the trait seam + facade + `InProcessBackend` + `wire`; no `wasi` bindings dep pulled.                     |
+| `wasi-http` | off     | Adds the `wasi = "0.14"` dep and exposes `WasiHttpBackend`. Compiles on native (stub bindings); runs on WASI 0.2. |
 
-Trait defaults are additive: extending `RemoteChronosBackend` in a later
-landing (real transport, real update/delete) does not break existing
-impls. The follow-up landing overrides each default; the delegate
-facade already forwards each one.
+Downstream browser embedders enable `wasi-http`; native host
+embedders that only want the trait seam + mock keep the default.
+
+## What's wired vs deferred
+
+| Op                                                                       | Status                                                                                                            |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `create-job`, `get-job`, `list-jobs`                                     | Real HTTP transport in `WasiHttpBackend`; wire envelope defined in `wire`.                                        |
+| `update-job`, `pause-job`, `resume-job`, `delete-job`, `cancel-execution` | Trait defaults returning `SchedulerError::UnsupportedGuarantee` with the stable `browser-delegate: <op> not wired ...` message. |
+
+Trait defaults are additive: extending `RemoteChronosBackend` in a
+later landing (adding envelopes + HTTP methods for the mutating ops)
+does not break existing impls. The delegate facade already forwards
+each one.
+
+## Wire format
+
+`WasiHttpBackend` speaks JSON over HTTP. A remote WasmOS node that
+wants to satisfy the browser-delegate contract MUST accept requests +
+emit responses in the shape described here.
+
+### Path convention
+
+`POST <endpoint>/<procedure>`, `Content-Type: application/json`. The
+endpoint is the base URL (`https://chronos.example.com/api/v1`);
+`<procedure>` is the kebab-case procedure name (`create-job`,
+`get-job`, `list-jobs`). Trailing slash on the endpoint is
+idempotent — the client normalises to exactly one `/` between the two.
+
+### Request bodies
+
+Each request is the JSON serialisation of one of the following
+`wasmos_chronos_browser_delegate::wire::*Request` structs. The shape
+matches the trait method's argument tuple, one field per positional
+argument.
+
+| Procedure    | Request struct     | Fields                                                                                                     |
+| ------------ | ------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `create-job` | `CreateJobRequest` | `spec: JobSpec`, `created_by: PrincipalRef`, `now: Datetime`                                               |
+| `get-job`    | `GetJobRequest`    | `id: JobId`                                                                                                |
+| `list-jobs`  | `ListJobsRequest`  | `namespace: Option<String>`, `state: Option<JobState>`, `page: Option<PageRequest>` (all omitted if `None`) |
+
+### Response bodies (success, HTTP 2xx)
+
+| Procedure    | Response struct     | Fields                                                              |
+| ------------ | ------------------- | ------------------------------------------------------------------- |
+| `create-job` | `CreateJobResponse` | `job: Job`                                                          |
+| `get-job`    | `GetJobResponse`    | `job: Option<Job>` (null when the id is unknown)                    |
+| `list-jobs`  | `ListJobsResponse`  | `jobs: Vec<JobSummary>`, `page: PageInfo`                           |
+
+Wrapping the return in a struct (rather than serialising at the JSON
+root) leaves headroom for the response to grow additional fields —
+e.g. an `audit_id` reference in a later revision — without breaking
+existing clients. Unknown fields are ignored on deserialise, so
+forward-compat is symmetric: an old client can accept a new-server
+response, and vice versa.
+
+### Failure bodies (HTTP 4xx / 5xx)
+
+The response body deserialises to `wasmos_chronos::types::SchedulerError`
+directly — no envelope wrapper. Use the existing `SchedulerError`
+serde derive on the server side:
+
+```rust
+let err = SchedulerError::Conflict("revision 3 != 4".into());
+let body = serde_json::to_vec(&err)?;   // {"kind":"conflict","value":"revision 3 != 4"}
+```
+
+If the client cannot decode the body as a `SchedulerError`, it falls
+back to `wire::error_from_status(status, body)` and surfaces a
+`SchedulerError` variant projected from the HTTP status. See the
+mapping table below.
+
+### HTTP status → `SchedulerError` mapping
+
+| Variant                                                                                          | Status |
+| ------------------------------------------------------------------------------------------------ | ------ |
+| `InvalidSchedule` / `InvalidTarget` / `InvalidPolicy`                                            | 400    |
+| `Unauthorized` / `CapabilityRevoked`                                                             | 401    |
+| `NotFound`                                                                                       | 404    |
+| `Conflict`                                                                                       | 409    |
+| `UnsupportedGuarantee` / `UnsupportedTarget` / `PlacementUnavailable` / `InterfaceHashMismatch`  | 422    |
+| `StorageError` / `InternalError`                                                                 | 500    |
+
+Both sides use the same table (`wire::status_for_error` for the
+server, `wire::error_from_status` for the client fallback). Neither
+side should invent a status outside this table.
+
+### Body-size limits + timeouts
+
+- Bodies are buffered end-to-end. `browser-wasi` Phase 2 caps at
+  16 MiB — the client enforces the same cap on the response side to
+  fail fast rather than exhaust browser memory.
+- `wasi:http/request-options` timeouts are accepted-but-ignored under
+  `browser:fetch` today (see `~/git/browser-wasi/README.md` §Phase 2
+  notes). The client passes `None` for options — a caller wanting a
+  cross-origin timeout must race the call against a
+  `wasi:clocks/monotonic-clock.subscribe-duration` pollable in their
+  own code today.
 
 ## Trait choice — why NOT impl `ChronosStore` directly
 
@@ -76,75 +174,121 @@ rewrite.
   so an operator investigating cache-freshness questions has the
   reasoning on record.
 - **Transport failure:** surfaces as `SchedulerError::StorageError`
-  with a `browser-delegate:` prefix. Retries are the caller's concern;
-  this crate does not retry on their behalf.
+  with a `browser-delegate:` prefix carrying the underlying wasi
+  error diagnostic. Retries are the caller's concern; this crate does
+  not retry on their behalf.
 
-## Wiring recipe
+## Wiring recipes
+
+### In-process (tests, dev)
 
 ```rust,ignore
 use std::sync::Arc;
 use wasmos_chronos::store::InMemoryStore;
 use wasmos_chronos_browser_delegate::{BrowserChronosDelegate, InProcessBackend};
 
-// Substrate the "remote node" would use. In production this is a real
-// WasmOS node reachable over the transport of your choice.
 let remote_store = Arc::new(InMemoryStore::default());
 let backend = Arc::new(InProcessBackend::new(remote_store));
 let delegate = BrowserChronosDelegate::new(backend);
-
-// From the browser: call the same scheduler surface as any Chronos
-// caller. The delegate ships the request across the wire and returns
-// whatever the remote node produced.
 let job = delegate.create_job(spec, principal, now)?;
 ```
+
+### Real transport (browser / WASI 0.2 host)
+
+```rust,ignore
+use std::sync::Arc;
+use wasmos_chronos_browser_delegate::{BrowserChronosDelegate, WasiHttpBackend};
+
+let backend = Arc::new(WasiHttpBackend::new("https://chronos.example.com/api/v1"));
+let delegate = BrowserChronosDelegate::new(backend);
+let job = delegate.create_job(spec, principal, now)?;
+```
+
+Compile the containing crate for `wasm32-wasip2` with `--features
+wasmos-chronos-browser-delegate/wasi-http` (or enable the feature on
+your own crate's default set), then wrap the output as a component
+and compose with `browser-wasi` via `wac plug`.
+
+### Building the remote server
+
+There's no HTTP server-side counterpart in this workspace yet.
+`wasmos-chronos-admin-client` is a wasmtime-side embedder that
+instantiates the `chronos-admin.wasm` component and drives its WIT
+export in-process — it does not expose an HTTP surface. A dedicated
+`chronos-http-server` crate that terminates HTTP with any Rust web
+framework (axum / warp / hyper) and dispatches into a native
+`ChronosProcedureProvider` is tracked as a follow-up. Until then, a
+downstream integrator writes their own HTTP handler that:
+
+1. Accepts `POST /<procedure>` for the three procedures above.
+2. Deserialises the request body per the `wire::*Request` struct.
+3. Calls into a native `wasmos_chronos::procedures::ChronosProcedureProvider`
+   or an equivalent Rust surface backed by a real `ChronosStore`.
+4. Serialises the return value per the `wire::*Response` struct on
+   success, or emits `wire::status_for_error(&err)` + the JSON body
+   `serde_json::to_vec(&err)?` on failure.
+
+## Browser smoke test
+
+`tests/browser_delegate_roundtrip.rs` covers the delegation seam +
+error-propagation contract using the `InProcessBackend`. It does NOT
+exercise the real `wasi:http` path — that requires a browser-wasi
+runtime.
+
+An end-to-end smoke against `browser-wasi` + a real HTTP server
+belongs in a browser test harness (Playwright / headless Chrome
+driving a `wac plug`-composed wasm-component). Tracked as a follow-up
+alongside the `chronos-http-server` server crate; the wire-format
+round-trip tests in `src/wire.rs` cover the fuzz-friendly boundaries
+in the meantime.
 
 ## Failure modes
 
 | Symptom | Cause | Action |
 |---|---|---|
-| `SchedulerError::StorageError("browser-delegate: ...")` | Transport-level error (network, server crash, RPC timeout). Backend impl surfaces details. | Operator investigation of the transport layer; retry from caller if the transport is transient. |
-| `SchedulerError::UnsupportedGuarantee("browser-delegate: shape-baseline covers create-job only; \`<op>\` is a follow-up landing ...")` | Caller invoked a method whose backend impl is still the trait default. | Wait for the follow-up landing that wires the missing op, or override the trait method in your embedder's backend impl. |
-| `SchedulerError::Conflict(_)` / `NotFound(_)` / other | Passed through verbatim from the remote. | Same handling as native Chronos — the browser flavour does not translate. |
+| `SchedulerError::StorageError("browser-delegate: <op>: wasi:http/outgoing-handler error: ...")` | Transport-level error the wasi runtime raised (DNS, TLS, connection refused, timeout). | Operator investigation of the transport layer; retry from caller if transient. |
+| `SchedulerError::StorageError("browser-delegate: <op>: decode success body: ...")` | Server returned HTTP 2xx with a body that does not match the `wire::*Response` shape. | Fix the server side. |
+| `SchedulerError::InvalidPolicy("browser-delegate: <op>: endpoint ... is not a valid http(s):// URL")` | Backend constructed with a malformed URL. Constructor is infallible — the error only fires on the first RPC. | Fix the endpoint string. |
+| `SchedulerError::UnsupportedGuarantee("browser-delegate: <op> not wired by this backend ...")` | Caller invoked a method whose backend impl is still the trait default. | Wait for the follow-up landing that wires the missing op, or override the trait method in your embedder's backend impl. |
+| `SchedulerError::Conflict(_)` / `NotFound(_)` / other | Passed through verbatim from the remote's JSON error body. | Same handling as native Chronos — the browser flavour does not translate. |
 
 ## Operator-greppable error codes
 
-- `browser-delegate: backend rejected {op}: ...` — transport-side error
-- `browser-delegate: shape-baseline covers create-job only ...` — not-yet-wired op
-
-## Smoke test
-
-`tests/browser_delegate_roundtrip.rs`:
-
-- `create_job_round_trips_through_the_delegation_seam` — proves the
-  call crosses the seam (via a call-counting backend), lands the
-  correct row on the remote, and hands it back to the caller.
-- `browser_delegate_result_equals_direct_remote_call` — a delegated
-  create_job is indistinguishable from a direct one on the remote.
-- `browser_delegate_surfaces_remote_error_verbatim` — remote-side
-  `Conflict` surfaces as `Conflict` to the browser caller, not wrapped.
-- `shape_baseline_ops_error_surface_is_stable` — the not-yet-wired ops
-  error surface is pinned.
-
-Run: `cd crates/wasmos-chronos-browser-delegate && cargo test`.
+- `browser-delegate: <op>: wasi:http/outgoing-handler error: ...` — transport-side error
+- `browser-delegate: <op>: decode success body: ...` — server returned a 2xx with a bad envelope
+- `browser-delegate: <op>: response exceeded 16777216-byte buffer cap` — response over the wasi buffer cap
+- `browser-delegate: <op> not wired by this backend ...` — trait default (not-yet-wired op)
+- `browser-delegate: remote returned HTTP <status>: <body>` — fallback when the server returns a non-2xx without a `SchedulerError`-shaped body
 
 ## Deliberate gaps (follow-ups)
 
-- **Real transport.** `browser-wasi` needs a Phase 2 primitive suitable
-  for outbound RPC — either a streaming `browser:fetch` body pair
-  (request + response) or a purpose-built `browser:rpc`. Until then,
-  the crate exposes the trait seam + mock; embedders with a bespoke
-  transport can already impl `RemoteChronosBackend` today.
-- **Shape-baseline op wiring.** `update-job`, `pause-job`,
-  `resume-job`, `delete-job`, `cancel-execution`, `trigger-now`,
-  `get-job`, `list-jobs`, `list-occurrences` are all trait defaults
-  today. Real forwarding waits on the transport landing so the wire
-  format decision is made once, not per-method.
+- **Additional ops.** `update-job`, `pause-job`, `resume-job`,
+  `delete-job`, `cancel-execution`, `trigger-now`, `list-occurrences`
+  need wire envelopes + `WasiHttpBackend` overrides. Follows the
+  same pattern this landing establishes; not blocked on a substrate.
+- **`chronos-http-server` crate.** A native Rust HTTP server that
+  terminates the wire format above and dispatches into
+  `wasmos_chronos::procedures::ChronosProcedureProvider`. Would
+  unlock an end-to-end smoke against the real HTTP path from a
+  native integration test (and a real browser smoke against a live
+  server).
 - **Read-through cache.** A browser-side cache of `get-job` /
   `list-jobs` would trade freshness for latency. Documented as an
-  intentional deferral; the delegate hands the tradeoff-shape to the
+  intentional deferral; the delegate hands the tradeoff shape to the
   operator explicitly rather than presuming.
 - **`RemoteChronosBackend` async companion.** Real browser transports
   are async under the hood. A future landing may introduce
   `RemoteChronosBackendAsync` alongside the sync trait so embedders
   can pick the shape that fits their transport without a mandatory
   block-in-place bridge.
+- **Streaming bodies.** browser-wasi Phase 2.1 grows `stream<u8>`
+  request/response bodies via `browser:fetch.request-body-stream`.
+  When that lands, this backend can stop buffering + get lower
+  round-trip latency for large job lists. Non-breaking swap.
+- **WASI version alignment.** The `wasi` 0.14 crate imports
+  `wasi:http/outgoing-handler@0.2.12`; browser-wasi vendors `@0.2.3`.
+  Component-model composition tolerates minor-version drift on the
+  0.2 line, but a `wac plug` on a mismatched pair may surface a
+  version-conflict at composition time. If that fires, either bump
+  browser-wasi's vendored WIT or pin the `wasi` dep to an earlier
+  revision.

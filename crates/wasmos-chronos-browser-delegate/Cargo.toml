@@ -6,16 +6,19 @@
 # cannot satisfy Chronos's durability requirements on its own —
 # LocalStorage / IndexedDB are per-origin and don't survive a device
 # swap; there is no cluster to fence claims against. This crate is
-# the shape-baseline for the "delegated durability" flavour: every
-# mutating scheduler call ships to a remote WasmOS endpoint that
-# owns the real SQLite / OpenRaft substrate, and this crate's job is
-# to be the client-side seam a browser embedder wires in.
+# the "delegated durability" flavour: every mutating scheduler call
+# ships to a remote WasmOS endpoint that owns the real SQLite /
+# OpenRaft substrate, and this crate carries the client-side seam a
+# browser embedder wires in.
 #
-# Shape-baseline landing — the real browser transport (WebSocket /
-# HTTP fetch / postMessage) is NOT wired here. That waits on
-# browser-wasi shipping a message-channel primitive suitable for
-# outbound RPC to a wasmos node. See the crate README + ADR-0015 §S7
-# for the follow-up shape.
+# Real transport: `WasiHttpBackend` (gated behind the `wasi-http`
+# feature) posts JSON envelopes over `wasi:http/outgoing-handler`.
+# Under `~/git/browser-wasi/` Phase 2, that surface is backed by
+# `browser:fetch/fetch@0.2.0` — so a wasm-component built for
+# `wasm32-wasip2` and linked against this crate runs verbatim in a
+# browser. Native (non-wasm) embedders keep the `InProcessBackend`
+# mock via the default feature set; no `wasi` dep is pulled unless
+# they opt into `wasi-http`.
 #
 # Own workspace root — same isolation rationale as
 # `wasmos-chronos-continuity`, `wasmos-chronos-girder-dispatcher`,
@@ -36,17 +39,35 @@ license = "MIT OR Apache-2.0"
 description = """
 Browser-flavour Chronos client that delegates every mutating call to
 a remote WasmOS node satisfying durability requirements (ADR-0015
-§Rollout S7 browser side). Shape-baseline: trait seam +
-`create-job` round-trip + in-process mock backend. Real browser
-transport is a follow-up.
+§Rollout S7 browser side). Ships the `RemoteChronosBackend` trait
+seam, an `InProcessBackend` mock, and (behind the `wasi-http`
+feature) a `WasiHttpBackend` posting JSON envelopes over
+`wasi:http/outgoing-handler` — the surface `~/git/browser-wasi/`
+Phase 2 satisfies via `browser:fetch`.
 """
 
 [lib]
 # `rlib` only — downstream browser embedders link this crate as a
 # normal path/git dep, not as a wasm cdylib. Compiling this crate
-# down to wasm32-unknown-unknown for a browser build is the
-# embedder's concern; nothing in the crate is target-arch-specific.
+# down to wasm32-wasip2 for a browser build is the embedder's
+# concern; the wasi-http-backed transport is target-arch-agnostic at
+# the source level (the `wasi` 0.14 crate ships stubs for non-wasm
+# targets that let downstream test binaries still link — actual
+# calls only work under a WASI 0.2 runtime).
 crate-type = ["rlib"]
+
+[features]
+# Default keeps the crate compilable and useful on native hosts
+# without dragging in the `wasi` bindings crate — matches the pre-
+# real-transport surface for embedders who only want the trait seam
+# plus the in-process mock.
+default = []
+# Pulls in the `wasi` crate and enables the `WasiHttpBackend`
+# module. Meant for downstream wasm-guest embedders (browser-wasi,
+# other WASI 0.2 hosts). Native builds can still enable this — the
+# module compiles — but the runtime surface only works under a WASI
+# 0.2 host that provides `wasi:http/outgoing-handler`.
+wasi-http = ["dep:wasi"]
 
 [dependencies]
 # Chronos types + trait surface. Path dep, same shape as the other
@@ -58,7 +79,19 @@ serde_json = "1"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 
+# WASI 0.2 bindings — vendored via bytecodealliance's `wasi` crate
+# (0.14 tracks wasi 0.2.4, matching the surface `browser-wasi`
+# Phase 2 exposes). Optional: only the `WasiHttpBackend` type
+# pulls it, and only downstream builds that enable `wasi-http`
+# get the transitive dep.
+wasi = { version = "0.14", optional = true }
+
 [dev-dependencies]
 # In-process mock backend for the smoke uses the real Chronos
 # `InMemoryStore` on the "remote" side to prove the round-trip
 # genuinely goes through the delegation seam. No extra deps.
+
+[package.metadata.docs.rs]
+# Doc build should surface the wasi-http backend so the seam is
+# visible to consumers browsing the API.
+all-features = true
