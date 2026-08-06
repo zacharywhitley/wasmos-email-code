@@ -1159,3 +1159,44 @@ argues against the current call.
   a-priori "yrs should be noticeably slower on counter" prediction
   — the prediction is left in place as an honest before/after
   contrast rather than rewritten out.
+- **2026-08-05 — Host bindings landed.** `wasmos-crdt-host` crate:
+  wasmtime host-side WIT bindings for the `crdt-consumer` world
+  backed by `CrdtRegistry`. Wasmtime `47.0.3` with the
+  `component-model + runtime + cranelift` features; the `bindgen!`
+  macro emits per-interface `Host` / `HostDocument` /
+  `HostMapHandle` / … traits plus a top-level
+  `CrdtConsumer::add_to_linker` that gets rewrapped as
+  `wasmos_crdt_host::add_to_linker(&mut Linker<HostCrdt>)`. The
+  `HasData` marker is `HostCrdtData` with
+  `type Data<'a> = &'a mut HostCrdt`, so `impl Host* for &mut
+  HostCrdt` covers every dispatch. Resource-table shape: `document`
+  → `DocEntry { inner: Result<Box<dyn CrdtDocument>, CrdtError>,
+  fallback_document_id, fallback_provider_id }`, and each container
+  handle → `HandleEntry { doc_rep, path }` — every guest call
+  re-opens the container through the parent document's trait
+  method, because `Box<dyn CrdtMap + '_>` borrows the doc for its
+  lifetime and cannot survive across guest calls. Bindgen marker
+  enums (`Document`, `MapHandle`, …) are unconstructible, so
+  `Resource<T>` is cast by rep at the ABI boundary
+  (`Resource::new_own(rep)`). The WIT `document.constructor` has no
+  return type, so a failed `CrdtRegistry::open` is stored inside the
+  resource; identity accessors return the config-supplied strings
+  and the first fallible method surfaces the underlying error.
+  `OpenError` collapses into `CrdtError::MissingGrant` /
+  `CrdtError::Io` because the WIT `crdt-error` variant has no
+  distinct "no provider registered" case. Convert helpers in
+  `convert.rs` do total translations (`Value`, `CrdtError`,
+  `DocConfig`, `ChangeEvent`, `ContainerKind`, `ContainerRef`); 5
+  unit tests exercise the round-trips. Test surface (15 total): 8
+  unit + 7 integration (`tests/host_wiring.rs`) — `add_to_linker`
+  is idempotency-checked; a `Store<HostCrdt>` roundtrips through
+  `HostCrdt::new`; the resource-table cast is exercised by opening
+  a document, opening a map/text handle, doing get/set/insert
+  cycles, and confirming `state_vector` / `export_state` return
+  nonempty bytes after a write; a "poisoned document" test
+  registers no providers, opens the doc, and asserts the fallback
+  identity accessors plus the first fallible method surface the
+  error. Guest-component integration deferred — needs a separate
+  `wit-bindgen` guest crate and a `wasm32-wasip2` toolchain, out of
+  scope for 0.1. Non-scope: JS/WAMR bindings, guest-side
+  wit-bindgen scaffold, `wasmos_capability::Provider` bridge.
