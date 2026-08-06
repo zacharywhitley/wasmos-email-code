@@ -199,6 +199,40 @@ style button.primary {
 
 Declarative only. No conditionals, no computation, no arbitrary CSS in the core. If a rule needs a computed value, it belongs in the theme or the resolver.
 
+### Resolution rule for identifiers inside `state` blocks
+
+Inside a `state` block, each declaration is `<axis> <identifier>`. The resolver looks the identifier up first in the theme's token catalog under the axis-specific prefix, and falls back to the role catalog if not found there:
+
+| axis          | primary token-catalog prefix | fallback role-catalog family |
+| ------------- | ---------------------------- | ---------------------------- |
+| `surface`     | `color.*`                    | `surface.*`                  |
+| `content`     | `color.*`                    | `text.*`                     |
+| `border`      | `color.*` (or literal, below)| `border.*`                   |
+| `focus`       | `color.*`                    | `focus.*`                    |
+| `elevation`   | `elevation.*`                | —                            |
+| `opacity`     | `opacity.*`                  | —                            |
+| `motion`      | `motion.*`                   | —                            |
+| `interaction` | (literal only, below)        | —                            |
+
+Established by the [paper compile](./styling-ir/paper-compile.md#gap-1-token-vs-role-references-inside-state-blocks).
+
+### Reserved literal keywords inside `state` blocks
+
+A small closed set of literal values is reserved per axis. Literals never look up a token or role; they emit a specific value directly:
+
+| axis          | literal      | meaning                                                   |
+| ------------- | ------------ | --------------------------------------------------------- |
+| `border`      | `none`       | no border rendered                                        |
+| `elevation`   | `none`       | no elevation shadow rendered                              |
+| `interaction` | `blocked`    | pointer-events disabled + not-allowed cursor              |
+| `interaction` | `allowed`    | default interaction (explicit re-enable if inherited)     |
+
+Any value not in this table on the corresponding axis is looked up per the resolution rule above. Established by the [paper compile](./styling-ir/paper-compile.md#gap-3-literal-keywords-inside-state-blocks).
+
+### `content` vs. `text.*`: presentational axis vs. semantic role
+
+`content` inside a `state` block is a PRESENTATIONAL axis (it sets the foreground colour of ANY child content — text, icon, spinner glyph — inside the part). `text.*` in the role catalog is a SEMANTIC role that describes what the text IS. A part with a `content on-accent` declaration renders every foreground child in the on-accent colour regardless of whether the child is a text node or an SVG icon. Established by the [paper compile](./styling-ir/paper-compile.md#gap-2-content-vs-text-vocabulary).
+
 ## The token layer
 
 Themes provide *values*:
@@ -207,18 +241,37 @@ Themes provide *values*:
 theme light {
   color.accent          = #2563eb
   color.accent-hover    = #1d4ed8
+  color.on-accent       = #ffffff
   color.surface         = #ffffff
   color.surface-overlay = #f9fafb
   color.danger          = #dc2626
+  color.focus-strong    = #1e3a8a
 
   radius.control        = 6px
   radius.container      = 12px
 
+  spacing.inline.m      = 16px
+  spacing.block.m       = 8px
   spacing.m             = 12px
   spacing.l             = 16px
 
+  typography.body.m.family      = system-ui, sans-serif
+  typography.body.m.size        = 14px
+  typography.body.m.weight      = 500
+  typography.body.m.line-height = 1.5
+
   elevation.raised      = 0 1px 2px rgba(0,0,0,0.06)
   elevation.overlay     = 0 8px 24px rgba(0,0,0,0.12)
+
+  motion.standard.duration = 120ms
+  motion.standard.easing   = cubic-bezier(0.2, 0, 0.2, 1)
+
+  opacity.disabled      = 0.5
+
+  focus.default.width   = 2px
+  focus.default.offset  = 2px
+  focus.strong.width    = 3px
+  focus.strong.offset   = 2px
 }
 ```
 
@@ -240,6 +293,16 @@ StyleSet = resolve(
 `StyleSet` is backend-neutral: a shape the CSS backend turns into a `::part()` rule, the native backend turns into a widget-style object, the terminal backend turns into an ANSI escape sequence.
 
 The resolver is pure. Given the same inputs, always the same output. No global state, no ambient specificity.
+
+### State composition order
+
+A part in the DOM can carry multiple states at once (`hover` + `focus-visible`, `active` + `focus`, etc.). The resolver composes them in this fixed precedence, LAST wins per property:
+
+```
+default → hover → active → focus-visible → disabled
+```
+
+`state.default` is always the base; every other active state overlays on top, later states winning on shared properties. `state.disabled` always sits at the top of the stack — a disabled control cannot meaningfully be hovered or focused, so its properties win regardless of what else is active. Established by the [paper compile](./styling-ir/paper-compile.md#gap-4-state-composition-order).
 
 ## Backends
 
@@ -264,6 +327,8 @@ vela-button[data-vela-state~="disabled"]::part(root) {
 ```
 
 The `data-vela-state` attribute list is IR-managed. Consumers never write it.
+
+**Auto-generated transitions.** For every axis where a `state.*` block overrides a value declared in `state.default`, the CSS backend emits a `transition:` for the corresponding CSS property using `theme.motion.standard.duration` + `theme.motion.standard.easing` as defaults. An explicit `motion <token>` declaration inside a `state` block overrides the default. Under `context.motion = reduced` the resolver emits `transition: none` for every part regardless of theme values. Established by the [paper compile](./styling-ir/paper-compile.md#gap-8-implicit-transitions-under-motion-reduced).
 
 ### Native toolkits (Phase 4)
 
@@ -383,8 +448,10 @@ Validation:
 - Every referenced role exists.
 - Every referenced part exists on the referenced component.
 - Every state name is in the state vocabulary.
-- The theme provides every token any style rule needs.
-- Accessibility constraints pass (contrast ratio ≥ target, motion respects `motion.reduced`, focus ring exists on every actionable state).
+- The theme provides every token any style rule needs. A theme missing a token that any style rule references is a compile error, not a warning ([Gap 5](./styling-ir/paper-compile.md#gap-5-tokens-referenced-by-the-design-doc-that-are-not-in-the-seed-theme)).
+- Accessibility constraints pass — every (background, foreground) pair meets its contrast target, motion respects `motion.reduced`, focus ring exists on every actionable state.
+  - **Per-theme validation.** Contrast is validated per (theme, style-rule) combination. Every theme the compiler builds a bundle for must pass every rule's contrast contract. A theme that fails is a build error, not a warning ([Gap 6](./styling-ir/paper-compile.md#gap-6-contrast-validation-and-dark-themes)).
+  - **Text vs. non-text thresholds.** Text roles use text-contrast thresholds (WCAG AA = 4.5:1 for normal text, 3:1 for large text). Non-text roles (surface, focus, border) use non-text-contrast thresholds (WCAG AA = 3:1). The role's family in the [role catalog](./styling-ir/roles.md) determines which threshold applies ([Gap 7](./styling-ir/paper-compile.md#gap-7-non-text-contrast-thresholds)).
 - No unused style definitions.
 
 ## Runtime
