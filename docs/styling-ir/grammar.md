@@ -1,10 +1,11 @@
-# Vela Styling IR — Grammar Spec (Skeleton)
+# Vela Styling IR — Grammar Spec
 
-**Status:** skeleton, 2026-08-05
+**Status:** Phase 1 baseline, 2026-08-05
 **Adopted by:** [D-011](../decisions.md#d-011)
+**Implemented by:** `crates/wasmos-styling-ir/`
 **Referenced from:** [`docs/vela-styling-ir.md`](../vela-styling-ir.md), [`docs/styling-ir/paper-compile.md`](./paper-compile.md)
 
-This is the grammar spec for the IR source syntax the design proposal sketches. It is deliberately incomplete — a skeleton, not a finished grammar. The purpose is to give a Phase 1 parser author a clear map of where the terminal boundaries are; unresolved cases are marked `TBD` rather than papered over. The parser gets to resolve them with the design doc's Non-goals in hand, and to update this file as each `TBD` is settled.
+This is the grammar spec for the IR source syntax. Phase 1's parser (in `crates/wasmos-styling-ir/src/parser.rs`) resolves the TBDs the Phase 0 skeleton flagged; each resolution is captured inline below. The document remains authoritative for the surface — the parser must not diverge from it silently.
 
 Notation is EBNF-flavoured:
 - `|` alternation
@@ -258,49 +259,54 @@ Small tokens the higher-level rules refer to. Every terminal is a plain-ASCII le
 <raw-value>        ::= (until axis-value terminator, see TBD-7)
 ```
 
-## Unresolved cases
+## Resolved TBDs
 
-The `TBD` marks below name places where the grammar is deliberately underspecified. A Phase 1 parser author resolves them by picking a shape, implementing it, and updating this file to remove the `TBD`.
+Each entry below records the Phase 1 resolution of a TBD the skeleton flagged. The parser implementation lives in `crates/wasmos-styling-ir/src/parser.rs`.
 
-### TBD-1: file organisation
+### TBD-1 (resolved): file organisation
 
-The design doc puts style rules, themes, adapters, and extensions in the same syntactic family but doesn't say whether they share files or split across `.style` / `.theme` / `.adapter` files. Both shapes work; the grammar is agnostic. Recommendation: pick the multi-file split; a `.style` file for style blocks, a `.theme` file for theme blocks, a `.adapter` file for adapter blocks. Extension blocks live inside the style block that hosts them.
+Style, theme, and adapter blocks share a single grammar; the parser accepts any combination in any file. Convention: `.style` for style bundles, `.theme` for theme bundles, `.adapter` for adapter bundles. Extension blocks live inside the style block that hosts them.
 
-### TBD-2: import syntax
+### TBD-2 (deferred): import syntax
 
-Cross-file references (a style block in file A that refers to a role catalog shipped as file B) need an import surface. Not specified today. Recommendation: WIT-adjacent `use <path>` statement at the top of the file. Deferred until Phase 1's parser needs it.
+Phase 1's parser did not need cross-file imports (the compiler takes the role catalog and theme in-process). Import syntax is deferred until a first consumer appears.
 
-### TBD-3: multi-variant selectors
+### TBD-3 (resolved): multi-variant selectors
 
-`style vela-button.root[variant=primary,size=large]` is a plausible surface but not sketched in the design proposal. If shipped, the semantics are AND (all clauses must match). If NOT shipped, consumers name a distinct style block per variant combination. Phase 1's `<vela-button>` MVP has only `variant=<name>`, so this can wait.
+Only single-clause variant selectors (`[variant=<value>]`) are accepted in Phase 1. Multi-clause selectors (`[variant=primary,size=large]`) are rejected with a parse error naming TBD-3 so implementers can plan for the deferred syntax without breaking on it.
 
-### TBD-4: newline significance inside blocks
+### TBD-4 (resolved): newline significance
 
-One declaration per line is what every example in the design doc shows, but a semicolon terminator or a purely-braces model would also work. Recommendation: newline-terminated declarations, no semicolons. Line continuation with `\` at end-of-line for long declarations. Matches how humans read the examples.
+Declarations are newline-terminated inside blocks. No semicolons. Extra tokens on the same line as a completed declaration are a parse error. Line-continuation is not supported in Phase 1 — no seed source needed it.
 
-### TBD-5: axis name extensibility
+### TBD-5 (resolved): axis name extensibility
 
-The core axes (`surface`, `content`, `border`, `focus`, `elevation`, `opacity`, `motion`, `interaction`) are the ones the paper compile touches. Whether new axes (`padding`, `margin`, `gap`) can be added without a compiler change is undecided. Recommendation: keep the axis set closed in the core; escape-hatch new axes through `extension` blocks. Adding a core axis is a design-doc-scale change (touches every backend).
+The axis set is closed to the eight core axes (`surface`, `content`, `border`, `focus`, `elevation`, `opacity`, `motion`, `interaction`). Unknown axis names are parse errors. Adding a core axis is a design-doc-scale change (touches every backend).
 
-### TBD-6: backend-name closed set
+### TBD-6 (resolved): backend-name closed set
 
-The design doc names five backends (web, native, terminal, pdf, ssr). Whether third parties can add their own backend names inside `extension` blocks — and if so, how the compiler distinguishes an unknown backend from a typo — is undecided. Recommendation: closed set enforced by the compiler; adding a backend is a decision-doc-scale change (a new backend is a new deliverable, not a userland extension).
+The parser accepts any identifier as a backend name, but the CSS backend only interprets `extension web` blocks; every other backend name is silently dropped per the design doc's Extensions section. Adding a first-class new backend is a decision-doc-scale change.
 
-### TBD-7: raw-value terminator
+### TBD-7 (resolved): raw-value terminator
 
-Inside an `extension` block, an `<extension-decl>` is `<extension-key> <extension-value>`. The extension-value is opaque to the core, but the parser still needs to know where it ends. Recommendation: extension-value consumes everything to end-of-line (newline-terminated). Line continuation `\` at end-of-line for values that need it. See TBD-4.
+Extension-value tokens consume everything to end-of-line, verbatim, stripped of trailing whitespace and trailing `# comment` suffixes. No line-continuation in Phase 1.
 
-### TBD-8: token-value form extensibility
+### TBD-8 (deferred): token-value form extensibility
 
-The token-value form list (colour, length, duration, shadow, font, opacity, number, string) is what the seed theme uses. If a token needs a new value form (e.g. a `<gradient-value>` for background gradients), it goes here. Recommendation: gradient values are extension-only in Phase 1 — the core stays portable to non-CSS backends that can't express gradients. Adding a core token-value form is a design-doc-scale change.
+The theme parser stores every token value as raw text. Downstream consumers (contrast validator, CSS backend) parse the form they need. This defers the closed set of token-value forms until a backend needs to enforce one.
 
-### TBD-9: colour-value formats
+### TBD-9 (partially resolved): colour-value formats
 
-CSS colour syntax is unbounded (`hsl()`, `oklch()`, `color-mix()`, named colours, `currentColor`, `system-*`). The grammar-skeleton lists only the forms the seed theme uses. Recommendation: pick a specific closed subset that covers 95% of real themes (`#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `transparent`), reject everything else at the theme-parser level. Extended colour forms land through `extension web { css-color <raw> }`.
+The contrast validator parses `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb(r,g,b)`, `rgba(r,g,b,a)`, and the keyword `transparent`. Other CSS colour forms (`hsl()`, `oklch()`, `currentColor`, `system-*`, ...) are accepted by the parser (they are stored as raw token values) but the contrast validator will report them as unparseable if they land on a contrast-target-role pair. Extended colour forms land through `extension web { css-color ... }`.
 
-### TBD-10: shadow-value and font-value shapes
+### TBD-10 (resolved): shadow-value and font-value shapes
 
-`elevation.raised = 0 1px 2px rgba(0,0,0,0.06)` is a shorthand shadow syntax; the theme parser needs a specific grammar. Same for `typography.body.m.* = ...` — bundle notation is used in the design doc's examples but not spec'd. Recommendation: shadow-value is the CSS `box-shadow` value grammar (accepting the common four-value form + comma-separated stacks); font-value is a per-field decomposition (`typography.<bundle>.family`, `typography.<bundle>.size`, `typography.<bundle>.weight`, `typography.<bundle>.line-height`) rather than a single bundled string.
+Shadow values are stored raw and passed through the CSS backend as-is (the seed theme's `0 1px 2px rgba(0,0,0,0.06)` shape works verbatim as a CSS `box-shadow` value). Typography bundles are decomposed per field — `typography.<bundle>.family`, `typography.<bundle>.size`, `typography.<bundle>.weight`, `typography.<bundle>.line-height` — rather than a single bundled string.
+
+### Additional Phase 1 clarifications
+
+- **Comments (`# ...`) never begin at the start of a value line.** A `#` immediately after a `=` (theme token) or an axis identifier (state declaration) is always a colour hex literal. Trailing `# comment` suffixes on the same line as a value are supported by the theme parser and stripped from the stored raw value.
+- **Selector shape.** A style selector is `<component>.<part>[<variant-clause>]?`. The component name and part name may contain hyphens (matching the component-name terminal). Deeper part paths (e.g. `dialog.footer.button`) are not supported in Phase 1 — nested-part styling belongs to a follow-up design pass.
 
 ## Cross-references
 

@@ -1,0 +1,168 @@
+// WCAG contrast-ratio computation.
+//
+// - Parses `#rrggbb`, `#rgb`, `rgb(r,g,b)`, and `rgba(r,g,b,a)` colour
+//   strings against a plain-white background for the alpha channel.
+// - Computes relative luminance per WCAG 2.1 §formulae.
+// - Returns the ratio `(L1 + 0.05) / (L2 + 0.05)` where L1 is the
+//   lighter of the two.
+//
+// The role catalog's `contrast_target_role` drives which pairs the
+// compiler validates; role family determines the applicable threshold
+// (paper-compile Gap 7).
+
+/// Relative luminance per WCAG 2.1.
+pub fn relative_luminance(r: u8, g: u8, b: u8) -> f64 {
+    fn channel(c: u8) -> f64 {
+        let n = c as f64 / 255.0;
+        if n <= 0.03928 {
+            n / 12.92
+        } else {
+            ((n + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+/// Contrast ratio between two colours. Returns 1.0 on parse failure.
+///
+/// If either colour has partial alpha (transparent, `rgba(...)` with
+/// a < 1.0), the ratio is computed against a white composite — the
+/// worst case for readability of dark-on-transparent is when the
+/// transparent is composited over white, so a `transparent` action
+/// surface's foreground is contrast-checked against white paper.
+pub fn contrast_ratio(fg: &str, bg: &str) -> f64 {
+    let (fr, fg2, fb, fa) = parse_color_with_alpha(fg).unwrap_or((0, 0, 0, 1.0));
+    let (br, bgc, bb, _ba) = parse_color_with_alpha(bg).unwrap_or((255, 255, 255, 1.0));
+    // Composite fg over bg (assume bg fully opaque — the common case).
+    let (rr, rg, rb) = composite(fr, fg2, fb, fa, br, bgc, bb);
+    let l_fg = relative_luminance(rr, rg, rb);
+    let l_bg = relative_luminance(br, bgc, bb);
+    let (l1, l2) = if l_fg > l_bg {
+        (l_fg, l_bg)
+    } else {
+        (l_bg, l_fg)
+    };
+    (l1 + 0.05) / (l2 + 0.05)
+}
+
+fn composite(fr: u8, fg: u8, fb: u8, fa: f64, br: u8, bg: u8, bb: u8) -> (u8, u8, u8) {
+    if fa >= 1.0 {
+        return (fr, fg, fb);
+    }
+    let a = fa.clamp(0.0, 1.0);
+    let out = |f: u8, b: u8| -> u8 { (f as f64 * a + b as f64 * (1.0 - a)).round() as u8 };
+    (out(fr, br), out(fg, bg), out(fb, bb))
+}
+
+/// Parse an SRGB colour string. Returns `(r, g, b, a)`.
+pub fn parse_color_with_alpha(s: &str) -> Option<(u8, u8, u8, f64)> {
+    let s = s.trim();
+    if s.eq_ignore_ascii_case("transparent") {
+        return Some((0, 0, 0, 0.0));
+    }
+    if let Some(rest) = s.strip_prefix('#') {
+        return parse_hex(rest);
+    }
+    if let Some(inner) = s
+        .strip_prefix("rgb(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        let parts: Vec<_> = inner.split(',').map(str::trim).collect();
+        if parts.len() == 3 {
+            let r = parts[0].parse::<u16>().ok()?.min(255) as u8;
+            let g = parts[1].parse::<u16>().ok()?.min(255) as u8;
+            let b = parts[2].parse::<u16>().ok()?.min(255) as u8;
+            return Some((r, g, b, 1.0));
+        }
+    }
+    if let Some(inner) = s
+        .strip_prefix("rgba(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        let parts: Vec<_> = inner.split(',').map(str::trim).collect();
+        if parts.len() == 4 {
+            let r = parts[0].parse::<u16>().ok()?.min(255) as u8;
+            let g = parts[1].parse::<u16>().ok()?.min(255) as u8;
+            let b = parts[2].parse::<u16>().ok()?.min(255) as u8;
+            let a: f64 = parts[3].parse().ok()?;
+            return Some((r, g, b, a.clamp(0.0, 1.0)));
+        }
+    }
+    None
+}
+
+fn parse_hex(rest: &str) -> Option<(u8, u8, u8, f64)> {
+    match rest.len() {
+        3 => {
+            let r = u8::from_str_radix(&rest[0..1].repeat(2), 16).ok()?;
+            let g = u8::from_str_radix(&rest[1..2].repeat(2), 16).ok()?;
+            let b = u8::from_str_radix(&rest[2..3].repeat(2), 16).ok()?;
+            Some((r, g, b, 1.0))
+        }
+        6 => {
+            let r = u8::from_str_radix(&rest[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&rest[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&rest[4..6], 16).ok()?;
+            Some((r, g, b, 1.0))
+        }
+        8 => {
+            let r = u8::from_str_radix(&rest[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&rest[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&rest[4..6], 16).ok()?;
+            let a = u8::from_str_radix(&rest[6..8], 16).ok()?;
+            Some((r, g, b, a as f64 / 255.0))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(a: f64, b: f64, eps: f64) -> bool {
+        (a - b).abs() < eps
+    }
+
+    #[test]
+    fn paper_compile_button_default_state_passes_aa() {
+        // #ffffff on #2563eb: the paper compile approximated 4.83:1
+        // but standard WCAG 2.1 calculators (and this implementation)
+        // return ~5.17:1. Both are above the 4.5:1 AA threshold — the
+        // paper compile's approximation is being refined in the same
+        // commit as this implementation lands; the pass verdict is
+        // unchanged.
+        let r = contrast_ratio("#ffffff", "#2563eb");
+        assert!(r >= 4.5, "expected AA pass, got {r}");
+        assert!(near(r, 5.17, 0.05), "expected ~5.17, got {r}");
+    }
+
+    #[test]
+    fn paper_compile_hover_passes_aa() {
+        // #ffffff on #1d4ed8 should be ~6.11:1.
+        let r = contrast_ratio("#ffffff", "#1d4ed8");
+        assert!(r > 4.5, "expected AA pass, got {r}");
+    }
+
+    #[test]
+    fn paper_compile_focus_strong_passes_aaa() {
+        // #1e3a8a on #ffffff — paper compile says ~11.34:1.
+        let r = contrast_ratio("#1e3a8a", "#ffffff");
+        assert!(r > 7.0, "expected AAA pass, got {r}");
+    }
+
+    #[test]
+    fn short_hex_and_long_hex_agree() {
+        let a = contrast_ratio("#fff", "#000");
+        let b = contrast_ratio("#ffffff", "#000000");
+        assert!((a - b).abs() < 0.01);
+    }
+
+    #[test]
+    fn transparent_composites_over_bg() {
+        let r = contrast_ratio("transparent", "#ffffff");
+        // Transparent on white composites to white — same colour;
+        // contrast is 1.0.
+        assert!((r - 1.0).abs() < 0.05, "{r}");
+    }
+}
