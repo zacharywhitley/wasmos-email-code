@@ -1,0 +1,54 @@
+package fortunecookie:core@0.1.0;
+
+/// FortuneCookie types local to this package plus a thin re-export of
+/// the shared FC-0004 vocabulary that now lives in
+/// `fortunecookie:types@0.1.0`.
+///
+/// The `component-id`, `posix-time`, `severity`, `explanation-detail`,
+/// `explanation`, `attribute-key`, `attribute-value`, `attribute`, and
+/// `attributes` symbols are re-exported from
+/// `fortunecookie:types/types@0.1.0` via `use` — downstream files
+/// under `wit/core/` that already say `use types.{...}` keep working
+/// unchanged, and sibling packages (`fortunecookie:authorization`,
+/// `fortunecookie:broker`, `fortunecookie:revocation`) can `use`
+/// either this interface or `fortunecookie:types/types` directly to
+/// reach the same shape.
+///
+/// Normative reference: FC-0004 § Types.
+interface types {
+    // Re-export the shared FC-0004 vocabulary from
+    // `fortunecookie:types@0.1.0`. Downstream `use types.{...}`
+    // statements inside `wit/core/` continue to select these names
+    // through this interface without change.
+    use fortunecookie:types/types@0.1.0.{
+        component-id,
+        name,
+        posix-time,
+        severity,
+        explanation-detail,
+        explanation,
+        attribute-key,
+        attribute-value,
+        attribute,
+        attributes,
+    };
+
+    /// Output of `verify`.
+    variant decision {
+        allow,
+        deny(deny-reason),
+        abstain,
+        challenge(challenge-request),
+    }
+
+    record deny-reason {
+        code:    string,
+        message: string,
+    }
+
+    record challenge-request {
+        code:    string,
+        message: string,
+        params:  list<attribute>,
+    }
+}

@@ -1,0 +1,71 @@
+package fc:verifier-sigstore;
+
+/// Reference Stage-2 verifier for sigstore-signed FortuneCookie
+/// artifacts.
+///
+/// This component targets the FC-0004 `verify` role and refines the
+/// trust decision by inspecting `x5chain` + `rekor-inclusion`
+/// evidence attached by `fc_sign_sigstore::SigstoreSigner`. Per
+/// FC-0006 § Stage 2, a Stage-2 verifier can only *deny* an already-
+/// admitted artifact; it cannot rehabilitate a Stage-1 rejection.
+///
+/// # What this world does
+///
+/// 1. Enumerate the artifact's signature table via
+///    `fortunecookie:evidence/signatures@0.1.0`.
+/// 2. For every signature carrying an `x5chain` evidence entry:
+///    a. CBOR-decode the certificate chain.
+///    b. Parse the end-entity cert's SubjectAlternativeName to
+///       extract the OIDC issuer + subject Fulcio bound to the
+///       ephemeral pubkey.
+///    c. Compare against a compile-time-embedded allowlist.
+///    d. If the signature also carries a `rekor-inclusion` entry,
+///       check the log ID against a compile-time-embedded allowlist.
+/// 3. Return `deny` on any mismatch, `abstain` when no signature
+///    carries sigstore evidence, `allow` otherwise.
+///
+/// # Configuration
+///
+/// The Fulcio root, Rekor log-ID allowlist, and OIDC identity
+/// allowlist are compiled in via `build.rs` at build time (FC-0004
+/// does not expose an ambient config mechanism to constraint
+/// components). Deployers fork this component, set the relevant
+/// environment variables, rebuild, and ship the resulting `.wasm`.
+/// See the crate README for details.
+///
+/// # Non-goals (deliberately stubbed with TODO markers)
+///
+/// - Full X.509 path validation against the configured Fulcio root
+///   (the MVP checks that the leaf cert's issuer name is present in
+///   the chain and that the root's SHA-256 fingerprint matches).
+/// - Cryptographic verification of the Rekor Merkle inclusion proof
+///   (the MVP checks that the log ID is in the allowlist).
+/// - `NotBefore` / `NotAfter` window enforcement against
+///   `rekor-inclusion.integratedTime`.
+///
+/// These are called out in the README and in in-code `TODO` comments
+/// so a follow-up pass can promote them to full checks without
+/// changing the component's WIT surface.
+world verifier-sigstore {
+    // FC-0004 baseline: shared vocabulary + context resource. Both
+    // flavours per the package split — `fortunecookie:core`
+    // re-exports the shared symbols from `fortunecookie:types`, and
+    // both point at the same underlying resource type via WIT
+    // `use`-alias identity.
+    import fortunecookie:core/types@0.1.0;
+    import fortunecookie:core/context@0.1.0;
+    import fortunecookie:types/types@0.1.0;
+    import fortunecookie:types/context@0.1.0;
+
+    // The evidence surface this component narrows the decision over.
+    // FC-0006 § Stage 2 — a constraint component that reaches through
+    // this import may only refine (deny), never rehabilitate, the
+    // Stage-1 admission decision.
+    import fortunecookie:evidence/signatures@0.1.0;
+
+    // FC-0004 verify export. The runtime aggregates our decision with
+    // the rest of the constraint graph per FC-0005 § Aggregation: a
+    // single `deny` from any verifier short-circuits the whole
+    // authorization; `abstain` is a no-op contribution.
+    export fortunecookie:core/verify@0.1.0;
+}
