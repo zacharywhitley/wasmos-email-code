@@ -1,9 +1,11 @@
 # Browser continuity — freeze and restore in a tab
 
-Both halves of the `ContinuityEnvelope` lifecycle now run inside a
-browser tab. Prior releases shipped restore-in-browser only; this
-release closes the loop with freeze-in-browser, so the demo page can
-be a genuine source of envelopes and not just a destination.
+Both halves of the `ContinuityEnvelope` lifecycle run inside a
+browser tab. Freeze-in-browser shipped in `a9779f2` / `fc30688` /
+`723560d` alongside the pre-existing restore-in-browser lane; the
+elena-wasm `continuity-browser` example consumed both halves in
+`6b3c0c2`, closing ladder step 4. The demo page is a genuine source
+of envelopes, not just a destination.
 
 ## The two crates
 
