@@ -23,13 +23,22 @@
 //!
 //! # Snapshotting
 //!
-//! Not implemented in the MVP. Reasons: the smoke path uses
-//! `SnapshotPolicy::Never` and boots all nodes together so no
-//! catch-up-by-snapshot is ever triggered. Building a real snapshot
-//! would require either (a) forking `InMemoryStore`'s private
-//! `State` into a `Serialize`-friendly mirror here, or (b) upstream
-//! adding a `snapshot_bytes` accessor to `InMemoryStore`. Neither is
-//! blocking S6's landing; both are tracked as follow-up.
+//! Implemented. `build_snapshot` calls
+//! [`ChronosStore::snapshot_bytes`] on the inner `InMemoryStore` and
+//! wraps the versioned-envelope bytes in a `ChronosSnapshotData`;
+//! `install_snapshot` unwraps and calls
+//! [`ChronosStore::restore_from_snapshot`] on a fresh mutex-locked
+//! store. ADR-0015 §S6(b): a follower whose `commit_index` trails
+//! the leader's `SnapshotPolicy` threshold can now catch up via
+//! snapshot install rather than log replay from the beginning of
+//! time.
+//!
+//! The crate is Raft-config-agnostic: the caller supplies the
+//! `openraft::Config` (including `snapshot_policy`) via their
+//! `Raft::new` invocation. Existing embedders using
+//! `SnapshotPolicy::Never` (no snapshotting) continue to work
+//! unchanged; embedders opting into `SnapshotPolicy::LogsSinceLast(N)`
+//! now get real snapshot-based follower catch-up.
 
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -225,7 +234,8 @@ fn apply_mutation(store: &InMemoryStore, m: ChronosMutation) -> ChronosResponse 
 }
 
 // -----------------------------------------------------------------------
-// RaftSnapshotBuilder — stub, see module doc
+// RaftSnapshotBuilder — ADR-0015 §S6(b), wired through
+// `ChronosStore::snapshot_bytes`.
 // -----------------------------------------------------------------------
 
 impl<C> RaftSnapshotBuilder<C> for ChronosStateMachine<C>
@@ -234,9 +244,13 @@ where
     C::SnapshotData: From<ChronosSnapshotData>,
 {
     async fn build_snapshot(&mut self) -> Result<Snapshot<C>, io::Error> {
-        // MVP: empty snapshot. See the module-level `Snapshotting`
-        // note for why this is safe under the smoke-test config.
-        let data = ChronosSnapshotData::default();
+        let bytes = {
+            let store = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            store
+                .snapshot_bytes()
+                .map_err(|e| io::Error::other(format!("build_snapshot: {e}")))?
+        };
+        let data = ChronosSnapshotData { bytes };
         let meta = SnapshotMeta {
             last_log_id: self.last_applied.clone(),
             last_membership: self.last_membership.clone(),
@@ -321,14 +335,22 @@ where
 
     async fn install_snapshot(
         &mut self,
-        _meta: &SnapshotMeta<C>,
-        _snapshot: C::SnapshotData,
+        meta: &SnapshotMeta<C>,
+        snapshot: C::SnapshotData,
     ) -> Result<(), io::Error> {
-        // MVP: refuse. See module doc — the smoke path never
-        // exercises catch-up-by-snapshot.
-        Err(io::Error::other(
-            "ChronosStateMachine::install_snapshot: snapshot install is not implemented in the MVP (see module doc for the follow-up)",
-        ))
+        let data: ChronosSnapshotData = snapshot.into();
+        {
+            let store = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            store.restore_from_snapshot(&data.bytes).map_err(|e| {
+                io::Error::other(format!("install_snapshot: {e}"))
+            })?;
+        }
+        // Advance openraft bookkeeping to match the installed
+        // snapshot's frontier. Subsequent apply entries pick up
+        // strictly after `meta.last_log_id`.
+        self.last_applied = meta.last_log_id.clone();
+        self.last_membership = meta.last_membership.clone();
+        Ok(())
     }
 
     async fn get_current_snapshot(&mut self) -> Result<Option<Snapshot<C>>, io::Error> {

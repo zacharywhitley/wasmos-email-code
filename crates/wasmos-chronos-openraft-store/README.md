@@ -192,10 +192,14 @@ new leader's term at apply time.
 - **`SchedulerError::InternalError("chronos-openraft actor thread has exited")`** —
   the actor thread panicked. The store is unrecoverable; a supervisor
   should terminate and re-spawn the process.
-- **Snapshot-install requested** — the state-machine returns
-  `install_snapshot: not implemented`. Under the current wiring
-  (`SnapshotPolicy::Never`, no membership churn) this cannot fire;
-  landing it is a follow-up.
+- **Snapshot-install requested** — the state-machine now honors
+  install via `ChronosStore::restore_from_snapshot`; if the payload
+  fails the versioned-envelope decode (wrong prefix, corrupt bytes,
+  incompatible codec) openraft observes an `io::Error` and the
+  receiving node returns to log-replay catch-up. Callers can opt
+  into snapshot-based follower catch-up by setting
+  `SnapshotPolicy::LogsSinceLast(N)` on the `openraft::Config`
+  passed to `Raft::new`.
 
 ## Leader-owned planning (ADR-0015 §S6(a) — landed)
 
@@ -242,23 +246,19 @@ planner's per-tick lock+load is negligible.
 
 ## Deferred
 
-- **Snapshotting.** `RaftStateMachine::install_snapshot` refuses; the
-  builder returns an empty payload. The immediate blocker is
-  Chronos-side: `wasmos_chronos::store::InMemoryStore` does not expose
-  its internal `State` shape for serialization, and forking a
-  `Serialize`-friendly mirror inside this crate would double the
-  storage surface and drift on every upstream schema change. Landing
-  it correctly needs one of:
-    - An upstream `InMemoryStore::snapshot_bytes(&self) -> Vec<u8>`
-      accessor + a paired `apply_snapshot(bytes)` — the openraft-side
-      `RaftStateMachine::install_snapshot` then wraps the accessor.
-    - Or exposing the `State` type in `wasmos_chronos::store` so it
-      can be `#[derive(Serialize, Deserialize)]`ed there.
-  Until either lands, `SnapshotPolicy::Never` + no membership churn
-  is the operationally safe wiring (the current smoke fixtures use
-  this). A follower that falls arbitrarily far behind cannot catch
-  up by snapshot install — a full log replay from the last
-  checkpoint is the only recovery path.
+- **Snapshotting.** ✅ Landed. `RaftSnapshotBuilder::build_snapshot`
+  now calls `ChronosStore::snapshot_bytes` (upstream added the
+  accessor + paired `restore_from_snapshot` on `InMemoryStore`);
+  `RaftStateMachine::install_snapshot` calls
+  `restore_from_snapshot` on the receiving node. The wire payload
+  is a versioned envelope (`SNAPSHOT_VERSION_V1` prefix + JSON), so
+  followers falling arbitrarily far behind can catch up via
+  snapshot install rather than log replay from `commit_index=0`.
+  Callers opt in by setting
+  `SnapshotPolicy::LogsSinceLast(N)` on the `openraft::Config`
+  passed to `Raft::new`; the existing smoke fixtures keep
+  `SnapshotPolicy::Never` because they boot the cluster all-together
+  and never need catch-up.
 - **Production transport.** ✅ Landed via
   [`network_http`] — `HttpNetwork` + `serve_node`. Also
   [`serve_node_tls`] for rustls termination and chunked-snapshot
