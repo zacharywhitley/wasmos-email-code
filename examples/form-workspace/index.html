@@ -100,8 +100,8 @@
                (padding, colour, typography, focus ring) resolves
                through the styling IR against the loaded theme.
                No local button CSS. The theme picker below is a
-               plain <select> — pre-Vela, deliberately, to avoid
-               dogfooding a not-yet-shipped <vela-select>. */
+               <vela-select> (Phase 2 dogfood — was pre-Vela in
+               Phase 1). */
             .theme-picker {
                 margin-top: 0.5rem;
                 display: flex;
@@ -132,6 +132,20 @@
                 opacity: 0.4;
                 text-align: center;
                 padding: 2rem 1rem;
+            }
+            /* Phase 2 showcase — <vela-input>, <vela-checkbox>,
+               <vela-table>. Layout only; colour + typography from
+               the IR. */
+            .showcase {
+                margin-top: 2rem;
+                padding-top: 1rem;
+                border-top: 1px dashed rgba(128, 128, 128, 0.4);
+            }
+            .showcase h2 { margin: 0 0 0.5rem 0; font-size: 1rem; }
+            .showcase-grid {
+                display: grid;
+                gap: 0.75rem;
+                margin-bottom: 1rem;
             }
         </style>
     </head>
@@ -185,12 +199,21 @@
         </div>
 
         <div class="theme-picker">
-            <label for="theme-select">Theme:</label>
-            <select id="theme-select" data-testid="theme-select">
+            <!-- Theme picker migrated from a native <select> to
+                 <vela-select> in Phase 2. Options are declared in
+                 light DOM; the vela-select rebuilds them into its
+                 internal <select> so change events + value tracking
+                 work identically. -->
+            <vela-select
+                id="theme-select"
+                data-testid="theme-select"
+                value="light"
+            >
+                <span slot="label">Theme</span>
                 <option value="light">light</option>
                 <option value="dark">dark</option>
                 <option value="high-contrast">high-contrast</option>
-            </select>
+            </vela-select>
         </div>
 
         <dl>
@@ -203,6 +226,69 @@
         </dl>
 
         <p id="status" data-testid="status">booting…</p>
+
+        <!-- Phase 2 showcase — <vela-input>, <vela-checkbox>,
+             <vela-table>. Each renders under the same IR bundle +
+             theme as the buttons above; the theme picker swap
+             updates them in-place too. -->
+        <section class="showcase" data-testid="showcase">
+            <h2>Phase 2 component showcase</h2>
+            <div class="showcase-grid">
+                <vela-input
+                    id="showcase-input"
+                    data-testid="showcase-input"
+                    placeholder="Your name"
+                >
+                    <span slot="label">Notes for the operator</span>
+                    <span slot="description">
+                        Not persisted — this input is here to
+                        showcase &lt;vela-input&gt; visuals.
+                    </span>
+                </vela-input>
+
+                <vela-checkbox
+                    id="showcase-checkbox"
+                    data-testid="showcase-checkbox"
+                >
+                    Show a confirmation dialog before clearing storage
+                </vela-checkbox>
+            </div>
+
+            <!-- Rows are populated by main.mjs. The HTML parser
+                 discards <tr>/<td> outside a <table>, so we can't
+                 author them in the source; we createElement them
+                 at boot instead. The vela-table's shadow root
+                 provides the <table>/<thead>/<tbody>/<tfoot>
+                 skeleton the slotted rows plug into. -->
+            <vela-table
+                data-testid="showcase-table"
+                variant="striped"
+            ></vela-table>
+        </section>
+
+        <!-- Confirmation dialog rendered lazily by main.mjs when
+             the user asks (via the showcase checkbox) for a
+             confirmation prompt before Clear IndexedDB. -->
+        <vela-dialog id="confirm-clear" data-testid="confirm-clear">
+            <span slot="title">Clear storage?</span>
+            <p>
+                This deletes the frozen envelope for the current
+                session id. The next boot starts from an empty
+                capsule state.
+            </p>
+            <div slot="footer">
+                <vela-button
+                    data-testid="confirm-clear-cancel"
+                    variant="secondary"
+                    id="confirm-clear-cancel"
+                >Cancel</vela-button>
+                <vela-button
+                    data-testid="confirm-clear-confirm"
+                    variant="destructive"
+                    id="confirm-clear-confirm"
+                >Clear now</vela-button>
+            </div>
+        </vela-dialog>
 
         <script type="module" src="/src/main.mjs"></script>
     </body>
