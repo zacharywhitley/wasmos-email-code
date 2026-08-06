@@ -647,3 +647,35 @@ component-adoption gate. §14.3 does not gate on any specific role
 landing; adapters raise role TODOs against their own README mapping
 tables when they need one.
 
+**Landed next-consumer: `examples/settings-pane` (2026-08-06).** The
+first consumer that hits the four bars above end-to-end.
+`crates/wasmos-settings-pane-component/` is a product-shaped
+settings surface — profile / locale / notifications / appearance
+sections built out of `<input>`, `<select>`, and
+`<input type="checkbox">` controls the SSR emitter serialises with
+`data-wnid` attributes and pre-populated seed values. The example
+composes `<vela-button>` (Save / Reset), `<vela-dialog>` (Confirm
+reset), and `<vela-select>` (theme override) — three
+`@vela/components-core` widgets exercised together, past the
+`≥ 2 in combination` clause. Round-trips through the D-008 SSR
+pipeline unchanged: the capsule renders on the server, the browser
+attaches to the same instance via D-006 name resolution, and
+commands mutate the shared state with the summary line reflecting
+each change through a targeted `SetProperty` + `SetText` patch.
+Dark-mode first-load lands via the vite plugin: `?theme=dark`
+pre-emits the `@wasmos/styling-css` bundles against
+`@vela/theme-dark` and inlines the resulting
+`<style data-vela-bundle="…">` blocks into `<head>` alongside
+`<html data-theme="dark">`. The client-side `installCore()` finds
+those elements by their bundle attribute (see
+`packages/styling/src/runtime.ts::ensureStyleElement`) and reuses
+them — the Playwright spec's MutationObserver
+(`tests/browser/settings-pane.spec.ts`) proves the pre-emitted
+count stays at 6 (3 bundles × host+rules) after hydrate, meaning
+no cascade-shifting style insertions for anything visible on the
+page. Spec runs via the standard `just test-browser` (port 5198
+added to `tests/browser/playwright.config.ts`) or, when the
+multi-server config hits SIGKILL under host memory pressure,
+against a hand-started dev server via
+`tests/browser/playwright.isolated.config.ts`.
+

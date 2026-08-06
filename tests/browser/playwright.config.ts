@@ -62,6 +62,7 @@ const FORM_RECOVERY_B_DIR = resolve(HERE, "..", "..", "examples", "form-recovery
 const JSPI_SW_PROBE_DIR = resolve(HERE, "..", "..", "examples", "jspi-sw-probe");
 const SHOELACE_PARITY_DIR = resolve(HERE, "..", "..", "examples", "shoelace-parity");
 const MATERIAL_PARITY_DIR = resolve(HERE, "..", "..", "examples", "material-parity");
+const SETTINGS_PANE_DIR = resolve(HERE, "..", "..", "examples", "settings-pane");
 
 export default defineConfig({
     testDir: HERE,
@@ -282,6 +283,21 @@ export default defineConfig({
             url: "http://127.0.0.1:5197",
             reuseExistingServer: !process.env["CI"],
             timeout: 120_000,
+            stdout: "pipe",
+            stderr: "pipe",
+        },
+        {
+            // Phase-3 next-consumer SSR demo — settings-pane.
+            // Composes vela-button + vela-dialog + vela-select on
+            // top of a settings-shaped SSR + hydrate round trip;
+            // the `?theme=dark` query hint drives the dark-first-
+            // load path per PLAN §14.3 criterion 4. Depends on
+            // `just build-settings-pane` + `just build-ssr-cli`;
+            // both are prereqs of the `test-browser` recipe.
+            command: `pnpm --dir ${SETTINGS_PANE_DIR} start`,
+            url: "http://127.0.0.1:5198",
+            reuseExistingServer: !process.env["CI"],
+            timeout: 180_000,
             stdout: "pipe",
             stderr: "pipe",
         },
