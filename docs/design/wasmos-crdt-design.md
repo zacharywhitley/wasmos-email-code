@@ -1081,3 +1081,13 @@ argues against the current call.
   pass plus the moves themselves), which is Loro's honest tree-diff
   shape, not a wasmos-crdt translation gap. README updated to list
   both examples under a shared "Try it" heading.
+- **2026-08-05 — Benchmark baseline captured.** Ran the full
+  `wasmos-crdt-bench` suite on an Apple M2 Max / macOS 15.5 /
+  `rustc 1.97.1 stable` release build; per-group medians and a
+  fastest-to-slowest ordering per group are now written up under
+  "Baseline results" in `crates/wasmos-crdt-bench/README.md`.
+  Headline surprise: yrs edges Loro on `counter_increment`
+  (~11 ms vs ~18 ms per 10 000 ops), contradicting the harness's
+  a-priori "yrs should be noticeably slower on counter" prediction
+  — the prediction is left in place as an honest before/after
+  contrast rather than rewritten out.
