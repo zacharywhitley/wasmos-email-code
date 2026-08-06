@@ -5,7 +5,7 @@ infrastructure (Fulcio + Rekor) composes with FC-0006's COSE-based
 signature envelope, what FC already reserves for this integration, and
 what needs to be built.
 
-**Date:** 2026-07-25 (item 1 landed 2026-08-04)
+**Date:** 2026-07-25 (item 1 landed 2026-08-04; item 2 landed 2026-08-05)
 
 ## Implementation status
 
@@ -21,9 +21,19 @@ what needs to be built.
   `fc_verify::Verifier` under a Shape-1 (`did:key`) trust list,
   with both evidence entries verified end-to-end using a mocked
   Fulcio + Rekor.
-- **Items 2–5** — not yet built. Item 2 (`examples/sigstore-cookie/`)
-  is the natural next step; the library surface item 1 shipped is
-  sufficient to write it.
+- **Item 2 (`examples/sigstore-cookie/`) — landed.** Runnable
+  end-to-end demo of the full pipeline. Default mode uses
+  `mockito` loopback servers so `cargo run` works with no
+  infrastructure; `--live` mode hits configured Fulcio + Rekor
+  URLs with an `OIDC_TOKEN` from the environment.
+  `--no-rekor` skips the transparency-log submission (envelope
+  carries only `x5chain` evidence). README documents the
+  sigstore-scaffolding docker-compose recipe for local live runs
+  and explains the Shape 1 (`did:key`) vs Shape 2
+  (`sigstore-oidc`, future) trust decision.
+- **Items 3–5** — not yet built. Item 3 (reference Stage-2
+  verifier component) is the natural next step now that item 2
+  gives it a working target envelope shape.
 
 **Related:**
 - FC-0006 §Registered evidence labels (reserves `x5chain` and
