@@ -33,12 +33,16 @@
 //
 //   - `sl-button` is covered in depth (every variant, every part
 //     that reaches an atom Vela knows how to describe).
-//   - `sl-dialog`, `sl-input`, `sl-select`, `sl-checkbox` get a
-//     minimal viable mapping (the obvious 1:1 parts only). Parts
-//     that don't cleanly map to a Vela role today are documented in
-//     the TODO comment on each entry and omitted — the design doc
-//     explicitly permits leaving less-obvious mappings unshipped
-//     rather than inventing roles under time pressure.
+//   - `sl-dialog`, `sl-input`, `sl-select`, `sl-checkbox` have their
+//     second-pass mapping: every Shoelace part with a peer on the
+//     shipped <vela-*> component is wired up. Parts that would
+//     require a new role in Vela's 39-role catalog stay TODO'd —
+//     role additions go through the D-011 process, not the adapter.
+//   - Parts that a Shoelace component exposes but the Vela peer
+//     has no matching part / role for are documented in the TODO
+//     comment on each entry and omitted — the design doc explicitly
+//     permits leaving less-obvious mappings unshipped rather than
+//     inventing roles under time pressure.
 
 /** Rewrite rule for one Vela part → Shoelace part. */
 export interface PartMap {
@@ -91,19 +95,37 @@ export const SHOELACE_MAP: Record<string, PartMap> = {
     },
   },
 
-  // sl-dialog — minimal viable mapping per brief. Shoelace exposes:
+  // sl-dialog — second-pass mapping. Shoelace exposes:
   //   base, overlay, panel, header, header-actions, title,
   //   close-button, close-button__base, body, footer
   //
-  // TODO: `overlay` maps to a `scrim.modal` role that Vela's seed
-  // theme has as a token but no reference Vela component yet uses;
-  // when <vela-dialog> lands, wire scrim → overlay here.
-  // TODO: `header-actions` and the double-underscore exported part
-  // `close-button__base` are Shoelace-specific composition and don't
-  // have a Vela peer; leave them to Shoelace defaults.
+  // With <vela-dialog> shipped (parts: scrim, surface, header, title,
+  // close-button, body, footer), the natural pairings are:
+  //   scrim   → overlay   (both are the full-viewport backdrop under
+  //                        a modal — sourcing scrim colour + opacity
+  //                        from Vela's dialog scrim styling)
+  //   surface → panel     (the framed dialog surface)
+  //   header  → header    (the header strip)
+  //   title   → title
+  //   body    → body
+  //   footer  → footer
+  //   close-button → close-button
+  //
+  // TODO: `header-actions` is a Shoelace-side wrapper around the
+  // header's action group (close button + any header-slotted extras).
+  // Vela's dialog has no separate header-actions part — the `header`
+  // part already covers the whole strip and `close-button` covers the
+  // button itself. Mapping either Vela peer here would double-emit
+  // styles the header rule already applies; leaving it to Shoelace's
+  // default (transparent flex container) is correct.
+  // TODO: `close-button__base` is Shoelace's exported inner part from
+  // its <sl-icon-button> — a nested-component export whose styles the
+  // outer close-button rule already covers through parts flattening;
+  // leave to Shoelace defaults.
   "vela-dialog": {
     tagName: "sl-dialog",
     parts: {
+      scrim: "overlay",
       surface: "panel",
       header: "header",
       title: "title",
@@ -113,76 +135,120 @@ export const SHOELACE_MAP: Record<string, PartMap> = {
     },
   },
 
-  // sl-input — minimal viable. Shoelace exposes:
+  // sl-input — second-pass mapping. Shoelace exposes:
   //   form-control, form-control-label, form-control-input,
   //   form-control-help-text, base, input, prefix, clear-button,
   //   password-toggle-button, suffix
   //
-  // Depth-first mapping is BASE (the framed control) + INPUT (the
-  // internal <input>). The rest are Shoelace's form-control
-  // composition (label wrapper, help text wrapper) that Vela's
-  // Phase-2-target <vela-input> hasn't defined role hints for yet.
+  // With <vela-input> shipped (parts: root, label, field, description,
+  // error), the natural pairings are:
+  //   root  → base                (framed control)
+  //   field → input               (internal <input> element — Vela
+  //                                calls the interactive element
+  //                                `field`; Shoelace calls it `input`)
+  //   label → form-control-label  (the visible label surface —
+  //                                Vela's label styling flows onto
+  //                                Shoelace's form-control-label,
+  //                                which is Shoelace's label part
+  //                                exposed for consumer theming)
   //
-  // TODO: form-control-label / form-control-help-text once Vela
-  // ships a form-control role vocabulary.
-  // TODO: clear-button / password-toggle-button map to action.quiet,
-  // but the rule the CSS backend emits would compete with Shoelace's
-  // internal :hover styles in a non-obvious way — deferred until we
-  // have a working <vela-input> to compare against.
+  // TODO: `form-control-help-text` — Vela's <vela-input> splits help
+  // text across `description` (informational) and `error` (validation
+  // failure). Shoelace collapses both into one part, and choosing
+  // one Vela peer over the other would silently drop the other's
+  // styling. Deferred until Shoelace exposes distinct help-text /
+  // error parts (or Vela reconciles to a single peer).
+  // TODO: `clear-button` — would need an `action.quiet`-sized icon
+  // button role that vela-input doesn't currently declare as a part.
+  // Adding one is a role-catalog change (D-011 process), not adapter
+  // scope — the adapter must not invent roles.
+  // TODO: `password-toggle-button` — same reasoning as clear-button;
+  // waiting on the same role addition.
+  // TODO: `prefix` / `suffix` — Vela's Phase-2 <vela-input> doesn't
+  // declare prefix/suffix slots or parts today. Adding here would
+  // reference non-existent Vela parts and emit nothing.
   "vela-input": {
     tagName: "sl-input",
     parts: {
       root: "base",
-      input: "input",
-      prefix: "prefix",
-      suffix: "suffix",
+      field: "input",
+      label: "form-control-label",
     },
   },
 
-  // sl-select — minimal viable. Shoelace exposes (2.x):
+  // sl-select — second-pass mapping. Shoelace exposes (2.x):
   //   form-control, form-control-label, form-control-input,
   //   form-control-help-text, base, combobox, prefix, display-input,
   //   listbox, tags, tag, tag__base, tag__content,
   //   tag__remove-button, tag__remove-button__base, clear-button,
   //   expand-icon
   //
-  // The "combobox" part is the Shoelace equivalent of the framed
-  // trigger control; mapping our `root` there is the natural
-  // 1:1. The listbox / tags / expand-icon parts don't have Vela
-  // role peers today — deferred.
+  // With <vela-select> shipped (parts: root, label, field,
+  // description, error — native <select> underneath, no dropdown
+  // panel of its own), the natural pairings are:
+  //   root  → combobox            (framed trigger control)
+  //   field → display-input       (interactive control surface)
+  //   label → form-control-label  (label styling — parallels
+  //                                sl-input's mapping)
   //
-  // TODO: listbox → surface.overlay + typography.body.m + border once
-  // <vela-select> defines its dropdown anatomy.
-  // TODO: tag / tag__base — Vela has no chip role yet.
-  // TODO: expand-icon → text.tertiary; deferred, waiting for
-  // <vela-select> to define the icon role.
+  // TODO: `listbox` — the natural styling would be a floating panel
+  // (surface.overlay + dialog.body typography for the panel body,
+  // text.primary for items). Vela's <vela-select> hands off to the
+  // native <select>'s popup and declares no listbox part today, so
+  // there is no Vela-side style to source from. When Vela ships a
+  // custom-listbox anatomy, wire it here — not before.
+  // TODO: `tags` / `tag` / `tag__*` — Vela has no chip / tag role in
+  // the 39-role catalog. Adding one is a role-catalog change (D-011),
+  // not adapter scope.
+  // TODO: `expand-icon` — Vela's <vela-select> has no separate icon
+  // part (the native <select> paints its own arrow); deferred.
+  // TODO: `clear-button` — same reasoning as sl-input's clear-button;
+  // needs a role Vela doesn't yet declare.
   "vela-select": {
     tagName: "sl-select",
     parts: {
       root: "combobox",
-      input: "display-input",
-      prefix: "prefix",
+      field: "display-input",
+      label: "form-control-label",
     },
   },
 
-  // sl-checkbox — minimal viable. Shoelace exposes:
+  // sl-checkbox — second-pass mapping. Shoelace exposes:
   //   base, control, control--checked, control--indeterminate,
   //   checked-icon, indeterminate-icon, label
   //
-  // The visual surface for a checkbox is the SQUARE (`control`), not
-  // the outer wrapper. `label` gets the text.
+  // With <vela-checkbox> shipped (parts: root, box, checkmark, label),
+  // the natural pairings are:
+  //   box       → control       (the square proxy — the visual
+  //                              surface for a checkbox is the box,
+  //                              not the outer wrapper)
+  //   checkmark → checked-icon  (the ✓ glyph. Vela paints the mark
+  //                              with the on-accent content colour
+  //                              against the action.primary box
+  //                              surface, matching the "text.on-accent
+  //                              on action.primary" pairing the brief
+  //                              calls out)
+  //   label     → label
   //
-  // TODO: `checked-icon` / `indeterminate-icon` — Vela has no
-  // dedicated icon role for these atoms; the icons inherit
-  // `currentColor` from their parent anyway, so leaving them to
-  // Shoelace's defaults is not visually costly.
+  // The previous mapping used `root → control` — that was a
+  // pre-<vela-checkbox> shim. Now that vela-checkbox declares a
+  // distinct `box` part for the square, `root` (the outer label
+  // wrapper) has no direct Shoelace peer and drops.
+  //
+  // TODO: `base` — Shoelace's outer wrapper. Vela's `root` is the
+  // <label> that hosts both the box and the text; mapping root → base
+  // would double-emit surface styling under the box rule. Left to
+  // Shoelace's default (transparent flex container).
+  // TODO: `indeterminate-icon` — Vela's checkbox doesn't ship an
+  // indeterminate visual state today; nothing to source from.
   // TODO: `control--checked` and `control--indeterminate` variant
   // parts map to Vela's `selected` state; the CSS backend does not
   // yet emit variant-part rules, so deferred.
   "vela-checkbox": {
     tagName: "sl-checkbox",
     parts: {
-      root: "control",
+      box: "control",
+      checkmark: "checked-icon",
       label: "label",
     },
   },

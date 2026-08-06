@@ -7,7 +7,12 @@
 // <sl-button>).
 
 import { describe, expect, it } from "vitest";
-import type { ResolvedBundle, ResolvedStyle } from "@wasmos/styling-css";
+import type {
+  ResolvedBundle,
+  ResolvedStyle,
+  Theme,
+} from "@wasmos/styling-css";
+import { emit } from "@wasmos/styling-css";
 import { remapBundleForShoelace } from "./adapter.js";
 import { SHOELACE_MAP } from "./mapping.js";
 
@@ -111,6 +116,184 @@ describe("remapBundleForShoelace", () => {
       "root",
       "spinner",
     ]);
+  });
+
+  // ---------------------------------------------------------------
+  // Second-pass mapping coverage.
+  //
+  // These tests exercise the newly-mapped Shoelace parts that only
+  // became reachable once <vela-dialog>, <vela-input>, <vela-select>,
+  // and <vela-checkbox> shipped their part surfaces. For each
+  // second-pass entry we:
+  //   1. build a synthetic Vela style targeting the Vela-side part,
+  //   2. remap through the adapter,
+  //   3. run the CSS backend end-to-end and assert the produced CSS
+  //      is non-empty AND references the expected Shoelace selector.
+  //
+  // Non-empty CSS is the acceptance-criterion the brief spells out:
+  // it proves the mapping table wires the Vela source to a real
+  // ::part() rule the CSS backend will emit into the page.
+  // ---------------------------------------------------------------
+
+  /** Minimal theme with the two tokens every synthetic style below
+   * references. Keeps each test self-contained. */
+  function themeFor(...tokenNames: string[]): Theme {
+    const tokens: Record<string, string> = {};
+    for (const name of tokenNames) tokens[name] = "#123456";
+    return { name: "test", tokens };
+  }
+
+  /**
+   * Build a synthetic Vela style — one axis, one state, one token —
+   * for the given component + part. Enough for the CSS backend to
+   * emit at least one declaration on the mapped ::part() selector.
+   */
+  function velaStyle(
+    component: string,
+    part: string,
+    tokenName: string,
+  ): ResolvedStyle {
+    return {
+      component,
+      part,
+      variant: null,
+      role: null,
+      base: [],
+      states: [
+        {
+          name: "default",
+          properties: [
+            {
+              axis: "surface",
+              kind: { tag: "token", name: tokenName, resolved: "" },
+            },
+          ],
+        },
+      ],
+      extensions: [],
+    };
+  }
+
+  /**
+   * End-to-end: Vela style → remap → CSS. Returns the CSS string so
+   * each spec can assert on it. `themeToken` is the token name each
+   * synthetic style references — the CSS backend needs the theme to
+   * contain it so the host block emits its custom-property.
+   */
+  function emitViaAdapter(
+    component: string,
+    part: string,
+    themeToken: string,
+  ): string {
+    const bundle: ResolvedBundle = {
+      themeName: "light",
+      themeTokens: {},
+      styles: [velaStyle(component, part, themeToken)],
+    };
+    const remapped = remapBundleForShoelace(bundle);
+    return emit(remapped, themeFor(themeToken)).css;
+  }
+
+  describe("second-pass: vela-dialog", () => {
+    it("maps scrim → sl-dialog::part(overlay) with non-empty CSS", () => {
+      const css = emitViaAdapter("vela-dialog", "scrim", "color.scrim");
+      expect(css).toContain("sl-dialog::part(overlay)");
+      expect(css.trim().length).toBeGreaterThan(0);
+    });
+
+    it("keeps the first-pass surface → panel mapping intact", () => {
+      const css = emitViaAdapter("vela-dialog", "surface", "color.surface");
+      expect(css).toContain("sl-dialog::part(panel)");
+    });
+
+    it("does not emit a rule for the unmapped header-actions Shoelace part", () => {
+      // Vela's dialog has no header-actions part, so remapping any
+      // Vela dialog style must not accidentally target it.
+      const bundle: ResolvedBundle = {
+        themeName: "light",
+        themeTokens: {},
+        styles: [
+          velaStyle("vela-dialog", "header", "color.surface"),
+          velaStyle("vela-dialog", "close-button", "color.surface"),
+        ],
+      };
+      const css = emit(
+        remapBundleForShoelace(bundle),
+        themeFor("color.surface"),
+      ).css;
+      expect(css).not.toContain("::part(header-actions)");
+    });
+  });
+
+  describe("second-pass: vela-input", () => {
+    it("maps label → sl-input::part(form-control-label) with non-empty CSS", () => {
+      const css = emitViaAdapter("vela-input", "label", "color.text-secondary");
+      expect(css).toContain("sl-input::part(form-control-label)");
+      expect(css.trim().length).toBeGreaterThan(0);
+    });
+
+    it("maps field → sl-input::part(input)", () => {
+      const css = emitViaAdapter("vela-input", "field", "color.surface");
+      expect(css).toContain("sl-input::part(input)");
+    });
+
+    it("does not synthesise a clear-button rule (deferred pending role)", () => {
+      // The mapping table intentionally does not carry a Vela peer
+      // for Shoelace's clear-button — inventing one would require a
+      // new role in the 39-role catalog. Guard against a future
+      // regression that would silently wire an unrelated part.
+      expect(SHOELACE_MAP["vela-input"]?.parts).not.toHaveProperty(
+        "clear-button",
+      );
+      const partValues = Object.values(SHOELACE_MAP["vela-input"]!.parts);
+      expect(partValues).not.toContain("clear-button");
+    });
+  });
+
+  describe("second-pass: vela-select", () => {
+    it("maps label → sl-select::part(form-control-label) with non-empty CSS", () => {
+      const css = emitViaAdapter(
+        "vela-select",
+        "label",
+        "color.text-secondary",
+      );
+      expect(css).toContain("sl-select::part(form-control-label)");
+      expect(css.trim().length).toBeGreaterThan(0);
+    });
+
+    it("does not emit rules for listbox / tags (both intentionally deferred)", () => {
+      // vela-select has no listbox or tags Vela peer; the mapping
+      // must not accidentally target either Shoelace part.
+      const partValues = Object.values(SHOELACE_MAP["vela-select"]!.parts);
+      expect(partValues).not.toContain("listbox");
+      expect(partValues).not.toContain("tags");
+    });
+  });
+
+  describe("second-pass: vela-checkbox", () => {
+    it("maps checkmark → sl-checkbox::part(checked-icon) with non-empty CSS", () => {
+      const css = emitViaAdapter(
+        "vela-checkbox",
+        "checkmark",
+        "color.on-accent",
+      );
+      expect(css).toContain("sl-checkbox::part(checked-icon)");
+      expect(css.trim().length).toBeGreaterThan(0);
+    });
+
+    it("maps box → sl-checkbox::part(control) (moved off `root`)", () => {
+      const css = emitViaAdapter("vela-checkbox", "box", "color.accent");
+      expect(css).toContain("sl-checkbox::part(control)");
+    });
+
+    it("no longer maps root → control now that vela-checkbox declares a `box` part", () => {
+      // The mapping used `root → control` before <vela-checkbox>
+      // declared its box/checkmark parts. Confirm the second-pass
+      // move — a Vela style on `root` must no longer target the
+      // checkbox's control square.
+      const css = emitViaAdapter("vela-checkbox", "root", "color.surface");
+      expect(css).not.toContain("::part(control)");
+    });
   });
 
   it("carries base + extensions through unchanged", () => {
