@@ -6,6 +6,7 @@
 // need SDK primitives but don't belong on the primary surface.
 
 import type { WasmOSHandle } from "./handle.js";
+import type { CapsuleTransport } from "./transport.js";
 
 /**
  * D-006 diagnostic: list every logical instance-name the capsule
@@ -25,42 +26,19 @@ export async function instances(
     handle: WasmOSHandle,
     componentIdent: string,
 ): Promise<string[]> {
-    // Reach through to the internal LiveInstance for this component.
-    // Instead of adding a public accessor for that (which would
-    // widen the surface), we lean on the same fact @wasmos/sdk uses
-    // internally: WasmOSHandleImpl caches LiveInstances by
-    // componentIdent. When the caller has never mounted, we return
-    // [] — the "no capsule to query" case.
-    //
-    // The read goes through the same LiveInstance.callTopLevel that
-    // mount uses. Every capsule that implements
-    // wasmos:ui/reactive-view exposes `list-instances`; the SDK
-    // just marshals the call.
+    // Route through the handle's internal {@link CapsuleTransport}
+    // accessor (`_transport()`). The InPageTransport calls the
+    // guest's `list-instances` export directly against its live
+    // LiveInstance; a SharedWorkerTransport (PLAN.md §14.1 follow-up)
+    // would proxy the same request to its host over the port. Both
+    // return the same shape.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const impl = handle as any;
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-call
-    const pending: Promise<unknown> | undefined = impl.instanceByComponent?.get?.(
-        componentIdent,
-    );
-    if (!pending) return [];
-    const live = await pending;
-    const { encodeFrame, decodeFrame } = await import("@wasmos/codec");
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-    const raw = await (live as {
-        callTopLevel: (name: string, args: Uint8Array) => Promise<Uint8Array>;
-    }).callTopLevel("list-instances", encodeFrame([]));
-    const values = decodeFrame(raw);
-    if (values.length !== 1 || values[0]?.tag !== "list") {
+    const impl = handle as { _transport?: () => CapsuleTransport };
+    const transport = impl._transport?.();
+    if (!transport) {
         throw new Error(
-            `@wasmos/sdk/dev.instances: expected [list], got ${JSON.stringify(values)}`,
+            "@wasmos/sdk/dev.instances: handle has no capsule transport — was it built by @wasmos/sdk's init()?",
         );
     }
-    return values[0].items.map((v) => {
-        if (v.tag !== "string") {
-            throw new Error(
-                `@wasmos/sdk/dev.instances: expected string items, got ${v.tag}`,
-            );
-        }
-        return v.val;
-    });
+    return await transport.listInstances(componentIdent);
 }

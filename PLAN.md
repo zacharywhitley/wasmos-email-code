@@ -413,12 +413,66 @@ Concrete code that goes away when the capsule moves out-of-tab:
   `/_wasmos/cross-tab-stats` diagnostic. All demo-only infrastructure.
 
 Prerequisites (rough order):
-- Extract a `CapsuleTransport` abstraction inside `@wasmos/sdk` so `boot()`
-  can accept `{ capsule: "in-page" | "shared-worker" | { url } }` uniformly.
+- ✅ **Extract a `CapsuleTransport` abstraction inside `@wasmos/sdk`.**
+  Shipped: `packages/sdk/src/transport.ts` defines the interface
+  (`openSession`, `listInstances`, `dumpTrace`, `shutdown`) and its
+  today-only implementation `InPageTransport` (the boot + mount flow
+  that used to live inline in `WasmOSHandleImpl`). `init()` now takes
+  an optional `transport: CapsuleTransport` — callers who omit it get
+  today's in-page behaviour byte-for-byte; callers who plug in a
+  future `SharedWorkerTransport` see the wire behind mountView leave
+  the tab without touching `WasmOSHandle`'s public surface. The
+  D-005 `sessionByKey` cache stays on `WasmOSHandleImpl` because
+  it's a browser-shell concern (per D-005 vs D-006 split).
 - Ship a SharedWorker capsule host that speaks the same runtime-guest
-  protocol the in-page boot uses today, so no guest component code changes.
+  protocol the in-page boot uses today, so no guest component code
+  changes. Still to do — see "SharedWorker follow-up" below for the
+  concrete open questions this session pinned but did not resolve.
 - Move the D-006 instance registry (today in the counter's `thread_local!
-  REGISTRY`) into whatever host owns the capsule.
+  REGISTRY`) into whatever host owns the capsule. A SharedWorker still
+  runs one wasm instance per its own thread, so the `thread_local!`
+  is fine WITHIN the SharedWorker — the change is that all tabs
+  now share ONE SharedWorker, so ONE thread_local, so real
+  cross-tab sharing. No guest-side edit needed if the SharedWorker
+  boots the same counter.component.wasm bytes; the transport swap
+  alone closes D-006's cross-tab clause.
+
+**SharedWorker follow-up — open questions (must resolve before
+building):**
+
+- **JSPI in SharedWorker.** `@tegmentum/wasmos-browser`'s
+  `bootRuntimeGuest({ jspi: "auto" })` prefers JSPI when available
+  and has a sync fallback otherwise. Chrome shipped JSPI by default
+  in 137+; Dedicated-Worker support is confirmed, SharedWorker
+  support is not on all versions. The follow-up commit must probe
+  `WebAssembly.promising` / `WebAssembly.Suspending` inside the
+  SharedWorker global scope on the target Chromium and fall back
+  to sync mode if unavailable. If the sync fallback is measurably
+  too slow for the counter demo, this becomes a browser-platform
+  blocker and the plan reverts to a service-worker or Continuity-
+  backed capsule host.
+- **`LiveInstance.callChain` under multi-tab command load.** The
+  current serialize-through-a-promise-chain shape assumes one
+  caller at a time (React StrictMode double-invoke was the driving
+  case). Under a SharedWorker with N tabs all sending commands to
+  the same instance, callChain becomes a contention point. Post-
+  D-009 the preempt bypass helps for `cancel-*`, but ordinary
+  commands still serialise. Options: keep the serialise shape and
+  accept the queueing (wasm-cm's cross-instance-nesting guard
+  requires it), or bump wasm-cm to expose a re-entrancy-safe
+  variant. Decision needed before the host lands.
+- **Structured cloning across the port.** `UiCommand` payloads carry
+  BigInts in `LeafValue::Integer` — structured clone handles them
+  natively (unlike `JSON.stringify`, which is why the SSE relay
+  needed the `$bigint` shim). The port wire is materially simpler
+  than the SSE JSON path.
+- **Playwright test model.** The current spec uses
+  `browser.newContext()` for two ISOLATED contexts (which is why
+  SSE was picked — SharedWorker/BroadcastChannel don't cross
+  contexts). The SharedWorker-backed spec must switch to
+  `context.newPage()` (same context, two tabs) to actually share
+  the worker. Stricter assertion: bump one tab, second tab sees
+  the same DOM state without ANY replay indirection.
 
 Until then: the SSE relay is the stand-in, and every reference to the
 Phase-1 caveat should point at this entry.
