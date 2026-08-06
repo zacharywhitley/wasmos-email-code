@@ -43,9 +43,18 @@ const-oid = { version = "0.9", default-features = false }
 # Sigstore `OtherName` shape directly.
 der = { version = "0.7", default-features = false, features = ["alloc"] }
 
-# SHA-256 for the Fulcio-root fingerprint check (stub for full path
-# validation). Same digest crate the rest of the runtime uses.
+# SHA-256 for the Fulcio-root fingerprint check and RFC 6962 Merkle
+# path hashing. Same digest crate the rest of the runtime uses.
 sha2 = { version = "0.10", default-features = false }
+
+# ECDSA-P256 signature verification for X.509 path validation. Fulcio
+# issues ECDSA-P256 leaf and intermediate certs almost universally;
+# other algorithms (ECDSA-P384, RSA-PSS) are rejected as unsupported.
+# `default-features = false` avoids pulling in the getrandom-backed
+# scalar-randomisation code — verification is a pure function over
+# the pubkey and signature bytes, no RNG needed. Same pin as
+# fc-signer-software / fc-verify.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
 
 # getrandom is pulled in transitively by the crypto crates x509-cert
 # transitively depends on. Its default build refuses to compile for
@@ -61,6 +70,14 @@ getrandom = { version = "0.2", features = ["custom"] }
 # Native-target tests only. `pem` mirrors what fc-sign-sigstore's
 # roundtrip test uses to synthesise fake Fulcio-issued PEM certs.
 pem = "3"
+# `rcgen` builds real ECDSA-P256 cert chains for the path-validation
+# tests. Same version fc-cli already uses for its trust-config
+# resolver tests so the workspace lockfile stays dedup'd.
+rcgen = "0.13"
+# `time` is used to set explicit NotBefore/NotAfter in test-cert
+# construction — rcgen accepts `OffsetDateTime` there, and the default
+# 1975→4096 validity is too wide to observe expiry in tests.
+time = { version = "0.3", default-features = false }
 
 [package.metadata.component]
 package = "fc:verifier-sigstore"

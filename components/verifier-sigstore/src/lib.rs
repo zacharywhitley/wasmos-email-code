@@ -20,15 +20,23 @@
 //!
 //! 1. Iterates the artifact's signature table via
 //!    `fortunecookie:evidence/signatures@0.1.0`.
-//! 2. For every signature carrying `x5chain` evidence, extracts the
-//!    OIDC `(issuer, subject)` from the end-entity cert and checks
-//!    it against the compile-time-embedded allowlist.
-//! 3. If the signature also carries `rekor-inclusion` evidence,
-//!    checks the log-ID against the compile-time-embedded allowlist.
-//! 4. Presented chain root's SHA-256 must match the configured
-//!    `FULCIO_ROOT_DER_SHA256` fingerprint (stub for full path
-//!    validation — see `fulcio.rs`).
-//! 5. Any failure → `deny` (with a code + human message). No
+//! 2. For every signature carrying `x5chain` evidence, parses the
+//!    CBOR array of DER certs and (if `rekor-inclusion` is also
+//!    present) the Rekor entry.
+//! 3. Runs full X.509 path validation: verifies each hop's
+//!    ECDSA-P256 signature under the next cert's SPKI, enforces
+//!    name chaining, per-hop validity against Rekor's
+//!    `integratedTime` (or skips the temporal check when there is
+//!    no Rekor entry), and terminates the chain at the configured
+//!    Fulcio-root SHA-256 fingerprint. Leaf must carry the
+//!    `codeSigning` EKU; intermediates must carry
+//!    `basicConstraints.cA = true`.
+//! 4. Extracts the OIDC `(issuer, subject)` from the leaf cert and
+//!    matches against the compile-time-embedded allowlist.
+//! 5. If Rekor evidence is present, checks the log-ID allowlist and
+//!    reconstructs the RFC 6962 Merkle root from the leaf body + audit
+//!    path, comparing against the log-signed `rootHash`.
+//! 6. Any failure → `deny` (with a code + human message). No
 //!    sigstore-evidenced signatures at all → `abstain`. Everything
 //!    passing → `allow`.
 //!
@@ -40,6 +48,7 @@
 // invokes them from the `verify` guest export below.
 pub mod fulcio;
 pub mod oidc;
+pub mod path;
 pub mod rekor;
 pub mod x5chain;
 
@@ -89,7 +98,7 @@ mod guest {
     use crate::config::{
         CLOCK_SKEW_SECS, FULCIO_ROOT_DER_SHA256, OIDC_ALLOWLIST, REKOR_TRUSTED_LOG_IDS,
     };
-    use crate::{fulcio, oidc, rekor, x5chain};
+    use crate::{oidc, path, rekor, x5chain};
 
     // The FC-0006 evidence-kind spelling MUST be `x5chain` and
     // `rekor-inclusion`. Mirrored here as consts (rather than
@@ -164,23 +173,53 @@ mod guest {
                     }
                 };
 
-                // ─── 2. Fulcio-root fingerprint check (stub) ──────
+                // ─── 2. Parse Rekor (if present) up-front ─────────
                 //
-                // TODO: promote to full X.509 path validation.
-                // Reach for the `x509-path` crate (already in the
-                // runtime workspace via fc-principal-resolver-pkcs11)
-                // and walk leaf→root, verifying each signature.
-                if let Err(e) = fulcio::check_root_fingerprint(
+                // We need the integratedTime for the per-hop cert
+                // validity check inside the chain walker. Decode
+                // Rekor first when present; leave the log-ID +
+                // Merkle checks below so they only run after the
+                // chain itself has validated.
+                let rekor_inclusion = match rekor_bytes {
+                    Some(rk) => match rekor::decode(&rk.data) {
+                        Ok(r) => Some(r),
+                        Err(e) => {
+                            return deny(
+                                "fc.verifier-sigstore.malformed-rekor-inclusion",
+                                format!("signature {}: {}", id.index, e),
+                            );
+                        }
+                    },
+                    None => None,
+                };
+                let now_for_chain = rekor_inclusion.as_ref().map(|r| r.integrated_time);
+
+                // ─── 3. Full X.509 path validation ────────────────
+                //
+                // Walk the chain leaf→root: verify each cert's
+                // signature under the next cert's SPKI (ECDSA-P256
+                // only — Fulcio's universal choice today), enforce
+                // name chaining, per-hop validity against
+                // integratedTime, root-fingerprint terminal check,
+                // leaf-cert `codeSigning` EKU, and
+                // basicConstraints.cA on every intermediate.
+                //
+                // In the --no-rekor case we don't have an
+                // authoritative signing time; `None` skips the
+                // temporal check but keeps every crypto/name check.
+                if let Err(e) = path::validate_chain(
                     &chain,
                     FULCIO_ROOT_DER_SHA256.as_ref(),
+                    now_for_chain,
+                    CLOCK_SKEW_SECS,
                 ) {
                     return deny(
-                        "fc.verifier-sigstore.fulcio-root-mismatch",
+                        "fc.verifier-sigstore.chain-invalid",
                         format!("signature {}: {}", id.index, e),
                     );
                 }
 
-                // ─── 3. OIDC identity extraction + allowlist ──────
+                // ─── 4. OIDC identity extraction + allowlist ──────
                 let identity = match oidc::extract(&chain[0]) {
                     Ok(i) => i,
                     Err(e) => {
@@ -202,25 +241,19 @@ mod guest {
                     );
                 }
 
-                // ─── 4. Rekor log-ID check (stub) ─────────────────
+                // ─── 5. Rekor log-ID + Merkle-inclusion checks ────
                 //
                 // The Rekor evidence entry is OPTIONAL — a signer
                 // MAY omit Rekor entirely (see the `--no-rekor`
-                // mode in examples/sigstore-cookie). If it's absent,
-                // move on. If it's present, its log-ID must be in
-                // the allowlist. Cryptographic verification of the
-                // Merkle inclusion proof is TODO — see rekor.rs.
-                if let Some(rk) = rekor_bytes {
-                    let inclusion = match rekor::decode(&rk.data) {
-                        Ok(r) => r,
-                        Err(e) => {
-                            return deny(
-                                "fc.verifier-sigstore.malformed-rekor-inclusion",
-                                format!("signature {}: {}", id.index, e),
-                            );
-                        }
-                    };
-                    if !rekor::log_id_allowed(&inclusion, REKOR_TRUSTED_LOG_IDS) {
+                // mode in examples/sigstore-cookie). When present:
+                // (a) its log-ID must be in the operator allowlist
+                // (transport trust), and (b) its inclusion proof
+                // must cryptographically reconstruct to the
+                // log-signed rootHash (RFC 6962 §2.1.1). The
+                // per-hop cert-validity check against integratedTime
+                // is already handled by path::validate_chain above.
+                if let Some(inclusion) = &rekor_inclusion {
+                    if !rekor::log_id_allowed(inclusion, REKOR_TRUSTED_LOG_IDS) {
                         return deny(
                             "fc.verifier-sigstore.rekor-log-not-trusted",
                             format!(
@@ -230,14 +263,6 @@ mod guest {
                             ),
                         );
                     }
-                    // Cryptographic inclusion check: reconstruct the
-                    // RFC 6962 Merkle root from the leaf body + audit
-                    // path and compare against the log-signed
-                    // rootHash. Skipped when the Rekor deployment
-                    // returned an entry without a proof (some queue-
-                    // signing configurations do); the log-ID
-                    // allowlist is the only trust signal we get in
-                    // that case.
                     if let Some(proof) = &inclusion.inclusion_proof {
                         if let Err(e) = rekor::verify_inclusion(&inclusion.body, proof) {
                             return deny(
@@ -246,35 +271,6 @@ mod guest {
                             );
                         }
                     }
-
-                    // Cert-validity window cross-check: Rekor's
-                    // integratedTime MUST fall inside the leaf
-                    // cert's [NotBefore, NotAfter] window. Fulcio
-                    // certs are ~10 minutes long, so a Rekor entry
-                    // outside that window is replay of an ancient
-                    // signing event. Clock skew tolerance is
-                    // configurable via FC_SIGSTORE_CLOCK_SKEW_SECS.
-                    match fulcio::extract_validity(&chain[0]) {
-                        Ok(validity) => {
-                            if let Err(e) = fulcio::validate_integrated_time_in_window(
-                                &validity,
-                                inclusion.integrated_time,
-                                CLOCK_SKEW_SECS,
-                            ) {
-                                return deny(
-                                    "fc.verifier-sigstore.rekor-time-outside-cert-window",
-                                    format!("signature {}: {}", id.index, e),
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            return deny(
-                                "fc.verifier-sigstore.cert-validity-parse",
-                                format!("signature {}: {}", id.index, e),
-                            );
-                        }
-                    }
-
                     // TODO: verify the Rekor-operator-signed
                     // `checkpoint` (proof.checkpoint) against a
                     // configured witness public key so the

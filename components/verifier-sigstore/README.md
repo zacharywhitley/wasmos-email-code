@@ -34,9 +34,12 @@ does not apply to them).
 | Presented chain root's SHA-256 matches configured Fulcio root fingerprint | **Stub — TODO** | MVP fingerprints the last cert only; a follow-up must reach for `x509-path` and do full leaf→root signature-chain validation |
 | Rekor `logID` matches compile-time allowlist         | Full        | case-insensitive |
 | Rekor Merkle inclusion-proof cryptographic verify    | Full        | RFC 6962 §2.1.1 audit-path walk from leaf body → root, matched against the log-signed `rootHash`. Signed `checkpoint` witness verification is still TODO |
-| Fulcio cert `NotBefore`/`NotAfter` window vs Rekor `integratedTime` | Full        | leaf-cert validity extracted via `x509-cert`; skew tolerance configurable via `FC_SIGSTORE_CLOCK_SKEW_SECS` |
-| Presented chain root's SHA-256 matches configured Fulcio root fingerprint | **Stub — TODO** | full leaf→root signature-chain validation is a follow-on (see below) |
-| Path-constraint enforcement (`codeSigning` EKU, cert-validity ≤ ~10 min, …) | **Stub — TODO** | Fulcio-specific policy; requires full path validator |
+| Full X.509 path validation (leaf → intermediates → root)          | Full        | via `p256::ecdsa` for signature verify; enforces name chaining, per-hop validity against Rekor `integratedTime` (or skipped in `--no-rekor` mode), `basicConstraints.cA=true` on intermediates, and terminal root-fingerprint match |
+| Leaf cert `codeSigning` EKU present                  | Full        | via `x509_cert::ext::pkix::ExtendedKeyUsage` |
+| Per-hop validity vs Rekor `integratedTime`           | Full        | folded into the path walker; skew tolerance configurable via `FC_SIGSTORE_CLOCK_SKEW_SECS` |
+| Non-ECDSA-P256 signature algorithms (ECDSA-P384, RSA-PSS)          | **Rejected** | Fulcio issues P-256 universally today; other algorithms surface as a distinct deny code rather than falling back to a weaker check |
+| Rekor `checkpoint` witness signature verification    | **Stub — TODO** | reconstructed root is currently anchored via the `log_id` allowlist, not a signed checkpoint |
+| Fulcio-specific EKU / path-length constraint (~10-min leaf lifetime, `pathLenConstraint`) | **Stub — TODO** | requires Fulcio-deployment-specific policy |
 
 **Every stub is fail-closed in its own dimension:** a mis-matched Fulcio-root
 fingerprint denies, an unrecognised Rekor log-ID denies, a missing OIDC
@@ -155,18 +158,17 @@ of such a test would resemble `runtime/crates/fc-admission-component-tests/`.
 
 Called out in-code with `TODO` markers; summarised here:
 
-1. **Full X.509 path validation** against the configured Fulcio root. The
-   `x509-path` crate (already vendored via
-   `runtime/crates/fc-principal-resolver-pkcs11`) is the natural fit.
-   The MVP only fingerprints the presented chain root; a full validator
-   would walk leaf→root, verify each cert's signature under the next
-   cert's public key, and enforce path/EKU constraints.
-2. **Rekor `checkpoint` witness verification**: the reconstructed root
+1. **Rekor `checkpoint` witness verification**: the reconstructed root
    is currently trusted via the `log_id` allowlist (transport trust
    over a configured operator identity). A hardened check would
    verify the signed `checkpoint` note against a configured Rekor
    log-root public key, anchoring the reconstructed root to a
    cryptographic witness signature rather than a name.
+2. **Wider signature-algorithm support**: only ECDSA-P256 today. A
+   Fulcio deployment issuing ECDSA-P384 or RSA-PSS leaves currently
+   fails with a distinct "unsupported signature algorithm" deny;
+   adding coverage means a dispatch table in `path.rs` and one
+   additional crypto crate per algorithm (`p384`, `rsa`).
 3. **Wider SAN shapes**: support `OtherName` SANs carrying Sigstore-registered
    type OIDs (uncommon in practice today, but part of the Fulcio surface).
 4. **`sigstore-oidc` principal scheme** (Shape 2 from the design note,
