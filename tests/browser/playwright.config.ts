@@ -68,6 +68,12 @@ export default defineConfig({
     fullyParallel: false,
     workers: 1,
     reporter: [["list"]],
+    // Kill anything squatting on the reserved 5178–5199 dev-server
+    // range before we boot our own Vites. Guards against stale Vites
+    // left behind by a sibling worktree grabbing our strictPort:true
+    // ports first. See global-setup.ts for the trade-off (a manually
+    // started dev server in that range gets killed too).
+    globalSetup: "./global-setup.ts",
     snapshotPathTemplate: "{testDir}/screenshots/{arg}-{platform}{ext}",
     expect: {
         toHaveScreenshot: {
