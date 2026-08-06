@@ -194,6 +194,32 @@ export default defineConfig({
             name: "chromium",
             use: { ...devices["Desktop Chrome"] },
         },
+        // Firefox + WebKit are opt-in for the two specs that touch
+        // the SharedWorker capsule host and the JSPI-in-SharedWorker
+        // probe under PLAN §14.1 (Gate 1) — see docs/decisions.md
+        // §D-012 cross-engine-reality section for the empirical
+        // per-engine facts these projects verify.
+        //
+        // The rest of the browser matrix is not yet ported to
+        // firefox/webkit: specs with screenshot baselines
+        // (form-workspace-styling), specs that lean on chromium-only
+        // devtools APIs, and specs that use experimental web
+        // platform APIs a given engine's Playwright-bundled build
+        // may not ship, are expected to fail on firefox/webkit
+        // until each is audited individually. Filter to the pair
+        // that DOES run under all three engines with:
+        //
+        //   pnpm exec playwright test \
+        //     --project=firefox --project=webkit \
+        //     jspi-in-shared-worker.spec.ts counter-multi-tab.spec.ts
+        {
+            name: "firefox",
+            use: { ...devices["Desktop Firefox"] },
+        },
+        {
+            name: "webkit",
+            use: { ...devices["Desktop Safari"] },
+        },
     ],
     webServer: activeServers,
 });
