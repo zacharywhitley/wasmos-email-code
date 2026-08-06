@@ -140,6 +140,7 @@ pub mod sql_extensions;
 /// docs for the file-backed-store + `GenesisPolicy::Recovery`
 /// deferrals.
 pub mod capability_authority_boot;
+pub mod capability_sweep_job;
 
 /// Bootstrap-side helpers for Chronos store selection —
 /// [`chronos_boot::load_chronos_storage_path`] parses the

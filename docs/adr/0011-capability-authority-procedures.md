@@ -301,12 +301,20 @@ Negative / open:
   per-call. When the Slice-12+ bindgen bridge lands, the parameter
   types get real WIT variants and the authority's parse step
   becomes a decode step. Not blocking.
-- **TTL sweep is deferred.** `expires_at` is honoured on `check`
-  but no active sweep drops expired rows. A `wasmos:host/timers`
-  tick to prune + emit `audit.capability_expired` is an S8
-  follow-up. Grants with short TTLs will pile up soft-alive rows
-  in the meantime; check-time filtering keeps them harmless but
-  the store grows.
+- **TTL sweep is auto-registered.** The active sweep landed as a
+  Chronos-scheduled job (ADR-0015) instead of the originally
+  planned `wasmos:host/timers` tick — every fresh boot registers
+  `wasmos.capabilities/auto-sweep-expired`, a `Standard`-dialect
+  cron job `0 * * * *` (hourly, UTC) whose service target is
+  `wasmos.capabilities.sweep-expired()`. Idempotent across boots:
+  the `(namespace, name)` uniqueness constraint on `JobSpec`
+  turns re-boot on a persistent Chronos store into an `Ok(None)`
+  no-op. See `src/capability_sweep_job.rs` for the helper and
+  `src/bootstrap.rs` for the boot-time registration. Non-fatal
+  on registration failure: `check`'s in-band `expires_at` filter
+  still keeps grants correct, so a missing sweep only grows the
+  store — logged as `system.capability_authority.sweep_job_failed`
+  for operator visibility.
 - **Cross-node consistency is single-node.** The SQLite store is
   authoritative for one runtime. A girder-clustered deployment
   needs a girder-continuity provider extension to replicate grants
@@ -352,9 +360,17 @@ change on top of a fully-landed authority.
    behind `capability-authority.enforce = true` for the transition
    release; unconditional after one release cycle of operator
    observation under the flag.
-8. **S8 (deferred) — TTL sweep.** `wasmos:host/timers` tick to prune
-   expired rows and emit `audit.capability_expired`. Not blocking
-   S7.
+8. **S8 (landed) — TTL sweep.** Boot-time registration of a
+   Chronos-scheduled hourly job whose target is
+   `wasmos.capabilities.sweep-expired()`. See
+   `crates/wasmos-runtime/src/capability_sweep_job.rs` for the
+   `JobSpec` builder and `src/bootstrap.rs` for the auto-register
+   call. Chose Chronos over `wasmos:host/timers` because Chronos
+   was fully landed (ADR-0015) by the time S8 became actionable
+   and Chronos owns the "durable scheduled service call" contract
+   this sweep needs (survives restart, deduplicates on
+   re-registration, dispatches through the standard
+   `ProcedureDispatcher` path).
 
 ## Rejected alternatives
 

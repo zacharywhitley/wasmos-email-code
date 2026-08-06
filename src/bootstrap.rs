@@ -951,6 +951,11 @@ pub async fn init() -> Result<System, InitError> {
             None => (Arc::new(ChronosInMemoryStore::new()), "in-memory".to_string()),
         };
     let chronos_clock: Arc<dyn wasmos_time::Clock> = Arc::new(wasmos_time::SystemClock);
+    // Keep store + clock handles for ADR-0011 §S8 sweep-job
+    // registration below — `install_all_late_dispatcher` takes
+    // ownership of both, so clone their `Arc`s before the move.
+    let chronos_store_for_sweep: Arc<dyn ChronosStoreTrait> = Arc::clone(&chronos_store);
+    let chronos_clock_for_sweep: Arc<dyn wasmos_time::Clock> = Arc::clone(&chronos_clock);
     let chronos = install_all_late_dispatcher(
         chronos_store,
         chronos_clock,
@@ -976,6 +981,64 @@ pub async fn init() -> Result<System, InitError> {
             "store={chronos_store_kind} driver=spawned dispatcher=stub"
         ),
     ));
+
+    // ADR-0011 §S8 — auto-register the capability-authority TTL
+    // sweep job on the just-created Chronos store. Turns the
+    // (formerly deferred) "wasmos:host/timers tick to prune expired
+    // grants" into a Chronos-scheduled call against
+    // `wasmos.capabilities.sweep-expired()`. Idempotent — returns
+    // Ok(None) on a re-boot against a persistent Chronos store
+    // where the job already exists. Non-fatal on error: `check`
+    // still filters expired rows in-band, so a missing sweep grows
+    // the grants table over time but does not break correctness.
+    //
+    // Runs against the store directly (not via SqlService) — the
+    // job row lives in Chronos's own persistence and the actual
+    // sweep-expired() firing waits for the dispatcher swap below
+    // (SqlService is what the firing driver routes into).
+    match crate::capability_sweep_job::register_capability_sweep_job(
+        &chronos_store_for_sweep,
+        wasmos_chronos::types::Datetime::from_unix_secs(
+            i64::try_from(chronos_clock_for_sweep.now_unix()).unwrap_or(i64::MAX),
+        ),
+    ) {
+        Ok(Some(id)) => {
+            events.push(make_boot_event(
+                &mut seq,
+                "phase-6e",
+                "info",
+                "system.capability_authority.sweep_job_registered",
+                format!(
+                    "job_id={id} schedule=hourly-cron \
+                     target=wasmos.capabilities.sweep-expired"
+                ),
+            ));
+        }
+        Ok(None) => {
+            events.push(make_boot_event(
+                &mut seq,
+                "phase-6e",
+                "info",
+                "system.capability_authority.sweep_job_persistent",
+                "sweep job already registered on prior boot — idempotent skip"
+                    .to_string(),
+            ));
+        }
+        Err(e) => {
+            log::warn!(
+                "capability-authority: sweep-job registration failed: {e}; \
+                 check-time filtering keeps grants correct but the store \
+                 grows with expired rows"
+            );
+            events.push(make_boot_event(
+                &mut seq,
+                "phase-6e",
+                "warn",
+                "system.capability_authority.sweep_job_failed",
+                format!("{e}"),
+            ));
+        }
+    }
 
     // ADR-0016 Phase 3 — audit-sink construction + tenant/stream
     // binding. The base sink is process-wide (shared `Arc<dyn
