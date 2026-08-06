@@ -384,7 +384,7 @@ Confirmed Phase-1 slice (per 2026-08-06 scoping — commits itself will land as 
 - Session management defaults (cookies + CSRF).
 - **Four first-party identity providers ship together:**
   - `@vela/identity-local` — local development identities + `vela dev --as <name>`.
-  - `@vela/identity-passkeys` — WebAuthn passkeys as the modern default.
+  - `@vela/identity-passkeys` — WebAuthn passkeys as the modern default. Consumes [`passkey-server`](../../passkey-server/README.md) (axum-native, `webauthn-rs` 0.5 under the hood) as the server-side ceremony implementation; `~300 LOC` route surface, `AuthedPrincipal` extractor, pluggable `SessionBackend`, `install_revocation_hook` composing directly onto D-015's revocation concern. `passkey-server`'s free-form `claims` bag on `Principal` aligns with [D-016](./decisions.md#d-016)'s identity-vs-authority split — identity stays lean, authority rides FortuneCookie.
   - `@vela/identity-oidc` — OpenID Connect for the broadest external-provider reach.
   - `@vela/identity-enterprise-sso` — SAML / enterprise SSO for corporate deployments.
 - One example app per provider, plus a combined `vela init` prompt that surfaces the four as opt-in choices.

@@ -710,7 +710,7 @@ Per D-015. Landing scope:
 - Session management defaults (cookies + CSRF + SameSite + Secure + HttpOnly + PKCE).
 - **Four first-party identity providers, all shipped together:**
   - `@vela/identity-local` — local dev identities + `vela dev --as <name>`.
-  - `@vela/identity-passkeys` — WebAuthn passkeys as the modern default.
+  - `@vela/identity-passkeys` — WebAuthn passkeys as the modern default. Consumes [`passkey-server`](../passkey-server/README.md) as the server-side ceremony (axum-native, `webauthn-rs` 0.5, `~300 LOC` route surface, `AuthedPrincipal` extractor, pluggable `SessionBackend`, `install_revocation_hook` for D-015 revocation semantics). Vela side is the thin adapter mapping `passkey-server`'s `Principal` onto the `identity` WIT interface's `principal` type.
   - `@vela/identity-oidc` — OpenID Connect for the broadest external-provider reach.
   - `@vela/identity-enterprise-sso` — SAML / enterprise SSO for corporate deployments.
 - One example app per provider + a combined `vela init` prompt surfacing all four.
