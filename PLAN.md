@@ -451,42 +451,58 @@ predicted: `UiCommand` and `PatchSet` shapes (BigInts in `LeafValue`,
 nested records, typed arrays) round-trip through `MessagePort`'s
 structured clone without a JSON shim.
 
-### 14.2 Phase-3 mount-time capability policy layer
+### 14.2 Phase-3 mount-time capability policy layer — ✅ Shipped 2026-08-05
 
-`crates/wasmos-ui-runtime/src/capability.rs` documents a Phase-3 policy
-layer only in code comments (`AllowAll` is the default; the module doc
-notes `Phase 3+ will inspect component identity, parameter values, and
-continuation descriptors before granting`). Surface it here so the
-follow-through is discoverable without grepping the crate.
+The Phase-3 mount-time capability check now enforces a two-party
+contract per [D-013](./docs/decisions.md#d-013): a pluggable
+`CapabilityChecker` inspects the full mount request and issues a
+structured `CapabilityGrant`; the runtime re-inspects the grant's
+fields at mount and at every subsequent authorised operation. `AllowAll`
+remains the default so every existing example and browser test keeps
+working — the enrichment is strictly additive.
 
-Scope of the Phase-3 `CapabilityChecker`:
+Landings (in the shipping commit series under this bullet):
 
-- **Component identity gating** — reject `MountRequest`s for components
-  outside the caller's grant. Requires a trusted component identifier
-  scheme (content-addressed hash + optional signature envelope).
-- **Parameter-value inspection** — enforce per-projection scope on mount
-  parameters (e.g. "this session may only mount `("counter-*", user=42)`,
-  never another user's scope").
-- **Continuation-descriptor validation** — audience/expiry/scope checks
-  when Phase 4's continuation descriptors start riding on
-  `mount-request.continuation`. `wasmos-continuity` owns descriptor
-  issuance/verification; the checker consumes the verified claims.
-- **Grant enrichment** — `CapabilityGrant` today carries only a display
-  id; Phase 3 bundles audience, expiry, and per-projection scope so
-  audit records and downstream command dispatch can consult it without
-  re-running the check.
+1. **`feat(runtime-core): enrich CapabilityGrant with audience/expiry/scope`**
+   (`0b0bd75`) — `CapabilityGrant` now carries `id`, `audience`,
+   `expires_at`, and `projection_scope`. Every field is `Arc`-wrapped
+   or a copy type so the grant travels with every audit event and
+   lives in the session record for the whole session. See
+   [`crates/wasmos-ui-runtime-core/src/capability.rs`](./crates/wasmos-ui-runtime-core/src/capability.rs).
+2. **`feat(runtime-core): CapabilityChecker inspects parameters + continuation`**
+   (`1a8ca77`) — `CapabilityChecker::check_mount` now sees the full
+   `MountRequest` (component, projection, parameters, continuation,
+   instance-name) and returns `Result<CapabilityGrant, DenialReason>`.
+   `DenialReason` became an enum (`Expired`, `ProjectionOutOfScope`,
+   `AudienceMismatch`, `UnknownParameter`, `InvalidParameterValue`,
+   `ContinuationVerificationFailed`, `Other`). A `ParameterSchemaChecker`
+   ships alongside `AllowAll` — the smallest realistic checker that
+   exercises every denial path.
+3. **`fix(runtime): honor grant expiry + scope at session start`**
+   (`809d06a`) — `UiRuntime::mount` and `SsrRuntime::render` re-check
+   `is_expired()` and `allows_projection(&req.projection)`; the
+   session actor tests `grant.is_expired()` on every
+   `Command / Snapshot / Resynchronize` and refuses with
+   `code = "authority-expired"`. Cancel and Detach stay unconditional.
+4. **`test(runtime): denial-path integration tests`** (`252fb52`) — the
+   7-test denial suite at
+   [`crates/wasmos-ui-runtime/tests/capability_denial.rs`](./crates/wasmos-ui-runtime/tests/capability_denial.rs)
+   covers expired-grant refusal at mount, out-of-scope projection
+   refusal, in-scope projection pass-through, parameter-schema and
+   validator refusals, unknown-continuation refusal, and the
+   `AllowAll` happy path.
+5. **`docs(decisions): D-013 mount-time capability check surface`**
+   (`ea5801a`) — the decision doc at
+   [`docs/decisions.md#d-013`](./docs/decisions.md#d-013) writes down
+   the two-party contract, the enum shape, the runtime's enforcement
+   authority, and the follows-from clauses (caller-identity SDK
+   surface, revocation channel, mount-refused audit event, Phase-4
+   signed continuity descriptors).
 
-Concrete code paths that grow:
-
-- `crates/wasmos-ui-runtime/src/capability.rs` — `CapabilityChecker`
-  trait gets richer inputs (component descriptor, verified continuation
-  claims); `CapabilityGrant` grows the fields listed above; `AllowAll`
-  stays as a test-only implementation.
-- `crates/wasmos-ui-runtime/src/runtime.rs` — mount path threads the
-  enriched grant into the session record; command dispatch consults it.
-- `crates/wasmos-ui-runtime/src/session.rs` — audit-only nicety (see the
-  existing `Phase 2 can thread` note) becomes load-bearing once grants
-  are non-trivial.
+The WIT `view-error::authority-denied(string)` variant did NOT change —
+structured denial lives host-side, the wire stays stable. Extending it
+with a structured `denied` arm is a follow-up decision, not part of
+D-013.
 
 Not in scope for this entry: FeatureCreature-driven capability rebinding
 (Phase 4/5) and FortuneCookie signing (Phase 4 continuation-descriptor
