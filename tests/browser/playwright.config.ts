@@ -37,35 +37,134 @@
 //   on the ::part(root) surface which is a flat coloured
 //   rectangle — the noise floor is entirely from the label text
 //   and border edges).
+//
+// Per-spec sharding via TEST_SPECS env var:
+//
+//   Booting all ~19 example dev servers in one Playwright run
+//   drives peak node memory past 4 GB, and macOS memorystatus
+//   (jetsam) reliably SIGKILLs the pnpm/playwright parent when
+//   free memory drops into the low tens of MB — the failure mode
+//   observed as exit code 137 on `just test-browser`. To bound
+//   concurrent memory, the SPECS map below pairs each spec-file
+//   with the Vite server(s) it needs, and TEST_SPECS selects a
+//   comma-separated subset. `just test-browser` invokes playwright
+//   once per spec basename so at most one Vite dev server is alive
+//   at a time. Direct `pnpm exec playwright test some.spec.ts`
+//   without TEST_SPECS still boots every server for iteration
+//   ergonomics.
 
 import { defineConfig, devices } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const COUNTER_DIR = resolve(HERE, "..", "..", "examples", "counter");
-const TERMINAL_DIR = resolve(HERE, "..", "..", "examples", "terminal");
-const COUNTER_REACT_DIR = resolve(HERE, "..", "..", "examples", "counter-react");
-const COUNTER_VUE_DIR = resolve(HERE, "..", "..", "examples", "counter-vue");
-const COUNTER_SVELTE_DIR = resolve(HERE, "..", "..", "examples", "counter-svelte");
-const COUNTER_MULTI_VIEW_DIR = resolve(HERE, "..", "..", "examples", "counter-multi-view");
-const DATA_TABLE_DIR = resolve(HERE, "..", "..", "examples", "data-table");
-const COUNTER_ANGULAR_DIR = resolve(HERE, "..", "..", "examples", "counter-angular");
-const COUNTER_HTMX_DIR = resolve(HERE, "..", "..", "examples", "counter-htmx");
-const CONTINUITY_BROWSER_DIR = resolve(HERE, "..", "..", "examples", "continuity-browser");
-const COUNTER_ELENA_DIR = resolve(HERE, "..", "..", "examples", "counter-elena");
-const COUNTER_MULTI_TAB_DIR = resolve(HERE, "..", "..", "examples", "counter-multi-tab");
-const TASK_LIST_DIR = resolve(HERE, "..", "..", "examples", "task-list");
-const FORM_WORKSPACE_DIR = resolve(HERE, "..", "..", "examples", "form-workspace");
-const CANCEL_TEST_DIR = resolve(HERE, "..", "..", "examples", "cancel-test");
-const FORM_RECOVERY_B_DIR = resolve(HERE, "..", "..", "examples", "form-recovery-b");
-const JSPI_SW_PROBE_DIR = resolve(HERE, "..", "..", "examples", "jspi-sw-probe");
-const SHOELACE_PARITY_DIR = resolve(HERE, "..", "..", "examples", "shoelace-parity");
-const MATERIAL_PARITY_DIR = resolve(HERE, "..", "..", "examples", "material-parity");
+const EXAMPLES = resolve(HERE, "..", "..", "examples");
+
+type WebServerEntry = {
+    command: string;
+    url: string;
+    reuseExistingServer: boolean;
+    timeout: number;
+    stdout: "pipe";
+    stderr: "pipe";
+};
+
+function server(exampleDir: string, port: number, timeoutMs = 120_000): WebServerEntry {
+    return {
+        command: `pnpm --dir ${resolve(EXAMPLES, exampleDir)} start`,
+        url: `http://127.0.0.1:${port}`,
+        reuseExistingServer: !process.env["CI"],
+        timeout: timeoutMs,
+        stdout: "pipe",
+        stderr: "pipe",
+    };
+}
+
+// Map of spec basename (without .spec.ts) → dev servers it
+// requires. `just test-browser` iterates this map so each
+// playwright invocation boots only its own server(s) and no
+// more than a couple of Vites are ever alive at a time.
+//
+// Ordering here also defines the run order used by
+// `just test-browser`, so put fast/cheap specs first when
+// tweaking.
+const SPECS: Record<string, WebServerEntry[]> = {
+    counter: [server("counter", 5178)],
+    "counter-resume": [server("counter-elena", 5189)],
+    terminal: [server("terminal", 5179)],
+    "counter-multi-view": [server("counter-multi-view", 5183)],
+    "counter-multi-tab": [server("counter-multi-tab", 5190)],
+    "counter-elena": [server("counter-elena", 5189)],
+    "counter-react": [server("counter-react", 5180)],
+    "counter-vue": [server("counter-vue", 5181)],
+    "counter-svelte": [server("counter-svelte", 5182)],
+    "counter-angular": [server("counter-angular", 5186)],
+    "counter-htmx": [server("counter-htmx", 5187)],
+    "data-table": [server("data-table", 5184)],
+    "themed-data-table": [server("data-table", 5184)],
+    "continuity-browser": [server("continuity-browser", 5185)],
+    "form-recovery-b": [server("form-recovery-b", 5194)],
+    "jspi-in-shared-worker": [server("jspi-sw-probe", 5195)],
+    // form-workspace is shared by four specs; running them under a
+    // single TEST_SPECS invocation reuses the one Vite via
+    // reuseExistingServer.
+    "form-workspace": [server("form-workspace", 5192)],
+    "form-workspace-styling": [server("form-workspace", 5192)],
+    "form-workspace-theme-swap": [server("form-workspace", 5192)],
+    "form-workspace-vela-components": [server("form-workspace", 5192)],
+    "cancel-test": [server("cancel-test", 5193)],
+    // task-list dev server spins up wasmos-ui-ssr-render-cli as a
+    // subprocess supervisor — heavier warm-up so bump the timeout.
+    "task-list-ssr": [server("task-list", 5191, 180_000)],
+    "shoelace-parity": [server("shoelace-parity", 5196)],
+    "material-parity": [server("material-parity", 5197)],
+};
+
+// Comma-separated list of spec basenames (matches keys in SPECS).
+// Empty / unset → include everything (matches original behaviour).
+const specsEnv = process.env["TEST_SPECS"];
+const selectedSpecs: string[] = specsEnv
+    ? specsEnv
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0)
+    : Object.keys(SPECS);
+
+for (const s of selectedSpecs) {
+    if (!(s in SPECS)) {
+        const known = Object.keys(SPECS).join(", ");
+        throw new Error(
+            `TEST_SPECS entry "${s}" is not a known spec. Known: ${known}`,
+        );
+    }
+}
+
+// Deduplicate webServer entries across the selected specs — two
+// specs that share the same example (e.g. form-workspace's four
+// specs) must not spawn two Vites on the same port.
+const seenPorts = new Set<string>();
+const activeServers: WebServerEntry[] = [];
+for (const specName of selectedSpecs) {
+    for (const s of SPECS[specName]!) {
+        if (seenPorts.has(s.url)) continue;
+        seenPorts.add(s.url);
+        activeServers.push(s);
+    }
+}
+
+// Match only the selected specs so an isolated invocation runs
+// exactly the tests whose servers it booted.
+const testMatch: RegExp = specsEnv
+    ? new RegExp(
+          `/(${selectedSpecs
+              .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+              .join("|")})\\.spec\\.ts$`,
+      )
+    : /.*\.spec\.ts/;
 
 export default defineConfig({
     testDir: HERE,
-    testMatch: /.*\.spec\.ts/,
+    testMatch,
     fullyParallel: false,
     workers: 1,
     reporter: [["list"]],
@@ -92,198 +191,5 @@ export default defineConfig({
             use: { ...devices["Desktop Chrome"] },
         },
     ],
-    webServer: [
-        {
-            command: `pnpm --dir ${COUNTER_DIR} start`,
-            url: "http://127.0.0.1:5178",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            command: `pnpm --dir ${TERMINAL_DIR} start`,
-            url: "http://127.0.0.1:5179",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            command: `pnpm --dir ${COUNTER_REACT_DIR} start`,
-            url: "http://127.0.0.1:5180",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            command: `pnpm --dir ${COUNTER_VUE_DIR} start`,
-            url: "http://127.0.0.1:5181",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            command: `pnpm --dir ${COUNTER_SVELTE_DIR} start`,
-            url: "http://127.0.0.1:5182",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            command: `pnpm --dir ${COUNTER_MULTI_VIEW_DIR} start`,
-            url: "http://127.0.0.1:5183",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            command: `pnpm --dir ${DATA_TABLE_DIR} start`,
-            url: "http://127.0.0.1:5184",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            command: `pnpm --dir ${CONTINUITY_BROWSER_DIR} start`,
-            url: "http://127.0.0.1:5185",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            command: `pnpm --dir ${COUNTER_ANGULAR_DIR} start`,
-            url: "http://127.0.0.1:5186",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            command: `pnpm --dir ${COUNTER_HTMX_DIR} start`,
-            url: "http://127.0.0.1:5187",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            command: `pnpm --dir ${COUNTER_ELENA_DIR} start`,
-            url: "http://127.0.0.1:5189",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            command: `pnpm --dir ${COUNTER_MULTI_TAB_DIR} start`,
-            url: "http://127.0.0.1:5190",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            // D-008 Phase-2 SSR demo. The dev server calls into
-            // wasmos-ui-ssr-render-cli via @wasmos/ssr's subprocess
-            // supervisor on GET /. The `just build-ssr-cli` and
-            // `just build-task-list` recipes are prerequisites; the
-            // `just test-browser` target depends on both.
-            command: `pnpm --dir ${TASK_LIST_DIR} start`,
-            url: "http://127.0.0.1:5191",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 180_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            // Phase-3 Vela-native showcase — form-workspace. See
-            // examples/form-workspace/README.md for the shape.
-            command: `pnpm --dir ${FORM_WORKSPACE_DIR} start`,
-            url: "http://127.0.0.1:5192",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            // D-009 partial-cancel exercise. Mounts the
-            // cancel-test guest, drives ViewConnection.cancel(key)
-            // against a yield-point slow loop, asserts the SDK's
-            // client-side short-circuit fires promptly.
-            command: `pnpm --dir ${CANCEL_TEST_DIR} start`,
-            url: "http://127.0.0.1:5193",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            // Continuity Path B — form-recovery componentised guest
-            // driven through @tegmentum/wasmos-browser's
-            // bootComponentGuest. `just build-form-recovery`
-            // (dep of test-browser) produces the componentised
-            // .wasm; the dev server serves it plus the wasmcm
-            // runtime-guest core module from the sibling
-            // wit-js-bindgen checkout.
-            command: `pnpm --dir ${FORM_RECOVERY_B_DIR} start`,
-            url: "http://127.0.0.1:5194",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            // PLAN §14.1 Gate 1 empirical probe — SharedWorker boots
-            // the runtime-guest with jspi=true and reports whether the
-            // full suspend chain works in SharedWorker global scope.
-            // Used by tests/browser/jspi-in-shared-worker.spec.ts.
-            command: `pnpm --dir ${JSPI_SW_PROBE_DIR} start`,
-            url: "http://127.0.0.1:5195",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            // Phase 2 Styling IR — @vela/shoelace adapter parity.
-            // Renders a vela-button next to an sl-button under the
-            // active Vela theme; the spec verifies both surfaces
-            // resolve the same --vela-* custom properties and land
-            // on the same computed colours. (Task brief called for
-            // 5195; that was already occupied by jspi-sw-probe, so
-            // this example took the next free port.)
-            command: `pnpm --dir ${SHOELACE_PARITY_DIR} start`,
-            url: "http://127.0.0.1:5196",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-        {
-            // Phase 2+ Styling IR — @vela/material adapter parity
-            // (D-007 Tier 2 / partial fit). Renders vela-button
-            // pairs next to md-filled-button / md-outlined-button /
-            // md-text-button under the active Vela theme; the spec
-            // verifies both surfaces resolve the same
-            // --vela-color-accent AND that Material's per-component
-            // token (--md-filled-button-container-color) hops
-            // through the adapter's alias block to the Vela accent.
-            // A companion negative-coverage assertion documents
-            // that md-filled-button's parts surface exposes only
-            // decorative sub-components — the Tier-2 evidence.
-            command: `pnpm --dir ${MATERIAL_PARITY_DIR} start`,
-            url: "http://127.0.0.1:5197",
-            reuseExistingServer: !process.env["CI"],
-            timeout: 120_000,
-            stdout: "pipe",
-            stderr: "pipe",
-        },
-    ],
+    webServer: activeServers,
 });
