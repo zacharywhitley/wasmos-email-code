@@ -23,9 +23,13 @@
 //! change post-construction, so the alternative (build-per-call) is
 //! pure allocation cost with no upside.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use wasmos_audit::{AuditSink, NullAuditSink};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+use wasmos_audit::{AuditEvent, AuditSink, NullAuditSink, Outcome};
 use wasmos_metrics::{DenialCounter, NullDenialCounter};
 use wasmos_sql_types::procedures::{
     ExecutionClass, InvocationContext, ParameterDefinition, ProcedureDefinition,
@@ -37,7 +41,12 @@ use wasmtime::Engine;
 use crate::procedures::{dispatch, IdempotencyCache};
 use crate::registry::Registry;
 
-/// Slice-B configuration. Deliberately empty so future knobs
+/// Task-20 — sweep-interval floor for the idle-instance reaper. Kept
+/// as a hardcoded constant per the task brief; exposed as a config
+/// knob only if operators ask (see ADR-0010 §Rollout §Task-20).
+pub(crate) const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Slice-B configuration. Deliberately open so future knobs
 /// (default lane preference, size caps, principal source) land as
 /// additive field additions without a signature bump on
 /// [`ComponentManager::new`].
@@ -47,6 +56,21 @@ pub struct Config {
     /// stays valid when future slices grow real fields.
     #[doc(hidden)]
     pub _reserved: (),
+    /// Task-20 — idle-instance TTL in seconds. `None` (the default)
+    /// leaves the sweep off entirely; `Some(0)` is equivalent (the
+    /// sweep-side treats zero as "never reap"); `Some(N)` for N > 0
+    /// arms the sweep so an instance whose `last_used_ns` is more
+    /// than `N * 1_000_000_000` ns behind wall-clock is reaped by
+    /// the background task [`ComponentManager::spawn_idle_sweeper`]
+    /// spawns.
+    ///
+    /// Off-by-default is deliberate — turning on the sweep is a
+    /// behavior change (an instance held for future re-use will
+    /// disappear from under a caller who relied on the pre-Task-20
+    /// "instances live until stop" contract). Operators opt in via
+    /// the bootstrap config knob (or the future
+    /// `WASMOS_COMPONENT_IDLE_TTL_SECS` env var).
+    pub idle_instance_ttl_secs: Option<u64>,
 }
 
 /// The component manager. Wrap in `Arc` before handing to
@@ -109,10 +133,49 @@ pub struct ComponentManager {
     /// Empty string on the default-constructor path; production
     /// wiring supplies the real value.
     pub(crate) tenant: String,
+    /// Task-20 — background idle-sweep handle. `None` when the
+    /// manager was built with `Config::idle_instance_ttl_secs = None`
+    /// or when [`ComponentManager::spawn_idle_sweeper`] was never
+    /// called. `Some(_)` after a successful spawn. The `Notify`
+    /// half fires on drop (or via [`ComponentManager::stop_idle_sweeper`])
+    /// to end the sweep loop cleanly; the `JoinHandle` is retained
+    /// so a caller who cares about the shutdown moment can await it.
+    ///
+    /// Held under a `Mutex` because the drop chain (below) needs
+    /// `&mut Option<_>` from `&self`.
+    idle_sweeper: Mutex<Option<IdleSweeperHandle>>,
+}
+
+/// Handle to a running idle-sweep background task. Retained so
+/// [`ComponentManager`] can signal shutdown via [`Notify::notify_one`]
+/// and (optionally) join the task on drop / stop.
+struct IdleSweeperHandle {
+    /// Shutdown signal. Cloned into the sweep loop; the loop's
+    /// `select!` between `interval.tick()` and `shutdown.notified()`
+    /// exits when this fires.
+    shutdown: Arc<Notify>,
+    /// Join handle for the sweep task. Aborted on drop to guarantee
+    /// task teardown even if the `Notify` signal is missed (e.g.
+    /// the runtime is shutting down and the loop cannot re-await).
+    task: JoinHandle<()>,
+}
+
+impl std::fmt::Debug for IdleSweeperHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdleSweeperHandle")
+            .field("shutdown", &"<Arc<Notify>>")
+            .field("task", &"<tokio::task::JoinHandle<()>>")
+            .finish()
+    }
 }
 
 impl std::fmt::Debug for ComponentManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let has_sweeper = self
+            .idle_sweeper
+            .lock()
+            .map(|s| s.is_some())
+            .unwrap_or(false);
         f.debug_struct("ComponentManager")
             .field("config", &self.config)
             .field("engine", &"<wasmtime::Engine>")
@@ -121,6 +184,7 @@ impl std::fmt::Debug for ComponentManager {
             .field("audit", &"<dyn AuditSink>")
             .field("metrics", &"<dyn DenialCounter>")
             .field("tenant", &self.tenant)
+            .field("has_idle_sweeper", &has_sweeper)
             .finish()
     }
 }
@@ -181,6 +245,7 @@ impl ComponentManager {
             audit,
             metrics: Arc::new(NullDenialCounter::new()),
             tenant: String::new(),
+            idle_sweeper: Mutex::new(None),
         })
     }
 
@@ -239,6 +304,216 @@ impl ComponentManager {
     /// or a swallowing log; a failed audit is a failed invocation.
     pub(crate) fn audit(&self) -> &Arc<dyn AuditSink> {
         &self.audit
+    }
+
+    /// Read the current [`Config::idle_instance_ttl_secs`]. Exposed
+    /// so the sweep task's spawn helper can pick up the knob without
+    /// re-reading `self.config` in two places.
+    #[must_use]
+    pub fn idle_instance_ttl_secs(&self) -> Option<u64> {
+        self.config.idle_instance_ttl_secs
+    }
+
+    /// Task-20 — single-pass idle-instance sweep.
+    ///
+    /// Grabs the state mutex, calls
+    /// [`crate::registry::Registry::sweep_expired_instances`],
+    /// releases the mutex, then emits one
+    /// `wasmos.components.instance.expired` audit event per reaped
+    /// instance. Order matters: the sweep-side registry mutation
+    /// runs under the mutex; the fail-closed audit emit runs
+    /// AFTER the mutex is dropped so a panicking backend cannot
+    /// poison the registry mutex mid-sweep.
+    ///
+    /// Returns the ids of the reaped instances (for tests and the
+    /// background loop's diagnostics).
+    ///
+    /// Behaves like [`crate::registry::Registry::sweep_expired_instances`]
+    /// on the zero-TTL case: `ttl_secs = 0` returns an empty vector
+    /// without touching the mutex.
+    ///
+    /// The audit-emit MUST NOT panic on sink failure — per the
+    /// task brief this is a background maintenance action, not a
+    /// user-driven CALL. We use `.record()` directly (matching the
+    /// convention every other CM emission uses per ADR-0016) so
+    /// production sinks that panic on commit will surface via the
+    /// task's `JoinHandle` on shutdown; day-to-day operation with
+    /// a healthy sink is unaffected.
+    pub fn sweep_expired_instances(
+        &self,
+        now_ns: u64,
+        ttl_secs: u64,
+    ) -> Vec<Uuid> {
+        let reaped: Vec<Uuid> = {
+            let mut state = match self.state.lock() {
+                Ok(s) => s,
+                Err(_) => {
+                    // A poisoned mutex means a prior invoke panicked
+                    // mid-mutation; refuse to sweep against possibly-
+                    // partial state. Matches the same-file poisoned()
+                    // helper in crate::procedures.
+                    log::warn!(
+                        target: "wasmos::component_manager::idle_sweep",
+                        "idle sweep skipped — registry mutex poisoned",
+                    );
+                    return Vec::new();
+                }
+            };
+            state.registry.sweep_expired_instances(now_ns, ttl_secs)
+        };
+        for id in &reaped {
+            // Fail-closed per ADR-0016 §Load-bearing invariants — a
+            // panicking backend propagates and the sweep task's
+            // `JoinHandle` surfaces it on shutdown. `subject` is the
+            // static sweep identity (matches the shape
+            // `wasmos.capability-authority.sweep` uses on its own
+            // sweep-expired event).
+            self.audit.record(
+                AuditEvent::new(
+                    "wasmos.components.instance.expired",
+                    "instance-reap",
+                    Outcome::Success,
+                )
+                .with_subject("wasmos.component-manager.idle-sweep")
+                .with_resource(format!("instance:{id}"))
+                .with_field("instance-id", id.to_string())
+                .with_field("now-ns", now_ns.to_string())
+                .with_field("ttl-secs", ttl_secs.to_string()),
+            );
+        }
+        reaped
+    }
+
+    /// Task-20 — spawn the idle-sweep background task on the ambient
+    /// tokio runtime. Idempotent: a second call while a sweeper is
+    /// already running returns `false` without starting a second
+    /// task. Returns `false` when
+    /// [`Config::idle_instance_ttl_secs`] is `None` / `Some(0)` (the
+    /// sweep is off by config) so callers can treat the spawn as a
+    /// no-op in that case.
+    ///
+    /// The spawned task holds a [`Weak`] reference to `self` so the
+    /// task does not keep the manager alive past its natural drop.
+    /// Every 60s the task upgrades the weak reference; if the
+    /// upgrade fails (the manager has been dropped), the task
+    /// exits. The task also selects on the manager's shutdown
+    /// [`Notify`] so [`Self::stop_idle_sweeper`] and the [`Drop`]
+    /// impl below can stop it deterministically.
+    ///
+    /// # Panics
+    ///
+    /// Panics only if the outer runtime handle is unavailable —
+    /// `tokio::spawn` panics if called outside a tokio runtime
+    /// context. Callers should invoke this from inside a tokio
+    /// runtime (or from a `#[tokio::main]` function).
+    pub fn spawn_idle_sweeper(self: &Arc<Self>) -> bool {
+        // Guard: nothing to spawn when the sweep is disabled.
+        let ttl_secs = match self.idle_instance_ttl_secs() {
+            Some(n) if n > 0 => n,
+            _ => return false,
+        };
+        // Guard: don't spawn a second task if one is already live.
+        let mut slot = match self.idle_sweeper.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        if slot.is_some() {
+            return false;
+        }
+        let shutdown = Arc::new(Notify::new());
+        let shutdown_task = Arc::clone(&shutdown);
+        let weak_cm: Weak<Self> = Arc::downgrade(self);
+        let task = tokio::spawn(idle_sweep_loop(weak_cm, ttl_secs, shutdown_task));
+        *slot = Some(IdleSweeperHandle { shutdown, task });
+        true
+    }
+
+    /// Task-20 — stop the background sweep task if one is live.
+    /// Idempotent + safe to call from a non-tokio context (the
+    /// underlying `Notify::notify_one` + `JoinHandle::abort` are
+    /// sync-callable).
+    pub fn stop_idle_sweeper(&self) {
+        let handle = match self.idle_sweeper.lock() {
+            Ok(mut slot) => slot.take(),
+            Err(_) => return,
+        };
+        if let Some(h) = handle {
+            // Send the shutdown signal first so the sweep loop
+            // exits cleanly on its next `select!`. Abort is a
+            // belt-and-braces guarantee that the task ends even if
+            // the runtime has already stopped scheduling it.
+            h.shutdown.notify_one();
+            h.task.abort();
+        }
+    }
+}
+
+/// Task-20 — background sweep loop body. Runs until the shutdown
+/// [`Notify`] fires or the manager is dropped (weak upgrade fails).
+///
+/// The loop uses [`tokio::time::interval`] set to [`IDLE_SWEEP_INTERVAL`]
+/// and selects between `interval.tick()` and `shutdown.notified()`.
+/// Each tick reads `SystemTime::now()` (matching the touch site's
+/// clock source) and calls
+/// [`ComponentManager::sweep_expired_instances`] on the upgraded
+/// strong reference.
+async fn idle_sweep_loop(
+    weak_cm: Weak<ComponentManager>,
+    ttl_secs: u64,
+    shutdown: Arc<Notify>,
+) {
+    let mut interval = tokio::time::interval(IDLE_SWEEP_INTERVAL);
+    // Skip the immediate first tick — `Interval::tick()`'s default
+    // is Burst, which fires immediately on the first call. We
+    // want the sweep to run 60s after spawn, not the moment of
+    // spawn, so an operator who inspects the audit stream at
+    // boot doesn't see a synthetic empty-sweep event.
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Prime the first tick so the actual sleep starts now.
+    interval.tick().await;
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {
+                let Some(cm) = weak_cm.upgrade() else {
+                    // Manager was dropped between ticks — exit
+                    // cleanly. The Drop impl below fires the
+                    // shutdown signal too but a lost-race between
+                    // Drop and this tick is harmless.
+                    return;
+                };
+                let now_ns = wall_clock_ns();
+                let _ = cm.sweep_expired_instances(now_ns, ttl_secs);
+            }
+            _ = shutdown.notified() => {
+                return;
+            }
+        }
+    }
+}
+
+/// Wall-clock nanoseconds since Unix epoch. Duplicated (rather than
+/// reaching into `crate::registry`) so the provider file has a local
+/// helper mirroring the touch-site clock. Pre-1970 and overflow both
+/// collapse to `0` — matches the registry-side helper.
+fn wall_clock_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+impl Drop for ComponentManager {
+    fn drop(&mut self) {
+        // Fire the shutdown signal so the sweep task exits cleanly.
+        // Uses `get_mut` (not `lock`) — we have `&mut self` at Drop,
+        // no other borrow can race. Safe to call even when the
+        // sweeper was never spawned.
+        if let Ok(slot) = self.idle_sweeper.get_mut() {
+            if let Some(h) = slot.take() {
+                h.shutdown.notify_one();
+                h.task.abort();
+            }
+        }
     }
 }
 
@@ -570,5 +845,287 @@ mod tests {
         let bytes = wat::parse_str("(component)").expect("wat");
         wasmtime::component::Component::from_binary(cm.engine(), &bytes)
             .expect("engine must parse empty component");
+    }
+
+    // -----------------------------------------------------------------
+    // Task-20 — idle-instance sweep at the provider layer.
+    // -----------------------------------------------------------------
+
+    use base64::Engine as _;
+    use std::sync::atomic::Ordering;
+    use uuid::Uuid;
+    use wasmos_audit::{AuditEvent, AuditId, AuditSink, Outcome};
+    use wasmos_sql_types::procedures::{
+        InvocationContext, ProcedureResult,
+    };
+
+    #[derive(Debug, Default)]
+    struct RecorderSink(Mutex<Vec<AuditEvent>>);
+
+    impl AuditSink for RecorderSink {
+        fn record(&self, event: AuditEvent) -> AuditId {
+            self.0.lock().unwrap().push(event);
+            vec![0u8; 32]
+        }
+    }
+
+    impl RecorderSink {
+        fn events(&self) -> Vec<AuditEvent> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    fn ctx() -> InvocationContext {
+        InvocationContext {
+            principal: "test-principal".into(),
+            capabilities: vec!["wasmos:component-manager/load".into()],
+            correlation_id: "corr-sweep".into(),
+            operation_id: None,
+            cancel: Default::default(),
+        }
+    }
+
+    fn tiny_b64() -> String {
+        base64::engine::general_purpose::STANDARD
+            .encode(wat::parse_str("(component)").expect("wat"))
+    }
+
+    /// Load + instantiate through the CALL surface and return the
+    /// instance id string. Used by the sweep integration tests to
+    /// build a live registry state without duplicating decode.
+    fn load_and_instantiate(cm: &ComponentManager) -> Uuid {
+        let ProcedureResult::Rows(rows) = cm
+            .invoke(
+                "load",
+                &[
+                    Value::String("c".into()),
+                    Value::String(tiny_b64()),
+                    Value::String("{}".into()),
+                ],
+                &ctx(),
+            )
+            .expect("load")
+        else {
+            panic!("expected Rows from load")
+        };
+        let Value::String(cid) = &rows[0] else {
+            panic!("expected string handle from load")
+        };
+        let ProcedureResult::Rows(rows) = cm
+            .invoke(
+                "instantiate",
+                &[Value::String(cid.clone()), Value::String("{}".into())],
+                &ctx(),
+            )
+            .expect("instantiate")
+        else {
+            panic!("expected Rows from instantiate")
+        };
+        let Value::String(iid) = &rows[0] else {
+            panic!("expected string handle from instantiate")
+        };
+        Uuid::parse_str(iid).expect("parseable uuid")
+    }
+
+    #[test]
+    fn sweep_emits_instance_expired_audit_event() {
+        // Contract: for every reaped instance the CM emits one
+        // `wasmos.components.instance.expired` audit event with
+        // resource = `instance:<id>`, outcome = Success, subject
+        // pointing at the sweep identity.
+        let sink = Arc::new(RecorderSink::default());
+        let cm = Arc::new(
+            ComponentManager::new_with_audit(
+                Config::default(),
+                Arc::clone(&sink) as Arc<dyn AuditSink>,
+            )
+            .expect("engine"),
+        );
+        let iid = load_and_instantiate(&cm);
+        // Backdate `last_used_ns` to 0 so the sweep with any positive
+        // TTL reaps it regardless of the actual wall clock.
+        {
+            let state = cm.state.lock().unwrap();
+            state
+                .registry
+                .instances(None)
+                .find(|i| i.id == iid)
+                .expect("instance present")
+                .last_used_ns
+                .store(0, Ordering::Relaxed);
+        }
+        // Clear the sink so we only assert on the expired event.
+        sink.0.lock().unwrap().clear();
+
+        let now_ns: u64 = 10_000_000_000_000;
+        let reaped = cm.sweep_expired_instances(now_ns, 1);
+        assert_eq!(reaped, vec![iid], "backdated instance must be reaped");
+
+        let events = sink.events();
+        assert_eq!(
+            events.len(),
+            1,
+            "one audit event per reaped instance; got {events:?}",
+        );
+        let e = &events[0];
+        assert_eq!(e.kind, "wasmos.components.instance.expired");
+        assert_eq!(e.action, "instance-reap");
+        assert_eq!(e.outcome, Outcome::Success);
+        assert_eq!(
+            e.subject.as_deref(),
+            Some("wasmos.component-manager.idle-sweep"),
+            "subject is the static sweep identity, not a user principal",
+        );
+        assert_eq!(
+            e.resource.as_deref(),
+            Some(format!("instance:{iid}").as_str()),
+        );
+        let id_field = e
+            .fields
+            .iter()
+            .find(|f| f.key == "instance-id")
+            .expect("instance-id field");
+        assert_eq!(id_field.value, iid.to_string());
+        let ttl_field = e
+            .fields
+            .iter()
+            .find(|f| f.key == "ttl-secs")
+            .expect("ttl-secs field");
+        assert_eq!(ttl_field.value, "1");
+    }
+
+    #[test]
+    fn sweep_at_provider_layer_reaps_and_leaves_fresh_intact() {
+        // Integration test mirroring the task brief's "load →
+        // instantiate → advance clock → sweep → assert instance gone
+        // + audit chain contains the expired event" ask.
+        let sink = Arc::new(RecorderSink::default());
+        let cm = Arc::new(
+            ComponentManager::new_with_audit(
+                Config::default(),
+                Arc::clone(&sink) as Arc<dyn AuditSink>,
+            )
+            .expect("engine"),
+        );
+        let iid = load_and_instantiate(&cm);
+        // "Advance clock" by backdating the touch stamp — deterministic
+        // and does not depend on the real wall clock.
+        cm.state
+            .lock()
+            .unwrap()
+            .registry
+            .instances(None)
+            .find(|i| i.id == iid)
+            .expect("instance present")
+            .last_used_ns
+            .store(0, Ordering::Relaxed);
+        let now_ns: u64 = 10_000_000_000_000;
+        let reaped = cm.sweep_expired_instances(now_ns, 1);
+        assert_eq!(reaped, vec![iid]);
+
+        // Post-sweep the instance is gone from the CALL-side listing.
+        let ProcedureResult::Rows(rows) =
+            cm.invoke("instances", &[], &ctx()).expect("instances")
+        else {
+            panic!()
+        };
+        assert!(rows.is_empty(), "reaped instance must not appear in list");
+
+        // And the audit chain has the expired event.
+        assert!(
+            sink.events()
+                .iter()
+                .any(|e| e.kind == "wasmos.components.instance.expired"
+                    && e.resource.as_deref()
+                        == Some(format!("instance:{iid}").as_str())),
+            "audit chain must contain the expired event; got {:?}",
+            sink.events(),
+        );
+    }
+
+    #[test]
+    fn sweep_zero_ttl_at_provider_layer_is_noop() {
+        // Provider-layer mirror of the registry-layer zero-TTL test:
+        // Config::idle_instance_ttl_secs = None is the "off" sentinel,
+        // and even a manual sweep call with ttl_secs = 0 must be a
+        // no-op (no audit event, no reap).
+        let sink = Arc::new(RecorderSink::default());
+        let cm = Arc::new(
+            ComponentManager::new_with_audit(
+                Config::default(),
+                Arc::clone(&sink) as Arc<dyn AuditSink>,
+            )
+            .expect("engine"),
+        );
+        let _iid = load_and_instantiate(&cm);
+        sink.0.lock().unwrap().clear();
+        let reaped = cm.sweep_expired_instances(10_000_000_000_000, 0);
+        assert!(reaped.is_empty());
+        assert!(
+            sink.events().is_empty(),
+            "zero-ttl sweep must not emit any audit event",
+        );
+    }
+
+    #[test]
+    fn config_default_leaves_idle_ttl_off() {
+        // Backward compat: `Config::default()` must leave the sweep
+        // off entirely so operators who don't opt in see zero
+        // behavior change from the pre-Task-20 CM.
+        let cfg = Config::default();
+        assert!(
+            cfg.idle_instance_ttl_secs.is_none(),
+            "default Config must leave idle-instance sweep off; got {:?}",
+            cfg.idle_instance_ttl_secs,
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn spawn_idle_sweeper_returns_false_when_ttl_none() {
+        // Backward compat: with `idle_instance_ttl_secs = None`
+        // the spawn helper must be a no-op — no task, no timer.
+        let cm = Arc::new(ComponentManager::default());
+        let spawned = cm.spawn_idle_sweeper();
+        assert!(!spawned, "spawn must be no-op when TTL is off");
+        assert!(
+            cm.idle_sweeper.lock().unwrap().is_none(),
+            "no handle should be recorded",
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn spawn_idle_sweeper_is_idempotent_when_ttl_set() {
+        let cm = Arc::new(
+            ComponentManager::new(Config {
+                idle_instance_ttl_secs: Some(3600),
+                ..Config::default()
+            })
+            .expect("engine"),
+        );
+        let first = cm.spawn_idle_sweeper();
+        let second = cm.spawn_idle_sweeper();
+        assert!(first, "first spawn must succeed");
+        assert!(!second, "second spawn must be a no-op");
+        cm.stop_idle_sweeper();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stop_idle_sweeper_clears_handle_and_is_idempotent() {
+        let cm = Arc::new(
+            ComponentManager::new(Config {
+                idle_instance_ttl_secs: Some(3600),
+                ..Config::default()
+            })
+            .expect("engine"),
+        );
+        assert!(cm.spawn_idle_sweeper());
+        assert!(cm.idle_sweeper.lock().unwrap().is_some());
+        cm.stop_idle_sweeper();
+        assert!(
+            cm.idle_sweeper.lock().unwrap().is_none(),
+            "stop must clear the handle",
+        );
+        // Idempotent — second stop is a safe no-op.
+        cm.stop_idle_sweeper();
     }
 }

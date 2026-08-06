@@ -380,6 +380,50 @@ usable native-lane CALL surface. Slices D-F are per-capability
 pushes, each independently useful. The `required_capability`
 strings are stable across all slices.
 
+### Task-20 — idle-instance reap infrastructure
+
+Between Slices C and D, `InstanceRecord` grew a `last_used_ns`
+atomic (`Arc<AtomicU64>`, `Ordering::Relaxed`) plus an
+`InstanceRecord::touch()` method, and `Registry` grew a
+`sweep_expired_instances(now_ns, ttl_secs) -> Vec<Uuid>` method
+that reaps every instance whose `now_ns - last_used_ns` exceeds
+the TTL. Instances live until an explicit `stop` (unchanged) OR
+until the sweep reaps them; the sweep drops the last
+`Arc<Mutex<Store<CmStoreState>>>` and the wasmtime store goes
+with it — same drop chain `Registry::remove_instance` uses.
+
+The `wasmos.components` provider owns a background `tokio::task`
+that ticks every 60s (hardcoded interval — expose as a config
+knob only if operators ask), reads `SystemTime::now()`, and calls
+`ComponentManager::sweep_expired_instances(now_ns, ttl_secs)`.
+The task holds a `Weak<ComponentManager>` so it does not extend
+the manager's lifetime, and selects on a shutdown `Notify` fired
+by the manager's `Drop` impl (and by the public
+`ComponentManager::stop_idle_sweeper` for tests). Each reaped
+instance produces one `wasmos.components.instance.expired`
+(action `instance-reap`, `Outcome::Success`) audit event with
+`subject = "wasmos.component-manager.idle-sweep"` and `resource =
+"instance:<id>"`; audit emit happens AFTER the registry mutex is
+released so a panicking fail-closed sink cannot poison the
+registry mid-sweep.
+
+Configured via `Config::idle_instance_ttl_secs: Option<u64>`.
+Off by default (`None`) — turning on the sweep is a behavior
+change (an instance a caller held for future re-use will vanish
+under them), so operators must opt in. Bootstrap picks up the
+knob through the existing `SystemConfiguration` flow without
+touching the daemon; a follow-up may thread a
+`WASMOS_COMPONENT_IDLE_TTL_SECS` env var through
+`bootstrap::init` for env-driven configuration.
+
+Slice-D dependency: `touch()` must fire at every export-
+invocation site once the invoke procedure lands. Today the only
+touch site is the operator-visible `instances(...)` read
+(`handle_instances` in `procedures.rs`) — a thin idle signal
+("operator is watching → not idle") but nonzero. A
+`TODO(Slice-D)` on `InstanceRecord::touch` flags the future
+call-site expansion.
+
 ## Rejected alternatives
 
 - **Publish the manager as a wasm component that itself exports

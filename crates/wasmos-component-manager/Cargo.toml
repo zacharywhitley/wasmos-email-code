@@ -62,6 +62,14 @@ wasmos-metrics = { path = "../wasmos-metrics" }
 # helper in `wasmos-capability-authority`. Matches the version already
 # pinned by the sibling crates.
 log = "0.4"
+# Task-20 — idle-instance sweep background task. Spawned on the
+# ambient tokio runtime by `ComponentManager::spawn_idle_sweeper` when
+# `Config::idle_instance_ttl_secs` is `Some`. `time` covers
+# `tokio::time::interval`, `rt` covers `tokio::spawn` on the caller's
+# runtime handle, and `sync` covers the `Notify` used for graceful
+# shutdown. Matches the feature-set the workspace-root dev-dep line
+# uses so a single tokio copy dedups across the tree.
+tokio = { version = "1", default-features = false, features = ["macros", "time", "rt", "sync"] }
 
 [dev-dependencies]
 # The end-to-end integration test drives `CALL wasmos.components.*`
@@ -90,6 +98,11 @@ regex = "1"
 # a production dep of this crate; scoping it to dev-dependencies
 # keeps the component manager's runtime graph unchanged.
 wasmos-capability = { path = "../wasmos-capability" }
+# Task-20 tests need a multi-thread tokio runtime + `#[tokio::test]`
+# macros to exercise the background sweep task end-to-end. The
+# non-dev tokio dep above is minimal (`time`, `rt`, `sync`) — this
+# dev-only line adds `rt-multi-thread` + `macros` for the tests only.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

@@ -21,8 +21,16 @@
 //! ships the mechanism against an empty linker (see
 //! [`crate::loader::instantiate_component`]); the capability set
 //! lives on [`CmStoreState`] once Slice C.2 wires it.
+//!
+//! Task-20 (ADR-0010 §Rollout §Idle-instance reap) grew
+//! [`InstanceRecord`] with a `last_used_ns` atomic + [`InstanceRecord::touch`]
+//! method, and added [`Registry::sweep_expired_instances`] to reap
+//! idle instances. Wired through the CM's background sweep task
+//! (see [`crate::provider::ComponentManager::sweep_expired_instances`]);
+//! off by default (`Config::idle_instance_ttl_secs = None`).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use uuid::Uuid;
@@ -172,6 +180,28 @@ pub struct InstanceRecord {
     pub config: String,
     /// Wall-clock nanoseconds since Unix epoch at instantiation.
     pub started_at_ns: u64,
+    /// Wall-clock nanoseconds since Unix epoch at the most recent
+    /// "operator is watching this instance" signal. Initialized to
+    /// `started_at_ns` at instantiate time and republished via
+    /// [`InstanceRecord::touch`]. Read by
+    /// [`Registry::sweep_expired_instances`] to identify idle
+    /// instances.
+    ///
+    /// # Why `AtomicU64` and not `Mutex<u64>`
+    ///
+    /// The field will be republished on every export-call site once
+    /// ADR-0010 Slice-D lands (see the `TODO(Slice-D)` on
+    /// [`InstanceRecord::touch`]). A `Relaxed` atomic store is
+    /// several ns cheaper than acquiring a `Mutex<u64>` and does not
+    /// take a lock — critical when the hot invoke path already holds
+    /// the outer `Store<CmStoreState>` mutex. `Ordering::Relaxed` on
+    /// both load + store is sufficient here: the sweep only needs a
+    /// "roughly recent" value, and there is no happens-before
+    /// relationship to enforce against the store the instance owns.
+    ///
+    /// `Arc` is required so the atomic can be captured by a future
+    /// export-call closure without borrowing the whole record.
+    pub last_used_ns: Arc<AtomicU64>,
     /// Principal that requested the instantiation.
     pub principal: String,
     /// Live wasmtime sub-store owning this instance's state. The
@@ -183,6 +213,34 @@ pub struct InstanceRecord {
     /// The instantiated component handle. `Copy` handle into the
     /// backing `store`; only meaningful while `store` is alive.
     pub instance: Instance,
+}
+
+impl InstanceRecord {
+    /// Publish `SystemTime::now()` to [`Self::last_used_ns`] as
+    /// nanoseconds since Unix epoch. Called at every "operator is
+    /// watching this instance" site so the sweep does not reap an
+    /// instance that is actively in use.
+    ///
+    /// Uses `Ordering::Relaxed` (see the field's doc for the
+    /// rationale). Pre-1970 clocks and overflows both collapse to
+    /// `0` — matches the `wall_clock_ns` helper below.
+    ///
+    // TODO(Slice-D): call touch() at every export-invocation site
+    // once the invoke procedure lands. Today the only touch sites
+    // are the operator-visible `instances(...)` read (see
+    // `crate::procedures::handle_instances`); Slice-D adds the
+    // real hot-path caller.
+    pub fn touch(&self) {
+        self.last_used_ns.store(wall_clock_ns(), Ordering::Relaxed);
+    }
+
+    /// Read the current [`Self::last_used_ns`] value with
+    /// `Ordering::Relaxed`. See the field's doc for the ordering
+    /// rationale.
+    #[must_use]
+    pub fn last_used_ns(&self) -> u64 {
+        self.last_used_ns.load(Ordering::Relaxed)
+    }
 }
 
 impl std::fmt::Debug for InstanceRecord {
@@ -197,6 +255,7 @@ impl std::fmt::Debug for InstanceRecord {
             .field("component_id", &self.component_id)
             .field("config", &self.config)
             .field("started_at_ns", &self.started_at_ns)
+            .field("last_used_ns", &self.last_used_ns())
             .field("principal", &self.principal)
             .field("store", &"<Arc<Mutex<Store<CmStoreState>>>>")
             .field("instance", &self.instance)
@@ -289,11 +348,13 @@ impl Registry {
         config: String,
         live: crate::loader::InstantiateResult,
     ) -> Result<(), RegistryError> {
+        let started_at_ns = wall_clock_ns();
         let record = InstanceRecord {
             id: instance_id,
             component_id,
             config,
-            started_at_ns: wall_clock_ns(),
+            started_at_ns,
+            last_used_ns: Arc::new(AtomicU64::new(started_at_ns)),
             principal,
             store: live.store,
             instance: live.instance,
@@ -376,6 +437,58 @@ impl Registry {
     pub fn instance_count(&self) -> usize {
         self.instances.len()
     }
+
+    /// Idle-instance TTL sweep — Task-20.
+    ///
+    /// Enumerates every live instance whose `now_ns - last_used_ns`
+    /// exceeds `ttl_secs * 1_000_000_000`, removes it from the
+    /// registry (dropping its `Arc<Mutex<Store>>` — the same drop
+    /// chain [`Registry::remove_instance`] takes), and returns the
+    /// ids of the reaped instances in an unspecified order. The
+    /// caller is responsible for any audit emission — this method
+    /// deliberately does NOT touch the audit sink so it can be
+    /// called under the outer [`crate::provider::ComponentManager`]
+    /// mutex without holding the mutex across a fail-closed audit
+    /// commit (see the wrapper in
+    /// [`crate::provider::ComponentManager::sweep_expired_instances`]).
+    ///
+    /// `ttl_secs = 0` is treated as "never reap" and returns an
+    /// empty vector — matches the config-side default that
+    /// `idle_instance_ttl_secs = None` produces zero behavior
+    /// change from the pre-Task-20 CM.
+    ///
+    /// Saturating arithmetic on both directions: `now_ns` before
+    /// `last_used_ns` cannot occur under a monotonic clock but
+    /// wall-clock skew across the sweep task and the touch site can
+    /// briefly produce it; the saturating subtract collapses to `0`
+    /// and the instance is treated as freshly-touched.
+    pub fn sweep_expired_instances(
+        &mut self,
+        now_ns: u64,
+        ttl_secs: u64,
+    ) -> Vec<Uuid> {
+        if ttl_secs == 0 {
+            return Vec::new();
+        }
+        let ttl_ns = ttl_secs.saturating_mul(1_000_000_000);
+        // Collect expired ids first so the mutating retain below
+        // doesn't invalidate our iteration state. `Vec<Uuid>` is
+        // fine — the reap set is small (per-tick basis) and the
+        // caller iterates over it once more for audit emission.
+        let expired: Vec<Uuid> = self
+            .instances
+            .iter()
+            .filter(|(_, inst)| {
+                let last = inst.last_used_ns();
+                now_ns.saturating_sub(last) > ttl_ns
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &expired {
+            self.instances.remove(id);
+        }
+        expired
+    }
 }
 
 /// Wall-clock nanoseconds since Unix epoch. Duplicated (rather than
@@ -435,6 +548,7 @@ mod tests {
             component_id,
             config: "{}".into(),
             started_at_ns: 0,
+            last_used_ns: Arc::new(AtomicU64::new(0)),
             principal: "test".into(),
             store: live.store,
             instance: live.instance,
@@ -648,6 +762,125 @@ mod tests {
         assert!(
             dbg.contains("wasmtime::component::Component"),
             "Debug string should name the inner type: {dbg}"
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // Task-20 — last_used_ns + touch() + sweep_expired_instances.
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn instance_record_touch_updates_last_used_ns() {
+        // touch() must republish a fresh wall-clock ns to
+        // last_used_ns. Sleep 2ms between the pre-read and the
+        // post-touch read to give the wall clock enough headroom
+        // that even a low-resolution timer sees the delta.
+        let cid = Uuid::now_v7();
+        let iid = Uuid::now_v7();
+        let mut r = Registry::new();
+        r.insert_component(mk_component(cid, "c"));
+        r.insert_instance(mk_live_instance(iid, cid)).expect("insert");
+        // mk_live_instance seeds last_used_ns to 0; touch() must
+        // stamp a real wall-clock ns > 0 on any post-1970 host.
+        let before = r
+            .instances(None)
+            .next()
+            .expect("one instance")
+            .last_used_ns();
+        assert_eq!(before, 0, "seed value from mk_live_instance");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        r.instances(None).next().unwrap().touch();
+        let after = r
+            .instances(None)
+            .next()
+            .expect("one instance")
+            .last_used_ns();
+        assert!(
+            after > 0,
+            "touch() must republish a non-zero wall-clock ns; got {after}"
+        );
+    }
+
+    #[test]
+    fn sweep_expired_instances_returns_and_removes_expired_only() {
+        // Build three instances with hand-set last_used_ns spanning
+        // the sweep threshold; assert sweep returns exactly the
+        // expired ones and removes them from the map.
+        let mut r = Registry::new();
+        let cid = Uuid::now_v7();
+        r.insert_component(mk_component(cid, "c"));
+
+        let now_ns: u64 = 1_000_000_000_000; // arbitrary large stamp
+        let ttl_secs: u64 = 10;
+        let ttl_ns = ttl_secs * 1_000_000_000;
+
+        // Fresh — last_used = now → not expired.
+        let fresh = Uuid::now_v7();
+        {
+            let rec = mk_live_instance(fresh, cid);
+            rec.last_used_ns.store(now_ns, Ordering::Relaxed);
+            r.insert_instance(rec).expect("insert fresh");
+        }
+        // Boundary — last_used = now - ttl → NOT expired (strict >).
+        let boundary = Uuid::now_v7();
+        {
+            let rec = mk_live_instance(boundary, cid);
+            rec.last_used_ns.store(now_ns - ttl_ns, Ordering::Relaxed);
+            r.insert_instance(rec).expect("insert boundary");
+        }
+        // Expired — last_used = now - ttl - 1ns → expired.
+        let expired = Uuid::now_v7();
+        {
+            let rec = mk_live_instance(expired, cid);
+            rec.last_used_ns
+                .store(now_ns - ttl_ns - 1, Ordering::Relaxed);
+            r.insert_instance(rec).expect("insert expired");
+        }
+
+        let reaped = r.sweep_expired_instances(now_ns, ttl_secs);
+        assert_eq!(reaped, vec![expired], "only the expired id is reaped");
+        assert_eq!(r.instance_count(), 2, "fresh + boundary survive");
+        assert!(r.instances(None).any(|i| i.id == fresh));
+        assert!(r.instances(None).any(|i| i.id == boundary));
+    }
+
+    #[test]
+    fn sweep_with_zero_ttl_is_noop() {
+        // ttl_secs = 0 is the "never reap" sentinel per the task
+        // brief. Even an instance whose last_used_ns is 0 (i.e. as
+        // old as the epoch) must survive.
+        let mut r = Registry::new();
+        let cid = Uuid::now_v7();
+        r.insert_component(mk_component(cid, "c"));
+        let iid = Uuid::now_v7();
+        r.insert_instance(mk_live_instance(iid, cid)).expect("insert");
+        let now_ns: u64 = 10_000_000_000_000;
+        let reaped = r.sweep_expired_instances(now_ns, 0);
+        assert!(reaped.is_empty(), "ttl=0 must reap nothing");
+        assert_eq!(r.instance_count(), 1, "instance must survive");
+    }
+
+    #[test]
+    fn sweep_drops_reaped_instance_store_arc() {
+        // Regression on the drop chain: sweep-side removal must
+        // release the last registry-side `Arc<Mutex<Store>>` on the
+        // reaped instance, the same guarantee `remove_instance`
+        // gives. Observed via a sibling clone we hold outside.
+        let mut r = Registry::new();
+        let cid = Uuid::now_v7();
+        r.insert_component(mk_component(cid, "c"));
+        let iid = Uuid::now_v7();
+        let record = mk_live_instance(iid, cid);
+        record.last_used_ns.store(1, Ordering::Relaxed);
+        let store_witness = record.store.clone();
+        assert_eq!(Arc::strong_count(&store_witness), 2);
+        r.insert_instance(record).expect("insert");
+        let reaped = r.sweep_expired_instances(1_000_000_000_000, 1);
+        assert_eq!(reaped, vec![iid]);
+        assert_eq!(
+            Arc::strong_count(&store_witness),
+            1,
+            "sweep-side removal must drop the registry-side Arc",
         );
     }
 }

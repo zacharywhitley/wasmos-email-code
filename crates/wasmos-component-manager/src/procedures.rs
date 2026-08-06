@@ -551,7 +551,15 @@ fn handle_instances(
     let rows: Vec<Value> = state
         .registry
         .instances(filter)
-        .map(|i| Value::Json(instance_row_json(i)))
+        .map(|i| {
+            // Task-20 — touch every instance the operator's `instances(...)`
+            // read exposes. Thin idle signal ("operator is watching this
+            // instance → not idle") but nonzero; the real hot-path touch
+            // sites arrive with the invoke procedure in ADR-0010 Slice-D.
+            // Cheap: an atomic store under `Ordering::Relaxed` per row.
+            i.touch();
+            Value::Json(instance_row_json(i))
+        })
         .collect();
     Ok(ProcedureResult::Rows(rows))
 }
