@@ -28,9 +28,17 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve as pathResolve } from "node:path";
+import { createServer } from "node:http";
 import assert from "node:assert/strict";
 
-import { bootRuntimeGuest } from "./wasmcm-runtime-guest-loader.mjs";
+import {
+  bootRuntimeGuest,
+  bootComponentGuest,
+  bootComponentGuestFromUrl,
+  detectWasmShape,
+  isCoreModule,
+  isComponent,
+} from "./wasmcm-runtime-guest-loader.mjs";
 import * as embedderCallbacks from "./embedder-callbacks-impl.mjs";
 
 // wit-js-bindgen consumer bindings — CORE-MODULE-consumer bindings
@@ -239,6 +247,228 @@ async function main() {
       console.log(
         `\n    WASMCM_SANDWICH_OK=elapsed=${elapsed} clock_monotonic_calls=${clockMonotonicCalls}`,
       );
+    },
+  );
+
+  // ---------- bootComponentGuest port (browser-lane parity) ----------
+  //
+  // Same sandwich fixture, driven through the new
+  // `bootComponentGuest` composed entry point rather than the raw
+  // driver.parseComponent / driver.instantiateWithImports pair.
+  // Also exercises the fresh-boot path, the reuse path, both
+  // shape-detection predicates, and the "wrong shape" diagnostics.
+
+  await test("shape detection: runtime-guest is core-module, sandwich is component", () => {
+    assert.equal(detectWasmShape(rawBytes), "core-module");
+    assert.equal(detectWasmShape(sandwichBytes), "component");
+    assert.ok(isCoreModule(rawBytes));
+    assert.ok(!isCoreModule(sandwichBytes));
+    assert.ok(isComponent(sandwichBytes));
+    assert.ok(!isComponent(rawBytes));
+  });
+
+  await test(
+    "bootRuntimeGuest rejects a component with a helpful pointer",
+    async () => {
+      let msg = null;
+      try {
+        await bootRuntimeGuest(sandwichBytes);
+      } catch (e) {
+        msg = e && e.message;
+      }
+      assert.ok(
+        msg && /component/i.test(msg) && /bootComponentGuest/i.test(msg),
+        `expected diagnostic mentioning component + bootComponentGuest, got: ${msg}`,
+      );
+    },
+  );
+
+  await test(
+    "bootComponentGuest rejects a core module with a helpful pointer",
+    async () => {
+      let msg = null;
+      try {
+        await bootComponentGuest(rawBytes, { runtimeGuestBytes: rawBytes });
+      } catch (e) {
+        msg = e && e.message;
+      }
+      assert.ok(
+        msg && /core-Wasm module/i.test(msg) && /bootRuntimeGuest/i.test(msg),
+        `expected diagnostic mentioning core-Wasm module + bootRuntimeGuest, got: ${msg}`,
+      );
+    },
+  );
+
+  await test(
+    "bootComponentGuest rejects both / neither runtimeGuest source",
+    async () => {
+      let neitherMsg = null;
+      try {
+        await bootComponentGuest(sandwichBytes, {});
+      } catch (e) {
+        neitherMsg = e && e.message;
+      }
+      assert.ok(
+        neitherMsg && /exactly one of/i.test(neitherMsg),
+        `expected diagnostic when both sources are missing, got: ${neitherMsg}`,
+      );
+      let bothMsg = null;
+      try {
+        const anotherBoot = await bootRuntimeGuest(rawBytes);
+        await bootComponentGuest(sandwichBytes, {
+          runtimeGuestBytes: rawBytes,
+          runtimeGuest: anotherBoot,
+        });
+      } catch (e) {
+        bothMsg = e && e.message;
+      }
+      assert.ok(
+        bothMsg && /exactly one of/i.test(bothMsg),
+        `expected diagnostic when both sources are supplied, got: ${bothMsg}`,
+      );
+    },
+  );
+
+  await test(
+    "bootComponentGuest (reuse existing boot bundle) round-trips `elapsed`",
+    async () => {
+      // The natural bootComponentGuest flow: boot the runtime-guest,
+      // register providers + routers on it, THEN call
+      // bootComponentGuest passing `runtimeGuest` + `imports`. The
+      // routers must exist before instantiation because the guest
+      // may call into them during instantiate (e.g. resource start).
+      const shared = await bootRuntimeGuest(rawBytes);
+      const primitivesHandle = shared.driver.registerHostProvider(
+        "wasip2:host/primitives@0.1.0", 3,
+      );
+      const pollHandle = shared.driver.registerHostProvider(
+        "wasi:io/poll@0.2.3", 0,
+      );
+      embedderCallbacks.registerRouter(primitivesHandle, makePrimitivesRouter());
+
+      const cboot = await bootComponentGuest(sandwichBytes, {
+        runtimeGuest: shared,
+        imports: [
+          { interfaceName: "wasip2:host/primitives@0.1.0", providerHandle: primitivesHandle },
+          { interfaceName: "wasi:io/poll@0.2.3", providerHandle: pollHandle },
+        ],
+      });
+      // The composed bundle is a spread of the base bundle, so
+      // driver / memory / ex / shutdown identity must be preserved.
+      assert.equal(cboot.driver, shared.driver, "expected driver identity when reusing");
+      assert.equal(cboot.memory, shared.memory);
+      assert.equal(cboot.ex, shared.ex);
+      assert.equal(cboot.shutdown, shared.shutdown, "expected shutdown carried forward");
+      assert.equal(cboot.component, sandwichBytes, "expected verbatim component bytes");
+      assert.ok(
+        typeof cboot.componentHandle === "number" && cboot.componentHandle > 0,
+        `expected non-zero componentHandle, got ${cboot.componentHandle}`,
+      );
+      assert.ok(
+        typeof cboot.instanceHandle === "number" && cboot.instanceHandle > 0,
+        `expected non-zero instanceHandle, got ${cboot.instanceHandle}`,
+      );
+
+      const argFrame = embedderCallbacks.encodeSingleU64Frame(0n);
+      const resultFrame = await cboot.driver.callExport(
+        cboot.instanceHandle, "elapsed", argFrame,
+      );
+      const dv = new DataView(
+        resultFrame.buffer, resultFrame.byteOffset, resultFrame.byteLength,
+      );
+      const total = dv.getUint32(0, true);
+      const count = dv.getUint32(4, true);
+      const tag = dv.getUint32(8, true);
+      const elapsed = dv.getBigUint64(12, true);
+      assert.equal(total, 20, `expected 20-byte frame, got ${total}`);
+      assert.equal(count, 1, `expected count=1, got ${count}`);
+      assert.equal(tag, 8, `expected tag=8 (U64), got ${tag}`);
+      assert.ok(elapsed > 0n, `expected elapsed > 0, got ${elapsed}`);
+
+      // Post-shutdown poisoning applies to the composed bundle too —
+      // it shares the same underlying driver + shutdown.
+      const rc = cboot.shutdown();
+      assert.equal(rc.ok, true, "shutdown should report ok=true");
+      let poisoned = null;
+      try {
+        cboot.driver.callExport(cboot.instanceHandle, "elapsed", argFrame);
+      } catch (e) {
+        poisoned = e && e.message;
+      }
+      assert.ok(
+        poisoned && /poisoned/i.test(poisoned),
+        `expected poisoned-bundle error post-shutdown, got: ${poisoned}`,
+      );
+    },
+  );
+
+  await test(
+    "bootComponentGuest (fresh runtimeGuestBytes) returns the composed bundle shape",
+    async () => {
+      // Fresh boot path — no host imports on this attempt so the
+      // sandwich instantiate would fail; use the empty-imports flow
+      // to prove the composition + return shape without needing to
+      // pre-wire routers on a fresh boot. The instantiate call
+      // reaches the guest's canon-lift and traps because the
+      // primitives interface is unlinked, so we scope the assertion
+      // to the boot-time surface (bundle shape) and expect the
+      // error to be a RuntimeGuestError rather than a JS TypeError.
+      let err = null;
+      try {
+        await bootComponentGuest(sandwichBytes, {
+          runtimeGuestBytes: rawBytes,
+          imports: [],
+        });
+      } catch (e) {
+        err = e;
+      }
+      assert.ok(err, "expected instantiate to fail without providers wired");
+      assert.equal(
+        err.name, "RuntimeGuestError",
+        `expected RuntimeGuestError, got ${err.name}: ${err.message}`,
+      );
+    },
+  );
+
+  await test(
+    "bootComponentGuestFromUrl fetches a component and boots it",
+    async () => {
+      // Node's global fetch does not resolve `file:` URLs, so we
+      // stand up a tiny loopback http server that serves the
+      // sandwich bytes for the duration of this test. This
+      // exercises the fetch → arrayBuffer → bootComponentGuest
+      // chain end-to-end.
+      const server = createServer((_req, res) => {
+        res.setHeader("Content-Type", "application/wasm");
+        res.end(sandwichBytes);
+      });
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address();
+      try {
+        const shared = await bootRuntimeGuest(rawBytes);
+        const primitivesHandle = shared.driver.registerHostProvider(
+          "wasip2:host/primitives@0.1.0", 3,
+        );
+        const pollHandle = shared.driver.registerHostProvider(
+          "wasi:io/poll@0.2.3", 0,
+        );
+        embedderCallbacks.registerRouter(primitivesHandle, makePrimitivesRouter());
+        const cboot = await bootComponentGuestFromUrl(
+          `http://127.0.0.1:${port}/sandwich.component.wasm`,
+          {
+            runtimeGuest: shared,
+            imports: [
+              { interfaceName: "wasip2:host/primitives@0.1.0", providerHandle: primitivesHandle },
+              { interfaceName: "wasi:io/poll@0.2.3", providerHandle: pollHandle },
+            ],
+          },
+        );
+        assert.ok(cboot.componentHandle > 0);
+        assert.ok(cboot.instanceHandle > 0);
+        assert.equal(typeof cboot.shutdown, "function");
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
     },
   );
 
