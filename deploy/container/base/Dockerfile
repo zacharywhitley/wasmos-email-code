@@ -45,6 +45,14 @@ ENV WASMOS_SOCKET=/var/run/wasmos/tegmentum.sock
 # Same uid ownership requirement as WASMOS_SOCKET.
 ENV WASMOS_AUDIT_STORAGE_PATH=/var/lib/wasmos/audit.db
 
+# Point XDG_RUNTIME_DIR at the same volume as the socket so the daemon's
+# bootstrap admin token (wasmos-daemon-<uid>.bootstrap-token) lands
+# alongside `tegmentum.sock` instead of in /tmp — one bind-mount instead
+# of two for the operator UX. `paths.rs` walks env -> XDG_RUNTIME_DIR ->
+# /tmp fallback, so setting this here catches every uid variant the
+# distroless base could resolve to.
+ENV XDG_RUNTIME_DIR=/var/run/wasmos
+
 # Bring in the daemon ELF and the pre-created writable dirs from the
 # builder stage (ownership already set to uid 65532). Two COPY --from
 # invocations because distroless doesn't let us COPY a whole subtree

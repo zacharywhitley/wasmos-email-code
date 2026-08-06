@@ -154,20 +154,19 @@ by that uid.
 
 ## Bootstrap token path in the container
 
-The daemon writes the bootstrap admin grant token to
-`$XDG_RUNTIME_DIR/wasmos-daemon-<uid>.bootstrap-token`. In the container
-`XDG_RUNTIME_DIR` isn't set, so the daemon's `paths.rs` fallback lands
-the file at `/tmp/wasmos-daemon-65532.bootstrap-token` — NOT under
-`/var/run/wasmos/`. Two ways to surface it to the operator:
+The image sets `ENV XDG_RUNTIME_DIR=/var/run/wasmos`, so the daemon
+writes the bootstrap admin grant token to
+`/var/run/wasmos/wasmos-daemon.bootstrap-token` — the same volume as
+the socket. One bind-mount / one volume surfaces both to the operator:
 
-1. Bind-mount `/tmp` from the host as well:
-   `-v /tmp/wasmos-tmp:/tmp` — token appears at
-   `/tmp/wasmos-tmp/wasmos-daemon-65532.bootstrap-token` on the host.
-2. Set `XDG_RUNTIME_DIR=/var/run/wasmos` in the container env — the
-   token then lands in the same dir as the socket.
+```sh
+# Read the token after boot (from the shared volume)
+docker run --rm --user 65532 -v wasmos-run:/dir alpine:3.20 \
+    cat /dir/wasmos-daemon.bootstrap-token
+```
 
-Option 2 is cleaner; consider making it the image default in a
-follow-up.
+The token file is 0600 owned by uid 65532; `--user 65532` on the reader
+container matters.
 
 ## Health check advice
 
