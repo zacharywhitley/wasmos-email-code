@@ -468,9 +468,9 @@ The runtime is a small JS module (`@wasmos/styling`) plus a Rust core (`wasmos-s
 
 ## Delivery phases
 
-Phase 0 — **Scope & spec**. This doc. Role catalog draft. Theme grammar draft. One example component (`button`) rendered to walk through the compile path end-to-end on paper. Decision doc D-011 formally adopting the IR.
+Phase 0 — **Scope & spec** (done, 2026-08-05). This doc. Role catalog draft. Theme grammar draft. One example component (`button`) rendered to walk through the compile path end-to-end on paper. Decision doc D-011 formally adopting the IR.
 
-Phase 1 — **MVP**. IR grammar + parser (Rust); compiler produces a CSS backend bundle; runtime loads a theme and applies it. Ship a working `<vela-button>` component with primary/secondary/destructive variants + all standard states. First consumer: migrate `examples/form-workspace`'s hand-rolled classes to the IR. Acceptance: form-workspace looks identical before/after; theme swap works at runtime without unmounting.
+Phase 1 — **MVP** (done, 2026-08-05). IR grammar + parser (Rust, `crates/wasmos-styling-ir/`); compiler + validation with WCAG-conformant contrast checks; runtime (`packages/@wasmos/styling/`) loads a theme and applies it via the CSS backend (`packages/@wasmos/styling-css/`); three reference themes shipped (`@vela/theme-light`, `@vela/theme-dark`, `@vela/theme-high-contrast`); working `<vela-button>` component (`packages/@vela/components-core/`) with primary / secondary / quiet / destructive variants + disabled + loading states. First consumer: `examples/form-workspace` migrated end-to-end (`refactor(form-workspace): migrate to <vela-button>`). Acceptance: Playwright visual assertion passes (computed styles + bounding boxes match); runtime theme swap survives a form field's value (no unmount) and rewrites host custom-property block only.
 
 Phase 2 — **Component set**. `<vela-dialog>`, `<vela-input>`, `<vela-select>`, `<vela-checkbox>`, `<vela-table>` (leaning on the existing `wasmos-datatable-component`). Ship `@vela/shoelace` adapter as the first proof that third-party libraries can plug in.
 
@@ -602,4 +602,22 @@ The roles-doc is the single source of truth. Adding a role is a docs-PR against 
 
 ---
 
-*This document is a proposal. Landing it as accepted requires (a) at least one dry-run compile of an existing example against a paper theme + resolver, and (b) sign-off on the role catalog seed set from at least one designer.*
+*This document was a proposal; both gate (a) and (b) landed with Phase 0 (2026-08-05). The Phase 1 MVP shipped 2026-08-05 — see the Delivery-phases section for the shipped package list. See [D-011 follows-from](./decisions.md#d-011) for the "Phase 1 first delivery" note.*
+
+## Phase 1 delivery notes
+
+The Phase 1 implementation landed in this order (Conventional Commits):
+
+1. `feat(styling-ir): Rust parser + AST for the IR grammar` — parser + AST + WCAG-conformant contrast; grammar-spec TBDs 1, 3, 4, 5, 6, 7, 9, 10 resolved.
+2. `feat(styling-ir): compiler + validation` — role / part / axis validation, per-theme contrast, span-tagged errors.
+3. `feat(styling-css): CSS backend` — deterministic ::part() emission with data-vela-state selectors + auto-generated transitions + focus-ring synthesis.
+4. `feat(styling-runtime): JS runtime + backend selection` — two-<style>-elements-per-bundle shape that makes setTheme a single custom-property block rewrite.
+5. `feat(theme): light + dark + high-contrast reference themes` — every token the light seed provides, present in all three; all shipped pairs pass their WCAG threshold under the compile-time validator.
+6. `feat(components): @vela/components-core with vela-button` — the Phase 1 component set; hand-rolled `list-parts` contract mirroring what `#[vela::component]` will produce in Phase 2.
+7. `refactor(form-workspace): migrate to <vela-button>` — the acceptance test consumer. Inline button CSS removed; theme picker added.
+8. `test(styling): runtime theme swap spec` — Playwright coverage: colour change verified, form-field value survives, element identity survives.
+9. `fix(styling): installCore explicitly activates its opts.theme` — small bug the browser suite exposed on first run.
+
+The paper compile's contrast numbers were approximations (e.g. "4.83:1" for white on #2563eb); the WCAG 2.1 implementation returns ~5.17:1 for the same pair. Both above the AA threshold — the pass verdict is unchanged. See `crates/wasmos-styling-ir/src/contrast.rs` for the reference implementation the compiler validates against.
+
+Phase 2+ is unaffected by this delivery — the CSS backend is the only shipped backend, adapters aren't shipped, and the SSR emitter is untouched.

@@ -1,0 +1,14 @@
+[package]
+name = "wasmos-styling-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Vela Styling IR — parser, AST, compiler, and validation. Reads *.style / *.theme sources against the role catalog, emits a backend-neutral resolved model the CSS/SSR/terminal backends consume."
+
+[lib]
+
+[dependencies]
+
+[dev-dependencies]

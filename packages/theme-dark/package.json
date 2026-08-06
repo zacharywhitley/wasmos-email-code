@@ -1,0 +1,22 @@
+{
+  "name": "@vela/theme-dark",
+  "version": "0.1.0",
+  "description": "Reference dark theme for the Vela Styling IR. Ships every token the light seed does. Register with @wasmos/styling's registerTheme(darkTheme).",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "echo 'no tests yet'",
+    "lint": "echo 'no lint yet'"
+  }
+}

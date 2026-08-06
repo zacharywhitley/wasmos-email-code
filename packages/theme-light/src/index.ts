@@ -1,0 +1,98 @@
+// @vela/theme-light — reference light theme for the Vela Styling IR.
+//
+// Values mirror the seed light theme documented in
+// `docs/styling-ir/paper-compile.md` and `docs/vela-styling-ir.md`.
+// This file is the runtime shape @wasmos/styling reads.
+//
+// Contract with the Phase 1 role catalog and vela-button style
+// bundle:
+//   - color.accent          / .accent-hover / .on-accent : action.primary
+//   - color.destructive     / .destructive-hover / .on-destructive : action.destructive
+//   - color.secondary       / .secondary-hover / .on-secondary : action.secondary
+//   - color.surface         : surface.application (also read by the CSS backend
+//                             for focus-ring contrast validation)
+//   - color.text            : text.primary
+//   - color.text-secondary  : text.secondary
+//   - color.focus-strong    : focus.strong role's target
+//   - radius.control        : control-shape radius
+//   - spacing.inline.m      / .block.m : density.normal padding pair
+//   - typography.body.m.*   : bundled font
+//   - elevation.raised      : state.default box-shadow
+//   - motion.standard.*     : implicit-transition defaults
+//   - opacity.disabled      : state.disabled fade
+//   - focus.strong.width    / .offset : focus-ring shape
+
+export interface Theme {
+  name: string;
+  tokens: Record<string, string>;
+}
+
+export const lightTheme: Theme = {
+  name: "light",
+  tokens: {
+    // Action / accent palette — primary
+    "color.accent": "#2563eb",
+    "color.accent-hover": "#1d4ed8",
+    "color.on-accent": "#ffffff",
+    // Action / accent — secondary
+    "color.secondary": "#e5e7eb",
+    "color.secondary-hover": "#d1d5db",
+    "color.on-secondary": "#111827",
+    // Action / accent — destructive
+    "color.destructive": "#dc2626",
+    "color.destructive-hover": "#b91c1c",
+    "color.on-destructive": "#ffffff",
+    // Action / accent — quiet
+    "color.quiet": "transparent",
+    "color.quiet-hover": "rgba(17, 24, 39, 0.08)",
+    "color.on-quiet": "#111827",
+
+    // Surface / text
+    "color.surface": "#ffffff",
+    "color.surface-panel": "#f9fafb",
+    "color.text": "#111827",
+    "color.text-secondary": "#4b5563",
+    "color.text-disabled": "#9ca3af",
+
+    // Focus ring
+    "color.focus-strong": "#1e3a8a",
+    "color.focus-default": "#2563eb",
+
+    // Shape
+    "radius.control": "6px",
+    "radius.container": "12px",
+
+    // Density (normal) spacing
+    "spacing.inline.m": "16px",
+    "spacing.block.m": "8px",
+    "spacing.inline.s": "12px",
+    "spacing.block.s": "6px",
+    "spacing.inline.l": "20px",
+    "spacing.block.l": "12px",
+
+    // Typography bundle (body.m)
+    "typography.body.m.family": "system-ui, -apple-system, sans-serif",
+    "typography.body.m.size": "14px",
+    "typography.body.m.weight": "500",
+    "typography.body.m.line-height": "1.5",
+
+    // Elevation
+    "elevation.raised": "0 1px 2px rgba(0,0,0,0.06)",
+    "elevation.overlay": "0 8px 24px rgba(0,0,0,0.12)",
+
+    // Motion
+    "motion.standard.duration": "120ms",
+    "motion.standard.easing": "cubic-bezier(0.2, 0, 0.2, 1)",
+
+    // Opacity
+    "opacity.disabled": "0.5",
+
+    // Focus-ring shape
+    "focus.default.width": "2px",
+    "focus.default.offset": "2px",
+    "focus.strong.width": "3px",
+    "focus.strong.offset": "2px",
+  },
+};
+
+export default lightTheme;
