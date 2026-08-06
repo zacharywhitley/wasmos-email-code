@@ -17,22 +17,29 @@ for a five-minute tour of the surface.
 
 ## Try it
 
+Two worked examples ship under
+`crates/wasmos-crdt-registry/examples/`:
+
 ```text
-cargo run --example shared_config -p wasmos-crdt-registry
+cargo run --example shared_config   -p wasmos-crdt-registry
+cargo run --example collab_document -p wasmos-crdt-registry
 ```
 
-Or `make example` if you prefer.
+(`make example` still runs `shared_config`.)
 
-The example
-(`crates/wasmos-crdt-registry/examples/shared_config.rs`) registers
-three providers (Loro, yrs, rust-crdt — the shipped default set the
-resolver picks from), walks four resolver decisions plus one
-impossible-combo failure demo, and syncs a shared config between two
-hosts making concurrent edits. Output is about forty lines of
-narration and shows both peers converging to the same state after a
-bidirectional delta exchange. The Automerge provider ships as its
-own crate but is not registered by this example; consumers pin it
-by id via `DocConfig::provider_id`.
+- **`shared_config`** — registers three providers (Loro, yrs,
+  rust-crdt — the default set the resolver picks from; Automerge
+  ships as its own crate but is not registered by this example,
+  pin it via `DocConfig::provider_id`), walks four resolver
+  outcomes plus one impossible-combo failure demo, and syncs a
+  shared config between two hosts making concurrent edits. About
+  forty lines of narration.
+- **`collab_document`** — a collaborative-notepad scenario that
+  exercises the sub-caps the first example leaves out: Text
+  (concurrent title inserts), Counter (concurrent votes), and Tree
+  (concurrent section moves). Each phase dumps one host's
+  `take_pending_changes` stream so the reader can watch the
+  change-event surface flow.
 
 ## What this is
 
