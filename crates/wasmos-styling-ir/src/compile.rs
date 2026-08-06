@@ -33,7 +33,7 @@ use crate::ast::{
     ThemeBlock, TopItem,
 };
 use crate::contrast::{contrast_ratio, parse_color_with_alpha};
-use crate::roles::{RoleCatalog, RoleFamily};
+use crate::roles::RoleCatalog;
 use std::collections::{BTreeMap, HashSet};
 
 /// A compile error, span-tagged for editor integration.

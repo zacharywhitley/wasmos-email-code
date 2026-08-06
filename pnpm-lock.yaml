@@ -549,6 +549,12 @@ importers:
         specifier: workspace:*
         version: link:../sdk
 
+  packages/theme-dark: {}
+
+  packages/theme-high-contrast: {}
+
+  packages/theme-light: {}
+
   packages/vue:
     dependencies:
       '@wasmos/dom-patcher':
