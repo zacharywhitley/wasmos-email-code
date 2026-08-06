@@ -303,6 +303,106 @@ describe("remapBundleForMaterial", () => {
     expect(real(destructive)?.variant).toBeNull();
   });
 
+  it("vela-chip seeds token-alias hosts on md-assist-chip", () => {
+    // vela-chip's mapping entry maps every variant onto md-assist-chip
+    // via tagPerVariant. The mapping's `parts` is empty (Material
+    // chip atoms reach through the token-alias block), so no
+    // direct remap output should exist; but a seeder must be
+    // emitted so the alias block's var(--vela-color-chip-*) chain
+    // has a host with those tokens on md-assist-chip.
+    const input: ResolvedBundle = {
+      themeName: "light",
+      themeTokens: {},
+      styles: [
+        {
+          component: "vela-chip",
+          part: "root",
+          variant: ["variant", "neutral"],
+          role: "chip.background",
+          base: [],
+          states: [
+            {
+              name: "default",
+              properties: [
+                {
+                  axis: "surface",
+                  kind: {
+                    tag: "token",
+                    name: "color.chip-background",
+                    resolved: "",
+                  },
+                },
+                {
+                  axis: "content",
+                  kind: {
+                    tag: "token",
+                    name: "color.chip-text",
+                    resolved: "",
+                  },
+                },
+              ],
+            },
+          ],
+          extensions: [],
+        },
+      ],
+    };
+    const out = remapBundleForMaterial(input);
+    // No direct remap (parts empty).
+    expect(out.styles.filter((s) => s.part !== "vela-tokens").length).toBe(0);
+    // Every seeder should target md-assist-chip.
+    const seederTags = new Set(
+      out.styles
+        .filter((s) => s.part === "vela-tokens")
+        .map((s) => s.component),
+    );
+    expect(seederTags.has("md-assist-chip")).toBe(true);
+    // The chip token references reach the seeder's properties so the
+    // CSS backend emits --vela-color-chip-* on the md-assist-chip
+    // host block.
+    const seederTokens = out.styles
+      .filter((s) => s.part === "vela-tokens")
+      .flatMap((s) =>
+        s.states[0]!.properties.map((p) =>
+          p.kind.tag === "token" || p.kind.tag === "static-token"
+            ? p.kind.name
+            : "",
+        ),
+      );
+    expect(seederTokens).toContain("color.chip-background");
+    expect(seederTokens).toContain("color.chip-text");
+  });
+
+  it("MATERIAL_MAP declares vela-chip with Tier-2 partsUnreachable", () => {
+    const chipMap = MATERIAL_MAP["vela-chip"];
+    expect(chipMap).toBeDefined();
+    // Parts empty — same posture as vela-button / vela-dialog.
+    expect(chipMap!.parts).toEqual({});
+    // partsUnreachable covers every declared Vela chip part so a
+    // future contributor sees at a glance which atoms are token-
+    // reached vs. genuinely absent from Material.
+    expect(Object.keys(chipMap!.partsUnreachable ?? {}).sort()).toEqual([
+      "icon",
+      "label",
+      "remove-button",
+      "root",
+    ]);
+    // Every variant should route to md-assist-chip today (input-chip
+    // is available to consumers who reach for it directly, but the
+    // adapter routes vela-chip's variant vocabulary at assist-chip
+    // — the general-purpose Material peer).
+    expect(chipMap!.tagPerVariant).toBeDefined();
+    for (const value of Object.values(chipMap!.tagPerVariant!)) {
+      expect(value).toBe("md-assist-chip");
+    }
+    // The remove-button rationale calls out the input-chip trailing
+    // icon token (bound by the alias block) — cross-reference the
+    // alias block's tokens to catch drift.
+    expect(chipMap!.partsUnreachable!["remove-button"]).toMatch(
+      /trailing-icon-color/,
+    );
+  });
+
   it("carries base + extensions through unchanged when a style does map", () => {
     const input: ResolvedBundle = {
       themeName: "light",

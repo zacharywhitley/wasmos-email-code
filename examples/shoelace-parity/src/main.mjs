@@ -16,17 +16,21 @@
 //      registered bundle's host block, including the Shoelace one.
 //      No components remount.
 
-import { installCore, velaButtonBundle } from "@vela/components-core";
+import {
+    installCore,
+    velaButtonBundle,
+    velaChipBundle,
+} from "@vela/components-core";
 import { installShoelaceAdapter } from "@vela/shoelace";
 import { registerTheme, setTheme } from "@wasmos/styling";
 import { lightTheme } from "@vela/theme-light";
 import { darkTheme } from "@vela/theme-dark";
 import { highContrastTheme } from "@vela/theme-high-contrast";
 
-// Shoelace 2 — button + icon (icon is a slot Vela's button label
-// stands in for). Importing the module registers the custom element
-// as a side effect.
+// Shoelace 2 — button + tag. Importing each module registers the
+// corresponding custom element as a side effect.
 import "@shoelace-style/shoelace/dist/components/button/button.js";
+import "@shoelace-style/shoelace/dist/components/tag/tag.js";
 
 const statusEl = document.getElementById("status");
 function setStatus(msg) {
@@ -43,9 +47,14 @@ async function boot() {
     // First-party bootstrap.
     installCore({ theme: lightTheme });
 
-    // Third-party bootstrap. The Vela button bundle is the source of
-    // truth; the adapter mirrors it onto Shoelace parts.
-    installShoelaceAdapter({ bundles: [velaButtonBundle] });
+    // Third-party bootstrap. The Vela button + chip bundles are the
+    // source of truth; the adapter mirrors them onto Shoelace parts.
+    // Registering both bundles means the sl-tag styling flows through
+    // the same theme as vela-chip / vela-button (the shoelace mapping
+    // table's vela-chip → sl-tag entry does the retarget).
+    installShoelaceAdapter({
+        bundles: [velaButtonBundle, velaChipBundle],
+    });
 
     // Theme picker.
     const sel = document.getElementById("theme-select");
@@ -66,6 +75,7 @@ async function boot() {
     // shadow trees populated.
     await Promise.resolve();
     await customElements.whenDefined("sl-button");
+    await customElements.whenDefined("sl-tag");
 
     setStatus("ready");
     document.documentElement.setAttribute("data-wasmos-ready", "");

@@ -139,6 +139,109 @@ test.describe("shoelace-parity — cross-vendor token flow", () => {
     expect(shoelaceBg).toBe(velaBg);
   });
 
+  test("vela-chip renders correctly under light + dark themes", async ({
+    page,
+  }) => {
+    // The vela-chip primitive is the first-party consumer for the
+    // second-batch chip.background / chip.text / chip.border role
+    // triple. Its neutral variant reads those three tokens end-to-end
+    // (see packages/components-core/src/bundle.ts), so a light-theme
+    // page renders the light chip triple and a theme-swap swings the
+    // rendered colours to the dark triple. This spec covers the
+    // primitive itself; the sibling sl-tag showcase on the same page
+    // is asserted separately below.
+    const chip = page.getByTestId("vela-chip-neutral");
+
+    // Every host block on the page carries the chip tokens from the
+    // active theme, so a getComputedStyle read on the vela-chip host
+    // reveals the current --vela-color-chip-* values.
+    const lightChipBg = await chip.evaluate((el) =>
+      window
+        .getComputedStyle(el)
+        .getPropertyValue("--vela-color-chip-background")
+        .trim(),
+    );
+    const lightChipText = await chip.evaluate((el) =>
+      window
+        .getComputedStyle(el)
+        .getPropertyValue("--vela-color-chip-text")
+        .trim(),
+    );
+    // Light theme's chip triple (see packages/theme-light/src/index.ts).
+    expect(lightChipBg).toBe("#e5e7eb");
+    expect(lightChipText).toBe("#111827");
+
+    // The shadow-root `root` part actually renders those tokens.
+    const lightRootBg = await chip.evaluate((el) => {
+      const root = el.shadowRoot?.querySelector('[part="root"]');
+      return root
+        ? window.getComputedStyle(root as HTMLElement).backgroundColor
+        : null;
+    });
+    // rgb(229, 231, 235) is #e5e7eb.
+    expect(lightRootBg).toBe("rgb(229, 231, 235)");
+
+    // Bounding-box sanity — the chip actually paints.
+    const box = await chip.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThan(20);
+    expect(box!.height).toBeGreaterThan(10);
+
+    // Theme swap. Same mechanism as the earlier button-focused
+    // theme-swap test — the runtime rewrites the host blocks in
+    // place. Dark theme's chip triple is #374151 / #f9fafb / #4b5563.
+    const themeSelect = page.getByTestId("theme-select");
+    await themeSelect.selectOption("dark");
+    await page.waitForTimeout(300);
+
+    const darkChipBg = await chip.evaluate((el) =>
+      window
+        .getComputedStyle(el)
+        .getPropertyValue("--vela-color-chip-background")
+        .trim(),
+    );
+    expect(darkChipBg).toBe("#374151");
+
+    const darkRootBg = await chip.evaluate((el) => {
+      const root = el.shadowRoot?.querySelector('[part="root"]');
+      return root
+        ? window.getComputedStyle(root as HTMLElement).backgroundColor
+        : null;
+    });
+    // rgb(55, 65, 81) is #374151.
+    expect(darkRootBg).toBe("rgb(55, 65, 81)");
+    expect(darkRootBg).not.toBe(lightRootBg);
+  });
+
+  test("sl-tag inherits the vela-chip triple through the shoelace adapter", async ({
+    page,
+  }) => {
+    // Companion to the vela-chip spec above. The @vela/shoelace
+    // adapter's vela-chip → sl-tag entry retargets the Vela chip
+    // bundle's rules onto sl-tag::part(base) etc., so the two
+    // surfaces on the page should show the same fill.
+    const vela = page.getByTestId("vela-chip-neutral");
+    const shoelace = page.getByTestId("sl-tag-neutral");
+
+    // Both hosts see the same --vela-color-chip-background token —
+    // the adapter's registered bundle emits a host block per target
+    // tag, so sl-tag picks up the same custom-property values.
+    const velaBg = await vela.evaluate((el) =>
+      window
+        .getComputedStyle(el)
+        .getPropertyValue("--vela-color-chip-background")
+        .trim(),
+    );
+    const shoelaceBg = await shoelace.evaluate((el) =>
+      window
+        .getComputedStyle(el)
+        .getPropertyValue("--vela-color-chip-background")
+        .trim(),
+    );
+    expect(velaBg).toBe("#e5e7eb");
+    expect(shoelaceBg).toBe(velaBg);
+  });
+
   test("theme swap re-cascades through both surfaces", async ({ page }) => {
     // Same design contract as the form-workspace theme-swap spec —
     // setTheme rewrites host blocks in place; the browser re-cascades
