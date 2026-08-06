@@ -64,6 +64,23 @@ export const lightTheme: Theme = {
     "color.scrim-modal": "rgba(17, 24, 39, 0.56)",
     "color.scrim-tooltip": "rgba(17, 24, 39, 0.16)",
 
+    // Help / error text (seed roles text.help + text.error). Help
+    // uses the tertiary-gray tone; error reuses the destructive
+    // ramp. Both pass WCAG AA against surface.application (see
+    // crates/wasmos-styling-ir/src/contrast.rs).
+    "color.text-help": "#6b7280",
+    "color.text-error": "#dc2626",
+
+    // Chip surface / text / border (seed roles chip.*). The chip
+    // triple is neutral-gray on light — a small tag surface tuned
+    // one step darker than surface.panel-alt so tags read as
+    // distinct affordances against the page. chip.text is the
+    // primary-text tone; chip.border is a hairline that separates
+    // the chip from adjacent chips without competing with the label.
+    "color.chip-background": "#e5e7eb",
+    "color.chip-text": "#111827",
+    "color.chip-border": "#d1d5db",
+
     // Shape
     "radius.control": "6px",
     "radius.container": "12px",

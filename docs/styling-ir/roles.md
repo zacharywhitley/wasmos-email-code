@@ -79,6 +79,8 @@ Everything the user reads. Every text role names a contrast target — the surfa
 | `text.inverse`         | text on a dark surface (tooltip, toast, inverse panel)        | designer TBD  | `#f9fafb`             | `surface.inverse`      |
 | `text.on-accent`       | text on the accent surface of a primary action                | designer TBD  | `#ffffff`             | `action.primary`       |
 | `text.on-destructive`  | text on the surface of a destructive action                   | designer TBD  | `#ffffff`             | `action.destructive`   |
+| `text.help`            | informational help text under a form control                  | designer TBD  | `#6b7280`             | `surface.application`  |
+| `text.error`           | validation-failure text under a form control                  | designer TBD  | `#dc2626`             | `surface.application`  |
 
 ### Actions
 
@@ -147,18 +149,31 @@ The dimming layer drawn behind overlays, modals, and floated tooltips. Scrim rol
 | `scrim.modal`     | dim the page behind a modal that blocks interaction           | designer TBD  | `rgba(17, 24, 39, 0.56)`           | `surface.overlay`      |
 | `scrim.tooltip`   | the subtle scrim under a floating tooltip                     | designer TBD  | `rgba(17, 24, 39, 0.16)`           | `surface.inverse`      |
 
+### Chip
+
+Small bounded containers used for tags, badges, filter chips, and multi-select summary pills. A chip stacks a text role on top of a background, optionally framed by a border. Kept as a distinct category (rather than reusing `surface.*` / `text.*` / `border.*`) because chip surfaces are consistently sized down, spatially denser, and picked at a different tone than page-level surfaces — a theme author needs a first-class knob to tune the chip triple without shifting the underlying surface + text scales.
+
+| id                | intent (≤10 words)                                            | owner         | reference-light-value | contrast-target-role   |
+| ----------------- | ------------------------------------------------------------- | ------------- | --------------------- | ---------------------- |
+| `chip.background` | the surface tone of a tag, badge, or filter chip              | designer TBD  | `#e5e7eb`             | `chip.text`            |
+| `chip.text`       | the label text drawn on a chip surface                        | designer TBD  | `#111827`             | `chip.background`      |
+| `chip.border`     | the edge that frames a chip against its host surface          | designer TBD  | `#d1d5db`             | `chip.background`      |
+
+Danger / warning / info chip variants are deliberately deferred to a follow-up PR. Adding them here without a concrete consumer would violate the "role is used, not aspirational" review criterion — the base triple already unblocks the first round of Shoelace / Material chip mappings, and semantic variants land alongside the first component that needs one.
+
 ## Seed count
 
-The seed catalog contains **39 roles** across 8 categories:
+The seed catalog contains **44 roles** across 9 categories:
 
 - Surface: 7
-- Text / content: 7
+- Text / content: 9
 - Actions: 6
 - Status: 5
 - Borders: 5
 - Focus: 3
 - Selection: 3
 - Interactive scrim: 3
+- Chip: 3
 
 Phase 1's `<vela-button>` MVP touches a subset: `action.primary`, `action.secondary`, `action.destructive`, `text.on-accent`, `text.on-destructive`, `text.primary`, `surface.application`, `focus.default`, `border.focus`. Baking the pipeline against those first (per the design doc's Implementer directive 1) is the going-in plan; the other 30 roles wait for their first consumer.
 

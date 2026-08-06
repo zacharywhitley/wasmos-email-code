@@ -3,7 +3,7 @@
 //
 // The docs-side catalog is the source of truth for humans; this Rust
 // mirror is the source of truth for the compiler. Both files must
-// stay in sync; the seed here captures the same 39 roles across 8
+// stay in sync; the seed here captures the same 44 roles across 9
 // categories the docs-side file describes.
 
 use std::collections::HashMap;
@@ -20,6 +20,7 @@ pub enum RoleFamily {
     Focus,
     Selection,
     Scrim,
+    Chip,
 }
 
 impl RoleFamily {
@@ -34,6 +35,7 @@ impl RoleFamily {
             "focus" => Self::Focus,
             "selection" => Self::Selection,
             "scrim" => Self::Scrim,
+            "chip" => Self::Chip,
             _ => return None,
         })
     }
@@ -94,6 +96,8 @@ impl RoleCatalog {
             ("text.inverse", RoleFamily::Text, "text on dark surface", "#f9fafb", Some("surface.inverse")),
             ("text.on-accent", RoleFamily::Text, "text on accent surface", "#ffffff", Some("action.primary")),
             ("text.on-destructive", RoleFamily::Text, "text on destructive surface", "#ffffff", Some("action.destructive")),
+            ("text.help", RoleFamily::Text, "informational form-control help text", "#6b7280", Some("surface.application")),
+            ("text.error", RoleFamily::Text, "validation-failure form-control text", "#dc2626", Some("surface.application")),
             // Actions
             ("action.primary", RoleFamily::Action, "single most important call to action", "#2563eb", Some("text.on-accent")),
             ("action.secondary", RoleFamily::Action, "secondary call to action", "#e5e7eb", Some("text.primary")),
@@ -125,6 +129,10 @@ impl RoleCatalog {
             ("scrim.overlay", RoleFamily::Scrim, "overlay dim layer", "rgba(17, 24, 39, 0.32)", Some("surface.overlay")),
             ("scrim.modal", RoleFamily::Scrim, "modal dim layer", "rgba(17, 24, 39, 0.56)", Some("surface.overlay")),
             ("scrim.tooltip", RoleFamily::Scrim, "tooltip dim layer", "rgba(17, 24, 39, 0.16)", Some("surface.inverse")),
+            // Chip
+            ("chip.background", RoleFamily::Chip, "tag / badge / filter-chip surface", "#e5e7eb", Some("chip.text")),
+            ("chip.text", RoleFamily::Chip, "label text on a chip surface", "#111827", Some("chip.background")),
+            ("chip.border", RoleFamily::Chip, "chip edge against host surface", "#d1d5db", Some("chip.background")),
         ];
         let mut roles = HashMap::with_capacity(entries.len());
         for (id, family, intent, ref_v, target) in entries {
@@ -168,9 +176,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn seed_catalog_has_thirty_nine_roles() {
-        // Matches roles.md's "Seed count: 39 roles across 8 categories".
-        assert_eq!(RoleCatalog::seed().len(), 39);
+    fn seed_catalog_has_forty_four_roles() {
+        // Matches roles.md's "Seed count: 44 roles across 9 categories".
+        assert_eq!(RoleCatalog::seed().len(), 44);
+    }
+
+    #[test]
+    fn seed_catalog_contains_chip_and_help_error_roles() {
+        // Second-batch additions (docs-PR against the seed catalog):
+        // chip triple + text.help/error land alongside the initial 39.
+        let cat = RoleCatalog::seed();
+        for id in [
+            "chip.background",
+            "chip.text",
+            "chip.border",
+            "text.help",
+            "text.error",
+        ] {
+            assert!(cat.contains(id), "missing seed role {id}");
+        }
+        assert_eq!(
+            RoleFamily::from_id("chip.background"),
+            Some(RoleFamily::Chip)
+        );
     }
 
     #[test]

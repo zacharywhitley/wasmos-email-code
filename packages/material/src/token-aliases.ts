@@ -188,7 +188,11 @@ export const MATERIAL_TOKEN_ALIASES = `
   --md-dialog-supporting-text-color: var(--vela-color-text);
 
   /* md-outlined-text-field — container/outline/label/input all
-     token-reached. */
+     token-reached. Supporting-text tokens are wired to the
+     second-batch text.help / text.error role additions (seed
+     catalog docs/styling-ir/roles.md); the two supporting-text
+     variants Material exposes (default + error) line up 1:1 with
+     the two roles. */
   --md-outlined-text-field-outline-color: var(--vela-color-text);
   --md-outlined-text-field-hover-outline-color: var(--vela-color-text);
   --md-outlined-text-field-focus-outline-color: var(--vela-color-accent);
@@ -197,16 +201,21 @@ export const MATERIAL_TOKEN_ALIASES = `
   --md-outlined-text-field-focus-label-text-color: var(--vela-color-accent);
   --md-outlined-text-field-input-text-color: var(--vela-color-text);
   --md-outlined-text-field-caret-color: var(--vela-color-accent);
+  --md-outlined-text-field-supporting-text-color: var(--vela-color-text-help);
   --md-outlined-text-field-error-outline-color: var(--vela-color-destructive);
   --md-outlined-text-field-error-label-text-color: var(--vela-color-destructive);
+  --md-outlined-text-field-error-supporting-text-color: var(--vela-color-text-error);
 
   /* md-outlined-select — same axes as text field; also has
-     leading/trailing icon slots. */
+     leading/trailing icon slots and its own supporting-text tokens
+     bound to the same text.help / text.error role additions. */
   --md-outlined-field-outline-color: var(--vela-color-text);
   --md-outlined-field-focus-outline-color: var(--vela-color-accent);
   --md-outlined-field-container-shape: var(--vela-radius-control);
   --md-outlined-field-label-text-color: var(--vela-color-text);
   --md-outlined-field-content-color: var(--vela-color-text);
+  --md-outlined-field-supporting-text-color: var(--vela-color-text-help);
+  --md-outlined-field-error-supporting-text-color: var(--vela-color-text-error);
 
   /* md-checkbox — the box surface, the checkmark, and the outline. */
   --md-checkbox-outline-color: var(--vela-color-text);

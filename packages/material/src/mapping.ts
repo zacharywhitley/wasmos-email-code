@@ -168,6 +168,15 @@ export const MATERIAL_MAP: Record<string, PartMap> = {
   // is not part-exposed either. Everything routes through
   // `--md-outlined-text-field-*` tokens.
   //
+  // The second-batch role additions (text.help + text.error) don't
+  // change this — Material Web reaches supporting-text via the
+  // dedicated `--md-outlined-text-field-supporting-text-color` and
+  // `--md-outlined-text-field-error-supporting-text-color`
+  // custom properties, which the alias block now redirects at the
+  // new --vela-color-text-help / --vela-color-text-error tokens.
+  // See partsUnreachable below for the description / error
+  // annotations.
+  //
   // TODO: md-filled-text-field is an alternative Vela consumers
   // may prefer for a lower-emphasis field surface. Not wired
   // today — a follow-on entry with tagPerVariant would allow
@@ -187,6 +196,10 @@ export const MATERIAL_MAP: Record<string, PartMap> = {
         "no part on md-outlined-text-field; the leading-icon slot inherits the label color",
       suffix:
         "no part on md-outlined-text-field; the trailing-icon slot inherits the label color",
+      description:
+        "no part on md-outlined-text-field for help text; use --md-outlined-text-field-supporting-text-color (bound to text.help via the alias block)",
+      error:
+        "no part on md-outlined-text-field for error text; use --md-outlined-text-field-error-supporting-text-color (bound to text.error via the alias block)",
     },
   },
 
@@ -216,6 +229,10 @@ export const MATERIAL_MAP: Record<string, PartMap> = {
         "md-outlined-select's display-input is not part-exposed; use --md-outlined-field-content-color",
       prefix:
         "md-outlined-select has no prefix part; leading-icon slot inherits color from --md-outlined-field-leading-content-color",
+      description:
+        "md-outlined-select has no supporting-text part; alias block redirects --md-outlined-field-supporting-text-color at --vela-color-text-help",
+      error:
+        "md-outlined-select has no supporting-text part; alias block redirects --md-outlined-field-error-supporting-text-color at --vela-color-text-error",
     },
     // TODO: `listbox → menu` once Vela's select role catalog names
     // the dropdown surface.
@@ -241,6 +258,14 @@ export const MATERIAL_MAP: Record<string, PartMap> = {
       root: "no part on md-checkbox for the box; use --md-checkbox-outline-color / --md-checkbox-selected-container-color",
       box: "no part on md-checkbox for the box; use --md-checkbox-selected-container-color",
       label: "no part on md-checkbox; the label comes from slotted text",
+      // Note: md-checkbox exposes `indeterminate` visuals via
+      // `--md-checkbox-selected-icon` variants, but Vela's checkbox
+      // ships no indeterminate atom today; a candidate
+      // `state.indeterminate` role was descoped from the seed
+      // catalog's second batch (would have needed a new RoleFamily
+      // variant colliding with the state-block vocabulary). This
+      // atom stays deferred pending both a Vela indeterminate part
+      // AND the corresponding role.
     },
   },
 };
