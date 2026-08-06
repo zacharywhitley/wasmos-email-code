@@ -66,7 +66,7 @@ impl SsrRuntime {
             .inner
             .capability
             .check_mount(&req)
-            .map_err(|denial| RuntimeError::View(ViewError::AuthorityDenied(denial.0)))?;
+            .map_err(|denial| RuntimeError::View(ViewError::AuthorityDenied(denial.to_string())))?;
 
         let ident = req.component.clone();
         let component: Arc<Component> = self
@@ -100,7 +100,7 @@ impl SsrRuntime {
             .inner
             .capability
             .check_mount(&req)
-            .map_err(|denial| RuntimeError::View(ViewError::AuthorityDenied(denial.0)))?;
+            .map_err(|denial| RuntimeError::View(ViewError::AuthorityDenied(denial.to_string())))?;
         let ident = req.component.clone();
         let component: Arc<Component> = self
             .inner

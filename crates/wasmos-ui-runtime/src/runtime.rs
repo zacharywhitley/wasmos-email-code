@@ -94,7 +94,7 @@ impl UiRuntime {
             .capability
             .check_mount(&req)
             .map_err(|denial| {
-                RuntimeError::View(ViewError::AuthorityDenied(denial.0))
+                RuntimeError::View(ViewError::AuthorityDenied(denial.to_string()))
             })?;
 
         // Resolve + compile.

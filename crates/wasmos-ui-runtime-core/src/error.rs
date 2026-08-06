@@ -60,13 +60,79 @@ impl ResolveError {
 }
 
 /// Reason a capability check rejected a mount request.
-#[derive(Debug, Error)]
-#[error("capability denied: {0}")]
-pub struct DenialReason(pub String);
+///
+/// Structured — not a free-form string — so audit sinks and the SDK
+/// can pattern-match on the shape without parsing text. The `Display`
+/// impl is what gets wrapped into `ViewError::AuthorityDenied(String)`
+/// when the runtime surfaces the refusal across the WIT boundary.
+///
+/// Extend rather than reusing `Other(...)` when a new refusal path
+/// deserves its own audit surface.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum DenialReason {
+    /// The grant produced by `check_mount` had `expires_at` in the past
+    /// (mount-time) or the grant expired between mount and a subsequent
+    /// command dispatch (session-time).
+    #[error("capability denied: grant expired")]
+    Expired,
+    /// The mount request named a projection outside the grant's
+    /// `projection_scope`. `scope` is the grant's allow-list (empty
+    /// means "all projections" — this variant is only ever produced
+    /// when the scope is non-empty).
+    #[error(
+        "capability denied: projection {projection:?} outside grant scope {scope:?}"
+    )]
+    ProjectionOutOfScope {
+        projection: String,
+        scope: Vec<String>,
+    },
+    /// The mount request's caller identity does not match the grant's
+    /// audience. Phase 1/2 don't wire caller identity through the
+    /// runtime API; a checker that inspects a Phase-3 auth token would
+    /// produce this before returning a grant.
+    #[error(
+        "capability denied: audience mismatch (grant={expected:?}, caller={provided:?})"
+    )]
+    AudienceMismatch { expected: String, provided: String },
+    /// A mount parameter's key was not in the checker's schema.
+    #[error("capability denied: unknown parameter {name:?}")]
+    UnknownParameter { name: String },
+    /// A mount parameter's value failed the schema's validator.
+    #[error("capability denied: invalid parameter {name:?}: {reason}")]
+    InvalidParameterValue { name: String, reason: String },
+    /// The mount request carried a `continuation` descriptor the
+    /// checker did not verify (unknown shape, unknown audience,
+    /// expired, signature mismatch).
+    #[error("capability denied: continuation verification failed: {reason}")]
+    ContinuationVerificationFailed { reason: String },
+    /// Anything else — free-form. Prefer adding a variant to reusing
+    /// this when a refusal path recurs.
+    #[error("capability denied: {0}")]
+    Other(String),
+}
 
 impl DenialReason {
+    /// Free-form constructor. Prefer a specific variant when one
+    /// exists.
     pub fn new(msg: impl Into<String>) -> Self {
-        Self(msg.into())
+        Self::Other(msg.into())
+    }
+
+    /// The variant name — used by audit sinks that want a short tag
+    /// to filter on without pattern-matching every arm.
+    #[must_use]
+    pub fn tag(&self) -> &'static str {
+        match self {
+            DenialReason::Expired => "expired",
+            DenialReason::ProjectionOutOfScope { .. } => "projection-out-of-scope",
+            DenialReason::AudienceMismatch { .. } => "audience-mismatch",
+            DenialReason::UnknownParameter { .. } => "unknown-parameter",
+            DenialReason::InvalidParameterValue { .. } => "invalid-parameter-value",
+            DenialReason::ContinuationVerificationFailed { .. } => {
+                "continuation-verification-failed"
+            }
+            DenialReason::Other(_) => "other",
+        }
     }
 }
 
