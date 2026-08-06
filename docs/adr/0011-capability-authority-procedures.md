@@ -314,7 +314,20 @@ Negative / open:
   on registration failure: `check`'s in-band `expires_at` filter
   still keeps grants correct, so a missing sweep only grows the
   store — logged as `system.capability_authority.sweep_job_failed`
-  for operator visibility.
+  for operator visibility. **Sweep audit shape:** the sweep emits
+  one `wasmos.capabilities.grant.sweep`/`sweep-expired` event per
+  pass (not the originally planned `audit.capability_expired`
+  per-grant event), carrying `swept-count` + `now-ns` fields.
+  Rationale (in `authority.rs::sweep_expired`): a sweep runs on
+  a schedule with potentially thousands of expired rows to action
+  per invocation; per-grant emission would swamp the secure-log
+  with rows an operator cannot practically browse, and individual
+  grant lifecycle is already covered by the `grant.create` event
+  the grant carries + its `expires_at` field. The sweep is the
+  mechanical extension of check-time expiry, not a fresh policy
+  decision — one aggregated event per pass matches the
+  operator-review model. `Failure` outcomes on the same event
+  kind carry `error` + partial `swept-count` fields for triage.
 - **Cross-node consistency is single-node.** The SQLite store is
   authoritative for one runtime. A girder-clustered deployment
   needs a girder-continuity provider extension to replicate grants
