@@ -45,6 +45,17 @@ export type {
   InPageTransportOptions,
 } from "./transport.js";
 
+// SharedWorker capsule transport (PLAN.md §14.1 host). Runs the
+// runtime-guest OUT of tab — every browser tab pointing at the same
+// host script URL shares ONE capsule, closing D-006's cross-tab
+// clause structurally. The paired host installer lives at
+// `@wasmos/sdk/shared-worker-host` (import ONLY inside the
+// SharedWorker's own script).
+export { SharedWorkerTransport } from "./shared-worker-transport.js";
+export type {
+  SharedWorkerTransportOptions,
+} from "./shared-worker-transport.js";
+
 // Low-level surface for non-reactive-view WIT interfaces. Example:
 // `bootAndLoad({ ..., interfaceName: "wasmos:terminal/terminal@0.1.0" })`
 // returns a LiveInstance the caller drives via callTopLevel /

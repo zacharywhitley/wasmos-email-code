@@ -14,6 +14,10 @@
     "./dev": {
       "types": "./dist/dev.d.ts",
       "default": "./dist/dev.js"
+    },
+    "./shared-worker-host": {
+      "types": "./dist/shared-worker-host.d.ts",
+      "default": "./dist/shared-worker-host.js"
     }
   },
   "files": ["dist", "src"],
