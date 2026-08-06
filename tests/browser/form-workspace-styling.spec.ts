@@ -104,13 +104,20 @@ test.describe("form-workspace — Styling IR pixel-diff", () => {
       "form-workspace-buttons-light.png",
     );
 
-    // Swap to the dark theme via the picker the theme-swap spec
-    // already covers. This exercises the setTheme path end-to-end
-    // — a Phase-1 invariant is that the swap is a host-level
-    // custom-property rewrite, so the same DOM nodes we just
-    // screenshot must repaint under new tokens.
-    const themeSelect = page.getByTestId("theme-select");
-    await themeSelect.selectOption("dark");
+    // Swap to the dark theme. The theme picker in form-workspace
+    // was migrated from a native <select> to a <vela-select> in
+    // the Phase-2 components dogfood pass — selectOption() no
+    // longer applies. Set the vela-select's value directly + fire
+    // a change event so the app's onchange listener runs. Same
+    // end-to-end effect as the theme-swap spec's assertion.
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="theme-select"]') as
+        | (HTMLElement & { value?: string })
+        | null;
+      if (!el) throw new Error("theme-select not found");
+      el.value = "dark";
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     await page.mouse.move(0, 0);
     await page.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur();
