@@ -358,7 +358,19 @@ fn finalize(
         path: ctx.path.clone(),
         status,
     };
-    auditor.record_request(&record);
+    // Wrap the audit emit in an AuditContext scope so the SecureLog
+    // envelope's `invocation-id` field is populated. Without this, the
+    // sink logs a WARN on every request ("recorded an event ... with no
+    // ambient AuditContext"). Uses UUIDv7 (time-ordered) so audit rows
+    // sorted by invocation-id order roughly by arrival time. The scope
+    // is synchronous — record_request contains no awaits — so the
+    // multi-worker migration caveat in AuditContext::scope's docs
+    // doesn't apply.
+    let correlation_id = uuid::Uuid::now_v7().to_string();
+    wasmos_audit::AuditContext::scope(
+        wasmos_audit::AuditContext::new(correlation_id),
+        || auditor.record_request(&record),
+    );
     resp
 }
 

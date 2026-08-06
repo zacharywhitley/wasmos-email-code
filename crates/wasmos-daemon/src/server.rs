@@ -343,7 +343,14 @@ pub async fn serve(
         path: "/bootstrap/mint-admin-grant".into(),
         status: 200,
     };
-    auditor.record_request(&bootstrap_record);
+    // Same AuditContext::scope wrapper as the per-request handler in
+    // procedures.rs — populates the SecureLog envelope's `invocation-id`
+    // so the boot-time record correlates with the same `bootstrap:...`
+    // shape as future runtime-side capability-authority emissions.
+    wasmos_audit::AuditContext::scope(
+        wasmos_audit::AuditContext::new(format!("bootstrap:{}", bootstrap_grant_id)),
+        || auditor.record_request(&bootstrap_record),
+    );
 
     prepare_socket(&socket_path).await?;
     let listener = UnixListener::bind(&socket_path)
