@@ -378,6 +378,184 @@ fn second_drain_returns_empty() {
     );
 }
 
+/// Tree `create_node(None)` surfaces one `TreeCreateNode` with no
+/// parent; the node id is non-empty and matches the one Loro returned
+/// to the caller.
+#[test]
+fn local_tree_create_node_surfaces_tree_create_node() {
+    let p = LoroProvider::new();
+    let mut d = open(&p, "docs/x");
+    let root_id = {
+        let mut t = d.open_tree(vec!["hierarchy".into()]).unwrap();
+        t.create_node(None).unwrap()
+    };
+    let events = d.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["hierarchy"],
+        &ChangeKind::TreeCreateNode {
+            node: root_id.clone(),
+            parent: None,
+        },
+    );
+    // Guard the invariants callers rely on when feeding a node id back
+    // into `move_node` / `delete_node`: the string is non-empty and
+    // matches what `create_node` handed back verbatim.
+    assert!(!root_id.is_empty(), "tree node id must be non-empty");
+}
+
+/// Creating a root then a child surfaces two `TreeCreateNode` events;
+/// the child's event carries the root's id as `parent`.
+#[test]
+fn local_tree_child_create_surfaces_with_parent() {
+    let p = LoroProvider::new();
+    let mut d = open(&p, "docs/x");
+    let (root_id, child_id) = {
+        let mut t = d.open_tree(vec!["hierarchy".into()]).unwrap();
+        let root = t.create_node(None).unwrap();
+        let child = t.create_node(Some(&root)).unwrap();
+        (root, child)
+    };
+    let events = d.take_pending_changes();
+    let tree_events: Vec<&ChangeEvent> = events
+        .iter()
+        .filter(|e| {
+            matches!(
+                &e.kind,
+                ChangeKind::TreeCreateNode { .. }
+                    | ChangeKind::TreeMoveNode { .. }
+                    | ChangeKind::TreeDeleteNode { .. }
+            )
+        })
+        .collect();
+    assert_eq!(
+        tree_events.len(),
+        2,
+        "expected exactly two tree events; got {tree_events:?}"
+    );
+    assert_events_contain(
+        &events,
+        &["hierarchy"],
+        &ChangeKind::TreeCreateNode {
+            node: root_id.clone(),
+            parent: None,
+        },
+    );
+    assert_events_contain(
+        &events,
+        &["hierarchy"],
+        &ChangeKind::TreeCreateNode {
+            node: child_id,
+            parent: Some(root_id),
+        },
+    );
+}
+
+/// Moving a node under a different parent surfaces `TreeMoveNode`
+/// with the new parent id.
+#[test]
+fn local_tree_move_node_surfaces_tree_move_node() {
+    let provider = LoroProvider::new();
+    let mut d = open(&provider, "docs/x");
+    let (a_id, b_id, c_id) = {
+        let mut t = d.open_tree(vec!["hierarchy".into()]).unwrap();
+        let first = t.create_node(None).unwrap();
+        let second = t.create_node(None).unwrap();
+        let third = t.create_node(Some(&first)).unwrap();
+        (first, second, third)
+    };
+    // Drain the create events; the move below is what we assert on.
+    let _initial = d.take_pending_changes();
+    {
+        let mut t = d.open_tree(vec!["hierarchy".into()]).unwrap();
+        t.move_node(&c_id, Some(&b_id)).unwrap();
+    }
+    let events = d.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["hierarchy"],
+        &ChangeKind::TreeMoveNode {
+            node: c_id,
+            new_parent: Some(b_id),
+        },
+    );
+    // Sanity: the `a`-rooted create is not re-emitted as a move.
+    assert!(
+        !events.iter().any(|e| matches!(
+            &e.kind,
+            ChangeKind::TreeMoveNode { node, .. } if node == &a_id
+        )),
+        "unmoved node A must not surface a move event; got {events:?}"
+    );
+}
+
+/// Deleting a node surfaces `TreeDeleteNode` carrying that node's id.
+#[test]
+fn local_tree_delete_node_surfaces_tree_delete_node() {
+    let p = LoroProvider::new();
+    let mut d = open(&p, "docs/x");
+    let node_id = {
+        let mut t = d.open_tree(vec!["hierarchy".into()]).unwrap();
+        t.create_node(None).unwrap()
+    };
+    let _initial = d.take_pending_changes();
+    {
+        let mut t = d.open_tree(vec!["hierarchy".into()]).unwrap();
+        t.delete_node(&node_id).unwrap();
+    }
+    let events = d.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["hierarchy"],
+        &ChangeKind::TreeDeleteNode { node: node_id },
+    );
+}
+
+/// Cross-peer sync: A creates a small tree, syncs to B. B's stream
+/// reflects the creations with the correct parent-child structure.
+/// This exercises the import path of the subscribe_root callback for
+/// tree diffs — the same code the local paths above go through, just
+/// dispatched from `apply_delta`.
+#[test]
+fn apply_delta_surfaces_tree_events_on_receiver() {
+    let pa = LoroProvider::new();
+    let pb = LoroProvider::new();
+    let mut a = open(&pa, "docs/x");
+    let mut b = open(&pb, "docs/x");
+
+    let (root_id, child_id) = {
+        let mut t = a.open_tree(vec!["hierarchy".into()]).unwrap();
+        let root = t.create_node(None).unwrap();
+        let child = t.create_node(Some(&root)).unwrap();
+        (root, child)
+    };
+    // Discard A's local events and B's baseline; we care about what B
+    // observes after applying A's delta.
+    let _ = a.take_pending_changes();
+    let _ = b.take_pending_changes();
+
+    let delta = a.export_state();
+    b.apply_delta(&delta).unwrap();
+
+    let events = b.take_pending_changes();
+    assert_events_contain(
+        &events,
+        &["hierarchy"],
+        &ChangeKind::TreeCreateNode {
+            node: root_id.clone(),
+            parent: None,
+        },
+    );
+    assert_events_contain(
+        &events,
+        &["hierarchy"],
+        &ChangeKind::TreeCreateNode {
+            node: child_id,
+            parent: Some(root_id),
+        },
+    );
+}
+
 /// Helper: assert `events` contains an entry with the given path
 /// components and kind, or panic with a readable diff.
 #[track_caller]

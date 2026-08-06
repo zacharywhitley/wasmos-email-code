@@ -32,7 +32,7 @@
 //! | `List`          | [`ChangeKind::ArrayInsert`] per inserted value (position-tracked), [`ChangeKind::ArrayDelete`] per removed element — covers both plain lists and movable lists (moves fold into inserts; movable-list identity is not part of [`ChangeKind`] in 0.1) |
 //! | `Text`          | [`ChangeKind::TextSplice`] per non-retain op (insert + delete coalesced when adjacent) |
 //! | `Counter`       | [`ChangeKind::CounterDelta`] with the `f64` change cast to `i64` (precision cap noted below) |
-//! | `Tree`          | Skipped in 0.1 — no tree-shaped [`ChangeKind`] exists yet and the tree diff surface is richer than the flat variants |
+//! | `Tree`          | Per [`TreeDiffItem`]: `Create` → [`ChangeKind::TreeCreateNode`], `Move` → [`ChangeKind::TreeMoveNode`], `Delete` → [`ChangeKind::TreeDeleteNode`]. Node ids surface as `TreeID::to_string()` (`peer@counter`) — the same shape the [`crate::containers::LoroTreeAdapter`] hands to callers, so consumers can feed a `TreeCreateNode.node` straight back into `tree.move_node(node, …)` |
 //! | `Unknown`       | Skipped                                                 |
 //!
 //! # Precision notes
@@ -49,11 +49,12 @@
 //!
 //! [`ContainerDiff::path`]: loro::event::ContainerDiff::path
 //! [`LoroDoc::get_path_to_container`]: loro::LoroDoc::get_path_to_container
+//! [`TreeDiffItem`]: loro::TreeDiffItem
 
 use std::sync::{Arc, Mutex};
 
 use loro::event::{Diff, DiffEvent, ListDiffItem};
-use loro::{ContainerID, Index, Subscription, TextDelta};
+use loro::{ContainerID, Index, Subscription, TextDelta, TreeExternalDiff, TreeParentId};
 use wasmos_crdt_provider::{ChangeEvent, ChangeKind};
 use wasmos_crdt_types::Path;
 
@@ -126,12 +127,67 @@ fn translate_container(
                 kind: ChangeKind::CounterDelta(counter_delta_as_i64(*delta)),
             });
         }
-        Diff::Tree(_) | Diff::Unknown => {
-            // 0.1: no ChangeKind variant fits the tree diff shape and
-            // Unknown carries no useful payload. Consumers observing
-            // convergence on a tree should re-read via the tree
-            // handle for now.
+        Diff::Tree(tree_diff) => {
+            translate_tree(sink, &path, &tree_diff.diff);
         }
+        Diff::Unknown => {
+            // Unknown carries no useful payload — Loro's own docs
+            // describe it as "reserved for future container kinds".
+            // Consumers observing a convergence pass should re-read
+            // via the typed handle if they hit one in the wild.
+        }
+    }
+}
+
+/// Translate a [`TreeDiff`] into one [`ChangeEvent`] per contained
+/// [`TreeDiffItem`]. Emission order matches the order of the items in
+/// the diff, which is the causal order Loro dispatched them in for
+/// this transaction (Loro appends items to `TreeDiff::diff` in the
+/// order the underlying operations were applied — see
+/// `TreeDiff::compose` in `loro-internal`). A single commit that
+/// creates a node under a fresh parent will therefore surface the
+/// parent's [`ChangeKind::TreeCreateNode`] before the child's, which
+/// matters when a downstream consumer walks the emitted stream to
+/// rebuild a mirror tree.
+///
+/// [`TreeDiff`]: loro::TreeDiff
+/// [`TreeDiffItem`]: loro::TreeDiffItem
+fn translate_tree(sink: &mut Vec<ChangeEvent>, path: &Path, items: &[loro::TreeDiffItem]) {
+    for item in items {
+        let node = item.target.to_string();
+        let kind = match &item.action {
+            TreeExternalDiff::Create { parent, .. } => ChangeKind::TreeCreateNode {
+                node,
+                parent: parent_id_to_option(parent),
+            },
+            TreeExternalDiff::Move { parent, .. } => ChangeKind::TreeMoveNode {
+                node,
+                new_parent: parent_id_to_option(parent),
+            },
+            TreeExternalDiff::Delete { .. } => ChangeKind::TreeDeleteNode { node },
+        };
+        sink.push(ChangeEvent {
+            path: path.clone(),
+            kind,
+        });
+    }
+}
+
+/// Project Loro's [`TreeParentId`] onto the wasmos option-of-string
+/// shape. [`TreeParentId::Root`] is the natural `None` — the caller
+/// passed `None` to `create_node` / `move_node` to reach this branch.
+/// [`TreeParentId::Deleted`] and [`TreeParentId::Unexist`] collapse
+/// into `None` as well: at the wasmos `ChangeKind` surface neither
+/// state is addressable (the parent id would not round-trip through
+/// `tree.move_node` in either case), and both signal "no observable
+/// parent right now" from a consumer's perspective. This matches the
+/// projection [`crate::containers::LoroTreeAdapter::parent`] already
+/// applies when it reports a node's current parent through the
+/// [`wasmos_crdt_provider::CrdtTree`] surface.
+fn parent_id_to_option(parent: &TreeParentId) -> Option<String> {
+    match parent {
+        TreeParentId::Node(id) => Some(id.to_string()),
+        TreeParentId::Root | TreeParentId::Deleted | TreeParentId::Unexist => None,
     }
 }
 

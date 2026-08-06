@@ -133,6 +133,29 @@ pub enum ChangeKind {
     SetDelete(String),
     ContainerCreated(ContainerKind),
     ContainerDestroyed,
+
+    /// A new node was added to the tree at the event's `path`.
+    /// `node` is the freshly-minted node id (opaque provider-native
+    /// identifier serialised as a string; matches
+    /// [`CrdtTree::create_node`]'s return); `parent` is the parent
+    /// node id, or `None` when the new node is a root of the tree.
+    TreeCreateNode {
+        node: String,
+        parent: Option<String>,
+    },
+
+    /// An existing node was moved to a new parent. `new_parent` is
+    /// `None` when the node was moved to the tree root.
+    TreeMoveNode {
+        node: String,
+        new_parent: Option<String>,
+    },
+
+    /// A node — and, transitively, its subtree — was deleted from the
+    /// tree.
+    TreeDeleteNode {
+        node: String,
+    },
 }
 
 // --- Provider -------------------------------------------------------
