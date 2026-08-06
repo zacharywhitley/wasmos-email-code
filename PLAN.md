@@ -776,6 +776,63 @@ so response content doesn't leak which of the two failed; the store
 trait still distinguishes them so admin / audit paths can branch. (c)
 `dev_login` is a free function that does NOT re-check `dev_mode` — the
 gating is the caller's responsibility (route wiring, CLI harness).
+**PR 4 checkpoint (2026-08-06): `@vela/identity-passkeys` shipped.**
+The passkey WebAuthn adapter — Rust `identity-passkeys` crate +
+`@vela/identity-passkeys` JS package — is landed and green
+(`cargo test -p identity-passkeys` — 17 tests; `pnpm -F
+@vela/identity-passkeys test` — 16 tests). Highlights:
+
+- **passkey-server integration.** Consumes the sibling
+  [`passkey-server`](../passkey-server/README.md) crate via a
+  `../../../passkey-server` path dep (same sibling-checkout pattern
+  wasmos-vela-substrate uses for `wasm-continuity`). The four ceremony
+  routes (`register/{begin,finish}` + `assert/{begin,finish}`) mount
+  onto an axum router via `identity_passkeys::install_passkeys` at
+  `/identity/passkeys`. No route logic is re-implemented on the Vela
+  side; the adapter is a projection layer over
+  `passkey_server::PasskeyState` + `passkey_server::router::<S>()`.
+- **Principal reconciliation.** `passkey_server::Principal`'s
+  session-inline shape projects onto `wasmos_auth::PrincipalRecord` via
+  `identity_passkeys::mapping::project_principal(p, rp_id)` —
+  `id ← p.id`, `kind = HumanUser`, `issuer = "passkeys:{rp_id}"`,
+  `claims` folded from `{credential_id, session_expires_at_ms, plus
+  "passkeys:<key>" prefixed passkey-server bag entries}`. Rust's orphan
+  rule refuses a bare `impl From<passkey_server::Principal> for
+  PrincipalRecord`, so the adapter exposes a `PasskeyProjection`
+  newtype (`impl From<PasskeyPrincipal> for PasskeyProjection` +
+  `impl From<PasskeyProjection> for PrincipalRecord`) which is the
+  spec's `From` shape after one indirection. The JS-side
+  `createPasskeyProvider(...).authenticate(...)` produces an identical
+  wire shape so a browser session and a server handler see the SAME
+  `PrincipalRecord`.
+- **Session bridge.** `identity_passkeys::SessionBridgeStore` is a
+  `passkey_server::SessionBackend` backed by an
+  `Arc<dyn wasmos_auth::SessionStore>`. There is ONE session table on
+  disk: the passkey ceremony writes to it and the Vela
+  `wasmos_auth::session_mw` reads from it. Revocation on one side
+  invalidates the other by construction. `revoke_all_for_principal`
+  uses a per-principal → session-id in-memory index owned by the
+  bridge (best-effort; a caller with durable multi-session logout
+  needs is expected to plug a store-side index).
+- **Revocation hook wiring.**
+  `PasskeyAdapter::wire_revocation(sink)` forwards through
+  `passkey_server::AuthState::install_revocation_hook`. The hook fires
+  AFTER the backend has removed the session, so downstream observers
+  (audit sinks, WebSocket bridges, in-memory caches) see a consistent
+  state per D-015 §"Five separate concerns" revocation semantic.
+- **pkcs11-webauthn-adapter status: deferred to a follow-up flag.**
+  [`pkcs11-webauthn-adapter`](../pkcs11-webauthn-adapter/README.md) is
+  a Rust wasm component (compiles to `wasm32-wasip2`, exports the
+  `pkcs11:host` WIT surface backed by `navigator.credentials.{create,
+  get}`) — it is NOT consumed as a JS package. Its browser-side glue
+  lives in the `@tegmentum/wasi-polyfill webauthn-bridge` plugin
+  (external to this repo). Wiring that plugin into
+  `@vela/identity-passkeys` is a Phase-1-adjacent follow-up:
+  meaningful only for wasm components that already depend on the
+  openssl-wasm stack, and gated on the plugin's canonical composition
+  path landing. Deferring keeps PR 4 focused on the passkey ceremony
+  itself; the follow-up will surface a `packages/identity-passkeys/src/pkcs11-bridge.ts`
+  shim behind a build flag once the plugin is a first-class dep.
 
 **D. Declarative policy grammar — reserved D-017 slot.**
 
