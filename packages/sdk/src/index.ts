@@ -22,16 +22,6 @@ export { WasmOSError } from "./errors.js";
 export { createProjection } from "./projection.js";
 export type { Projection } from "./projection.js";
 
-// D-006 cross-tab clause (Phase-1 stand-in): bridge two tabs' local
-// capsules by broadcasting user commands via an SSE relay. See
-// `cross-tab.ts` for the rationale — long-term this goes away when
-// the capsule lives out-of-tab.
-export { bridgeSessionAcrossTabs } from "./cross-tab.js";
-export type {
-  CrossTabBridge,
-  CrossTabBridgeOptions,
-} from "./cross-tab.js";
-
 // PLAN.md §14.1 — the CapsuleTransport interface behind
 // `WasmOSHandle`. Callers plug in `SharedWorkerTransport` (or a
 // remote-capsule transport) via `init({ transport })` when they
@@ -44,6 +34,17 @@ export type {
   CapsuleTransport,
   InPageTransportOptions,
 } from "./transport.js";
+
+// SharedWorker capsule transport (PLAN.md §14.1 host). Runs the
+// runtime-guest OUT of tab — every browser tab pointing at the same
+// host script URL shares ONE capsule, closing D-006's cross-tab
+// clause structurally. The paired host installer lives at
+// `@wasmos/sdk/shared-worker-host` (import ONLY inside the
+// SharedWorker's own script).
+export { SharedWorkerTransport } from "./shared-worker-transport.js";
+export type {
+  SharedWorkerTransportOptions,
+} from "./shared-worker-transport.js";
 
 // Low-level surface for non-reactive-view WIT interfaces. Example:
 // `bootAndLoad({ ..., interfaceName: "wasmos:terminal/terminal@0.1.0" })`

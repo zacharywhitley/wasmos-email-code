@@ -781,6 +781,85 @@ Two supporting docs land alongside this decision: [`docs/styling-ir/roles.md`](.
 
 ---
 
+## D-012 — `callChain` contention model for multiplexed capsule hosts
+
+**Status:** accepted, 2026-08-05
+**Affects:** [packages/sdk/src/instantiate.ts](../packages/sdk/src/instantiate.ts), [packages/sdk/src/transport.ts](../packages/sdk/src/transport.ts), [PLAN.md](../PLAN.md) §14.1
+**Depends on:** [D-005](#d-005), [D-006](#d-006), [D-009](#d-009)
+
+### Problem
+
+`LiveInstance.callChain` (packages/sdk/src/instantiate.ts) is a single promise chain that serialises every `callExport` on one wasm instance. It was introduced to close the React StrictMode double-invoke race (D-005) against wasm-cm's cross-instance-nesting guard (see D-009 §"Why full cancel-with-no-leaked-patches isn't shippable today"). Under a single-tab in-page transport this is right-sized — one caller at a time.
+
+PLAN.md §14.1 changes the shape: a SharedWorker capsule host runs ONE runtime-guest instance per `(origin, componentIdent)` and serves N tabs. Every tab's `command()` funnels through the same `callChain`. A slow command on tab A now stalls a command on tab B, on tab C, and any other view attached to the same capsule-side instance. This is worse than the observable status quo — the SSE-bridged multi-tab today has independent per-tab capsules and independent callChains — so shipping the SharedWorker host on top of the current `callChain` shape without rethinking it would introduce a genuine regression, not just move contention around.
+
+### Classification of the operations that route through `callChain`
+
+Enumerating what actually calls `LiveInstance.callTopLevel` / `callMethod` today (grep across packages/sdk):
+
+1. **`ViewSession.command(cmd)`** — the hot path. Runs `wasmos:ui/reactive-view@0.1.0#[method]view-session.command`. Semantically per-view: a `UiCommand` is scoped to a `view-id`, and the runtime actor (crates/wasmos-ui-runtime/src/session.rs) is a per-view Girder actor that already serialises its own inbox. On a multi-tab host, two tabs' commands against different views on the same instance are truly independent.
+2. **`ViewSession.snapshot()` / `subscribePatches()` / `metadata()` / `resynchronize()`** — read-side, per-view. Same argument: per-view actor inbox already serialises; the SDK's `callChain` adds nothing beyond what the runtime actor gives us.
+3. **`mount(mount-request)` (top-level, not per-view)** — the D-005/D-006 mount path. Must serialise against a concurrent mount for the same `(logical-name, scope)` because the runtime's instance registry is what does the "first attach creates, subsequent attaches return the same instance" enforcement. Wire-level serialisation is a belt-and-braces layer on top of the runtime's atomic registry op, but under the SharedWorker host the registry is on the runtime side of the wire — the SDK doesn't own the invariant any more.
+4. **`ViewSession.cancel-command(key)`** — D-009 pre-empt bypass. Already routes AROUND `callChain` via `dispatchPreempt` (byte-prefix `cancel-` classifier, mirroring wasm-cm 66c0bdc). Non-blocking today; stays non-blocking.
+5. **`ViewSession.detach()` and resource-drop** — per-view teardown. Per-view actor semantics as above.
+
+The invariant `callChain` was defending is wasm-cm's cross-instance-nesting guard (`crates/wasmcm-runtime/src/reentrancy.rs::ReentrancyGuard::try_enter`, referenced in D-009): while `call_export` for an instance owner is on the stack, no second `call_export` on the same owner can proceed. Two things sharpen this:
+
+- The guard is scoped to the **instance owner**, not the runtime. Two instances co-located inside one runtime-guest do NOT contend on each other's ticket.
+- The guard fires only for **synchronous re-entry** — the second `call_export` must land while the first is still on the wasm stack. In JSPI mode the first call's `promising` boundary suspends into JS and the guest's wasm frame is off the stack while the JS-side await is pending. A second `call_export` on the same instance during that suspension window trips the guard the same way a synchronous nested call would, because the runtime treats the outstanding ticket as still held (D-009's D-009 §"Why full cancel-with-no-leaked-patches isn't shippable today" is the definitive reference here). This is the whole reason the SDK-side `callChain` exists — it's the userland enforcement of "at most one outstanding call_export per owner".
+
+### D-009 pre-empt-class effect on the answer
+
+D-009's pre-empt bypass is scoped to a WIT-name prefix (`cancel-`). Under wasm-cm 66c0bdc's `PreemptClass::for_export_name`, only cancel-classified calls skip both the runtime's `try_enter` check AND (mirrored) the SDK's `serialize()` route. Regular commands stay under the guard. Extending pre-empt classification to ordinary commands is out of scope for this decision — it's a wasm-cm change (D-009's leak clause maps exactly), and the pre-empt semantics ("interleave with an in-flight outer call") are wrong for ordinary commands that expect the runtime actor's inbox ordering to be preserved.
+
+Concrete implication: under the SharedWorker host, `cancel(key, { awaitGuestCancel: true })` still bypasses whatever queueing we build; ordinary `command()` still queues.
+
+### Decision
+
+**Keep the per-instance serialisation invariant. Move the queue to a per-`(instance, view)` granularity where the semantics permit, and put the queueing infrastructure host-side so N tabs multiplex through ONE per-instance queue rather than N independent queues.**
+
+Concretely, the SharedWorker capsule host maintains:
+
+1. **Per-instance dispatch queue** — one `Promise<unknown>` chain per `LiveInstance`, exactly the shape `callChain` has today. This is the wasm-cm-guard-driven invariant and cannot be relaxed without a wasm-cm change. Every export dispatch (ordinary; cancel-classified bypasses) awaits its instance's tail before entering `call_export`.
+2. **Per-view command inbox** — an ordered async queue per `view-id`, keyed on the view handle the host tracks alongside the tab's port. `command()` from a tab enqueues to the view's inbox; a per-view drain worker pulls one at a time and awaits the per-instance queue only when it dispatches. Two tabs commanding two different views on the same instance still contend at the instance queue, but their per-view inbox ordering (which is what the runtime actor's inbox mirrors) is preserved regardless of scheduling.
+3. **Reads bypass the command inbox** — `snapshot()`, `metadata()`, `resynchronize()`, `subscribePatches()` are read-side and do not need per-view command ordering. They enter the per-instance queue directly. This is safe because the per-view actor on the runtime side is what serialises reads-vs-writes against its own state; the SDK's queue only defends the wasm-cm guard, which is oblivious to op semantics.
+4. **Pre-empt-classified calls skip both queues** — the D-009 fast path. `cancel-*` prefix mints a `dispatchPreempt`-shaped call at the host; the host does NOT enqueue it on either queue and dispatches immediately. Symmetric with the in-page transport's `dispatchPreempt` route.
+
+The queue lives host-side (inside the SharedWorker). Tabs send `{ op: "command", view, cmd }` over their `MessagePort`; the host owns the queue. This is the load-bearing bit: N tabs × N queues (today's in-page shape replicated per tab) would make the tabs' locks disjoint but let the wasm-cm guard fire when two tabs' calls collide inside the runtime — the host must own the serialisation because the host owns the runtime.
+
+### Closed alternatives
+
+- **A. Keep `LiveInstance.callChain` unchanged, put a per-tab queue in front of it.** Rejected. Tabs' queues are disjoint, so nothing prevents tab A's `callChain.then(op)` from resolving between tab B's `getTail` and `then(op)`. The wasm-cm guard fires; the SDK reports a `ReentryIntoInstance` error to a caller that did nothing wrong. The bug is race-condition-shaped: fine under load, breaks under contention.
+- **B. Wait for a wasm-cm change that scopes the re-entrancy guard per-view or per-caller.** Rejected as a blocker. The guard is a correctness invariant for wasm-cm — the underlying wasm engine cannot re-enter a suspended `call_export` for the same instance without corrupting the instance's canonical-ABI state (borrow tables, canonical-lift/lower buffers, cross-component nesting counters). A per-view scope would require the runtime to know about view identity, which is a `wasmos:ui`-specific concept the wasm-cm layer intentionally doesn't see. The proper level for view-aware queueing is the SDK / capsule host, not wasm-cm.
+- **C. Drop the queue entirely; let wasm-cm's guard error propagate to the caller.** Rejected. Callers cannot recover — the natural response is "retry after a short delay", which is exactly what `callChain` implements more efficiently. Handing the failure to userland pushes complexity into every framework adapter and yields no simplification (adapters would each re-invent `callChain` at a worse layer). Wasm-cm's error is a correctness backstop, not a userland surface.
+- **D. Move the queue OUT of the SharedWorker and into each tab's SDK.** Rejected for the same reason as (A): disjoint queues cannot enforce the invariant across tabs. A distributed lock protocol between tabs would work but adds round-trips to every dispatch — the SharedWorker is already the shared coordinator we need; putting the queue there is free.
+
+### Consequences
+
+- **`LiveInstance.callChain` is unchanged for the in-page transport.** The chain stays as it is, and the in-page transport's semantics stay byte-for-byte identical. This decision only shapes what the SharedWorker host does; existing consumers of `InPageTransport` are unaffected.
+- **`SharedWorkerTransport`'s host owns the queue.** The tab-side transport reduces to a thin MessagePort marshaller: `openSession` → `{ op: "open-session", req }` → response with a session handle; `command` → `{ op: "command", view, cmd }` → wait for `{ result }`. All queueing happens on the host between receiving the message and calling into the underlying `LiveInstance`.
+- **The wire is JS structured clone over `MessagePort`.** `UiCommand` payloads carry BigInts in `LeafValue::Integer`; structured clone handles them natively (unlike `JSON.stringify`, which is why the SSE relay needed the `$bigint` shim — see PLAN.md §14.1). No serialisation shim required.
+- **Per-view inbox observability is a diagnostic surface.** The host exposes `{ op: "diag/queue-depth", view }` → `{ inflight, pending }` behind a debug flag so tools like `@vela/dev` can spot a slow command that has queued 10 more behind it. Not wired to `@wasmos/sdk/dev` in the first landing — the diagnostic slot is documented for the follow-up.
+- **The invariant is verifiable in tests.** A stress spec fires N concurrent `command()`s from M tabs and asserts none produce a `ReentryIntoInstance` wire error. The spec is small (mount → parallel dispatch → observe) and lives in `tests/browser/counter-multi-tab.spec.ts` when the SharedWorker host lands.
+- **D-009's `awaitGuestCancel` composes.** The pre-empt-classified `cancel-command` still bypasses the host's queue by the same classifier the SDK uses. The strict "no leaked patches" contract is unchanged: fire the wire cancel via the preempt path, await, then resolve the local awaiter.
+- **The retain-after-detach window (D-005) still lives on `WasmOSHandleImpl`.** Session cache is a browser-shell concern per D-005/D-006 split; each tab keeps its own `sessionByKey` cache. Two tabs opening the same idempotent key each get a per-tab `ViewConnection` wrapper; both wrappers eventually reach the same capsule-side view because the host's `openSession` deduplicates on `(componentIdent, instanceName)`. The retain-after-detach timing is per-tab; the host's per-view record survives until the LAST tab detaches.
+- **Multi-view fan-out on one instance is now genuinely one thread of execution.** Under the in-page transport today, two views on one instance already serialise through the same `callChain`. Under the SharedWorker host, that's true for two views regardless of which tab they live in. This is the whole point of the D-006 shared-instance clause — behavioural parity between "one view, one tab" and "one view, many tabs" and "many views, many tabs" — and per-view inbox + per-instance queue is what delivers it.
+
+### Consequences for what's already built
+
+- **No change to `packages/sdk/src/instantiate.ts`.** `callChain`, `serialize`, `dispatchPreempt`, `route`, and the D-009 classifier all stay as-is. Adding a comment noting the D-012 decision is fine but not load-bearing.
+- **`packages/sdk/src/transport.ts` gains the `SharedWorkerTransport` implementation in the follow-up commit.** The transport interface (`openSession`, `listInstances`, `dumpTrace`, `shutdown`) is unchanged; the queue shape is an internal choice of the implementation, invisible to callers.
+- **`packages/sdk/src/cross-tab.ts` (the SSE bridge helper) retires with the follow-up.** Its file header names D-006's cross-tab clause; D-012 confirms the retirement is the right shape (the queue moves into the SharedWorker; the bridge is no longer needed). Any current consumer becomes a build error at the retire commit — the whole point of the migration is that the bridge is redundant under the shared host.
+- **The `counter-multi-tab` example's `vite.config.mjs` sheds `crossTabRelay()` at migration time.** The Vite dev server keeps `serveWasm`; the SSE relay middleware and `/_wasmos/cross-tab-stats` diagnostic go away. The Playwright spec at `tests/browser/counter-multi-tab.spec.ts` upgrades to genuine identity assertions (one capsule, two tabs, shared state without any replay indirection) rather than the current lockstep-via-replay assertions.
+
+### Follows-from
+
+- **Ordinary-command pre-empt classification is a wasm-cm follow-up if we ever need it.** Today's per-view inbox + per-instance queue is enough because per-view actor semantics already give us ordering guarantees. A future wasm-cm change to scope the re-entrancy guard per-view (or add a `@reentrant-safe` WIT attribute) would let us drop the SDK-side queue entirely for tagged calls, but that's a wasm-cm-side rework at least the size of the D-009 pre-empt-class landing.
+- **A capsule host that runs multiple instances in one runtime-guest naturally splits the queue.** Today's in-page transport caches one `LiveInstance` per `componentIdent`; two components see two instances see two chains. The SharedWorker host inherits this: one queue per `LiveInstance`, so two components on the same host don't cross-contend. This falls out of the design and doesn't need extra work; documenting it here because reviewers ask.
+- **Pipeline analysis stays an optimisation, not a correctness argument.** The design does not attempt to pipeline reads with writes even where semantics permit — the added scheduling complexity is not worth the marginal throughput win before we have measured evidence a real workload contends. If the diagnostic surface shows a queue depth problem in practice, that's the trigger for the pipelining follow-up.
+
+---
+
 ## D-013 — Mount-time capability check: enriched grant + runtime enforcement
 
 **Status:** accepted, 2026-08-05

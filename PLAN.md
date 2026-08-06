@@ -384,98 +384,72 @@ Tracked follow-through items that don't fit §11's "already-scaffolded seam"
 frame but must not be lost. Each entry names the concrete code paths that
 have to change and, where applicable, the decision clause it closes.
 
-### 14.1 Move capsule state out-of-tab (closes D-006 cross-tab clause properly)
+### 14.1 Move capsule state out-of-tab (closes D-006 cross-tab clause properly) — ✅ Shipped 2026-08-05
 
-The multi-tab demo currently keeps two independent tab-local capsules in
-lockstep via a demo-only SSE relay. This is a Phase-1 stand-in: D-006 says
-`("counter-1", user-scope)` MUST resolve to the *same* capsule-side
-instance regardless of tab. Today's story satisfies the observable
-semantics through determinism (the counter's reducer is pure over
-`(current_value, command_payload)`, so replayed commands produce
-identical state transitions in each tab) but not the actual identity —
-each tab has its own capsule.
+D-006's cross-tab clause is now satisfied structurally, not by demo-only
+determinism. The counter-multi-tab example runs one `SharedWorker` per
+origin (browsers dedup on script URL); every tab attaches to the SAME
+capsule-side instance under `(name="shared", user-scope)`. There is no
+SSE relay, no per-tab capsule kept in lockstep — the identity is real.
 
-The real fix is architectural: the capsule lives in an out-of-tab home
-(SharedWorker, a service worker, or a full Continuity-backed capsule host),
-and both tabs talk to it via `@wasmos/sdk` over the appropriate wire
-(MessagePort for SharedWorker, HTTP+SSE / WebTransport for a
-Continuity-backed capsule). At that point the bridge and its relay both
-disappear.
+Landings (in the shipping commit series under this bullet):
 
-Concrete code that goes away when the capsule moves out-of-tab:
+1. **`docs(decisions): D-012 callChain contention model for multiplexed capsule hosts`**
+   The queueing shape the SharedWorker host must adopt: per-instance
+   dispatch queue (the wasm-cm cross-instance-nesting guard invariant,
+   inherited from `LiveInstance.callChain`) plus per-view command
+   inbox, with reads bypassing the inbox and D-009's pre-empt classifier
+   still bypassing everything. See [D-012](./docs/decisions.md#d-012).
+2. **`test(browser): JSPI-in-SharedWorker gate probe`** — the empirical
+   gate that answered the "SharedWorker JSPI support not on all
+   versions" open question. Live probe (`examples/jspi-sw-probe/`) spawns
+   a SharedWorker, boots the runtime-guest with `jspi: true`, calls a
+   suspending export end-to-end. Green on Playwright's bundled
+   Chromium (1234): JSPI is fully functional in SharedWorker scope;
+   the sync fallback also boots cleanly so a future regression would
+   degrade rather than hard-block.
+3. **`feat(sdk): SharedWorkerTransport implementation`** —
+   `packages/sdk/src/shared-worker-transport.ts` (tab-side RPC-over-
+   MessagePort marshaller) and `packages/sdk/src/shared-worker-host.ts`
+   (host installer, wraps `InPageTransport` inside the SharedWorker).
+   Exported as `@wasmos/sdk/shared-worker-host` for host scripts.
+4. **`refactor(examples): counter-multi-tab uses SharedWorkerTransport`**
+   — the demo migrates. Vite `configureServer` SSE relay is gone.
+   Playwright spec (`tests/browser/counter-multi-tab.spec.ts`) uses
+   `context.newPage()` so both tabs share the SharedWorker registry;
+   assertions are stricter (state is genuinely shared, not relayed).
+   A second spec asserts the SharedWorker survives the primary tab's
+   close — state persists in the surviving tab, and a fresh third
+   tab attaches to the running instance.
+5. **`refactor(sdk): retire bridgeSessionAcrossTabs`** — `packages/sdk/src/cross-tab.ts`
+   deleted with its exports. The helper's own header pinned its
+   retirement to "when the capsule moves out of tab"; that migration
+   shipped in the preceding commit.
+
+Retired code (from the Phase-1 stand-in):
 
 - `packages/sdk/src/cross-tab.ts` — `bridgeSessionAcrossTabs()` and the
-  associated JSON transport (see the file's header comment for the full
-  rationale, and D-006's cross-tab clause for the semantics it's
-  standing in for).
+  SSE relay client shape. Deleted.
 - `examples/counter-multi-tab/vite.config.mjs` — the `crossTabRelay()`
   Vite middleware, its `/_wasmos/cross-tab` endpoint, and the
-  `/_wasmos/cross-tab-stats` diagnostic. All demo-only infrastructure.
+  `/_wasmos/cross-tab-stats` diagnostic. Deleted.
 
-Prerequisites (rough order):
-- ✅ **Extract a `CapsuleTransport` abstraction inside `@wasmos/sdk`.**
-  Shipped: `packages/sdk/src/transport.ts` defines the interface
-  (`openSession`, `listInstances`, `dumpTrace`, `shutdown`) and its
-  today-only implementation `InPageTransport` (the boot + mount flow
-  that used to live inline in `WasmOSHandleImpl`). `init()` now takes
-  an optional `transport: CapsuleTransport` — callers who omit it get
-  today's in-page behaviour byte-for-byte; callers who plug in a
-  future `SharedWorkerTransport` see the wire behind mountView leave
-  the tab without touching `WasmOSHandle`'s public surface. The
-  D-005 `sessionByKey` cache stays on `WasmOSHandleImpl` because
-  it's a browser-shell concern (per D-005 vs D-006 split).
-- Ship a SharedWorker capsule host that speaks the same runtime-guest
-  protocol the in-page boot uses today, so no guest component code
-  changes. Still to do — see "SharedWorker follow-up" below for the
-  concrete open questions this session pinned but did not resolve.
-- Move the D-006 instance registry (today in the counter's `thread_local!
-  REGISTRY`) into whatever host owns the capsule. A SharedWorker still
-  runs one wasm instance per its own thread, so the `thread_local!`
-  is fine WITHIN the SharedWorker — the change is that all tabs
-  now share ONE SharedWorker, so ONE thread_local, so real
-  cross-tab sharing. No guest-side edit needed if the SharedWorker
-  boots the same counter.component.wasm bytes; the transport swap
-  alone closes D-006's cross-tab clause.
+Not needed to close this item (would have been prerequisites if the
+gates had gone the other way):
 
-**SharedWorker follow-up — open questions (must resolve before
-building):**
+- **A wasm-cm `detach-from-creating-thread` primitive.** The
+  runtime-guest boot binds wasm state to the calling thread; since the
+  SharedWorker itself is single-threaded and never migrates, this
+  never became a blocker.
+- **An SDK-side breaking API change.** `WasmOSHandle`'s public surface
+  is unchanged. Callers swap transports via `init({ transport })`
+  exactly the way the CapsuleTransport abstraction landing (bc21aaf)
+  designed for.
 
-- **JSPI in SharedWorker.** `@tegmentum/wasmos-browser`'s
-  `bootRuntimeGuest({ jspi: "auto" })` prefers JSPI when available
-  and has a sync fallback otherwise. Chrome shipped JSPI by default
-  in 137+; Dedicated-Worker support is confirmed, SharedWorker
-  support is not on all versions. The follow-up commit must probe
-  `WebAssembly.promising` / `WebAssembly.Suspending` inside the
-  SharedWorker global scope on the target Chromium and fall back
-  to sync mode if unavailable. If the sync fallback is measurably
-  too slow for the counter demo, this becomes a browser-platform
-  blocker and the plan reverts to a service-worker or Continuity-
-  backed capsule host.
-- **`LiveInstance.callChain` under multi-tab command load.** The
-  current serialize-through-a-promise-chain shape assumes one
-  caller at a time (React StrictMode double-invoke was the driving
-  case). Under a SharedWorker with N tabs all sending commands to
-  the same instance, callChain becomes a contention point. Post-
-  D-009 the preempt bypass helps for `cancel-*`, but ordinary
-  commands still serialise. Options: keep the serialise shape and
-  accept the queueing (wasm-cm's cross-instance-nesting guard
-  requires it), or bump wasm-cm to expose a re-entrancy-safe
-  variant. Decision needed before the host lands.
-- **Structured cloning across the port.** `UiCommand` payloads carry
-  BigInts in `LeafValue::Integer` — structured clone handles them
-  natively (unlike `JSON.stringify`, which is why the SSE relay
-  needed the `$bigint` shim). The port wire is materially simpler
-  than the SSE JSON path.
-- **Playwright test model.** The current spec uses
-  `browser.newContext()` for two ISOLATED contexts (which is why
-  SSE was picked — SharedWorker/BroadcastChannel don't cross
-  contexts). The SharedWorker-backed spec must switch to
-  `context.newPage()` (same context, two tabs) to actually share
-  the worker. Stricter assertion: bump one tab, second tab sees
-  the same DOM state without ANY replay indirection.
-
-Until then: the SSE relay is the stand-in, and every reference to the
-Phase-1 caveat should point at this entry.
+**Structured cloning across the port** turned out to be a non-issue as
+predicted: `UiCommand` and `PatchSet` shapes (BigInts in `LeafValue`,
+nested records, typed arrays) round-trip through `MessagePort`'s
+structured clone without a JSON shim.
 
 ### 14.2 Phase-3 mount-time capability policy layer
 
