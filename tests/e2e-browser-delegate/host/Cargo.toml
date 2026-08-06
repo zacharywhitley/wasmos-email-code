@@ -1,0 +1,71 @@
+[package]
+name = "wasmos-chronos-browser-delegate-e2e-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Native wasmtime driver for the browser-delegate end-to-end smoke
+test (ADR-0015 §Rollout S7 real-transport landing).
+
+Boots `wasmos-chronos-http-server` on a random loopback port with an
+`InMemoryStore`, instantiates the guest at
+`../fixtures/e2e-browser-delegate-guest.wasm` under a `WasiCtx` +
+`WasiHttpCtx`, and calls the exported `smoke.run(base-url)` — the
+guest posts one `create_job` → `get_job` → `list_jobs` round-trip
+back into the running server through
+`wasi:http/outgoing-handler`. The one `#[test]` skips cleanly if
+the fixture is missing (with a message pointing at the build recipe
+in `../README.md`). When the fixture exists the assertions are
+hard: the guest MUST return `"smoke ok"` and the local
+`InMemoryStore` afterwards MUST contain exactly one job in the
+fixture's namespace.
+"""
+license = "MIT OR Apache-2.0"
+
+[lib]
+# Re-export shell for the shared helpers used by
+# `tests/smoke.rs` — `fixture_path`, `skip_message`,
+# `run_smoke_against_fixture`. Keeping this in `src/lib.rs` (rather
+# than duplicating it in each `tests/*.rs`) matches
+# `tests/e2e-wasm32/host/` and `tests/e2e-chronos-guest-composed/
+# host/`.
+path = "src/lib.rs"
+
+[dependencies]
+# Wasmtime pinned to the top-level pin (see `../../../Cargo.toml`).
+# Keeping this in lockstep avoids a second wasmtime rebuild in the
+# shared cargo cache when the operator runs both `cargo test -p
+# wasmos-runtime ...` and this harness in the same session.
+wasmtime           = { version = "47.0.2", features = ["component-model-bytes"] }
+wasmtime-wasi      = "47.0.2"
+# Real HTTP host for `wasi:http/outgoing-handler` — the surface the
+# guest's `WasiHttpBackend` calls into. Pulls hyper + rustls, which
+# is why this harness lives under its own isolated workspace and
+# does NOT enter `cargo check --workspace` from the repo root.
+wasmtime-wasi-http = "47.0.2"
+
+# Server we drive the guest against. Path-only dep, own workspace
+# root — same isolation posture as
+# `wasmos-chronos-admin-client` / `wasmos-chronos-openraft-store`.
+wasmos-chronos-http-server = { path = "../../../crates/wasmos-chronos-http-server" }
+
+# The in-memory `ChronosStore` we back the server with, plus the
+# types we use to introspect it post-smoke.
+wasmos-chronos = { path = "../../../crates/wasmos-chronos" }
+
+# Multi-thread tokio rt: the axum server runs on its own worker
+# threads (`spawn`), and wasmtime's async instantiation loop needs
+# a reactor. One shared runtime for both.
+tokio   = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros"] }
+anyhow  = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# doc_markdown fires on plain-text mentions of proper nouns
+# (`WasiCtx`, `WasiHttpCtx`, `WasiHttpBackend`) inside doc comments.
+# The harness READMEs are the canonical writeup; the src/lib.rs
+# comments trade tick-quoted purity for readability.
+doc_markdown = "allow"

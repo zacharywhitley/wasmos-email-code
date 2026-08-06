@@ -1,0 +1,37 @@
+// Guest-side world for the browser-delegate end-to-end smoke test
+// (ADR-0015 §Rollout S7 real-transport landing).
+//
+// EXPORTS a single `smoke.run(base) -> result<string, string>`
+// function that the native wasmtime host driver in
+// `tests/e2e-browser-delegate/host/tests/smoke.rs` calls once and
+// asserts on.
+//
+// The `wasi:http/outgoing-handler` (and the transitive
+// `wasi:io/streams`, `wasi:io/poll`, `wasi:clocks/*`,
+// `wasi:random/*`) imports the guest actually needs are NOT declared
+// here. They ride in on the `wit_bindgen::generate!` invocation
+// inside the `wasi` crate — pulled in by
+// `wasmos-chronos-browser-delegate` when built with the `wasi-http`
+// feature. Declaring them twice in the same wasm-guest cdylib
+// produces conflicting component-type custom sections and
+// componentization would reject the result.
+//
+// The composed `.wasm` therefore exports smoke, imports only
+// `wasi:*`, and is what the host `Component::from_file(...)` loads.
+package wasmos:chronos-browser-delegate-smoke@0.1.0;
+
+interface smoke {
+    /// Drive one `create_job` → `get_job` → `list_jobs` round-trip
+    /// via `WasiHttpBackend::new(base)` wrapped in
+    /// `BrowserChronosDelegate`, against a live
+    /// `wasmos-chronos-http-server` reachable at `base` (a full
+    /// `http://host:port` URL). Returns `ok("smoke ok")` on
+    /// success or a short error string naming the failing step
+    /// (`create-job`, `get-job`, `list-jobs`, `mismatch`,
+    /// `list-empty`). The native host asserts on the exact string.
+    run: func(base: string) -> result<string, string>;
+}
+
+world smoke-world {
+    export smoke;
+}

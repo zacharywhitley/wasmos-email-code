@@ -1,0 +1,63 @@
+# Browser-delegate end-to-end smoke guest.
+#
+# Own workspace root — same isolation rationale as
+# `tests/e2e-wasm32/guest/`: cargo would otherwise walk up to the
+# top-level wasmos workspace whose `members = ["crates/*", ...]`
+# glob does not include this dir, raising "orphan package". Adding
+# `[workspace]` here short-circuits the walk.
+#
+# Built as a `cdylib` for `wasm32-wasip2`. The wasm32-wasip2 target
+# emits a component directly (no `wasm-tools component new` needed)
+# because the guest's only imports beyond its own smoke world are
+# `wasi:*` interfaces — the `wasi-http/outgoing-handler` route the
+# `WasiHttpBackend` needs comes in transitively through the
+# `wasmos-chronos-browser-delegate` dep with the `wasi-http` feature
+# on. See `../README.md` for the operator recipe.
+[workspace]
+
+[package]
+name = "wasmos-chronos-browser-delegate-e2e-guest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+wasm32-wasip2 cdylib that exercises
+`wasmos_chronos_browser_delegate::WasiHttpBackend` end-to-end
+against a live `wasmos-chronos-http-server`. Exports a single
+`smoke.run(base) -> result<string, string>` function that drives
+one `create_job` → `get_job` → `list_jobs` round-trip via
+`BrowserChronosDelegate` and returns "smoke ok" (or the failing
+step's error) to the native wasmtime host driver in
+`../host/tests/smoke.rs`.
+"""
+license = "MIT OR Apache-2.0"
+
+[lib]
+# `cdylib` so `cargo build --target wasm32-wasip2 --release` emits
+# a component whose only imports are `wasi:*` — satisfied by
+# wasmtime's `add_to_linker_async` + `wasmtime_wasi_http`'s
+# `add_only_http_to_linker_async` on the host side.
+crate-type = ["cdylib"]
+
+[dependencies]
+# The subject under test. `default-features = false` keeps us
+# honest — the crate's default features are already empty; enabling
+# `wasi-http` explicitly is what pulls the `wasi` crate binding in
+# for the `WasiHttpBackend` module.
+wasmos-chronos-browser-delegate = { path = "../../../crates/wasmos-chronos-browser-delegate", default-features = false, features = ["wasi-http"] }
+
+# Types the fixture uses to build a canonical `JobSpec`. Same shape
+# the http-server's `roundtrip.rs` uses.
+wasmos-chronos = { path = "../../../crates/wasmos-chronos" }
+
+# WIT bindings for the guest-side export surface. The smoke world we
+# declare in `wit/world.wit` has no imports of its own — every
+# host-side interface (`wasi:http/outgoing-handler` +
+# `wasi:io/streams` + `wasi:io/poll` + `wasi:clocks/*` +
+# `wasi:random/*`) comes in through the `wasi` crate dep of
+# `wasmos-chronos-browser-delegate`.
+wit-bindgen    = { version = "0.44", features = ["macros"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

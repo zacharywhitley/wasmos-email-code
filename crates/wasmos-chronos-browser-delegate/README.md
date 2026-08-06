@@ -238,18 +238,29 @@ without the `wasi-http` feature to pull in only the wire types +
 
 ## Browser smoke test
 
-`tests/browser_delegate_roundtrip.rs` covers the delegation seam +
-error-propagation contract using the `InProcessBackend`. It does NOT
-exercise the real `wasi:http` path — that requires a browser-wasi
-runtime.
+Three layers of smoke coverage, each proving a strictly larger
+slice of the pipe:
 
-An end-to-end smoke against `browser-wasi` + a real HTTP server
-belongs in a browser test harness (Playwright / headless Chrome
-driving a `wac plug`-composed wasm-component) — that's the remaining
-follow-up. The `wasmos-chronos-http-server` sibling ships its own
-loopback smoke (`create → get → list` round-trip + error mapping
-via plain `reqwest`) so the server side is already covered
-independently.
+1. **In-process seam** — `tests/browser_delegate_roundtrip.rs`
+   drives the delegation seam + error-propagation contract using
+   the `InProcessBackend`. No transport in the loop.
+2. **Wasmtime wasi-http end-to-end** —
+   [`tests/e2e-browser-delegate/`](../../tests/e2e-browser-delegate/)
+   builds this crate's `WasiHttpBackend` as a wasm-guest,
+   instantiates it under a real `wasi:http/outgoing-handler` host
+   (wasmtime + `wasmtime-wasi-http`), and points it at a live
+   `wasmos-chronos-http-server` on a random loopback port. Proves
+   the wire path lights up through a real WASI 0.2 host — since
+   both `wasmtime-wasi-http` and `browser:fetch` satisfy the same
+   WIT contract, a green run covers the `browser-wasi` path
+   modulo the backing transport.
+3. **Real browser QA (deferred)** — a headless-Chrome / Playwright
+   run against `browser-wasi` + a live `wasmos-chronos-http-server`
+   is a separate QA follow-up. The wasmtime harness above already
+   proves the wire round-trip is symmetric across the WIT
+   boundary; the real-browser run is about `browser:fetch`'s own
+   behaviour (CORS, private-mode quirks, service-worker
+   interception), not the delegate's wire contract.
 
 ## Failure modes
 

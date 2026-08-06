@@ -72,6 +72,18 @@ dependency. Three sub-tests cover the golden path (create → get →
 list), the duplicate-name failure (409 → `Conflict`), and the
 deferred-procedure failure (422 → `UnsupportedGuarantee`).
 
+## End-to-end smoke against the wasm-guest delegate
+
+The reqwest-based smoke above only exercises the server side; the
+full round-trip — a wasm-guest hitting `wasi:http/outgoing-handler`
+under a real host, landing on this server — is covered by
+[`tests/e2e-browser-delegate/`](../../tests/e2e-browser-delegate/).
+That harness boots this server on a random loopback port with an
+`InMemoryStore` backend, instantiates the browser-delegate guest
+under `wasmtime` + `wasmtime-wasi-http`, and asserts on both the
+guest's return value and the resulting store state. See its
+README for the operator recipe.
+
 ## Isolation
 
 Own `[workspace]` block plus a `Cargo.toml` `exclude` entry at the
