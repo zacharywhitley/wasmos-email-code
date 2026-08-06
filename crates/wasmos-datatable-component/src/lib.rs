@@ -29,6 +29,24 @@
 //! Phase B, so a naive "always emit `dt:tbody`" would collide with
 //! itself on every sort. Every replaced tbody gets a fresh
 //! `dt:tbody-v{generation}` prefix; rows and cells beneath inherit it.
+//!
+//! # `part=` attributes — <vela-table> integration
+//!
+//! Every table node the capsule emits carries a `part=` attribute
+//! whose value matches the vocabulary in
+//! `packages/components-core/src/vela-table.ts`:
+//!
+//!   `<table part="root">`, `<thead part="head">`,
+//!   `<tr part="header-row">`, `<th part="header-cell">`,
+//!   `<tbody part="body">`, `<tr part="row">`, `<td part="cell">`.
+//!
+//! Each `<th>` also carries a `<span part="sort-indicator">` child;
+//! its text node is updated by the refresh op that fires on
+//! `sort` / `clear-sort` commands (see `build_refresh_ops`). The
+//! vela-table wrapper (see the components-core doc header) picks up
+//! these attributes and applies theme-token-backed CSS via a
+//! light-DOM stylesheet — the mount div stays owned by the
+//! DomPatcher.
 
 #[cfg(not(target_family = "wasm"))]
 pub fn _placeholder() {}
@@ -391,30 +409,55 @@ mod component {
     /// new tbody id doesn't collide with the previous one in
     /// DomPatcher's cache; every row/cell/text id under the new
     /// tbody uses the bumped-generation prefix.
+    ///
+    /// In addition to the tbody+meta refresh, one SetText op fires
+    /// per column so the `<span part="sort-indicator">` under every
+    /// `<th>` reflects the current sort state (empty for unsorted
+    /// columns, " ↓" / " ↑" for the sorted one). The header itself
+    /// is static — only the indicator's text changes — so a full
+    /// header replace-node isn't needed.
     fn build_refresh_ops(state: &mut DataTableState) -> Vec<PatchOperation> {
         let old_tbody_id = tbody_id(state.generation);
         state.generation += 1;
         let new_generation = state.generation;
         let new_tbody = build_tbody(state, new_generation);
         let (sort_text, filter_text, count_text) = state.meta_texts();
-        vec![
-            PatchOperation::ReplaceNode(ReplaceNodeOp {
-                old: old_tbody_id,
-                replace: new_tbody,
-            }),
-            PatchOperation::SetText(SetTextOp {
-                node: "dt:meta:sort:text".to_string(),
-                value: sort_text,
-            }),
-            PatchOperation::SetText(SetTextOp {
-                node: "dt:meta:filter:text".to_string(),
-                value: filter_text,
-            }),
-            PatchOperation::SetText(SetTextOp {
-                node: "dt:meta:count:text".to_string(),
-                value: count_text,
-            }),
-        ]
+        let mut ops = Vec::with_capacity(4 + COLUMNS.len());
+        ops.push(PatchOperation::ReplaceNode(ReplaceNodeOp {
+            old: old_tbody_id,
+            replace: new_tbody,
+        }));
+        ops.push(PatchOperation::SetText(SetTextOp {
+            node: "dt:meta:sort:text".to_string(),
+            value: sort_text,
+        }));
+        ops.push(PatchOperation::SetText(SetTextOp {
+            node: "dt:meta:filter:text".to_string(),
+            value: filter_text,
+        }));
+        ops.push(PatchOperation::SetText(SetTextOp {
+            node: "dt:meta:count:text".to_string(),
+            value: count_text,
+        }));
+        for (key, _) in COLUMNS.iter() {
+            ops.push(PatchOperation::SetText(SetTextOp {
+                node: format!("dt:hdr:{}:sort:text", key),
+                value: sort_indicator_text(state, *key),
+            }));
+        }
+        ops
+    }
+
+    /// Text content for a header cell's `<span part="sort-indicator">`.
+    /// Empty when the column isn't the active sort target.
+    fn sort_indicator_text(state: &DataTableState, column: &str) -> String {
+        match &state.sort {
+            Some((col, dir)) if col == column => match dir {
+                SortDir::Asc => " \u{2191}".to_string(),
+                SortDir::Desc => " \u{2193}".to_string(),
+            },
+            _ => String::new(),
+        }
     }
 
     fn payload_text(payload: &[PayloadField], name: &str) -> Option<String> {
@@ -496,6 +539,10 @@ mod component {
                     value: "wasmos-datatable__table".to_string(),
                 },
                 Attribute {
+                    name: "part".to_string(),
+                    value: "root".to_string(),
+                },
+                Attribute {
                     name: "data-wasmos-node".to_string(),
                     value: "dt:table".to_string(),
                 },
@@ -508,10 +555,16 @@ mod component {
             id: "dt:thead".to_string(),
             namespace: None,
             tag: "thead".to_string(),
-            attributes: vec![Attribute {
-                name: "data-wasmos-node".to_string(),
-                value: "dt:thead".to_string(),
-            }],
+            attributes: vec![
+                Attribute {
+                    name: "part".to_string(),
+                    value: "head".to_string(),
+                },
+                Attribute {
+                    name: "data-wasmos-node".to_string(),
+                    value: "dt:thead".to_string(),
+                },
+            ],
             children: vec!["dt:hdr".to_string()],
         }));
         let hdr_cell_ids: Vec<String> = COLUMNS
@@ -522,20 +575,32 @@ mod component {
             id: "dt:hdr".to_string(),
             namespace: None,
             tag: "tr".to_string(),
-            attributes: vec![Attribute {
-                name: "data-wasmos-node".to_string(),
-                value: "dt:hdr".to_string(),
-            }],
+            attributes: vec![
+                Attribute {
+                    name: "part".to_string(),
+                    value: "header-row".to_string(),
+                },
+                Attribute {
+                    name: "data-wasmos-node".to_string(),
+                    value: "dt:hdr".to_string(),
+                },
+            ],
             children: hdr_cell_ids.clone(),
         }));
         for (i, (key, label)) in COLUMNS.iter().enumerate() {
             let cell_id = &hdr_cell_ids[i];
             let text_id = format!("{}:text", cell_id);
+            let sort_id = format!("{}:sort", cell_id);
+            let sort_text_id = format!("{}:text", sort_id);
             nodes.push(ViewNode::Element(ElementNode {
                 id: cell_id.clone(),
                 namespace: None,
                 tag: "th".to_string(),
                 attributes: vec![
+                    Attribute {
+                        name: "part".to_string(),
+                        value: "header-cell".to_string(),
+                    },
                     Attribute {
                         name: "data-column".to_string(),
                         value: (*key).to_string(),
@@ -545,11 +610,35 @@ mod component {
                         value: cell_id.clone(),
                     },
                 ],
-                children: vec![text_id.clone()],
+                children: vec![text_id.clone(), sort_id.clone()],
             }));
             nodes.push(ViewNode::Text(TextNode {
                 id: text_id,
                 value: (*label).to_string(),
+            }));
+            // Sort indicator span — text is empty for unsorted columns
+            // and " ↓" / " ↑" for the currently-sorted column. The
+            // span is emitted for every header cell so refresh ops can
+            // toggle its text via SetText (no ReplaceNode needed).
+            nodes.push(ViewNode::Element(ElementNode {
+                id: sort_id.clone(),
+                namespace: None,
+                tag: "span".to_string(),
+                attributes: vec![
+                    Attribute {
+                        name: "part".to_string(),
+                        value: "sort-indicator".to_string(),
+                    },
+                    Attribute {
+                        name: "data-wasmos-node".to_string(),
+                        value: sort_id.clone(),
+                    },
+                ],
+                children: vec![sort_text_id.clone()],
+            }));
+            nodes.push(ViewNode::Text(TextNode {
+                id: sort_text_id,
+                value: sort_indicator_text(state, *key),
             }));
         }
 
@@ -606,6 +695,10 @@ mod component {
             tag: "tbody".to_string(),
             attributes: vec![
                 Attribute {
+                    name: "part".to_string(),
+                    value: "body".to_string(),
+                },
+                Attribute {
                     name: "data-wasmos-node".to_string(),
                     value: tbody_id.clone(),
                 },
@@ -628,6 +721,10 @@ mod component {
                 tag: "tr".to_string(),
                 attributes: vec![
                     Attribute {
+                        name: "part".to_string(),
+                        value: "row".to_string(),
+                    },
+                    Attribute {
                         name: "data-row-id".to_string(),
                         value: row.id.clone(),
                     },
@@ -647,6 +744,10 @@ mod component {
                     namespace: None,
                     tag: "td".to_string(),
                     attributes: vec![
+                        Attribute {
+                            name: "part".to_string(),
+                            value: "cell".to_string(),
+                        },
                         Attribute {
                             name: "data-column".to_string(),
                             value: COLUMNS[i].0.to_string(),
