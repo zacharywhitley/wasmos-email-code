@@ -1,0 +1,52 @@
+# wasmos-crdt-guest-example — target-specific (wasm32-wasip1/2) crate
+# that produces a Component Model .wasm the host integration test
+# under `wasmos-crdt-host/tests/guest_integration.rs` instantiates.
+#
+# Kept OUTSIDE the workspace (see the root Cargo.toml `exclude` list
+# and the `[workspace]` stub below): its dependencies (`wit-bindgen-rt`,
+# built for a wasm target) do not compile against the host toolchain,
+# so it must not participate in the standard `cargo build --workspace`.
+# `cargo component build` handles it standalone; the host test's
+# `build.rs` shells out to that command on demand.
+#
+# The whole crate carries a broad `#![allow(clippy::pedantic)]`
+# because the majority of its code is generated bindings; the
+# hand-written portion is under 100 lines and is not the surface
+# workspace clippy-pedantic protects.
+
+[package]
+name = "wasmos-crdt-guest-example"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["Tegmentum"]
+repository = "https://github.com/tegmentum/wasmos-crdt"
+description = "Guest-side .wasm component that imports wasmos:crdt/* and exercises the host bindings via a single exported `run` function. Built with cargo-component."
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+# cargo-component wraps wit-bindgen + wasm-tools; this metadata block
+# tells it where the WIT world lives and where the imported
+# `wasmos:crdt` package sits on disk.
+[package.metadata.component]
+package = "example:crdt-guest"
+
+[package.metadata.component.target]
+path = "wit"
+world = "runner"
+
+[package.metadata.component.target.dependencies]
+# Point at the repository-root WIT directly rather than duplicating
+# it under `wit/deps/`. cargo-component copies it into the guest's
+# effective view when building.
+"wasmos:crdt" = { path = "../../wit" }
+
+# Nested single-crate workspace stub so this crate is truly out of
+# the parent workspace's build graph even for `cargo` calls that
+# happen inside this directory.
+[workspace]

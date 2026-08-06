@@ -46,6 +46,34 @@ providers are all `Send + Sync` and the tests do sync work, but
 per-provider open-document registries share a mutex, so serial
 runs are useful for isolating a mystery.
 
+### Guest-component integration test
+
+`crates/wasmos-crdt-host/tests/guest_integration.rs` is an end-to-
+end test that builds a real `.wasm` component
+(`crates/wasmos-crdt-guest-example`), wires it against the host
+bindings, and round-trips a Loro-backed document through the WIT
+ABI. It is opt-in — the default `make test` skips it and CI does
+not run it — because the guest crate needs a wasm toolchain the
+core workflow does not require:
+
+```text
+cargo install cargo-component     # one-time
+rustup target add wasm32-wasip1   # or wasm32-wasip2
+
+make guest-test                   # runs the feature-gated test
+```
+
+Under the hood `make guest-test` runs
+`cargo test -p wasmos-crdt-host --features guest --test
+guest_integration`. The test drives `cargo component build
+--release` on the guest crate on first run; if `cargo-component`
+is not installed it prints a diagnostic and passes rather than
+failing — a missing toolchain is not a regression. The guest crate
+is excluded from the workspace (root `Cargo.toml`'s
+`workspace.exclude`) and carries a nested `[workspace]` stub in
+its own manifest so its `wit-bindgen-rt` dependency does not
+attempt to compile against the host toolchain.
+
 ## Coding conventions
 
 Small set, applied uniformly:

@@ -10,11 +10,27 @@ description = "wasmtime host-side WIT bindings for the wasmos-crdt capability. W
 [lib]
 crate-type = ["rlib"]
 
+[features]
+# Opt-in feature gating the full guest-component integration test
+# (`tests/guest_integration.rs`). Turning it on pulls in
+# `wasmtime-wasi` so the compiled guest .wasm — a wasm32-wasip1
+# component produced by cargo-component — can be instantiated with
+# its standard-library WASI imports satisfied. The test itself skips
+# cleanly with a diagnostic message when `cargo component` or the
+# compiled artefact is not available on the developer's machine.
+# Default off because the guest .wasm build needs cargo-component
+# plus a wasm32-wasip1/wasip2 target, neither of which is part of
+# the baseline CI toolchain.
+guest = ["dep:wasmtime-wasi"]
+
 [dependencies]
 wasmos-crdt-types = { path = "../wasmos-crdt-types" }
 wasmos-crdt-provider = { path = "../wasmos-crdt-provider" }
 wasmos-crdt-registry = { path = "../wasmos-crdt-registry" }
 wasmtime = { version = "47", default-features = false, features = ["component-model", "runtime", "cranelift", "std"] }
+# Only ever compiled in when the `guest` feature is on — see the
+# feature comment above.
+wasmtime-wasi = { version = "47", optional = true }
 
 [dev-dependencies]
 semver = { workspace = true }
