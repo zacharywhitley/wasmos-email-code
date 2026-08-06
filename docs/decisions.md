@@ -934,3 +934,51 @@ Any subset of the following. Denial paths that don't fit a specific variant use 
 - **Revocation channel is deferred.** Today short-lived grants approximate revocation via tight `expires_at`. A `RevocationSignal` broadcast (checker → session actor) becomes worth building when a real capsule has a revoke button; the shape is likely a `tokio::sync::watch` the actor can pop into its `select!`, alongside the existing `fault_notify`.
 - **Structured audit for refused mounts.** A `MountRefused { component, projection, denial_tag }` audit event pairs naturally with the runtime's mount-refusal path. Not shipped in this decision because no existing consumer would notice the absence; add it when a sink actually consumes structured mount-refusal counts.
 - **Signed Continuity descriptors.** Phase 4 wires `wasmos-continuity`'s descriptor verifier into a real checker. The variant it produces on failure is `ContinuationVerificationFailed`; the shape landed with this decision so Phase 4's plumbing has a place to land without churning the enum.
+
+---
+
+## D-014 — Progressive reactivity: HTML-first, capability-not-jurisdiction
+
+**Status:** accepted, 2026-08-06
+**Affects:** [vela-progressive-reactivity.md](./vela-progressive-reactivity.md), [vela-framework.md](./vela-framework.md), [vela-strategy.md](./vela-strategy.md), [wasmos-ecosystem-strategy.md](./wasmos-ecosystem-strategy.md)
+**Depends on:** [D-002](#d-002), [D-004](#d-004), [D-007](#d-007), [D-008](#d-008), [D-011](#d-011)
+
+### Decision
+
+Vela ships reactivity as **incremental, local, and optional** infrastructure. The primary authoring surface is ordinary HTML. Adopting one reactive relationship (e.g. `vela.derive("output[name=total]", ["input[name=quantity]", "input[name=price]"], ...)`) MUST NOT force the surrounding page to become a "Vela application." The full architectural outline lives at [vela-progressive-reactivity.md](./vela-progressive-reactivity.md); this decision binds implementation to its constraints.
+
+Concretely, seven properties bind any code Vela ships:
+
+1. **HTML remains primary.** Authored structure is recognizable HTML, not a template language.
+2. **Reactivity describes dependencies, not runtime.** `vela.derive` and peers state "when X changes, recompute Y" without requiring components, hooks, stores, effects, or providers.
+3. **Cost scales with the feature.** One reactive field ≈ one reactive field's worth of runtime — not an SPA's worth.
+4. **Reactive boundaries are explicit.** A `vela.derive` call binds a specific DOM subtree; the rest of the document stays ordinary HTML.
+5. **SSR is not a separate architecture.** Server-rendered pages acquire behavior when Vela runs; the initial HTML is not a throwaway shell.
+6. **Removing Vela degrades, doesn't destroy.** Underlying `<form>`, `<a>`, `<output>` still work.
+7. **Adoption is reversible.** One Vela feature does not force every future UI decision into Vela. Coexists with web components, plain JS, React, Vue, Svelte, and server-rendered fragments.
+
+### Closed alternatives
+
+- **"Vela is a framework; adopt it or don't."** Rejected. That's the exact discontinuity D-014 exists to close — the false binary between static HTML and full-SPA. Every existing framework's philosophy already occupies that stance; Vela's differentiation is the middle.
+- **"Progressive reactivity replaces D-002/D-004."** Rejected. The full-component tier remains correct for durable/complex state (WIT wire, capsule split, `Projection<T>`, D-010 substrate). Progressive reactivity is a peer lane BELOW that, not above. Both coexist in the same document.
+- **"Fold progressive reactivity into `@wasmos/sdk`."** Rejected. The SDK is the async-first surface for capsule-backed sessions (D-003); it's the WRONG entry point for "one derived total on a form." Progressive reactivity's runtime is a separate, smaller module a page can load without booting the SDK. Concretely: `@vela/reactive` (or equivalent — package name a Phase-1 decision) with no dependency on `@wasmos/sdk`, `@wasmos/protocol`, or `@wasmos/codec`.
+
+### Consequences
+
+- **Vela has a documented tier ladder now.** From lowest to highest: ordinary HTML → `vela.derive` on selectors → custom elements with local reactive scopes → full Vela components (D-002 shape) → WasmOS-backed applications with continuity. Adopting a higher tier does not deprecate lower tiers. Documented in [vela-progressive-reactivity.md §"Positioning against the rest of the Vela stack"](./vela-progressive-reactivity.md#positioning-against-the-rest-of-the-vela-stack).
+- **`vela.derive` is the primitive to design first.** The Phase-1 landing PR ships `vela.derive`, one small demo, and a Playwright spec proving the "one line of Vela on a static form" story. No components, no capsules, no sessions. Deferred: reactive-region annotations (`<vela-reactive>`), computed selectors, cross-document sync, event delegation as reactive input.
+- **Existing decisions stay correct.** D-002/D-004/D-006/D-008/D-010/D-011 all continue to describe their tier. D-014 documents the peer tier below them.
+- **No new adapter tier.** D-007's Tier-1/2/3 taxonomy for `@wasmos/<framework>` adapters is a different axis (framework-to-SDK bridging). Progressive reactivity is BELOW the SDK entirely — it doesn't need a per-framework adapter because it doesn't compete with framework primitives; it composes with them.
+- **The Styling IR still applies.** D-011's roles and themes work on any DOM Vela touches, whether progressive-reactivity-enhanced or full-component. `<vela-button>` and a `vela.derive`-enhanced `<button>` both resolve through the same theme tokens.
+
+### Consequences for what's already built
+
+- The Vela docs' "you are here" ladder needs to be visible from every doc's landing section. This decision commits to adding a one-line "Tier X — [what this doc covers]" chip near the top of [vela-framework.md](./vela-framework.md), [vela-strategy.md](./vela-strategy.md), and the applicable adapter READMEs. Small; a follow-up PR.
+- The design-doc [vela-progressive-reactivity.md](./vela-progressive-reactivity.md) is the load-bearing spec for the constraints above. Any implementation PR that adds a reactive primitive names D-014 and the constraint it satisfies in the PR body.
+- No existing code changes as part of THIS decision. Deferring the actual `vela.derive` primitive to its own landing PR keeps the decision itself scoped to the architectural commitment.
+
+### Follows-from
+
+- **Phase-1 delivery: `@vela/reactive` package + `vela.derive`.** Roadmap entry to be added to PLAN.md alongside the Styling IR Phase-3 scope in §14.3. The MVP is: selector-target + selector-dependencies + pure-function computation + one `<script>` tag to load. No framework overhead; measurable via bundle size (target ≤ 10 KB gzipped).
+- **Documentation onboarding.** README.md gains a "Two entry points" section: "Progressive reactivity for a static page" (D-014) and "Full Vela component" (D-002). Currently the README pitches only the higher tier; D-014 formalizes that the lower tier is a first-class entry point.
+- **A future decision could formalize the tier ladder as a standing contract.** If reactive-region annotations, computed selectors, or event-delegation-as-reactive-input reach the design stage, they land as their own decisions cross-referencing D-014's constraints rather than as sub-clauses of this one.
