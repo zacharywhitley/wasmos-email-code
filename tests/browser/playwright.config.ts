@@ -19,6 +19,16 @@
 //   name is the `arg` passed to `toHaveScreenshot`, so the argument
 //   itself has to remain unique across specs that opt in.
 //
+//   The `-{platform}` suffix keeps per-platform baselines side by
+//   side (`…-darwin.png`, `…-linux.png`). Chromium on Linux paints
+//   text through freetype where macOS paints through CoreText, and
+//   the resulting glyph rasterisation delta exceeds the tolerance
+//   budget below on the small button crop the styling spec pins.
+//   `{platform}` expands from `process.platform`, so a run on macOS
+//   picks up the `-darwin` file and a run on CI Linux picks up the
+//   `-linux` file (see form-workspace-styling.spec.ts for the
+//   regeneration recipe and the current Linux-baseline gap).
+//
 //   `maxDiffPixels: 200` and `threshold: 0.2` are set globally so
 //   the pixel-diff spec inherits sane defaults. The tolerance
 //   absorbs the sub-pixel antialiasing wobble the CSS backend
@@ -58,7 +68,7 @@ export default defineConfig({
     fullyParallel: false,
     workers: 1,
     reporter: [["list"]],
-    snapshotPathTemplate: "{testDir}/screenshots/{arg}{ext}",
+    snapshotPathTemplate: "{testDir}/screenshots/{arg}-{platform}{ext}",
     expect: {
         toHaveScreenshot: {
             maxDiffPixels: 200,
