@@ -152,12 +152,23 @@ export const SHOELACE_MAP: Record<string, PartMap> = {
   //                                which is Shoelace's label part
   //                                exposed for consumer theming)
   //
-  // TODO: `form-control-help-text` — Vela's <vela-input> splits help
-  // text across `description` (informational) and `error` (validation
-  // failure). Shoelace collapses both into one part, and choosing
-  // one Vela peer over the other would silently drop the other's
-  // styling. Deferred until Shoelace exposes distinct help-text /
-  // error parts (or Vela reconciles to a single peer).
+  // `description` → `form-control-help-text` — the second-batch role
+  // additions to the seed catalog (docs/styling-ir/roles.md, chip +
+  // text.help / text.error PR) introduced `text.help`, which is the
+  // role Vela's <vela-input> `description` part carries. Wiring it
+  // to Shoelace's shared help-text part unblocks the description
+  // styling. The `error` part is deliberately NOT mapped: Shoelace
+  // collapses help + error into the SAME part (form-control-help-text
+  // renders the invalid message when data-user-invalid is set), so
+  // mapping Vela's `error` here would emit a second rule targeting
+  // the same selector — the error colour is delivered instead by
+  // Shoelace's own invalid-state CSS reading --sl-color-danger-*
+  // via the alias block.
+  //
+  // TODO: `error` — see above. Shoelace's part surface doesn't
+  // separate help from error today; when a future Shoelace version
+  // adds a distinct error part (or the adapter grows a state-part
+  // synthesis path), map `error` → that part.
   // TODO: `clear-button` — would need an `action.quiet`-sized icon
   // button role that vela-input doesn't currently declare as a part.
   // Adding one is a role-catalog change (D-011 process), not adapter
@@ -173,6 +184,7 @@ export const SHOELACE_MAP: Record<string, PartMap> = {
       root: "base",
       field: "input",
       label: "form-control-label",
+      description: "form-control-help-text",
     },
   },
 
@@ -191,15 +203,23 @@ export const SHOELACE_MAP: Record<string, PartMap> = {
   //   label → form-control-label  (label styling — parallels
   //                                sl-input's mapping)
   //
+  // `description` → `form-control-help-text` — parallels sl-input's
+  // help-text mapping (same Shoelace part surface, same text.help
+  // role on the Vela side).
+  //
   // TODO: `listbox` — the natural styling would be a floating panel
   // (surface.overlay + dialog.body typography for the panel body,
   // text.primary for items). Vela's <vela-select> hands off to the
   // native <select>'s popup and declares no listbox part today, so
   // there is no Vela-side style to source from. When Vela ships a
   // custom-listbox anatomy, wire it here — not before.
-  // TODO: `tags` / `tag` / `tag__*` — Vela has no chip / tag role in
-  // the 39-role catalog. Adding one is a role-catalog change (D-011),
-  // not adapter scope.
+  // TODO: `tags` / `tag` / `tag__*` — the chip.* role triple landed
+  // in the seed catalog's second batch, so the ROLE side is now
+  // unblocked. The mapping is still deferred because <vela-select>
+  // declares no chip peer part today (no `tag`, no `tags-container`).
+  // When a Vela chip anatomy lands — either on vela-select's
+  // multi-select variant, or as a distinct <vela-chip> primitive —
+  // the wire-up is a one-line addition per chip sub-part.
   // TODO: `expand-icon` — Vela's <vela-select> has no separate icon
   // part (the native <select> paints its own arrow); deferred.
   // TODO: `clear-button` — same reasoning as sl-input's clear-button;
@@ -210,6 +230,7 @@ export const SHOELACE_MAP: Record<string, PartMap> = {
       root: "combobox",
       field: "display-input",
       label: "form-control-label",
+      description: "form-control-help-text",
     },
   },
 
@@ -240,7 +261,14 @@ export const SHOELACE_MAP: Record<string, PartMap> = {
   // would double-emit surface styling under the box rule. Left to
   // Shoelace's default (transparent flex container).
   // TODO: `indeterminate-icon` — Vela's checkbox doesn't ship an
-  // indeterminate visual state today; nothing to source from.
+  // indeterminate visual state today; nothing to source from. A
+  // candidate `state.indeterminate` role was considered for the
+  // second-batch role additions (docs/styling-ir/roles.md) and
+  // descoped: it needed a new RoleFamily variant that would collide
+  // with the state-block vocabulary (state default / hover /
+  // focus-visible / disabled), and this mapping stays doubly-blocked
+  // (missing role + missing Vela part) until a Vela indeterminate
+  // atom lands.
   // TODO: `control--checked` and `control--indeterminate` variant
   // parts map to Vela's `selected` state; the CSS backend does not
   // yet emit variant-part rules, so deferred.

@@ -237,10 +237,35 @@ describe("remapBundleForShoelace", () => {
       expect(css).toContain("sl-input::part(input)");
     });
 
+    it("maps description → sl-input::part(form-control-help-text) with non-empty CSS", () => {
+      // Unblocked by the second-batch role addition text.help
+      // (docs/styling-ir/roles.md). Vela's <vela-input> `description`
+      // part carries text.help; Shoelace's form-control-help-text
+      // is the target ::part() the label under a control resolves to.
+      const css = emitViaAdapter(
+        "vela-input",
+        "description",
+        "color.text-help",
+      );
+      expect(css).toContain("sl-input::part(form-control-help-text)");
+      expect(css.trim().length).toBeGreaterThan(0);
+    });
+
+    it("does not map error to a distinct Shoelace part (collapsed with help)", () => {
+      // Even though text.error is a real seed role now, Shoelace
+      // renders help + error on the SAME part surface
+      // (form-control-help-text switches to the error variant when
+      // data-user-invalid is set). Mapping `error` here would emit
+      // a second rule against the same selector, so the entry stays
+      // omitted intentionally; the error tone reaches through the
+      // alias block's --sl-color-danger-* redirect.
+      expect(SHOELACE_MAP["vela-input"]?.parts).not.toHaveProperty("error");
+    });
+
     it("does not synthesise a clear-button rule (deferred pending role)", () => {
       // The mapping table intentionally does not carry a Vela peer
       // for Shoelace's clear-button — inventing one would require a
-      // new role in the 39-role catalog. Guard against a future
+      // new role in the 44-role catalog. Guard against a future
       // regression that would silently wire an unrelated part.
       expect(SHOELACE_MAP["vela-input"]?.parts).not.toHaveProperty(
         "clear-button",
@@ -261,12 +286,28 @@ describe("remapBundleForShoelace", () => {
       expect(css.trim().length).toBeGreaterThan(0);
     });
 
+    it("maps description → sl-select::part(form-control-help-text) via text.help", () => {
+      // Parallels the sl-input description mapping, unblocked by the
+      // same second-batch role addition (text.help).
+      const css = emitViaAdapter(
+        "vela-select",
+        "description",
+        "color.text-help",
+      );
+      expect(css).toContain("sl-select::part(form-control-help-text)");
+      expect(css.trim().length).toBeGreaterThan(0);
+    });
+
     it("does not emit rules for listbox / tags (both intentionally deferred)", () => {
       // vela-select has no listbox or tags Vela peer; the mapping
-      // must not accidentally target either Shoelace part.
+      // must not accidentally target either Shoelace part. Note:
+      // the chip.* role triple landed in the seed catalog's
+      // second batch, but the tags mapping is still deferred because
+      // <vela-select> declares no chip peer part today.
       const partValues = Object.values(SHOELACE_MAP["vela-select"]!.parts);
       expect(partValues).not.toContain("listbox");
       expect(partValues).not.toContain("tags");
+      expect(partValues).not.toContain("tag");
     });
   });
 
