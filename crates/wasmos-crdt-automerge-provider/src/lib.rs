@@ -50,11 +50,13 @@ use wasmos_crdt_provider::{
 use wasmos_crdt_types::{CrdtError, DocConfig, FramedDelta, Path};
 
 mod containers;
+mod events;
 mod value;
 
 use containers::{
     AutomergeArrayAdapter, AutomergeCounterAdapter, AutomergeMapAdapter, AutomergeTextAdapter,
 };
+use events::PendingBuffer;
 
 /// Stable provider id. Stamped into every framed delta / snapshot;
 /// changing it in place is a wire-breaking release.
@@ -157,6 +159,7 @@ impl CrdtProvider for AutomergeProvider {
             document_id: config.document_id,
             peer_id_bytes,
             open_registry: Arc::clone(&self.open_docs),
+            pending: events::new_pending(),
         }))
     }
 }
@@ -194,6 +197,12 @@ pub struct AutomergeDocument {
     document_id: String,
     peer_id_bytes: Vec<u8>,
     open_registry: Arc<Mutex<HashSet<String>>>,
+    /// Shared buffer that [`events::harvest`] pushes translated
+    /// change events into and [`Self::take_pending_changes`] drains.
+    /// See [`events`] for the observation shape used
+    /// (`AutoCommit::diff_incremental`, harvested opportunistically
+    /// on `take_pending_changes` and `apply_delta`).
+    pending: PendingBuffer,
 }
 
 impl Drop for AutomergeDocument {
@@ -264,10 +273,15 @@ impl CrdtDocument for AutomergeDocument {
         // `load_incremental` accepts both full snapshots (from
         // `save`) and incremental updates (from `save_after` /
         // `save_incremental`) — one code path covers both wire
-        // shapes.
+        // shapes. `AutoCommit::load_incremental` writes into the
+        // doc's internal `PatchLog`, which the harvest step below
+        // drains into our shared `pending` buffer so a subsequent
+        // `take_pending_changes` sees the remote-origin events.
         g.load_incremental(framed.payload)
             .map(|_op_count| ())
-            .map_err(|e| CrdtError::InvalidDelta(format!("automerge load_incremental: {e}")))
+            .map_err(|e| CrdtError::InvalidDelta(format!("automerge load_incremental: {e}")))?;
+        events::harvest(&mut g, &self.pending);
+        Ok(())
     }
 
     fn export_state(&self) -> Vec<u8> {
@@ -310,16 +324,29 @@ impl CrdtDocument for AutomergeDocument {
     }
 
     fn take_pending_changes(&mut self) -> Vec<ChangeEvent> {
-        // v0.1 stub, matching Loro / yrs. Translating Automerge's
-        // `PatchLog` / `diff_incremental()` output into portable
-        // `ChangeEvent`s lands in the same follow-up that handles
-        // the Loro / yrs backends.
-        Vec::new()
+        // Harvest first so any patches recorded by local mutations
+        // through the container adapters — those don't drain the
+        // internal PatchLog themselves — surface in this drain. Then
+        // hand the accumulated buffer back and reset it.
+        //
+        // A poisoned doc mutex is treated as "no new events to
+        // harvest this round" (same posture as `apply_delta`'s guard
+        // handling). A poisoned pending mutex on the drain step
+        // yields an empty vec — a subsequent call recovers naturally
+        // once fresh events arrive.
+        if let Ok(mut g) = self.doc.lock() {
+            events::harvest(&mut g, &self.pending);
+        }
+        self.pending
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default()
     }
 
     fn open_map(&mut self, at: Path) -> Result<Box<dyn CrdtMap + '_>, CrdtError> {
         Ok(Box::new(AutomergeMapAdapter::open(
             Arc::clone(&self.doc),
+            Arc::clone(&self.pending),
             at,
         )?))
     }
@@ -327,6 +354,7 @@ impl CrdtDocument for AutomergeDocument {
     fn open_array(&mut self, at: Path) -> Result<Box<dyn CrdtArray + '_>, CrdtError> {
         Ok(Box::new(AutomergeArrayAdapter::open(
             Arc::clone(&self.doc),
+            Arc::clone(&self.pending),
             at,
         )?))
     }
@@ -334,6 +362,7 @@ impl CrdtDocument for AutomergeDocument {
     fn open_text(&mut self, at: Path) -> Result<Box<dyn CrdtText + '_>, CrdtError> {
         Ok(Box::new(AutomergeTextAdapter::open(
             Arc::clone(&self.doc),
+            Arc::clone(&self.pending),
             at,
         )?))
     }
@@ -341,6 +370,7 @@ impl CrdtDocument for AutomergeDocument {
     fn open_counter(&mut self, at: Path) -> Result<Box<dyn CrdtCounter + '_>, CrdtError> {
         Ok(Box::new(AutomergeCounterAdapter::open(
             Arc::clone(&self.doc),
+            Arc::clone(&self.pending),
             at,
         )?))
     }
