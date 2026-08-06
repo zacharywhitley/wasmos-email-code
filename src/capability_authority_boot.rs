@@ -59,6 +59,7 @@
 
 use std::sync::Arc;
 
+use wasmos_audit::AuditSink;
 use wasmos_capability_authority::{
     CapabilityAuthority, GenesisPolicy, Grant, GrantStore, SqliteGrantStore,
 };
@@ -218,13 +219,47 @@ pub fn open_authority_with_metrics(
     genesis: GenesisPolicy,
     metrics: Option<(Arc<dyn wasmos_metrics::DenialCounter>, String)>,
 ) -> Result<Arc<CapabilityAuthority>, InitError> {
+    open_authority_with_metrics_and_audit(genesis, metrics, None)
+}
+
+/// Same as [`open_authority_with_metrics`] but also threads a
+/// per-consumer [`Arc<dyn AuditSink>`] into the authority via
+/// [`CapabilityAuthority::open_with_audit`], silencing the
+/// construction-time `default_null_audit_sink` WARN when a real
+/// backend is available.
+///
+/// `audit = None` falls back to the `default_null_audit_sink` path
+/// [`CapabilityAuthority::open`] uses — mirrors the "one config in,
+/// one boot arm" discipline the sibling `metrics` argument uses so a
+/// caller with neither in hand passes `None` twice.
+///
+/// Runtime bootstrap calls this with `audit =
+/// Some(scoped_audit_sink(&audit_wiring, CAPABILITY_AUTHORITY_COMPONENT_ID))`
+/// once [`crate::audit_boot::build_audit_wiring`] has resolved the
+/// process-wide backend; recovery-mode boot uses `None` because a
+/// Failed system's configuration is not trusted for the audit path
+/// either.
+///
+/// # Errors
+///
+/// Same shape as [`open_authority_with_metrics`] — wraps store-open
+/// and [`CapabilityAuthority::open`] / `open_with_audit` failures.
+pub fn open_authority_with_metrics_and_audit(
+    genesis: GenesisPolicy,
+    metrics: Option<(Arc<dyn wasmos_metrics::DenialCounter>, String)>,
+    audit: Option<Arc<dyn AuditSink>>,
+) -> Result<Arc<CapabilityAuthority>, InitError> {
     let store: Arc<dyn GrantStore> =
         Arc::new(SqliteGrantStore::open_in_memory().map_err(|e| {
             InitError::ServiceInitializationFailed(format!(
                 "capability-authority store: {e}"
             ))
         })?);
-    let mut authority = CapabilityAuthority::open(store, genesis).map_err(|e| {
+    let mut authority = match audit {
+        Some(sink) => CapabilityAuthority::open_with_audit(store, genesis, sink),
+        None => CapabilityAuthority::open(store, genesis),
+    }
+    .map_err(|e| {
         InitError::ServiceInitializationFailed(format!(
             "capability-authority open: {e}"
         ))

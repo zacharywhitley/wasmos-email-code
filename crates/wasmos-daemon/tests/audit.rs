@@ -38,11 +38,22 @@ use wasmos_sql_types::Value;
 /// auditor backed by [`InMemoryBackend`]. Returns both the state and
 /// a handle to the backend so a test can enumerate the sealed
 /// entries.
+///
+/// **ENV_LOCK is grabbed for the whole `bootstrap::init()` call** —
+/// G4a reorders bootstrap so `build_audit_wiring` runs early and reads
+/// `WASMOS_AUDIT_STORAGE_PATH`. If a sibling test in this file is
+/// mid-set on that env var (`null_sink_warning_...` or
+/// `resolve_audit_path_precedence_...`), bootstrap here would see the
+/// mid-test value and either open a stale tempdir path or hit
+/// `table secure_log already exists` on the sibling test's fresh DB.
+/// Serialize instead.
 async fn fresh_state_with_capturing_auditor(
 ) -> (AppState, Arc<InMemoryBackend>) {
+    let _env_guard = ENV_LOCK.lock().expect("ENV_LOCK poisoned");
     let system = bootstrap::init()
         .await
         .expect("wasmos-runtime bootstrap must succeed in test env");
+    drop(_env_guard);
     let backend = Arc::new(InMemoryBackend::new());
     let sink = SecureLogSink::new(
         Arc::clone(&backend) as Arc<dyn SecureLogBackend>,
@@ -262,18 +273,17 @@ fn resolve_audit_path_precedence_env_over_cli() {
 /// [`AUDIT_PATH_ENV_VAR`](wasmos_daemon::audit::AUDIT_PATH_ENV_VAR)
 /// quiets the runtime's `no [audit].storage_path configured` WARN.
 ///
-/// The three other NullAuditSink WARNs the daemon boot emits
-/// (capability-authority, component-manager, SqlService central-
-/// check) come from constructor paths that do NOT currently accept
-/// an `AuditSink` parameter — quieting them requires a runtime-side
-/// bootstrap plumb-through
-/// (`open_authority_with_metrics_and_audit` /
-/// `build_component_manager_with_metrics_and_audit` / moving the
-/// SqlService WARN out of `SqlService::new`). That change lives on
-/// the runtime side per G4's "don't modify outside the daemon
-/// unless bootstrap absolutely requires a new plumb-through path"
-/// constraint; this test asserts on the WARN we DO quiet from the
-/// daemon side and documents the remaining three as follow-up.
+/// The three other NullAuditSink WARNs the daemon boot originally
+/// emitted (capability-authority, component-manager, SqlService
+/// central-check) were quieted by G4a — the runtime bootstrap now
+/// reorders `build_audit_wiring` above the authority / component-
+/// manager / SqlService constructions and threads the per-consumer
+/// scoped sink into each via `open_authority_with_metrics_and_audit`
+/// / `build_component_manager_with_metrics_and_audit` /
+/// `SqlService::with_extensions_and_audit`. This test still asserts
+/// on the audit_boot-side WARN — the one the daemon owns via its
+/// env-var precedence — and passes independently of that plumb-
+/// through work.
 ///
 /// The runtime bootstrap is heavyweight (spawns tokio tasks, opens
 /// wasmtime, materialises DuckDB); rather than driving it here

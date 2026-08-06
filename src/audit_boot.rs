@@ -78,7 +78,8 @@
 //! | Component id                          | Emitter                            |
 //! |---------------------------------------|------------------------------------|
 //! | [`CHRONOS_COMPONENT_ID`]              | `wasmos-chronos` — job lifecycle   |
-//! | [`CAPABILITY_AUTHORITY_COMPONENT_ID`] | `wasmos-capability-authority` — grant lifecycle |
+//! | [`CAPABILITY_AUTHORITY_COMPONENT_ID`] | `wasmos-capability-authority` — grant/revoke/sweep lifecycle |
+//! | [`COMPONENT_MANAGER_COMPONENT_ID`]    | `wasmos-component-manager` — load/unload lifecycle |
 //! | [`SQL_SERVICE_COMPONENT_ID`]          | `SqlService::execute_call` — central-check denials |
 //!
 //! Rationale:
@@ -172,6 +173,14 @@ pub const CHRONOS_COMPONENT_ID: &str = "wasmos.chronos";
 /// `wasmos.capabilities.*` schema prefix the authority uses (see
 /// `wasmos_capability_authority::authority::SCHEMA`).
 pub const CAPABILITY_AUTHORITY_COMPONENT_ID: &str = "wasmos.capabilities";
+
+/// Component-id ADR-0016 §Runtime-attested context reserves for
+/// component-manager audit records — `load` / `unload` lifecycle
+/// mutations. Matches the `wasmos.components.*` schema + event
+/// prefix the manager uses (see
+/// `wasmos_component_manager::provider::SCHEMA` +
+/// `wasmos.components.component.{load,remove}`).
+pub const COMPONENT_MANAGER_COMPONENT_ID: &str = "wasmos.components";
 
 /// Component-id ADR-0016 §Runtime-attested context reserves for
 /// `SqlService`'s central capability-check denials. Distinct from

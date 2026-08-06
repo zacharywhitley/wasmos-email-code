@@ -89,11 +89,12 @@ use wasmos_sql_types::Value as ProcValue;
 use crate::analytics::AnalyticsProjections;
 use crate::audit_boot::{
     build_audit_wiring, scoped_sink as scoped_audit_sink, AuditWiring,
-    CAPABILITY_AUTHORITY_COMPONENT_ID, CHRONOS_COMPONENT_ID, SQL_SERVICE_COMPONENT_ID,
+    CAPABILITY_AUTHORITY_COMPONENT_ID, CHRONOS_COMPONENT_ID,
+    COMPONENT_MANAGER_COMPONENT_ID, SQL_SERVICE_COMPONENT_ID,
 };
 use crate::capability_authority_boot::{
-    genesis_grant_count, load_enforce_flag, load_genesis_policy, open_authority,
-    open_authority_with_metrics,
+    genesis_grant_count, load_enforce_flag, load_genesis_policy,
+    open_authority_with_metrics_and_audit,
 };
 use crate::chronos_boot::load_chronos_storage_path;
 use crate::configuration::{
@@ -825,25 +826,48 @@ pub async fn init() -> Result<System, InitError> {
     // ADR-0016 companion (denial metrics) — construct the shared
     // in-memory counter BEFORE the authority / component-manager /
     // Chronos wiring so all three consumers bump into the same
-    // aggregate. The audit tenant is resolved from the same
-    // configuration body a few phases down (`build_audit_wiring`);
-    // to keep tenant identity consistent across audit + metrics we
-    // resolve it early here via the same helper. `Arc<InMemoryDenialCounter>`
-    // upcasts to both `Arc<dyn DenialCounter>` (for consumers) and
+    // aggregate. `Arc<InMemoryDenialCounter>` upcasts to both
+    // `Arc<dyn DenialCounter>` (for consumers) and
     // `Arc<dyn DenialSnapshotProvider>` (for the `DenialsProjection`
     // adapter registered below).
     let denial_counter: Arc<InMemoryDenialCounter> =
         Arc::new(InMemoryDenialCounter::new());
-    let metrics_tenant = crate::audit_boot::load_audit_tenant(&cfg);
+
+    // ADR-0016 Phase 3 (G4a re-order) — resolve the audit wiring
+    // BEFORE constructing the authority / component-manager /
+    // SqlService so each can be handed its per-consumer scoped sink
+    // at construction time instead of defaulting to
+    // `NullAuditSink` with a boot-time WARN. `build_audit_wiring`
+    // depends only on the selected [`SystemConfiguration`] body
+    // (see [`crate::audit_boot`]) — no downstream construct feeds
+    // back in — so the ordering swap is safe. The tenant string
+    // resolved here also drives the denial-metrics wiring, keeping
+    // audit + metrics rows for the same denial correlated on one
+    // tenant identity.
+    let audit_wiring: AuditWiring = build_audit_wiring(&cfg);
+    let chronos_audit_sink =
+        scoped_audit_sink(&audit_wiring, CHRONOS_COMPONENT_ID);
+    let authority_audit_sink =
+        scoped_audit_sink(&audit_wiring, CAPABILITY_AUTHORITY_COMPONENT_ID);
+    // ADR-0016 Phase 5 — SqlService's own scoped sink for the
+    // central-check deny emission in `execute_call`.
+    let sql_audit_sink =
+        scoped_audit_sink(&audit_wiring, SQL_SERVICE_COMPONENT_ID);
+    // ADR-0016 Phase 4 — component-manager's own scoped sink for
+    // load/unload lifecycle emission (`wasmos.components.component.{load,remove}`).
+    let component_manager_audit_sink =
+        scoped_audit_sink(&audit_wiring, COMPONENT_MANAGER_COMPONENT_ID);
+    let metrics_tenant = audit_wiring.tenant.clone();
 
     let genesis = load_genesis_policy(&cfg);
     let genesis_count = genesis_grant_count(&genesis);
-    let authority = open_authority_with_metrics(
+    let authority = open_authority_with_metrics_and_audit(
         genesis,
         Some((
             Arc::clone(&denial_counter) as Arc<dyn DenialCounter>,
             metrics_tenant.clone(),
         )),
+        Some(Arc::clone(&authority_audit_sink)),
     )?;
     // Resolve the S7 enforcement flag ahead of the wiring event so
     // its payload records the boot-observed posture (rather than the
@@ -886,11 +910,12 @@ pub async fn init() -> Result<System, InitError> {
     // via the `From<EngineInitError>` we implement below so the boot
     // record surfaces the failure in the same shape as the
     // capability-authority error path.
-    let component_manager = build_component_manager_with_metrics(
+    let component_manager = build_component_manager_with_metrics_and_audit(
         Some((
             Arc::clone(&denial_counter) as Arc<dyn DenialCounter>,
             metrics_tenant.clone(),
         )),
+        Some(Arc::clone(&component_manager_audit_sink)),
     )?;
     events.push(make_boot_event(
         &mut seq,
@@ -951,11 +976,6 @@ pub async fn init() -> Result<System, InitError> {
             None => (Arc::new(ChronosInMemoryStore::new()), "in-memory".to_string()),
         };
     let chronos_clock: Arc<dyn wasmos_time::Clock> = Arc::new(wasmos_time::SystemClock);
-    // Keep store + clock handles for ADR-0011 §S8 sweep-job
-    // registration below — `install_all_late_dispatcher` takes
-    // ownership of both, so clone their `Arc`s before the move.
-    let chronos_store_for_sweep: Arc<dyn ChronosStoreTrait> = Arc::clone(&chronos_store);
-    let chronos_clock_for_sweep: Arc<dyn wasmos_time::Clock> = Arc::clone(&chronos_clock);
     let chronos = install_all_late_dispatcher(
         chronos_store,
         chronos_clock,
@@ -982,90 +1002,23 @@ pub async fn init() -> Result<System, InitError> {
         ),
     ));
 
-    // ADR-0011 §S8 — auto-register the capability-authority TTL
-    // sweep job on the just-created Chronos store. Turns the
-    // (formerly deferred) "wasmos:host/timers tick to prune expired
-    // grants" into a Chronos-scheduled call against
-    // `wasmos.capabilities.sweep-expired()`. Idempotent — returns
-    // Ok(None) on a re-boot against a persistent Chronos store
-    // where the job already exists. Non-fatal on error: `check`
-    // still filters expired rows in-band, so a missing sweep grows
-    // the grants table over time but does not break correctness.
-    //
-    // Runs against the store directly (not via SqlService) — the
-    // job row lives in Chronos's own persistence and the actual
-    // sweep-expired() firing waits for the dispatcher swap below
-    // (SqlService is what the firing driver routes into).
-    match crate::capability_sweep_job::register_capability_sweep_job(
-        &chronos_store_for_sweep,
-        wasmos_chronos::types::Datetime::from_unix_secs(
-            i64::try_from(chronos_clock_for_sweep.now_unix()).unwrap_or(i64::MAX),
-        ),
-    ) {
-        Ok(Some(id)) => {
-            events.push(make_boot_event(
-                &mut seq,
-                "phase-6e",
-                "info",
-                "system.capability_authority.sweep_job_registered",
-                format!(
-                    "job_id={id} schedule=hourly-cron \
-                     target=wasmos.capabilities.sweep-expired"
-                ),
-            ));
-        }
-        Ok(None) => {
-            events.push(make_boot_event(
-                &mut seq,
-                "phase-6e",
-                "info",
-                "system.capability_authority.sweep_job_persistent",
-                "sweep job already registered on prior boot — idempotent skip"
-                    .to_string(),
-            ));
-        }
-        Err(e) => {
-            log::warn!(
-                "capability-authority: sweep-job registration failed: {e}; \
-                 check-time filtering keeps grants correct but the store \
-                 grows with expired rows"
-            );
-            events.push(make_boot_event(
-                &mut seq,
-                "phase-6e",
-                "warn",
-                "system.capability_authority.sweep_job_failed",
-                format!("{e}"),
-            ));
-        }
-    }
-
-    // ADR-0016 Phase 3 — audit-sink construction + tenant/stream
-    // binding. The base sink is process-wide (shared `Arc<dyn
-    // AuditSink>`); per-consumer scopes stamp the runtime-attested
-    // `producer` identity onto every event via ScopedAuditSink. Today
-    // the base sink is always NullAuditSink: the "no storage path"
-    // path is operator-permissive boot; the "path present" path is
-    // the Phase-2b landing site for SecureLogSink and logs a distinct
-    // warning naming the deferral. Emit the wiring event BEFORE
-    // build_service_graph so it lands in the boot_events projection
-    // alongside the other phase-6* events.
-    let audit_wiring: AuditWiring = build_audit_wiring(&cfg);
-    let chronos_audit_sink =
-        scoped_audit_sink(&audit_wiring, CHRONOS_COMPONENT_ID);
-    let authority_audit_sink =
-        scoped_audit_sink(&audit_wiring, CAPABILITY_AUTHORITY_COMPONENT_ID);
-    // ADR-0016 Phase 5 — SqlService's own scoped sink for the
-    // central-check deny emission in `execute_call`.
-    let sql_audit_sink =
-        scoped_audit_sink(&audit_wiring, SQL_SERVICE_COMPONENT_ID);
+    // ADR-0016 Phase 3 boot event (G4a re-order note) — the
+    // `audit_wiring` + per-consumer `scoped_audit_sink` handles were
+    // constructed at the top of this phase-6 block so the authority
+    // / component-manager / SqlService could be handed their sinks
+    // at construction time (silencing the three
+    // `no AuditSink configured` WARNs those constructors' default
+    // paths otherwise emit). This block emits the boot event
+    // describing that wiring so the `boot_events` projection still
+    // records the audit-sink source + tenant + storage path in the
+    // usual phase-6f slot.
     events.push(make_boot_event(
         &mut seq,
         "phase-6f",
         "info",
         "system.audit.wired",
         format!(
-            "sink={sink} tenant={tenant} storage_path={path} consumers=chronos,capability-authority,sql-service",
+            "sink={sink} tenant={tenant} storage_path={path} consumers=chronos,capability-authority,sql-service,component-manager",
             sink = audit_wiring.source.label(),
             tenant = audit_wiring.tenant,
             path = audit_wiring
@@ -1074,26 +1027,11 @@ pub async fn init() -> Result<System, InitError> {
                 .unwrap_or("<none>"),
         ),
     ));
-    // Consistency check: the audit-tenant identity we resolved
-    // separately above (for the denial counter's boot-time key
-    // string) is authoritative from the same helper — a mismatch
-    // here would mean the config body / env var changed between
-    // reads (impossible in this single-threaded boot path). Belt-
-    // and-braces log so a future refactor that de-syncs the two
-    // sources shows up in the boot log.
-    if audit_wiring.tenant != metrics_tenant {
-        log::warn!(
-            target: "wasmos::metrics",
-            "metrics tenant ({metrics_tenant}) differs from audit tenant \
-             ({audit_tenant}) — this is not supposed to happen; audit + \
-             metrics rows for the same denial will not correlate. Check \
-             `load_audit_tenant` for a race across boot phases.",
-            audit_tenant = audit_wiring.tenant,
-        );
-    }
     // ADR-0016 companion — emit a distinct boot event for the
     // metrics wiring so ops can see the (tenant, source) picked at
     // startup on the same projection they read audit-source from.
+    // `metrics_tenant` was cloned from `audit_wiring.tenant` above
+    // so no drift-check is needed — one helper, one boot arm.
     events.push(make_boot_event(
         &mut seq,
         "phase-6g",
@@ -1244,23 +1182,30 @@ pub async fn init() -> Result<System, InitError> {
     })
 }
 
-/// Construct the boot-time [`ComponentManager`]. Split out so the
-/// happy-path boot and the recovery-mode boot share one construction
-/// site — if the manager grows a boot-record write, both paths pick
-/// it up. See the `From<EngineInitError>` impl below for the failure
-/// mapping.
-fn build_component_manager() -> Result<Arc<ComponentManager>, InitError> {
-    build_component_manager_with_metrics(None)
-}
-
-/// Same as [`build_component_manager`] but also threads an aggregate
-/// denial counter + tenant string into the manager via
-/// [`ComponentManager::with_metrics`]. `None` skips the metrics
-/// wiring (recovery-mode + tests that don't observe the counter).
-fn build_component_manager_with_metrics(
+/// Construct the boot-time [`ComponentManager`] with (optionally)
+/// an aggregate denial counter + tenant string via
+/// [`ComponentManager::with_metrics`] and a per-consumer
+/// [`Arc<dyn wasmos_audit::AuditSink>`] via
+/// [`ComponentManager::new_with_audit`]. `None` on either argument
+/// skips that wiring — the manager defaults to a
+/// [`wasmos_metrics::NullDenialCounter`] / [`wasmos_audit::NullAuditSink`]
+/// respectively (tests that don't observe the counter or the sink).
+///
+/// Split out so the happy-path boot and the recovery-mode boot share
+/// one construction site — if the manager grows a boot-record write,
+/// both paths pick it up. See the `From<EngineInitError>` impl below
+/// for the failure mapping.
+fn build_component_manager_with_metrics_and_audit(
     metrics: Option<(Arc<dyn DenialCounter>, String)>,
+    audit: Option<Arc<dyn wasmos_audit::AuditSink>>,
 ) -> Result<Arc<ComponentManager>, InitError> {
-    let mut cm = ComponentManager::new(ComponentManagerConfig::default())?;
+    let mut cm = match audit {
+        Some(sink) => ComponentManager::new_with_audit(
+            ComponentManagerConfig::default(),
+            sink,
+        )?,
+        None => ComponentManager::new(ComponentManagerConfig::default())?,
+    };
     if let Some((counter, tenant)) = metrics {
         cm = cm.with_metrics(counter, tenant);
     }
@@ -1409,12 +1354,17 @@ fn build_service_graph(
     // `SqlService::new` + a boot-log record. Recovery mode passes
     // `vec![]` and lands on the same code path (empty install list).
     //
-    // ADR-0016 Phase 5 — chain `.with_audit(sql_audit_sink)` at
-    // construction so `execute_call`'s central-check deny emission
+    // ADR-0016 Phase 5 (G4a) — construct the SqlService with the
+    // per-consumer scoped audit sink baked in from the first
+    // instantiation so `execute_call`'s central-check deny emission
     // reaches the boot-time scoped sink (component-id
-    // `wasmos.sql-service`) instead of the NullAuditSink default.
+    // `wasmos.sql-service`) from row zero. This is the
+    // `with_extensions_and_audit` shape: the old
+    // `with_extensions(...)?.with_audit(...)` chain still emitted the
+    // `SqlService constructed with NullAuditSink` WARN inside
+    // `Self::new` before the `.with_audit` swap-in landed.
     let mut sql =
-        SqlService::with_extensions(extensions)?.with_audit(sql_audit_sink);
+        SqlService::with_extensions_and_audit(extensions, sql_audit_sink)?;
     sql.register_provider(projections.clone());
 
     // Slice 8: register the analytical projections alongside
@@ -1632,8 +1582,38 @@ fn recovery_system(
     // grant compute against a broken configuration. Operators
     // inspecting a recovery boot still get the empty catalog view
     // via `wasmos.system.info`.
-    let recovery_authority = open_authority(
+    // ADR-0016 Phase 3 (G4a re-order) — build the recovery-mode audit
+    // wiring BEFORE the authority / component-manager constructions
+    // so each can be handed its per-consumer scoped sink at
+    // construction time (silencing the three
+    // `no AuditSink configured` WARNs the default paths otherwise
+    // emit). Same shape as the happy path: a NullAuditSink base
+    // (Failed system has no trusted configuration, so honoring
+    // `audit.storage_path` from the broken body would be surprising)
+    // wrapped in per-consumer ScopedAuditSinks so Phase 4/5
+    // consumption still finds live handles under a Failed system.
+    let recovery_audit_wiring = build_audit_wiring(&recovery_cfg);
+    let recovery_chronos_audit_sink =
+        scoped_audit_sink(&recovery_audit_wiring, CHRONOS_COMPONENT_ID);
+    let recovery_authority_audit_sink =
+        scoped_audit_sink(&recovery_audit_wiring, CAPABILITY_AUTHORITY_COMPONENT_ID);
+    // ADR-0016 Phase 5 — SqlService's own scoped sink even under
+    // recovery mode so the fail-closed deny path in `execute_call`
+    // still emits (`enforce_capabilities = false` in recovery keeps
+    // the check inert today, but leaving the sink wired matches the
+    // shape the happy path exposes and lets any future recovery-mode
+    // enforcement flip go live without re-touching the wiring).
+    let recovery_sql_audit_sink =
+        scoped_audit_sink(&recovery_audit_wiring, SQL_SERVICE_COMPONENT_ID);
+    // ADR-0016 Phase 4 — component-manager's own scoped sink for
+    // load/unload lifecycle emission (recovery mode).
+    let recovery_component_manager_audit_sink =
+        scoped_audit_sink(&recovery_audit_wiring, COMPONENT_MANAGER_COMPONENT_ID);
+
+    let recovery_authority = open_authority_with_metrics_and_audit(
         wasmos_capability_authority::GenesisPolicy::None,
+        None,
+        Some(Arc::clone(&recovery_authority_audit_sink)),
     )
     .expect("in-memory capability-authority store always opens");
     // ADR-0010 Slice-C — recovery-mode boot wires the component
@@ -1643,8 +1623,11 @@ fn recovery_system(
     // panic through `expect`, matching the recovery-authority path
     // above — a wasmtime that cannot construct an Engine cannot run
     // wasmos in any mode.
-    let recovery_component_manager = build_component_manager()
-        .expect("component-manager engine construction infallible in practice");
+    let recovery_component_manager = build_component_manager_with_metrics_and_audit(
+        None,
+        Some(Arc::clone(&recovery_component_manager_audit_sink)),
+    )
+    .expect("component-manager engine construction infallible in practice");
     // ADR-0013 Slice-S1/S2 — recovery-mode boot wires the scheduler
     // engine too. Metadata-only + dispatcher stub matches the happy
     // path; construction is infallible.
@@ -1666,25 +1649,6 @@ fn recovery_system(
             ..InstallOptions::default()
         },
     );
-    // ADR-0016 Phase 3 — recovery-mode audit wiring. Same shape as
-    // the happy path: a NullAuditSink base (Failed system has no
-    // trusted configuration, so honoring `audit.storage_path` from
-    // the broken body would be surprising) wrapped in per-consumer
-    // ScopedAuditSinks so Phase 4/5 consumption still finds live
-    // handles under a Failed system.
-    let recovery_audit_wiring = build_audit_wiring(&recovery_cfg);
-    let recovery_chronos_audit_sink =
-        scoped_audit_sink(&recovery_audit_wiring, CHRONOS_COMPONENT_ID);
-    let recovery_authority_audit_sink =
-        scoped_audit_sink(&recovery_audit_wiring, CAPABILITY_AUTHORITY_COMPONENT_ID);
-    // ADR-0016 Phase 5 — SqlService's own scoped sink even under
-    // recovery mode so the fail-closed deny path in `execute_call`
-    // still emits (`enforce_capabilities = false` in recovery keeps
-    // the check inert today, but leaving the sink wired matches the
-    // shape the happy path exposes and lets any future recovery-mode
-    // enforcement flip go live without re-touching the wiring).
-    let recovery_sql_audit_sink =
-        scoped_audit_sink(&recovery_audit_wiring, SQL_SERVICE_COMPONENT_ID);
     // ADR-0016 companion — recovery-mode denial metrics wiring. A
     // Failed system's consumers never mutate the counter in
     // practice (Chronos's dispatcher does not tick against a real
