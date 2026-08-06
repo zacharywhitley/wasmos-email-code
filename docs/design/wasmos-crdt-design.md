@@ -466,12 +466,12 @@ provider before generalising:
     * `take-pending-changes` returns empty vec — same v0.1
       stub as automerge. A follow-up would reconstruct events
       by diffing pre-merge and post-merge state.
-    * Registry integration test **not** updated in this
-      commit — adding `crdts` to `two_provider_resolution.rs`
-      would change several existing pick outcomes (counter goes
-      from 2-provider → 3-provider ranked, set goes from
-      loro-unique → 2-provider, etc.) and is scope-creep the
-      merge would rather not handle atomically. Follow-up.
+    * Registry integration test surface updated in the follow-up
+      landing (see change-log entry "P4 registry integration"
+      below): the two-provider test file was renamed to
+      `three_provider_resolution.rs`; crdts registers with
+      `RankHint::Fallback` so it never beats Loro (Prefer) or yrs
+      (Neutral) on a rank tie and only wins the pinned path.
 
 ## 12. Open questions — resolved for 0.1
 
@@ -764,10 +764,8 @@ argues against the current call.
   convergence / idempotency for counter, add-remove / observed-
   remove / snapshot-elements convergence for set, plus the
   cross-provider mismatch and missing-grant boundary. Registry
-  integration test **not** updated — adding a third counter/set
-  provider would change several existing pick outcomes (counter
-  2-provider → 3-provider ranked, set loro-unique → 2-provider
-  ranked); that scope-creep is deferred to a follow-up.
+  integration test surface picked up in the follow-up landing
+  documented below ("P4 registry integration").
 - **2026-08-05 — yrs `CounterDelta` translation + nested-container
   observers.** Two related follow-ups on the change-event surface,
   landed together. First, `ObservedAs::Counter` variant added to
@@ -832,3 +830,35 @@ argues against the current call.
   line updated: tree diffs are no longer skipped on the Loro side;
   yrs/Automerge/rust-crdt providers do not model a tree CRDT, so
   the new variants are Loro-only in practice today.
+- **2026-08-05 — P4 registry integration.** The rust-crdt provider is
+  now wired into the registry's integration test surface and the
+  `shared_config` example alongside Loro and yrs. Rank choice:
+  `RankHint::Fallback` — matches the design §11 P4 language that
+  this provider "may never ship if no consumer materialises", keeps
+  every rank-tie outcome stable (Loro still wins the counter and set
+  requests both providers already covered), and reserves the crdts
+  document surface for callers who pin it explicitly. Test file
+  renamed `two_provider_resolution.rs` → `three_provider_resolution.rs`.
+  Two existing tests changed: `counter_request_prefers_loro_over_yrs`
+  → `counter_request_prefers_loro_over_yrs_and_crdts` with the
+  `others` list now `[yrs, crdts]`; `tree_plus_awareness_finds_nobody...`
+  extended to assert crdts appears in `considered` with `missing =
+  Tree` (first uncovered sub-cap in request order). Three new tests:
+  `set_request_prefers_loro_with_two_other_qualifying_providers`
+  (mirrors the counter shape on set), `pinning_crdts_bypasses_rank_for_counter_and_set`
+  (Fallback rank overridden by an explicit pin on a doc + counter +
+  set request), `counter_only_pick_with_crdts_pinned_uses_crdts`
+  (Fallback rank overridden by an explicit pin on a doc + counter
+  request the resolver would otherwise route to Loro). The other
+  six tests (`baseline_request_prefers_loro`,
+  `awareness_request_picks_yrs_uniquely`,
+  `tree_request_picks_loro_uniquely`,
+  `open_writes_to_the_picked_provider`,
+  `open_with_pinned_provider_bypasses_rank`,
+  `open_with_pinned_provider_missing_sub_cap_errors`) pass
+  unchanged — crdts misses at least one sub-cap in each of those
+  requests. The `[with counter]` line of the `shared_config`
+  example's narration now reads
+  `— rank Prefer, other qualifying providers: yrs, crdts`; the
+  tree + awareness failure demo continues to fire because crdts
+  covers neither.
