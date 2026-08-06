@@ -1,0 +1,88 @@
+# wasmos-daemon on Fly.io Machines — F3 of the container arc.
+#
+# Fly.io Machines are Firecracker microVMs. Each machine runs the
+# container image under a full Linux userspace with real persistent
+# volumes — the "microVM" story the container arc originally set out
+# for.
+#
+# Prereqs:
+#   1. `flyctl` CLI installed and logged in (`fly auth login`).
+#   2. Daemon ELF built locally: `just build-daemon-x86_64-linux`.
+#      (Fly's remote builder can also cross-compile, but the recipe
+#      above matches what F1/F2 use — same operator workflow.)
+#   3. App created: `fly apps create <your-app>` — then update the
+#      `app` field below with the name you chose.
+#   4. Volume created for audit state:
+#      `fly volumes create wasmos_state --size 1 --region iad`
+#      (per region — the volume is region-pinned per Fly's model).
+#
+# Deploy:
+#   fly deploy --config deploy/container/fly/fly.toml
+#
+# Inspect a running instance:
+#   fly ssh console --config deploy/container/fly/fly.toml
+#   # inside the machine — read the bootstrap admin token:
+#   cat /var/run/wasmos/wasmos-daemon.bootstrap-token
+#
+# Rolling shutdown (SIGTERM → tini → both children):
+#   fly deploy … triggers a rolling update; the entrypoint's trap +
+#   tini forwarding ensures socat and the daemon get a clean SIGTERM
+#   so the audit chain flushes.
+
+# ---- REPLACE this with your app name -------------------------------------
+app = "wasmos-daemon"
+
+primary_region = "iad"
+
+# ---- Build ---------------------------------------------------------------
+[build]
+  dockerfile = "Dockerfile"
+  # `image_context = "../../..` moves the docker build context up to
+  # the repo root so the Dockerfile can COPY
+  # `target/x86_64-unknown-linux-musl/release/wasmos-daemon`. Same
+  # trick F2 uses for the same reason.
+  ignorefile = "../../../.dockerignore"
+
+# ---- Service: expose the socat-bridged TCP port over Fly's ingress -------
+[[services]]
+  internal_port = 8080
+  protocol = "tcp"
+  # Auto-stop when idle for a while — Fly's cheapest-idle mode.
+  # Set `auto_stop_machines = "off"` for latency-critical workloads.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[services.ports]]
+    port = 443
+    handlers = ["tls", "http"]
+    force_https = true
+
+  [[services.ports]]
+    port = 80
+    handlers = ["http"]
+
+  # No health check declared here — the daemon speaks HTTP but the
+  # base image has no way to serve a `/health` distinct from `/`.
+  # Fly's default (TCP connect) is sufficient for "is the socket
+  # answering". Layer an HTTP check pointed at `/` if you want a
+  # stronger liveness signal.
+
+# ---- Persistent volume: audit chain survives machine restarts ------------
+#
+# Unlike CF Containers' ephemeral disk, Fly volumes persist across
+# machine restarts. The bootstrap admin token also persists at
+# /var/run/wasmos/wasmos-daemon.bootstrap-token — you mint it once,
+# store it in a secret vault, and reuse for the machine's lifetime.
+[mounts]
+  source = "wasmos_state"
+  destination = "/var/lib/wasmos"
+
+# ---- Machine sizing ------------------------------------------------------
+#
+# Defaults are the smallest paid tier — override for real workloads.
+# Idle daemon: ~50 MiB RSS. One loaded component: ~80-150 MiB.
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1
