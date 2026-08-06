@@ -31,6 +31,7 @@ const FORM_WORKSPACE_DIR = resolve(HERE, "..", "..", "examples", "form-workspace
 const CANCEL_TEST_DIR = resolve(HERE, "..", "..", "examples", "cancel-test");
 const FORM_RECOVERY_B_DIR = resolve(HERE, "..", "..", "examples", "form-recovery-b");
 const JSPI_SW_PROBE_DIR = resolve(HERE, "..", "..", "examples", "jspi-sw-probe");
+const SHOELACE_PARITY_DIR = resolve(HERE, "..", "..", "examples", "shoelace-parity");
 
 export default defineConfig({
     testDir: HERE,
@@ -202,6 +203,21 @@ export default defineConfig({
             // Used by tests/browser/jspi-in-shared-worker.spec.ts.
             command: `pnpm --dir ${JSPI_SW_PROBE_DIR} start`,
             url: "http://127.0.0.1:5195",
+            reuseExistingServer: !process.env["CI"],
+            timeout: 120_000,
+            stdout: "pipe",
+            stderr: "pipe",
+        },
+        {
+            // Phase 2 Styling IR — @vela/shoelace adapter parity.
+            // Renders a vela-button next to an sl-button under the
+            // active Vela theme; the spec verifies both surfaces
+            // resolve the same --vela-* custom properties and land
+            // on the same computed colours. (Task brief called for
+            // 5195; that was already occupied by jspi-sw-probe, so
+            // this example took the next free port.)
+            command: `pnpm --dir ${SHOELACE_PARITY_DIR} start`,
+            url: "http://127.0.0.1:5196",
             reuseExistingServer: !process.env["CI"],
             timeout: 120_000,
             stdout: "pipe",
