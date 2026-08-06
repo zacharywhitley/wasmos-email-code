@@ -1,0 +1,62 @@
+[package]
+name = "wasmos-platform-fly"
+version = "0.1.0"
+edition = "2021"
+description = "Platform crate exposing Fly.io Machines-native runtime facilities (persistent volumes as identity-tagged mount points, plus the Machines API for spawning / stopping peer machines) as `wasmos-security` / `wasmos-capability` catalogue rows. Companion to the Fly container adapter under `deploy/container/fly/`: the wasmos-daemon runs INSIDE a Fly Machine (Firecracker microVM) as a native Rust process with direct filesystem access to any mounted volumes AND HTTP access to the internal `_api.internal` Machines API. Deliberately narrow dep graph — reqwest + serde_json + the shared wasmos-capability / wasmos-security types."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Phase 4 types (Provider / ProviderId / ProviderProvenance /
+# ProviderTrust / TrustProperty) — the entire integration surface for
+# every wasmos-security-shaped catalogue row.
+wasmos-capability = { path = "../wasmos-capability" }
+# Phase 7 catalogue — reuses the `caps::*` vocabulary shape (dotted
+# `<namespace>.<facet>` string ids) so the emitted rows land alongside
+# the sibling `crypto.*` / `http-server` rows without a namespace
+# collision. This crate contributes a `storage.local-volume` +
+# `runtime.peer-machine` slice to that vocabulary — see the `caps`
+# module for the exact strings.
+wasmos-security = { path = "../wasmos-security" }
+# HTTP transport for the Machines API — every operation on
+# `FlyMachinesClient` is one HTTP round-trip against
+# `http://_api.internal:4280`. reqwest is the workspace-root's chosen
+# outbound HTTP client (rustls-tls, no OpenSSL), matching the sibling
+# wasmos-platform-cloudflare pins exactly so the workspace lockfile
+# stays single-versioned. Async lane only; the `blocking` feature is
+# off because every wasmos-daemon call site is inside a tokio runtime.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json"] }
+# The Machines API responds with JSON — machine objects, action-ok
+# envelopes. serde + serde_json parse them; both are already resolved
+# in the workspace via wasmos-runtime.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Structured URL construction (`{api_base}/v1/apps/{app}/machines/{id}`)
+# with proper URL-encoding of the machine-id segment. Already a
+# transitive dep of reqwest; the direct dep here just makes the use
+# explicit.
+url = "2"
+thiserror = "2"
+
+[dev-dependencies]
+# Async runtime for the tests — the wire helpers this crate produces
+# are all `async fn`, so the test harness needs a tokio.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+# Minimal in-test HTTP server for the request/response cycle asserts.
+# Same pattern the sibling wasmos-platform-cloudflare crate uses
+# (`crates/wasmos-platform-cloudflare/src/testutil.rs`) — kept offline
+# and deterministic, no wiremock. Pinned identically to the sibling
+# pin so the workspace-wide hyper version stays single.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Same allow-set the sibling wasmos-* crates carry; keeps the family
+# consistent and stops pedantic from flagging brand nouns / by-design
+# module names.
+module_name_repetitions = "allow"
+doc_markdown = "allow"

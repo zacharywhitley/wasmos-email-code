@@ -5903,6 +5903,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-platform-cloudflare"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "url",
+ "wasmos-capability",
+ "wasmos-security",
+]
+
+[[package]]
+name = "wasmos-platform-fly"
+version = "0.1.0"
+dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "url",
+ "wasmos-capability",
+ "wasmos-security",
+]
+
+[[package]]
 name = "wasmos-platform-nanos"
 version = "0.1.0"
 dependencies = [
