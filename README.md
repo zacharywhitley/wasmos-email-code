@@ -80,6 +80,7 @@ wasmos-crdt/
 │   ├── wasmos-crdt-automerge-provider/     # Automerge backend  (doc + map + array + text + counter)
 │   ├── wasmos-crdt-crdts-provider/         # rust-crdt primitives (doc + counter + set)
 │   ├── wasmos-crdt-host/                   # wasmtime host bindings — wires CrdtRegistry into a Linker<HostCrdt>
+│   ├── wasmos-crdt-guest-example/          # target: wasm32-wasip1; built via cargo-component; drives the host-side guest_integration test
 │   └── wasmos-crdt-bench/                  # criterion benchmarks across every backend
 └── docs/
     └── design/
@@ -99,13 +100,23 @@ a `HostCrdt`, call `add_to_linker` once against a
 array-ops + text-ops + counter-ops + set-ops` call dispatches to
 the registered provider.
 
+A live-guest proof lives at
+`crates/wasmos-crdt-host/tests/guest_integration.rs` — a compiled
+`.wasm` component (built from `crates/wasmos-crdt-guest-example`)
+imports `wasmos:crdt/*`, gets wired through the host bindings, and
+round-trips a real Loro-backed document. Feature-gated behind
+`--features guest` because it needs `cargo-component` plus a
+`wasm32-wasip1` (or `wasm32-wasip2`) target — see
+[CONTRIBUTING.md](CONTRIBUTING.md) for the toolchain setup and
+`make guest-test` shortcut.
+
 ## Development
 
 The workspace is standard cargo — `cargo test --workspace` runs all
-217 tests, `cargo fmt --all --check` enforces the format, `cargo
+221 tests, `cargo fmt --all --check` enforces the format, `cargo
 clippy --workspace --all-targets -- -D warnings` matches the CI
 gate. `Makefile` wraps the common combinations (`make test`,
-`make lint`, `make fmt`, `make example`).
+`make lint`, `make fmt`, `make example`, `make guest-test`).
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) for coding conventions,
 the local CI story, commit format, and the pointer to

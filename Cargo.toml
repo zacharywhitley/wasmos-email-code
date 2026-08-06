@@ -11,6 +11,17 @@ members = [
     "crates/wasmos-crdt-host",
     "crates/wasmos-crdt-bench",
 ]
+exclude = [
+    # `wasmos-crdt-guest-example` builds ONLY for wasm32-wasip1/wasip2
+    # under cargo-component. It pulls in `wit-bindgen-rt` which does
+    # not compile against the host toolchain, and it exists solely to
+    # produce a `.wasm` for the host crate's `guest_integration.rs`
+    # test. Excluded here so `cargo build --workspace` / `cargo test
+    # --workspace` on a plain host toolchain do not try to compile
+    # it. The nested `[workspace]` stub in its own Cargo.toml
+    # completes the isolation.
+    "crates/wasmos-crdt-guest-example",
+]
 
 [workspace.package]
 version = "0.1.0"

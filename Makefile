@@ -3,7 +3,7 @@
 # The .PHONY set makes every target rebuild every time — none of them
 # produce tracked output files, they only wrap `cargo` / `act`.
 
-.PHONY: help ci ci-fmt ci-wit ci-test test lint fmt fmt-check example clean
+.PHONY: help ci ci-fmt ci-wit ci-test test lint fmt fmt-check example guest-test clean
 
 help: ## Show this help
 	@awk 'BEGIN{FS=":.*##"; printf "Targets:\n"} /^[a-zA-Z_-]+:.*##/ { printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -37,6 +37,19 @@ fmt-check: ## Check formatting (matches the CI gate)
 
 example: ## Run the shared-config worked example
 	cargo run --example shared_config -p wasmos-crdt-registry
+
+# --- Guest-component integration test --------------------------------
+#
+# Feature-gated because it needs cargo-component + a wasm32-wasip1
+# (or wasm32-wasip2) rustup target — see CONTRIBUTING.md's "Guest-
+# component integration test" section. Deliberately NOT wired into
+# `make test`: absence of the toolchain is not a regression, so the
+# default developer flow keeps running whether the target is
+# installed or not. The test itself skips cleanly with a diagnostic
+# when either dependency is missing.
+
+guest-test: ## Run the guest-component integration test (needs cargo-component + wasm32-wasip1)
+	cargo test -p wasmos-crdt-host --features guest --test guest_integration
 
 # --- Cleanup ---------------------------------------------------------
 

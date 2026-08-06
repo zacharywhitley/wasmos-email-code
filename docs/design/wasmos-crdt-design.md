@@ -1200,3 +1200,51 @@ argues against the current call.
   `wit-bindgen` guest crate and a `wasm32-wasip2` toolchain, out of
   scope for 0.1. Non-scope: JS/WAMR bindings, guest-side
   wit-bindgen scaffold, `wasmos_capability::Provider` bridge.
+- **2026-08-06 — Guest-component integration test landed.** Closes
+  the deferred host-bindings follow-up. New crate
+  `wasmos-crdt-guest-example` (kept outside the workspace via
+  `workspace.exclude` plus a nested `[workspace]` stub in its own
+  manifest, because its `wit-bindgen-rt` dependency does not
+  compile on the host toolchain) exports a single
+  `run(document-id: string) -> string` from an `example:crdt-guest`
+  package that imports `wasmos:crdt/doc + map-ops + array-ops +
+  text-ops + counter-ops + set-ops` — the same six sub-interfaces
+  the host-side `crdt-consumer` binding covers. The guest opens a
+  document under the caller-supplied id (provider pinned to
+  `"loro"`), opens a `["config"]` map and a `["stats"]` counter,
+  writes `log_level=info` + `count=42` + `+7`/`-2`, reads them
+  back, and returns a compact JSON-shaped summary. Built with
+  `cargo-component` 0.21.1 (wraps `wit-bindgen` + `wasm-tools
+  component new`) — cargo-component's `[package.metadata.component
+  .target.dependencies]` block points at the repo-root `wit/`
+  directly so the wasmos:crdt WIT is not duplicated in the guest's
+  own `wit/deps/`. The compiled artefact lands at
+  `crates/wasmos-crdt-guest-example/target/wasm32-wasip1/release/
+  wasmos_crdt_guest_example.wasm` and carries wasi:cli / wasi:io
+  imports from the wasip1 → component adapter alongside the
+  wasmos:crdt imports the guest actually uses. New feature
+  `guest` on `wasmos-crdt-host` gates the integration test
+  (`tests/guest_integration.rs`); it pulls in `wasmtime-wasi = 47`
+  as an optional dep so the WASI imports can be satisfied by
+  `wasmtime_wasi::p2::add_to_linker_sync` alongside the CRDT
+  bindings. The test uses a bespoke `TestState { host: HostCrdt,
+  wasi_ctx: WasiCtx, wasi_table: ResourceTable }` and wires the
+  host bindings via the underlying
+  `bindings::CrdtConsumer::add_to_linker::<TestState, HostCrdtData>
+  (linker, |s| &mut s.host)` — the top-level `add_to_linker`
+  wrapper hardcodes `T = HostCrdt` and cannot host WASI alongside.
+  On first run the test shells out to `cargo component build
+  --release`; if `cargo-component` or a `wasm32-wasip1` target is
+  missing the test emits a "install these to run this" diagnostic
+  and passes rather than failing. Two tests: the round-trip
+  assertion on every field in the summary, plus a deterministic-
+  across-instances check that instantiates the guest twice with
+  different document ids and confirms both paths return the same
+  counter/map/log_level values. `make guest-test` runs the pair.
+  Deliberately NOT wired into CI (`.github/workflows/ci.yml`
+  unchanged): the wasm toolchain would triple the CI base image
+  size and the surface the test locks is stable ABI shape, not
+  something that regresses without a corresponding source change
+  visible in the workspace-level `host_wiring.rs` suite. README
+  `Host embedder` section + `CONTRIBUTING.md` "Guest-component
+  integration test" section document the local-run recipe.
