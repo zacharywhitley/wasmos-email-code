@@ -972,3 +972,23 @@ argues against the current call.
   `idempotent_apply_delta_stays_quiet_on_second_apply`,
   `second_drain_returns_empty`). §11 P4 stub caveat rewritten;
   §12.1 status line now names all four delivering providers.
+- **2026-08-05 — Second worked example landed.** A
+  `collab_document` example
+  (`crates/wasmos-crdt-registry/examples/collab_document.rs`, runnable
+  via `cargo run --example collab_document -p wasmos-crdt-registry`)
+  exercises the sub-caps `shared_config` leaves out: Text
+  (concurrent title inserts), Counter (concurrent votes summing to
+  five), and Tree (concurrent section moves). Each phase asserts
+  cross-peer convergence and dumps one host's
+  `take_pending_changes` stream so the reader watches the
+  change-event surface flow. Tree is Loro-only, so the resolver
+  picks Loro naturally without an explicit pin — the example runs
+  through the same three-provider registry `shared_config` builds.
+  Observations worth noting: (a) the Counter stream reads the
+  local-per-op / imported-batched split cleanly — three self +1
+  events plus one lump-sum +2 on host A, mirrored the other way on
+  host B; (b) the Tree stream after two divergent moves surfaces
+  ten events on the receiver (a delete-then-recreate reconciliation
+  pass plus the moves themselves), which is Loro's honest tree-diff
+  shape, not a wasmos-crdt translation gap. README updated to list
+  both examples under a shared "Try it" heading.
