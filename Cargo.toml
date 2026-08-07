@@ -4,18 +4,7 @@ members = [
     "crates/*",
     # "examples/*" — added in §13 step 7 when examples/counter lands.
 ]
-# Worktree-only exclude list — mirrors the D-017 Phase-1 pattern (see
-# PLAN §14.4.D). The `.claude/worktrees/wasm-continuity` symlink is
-# absent in this worktree, so cargo chases it into an outer workspace
-# context and fails to inherit `blake3` for the substrate stack. The
-# coordinator drops this back to `exclude = []` on ff-merge to main.
-exclude = [
-    "crates/identity-passkeys",
-    "crates/wasmos-vela-substrate",
-    "crates/wasmos-form-workspace-component",
-    "crates/wasmos-task-list-component",
-    "crates/wasmos-settings-pane-component",
-]
+exclude = []
 
 [workspace.package]
 version = "0.1.0"
