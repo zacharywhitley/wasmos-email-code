@@ -58,6 +58,11 @@ async function main() {
             `expected host implementation, got ${impl?.kind ?? "undefined"}`,
         );
     }
+    if (impl.execution !== "trusted-realm") {
+        throw new Error(
+            `expected trusted-realm execution, got ${impl.execution}`,
+        );
+    }
     const buffer = impl.module.ringBuffer;
 
     // eslint-disable-next-line no-console

@@ -1,0 +1,10 @@
+{
+  "name": "js-host-log-worker",
+  "world": "wasmos:log/log-implementer@0.1.0",
+  "entrypoint": "./extension.mjs",
+  "target": "browser-js",
+  "isolation": "worker",
+  "capabilities": {
+    "required": ["wasmos:log/log@0.1.0"]
+  }
+}
