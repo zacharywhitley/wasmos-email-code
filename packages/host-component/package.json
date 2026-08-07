@@ -1,0 +1,53 @@
+{
+  "name": "@wasmos/host-component",
+  "version": "0.1.0",
+  "private": true,
+  "description": "D-019 Phase-1 JavaScript host-component runtime. Ships parseManifest() for the wasmos-extension.json schema, createHostAdapter() for WIT-shape validation over a plain ES module, loadHostComponent() for manifest-driven dynamic-import wiring, and HostComponentRegistry for polymorphic ComponentImplementation lookup (Wasm | Host | Remote). Trusted-realm isolation only in Phase-1; worker (Phase-2) and portable-wasm (Phase-3) modes throw UnsupportedIsolationError at load time.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./manifest": {
+      "types": "./dist/manifest.d.ts",
+      "default": "./dist/manifest.js"
+    },
+    "./adapter": {
+      "types": "./dist/adapter.d.ts",
+      "default": "./dist/adapter.js"
+    },
+    "./loader": {
+      "types": "./dist/loader.d.ts",
+      "default": "./dist/loader.js"
+    },
+    "./registry": {
+      "types": "./dist/registry.d.ts",
+      "default": "./dist/registry.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "peerDependencies": {
+    "@wasmos/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@wasmos/protocol": "workspace:*",
+    "happy-dom": "^20.11.1",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.10"
+  }
+}
