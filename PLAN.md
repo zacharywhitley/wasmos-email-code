@@ -701,6 +701,99 @@ paying for `effect` + `compute`. Consumer surface remains a single
 dependency declaration per D-014's constraints (HTML remains primary,
 cost scales with feature, reactive boundaries explicit).
 
+**A. Progressive reactivity — `@vela/reactive` full triad shipped
+(2026-08-06).** The `@vela/reactive` package landed with the full
+`derive` + `effect` + `compute` triad plus the declarative
+`data-derive` / `data-effect` / `data-compute` bootstrap, all under
+the D-014 constraints. Pieces:
+
+- `packages/reactive/` — TypeScript package, zero runtime deps. Six
+  source modules (`graph.ts`, `scheduler.ts`, `dom-cell.ts`,
+  `deps.ts`, `derive.ts`, `effect.ts`, `compute.ts`, `bootstrap.ts`,
+  `auto-boot.ts`) plus subpath exports for each primitive so
+  tree-shaking keeps single-primitive imports lean.
+
+- **Bundle sizes** (measured 2026-08-06 via esbuild `--minify
+  --format=esm --platform=browser --target=es2022` → `gzip -9`,
+  captured by the `src/bundle-size.test.ts` guardrail): full triad
+  = **1 689 B gzip** (4 143 B minified raw); `derive` alone = 1 446 B
+  gzip; `effect` alone = 1 280 B gzip; `compute` alone = 1 391 B
+  gzip. All comfortably under the 25 KB / 10 KB budgets from D-014
+  — the "cost scales with the feature" constraint holds at
+  ~2 KB-per-primitive load, well below any noise-floor consideration
+  for a single vendor asset. Tree-shaking verified by pointing an
+  esbuild bundle at the built subpath entries (`dist/derive.js` etc.)
+  rather than the barrel; the resulting bundles omit the peer
+  primitives entirely, which is what makes the single-primitive
+  measurements smaller than the triad.
+
+- **Test coverage.** 42 vitest tests, 6 files:
+  `derive.test.ts` (10), `effect.test.ts` (7), `compute.test.ts` (8),
+  `graph.test.ts` (4 — cycle detection + cross-primitive propagation),
+  `bootstrap.test.ts` (11 — DSL grammar + scanner), `bundle-size.test.ts`
+  (2 — the guardrail asserting the sizes above). Runs under `happy-dom`.
+
+- **Example.** `examples/reactive-counter/` — Vite-only, no backend,
+  no wasm. Three number inputs feed all three primitives on one
+  static page: `derive` writes `a+b` into `#sum`; `compute` exposes
+  `(a+b)²` as a reactive cell; `effect` logs the input tuple; the
+  compute cell's `.subscribe(fn)` streams into a running log so the
+  memoization behavior (typing the same value produces no new line)
+  is visible.
+
+- **Playwright placeholder.** `tests/browser/reactive-counter.spec.ts`
+  ships as `test.skip` + a note describing the follow-up spec (webServer
+  entry in `playwright.config.ts` + the golden-path assertions). Kept
+  as a placeholder so the follow-up PR can flesh it out without
+  restructuring the browser test rig.
+
+Design calls resolved during landing:
+
+- **Cycle detection strategy.** DFS through transitive deps at
+  registration time. Throws on either (a) the new node appearing in
+  the transitive chain (impossible via ordinary API but a safety net
+  for hand-built graphs / future mutable-deps extensions) or (b) any
+  existing cell in the chain having a self-referential dep loop. The
+  DFS tracks the current path in a `Set<GraphNode>` and throws if a
+  node appears twice on one path. Registered nodes stay stable
+  post-registration (deps are readonly), so this single-shot check
+  is sufficient — there is no runtime infinite-loop guard on the
+  flush path.
+
+- **`data-derive="..."` DSL grammar.** `TARGET from DEP,DEP,... [as FN]`
+  — a single line, whitespace-flexible, `as` case-insensitive. `TARGET`
+  and each `DEP` are CSS selectors. `FN` is looked up on the global
+  registries (`window.vela.derivers` / `.effects` / `.computers`).
+  Omitting `as FN` on `data-derive` uses a default deriver that
+  concatenates the collected values with a space — enough to show the
+  wiring is live for demos; real math goes through the JS API.
+  `data-effect` and `data-compute` REQUIRE `as FN` because there's no
+  meaningful default action.
+
+- **Scheduler abstraction.** Shipped as a small module
+  (`src/scheduler.ts`) rather than inlined rAF calls, for one reason:
+  the vitest suite installs a synchronous flush shim so assertions
+  don't have to `await` paint frames. Production consumers get the
+  rAF-based scheduler by default; `flushSync()` is exported as an
+  escape hatch (used by `installReactiveOnBoot` so first paint
+  already reflects the declarative wiring).
+
+- **Auto-boot as a separate subpath.** `@vela/reactive/auto-boot`
+  is the ONLY side-effectful entry (marked in `package.json`
+  `sideEffects`); every other subpath is pure so tree-shaking works.
+  A page loading the pre-built `vela-reactive.js` bundle gets the
+  DSL scanner on `DOMContentLoaded`; a page importing from `.` or
+  `./derive` etc. gets only the primitives.
+
+- **Auth ↔ reactive bridge deferred.** `@wasmos/auth`'s `subscribe()`
+  already registers change listeners against its own state store
+  (per D-015); wrapping that in a reactive cell is a small helper the
+  README documents but doesn't ship as first-party code. Belongs in
+  whichever framework adapter needs it (React `useSyncExternalStore`,
+  Vue `ref`, etc.) rather than in the primitive runtime — progressive
+  reactivity is infrastructure the auth accessors CAN consume, not the
+  other way around.
+
 **B. Auth Phase-1 — four providers ship together.**
 
 Per D-015. Landing scope:
