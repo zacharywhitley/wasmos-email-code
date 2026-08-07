@@ -6,12 +6,17 @@
   "patterns": [
     { "include": "#comment" },
     { "include": "#policy-header" },
+    { "include": "#version-keyword" },
+    { "include": "#import-statement" },
     { "include": "#effect" },
+    { "include": "#temporal-keyword" },
     { "include": "#logical-operator" },
     { "include": "#condition-keyword" },
     { "include": "#action-spec" },
     { "include": "#facet-access" },
+    { "include": "#predicate-ref" },
     { "include": "#boolean-literal" },
+    { "include": "#duration-literal" },
     { "include": "#number-literal" },
     { "include": "#string-literal" },
     { "include": "#compare-operator" },
@@ -31,6 +36,40 @@
         }
       }
     },
+    "version-keyword": {
+      "match": "\\b(version)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.control.version.wasmos-policy"
+        }
+      }
+    },
+    "import-statement": {
+      "comment": "D-017 Phase-2 import statement. Match the full three-token form (`import \"...\" as <alias>`) first so the alias is captured; fall back to the two-token form (`import \"...\"`). Both forms rely on the shared #string-literal pattern to highlight the path body — this pattern only tags the `import`/`as` keywords and the alias identifier.",
+      "patterns": [
+        {
+          "match": "\\b(import)\\b(\\s+\"[^\"\\\\\\n]*(?:\\\\.[^\"\\\\\\n]*)*\")\\s+(as)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.control.import.wasmos-policy" },
+            "2": { "name": "string.quoted.double.wasmos-policy" },
+            "3": { "name": "keyword.control.import.wasmos-policy" },
+            "4": { "name": "entity.name.namespace.alias.wasmos-policy" }
+          }
+        },
+        {
+          "match": "\\b(import)\\b",
+          "captures": {
+            "1": { "name": "keyword.control.import.wasmos-policy" }
+          }
+        },
+        {
+          "match": "\\b(as)\\b",
+          "captures": {
+            "1": { "name": "keyword.control.import.wasmos-policy" }
+          }
+        }
+      ]
+    },
     "effect": {
       "match": "\\b(allow|deny)\\b",
       "captures": {
@@ -47,6 +86,14 @@
         }
       }
     },
+    "temporal-keyword": {
+      "match": "\\b(until|while)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.control.temporal.wasmos-policy"
+        }
+      }
+    },
     "logical-operator": {
       "match": "\\b(and|or|not)\\b",
       "captures": {
@@ -56,19 +103,24 @@
       }
     },
     "action-spec": {
-      "begin": "(?:(\\*)|([A-Za-z_][A-Za-z0-9_]*))\\s*(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(\\()",
+      "begin": "(?:(\\*)|([A-Za-z_][A-Za-z0-9_]*))\\s*(\\.)\\s*(?:(\\*)|([A-Za-z_][A-Za-z0-9_]*))\\s*(\\()",
       "beginCaptures": {
         "1": { "name": "keyword.operator.wildcard.wasmos-policy" },
         "2": { "name": "entity.name.namespace.wasmos-policy" },
         "3": { "name": "punctuation.accessor.wasmos-policy" },
-        "4": { "name": "entity.name.function.wasmos-policy" },
-        "5": { "name": "punctuation.definition.parameters.begin.wasmos-policy" }
+        "4": { "name": "keyword.operator.wildcard.wasmos-policy" },
+        "5": { "name": "entity.name.function.wasmos-policy" },
+        "6": { "name": "punctuation.definition.parameters.begin.wasmos-policy" }
       },
       "end": "(\\))",
       "endCaptures": {
         "1": { "name": "punctuation.definition.parameters.end.wasmos-policy" }
       },
       "patterns": [
+        {
+          "match": "\\*",
+          "name": "keyword.operator.wildcard.wasmos-policy"
+        },
         {
           "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\b",
           "captures": {
@@ -85,10 +137,26 @@
         "3": { "name": "variable.other.member.wasmos-policy" }
       }
     },
+    "predicate-ref": {
+      "comment": "D-017 Phase-2 <alias>.<name> predicate reference. The facet-access pattern above is listed FIRST so the four known facet names (`principal|resource|action|context`) never match here — this pattern only fires when the leading identifier is a user-declared alias.",
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)\\b",
+      "captures": {
+        "1": { "name": "entity.name.namespace.alias.wasmos-policy" },
+        "2": { "name": "punctuation.accessor.wasmos-policy" },
+        "3": { "name": "entity.name.function.predicate.wasmos-policy" }
+      }
+    },
     "boolean-literal": {
       "match": "\\b(true|false)\\b",
       "captures": {
         "1": { "name": "constant.language.boolean.wasmos-policy" }
+      }
+    },
+    "duration-literal": {
+      "comment": "D-017 Phase-2 duration literal: integer + [smhdw] suffix, no trailing ident-continuation. Matched BEFORE the plain number rule so `24h` is treated as one token.",
+      "match": "\\b([0-9]+[smhdw])(?![A-Za-z0-9_])",
+      "captures": {
+        "1": { "name": "constant.numeric.duration.wasmos-policy" }
       }
     },
     "number-literal": {
