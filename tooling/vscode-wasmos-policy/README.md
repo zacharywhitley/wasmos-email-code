@@ -105,6 +105,39 @@ your chosen level.
   import resolves to a sibling on disk, or to the `import` line in
   the current file otherwise.
 
+## LSP feature set (D-017 Phase-4)
+
+The Phase-4 QoL wave layers on top of Phase-3 — no configuration
+change needed on the extension side; `vscode-languageclient` picks up
+the new features from the server's `initialize` response.
+
+- **Code actions.** A `QuickFix` lightbulb offers to insert
+  `import "std/roles" as roles` when the buffer references
+  `roles.<predicate>` without an explicit import. Only stdlib-mapped
+  aliases surface as auto-import candidates; user-defined aliases
+  stay the author's decision to resolve.
+- **Refactorings (rename).** F2 / right-click → Rename on an alias
+  identifier rewrites every occurrence in the file — both the
+  `import "…" as <alias>` binding AND every `<alias>.<name>`
+  reference. Facet roots (`principal` / `resource` / `action` /
+  `context`) and predicate-name halves are rejected by
+  `prepareRename` — VSCode disables the rename UI on those tokens.
+  Cross-file rename is not in scope for Phase-4.
+- **Format-on-save.** `Format Document` (Shift-Alt-F on Windows/Linux,
+  Shift-Option-F on macOS) runs the canonical formatter — two-space
+  indent, consistent operator spacing, blank line between rules,
+  comments preserved. Idempotent (`format(format(x)) == format(x)`);
+  unparseable buffers are left untouched. Enable `editor.formatOnSave`
+  in VSCode settings to format `.policy` files automatically on save.
+  Range formatting is deferred to Phase-5.
+- **Semantic tokens.** The server publishes an LSP standard-legend
+  semantic-token stream so VSCode's semantic-highlighting layer can
+  refine the textmate colouring: predicate refs are distinct from
+  facet accesses, indexed keys distinct from ordinary strings, alias
+  namespaces distinct from action namespaces. The tokens are ADDITIVE
+  to the tree-sitter / textmate grammar — editors without LSP support
+  still work; editors with both use the semantic tokens on top.
+
 ## Example fixtures
 
 The Phase-2 golden [`examples/document-editor-v2.policy`](./examples/document-editor-v2.policy)
@@ -171,6 +204,28 @@ in the Extension Development Host:
 - [x] `wasmos-policy.languageServer.log = "debug"` bumps the server's
       stderr verbosity in the output channel.
 
+**LSP client** (new — D-017 Phase-4):
+
+- [x] Editing a rule that references `roles.is_editor` without an
+      `import "std/roles"` shows a lightbulb; the quickfix inserts
+      `import "std/roles" as roles` above the first rule.
+- [x] F2 on the `roles` in `import "std/roles" as roles` opens the
+      rename UI and rewrites every `roles.<name>` in the file when
+      confirmed.
+- [x] F2 on `principal` (facet root) is disabled — no rename UI.
+- [x] F2 on the `is_editor` in `roles.is_editor` is disabled — no
+      rename UI (predicate-name renames are cross-library).
+- [x] `Format Document` (Shift-Option-F on macOS) on a messy `.policy`
+      file produces canonical two-space indent, one-space operator
+      spacing, and a blank line between rules.
+- [x] `editor.formatOnSave` set for `wasmos-policy` runs the formatter
+      automatically on Ctrl/Cmd-S.
+- [x] Semantic tokens visibly refine the textmate colouring — the
+      predicate name in `roles.is_editor` reads with the `function`
+      scope; the alias `roles` reads with the `namespace` scope; the
+      facet field in `principal.role` reads with the `enumMember`
+      scope (in themes that distinguish them).
+
 ## Textmate scope coverage (against tree-sitter/queries/highlights.scm)
 
 | Construct                     | Tree-sitter query                  | Textmate scope                                       |
@@ -235,9 +290,10 @@ compiled as a predicate reference).
   tree-sitter grammar, they can't express operator precedence. The
   highlighting is correct at the token level but doesn't attempt to
   bracket subexpressions. LSP diagnostics fill the semantic gap.
-- No code actions, refactorings, format-on-save, or semantic tokens
-  yet — those are Phase-4 (see `docs/decisions.md#d-017` for the
-  deferred-work list).
+- Cross-file rename (rewriting an alias across the whole workspace)
+  is deferred to Phase-5 — the current rename is buffer-local. The
+  formatter is opinionated + non-configurable in Phase-4; user-facing
+  knobs land in Phase-5.
 
 ## License
 

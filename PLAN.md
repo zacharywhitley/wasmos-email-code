@@ -1623,12 +1623,66 @@ their inner expression form. VSCode extension bumped 0.2.0 → 0.3.0;
 `language-configuration.json` adds `[` `]` to brackets /
 auto-close / surrounding pairs.
 
-Still deferred (Phase-4):
+**PR checkpoint 2026-08-07: D-017 Phase-4 LSP QoL shipped.**
 
-- LSP code actions (auto-import an alias when the author references
-  an undeclared library).
-- LSP refactorings (rename an alias across a file).
-- LSP format-on-save + semantic tokens.
+The four Phase-4 LSP quality-of-life features from the deferred list
+landed together on the `d017-p4-lsp-qol` branch:
+
+1. **Code actions.** `textDocument/codeAction` emits a `QuickFix`
+   that inserts `import "std/roles" as roles` when the buffer uses
+   `roles.<name>` without an explicit import. Alias-to-library map is
+   currently a single hardcoded stdlib pair (`roles → std/roles` —
+   kept in sync with `wasmos_policy::STD_ROLES_PATH`); user-defined
+   unknown aliases stay the author's decision. Insertion position:
+   after the last existing `import` line, or immediately after the
+   `policy "…" {` header line otherwise.
+2. **Refactorings (rename).** `textDocument/rename` on an alias
+   identifier rewrites every occurrence in the file — both the
+   `import "…" as <alias>` binding AND every `<alias>.<name>`
+   reference. `textDocument/prepareRename` rejects facet roots
+   (`principal` / `resource` / `action` / `context`) as reserved and
+   predicate-name halves as out-of-scope (Phase-4 doesn't cross
+   library boundaries). Cross-file rename deferred to Phase-5.
+3. **Format-on-save.** New `wasmos_policy::format_source` module
+   parses + pretty-prints with a canonical layout (two-space indent,
+   one-space operator spacing, blank line between rules, comments
+   preserved verbatim, `import` alias dropped when it matches the
+   default trailing-path-segment). Idempotent — `format(format(x)) ==
+   format(x)` is a property-test-shaped integration assertion.
+   `textDocument/formatting` returns the diff as a whole-document
+   `TextEdit`; unparseable input returns unchanged. Range formatting
+   returns `Ok(None)` — deferred.
+4. **Semantic tokens.** `textDocument/semanticTokens/full` emits an
+   LSP-standard delta-encoded token stream. Legend covers 11 token
+   types (`keyword` / `namespace` / `function` / `variable` /
+   `parameter` / `type` / `string` / `number` / `comment` / `operator`
+   / `enumMember`). Classification is context-sensitive: after a
+   facet-root dot the tail is `enumMember`, after an alias dot it's
+   `function`, after `allow` / `deny` the leading namespace is
+   `variable`, inside `(...)` the resource variable is `parameter`.
+   Additive to the textmate grammar — no coloring regression for
+   editors without LSP support.
+
+Test count: LSP crate grows 40 → 71 tests (31 unit + 40 integration —
+14 new integration tests for code-action / rename / formatting /
+semantic-tokens plus 12 new unit tests), all green under `cargo test
+-p wasmos-policy-lsp`. `wasmos-policy` crate grows 148 → 156 tests
+(the new `format` module contributes 8 unit tests).
+
+VSCode extension bumped 0.3.0 → 0.4.0. No source changes needed on
+the extension side — `vscode-languageclient` picks up all four new
+LSP features automatically once the server advertises them in its
+`initialize` response.
+
+Design constraints held: formatter is opinionated + non-configurable;
+semantic tokens are additive to textmate; refactorings are
+cursor-local (buffer-only, no workspace-symbol machinery).
+
+Still deferred (Phase-5+):
+
+- Workspace-wide rename (across multiple `.policy` files).
+- Range formatting.
+- LSP formatter configuration knobs.
 
 ### 14.5 wit-js-bindgen push coordination
 

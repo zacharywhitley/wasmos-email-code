@@ -1,8 +1,10 @@
 # wasmos-policy-lsp
 
 Language Server Protocol shim for the Vela [wasmos-policy](../wasmos-policy/)
-DSL. Ships D-017 Phase-3 (see
+DSL. Ships D-017 Phase-3 + Phase-4 (see
 [`docs/decisions.md#d-017`](../../docs/decisions.md#d-017)):
+
+## Phase-3 features
 
 - **Diagnostics** — parser + compiler errors surface as LSP
   `Diagnostic`s with the offending line + column highlighted; unused
@@ -17,6 +19,36 @@ DSL. Ships D-017 Phase-3 (see
 - **Go-to-definition** — jumps from a `<alias>.<predicate>` reference
   to the `import` line, or (when the imported file resolves to a
   sibling `.policy`) to the peer file's `policy "…"` header.
+
+## Phase-4 features
+
+- **Code actions** — a `QuickFix` that inserts an
+  `import "std/roles" as roles` line above the first rule when the
+  buffer uses `roles.<name>` without an explicit import. The alias
+  mapping is currently hardcoded — only stdlib-mapped aliases surface
+  as auto-import candidates (Phase-3 registers `std/roles` at runtime;
+  the LSP surfaces the explicit import so the source reads self-
+  contained).
+- **Refactorings (rename)** — `textDocument/rename` on an alias
+  identifier rewrites every occurrence in the file: the
+  `import "…" as <alias>` binding and every `<alias>.<name>`
+  reference. `textDocument/prepareRename` gates the client's rename UI:
+  facet roots (`principal` / `resource` / `action` / `context`) and
+  predicate-name halves (`<alias>.<name>` → the RHS) are rejected as
+  out-of-scope for Phase-4.
+- **Formatting** — `textDocument/formatting` runs
+  [`wasmos_policy::format_source`] over the buffer and returns a
+  whole-document `TextEdit`. Two-space indent, canonical operator
+  spacing, one blank line between rules, comments preserved verbatim.
+  Idempotent — `format(format(x)) == format(x)`. Range formatting is
+  deferred (Phase-5).
+- **Semantic tokens** — `textDocument/semanticTokens/full` emits an
+  LSP-standard delta-encoded token stream that colorises predicate
+  refs distinct from facet accesses, alias namespaces distinct from
+  action namespaces, facet fields distinct from string literals, etc.
+  Additive to the tree-sitter / textmate grammars — editors without
+  LSP support still get the syntax coloring; editors with LSP layer
+  the semantic tokens on top.
 
 ## Install
 
@@ -159,22 +191,22 @@ cargo test -p wasmos-policy-lsp
 Fixtures for the cross-file goto-def test live in
 `tests/fixtures/`.
 
-## What ships in D-017 Phase-3
+## What ships in D-017 Phase-3 + Phase-4
 
-- The four features above (diagnostics + autocomplete + hover +
-  go-to-definition).
+- Phase-3 core: diagnostics + autocomplete + hover + go-to-definition.
+- Phase-4 QoL: code actions + rename + format-on-save + semantic tokens.
 - Full-document sync — the parser + compiler re-run on every change;
   the DSL is small so this is well under an interactive frame.
 - Stdio transport only.
 
-## What's deferred to Phase-4
+## What's deferred to Phase-5
 
-- Code actions (auto-import an alias when the author references an
-  undeclared library).
-- Refactorings (rename an alias across a file).
-- Format-on-save.
-- Semantic tokens (the tree-sitter grammar already covers
-  highlighting; semantic-tokens would compete without a clear win).
+- Range formatting (`textDocument/rangeFormatting`) — reformatting a
+  subrange risks producing invalid intermediate states.
+- Workspace-symbol rename (cross-file alias rewrite) — needs symbol
+  index machinery Phase-4 doesn't ship.
+- User-configurable formatting knobs (indent width, spacing options).
+  Phase-4 is opinionated + non-configurable.
 
 ## License
 
