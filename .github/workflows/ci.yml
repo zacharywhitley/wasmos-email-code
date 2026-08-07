@@ -448,3 +448,76 @@ jobs:
         env:
           WASMOS_NANOS_KERNEL: /home/runner/nanos-build/output/platform/pc/bin/kernel.img
         run: just test-nanos-boot
+
+  fc-admission-demo:
+    # End-to-end runbook `examples/fc-admission-demo/` executes:
+    # loads the pre-built fc-admission WebAssembly component
+    # FortuneCookie ships, hands it to wasmos's `AdmissionController`,
+    # issues a signed workload token, and asserts admission returns
+    # `Allow`. Catches wasmos ABI drift (admission WIT, `TrustConfig`
+    # shape, `InMemoryArtifactSource` API, `admit_workload` signature)
+    # that would otherwise only surface when a human re-ran the demo
+    # by hand — the whole point of the ADR-0002 pilot is that this
+    # loop keeps working across wasmos changes.
+    #
+    # The demo lives OUTSIDE the wasmos workspace (see the
+    # `examples/fc-admission-demo/README.md` "why it lives outside"
+    # section — path deps into a sibling fortunecookie checkout would
+    # break `cargo build --workspace` for anyone without FC cloned
+    # next to wasmos). That's why this job checks out fortunecookie
+    # alongside wasmos and builds the demo from its own Cargo.toml —
+    # no other wasmos CI job reaches across repos this way.
+    #
+    # No cargo-component step: FortuneCookie ships the pre-built
+    # bytes at `runtime/crates/fc-admission-wasm/dist/fc_admission.wasm`.
+    # We point the demo at those bytes via `FC_ADMISSION_WASM` so this
+    # job doesn't need to install cargo-component or rebuild the
+    # component. The FC wasm bytes are versioned in the FC repo; if
+    # the FC-side ABI drifts, that repo's own CI catches it and this
+    # job breaks on a stale bytes-vs-runtime pairing here, which is
+    # exactly the signal we want.
+    #
+    # `RUSTFLAGS` is overridden to empty for this job because the
+    # workflow-level `-D warnings` (fine for wasmos-own code) turns
+    # warnings from third-party FC crates in the sibling checkout
+    # into hard build failures we can't fix from here.
+    name: fc-admission-demo (cross-repo integration)
+    if: ${{ github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - name: Checkout wasmos
+        uses: actions/checkout@v4
+        with:
+          path: wasmos
+      - name: Checkout fortunecookie (sibling for path deps + prebuilt wasm)
+        uses: actions/checkout@v4
+        with:
+          repository: tegmentum/fortunecookie
+          ref: main
+          path: fortunecookie
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wasmos/examples/fc-admission-demo
+          key: fc-admission-demo
+      - name: cargo build --release (fc-admission-demo)
+        working-directory: wasmos/examples/fc-admission-demo
+        run: cargo build --release
+      - name: Run fc-admission-demo (asserts Allow via exit code)
+        working-directory: wasmos/examples/fc-admission-demo
+        env:
+          # Skip the cargo-component build of fc-admission-component
+          # by pointing at the pre-built bytes fc-admission-wasm ships.
+          # Path is relative to CARGO_MANIFEST_DIR (= working-directory).
+          FC_ADMISSION_WASM: ../../../fortunecookie/runtime/crates/fc-admission-wasm/dist/fc_admission.wasm
+        # The demo binary bails with a non-zero exit code on any
+        # admission failure (see `src/main.rs`'s `?`-threading + the
+        # `AdmissionRefused → anyhow!` conversion in `src/lib.rs`);
+        # a green exit here means the full loop — cookie issue →
+        # signature verify → static-grant projection → executor-
+        # obligation intersection — landed with the expected Allow.
+        run: cargo run --release
