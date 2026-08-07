@@ -1,0 +1,363 @@
+==================
+Phase-3: predicate ref with single facet-access argument
+==================
+
+policy "p" {
+    allow document.write(id) if roles.is_owner_of(resource.owner)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (predicate_ref
+          alias: (identifier)
+          name: (identifier)
+          arguments: (predicate_arguments
+            argument: (facet_access
+              facet: (facet)
+              field: (identifier))))))))
+
+==================
+Phase-3: predicate ref with three positional arguments (mixed types)
+==================
+
+policy "p" {
+    allow document.read(id) if perm.has_permission(principal.id, "read", resource.id)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (predicate_ref
+          alias: (identifier)
+          name: (identifier)
+          arguments: (predicate_arguments
+            argument: (facet_access
+              facet: (facet)
+              field: (identifier))
+            argument: (string (string_content))
+            argument: (facet_access
+              facet: (facet)
+              field: (identifier))))))))
+
+==================
+Phase-3: predicate ref with empty parens (zero-arg with parens)
+==================
+
+policy "p" {
+    allow document.read(id) if roles.is_owner_of()
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (predicate_ref
+          alias: (identifier)
+          name: (identifier)
+          arguments: (predicate_arguments))))))
+
+==================
+Phase-3: predicate ref without parens still parses (Phase-2 backwards compat)
+==================
+
+policy "p" {
+    allow document.read(id) if roles.is_editor
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (predicate_ref
+          alias: (identifier)
+          name: (identifier))))))
+
+==================
+Phase-3: predicate ref with indexed-facet argument (composes both features)
+==================
+
+policy "p" {
+    allow document.read(id) if roles.is_owner_of(principal.claim["*"])
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (predicate_ref
+          alias: (identifier)
+          name: (identifier)
+          arguments: (predicate_arguments
+            argument: (indexed_facet
+              base: (facet_access
+                facet: (facet)
+                field: (identifier))
+              key: (string (string_content)))))))))
+
+==================
+Phase-3: predicate ref with nested predicate ref as argument
+==================
+
+policy "p" {
+    allow document.write(id) if roles.any_of(roles.is_admin, roles.is_editor)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (predicate_ref
+          alias: (identifier)
+          name: (identifier)
+          arguments: (predicate_arguments
+            argument: (predicate_ref
+              alias: (identifier)
+              name: (identifier))
+            argument: (predicate_ref
+              alias: (identifier)
+              name: (identifier))))))))
+
+==================
+Phase-3: predicate ref with literal (string / number / boolean) arguments
+==================
+
+policy "p" {
+    allow document.read(id) if perm.matches("read", 3, true)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (predicate_ref
+          alias: (identifier)
+          name: (identifier)
+          arguments: (predicate_arguments
+            argument: (string (string_content))
+            argument: (number)
+            argument: (boolean)))))))
+
+==================
+Phase-3: predicate ref with comparison expression as argument
+==================
+
+policy "p" {
+    allow document.read(id) if perm.eval(principal.role == "editor")
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (predicate_ref
+          alias: (identifier)
+          name: (identifier)
+          arguments: (predicate_arguments
+            argument: (binary_expression
+              left: (facet_access
+                facet: (facet)
+                field: (identifier))
+              right: (string (string_content)))))))))
+
+==================
+Phase-3: predicate ref with args composed via and / or
+==================
+
+policy "p" {
+    allow document.write(id)
+        if roles.is_admin
+        or (roles.is_editor and roles.is_owner_of(resource.owner))
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (predicate_ref
+            alias: (identifier)
+            name: (identifier))
+          right: (parenthesized_expression
+            (binary_expression
+              left: (predicate_ref
+                alias: (identifier)
+                name: (identifier))
+              right: (predicate_ref
+                alias: (identifier)
+                name: (identifier)
+                arguments: (predicate_arguments
+                  argument: (facet_access
+                    facet: (facet)
+                    field: (identifier)))))))))))
+
+==================
+Phase-3: predicate ref with args gated by while / until clauses
+==================
+
+policy "p" {
+    allow document.read(id)
+        if roles.has_role(principal.id, "editor")
+        until 24h
+        while context.online == true
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (predicate_ref
+          alias: (identifier)
+          name: (identifier)
+          arguments: (predicate_arguments
+            argument: (facet_access
+              facet: (facet)
+              field: (identifier))
+            argument: (string (string_content)))))
+      clause: (until_clause
+        deadline: (duration))
+      clause: (while_clause
+        predicate: (binary_expression
+          left: (facet_access
+            facet: (facet)
+            field: (identifier))
+          right: (boolean))))))
+
+==================
+Phase-3: predicate ref with args negated by not
+==================
+
+policy "p" {
+    deny document.write(id) if not roles.is_owner_of(resource.owner)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (unary_expression
+          operand: (predicate_ref
+            alias: (identifier)
+            name: (identifier)
+            arguments: (predicate_arguments
+              argument: (facet_access
+                facet: (facet)
+                field: (identifier)))))))))
+
+==================
+Phase-3: predicate ref inside a while clause with arg
+==================
+
+policy "p" {
+    allow document.read(id) while roles.session_valid(context.session)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (while_clause
+        predicate: (predicate_ref
+          alias: (identifier)
+          name: (identifier)
+          arguments: (predicate_arguments
+            argument: (facet_access
+              facet: (facet)
+              field: (identifier))))))))

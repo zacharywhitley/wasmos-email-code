@@ -1,10 +1,12 @@
 # tree-sitter-wasmos-policy
 
 Tree-sitter grammar for the Vela [wasmos-policy](../../crates/wasmos-policy/)
-DSL. Covers the full D-017 Phase-2 syntax (Phase-1 grammar core plus
-per-policy versioning, `import` of shared predicate libraries, richer
-wildcards, and temporal caveats). Every Phase-1 source parses unchanged
-under the Phase-2 productions.
+DSL. Covers the full D-017 Phase-3 syntax (Phase-1 grammar core plus
+Phase-2's per-policy versioning, `import` of shared predicate libraries,
+richer wildcards, and temporal caveats plus Phase-3's indexed facet
+access with facet-key wildcards and predicate references with
+arguments). Every Phase-1 / Phase-2 source parses unchanged under the
+Phase-3 productions.
 
 Sibling artifact: [`../vscode-wasmos-policy/`](../vscode-wasmos-policy/)
 ships the textmate grammar + VSCode extension. Both grammars cover the
@@ -12,7 +14,7 @@ same source language; keep them in step when the DSL evolves.
 
 ## Grammar coverage
 
-Every construct in the [Phase-2 grammar summary](../../crates/wasmos-policy/README.md#grammar-phase-2-summary)
+Every construct in the [Phase-3 grammar summary](../../crates/wasmos-policy/README.md#grammar-phase-3-summary)
 is covered:
 
 - `policy "<name>" ('version' "<semver>")? { ... }` header + brace-delimited body
@@ -23,7 +25,9 @@ is covered:
 - temporal operands: RFC3339 string, duration literal (`24h`, `30m`, `1d`, `2w`, `10s`), or facet access
 - expressions: `==`, `!=`, `and`, `or`, `not`, parenthesized grouping
 - facet access: `principal.*`, `resource.*`, `action.*`, `context.*`
+- **indexed facet access (Phase-3):** `<facet>.<field>["<key>"]` — the special key `"*"` decodes to a wildcard marker at compile time
 - predicate references: `<alias>.<name>` (leading ident is anything other than a facet name)
+- **predicate reference arguments (Phase-3):** optional `<alias>.<name>(<expr>, <expr>, ...)` — zero-arg calls parse both with and without parens (mirrors `src/parser.rs`)
 - literals: strings with `\n`, `\t`, `\"`, `\\` escapes; integer + decimal numbers; `true` / `false`
 - `#`-to-end-of-line comments
 
@@ -47,7 +51,7 @@ npx tree-sitter parse ../../crates/wasmos-policy/examples/policy/document-editor
 
 ## Corpus
 
-The `test/corpus/` directory holds 53 corpus test cases across:
+The `test/corpus/` directory holds 79 corpus test cases across:
 
 - `policy_header.txt` — empty body, escaped policy names
 - `rules_simple.txt` — bare allow / deny / wildcard / multiple rules
@@ -64,6 +68,9 @@ The `test/corpus/` directory holds 53 corpus test cases across:
 - `phase2_temporal.txt` — `until` (RFC3339 / duration / facet), `while`, combined `if` + `until` + `while`
 - `phase2_predicates.txt` — `<alias>.<name>` predicate references in various expression positions
 - `phase2_negatives.txt` — ERROR-node shapes for known-bad Phase-2 syntax (version-not-a-string, import-not-a-string, until-with-a-bare-number)
+- `phase3_indexed.txt` — indexed facet access: exact URI key, wildcard `["*"]` key, empty-string key, on every facet root, composed via `and` / `or`, negated by `not`, with escapes in the key string
+- `phase3_predicate_args.txt` — predicate references with arguments: single facet arg, three positional args of mixed types, empty parens (zero-arg-with-parens), no parens (Phase-2 backwards compat), indexed-facet arg, nested predicate arg, literal args, comparison arg, composed via `and` / `or`, gated by `until` / `while`, negated by `not`, inside a `while` clause
+- `phase3_negatives.txt` — ERROR-node shapes for known-bad Phase-3 syntax (bare-identifier index key, unterminated bracket, trailing comma in arg list, index on a bare identifier, unterminated arg list)
 
 ## Consume from an editor
 
@@ -120,8 +127,8 @@ const tree = parser.parse(source);
 highlight groups: `@keyword`, `@keyword.control`, `@keyword.operator`,
 `@keyword.import`, `@type`, `@function`, `@function.call`, `@namespace`,
 `@variable`, `@variable.member`, `@variable.parameter`,
-`@constant.builtin`, `@string`, `@string.escape`,
-`@string.special.import`, `@number`, `@operator`,
+`@constant.builtin`, `@string`, `@string.special`,
+`@string.special.import`, `@string.escape`, `@number`, `@operator`,
 `@punctuation.bracket`, `@punctuation.delimiter`, `@comment`.
 
 The Phase-2 additions:
@@ -131,6 +138,12 @@ The Phase-2 additions:
 - `@function.call` covers the tail `<name>` of a predicate reference.
 - `@string.special.import` covers the `"<path>"` literal in an `import` statement.
 - `@number` also covers duration literals (`24h`, `30m`, ...).
+
+The Phase-3 additions:
+- `@punctuation.bracket` now also covers `[` / `]` for indexed facet access.
+- `@punctuation.delimiter` now also covers `,` for predicate argument lists.
+- `@string.special` covers the bracketed key in `<facet>.<field>["<key>"]` — visually distinguishes composite index keys from ordinary string literals.
+- Predicate argument-list content inherits the scopes of its inner expression shape: a `facet_access` arg keeps `@type` + `@variable.member`, a nested `predicate_ref` arg keeps `@namespace` + `@function.call`, a literal keeps `@string` / `@number` / `@constant.builtin`.
 
 ## License
 

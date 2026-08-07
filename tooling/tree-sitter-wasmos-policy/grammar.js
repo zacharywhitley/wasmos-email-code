@@ -3,34 +3,37 @@
  * @author Vela
  * @license MIT OR Apache-2.0
  *
- * Targets D-017 Phase-2 syntax (see crates/wasmos-policy/README.md).
+ * Targets D-017 Phase-3 syntax (see crates/wasmos-policy/README.md).
  * Phase-1 shipped 2026-08-07 (grammar core + parser + compiler +
  * runtime). Phase-2 shipped the same day (per-policy versioning,
  * `import` of shared predicate libraries, richer wildcards, temporal
- * caveats). This grammar covers both — every Phase-1 source parses
- * unchanged under the Phase-2 productions below.
+ * caveats). Phase-3 shipped the same day (indexed facet access with
+ * facet-key wildcards + predicate references with arguments). This
+ * grammar covers all three — every Phase-1 / Phase-2 source parses
+ * unchanged under the Phase-3 productions below.
  *
  * Reference grammar (from the crate README):
  *
- *   policy       ::= 'policy' STRING ('version' STRING)? '{' import* rule* '}'
- *   import       ::= 'import' STRING ('as' IDENT)?
- *   rule         ::= effect action_spec (
- *                       ('if' expr)
- *                     | ('on' expr)
- *                     | ('until' temporal)
- *                     | ('while' expr)
- *                   )*
- *   effect       ::= 'allow' | 'deny'
- *   action_spec  ::= (IDENT | '*') '.' (IDENT | '*') '(' (IDENT | '*') ')'
- *   temporal     ::= STRING | DURATION_LITERAL | facet_access
- *   expr         ::= facet_access | predicate_ref | comparison
- *                  | expr ('and' | 'or') expr
- *                  | 'not' expr
- *                  | '(' expr ')'
- *                  | literal
- *   comparison   ::= expr ('==' | '!=') expr
- *   facet_access ::= ('principal' | 'resource' | 'action' | 'context') '.' IDENT
- *   predicate_ref ::= IDENT '.' IDENT           # leading IDENT is not a facet name
+ *   policy         ::= 'policy' STRING ('version' STRING)? '{' import* rule* '}'
+ *   import         ::= 'import' STRING ('as' IDENT)?
+ *   rule           ::= effect action_spec (
+ *                         ('if' expr)
+ *                       | ('on' expr)
+ *                       | ('until' temporal)
+ *                       | ('while' expr)
+ *                     )*
+ *   effect         ::= 'allow' | 'deny'
+ *   action_spec    ::= (IDENT | '*') '.' (IDENT | '*') '(' (IDENT | '*') ')'
+ *   temporal       ::= STRING | DURATION_LITERAL | facet_access
+ *   expr           ::= facet_access | indexed_facet | predicate_ref | comparison
+ *                    | expr ('and' | 'or') expr
+ *                    | 'not' expr
+ *                    | '(' expr ')'
+ *                    | literal
+ *   comparison     ::= expr ('==' | '!=') expr
+ *   facet_access   ::= ('principal' | 'resource' | 'action' | 'context') '.' IDENT
+ *   indexed_facet  ::= facet_access '[' STRING ']'                    # Phase-3
+ *   predicate_ref  ::= IDENT '.' IDENT ('(' expr (',' expr)* ')')?    # Phase-3 (arg list optional)
  *   DURATION_LITERAL ::= INT ('s' | 'm' | 'h' | 'd' | 'w')
  *
  * Precedence (matching src/parser.rs): or < and < not < comparison < primary.
@@ -160,6 +163,7 @@ module.exports = grammar({
       $.parenthesized_expression,
       $.binary_expression,
       $.unary_expression,
+      $.indexed_facet,
       $.facet_access,
       $.predicate_ref,
       $.string,
@@ -209,16 +213,53 @@ module.exports = grammar({
       'context',
     ),
 
+    // D-017 Phase-3: `<facet>.<field>["<key>"]` indexed access. The
+    // bracketed key is a string literal; the special literal `"*"`
+    // decodes to a wildcard marker at AST-construction time in the
+    // runtime parser (`src/parser.rs` → `IndexKey::Wildcard`). At the
+    // grammar level we don't distinguish — both wildcard and exact
+    // spellings share the `string` node shape, and downstream queries
+    // (or the LSP) can special-case the `"*"` content when they care.
+    //
+    // Wrapping the existing `facet_access` rule as an inner child keeps
+    // the highlight queries for facet + field working unchanged; the
+    // added scopes attach to the new `[` / `]` brackets and the key
+    // string.
+    indexed_facet: $ => seq(
+      field('base', $.facet_access),
+      '[',
+      field('key', $.string),
+      ']',
+    ),
+
     // Phase-2: `<alias>.<name>` reference to a registered predicate
     // library. Because `principal` / `resource` / `action` / `context`
     // are reserved keywords (via the `facet` rule + `word: identifier`
     // interaction), those spellings can never satisfy `$.identifier`
     // here, so `facet_access` and `predicate_ref` disambiguate purely
     // on the leading token's lexer class — no parser conflict needed.
+    //
+    // D-017 Phase-3: an optional `(` <expr> (`,` <expr>)* `)` argument
+    // list may follow. Zero-arg calls without parens (`roles.is_editor`)
+    // and zero-arg calls WITH empty parens (`roles.is_editor()`) both
+    // parse — mirroring the Rust parser (`parse_predicate_args`), which
+    // accepts either shape. The `predicate_arguments` child is absent
+    // in the zero-arg-no-parens form and present-but-empty in the
+    // zero-arg-empty-parens form.
     predicate_ref: $ => seq(
       field('alias', $.identifier),
       '.',
       field('name', $.identifier),
+      optional(field('arguments', $.predicate_arguments)),
+    ),
+
+    predicate_arguments: $ => seq(
+      '(',
+      optional(seq(
+        field('argument', $._expression),
+        repeat(seq(',', field('argument', $._expression))),
+      )),
+      ')',
     ),
 
     boolean: $ => choice('true', 'false'),

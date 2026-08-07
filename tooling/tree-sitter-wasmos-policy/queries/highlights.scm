@@ -12,11 +12,12 @@
 ;   @variable.member  — facet field name (post-`.`)
 ;   @constant.builtin — literals `true` / `false`
 ;   @string           — string literal body
+;   @string.special   — indexed-facet key string (Phase-3, e.g. `principal.claim["role"]`)
 ;   @string.escape    — `\n`, `\t`, `\"`, `\\`
 ;   @number           — numeric literal + duration literal
 ;   @operator         — `==`, `!=`, `*` wildcard
-;   @punctuation.bracket    — `{`, `}`, `(`, `)`
-;   @punctuation.delimiter  — `.`
+;   @punctuation.bracket    — `{`, `}`, `(`, `)`, `[`, `]` (`[` / `]` Phase-3)
+;   @punctuation.delimiter  — `.`, `,` (`,` used in Phase-3 predicate arg lists)
 ;   @comment          — `#`-to-EOL
 
 ; ---------------------------------------------------------------
@@ -67,8 +68,17 @@
 (facet_access
   field: (identifier) @variable.member)
 
+; D-017 Phase-3 indexed facet access — <facet>.<field>["<key>"]. The
+; bracketed key string keeps its default `@string` scope (see the
+; literals section below), so consumers that want a distinct color on
+; the composite index key can layer their own query. Brackets get
+; `@punctuation.bracket` via the block at the bottom of this file.
+(indexed_facet
+  key: (string) @string.special)
+
 ; ---------------------------------------------------------------
 ; D-017 Phase-2 predicate references — <alias>.<name>
+; D-017 Phase-3 extends this with an optional argument list.
 ; ---------------------------------------------------------------
 
 (predicate_ref
@@ -76,6 +86,12 @@
 
 (predicate_ref
   name: (identifier) @function.call)
+
+; D-017 Phase-3 predicate argument list — parens + comma punctuation
+; scopes live in the shared block below; the args themselves inherit
+; the scopes of whichever inner expression form they take (facet_access
+; -> @type + @variable.member, string -> @string, nested predicate_ref
+; -> @namespace + @function.call, and so on).
 
 ; ---------------------------------------------------------------
 ; D-017 Phase-2 import statement — path + alias
@@ -111,9 +127,9 @@
 (unary_expression
   operator: _ @keyword.operator)
 
-[ "{" "}" "(" ")" ] @punctuation.bracket
+[ "{" "}" "(" ")" "[" "]" ] @punctuation.bracket
 
-"." @punctuation.delimiter
+[ "." "," ] @punctuation.delimiter
 
 ; ---------------------------------------------------------------
 ; Comments

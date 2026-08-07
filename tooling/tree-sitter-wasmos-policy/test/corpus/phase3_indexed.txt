@@ -1,0 +1,282 @@
+==================
+Phase-3: indexed facet access with exact URI key
+==================
+
+policy "p" {
+    allow document.read(id) if principal.claim["http://vela/role"] == "editor"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (indexed_facet
+            base: (facet_access
+              facet: (facet)
+              field: (identifier))
+            key: (string (string_content)))
+          right: (string (string_content)))))))
+
+==================
+Phase-3: indexed facet access with wildcard key ["*"]
+==================
+
+policy "p" {
+    allow document.read(id) if principal.claim["*"] != ""
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (indexed_facet
+            base: (facet_access
+              facet: (facet)
+              field: (identifier))
+            key: (string (string_content)))
+          right: (string))))))
+
+==================
+Phase-3: indexed facet access with empty string key
+==================
+
+policy "p" {
+    allow document.read(id) if principal.claim[""] == "seen"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (indexed_facet
+            base: (facet_access
+              facet: (facet)
+              field: (identifier))
+            key: (string))
+          right: (string (string_content)))))))
+
+==================
+Phase-3: indexed access on resource facet
+==================
+
+policy "p" {
+    allow document.read(id) if resource.label["*"] == "restricted"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (indexed_facet
+            base: (facet_access
+              facet: (facet)
+              field: (identifier))
+            key: (string (string_content)))
+          right: (string (string_content)))))))
+
+==================
+Phase-3: indexed facet on context and action facets
+==================
+
+policy "p" {
+    allow document.read(id) if context.header["x-role"] == "editor"
+    allow document.read(id) if action.attr["scope"] == "read"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (indexed_facet
+            base: (facet_access
+              facet: (facet)
+              field: (identifier))
+            key: (string (string_content)))
+          right: (string (string_content)))))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (indexed_facet
+            base: (facet_access
+              facet: (facet)
+              field: (identifier))
+            key: (string (string_content)))
+          right: (string (string_content)))))))
+
+==================
+Phase-3: indexed facet composed with and / or
+==================
+
+policy "p" {
+    allow document.write(id)
+        if principal.claim["role"] == "editor"
+        or principal.claim["role"] == "admin"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (binary_expression
+            left: (indexed_facet
+              base: (facet_access
+                facet: (facet)
+                field: (identifier))
+              key: (string (string_content)))
+            right: (string (string_content)))
+          right: (binary_expression
+            left: (indexed_facet
+              base: (facet_access
+                facet: (facet)
+                field: (identifier))
+              key: (string (string_content)))
+            right: (string (string_content))))))))
+
+==================
+Phase-3: indexed facet negated with not
+==================
+
+policy "p" {
+    deny document.read(id) if not principal.claim["banned"] == "true"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (unary_expression
+          operand: (binary_expression
+            left: (indexed_facet
+              base: (facet_access
+                facet: (facet)
+                field: (identifier))
+              key: (string (string_content)))
+            right: (string (string_content))))))))
+
+==================
+Phase-3: indexed facet key with escapes in the string
+==================
+
+policy "p" {
+    allow document.read(id) if principal.claim["a\"b"] == "seen"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (indexed_facet
+            base: (facet_access
+              facet: (facet)
+              field: (identifier))
+            key: (string
+              (string_content)
+              (string_escape)
+              (string_content)))
+          right: (string (string_content)))))))
+
+==================
+Phase-3: indexed facet coexists with a bare facet access on the other side
+==================
+
+policy "p" {
+    allow document.read(id) if principal.claim["*"] == principal.role
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (indexed_facet
+            base: (facet_access
+              facet: (facet)
+              field: (identifier))
+            key: (string (string_content)))
+          right: (facet_access
+            facet: (facet)
+            field: (identifier)))))))
