@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Vela auth showcase — identity-oidc (skeleton)</title>
+    <title>Vela auth showcase — identity-oidc</title>
     <style>
       :root {
         color-scheme: light dark;
@@ -21,8 +21,8 @@
         padding: 1rem 1.25rem;
         margin: 1rem 0;
       }
-      .todo {
-        border-color: darkorange;
+      h2 {
+        margin-top: 0;
       }
       button {
         font: inherit;
@@ -38,49 +38,76 @@
         border-radius: 0.25rem;
         overflow: auto;
       }
+      [hidden] {
+        display: none !important;
+      }
+      #status {
+        margin-top: 1rem;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        min-height: 1.2em;
+      }
+      #status[data-kind="error"] {
+        color: crimson;
+      }
     </style>
   </head>
   <body>
     <h1>Vela auth showcase — <code>@vela/identity-oidc</code></h1>
+    <p>
+      Authorization Code + PKCE (OAuth 2.1 baseline) against a
+      small in-process mock OpenID Provider running alongside the
+      backend on port 8192. The mock OP signs id_tokens with a
+      boot-time Ed25519 key (EdDSA), so the showcase runs fully
+      offline. See <code>examples/auth-oidc/README.md</code> for
+      the notes on swapping in real Google / Auth0 configs.
+    </p>
 
-    <section class="todo">
-      <h2>PR-7 follow-up — mock OP + backend wire-up pending</h2>
-      <p>
-        The full example wires against an in-process mock OP (a small
-        hand-rolled OpenID Provider under
-        <code>crates/identity-oidc/examples/mock_op.rs</code>) so the
-        showcase runs offline. That mock-OP + backend binary is a PR-7
-        follow-up; today's HTML + Vite scaffold is in place so
-        <code>tests/browser/auth-oidc.spec.ts</code> has a target
-        directory to reference.
-      </p>
-      <p>
-        See <code>examples/auth-oidc/README.md</code> for the wiring
-        outline the follow-up commits will implement plus notes on
-        swapping in real Google / Auth0 configuration.
-      </p>
-    </section>
-
-    <section>
+    <section id="unauth-panel">
       <h2>Sign in with an OIDC provider</h2>
-      <button
-        data-testid="btn-sign-in-mock"
-        disabled
-        title="disabled — mock OP is a PR-7 follow-up"
-      >
-        Sign in with mock-op
+      <p>
+        Click below to redirect through the mock OP. The mock's
+        "IdP" page has a single button; on click the OP redirects
+        back to <code>/identity/oidc/mock/callback</code>, the SP
+        exchanges the code, verifies the id_token, and mints a
+        session.
+      </p>
+      <button data-testid="btn-sign-in-mock" id="btn-sign-in-mock">
+        Sign in with mock IdP
       </button>
       <button
         data-testid="btn-sign-in-google"
         disabled
-        title="disabled — configure client_id + secret in README to enable"
+        title="disabled — configure client_id + secret and register the mock->google swap in README to enable"
       >
         Sign in with Google (needs config)
       </button>
     </section>
 
-    <p id="status" data-testid="status">
-      skeleton — see PR-7 follow-up banner above
+    <section id="auth-panel" hidden>
+      <h2>Signed in</h2>
+      <p>
+        The OIDC callback set a
+        <code>vela.sid</code> cookie signed with the runtime HMAC
+        secret. Every request from this page now flows through the
+        session layer so the <code>Principal</code> extractor is
+        populated on the server.
+      </p>
+      <dl>
+        <dt>Principal</dt>
+        <dd><pre id="principal-json" data-testid="principal-json"></pre></dd>
+      </dl>
+      <button id="btn-protected" data-testid="btn-protected">
+        Call POST /demo/protected (require!-gated)
+      </button>
+      <button id="btn-sign-out" data-testid="btn-sign-out">Sign out</button>
+      <div>
+        <h3>Protected response</h3>
+        <pre id="protected-response" data-testid="protected-response"></pre>
+      </div>
+    </section>
+
+    <p id="status" data-testid="status" role="status" aria-live="polite">
+      booting…
     </p>
 
     <script type="module" src="/src/main.mjs"></script>
