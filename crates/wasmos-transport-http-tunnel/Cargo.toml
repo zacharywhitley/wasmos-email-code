@@ -1,0 +1,121 @@
+# Isolated workspace root — the ADR-0025 §Rollout S6 landing of the
+# WebSocket-over-HTTPS `TransportProvider` implementation for the
+# identity-addressed `wasmos:host/network` Layer-1 host cap. Owns the
+# cap-string `wss://<host>/wasmos-tunnel/<cap-string>` <-> WebSocket
+# endpoint mapping and the `TransportProvider` + `Connection` impls
+# that translate `tokio-tungstenite`'s binary WebSocket frames into
+# the runtime-side traits `wit/deps/wasmos-host/network.wit` imports
+# through.
+#
+# Motivation (ADR-0025 §Rollout S6, follow-up providers): iroh (S2) is
+# the primary transport, but its `noq` QUIC-over-UDP wire is blocked
+# in a large fraction of production environments — corporate proxies,
+# hotel Wi-Fi, restrictive NAT boxes, and browser sandboxes that
+# permit only HTTPS + WebSocket egress. This crate is the "everyone
+# can reach it" fallback: WebSocket-over-HTTPS survives every network
+# path where `curl https://example.com` succeeds, at the cost of
+# needing a publicly-reachable relay endpoint and paying ~50 ms of
+# extra hop latency. Not a replacement for iroh; a fallback for
+# hostile network environments.
+#
+# Isolation rationale — same discipline `wasmos-transport-iroh` /
+# `wasmos-chronos-openraft-store` / `wasmos-chronos-admin-client` use:
+# `tokio-tungstenite` transitively pulls `tungstenite`, `httparse`,
+# `sha1`, `base64`, and (with the wss:// feature set) `rustls` +
+# `webpki-roots`. Letting that graph into `cargo check --workspace`
+# would balloon the top-level walk for anyone editing `src/sql.rs`
+# who neither wants nor imports the transport. Downstream embedders
+# that DO want the tunnel fallback link this crate as a normal path
+# dep + register the provider at bootstrap.
+#
+# Cargo.lock is kept in-tree per the sibling isolated-workspace
+# pattern — the top-level workspace's Cargo.lock does NOT cover this
+# crate.
+
+[workspace]
+
+[package]
+name = "wasmos-transport-http-tunnel"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "ADR-0025 §Rollout S6 — WebSocket-over-HTTPS `TransportProvider` for `wasmos:host/network`. Maps the ADR-0012 cap-string `wss://<host>/wasmos-tunnel/<cap-string>` to a WebSocket target dialled via `tokio-tungstenite::connect_async`, so identity-addressed peer traffic can traverse hostile network environments (corporate proxies, restrictive NAT, browser sandboxes) that block iroh's QUIC-over-UDP. Kept out of `cargo check --workspace` so the tokio-tungstenite + rustls + webpki-roots transitive graph does not balloon the top-level walk; downstream embedders link the crate as a normal path dep and register the provider at bootstrap."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# The runtime-side trait we implement (`TransportProvider`) + the
+# shared `NetworkError` enum bindgen re-exports out of
+# `wasmos:host/network`. Path back into the outer workspace root
+# (wasmos-runtime is the root crate, at `../..` relative to this
+# isolated Cargo.toml) — matches the ADR-0025 §Consequences call for
+# provider crates to depend on this module only for the trait. Same
+# shape as `wasmos-transport-iroh`.
+wasmos-runtime = { path = "../.." }
+
+# Async WebSocket client + server used both by `dial` (client-side
+# `connect_async`) and by the smoke test's echo server
+# (`accept_async`). Version pinned to `0.29` to match the workspace-
+# root's own dev-dep (`tokio-tungstenite = "0.29"` in `/Cargo.toml`)
+# and the two adapter crates that dial WebSocket fixtures
+# (`crates/adapter-endive`, `crates/adapter-wamr`) — keeping one
+# tungstenite + one rustls transitive across the wasmos graph.
+#
+# Feature choices:
+# - `connect` (default) enables the client-side `connect_async` +
+#   `connect_async_tls_with_config` entry points this crate calls.
+# - `rustls-tls-webpki-roots` mirrors the pattern the workspace root's
+#   `tungstenite` dep documents ("hosts that need `wss://` can enable
+#   `tungstenite/rustls-tls-webpki-roots` downstream") — rustls with
+#   the webpki-roots trust anchor set, no OS CA-store dependency, no
+#   OpenSSL link. Same rustls-tls flavour `reqwest` uses at the
+#   workspace root, so a downstream embedder co-linking this crate
+#   and `wasmos-runtime` gets exactly one rustls transitive.
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+
+# Tokio: `sync::Mutex` guards each split half of the WebSocket
+# stream so the `Connection` trait's `&self` methods can serialize
+# concurrent guest-side send / recv calls without moving the halves
+# out. `net::TcpListener` powers the smoke test's echo fixture. The
+# outer embedder brings its own multi-thread runtime (per
+# wasmos-runtime's tokio pin); `sync` + `net` are the only features
+# this crate itself needs at compile time. `macros` + `rt-multi-thread`
+# are dev-only (see `[dev-dependencies]` below).
+tokio = { version = "1", features = ["sync", "net"] }
+
+# `SinkExt::send` + `StreamExt::next` for the split WebSocketStream
+# halves — the runtime-side `Connection::send` / `recv` bodies would
+# otherwise have to write the boilerplate. `default-features = false`
+# keeps the futures-executor / async-await-macro sub-graph out.
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+
+# Diagnostic error carriers. `anyhow` wraps `tokio_tungstenite::Error`
+# for the optional `HttpTunnelTransportProvider::config`-style
+# builder plumbing (mirrors the iroh sibling crate that keeps a top-
+# level `anyhow` on hand for follow-up ergonomics without a
+# Cargo.toml touch).
+anyhow = "1"
+
+# ADR-0012 cap-string identities that pick this provider are shaped as
+# real URLs (`wss://<host>/wasmos-tunnel/<cap-string>` — the tunnel
+# service routes the trailing cap-string sub-path). Parsing them once
+# up-front lets `TransportProvider::dial` return `None` cheaply for
+# non-matching identities and hand a validated `url::Url` to
+# `connect_async`. Version pinned to `2` to match the two sibling
+# platform crates that pull `url` directly (`wasmos-platform-fly`,
+# `wasmos-platform-cloudflare`).
+url = "2"
+
+[dev-dependencies]
+# The smoke test at `tests/roundtrip.rs` needs a multi-thread runtime
+# to drive the echo server + client concurrently, `time` for the
+# connect / recv timeouts, and `macros` for `#[tokio::test]`.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Docstrings use ADR-0025 / WasmOS / HTTPS / WebSocket as brand nouns
+# and every public type repeats the crate prefix by design.
+module_name_repetitions = "allow"
+doc_markdown = "allow"

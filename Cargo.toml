@@ -144,6 +144,29 @@ exclude = [
     # netlink, no wireguard kernel module) so the browser lane
     # (ADR-0025 §Rollout S5) works unchanged.
     "crates/wasmos-transport-wireguard",
+    # Isolated workspace root — `wasmos-transport-http-tunnel` closes
+    # ADR-0025 §Rollout S6 (fallback provider) by wrapping
+    # `tokio-tungstenite` into the WebSocket-over-HTTPS
+    # `TransportProvider` implementation for the identity-addressed
+    # `wasmos:host/network` Layer-1 cap. Same isolation rationale as
+    # `wasmos-transport-iroh` above: `tokio-tungstenite` (with
+    # `rustls-tls-webpki-roots` enabled so `wss://` works out of the
+    # box) transitively pulls `tungstenite`, `httparse`, `sha1`,
+    # `base64`, `rustls`, and `webpki-roots`. Letting that graph into
+    # `cargo check --workspace` would balloon the top-level walk for
+    # anyone editing `src/sql.rs` who neither wants nor imports the
+    # transport. Downstream embedders that DO want the tunnel
+    # fallback (a "curl-can-reach-everything" WebSocket-over-HTTPS
+    # path for environments where iroh's QUIC-over-UDP is blocked —
+    # corporate proxies, restrictive NAT, browser sandboxes) link
+    # this crate as a normal path dep and register the provider on
+    # their `TransportRegistry` at bootstrap. Like the iroh entry
+    # above, this crate DOES depend on `wasmos-runtime` (path dep
+    # back into the outer workspace root) because it implements the
+    # runtime-side `TransportProvider` trait directly — the runtime's
+    # compile cost only lands on `cargo check` inside this crate,
+    # not on the top-level workspace walk.
+    "crates/wasmos-transport-http-tunnel",
     # Isolated workspace root — `wasmos-chronos-guest` is the ADR-0015
     # §Rollout S3 downstream wasm-component. Its own `[workspace]`
     # block plus this exclude keep the top-level native
