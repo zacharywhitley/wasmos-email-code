@@ -17,11 +17,12 @@ use tower_lsp::jsonrpc::Result as LspResult;
 use tower_lsp::lsp_types::{
     CodeActionOrCommand, CodeActionParams, CodeActionProviderCapability, CodeActionResponse,
     CompletionOptions, CompletionParams, CompletionResponse, DidChangeTextDocumentParams,
-    DidCloseTextDocumentParams, DidOpenTextDocumentParams, GotoDefinitionParams,
-    GotoDefinitionResponse, HoverParams, HoverProviderCapability, InitializeParams,
-    InitializeResult, InitializedParams, MessageType, OneOf, PrepareRenameResponse, RenameOptions,
-    RenameParams, ServerCapabilities, ServerInfo, TextDocumentPositionParams,
-    TextDocumentSyncCapability, TextDocumentSyncKind, Url, WorkDoneProgressOptions, WorkspaceEdit,
+    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DocumentFormattingParams,
+    DocumentRangeFormattingParams, GotoDefinitionParams, GotoDefinitionResponse, HoverParams,
+    HoverProviderCapability, InitializeParams, InitializeResult, InitializedParams, MessageType,
+    OneOf, Position, PrepareRenameResponse, Range, RenameOptions, RenameParams, ServerCapabilities,
+    ServerInfo, TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind,
+    TextEdit, Url, WorkDoneProgressOptions, WorkspaceEdit,
 };
 use tower_lsp::{Client, LanguageServer, LspService, Server};
 
@@ -151,6 +152,7 @@ impl LanguageServer for Backend {
                     prepare_provider: Some(true),
                     work_done_progress_options: WorkDoneProgressOptions::default(),
                 })),
+                document_formatting_provider: Some(OneOf::Left(true)),
                 ..ServerCapabilities::default()
             },
             server_info: Some(ServerInfo {
@@ -299,5 +301,65 @@ impl LanguageServer for Backend {
             }
             _ => Ok(None),
         }
+    }
+
+    async fn formatting(
+        &self,
+        params: DocumentFormattingParams,
+    ) -> LspResult<Option<Vec<TextEdit>>> {
+        let uri = params.text_document.uri.clone();
+        let Some(text) = self.documents.get(&uri) else {
+            return Ok(None);
+        };
+        let formatted = wasmos_policy::format_source_or_original(&text);
+        if formatted == text.as_ref() {
+            return Ok(Some(Vec::new()));
+        }
+        // Compute the range of the entire document — replace-all is the
+        // simplest correct edit shape for a full-document formatter,
+        // and the LSP spec accepts it. Computing a diff would be a
+        // future optimization; the DSL files are small enough that
+        // whole-buffer replacement doesn't cause visible client-side
+        // churn.
+        let end = document_end_position(&text);
+        Ok(Some(vec![TextEdit {
+            range: Range {
+                start: Position {
+                    line: 0,
+                    character: 0,
+                },
+                end,
+            },
+            new_text: formatted,
+        }]))
+    }
+
+    async fn range_formatting(
+        &self,
+        _params: DocumentRangeFormattingParams,
+    ) -> LspResult<Option<Vec<TextEdit>>> {
+        // Range formatting is deferred to Phase-5 — reformatting a
+        // partial rule risks introducing invalid intermediate states
+        // (e.g. dangling `if` clauses).
+        Ok(None)
+    }
+}
+
+/// Compute the LSP `Position` at the end of the buffer — one past the
+/// last character. Used to build a whole-document `TextEdit`.
+fn document_end_position(text: &str) -> Position {
+    let mut line = 0u32;
+    let mut col = 0u32;
+    for c in text.chars() {
+        if c == '\n' {
+            line += 1;
+            col = 0;
+        } else {
+            col += 1;
+        }
+    }
+    Position {
+        line,
+        character: col,
     }
 }

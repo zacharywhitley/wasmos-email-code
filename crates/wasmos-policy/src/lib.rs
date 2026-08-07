@@ -106,11 +106,13 @@
 
 pub mod ast;
 pub mod compile;
+pub mod format;
 pub mod parser;
 pub mod runtime;
 
 pub use ast::{Effect, Expr, Import, IndexKey, Literal, Policy, Rule, UntilClause};
 pub use compile::{compile, CompileError, Compiled};
+pub use format::{format_source, format_source_or_original, FormatError};
 pub use parser::{parse, ParseError, Position};
 pub use runtime::{
     stdlib_roles, Clock, PolicyProvider, PredicateFn, PredicateValue, VersionError, STD_ROLES_PATH,

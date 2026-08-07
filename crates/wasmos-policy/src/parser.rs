@@ -1062,7 +1062,7 @@ fn parse_facet_name(ident: &str, position: Position) -> Result<Facet, ParseError
 /// clause: the trailing `/`-separated segment, sanitized to ASCII
 /// alphanumerics + `_` (non-conforming chars fall back to `import`).
 #[must_use]
-pub(crate) fn default_alias_for(path: &str) -> String {
+pub fn default_alias_for(path: &str) -> String {
     let segment = path.rsplit('/').next().unwrap_or(path);
     // Common case: segment is already a valid identifier.
     if !segment.is_empty()

@@ -655,6 +655,71 @@ async fn rename_alias_used_only_once_still_updates_import() {
 }
 
 // ---------------------------------------------------------------------
+// D-017 Phase-4 LSP QoL — formatting
+// ---------------------------------------------------------------------
+
+#[tokio::test]
+async fn formatting_produces_canonical_layout() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/fmt.policy").unwrap();
+    let src = "policy \"x\"{allow document.read(id)}";
+    harness.open(uri.clone(), src).await;
+    let edits = harness.formatting(uri).await.unwrap_or_default();
+    assert_eq!(edits.len(), 1, "expected single whole-doc edit");
+    let out = &edits[0].new_text;
+    assert!(out.contains("policy \"x\" {"), "got: {out}");
+    assert!(out.contains("  allow document.read(id)"), "got: {out}");
+}
+
+#[tokio::test]
+async fn formatting_returns_empty_edits_when_already_canonical() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/fmt-canon.policy").unwrap();
+    // Format the source once to get canonical, then verify the second
+    // format returns no edits (idempotence).
+    let raw = "policy \"canon\" { allow document.read(id) }";
+    let once = wasmos_policy::format_source(raw).unwrap();
+    harness.open(uri.clone(), once.clone()).await;
+    let edits = harness.formatting(uri).await.unwrap_or_default();
+    assert!(
+        edits.is_empty(),
+        "expected no edits on canonical, got {edits:?}"
+    );
+}
+
+#[tokio::test]
+async fn formatting_leaves_unparseable_source_alone() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/fmt-broken.policy").unwrap();
+    let src = "policy garbage {{{";
+    harness.open(uri.clone(), src).await;
+    let edits = harness.formatting(uri).await.unwrap_or_default();
+    // Either no edits at all, or a single edit whose new_text is the
+    // original source unchanged (format_source_or_original fallback).
+    if let Some(edit) = edits.first() {
+        assert_eq!(edit.new_text, src);
+    }
+}
+
+#[tokio::test]
+async fn formatting_idempotent_over_two_passes() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/fmt-idem.policy").unwrap();
+    let src = "policy \"idem\" version \"1.0.0\" { import \"std/roles\" as roles allow document.read(id) if roles.is_editor deny document.write(id) if resource.locked == \"true\" }";
+    harness.open(uri.clone(), src).await;
+    let edits1 = harness.formatting(uri.clone()).await.unwrap_or_default();
+    let after_first = &edits1[0].new_text;
+    // Re-open the buffer with the formatted text, then format again.
+    harness.change(uri.clone(), after_first.clone(), 2).await;
+    let edits2 = harness.formatting(uri).await.unwrap_or_default();
+    // Idempotence: second pass should produce no edits.
+    assert!(
+        edits2.is_empty(),
+        "second format was not a no-op: {edits2:?}"
+    );
+}
+
+// ---------------------------------------------------------------------
 
 #[tokio::test]
 async fn published_diagnostics_echo_document_version() {
