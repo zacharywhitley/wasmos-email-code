@@ -1,0 +1,59 @@
+==================
+Phase-2: operation-slot wildcard
+==================
+
+policy "p" {
+    allow document.*(id)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (wildcard)
+        resource: (identifier)))))
+
+==================
+Phase-2: resource-slot wildcard
+==================
+
+policy "p" {
+    allow document.read(*)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (wildcard)))))
+
+==================
+Phase-2: all three slots wildcard
+==================
+
+policy "p" {
+    deny *.*(*)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (wildcard)
+        operation: (wildcard)
+        resource: (wildcard)))))

@@ -1,0 +1,52 @@
+==================
+Phase-2 negative: version operand must be a string, not a number
+==================
+
+policy "p" version 42 {
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (ERROR
+      (number))))
+
+==================
+Phase-2 negative: import path must be a string, not a number
+==================
+
+policy "p" {
+    import 123
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (ERROR
+      (number))))
+
+==================
+Phase-2 negative: until operand requires string / duration / facet — not a bare number
+==================
+
+policy "p" {
+    allow document.read(id) until 24
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier)))
+    (ERROR
+      (number))))

@@ -1,0 +1,209 @@
+==================
+Phase-2: until RFC3339 string
+==================
+
+policy "p" {
+    allow document.read(id) until "2026-12-31T00:00:00Z"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (until_clause
+        deadline: (string (string_content))))))
+
+==================
+Phase-2: until duration (24h)
+==================
+
+policy "p" {
+    allow document.read(id) until 24h
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (until_clause
+        deadline: (duration)))))
+
+==================
+Phase-2: until duration variety of suffixes
+==================
+
+policy "p" {
+    allow document.read(id) until 30s
+    allow document.read(id) until 15m
+    allow document.read(id) until 7d
+    allow document.read(id) until 2w
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (until_clause
+        deadline: (duration)))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (until_clause
+        deadline: (duration)))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (until_clause
+        deadline: (duration)))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (until_clause
+        deadline: (duration)))))
+
+==================
+Phase-2: until facet access
+==================
+
+policy "p" {
+    allow document.read(id) until context.session_expires
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (until_clause
+        deadline: (facet_access
+          facet: (facet)
+          field: (identifier))))))
+
+==================
+Phase-2: while expression
+==================
+
+policy "p" {
+    allow document.read(id) while context.session_active == true
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (while_clause
+        predicate: (binary_expression
+          left: (facet_access
+            facet: (facet)
+            field: (identifier))
+          right: (boolean))))))
+
+==================
+Phase-2: until + while on same rule
+==================
+
+policy "p" {
+    allow document.read(id)
+        until 24h
+        while context.online == true
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (until_clause
+        deadline: (duration))
+      clause: (while_clause
+        predicate: (binary_expression
+          left: (facet_access
+            facet: (facet)
+            field: (identifier))
+          right: (boolean))))))
+
+==================
+Phase-2: if + until + while all combined
+==================
+
+policy "p" {
+    allow document.read(id)
+        if principal.role == "editor"
+        until "2030-01-01T00:00:00Z"
+        while context.online == true
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (facet_access
+            facet: (facet)
+            field: (identifier))
+          right: (string (string_content))))
+      clause: (until_clause
+        deadline: (string (string_content)))
+      clause: (while_clause
+        predicate: (binary_expression
+          left: (facet_access
+            facet: (facet)
+            field: (identifier))
+          right: (boolean))))))

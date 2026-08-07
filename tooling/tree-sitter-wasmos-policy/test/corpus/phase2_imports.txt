@@ -1,0 +1,90 @@
+==================
+Phase-2: single import with `as` alias
+==================
+
+policy "p" {
+    import "std/roles" as roles
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    import: (import_statement
+      path: (string (string_content))
+      alias: (identifier))))
+
+==================
+Phase-2: single import without `as` (default alias)
+==================
+
+policy "p" {
+    import "std/roles"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    import: (import_statement
+      path: (string (string_content)))))
+
+==================
+Phase-2: multiple imports before rules
+==================
+
+policy "p" {
+    import "std/roles" as roles
+    import "std/time" as time
+
+    allow document.read(id) if roles.is_editor
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    import: (import_statement
+      path: (string (string_content))
+      alias: (identifier))
+    import: (import_statement
+      path: (string (string_content))
+      alias: (identifier))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (predicate_ref
+          alias: (identifier)
+          name: (identifier))))))
+
+==================
+Phase-2: version + import together
+==================
+
+policy "p" version "1.0.0" {
+    import "std/roles"
+    allow document.read(id)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    version: (version_clause
+      value: (string (string_content)))
+    import: (import_statement
+      path: (string (string_content)))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier)))))

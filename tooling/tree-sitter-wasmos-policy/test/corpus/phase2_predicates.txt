@@ -1,0 +1,113 @@
+==================
+Phase-2: predicate reference in if
+==================
+
+policy "p" {
+    allow document.read(id) if roles.is_editor
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (predicate_ref
+          alias: (identifier)
+          name: (identifier))))))
+
+==================
+Phase-2: predicate refs composed with and / or
+==================
+
+policy "p" {
+    allow document.write(id)
+        if roles.is_admin
+        or (roles.is_editor and roles.is_owner)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (predicate_ref
+            alias: (identifier)
+            name: (identifier))
+          right: (parenthesized_expression
+            (binary_expression
+              left: (predicate_ref
+                alias: (identifier)
+                name: (identifier))
+              right: (predicate_ref
+                alias: (identifier)
+                name: (identifier)))))))))
+
+==================
+Phase-2: predicate ref negated with not
+==================
+
+policy "p" {
+    deny document.write(id) if not roles.is_owner
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (unary_expression
+          operand: (predicate_ref
+            alias: (identifier)
+            name: (identifier)))))))
+
+==================
+Phase-2: predicate ref alongside facet access
+==================
+
+policy "p" {
+    allow document.read(id) if roles.is_editor and principal.role == "editor"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (predicate_ref
+            alias: (identifier)
+            name: (identifier))
+          right: (binary_expression
+            left: (facet_access
+              facet: (facet)
+              field: (identifier))
+            right: (string (string_content))))))))

@@ -23,8 +23,35 @@
           }
         },
         {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "version",
+              "content": {
+                "type": "SYMBOL",
+                "name": "version_clause"
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
           "type": "STRING",
           "value": "{"
+        },
+        {
+          "type": "REPEAT",
+          "content": {
+            "type": "FIELD",
+            "name": "import",
+            "content": {
+              "type": "SYMBOL",
+              "name": "import_statement"
+            }
+          }
         },
         {
           "type": "REPEAT",
@@ -36,6 +63,65 @@
         {
           "type": "STRING",
           "value": "}"
+        }
+      ]
+    },
+    "version_clause": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "version"
+        },
+        {
+          "type": "FIELD",
+          "name": "value",
+          "content": {
+            "type": "SYMBOL",
+            "name": "string"
+          }
+        }
+      ]
+    },
+    "import_statement": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "import"
+        },
+        {
+          "type": "FIELD",
+          "name": "path",
+          "content": {
+            "type": "SYMBOL",
+            "name": "string"
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": "as"
+                },
+                {
+                  "type": "FIELD",
+                  "name": "alias",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "identifier"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
         }
       ]
     },
@@ -65,7 +151,7 @@
             "name": "clause",
             "content": {
               "type": "SYMBOL",
-              "name": "condition_clause"
+              "name": "_rule_clause"
             }
           }
         }
@@ -112,8 +198,17 @@
           "type": "FIELD",
           "name": "operation",
           "content": {
-            "type": "SYMBOL",
-            "name": "identifier"
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "identifier"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "wildcard"
+              }
+            ]
           }
         },
         {
@@ -124,8 +219,17 @@
           "type": "FIELD",
           "name": "resource",
           "content": {
-            "type": "SYMBOL",
-            "name": "identifier"
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "identifier"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "wildcard"
+              }
+            ]
           }
         },
         {
@@ -137,6 +241,23 @@
     "wildcard": {
       "type": "STRING",
       "value": "*"
+    },
+    "_rule_clause": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "SYMBOL",
+          "name": "condition_clause"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "until_clause"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "while_clause"
+        }
+      ]
     },
     "condition_clause": {
       "type": "SEQ",
@@ -168,6 +289,53 @@
         }
       ]
     },
+    "until_clause": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "until"
+        },
+        {
+          "type": "FIELD",
+          "name": "deadline",
+          "content": {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "string"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "duration"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "facet_access"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "while_clause": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "while"
+        },
+        {
+          "type": "FIELD",
+          "name": "predicate",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_expression"
+          }
+        }
+      ]
+    },
     "_expression": {
       "type": "CHOICE",
       "members": [
@@ -186,6 +354,10 @@
         {
           "type": "SYMBOL",
           "name": "facet_access"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "predicate_ref"
         },
         {
           "type": "SYMBOL",
@@ -402,6 +574,31 @@
         }
       ]
     },
+    "predicate_ref": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "FIELD",
+          "name": "alias",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "."
+        },
+        {
+          "type": "FIELD",
+          "name": "name",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          }
+        }
+      ]
+    },
     "boolean": {
       "type": "CHOICE",
       "members": [
@@ -422,6 +619,17 @@
     "number": {
       "type": "PATTERN",
       "value": "[0-9]+(\\.[0-9]+)?"
+    },
+    "duration": {
+      "type": "TOKEN",
+      "content": {
+        "type": "PREC",
+        "value": 1,
+        "content": {
+          "type": "PATTERN",
+          "value": "[0-9]+[smhdw]"
+        }
+      }
     },
     "string": {
       "type": "SEQ",
