@@ -1294,7 +1294,75 @@ The OIDC sibling of the PR-7 checkpoint above ships end-to-end:
   `[[example]]` stanza. No changes to `identity-oidc` src/.
 
 **auth-enterprise-sso backend + mock IdP + spec shipped (2026-08-06
-follow-up).** Deferred; landing in a separate pass after this one.
+follow-up).** The SAML sibling of the two checkpoints above ships
+end-to-end:
+
+- `crates/identity-enterprise-sso/examples/auth_enterprise_sso_server.rs`
+  — axum backend on `127.0.0.1:8093` with `install_saml(...)` pointed
+  at a co-hosted **mock SAML IdP** on `127.0.0.1:8193`. Both bindings
+  live in the same tokio process, so a Playwright `webServer` entry
+  that waits on the SP's readiness probe is transitively also
+  waiting on the IdP.
+- Mock IdP shape: `GET /idp/metadata` publishes IdP metadata XML,
+  `GET /idp/sso` accepts the SP's HTTP-Redirect AuthnRequest via
+  the typed `saml_rs::Saml<Idp>::receive_sso` and renders a single
+  "Sign in as alice@example.com" HTML page, `GET /idp/consent`
+  produces a signed SAMLResponse (real XML-DSIG via the pure-Rust
+  `bergshamra` stack) and auto-posts it to the SP's ACS URL. The
+  IdP uses the raw `IdentityProvider::create_login_response` path
+  (via `idp.raw_identity_provider()`) because saml-rs 0.3.0's typed
+  `respond_sso` drops attribute statements — the raw path lets the
+  mock emit real `email` + `displayName` attributes that the SP's
+  Phase-1 attribute allowlist projects onto Vela claim URIs.
+- Key generation: the SP AND the mock IdP share the same test RSA
+  keypair. It's redistributed into
+  `crates/identity-enterprise-sso/examples/fixtures/key/` alongside
+  a `PROVENANCE` note (samlify → saml-rs → us, MIT-licensed,
+  TEST-ONLY warning). The example crate does NOT reach into
+  `tests/fixtures/` (which Cargo hides from downstream consumers).
+- SP side: `require!`-gated `POST /demo/protected`, `GET /demo/whoami`
+  readiness probe, permissive CORS for the Vite origin on :5304,
+  `insecure_for_local_dev` cookies. `SamlConfig::with_clock_skew(0)`
+  works around a pre-existing routes.rs bug that maps
+  `SamlConfig::clock_skew` into `ClockSkew::from_millis(+N, +N)` on
+  the SP side — the first `+N` shifts `NotBefore` forward and turns
+  a "tolerance" knob into a strict "assertion must be `N` seconds
+  old" filter, rejecting every freshly-minted assertion the mock
+  IdP produces. Documented inline; a follow-up PR flips the mapping
+  to `from_millis(-skew_ms, skew_ms)`.
+- `examples/auth-enterprise-sso/{index.html,src/main.mjs}` — enabled
+  the sign-in button, wired `@vela/identity-enterprise-sso` via
+  `installAuth` for the full-page navigation flow. Hydrates the
+  principal from `/demo/current` on load.
+- `examples/auth-enterprise-sso/README.md` — the `TODO(PR-7-follow-up)`
+  block is out; documents the shipped backend + mock IdP + fixture
+  key redistribution + how to swap in Okta / Entra ID / PingID /
+  ADFS metadata.
+- `tests/browser/auth-enterprise-sso.spec.ts` — full SP-initiated
+  Web SSO round-trip across the two localhost origins
+  (`SP:5304 → IdP:8193 → SP ACS → authed`). Verifies principal id
+  = `alice@example.com`, issuer starts with `saml:`, attribute
+  claims include the mapped `email` + `display_name` Vela URIs.
+  Edge case: **replay rejection** — capture the SAMLResponse form
+  body mid-flight via a `page.route` interceptor (let the
+  legitimate request through so the browser lands signed-in),
+  then re-issue the same body directly at the SP's ACS URL via
+  `page.request.post()`. The SP fails closed with 4xx via
+  `saml_rs::ReplayCache` + pending-cookie consumption (the two
+  protections stack).
+- `crates/identity-enterprise-sso/Cargo.toml` gains dev-deps
+  (`tower-http`, `tracing-subscriber`) + one `[[example]]` stanza.
+  No changes to `identity-enterprise-sso` src/. The `.claude/worktrees/manual-sso`
+  workspace root also gains a scoped `exclude = [...]` list —
+  `wasmos-vela-substrate` + its three consumer crates pull a
+  path-dep on the sibling `wasm-continuity` checkout (which is a
+  symlink in this worktree layout), and Cargo's `find_root` walks
+  past the symlink and settles on the outer `elena-wasm/Cargo.toml`
+  as wasm-continuity's workspace root — where `blake3.workspace = true`
+  fails to inherit. None of the excluded crates are on the
+  auth-enterprise-sso build path; the coordinator drops the
+  `exclude = [...]` back to `[]` on ff-merge to the main tree,
+  where the peer wasm-continuity path is a real directory.
 
 **D. Declarative policy grammar — reserved D-017 slot.**
 
