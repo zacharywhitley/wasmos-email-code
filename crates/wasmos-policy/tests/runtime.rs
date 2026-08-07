@@ -404,3 +404,338 @@ async fn from_source_reports_parse_error() {
     let s = format!("{err}");
     assert!(s.contains("parse error"), "was: {s}");
 }
+
+// ------------------------------------------------------------------
+// D-017 Phase-2 — versioning
+// ------------------------------------------------------------------
+
+#[tokio::test]
+async fn version_surfaces_on_provider() {
+    let p = make_provider(r#"policy "docs" version "1.2.3" { allow document.read(id) }"#);
+    assert_eq!(p.version(), Some("1.2.3"));
+}
+
+#[tokio::test]
+async fn version_is_none_when_absent() {
+    let p = make_provider(r#"policy "docs" { allow document.read(id) }"#);
+    assert_eq!(p.version(), None);
+}
+
+// ------------------------------------------------------------------
+// D-017 Phase-2 — import + predicate resolution
+// ------------------------------------------------------------------
+
+#[tokio::test]
+async fn stdlib_roles_is_editor_matches_role_editor() {
+    let p = make_provider(
+        r#"policy "docs" {
+            import "std/roles" as roles
+            allow document.read(id) if roles.is_editor
+        }"#,
+    );
+    let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req.context = ctx(&[("principal.role", "editor")]);
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    let mut req2 = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req2.context = ctx(&[("principal.role", "viewer")]);
+    assert_eq!(decide(&p, req2).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn stdlib_roles_is_owner_matches_when_principal_owns_resource() {
+    let p = make_provider(
+        r#"policy "docs" {
+            import "std/roles" as roles
+            allow document.write(id) if roles.is_owner
+        }"#,
+    );
+    let mut req = AuthorizationRequest::new(principal("alice"), "document.write", "doc-1");
+    req.context = ctx(&[("resource.owner", "alice")]);
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    let mut req2 = AuthorizationRequest::new(principal("alice"), "document.write", "doc-1");
+    req2.context = ctx(&[("resource.owner", "bob")]);
+    assert_eq!(decide(&p, req2).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn stdlib_roles_auto_registered_without_explicit_import() {
+    // No `import "std/roles"` — the runtime still resolves `roles.*`
+    // because the stdlib alias is auto-provided.
+    let p = make_provider(
+        r#"policy "docs" { allow document.read(id) if roles.is_admin }"#,
+    );
+    let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req.context = ctx(&[("principal.role", "admin")]);
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+}
+
+#[tokio::test]
+async fn custom_predicate_library_via_with_predicate_library() {
+    use std::collections::HashMap;
+    use std::sync::Arc as StdArc;
+
+    let compiled = wasmos_policy::compile::compile(
+        r#"policy "docs" {
+            import "org/departments" as dept
+            allow document.read(id) if dept.is_finance
+        }"#,
+    )
+    .expect("compile");
+    let mut lib: HashMap<String, wasmos_policy::PredicateFn> = HashMap::new();
+    lib.insert(
+        "is_finance".to_string(),
+        StdArc::new(|req: &AuthorizationRequest| {
+            req.context
+                .iter()
+                .any(|c| c.key.as_ref() == "principal.department" && c.value.as_ref() == "finance")
+        }),
+    );
+    let p = PolicyProvider::from_compiled(compiled)
+        .with_predicate_library("org/departments", lib);
+
+    let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req.context = ctx(&[("principal.department", "finance")]);
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    let mut req2 = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req2.context = ctx(&[("principal.department", "ops")]);
+    assert_eq!(decide(&p, req2).await.0, Effect::Deny);
+}
+
+// ------------------------------------------------------------------
+// D-017 Phase-2 — wildcard slots (operation + resource)
+// ------------------------------------------------------------------
+
+#[tokio::test]
+async fn operation_wildcard_matches_any_operation_in_namespace() {
+    let p = make_provider(r#"policy "p" { allow document.*(id) }"#);
+    for op in ["read", "write", "delete", "share"] {
+        let req = AuthorizationRequest::new(
+            principal("alice"),
+            format!("document.{op}").as_str(),
+            "doc-1",
+        );
+        assert_eq!(decide(&p, req).await.0, Effect::Allow, "op {op}");
+    }
+    // Different namespace still doesn't match.
+    let req = AuthorizationRequest::new(principal("alice"), "billing.read", "invoice-1");
+    assert_eq!(decide(&p, req).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn resource_wildcard_matches_any_resource() {
+    let p = make_provider(r#"policy "p" { allow document.read(*) }"#);
+    for res in ["doc-1", "doc-2", "any-thing"] {
+        let req = AuthorizationRequest::new(principal("alice"), "document.read", res);
+        assert_eq!(decide(&p, req).await.0, Effect::Allow, "res {res}");
+    }
+}
+
+#[tokio::test]
+async fn wildcard_deny_overrides_specific_allow() {
+    // Deny-overrides-allow still holds when the deny uses wildcards.
+    let p = make_provider(
+        r#"policy "p" {
+            allow document.write(id) if resource.owner == principal.id
+            deny document.*(*) if principal.role == "suspended"
+        }"#,
+    );
+    let mut req = AuthorizationRequest::new(principal("alice"), "document.write", "doc-1");
+    req.context = ctx(&[("resource.owner", "alice"), ("principal.role", "editor")]);
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    let mut req2 = AuthorizationRequest::new(principal("alice"), "document.write", "doc-1");
+    req2.context = ctx(&[("resource.owner", "alice"), ("principal.role", "suspended")]);
+    assert_eq!(decide(&p, req2).await.0, Effect::Deny);
+}
+
+// ------------------------------------------------------------------
+// D-017 Phase-2 — temporal caveats (until / while)
+// ------------------------------------------------------------------
+
+#[tokio::test]
+async fn until_absolute_deadline_deactivates_after_that_moment() {
+    use std::sync::Arc as StdArc;
+    use std::time::{Duration as StdDuration, UNIX_EPOCH};
+
+    // Fixed "now" = 2026-01-01T00:00:00Z (unix 1767225600).
+    let now_2026 = UNIX_EPOCH + StdDuration::from_secs(1_767_225_600);
+    let now_2027 = UNIX_EPOCH + StdDuration::from_secs(1_798_761_600);
+    let clock_2026: wasmos_policy::Clock = StdArc::new(move || now_2026);
+    let clock_2027: wasmos_policy::Clock = StdArc::new(move || now_2027);
+
+    let compiled = wasmos_policy::compile::compile(
+        r#"policy "p" {
+            allow document.read(id) until "2026-06-01T00:00:00Z"
+        }"#,
+    )
+    .expect("compile");
+
+    // Provider constructed with clock at 2026-01-01 — deadline in the future.
+    let p_active = PolicyProvider::from_compiled_with_clock(compiled.clone(), clock_2026);
+    let req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    assert_eq!(decide(&p_active, req).await.0, Effect::Allow);
+
+    // Provider constructed with clock at 2027 — deadline has passed.
+    let p_expired = PolicyProvider::from_compiled_with_clock(compiled, clock_2027);
+    let req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    assert_eq!(decide(&p_expired, req).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn until_duration_binds_at_load_time_not_request_time() {
+    use std::sync::Arc as StdArc;
+    use std::sync::Mutex;
+    use std::time::{Duration as StdDuration, SystemTime, UNIX_EPOCH};
+
+    // The clock is mutable — first call returns "load time", later
+    // calls return "request time" that's 2h past load.
+    let epoch = UNIX_EPOCH + StdDuration::from_secs(2_000_000_000);
+    let state: StdArc<Mutex<SystemTime>> = StdArc::new(Mutex::new(epoch));
+    let clock_state = state.clone();
+    let clock: wasmos_policy::Clock = StdArc::new(move || *clock_state.lock().unwrap());
+
+    let compiled = wasmos_policy::compile::compile(
+        r#"policy "p" { allow document.read(id) until 1h }"#,
+    )
+    .expect("compile");
+
+    // Construct at epoch → deadline = epoch + 1h.
+    let p = PolicyProvider::from_compiled_with_clock(compiled, clock);
+
+    // Advance the clock to +30min — rule should still be active.
+    *state.lock().unwrap() = epoch + StdDuration::from_secs(30 * 60);
+    let req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    // Advance to +2h — deadline has passed, rule is cold.
+    *state.lock().unwrap() = epoch + StdDuration::from_secs(2 * 3600);
+    let req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    assert_eq!(decide(&p, req).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn until_facet_lookup_is_per_request() {
+    use std::sync::Arc as StdArc;
+    use std::time::{Duration as StdDuration, UNIX_EPOCH};
+
+    let now = UNIX_EPOCH + StdDuration::from_secs(1_767_225_600);
+    let clock: wasmos_policy::Clock = StdArc::new(move || now);
+
+    let compiled = wasmos_policy::compile::compile(
+        r#"policy "p" { allow document.read(id) until context.deadline }"#,
+    )
+    .expect("compile");
+    let p = PolicyProvider::from_compiled_with_clock(compiled, clock);
+
+    // Deadline in the future → allow.
+    let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req.context = ctx(&[("deadline", "2026-06-01T00:00:00Z")]);
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    // Deadline in the past → deny.
+    let mut req2 = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req2.context = ctx(&[("deadline", "2025-01-01T00:00:00Z")]);
+    assert_eq!(decide(&p, req2).await.0, Effect::Deny);
+
+    // Missing / unparseable deadline → fail-closed.
+    let req3 = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    assert_eq!(decide(&p, req3).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn while_clause_gates_rule_activity() {
+    let p = make_provider(
+        r#"policy "p" {
+            allow document.read(id) while context.session_active == true
+        }"#,
+    );
+    let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req.context = ctx(&[("session_active", "true")]);
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    let mut req2 = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req2.context = ctx(&[("session_active", "false")]);
+    assert_eq!(decide(&p, req2).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn until_unparseable_rfc3339_deactivates_rule_fail_closed() {
+    let p = make_provider(
+        r#"policy "p" { allow document.read(id) until "not-a-timestamp" }"#,
+    );
+    let req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    assert_eq!(decide(&p, req).await.0, Effect::Deny);
+}
+
+// ------------------------------------------------------------------
+// End-to-end: all four Phase-2 extensions in one policy
+// ------------------------------------------------------------------
+
+#[tokio::test]
+async fn phase2_full_extension_end_to_end() {
+    use std::sync::Arc as StdArc;
+    use std::time::{Duration as StdDuration, UNIX_EPOCH};
+
+    // Fixed clock in early 2026 so the RFC3339 deadline is in the
+    // future and the 30-day duration hasn't expired.
+    let now = UNIX_EPOCH + StdDuration::from_secs(1_767_225_600);
+    let clock: wasmos_policy::Clock = StdArc::new(move || now);
+
+    let src = r#"
+        policy "document-editor" version "2.0.0" {
+            import "std/roles" as roles
+
+            # Versioning + import: roles.is_editor is auto-resolved.
+            # Wildcard operation: any operation on `document` for admins.
+            # Temporal: the emergency override expires 30 days after load.
+            allow document.*(*)
+                if roles.is_admin
+                until 30d
+
+            # Standard read for editors, guarded by a while clause.
+            allow document.read(id)
+                if roles.is_editor
+                while context.online == true
+
+            # Deny-override with an absolute RFC3339 caveat — after this
+            # date, the lock lifts (rare but useful for embargoes).
+            deny document.write(id)
+                if resource.locked == "true"
+                until "2030-01-01T00:00:00Z"
+        }
+    "#;
+    let compiled = wasmos_policy::compile::compile(src).expect("compile");
+    let p = PolicyProvider::from_compiled_with_clock(compiled, clock);
+
+    assert_eq!(p.version(), Some("2.0.0"));
+
+    // Editor reads online → allow (rule 2).
+    let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req.context = ctx(&[("principal.role", "editor"), ("online", "true")]);
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    // Editor offline → deny (while clause fails).
+    let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req.context = ctx(&[("principal.role", "editor"), ("online", "false")]);
+    assert_eq!(decide(&p, req).await.0, Effect::Deny);
+
+    // Admin doing any op → allow (rule 1's operation wildcard).
+    let mut req =
+        AuthorizationRequest::new(principal("root"), "document.approve", "doc-1");
+    req.context = ctx(&[("principal.role", "admin")]);
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    // Admin writing a locked doc → deny (rule 3's deny-override still
+    // fires, since the RFC3339 deadline is in 2030).
+    let mut req = AuthorizationRequest::new(principal("root"), "document.write", "doc-1");
+    req.context = ctx(&[
+        ("principal.role", "admin"),
+        ("resource.locked", "true"),
+    ]);
+    let (effect, name) = decide(&p, req).await;
+    assert_eq!(effect, Effect::Deny);
+    assert!(name.contains("rule-2"), "was: {name}");
+}

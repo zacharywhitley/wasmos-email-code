@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 /// A complete policy document. Corresponds to
-/// `policy "<name>" { <rule>* }` in the source.
+/// `policy "<name>" ('version' STRING)? '{' <import>* <rule>* '}'` in
+/// the source.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Policy {
     /// The policy name as declared in `policy "..." { ... }`. Used as
@@ -15,34 +16,88 @@ pub struct Policy {
     /// `wasmos_auth::AuthorizationDecision::policy` so audit records
     /// diff meaningfully.
     pub name: Arc<str>,
+    /// Optional per-policy version string, as declared in
+    /// `policy "..." version "2.1.0" { ... }` (D-017 Phase-2). Metadata
+    /// only in Phase-2 — the runtime surfaces it via
+    /// [`crate::PolicyProvider::version`] for audit trails + authoring
+    /// tools but does NOT do version-range matching. Future landings
+    /// MAY add semver enforcement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<Arc<str>>,
+    /// Predicate-library imports, in source order (D-017 Phase-2). Each
+    /// import binds an alias that later `<alias>.<name>` expressions
+    /// resolve against. Missing imports for referenced aliases are a
+    /// compile-time error.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imports: Vec<Import>,
     pub rules: Vec<Rule>,
+}
+
+/// A shared predicate-library import: `import "std/roles" as roles`.
+/// The alias defaults to the last path segment when the `as <IDENT>`
+/// clause is absent (so `import "std/roles"` binds the `roles` alias).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Import {
+    /// The library path — the string literal after `import`. Free-form:
+    /// interpreted by the [`crate::runtime::PolicyProvider`] as a key
+    /// into its registered predicate-library map. The built-in
+    /// `std/roles` library is auto-registered.
+    pub path: Arc<str>,
+    /// The alias bound in the source. Absent-`as` defaults to the
+    /// last `/`-separated segment of [`Self::path`].
+    pub alias: Arc<str>,
 }
 
 /// A single rule: `allow document.read(id) if principal.role == "editor"`
 /// or `deny * on document.write(id) if resource.locked == "true"`.
+/// Phase-2 adds optional `until` + `while` temporal caveats.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Rule {
     pub effect: Effect,
-    /// The action, e.g. `document.read`. `None` when the source used
-    /// `*.<op>(...)` in the action position — the rule matches any
-    /// action namespace with the given operation.
+    /// The action namespace, e.g. `document` in `document.read`.
+    /// `None` when the source used `*.<op>(...)` — the rule matches
+    /// any action namespace with the given operation.
     pub action_namespace: Option<Arc<str>>,
-    /// The action operation, e.g. `read` in `document.read`. Never `*`
-    /// on its own — wildcards are only accepted in the leading
-    /// namespace slot per D-017 scope.
+    /// The action operation, e.g. `read` in `document.read`. The literal
+    /// `"*"` value indicates the operation-slot wildcard from
+    /// `document.*(id)` (D-017 Phase-2). Concrete operations are
+    /// identifiers.
     pub action_operation: Arc<str>,
     /// The resource variable name — the identifier inside the action's
-    /// parens, e.g. `id` in `document.read(id)`. The compiler surfaces
-    /// this in the emitted authority's `resource` slot as the literal
-    /// symbol so a downstream provider that binds resources by URI can
-    /// substitute at authorization time.
+    /// parens, e.g. `id` in `document.read(id)`. The literal `"*"` value
+    /// indicates the resource-slot wildcard from `document.read(*)`
+    /// (D-017 Phase-2). Concrete names are identifiers the compiler
+    /// surfaces in the emitted authority's `resource` slot as a
+    /// placeholder for a downstream provider that binds resources by URI.
     pub resource_var: Arc<str>,
-    /// The `if <expr>` clause. `None` when absent — a rule with no
-    /// condition unconditionally matches its action/resource pair. The
-    /// evaluator merges `if` and `on` into one predicate at compile
-    /// time; only one field is needed on the AST because the parser
-    /// combines them.
+    /// The `if <expr>` clause (and `on <expr>`, ANDed in when both are
+    /// present). `None` when absent — a rule with no condition
+    /// unconditionally matches its action/resource pair.
     pub condition: Option<Expr>,
+    /// The `until <temporal>` clause. Rule is inactive after this
+    /// deadline. Duration forms bind at policy-load time (see
+    /// [`UntilClause::Duration`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<UntilClause>,
+    /// The `while <expr>` clause. Rule is only active when this
+    /// expression evaluates truthy against the request. Evaluated
+    /// per-request (does NOT bind at load time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub while_condition: Option<Expr>,
+}
+
+impl Rule {
+    /// Whether this rule uses the operation-slot wildcard (`document.*(id)`).
+    #[must_use]
+    pub fn is_operation_wildcard(&self) -> bool {
+        self.action_operation.as_ref() == "*"
+    }
+
+    /// Whether this rule uses the resource-slot wildcard (`document.read(*)`).
+    #[must_use]
+    pub fn is_resource_wildcard(&self) -> bool {
+        self.resource_var.as_ref() == "*"
+    }
 }
 
 /// The two possible effects a rule may declare. Mirrors
@@ -54,6 +109,32 @@ pub struct Rule {
 pub enum Effect {
     Allow,
     Deny,
+}
+
+/// The `until` temporal clause on a rule (D-017 Phase-2). Three forms;
+/// see the crate README for the full authoring notes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum UntilClause {
+    /// `until "2026-12-31T00:00:00Z"` — RFC3339 UTC deadline (strict
+    /// `YYYY-MM-DDTHH:MM:SSZ` form). Parsed at construction time; the
+    /// AST carries the source string so error messages can point at the
+    /// original literal.
+    Rfc3339(Arc<str>),
+    /// `until 24h` — a bind-time-relative duration in seconds. Bound
+    /// when the policy is LOADED (not when the request arrives): the
+    /// deadline is `provider_construction_time + duration`. Supported
+    /// suffixes: `s`, `m`, `h`, `d`, `w`. This lets a security engineer
+    /// say "rule expires 30 minutes after boot" without needing to
+    /// synthesize an RFC3339 string at policy-authoring time.
+    Duration(u64),
+    /// `until <facet>.<field>` — the deadline is read from the request
+    /// at eval time and parsed as RFC3339. Absent / unparseable values
+    /// deactivate the rule (fail-closed).
+    Facet {
+        facet: Facet,
+        field: Arc<str>,
+    },
 }
 
 /// A boolean expression over `principal.*`, `resource.*`, `action.*`,
@@ -70,6 +151,11 @@ pub enum Expr {
     /// `context.time_of_day` style variable reference. Split into
     /// (facet, field) for cheap dispatch at eval time.
     Var { facet: Facet, field: Arc<str> },
+    /// A predicate-library reference like `roles.is_editor` (D-017
+    /// Phase-2). `alias` matches an [`Import`] binding; `name` is the
+    /// predicate function within that library. Resolved at eval time
+    /// against the runtime's registered libraries.
+    Predicate { alias: Arc<str>, name: Arc<str> },
     /// A string / number / boolean literal.
     Literal(Literal),
     /// `<lhs> == <rhs>` or `<lhs> != <rhs>`.

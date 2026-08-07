@@ -9,62 +9,204 @@
 //!
 //! - **Matching.** A rule matches an
 //!   [`wasmos_auth::AuthorizationRequest`] when the operation slot
-//!   equals the trailing dotted-token of `request.action` AND the
+//!   equals the trailing dotted-token of `request.action` (or the rule
+//!   uses the D-017 Phase-2 operation-slot wildcard `*`) AND the
 //!   namespace slot either equals the leading dotted-token or is the
-//!   `*` wildcard.
+//!   `*` wildcard. The resource-slot wildcard (D-017 Phase-2,
+//!   `document.read(*)`) is documentation-forward: the runtime already
+//!   binds the resource variable to `request.resource` regardless of
+//!   its name, so `*` reads as "this rule intentionally matches any
+//!   resource".
 //! - **Predicate evaluation.** The rule's `condition` AST is walked
 //!   against the request. `principal.*` reads from the principal
 //!   record (`id`, `kind`, `issuer`) with a fallback to matching
 //!   claim URIs and to the `context` map under the same dotted key.
 //!   `resource.id` returns `request.resource`. `action.name` returns
 //!   `request.action`. `context.<k>` reads the `context` map under
-//!   `<k>` verbatim.
+//!   `<k>` verbatim. Predicate references (`<alias>.<name>`) resolve
+//!   against the provider's registered predicate libraries; missing
+//!   predicates evaluate to `false` (fail-closed).
+//! - **Temporal caveats (D-017 Phase-2).** `until` deactivates a rule
+//!   after a deadline; `while` requires an expression to be truthy for
+//!   the rule to fire. Bind-time semantics for `until <duration>`:
+//!   the deadline is `provider_construction_time + duration`, NOT
+//!   `request_time + duration`. This is what "the clock starts when
+//!   the policy is loaded" means; a duration authored as `until 24h`
+//!   means the rule is active for the FIRST 24 hours after the process
+//!   boots (or the policy hot-reloads), then it goes cold. An absolute
+//!   RFC3339 form (`until "2027-01-01T00:00:00Z"`) does not depend on
+//!   load time.
 //! - **Deny-overrides-allow.** If any matching rule is a `deny` whose
-//!   condition evaluates true, the decision is `Deny` with the
-//!   originating rule's revocation-id as the policy name. Only if no
-//!   `deny` fires does an `allow` win.
+//!   condition + temporal caveats evaluate to fire, the decision is
+//!   `Deny` with the originating rule's revocation-id as the policy
+//!   name. Only if no `deny` fires does an `allow` win.
 //! - **Fail-closed default.** If no rule matches, the decision is
 //!   `Deny` with policy `"<name>#no-match"`. This is deliberately
 //!   different from [`wasmos_auth::DevProvider`]'s permissive
 //!   default — a policy provider is opt-in and should reflect the
 //!   author's declared intent, not silently allow the un-declared.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use wasmos_auth::{
     provider::{derive_impl_public, RuntimeAuth},
-    AuthorizationDecision, AuthorizationError, AuthorizationRequest, Authority,
+    AuthorizationDecision, AuthorizationError, AuthorizationRequest, Authority, ContextEntry,
     PrincipalRecord, Restriction,
 };
 
-use crate::ast::{CompareOp, Effect, Expr, Facet, Literal, LogicalOp};
-use crate::compile::{compile, Compiled};
+use crate::ast::{CompareOp, Effect, Expr, Facet, Literal, LogicalOp, UntilClause};
+use crate::compile::{compile, CompileError, Compiled};
 
 // ---------------------------------------------------------------------
-// Public provider
+// Public types + provider
 // ---------------------------------------------------------------------
+
+/// The path identifier for the auto-registered `std/roles` library.
+pub const STD_ROLES_PATH: &str = "std/roles";
+
+/// A predicate function registered on a [`PolicyProvider`] under a
+/// namespace + name pair. Called during rule evaluation when the AST
+/// contains a matching `<alias>.<name>` reference.
+///
+/// Predicates are pure: they must not mutate observable state. The
+/// argument is the current [`AuthorizationRequest`] and a slice of its
+/// context entries (the same the evaluator sees).
+pub type PredicateFn = Arc<dyn Fn(&AuthorizationRequest) -> bool + Send + Sync>;
+
+/// Clock seam for temporal caveats — a closure that returns "now".
+/// Tests inject a mocked clock via [`PolicyProvider::with_clock`] to
+/// exercise `until` / `while` semantics deterministically. Production
+/// callers use the default (system time).
+pub type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
 /// A [`RuntimeAuth`] whose decisions come from a compiled policy.
 ///
-/// Cheap to `Clone` — the [`Compiled`] payload is `Arc`-wrapped.
-#[derive(Debug, Clone)]
+/// Cheap to `Clone` — the [`Compiled`] payload is `Arc`-wrapped and the
+/// predicate library map is behind an `Arc`.
+#[derive(Clone)]
 pub struct PolicyProvider {
     inner: Arc<Compiled>,
+    predicates: Arc<HashMap<String, HashMap<String, PredicateFn>>>,
+    /// Pre-resolved temporal state, indexed parallel to
+    /// [`Compiled::authorities`]. Filled at construction time.
+    temporals: Arc<Vec<RuleTemporal>>,
+    /// The clock seam. Defaults to `SystemTime::now`.
+    clock: Clock,
+    /// The moment the provider was constructed — the bind-time anchor
+    /// used for `until <duration>` semantics. Recorded once so
+    /// [`Self::load_time`] can surface it for diagnostics; deadlines
+    /// were already resolved at construction, so re-clocking via
+    /// [`Self::with_clock`] does not shift them.
+    load_time: SystemTime,
+}
+
+/// Pre-resolved temporal state for a single rule.
+#[derive(Debug, Clone)]
+struct RuleTemporal {
+    /// Absolute deadline for the `until` clause, if any. `Some(Ok(t))`:
+    /// deactivate after `t`. `Some(Err(...))`: unparseable RFC3339 at
+    /// load time — the rule is permanently cold (fail-closed).
+    /// `None`: no `until` on the source rule OR the clause is a
+    /// per-request facet lookup (handled dynamically).
+    until_absolute: Option<Result<SystemTime, ()>>,
+    /// Facet form of `until` — evaluated per-request. `None` when the
+    /// clause was already resolved absolutely at load time (or absent).
+    until_facet: Option<(Facet, Arc<str>)>,
+}
+
+impl std::fmt::Debug for PolicyProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `clock` is a boxed `Fn` (no `Debug`); everything else is
+        // surfaced. `temporals` is elided intentionally — the human-
+        // useful summary is the rule count on `inner.policy.rules`.
+        f.debug_struct("PolicyProvider")
+            .field("policy_name", &self.inner.policy.name)
+            .field("version", &self.inner.policy.version)
+            .field("rules", &self.inner.policy.rules.len())
+            .field(
+                "predicate_libraries",
+                &self.predicates.keys().collect::<Vec<_>>(),
+            )
+            .field("load_time", &self.load_time)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PolicyProvider {
-    /// Construct from an already-compiled policy.
+    /// Construct from an already-compiled policy. Auto-registers the
+    /// built-in `std/roles` library (see [`stdlib_roles`]); callers
+    /// can layer additional libraries via
+    /// [`Self::with_predicate_library`].
     #[must_use]
     pub fn from_compiled(compiled: Compiled) -> Self {
+        Self::from_compiled_with_clock(compiled, default_clock())
+    }
+
+    /// Construct from a compiled policy with an explicit clock. Useful
+    /// for tests that need to control the bind-time anchor for
+    /// `until <duration>` semantics.
+    #[must_use]
+    pub fn from_compiled_with_clock(compiled: Compiled, clock: Clock) -> Self {
+        let load_time = clock();
+        let temporals = resolve_temporals(&compiled, load_time);
+        let mut predicates: HashMap<String, HashMap<String, PredicateFn>> = HashMap::new();
+        predicates.insert(STD_ROLES_PATH.to_string(), stdlib_roles());
+        // The auto-registered alias for the stdlib is its trailing
+        // segment ("roles"); if a policy re-imports under a different
+        // alias, the runtime looks up via alias→path from the AST.
         Self {
             inner: Arc::new(compiled),
+            predicates: Arc::new(predicates),
+            temporals: Arc::new(temporals),
+            clock,
+            load_time,
         }
     }
 
     /// Parse + compile in one step, returning a ready-to-plug provider.
-    pub fn from_source(src: &str) -> Result<Self, crate::compile::CompileError> {
+    pub fn from_source(src: &str) -> Result<Self, CompileError> {
         Ok(Self::from_compiled(compile(src)?))
+    }
+
+    /// Attach a predicate library under `path`. The `path` matches the
+    /// string a policy uses in `import "<path>" as <alias>`. Returns a
+    /// modified clone; safe to chain.
+    ///
+    /// Overwrites any existing library at the same path.
+    #[must_use]
+    pub fn with_predicate_library(
+        mut self,
+        path: &str,
+        predicates: HashMap<String, PredicateFn>,
+    ) -> Self {
+        let mut new_map = HashMap::clone(&self.predicates);
+        new_map.insert(path.to_string(), predicates);
+        self.predicates = Arc::new(new_map);
+        self
+    }
+
+    /// Swap the clock. Returns a modified clone — bind-time-resolved
+    /// deadlines are UNCHANGED (they were locked in at construction);
+    /// only future per-request temporal evaluations use the new clock.
+    /// This asymmetry is deliberate: "load time" means "when the
+    /// provider was built".
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// The policy's version metadata (from the `policy "..." version
+    /// "..."` header). `None` if the source didn't declare one.
+    ///
+    /// Phase-2: metadata only — the runtime does NOT do version-range
+    /// matching. Surfaced for authoring tools + audit trails.
+    #[must_use]
+    pub fn version(&self) -> Option<&str> {
+        self.inner.policy.version.as_deref()
     }
 
     /// Access the underlying compiled policy — for debugging, JSON
@@ -72,6 +214,13 @@ impl PolicyProvider {
     #[must_use]
     pub fn compiled(&self) -> &Compiled {
         &self.inner
+    }
+
+    /// The wall-clock time recorded when the provider was constructed
+    /// — the bind-time anchor for `until <duration>` semantics.
+    #[must_use]
+    pub fn load_time(&self) -> SystemTime {
+        self.load_time
     }
 
     /// Decide a request synchronously — same semantics as
@@ -82,9 +231,11 @@ impl PolicyProvider {
     pub fn decide(&self, request: &AuthorizationRequest) -> AuthorizationDecision {
         let (namespace, operation) = split_action(&request.action);
 
+        let now = (self.clock)();
         let mut first_allow: Option<usize> = None;
         for (idx, rule) in self.inner.policy.rules.iter().enumerate() {
-            let matches_operation = rule.action_operation.as_ref() == operation;
+            let matches_operation = rule.is_operation_wildcard()
+                || rule.action_operation.as_ref() == operation;
             if !matches_operation {
                 continue;
             }
@@ -95,11 +246,16 @@ impl PolicyProvider {
             if !matches_namespace {
                 continue;
             }
+            // Resource wildcard is documentation-forward: the runtime
+            // already accepts any resource — the check is a no-op here.
             let condition_true = match &self.inner.predicates[idx] {
                 None => true,
-                Some(expr) => eval(expr, request),
+                Some(expr) => self.eval(expr, request),
             };
             if !condition_true {
+                continue;
+            }
+            if !self.temporal_active(idx, request, now) {
                 continue;
             }
             match rule.effect {
@@ -144,6 +300,136 @@ impl PolicyProvider {
             )),
         )
     }
+
+    /// Check whether the temporal caveats on rule `idx` are all
+    /// satisfied for the current request. Returns `false` (rule
+    /// inactive) if `until` has passed or if `while` evaluates false.
+    fn temporal_active(&self, idx: usize, request: &AuthorizationRequest, now: SystemTime) -> bool {
+        let t = &self.temporals[idx];
+        // `until` — absolute deadline.
+        if let Some(res) = &t.until_absolute {
+            match res {
+                Ok(deadline) => {
+                    if now >= *deadline {
+                        return false;
+                    }
+                }
+                Err(()) => {
+                    // Unparseable RFC3339 at load time → the rule is
+                    // permanently cold (fail-closed).
+                    return false;
+                }
+            }
+        }
+        // `until` — per-request facet lookup.
+        if let Some((facet, field)) = &t.until_facet {
+            let v = lookup(request, *facet, field);
+            match v {
+                Value::Str(s) => match parse_rfc3339_utc(&s) {
+                    Some(deadline) => {
+                        if now >= deadline {
+                            return false;
+                        }
+                    }
+                    None => return false, // unparseable → fail-closed
+                },
+                _ => return false, // absent / non-string → fail-closed
+            }
+        }
+        // `while` — per-request predicate. Read the AST directly from
+        // the compiled policy (parallel index).
+        if let Some(while_expr) = &self.inner.policy.rules[idx].while_condition {
+            if !self.eval(while_expr, request) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Evaluate an expression against a request. Instance method
+    /// because predicate references need the provider's registered
+    /// libraries; otherwise identical to the free `eval` helper.
+    fn eval(&self, expr: &Expr, request: &AuthorizationRequest) -> bool {
+        match expr {
+            Expr::Logical { op, lhs, rhs } => match op {
+                LogicalOp::And => self.eval(lhs, request) && self.eval(rhs, request),
+                LogicalOp::Or => self.eval(lhs, request) || self.eval(rhs, request),
+            },
+            Expr::Not { inner } => !self.eval(inner, request),
+            Expr::Compare { op, lhs, rhs } => {
+                let l = self.eval_value(lhs, request);
+                let r = self.eval_value(rhs, request);
+                let equal = values_equal(&l, &r);
+                match op {
+                    CompareOp::Eq => equal,
+                    CompareOp::Ne => !equal,
+                }
+            }
+            Expr::Literal(lit) => match lit {
+                Literal::Bool(b) => *b,
+                Literal::Str(s) => !s.is_empty(),
+                Literal::Num(n) => *n != 0.0 && !n.is_nan(),
+            },
+            Expr::Var { .. } => match self.eval_value(expr, request) {
+                Value::Str(s) => !s.is_empty(),
+                Value::Missing => false,
+                Value::Bool(b) => b,
+                Value::Num(n) => n != 0.0 && !n.is_nan(),
+            },
+            Expr::Predicate { alias, name } => self.eval_predicate(alias, name, request),
+        }
+    }
+
+    fn eval_value(&self, expr: &Expr, request: &AuthorizationRequest) -> Value {
+        match expr {
+            Expr::Literal(Literal::Str(s)) => Value::Str(s.as_ref().to_string()),
+            Expr::Literal(Literal::Num(n)) => Value::Num(*n),
+            Expr::Literal(Literal::Bool(b)) => Value::Bool(*b),
+            Expr::Var { facet, field } => lookup(request, *facet, field),
+            Expr::Predicate { alias, name } => {
+                Value::Bool(self.eval_predicate(alias, name, request))
+            }
+            // Nested boolean expressions in a value slot become bools.
+            Expr::Logical { .. } | Expr::Not { .. } | Expr::Compare { .. } => {
+                Value::Bool(self.eval(expr, request))
+            }
+        }
+    }
+
+    /// Resolve a predicate reference. Alias lookup order:
+    ///   1. Match against a declared `import "<path>" as <alias>` line
+    ///      in the policy — if found, look up `<path>` in the library
+    ///      map and dispatch to `<name>`.
+    ///   2. If the alias equals the trailing segment of a registered
+    ///      library path (`roles` for `std/roles`), dispatch there.
+    /// Missing predicate → `false` (fail-closed). The compile stage
+    /// already validated that the alias is declared, so a runtime miss
+    /// only fires when a policy references a library that hasn't been
+    /// registered on the provider yet.
+    fn eval_predicate(&self, alias: &str, name: &str, request: &AuthorizationRequest) -> bool {
+        // Try import table first.
+        for imp in &self.inner.policy.imports {
+            if imp.alias.as_ref() == alias {
+                if let Some(lib) = self.predicates.get(imp.path.as_ref()) {
+                    if let Some(func) = lib.get(name) {
+                        return func(request);
+                    }
+                }
+                return false;
+            }
+        }
+        // Fallback: auto-registered stdlib alias (`roles` for
+        // `std/roles`) when the policy didn't declare the import
+        // explicitly.
+        if alias == "roles" {
+            if let Some(lib) = self.predicates.get(STD_ROLES_PATH) {
+                if let Some(func) = lib.get(name) {
+                    return func(request);
+                }
+            }
+        }
+        false
+    }
 }
 
 #[async_trait]
@@ -168,6 +454,90 @@ impl RuntimeAuth for PolicyProvider {
 }
 
 // ---------------------------------------------------------------------
+// Temporal resolution
+// ---------------------------------------------------------------------
+
+/// Resolve `until` clauses to absolute deadlines using `load_time` as
+/// the bind-time anchor for duration forms.
+fn resolve_temporals(compiled: &Compiled, load_time: SystemTime) -> Vec<RuleTemporal> {
+    let mut out = Vec::with_capacity(compiled.policy.rules.len());
+    for rule in &compiled.policy.rules {
+        let (until_absolute, until_facet) = match &rule.until {
+            None => (None, None),
+            Some(UntilClause::Rfc3339(s)) => {
+                let resolved = parse_rfc3339_utc(s).ok_or(());
+                (Some(resolved), None)
+            }
+            Some(UntilClause::Duration(secs)) => {
+                let deadline = load_time
+                    .checked_add(Duration::from_secs(*secs))
+                    .ok_or(());
+                (Some(deadline), None)
+            }
+            Some(UntilClause::Facet { facet, field }) => (None, Some((*facet, field.clone()))),
+        };
+        out.push(RuleTemporal {
+            until_absolute,
+            until_facet,
+        });
+    }
+    out
+}
+
+fn default_clock() -> Clock {
+    Arc::new(SystemTime::now)
+}
+
+// ---------------------------------------------------------------------
+// Built-in `std/roles` predicate library
+// ---------------------------------------------------------------------
+
+/// The built-in `std/roles` predicate library. Auto-registered by
+/// [`PolicyProvider::from_compiled`]; a policy can rely on
+/// `roles.is_editor` / `roles.is_admin` / `roles.is_owner` without
+/// explicitly importing `std/roles`.
+///
+/// The predicates read `principal.role` and `resource.owner` from the
+/// request the same way an inline predicate would — the library
+/// literally wraps `principal.role == "editor"` and friends. Extend
+/// this map (or register a sibling library) when additional standard
+/// roles emerge.
+#[must_use]
+pub fn stdlib_roles() -> HashMap<String, PredicateFn> {
+    let mut m: HashMap<String, PredicateFn> = HashMap::new();
+    m.insert(
+        "is_editor".to_string(),
+        Arc::new(|req: &AuthorizationRequest| principal_role(req) == "editor"),
+    );
+    m.insert(
+        "is_admin".to_string(),
+        Arc::new(|req: &AuthorizationRequest| principal_role(req) == "admin"),
+    );
+    // `roles.is_owner` — checks `resource.owner == principal.id`. The
+    // spec spelling was `is_owner_of(resource)`; Phase-2 predicates are
+    // zero-arg so the argument is elided and the semantics are
+    // implicit-`resource`. Phase-3 will add an arg surface.
+    m.insert(
+        "is_owner".to_string(),
+        Arc::new(|req: &AuthorizationRequest| {
+            let owner = match lookup(req, Facet::Resource, "owner") {
+                Value::Str(s) => s,
+                _ => return false,
+            };
+            owner == req.principal.id.as_ref()
+        }),
+    );
+    m
+}
+
+fn principal_role(request: &AuthorizationRequest) -> String {
+    match lookup(request, Facet::Principal, "role") {
+        Value::Str(s) => s,
+        _ => String::new(),
+    }
+}
+
+// ---------------------------------------------------------------------
 // Action splitting
 // ---------------------------------------------------------------------
 
@@ -185,47 +555,8 @@ pub(crate) fn split_action(action: &str) -> (&str, &str) {
 }
 
 // ---------------------------------------------------------------------
-// Expression evaluation
+// Expression evaluation helpers (facet lookup + value equality)
 // ---------------------------------------------------------------------
-
-/// Evaluate `expr` as a boolean against `request`. Non-boolean top-level
-/// expressions (e.g. a bare `principal.role`) are coerced: a non-empty
-/// string / true bool / non-zero number is `true`; the sentinels
-/// (`""`, `false`, `0.0`) are `false`. This keeps the language tolerant
-/// of the "just check whether context.foo is present" idiom without
-/// requiring an explicit `!= ""` comparison.
-pub(crate) fn eval(expr: &Expr, request: &AuthorizationRequest) -> bool {
-    match expr {
-        Expr::Logical { op, lhs, rhs } => match op {
-            LogicalOp::And => eval(lhs, request) && eval(rhs, request),
-            LogicalOp::Or => eval(lhs, request) || eval(rhs, request),
-        },
-        Expr::Not { inner } => !eval(inner, request),
-        Expr::Compare { op, lhs, rhs } => {
-            let l = eval_value(lhs, request);
-            let r = eval_value(rhs, request);
-            let equal = values_equal(&l, &r);
-            match op {
-                CompareOp::Eq => equal,
-                CompareOp::Ne => !equal,
-            }
-        }
-        Expr::Literal(lit) => match lit {
-            Literal::Bool(b) => *b,
-            Literal::Str(s) => !s.is_empty(),
-            Literal::Num(n) => *n != 0.0 && !n.is_nan(),
-        },
-        Expr::Var { .. } => {
-            // Bare facet access as a boolean — truthy iff non-empty.
-            match eval_value(expr, request) {
-                Value::Str(s) => !s.is_empty(),
-                Value::Missing => false,
-                Value::Bool(b) => b,
-                Value::Num(n) => n != 0.0 && !n.is_nan(),
-            }
-        }
-    }
-}
 
 /// A resolved runtime value — either a facet lookup result or a
 /// literal. Kept as an enum so `values_equal` can be exact rather than
@@ -236,19 +567,6 @@ pub(crate) enum Value {
     Num(f64),
     Bool(bool),
     Missing,
-}
-
-fn eval_value(expr: &Expr, request: &AuthorizationRequest) -> Value {
-    match expr {
-        Expr::Literal(Literal::Str(s)) => Value::Str(s.as_ref().to_string()),
-        Expr::Literal(Literal::Num(n)) => Value::Num(*n),
-        Expr::Literal(Literal::Bool(b)) => Value::Bool(*b),
-        Expr::Var { facet, field } => lookup(request, *facet, field),
-        // Nested boolean expressions in a value slot become bools.
-        Expr::Logical { .. } | Expr::Not { .. } | Expr::Compare { .. } => {
-            Value::Bool(eval(expr, request))
-        }
-    }
 }
 
 /// Look up `<facet>.<field>` against the request. Missing fields
@@ -272,7 +590,7 @@ fn lookup(request: &AuthorizationRequest, facet: Facet, field: &str) -> Value {
 fn lookup_principal(
     principal: &PrincipalRecord,
     field: &str,
-    context: &[wasmos_auth::ContextEntry],
+    context: &[ContextEntry],
 ) -> Value {
     match field {
         "id" => Value::Str(principal.id.as_ref().to_string()),
@@ -305,7 +623,7 @@ fn principal_kind_str(kind: wasmos_auth::PrincipalKind) -> &'static str {
     }
 }
 
-fn lookup_context(context: &[wasmos_auth::ContextEntry], prefix: &str, field: &str) -> Value {
+fn lookup_context(context: &[ContextEntry], prefix: &str, field: &str) -> Value {
     let key = format!("{prefix}.{field}");
     for entry in context {
         if entry.key.as_ref() == key {
@@ -315,7 +633,7 @@ fn lookup_context(context: &[wasmos_auth::ContextEntry], prefix: &str, field: &s
     Value::Missing
 }
 
-fn lookup_context_direct(context: &[wasmos_auth::ContextEntry], field: &str) -> Value {
+fn lookup_context_direct(context: &[ContextEntry], field: &str) -> Value {
     for entry in context {
         if entry.key.as_ref() == field {
             return Value::Str(entry.value.as_ref().to_string());
@@ -350,4 +668,96 @@ fn num_to_string(n: f64) -> String {
         }
     }
     n.to_string()
+}
+
+// ---------------------------------------------------------------------
+// RFC3339 (UTC) parsing — minimal, dep-free
+// ---------------------------------------------------------------------
+
+/// Parse a strict `YYYY-MM-DDTHH:MM:SSZ` RFC3339 UTC timestamp into a
+/// [`SystemTime`]. Returns `None` for any non-UTC form or malformed
+/// input. Optional fractional seconds (`.fff`) tolerated; timezone
+/// offsets other than `Z` are rejected (Phase-2 scope).
+///
+/// Deliberately not pulled from `chrono` — the crate footprint stays
+/// tiny and the parser is small enough that "add a dep" isn't
+/// justified.
+#[must_use]
+pub fn parse_rfc3339_utc(s: &str) -> Option<SystemTime> {
+    let bytes = s.as_bytes();
+    // Minimum: `YYYY-MM-DDTHH:MM:SSZ` = 20 chars.
+    if bytes.len() < 20 {
+        return None;
+    }
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let year: i32 = ascii_digits(&bytes[0..4])?;
+    let month: u32 = ascii_digits(&bytes[5..7])?;
+    let day: u32 = ascii_digits(&bytes[8..10])?;
+    let hour: u32 = ascii_digits(&bytes[11..13])?;
+    let minute: u32 = ascii_digits(&bytes[14..16])?;
+    let second: u32 = ascii_digits(&bytes[17..19])?;
+
+    // Everything after the seconds must be either an immediate `Z`
+    // or optional `.<digits>Z`.
+    let mut rest = 19;
+    if rest < bytes.len() && bytes[rest] == b'.' {
+        rest += 1;
+        let frac_start = rest;
+        while rest < bytes.len() && bytes[rest].is_ascii_digit() {
+            rest += 1;
+        }
+        if rest == frac_start {
+            return None; // `.` with no digits
+        }
+        // Discard fractional seconds — SystemTime precision is
+        // seconds-only for RFC3339 here.
+    }
+    if rest >= bytes.len() || bytes[rest] != b'Z' {
+        return None;
+    }
+    if rest + 1 != bytes.len() {
+        return None; // trailing junk after `Z`
+    }
+
+    if month == 0 || month > 12 || day == 0 || day > 31 || hour > 23 || minute > 59 || second > 60
+    {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    let total_secs: i64 = i64::from(days) * 86_400 + i64::from(hour) * 3_600
+        + i64::from(minute) * 60
+        + i64::from(second);
+    if total_secs < 0 {
+        // We only need to represent times ≥ 1970 for Phase-2's
+        // realistic policy deadlines; pre-epoch RFC3339 is out of
+        // scope.
+        return None;
+    }
+    Some(UNIX_EPOCH + Duration::from_secs(total_secs as u64))
+}
+
+fn ascii_digits<T: std::str::FromStr>(b: &[u8]) -> Option<T> {
+    if !b.iter().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    std::str::from_utf8(b).ok()?.parse().ok()
+}
+
+/// Howard Hinnant's `days_from_civil` — converts a proleptic Gregorian
+/// (Y, M, D) to days since the Unix epoch (1970-01-01). Public-domain;
+/// see <https://howardhinnant.github.io/date_algorithms.html>.
+fn days_from_civil(y: i32, m: u32, d: u32) -> i32 {
+    let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u32;
+    let doy = (153 * m + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i32 - 719_468
 }

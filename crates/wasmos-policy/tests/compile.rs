@@ -1,6 +1,8 @@
 //! Compiler unit tests — rule → Authority shape assertions.
 
-use wasmos_policy::compile::{compile, CAVEAT_KEY_EFFECT, CAVEAT_KEY_EXPR};
+use wasmos_policy::compile::{
+    compile, CompileError, CAVEAT_KEY_EFFECT, CAVEAT_KEY_EXPR, CAVEAT_KEY_UNTIL, CAVEAT_KEY_WHILE,
+};
 
 fn compile_ok(src: &str) -> wasmos_policy::compile::Compiled {
     compile(src).unwrap_or_else(|e| panic!("compile failed: {e}"))
@@ -129,4 +131,127 @@ fn revocation_id_stable_per_rule_index() {
     );
     assert_eq!(c.authorities[0].revocation_id.as_ref(), "docs#rule-0");
     assert_eq!(c.authorities[1].revocation_id.as_ref(), "docs#rule-1");
+}
+
+// ------------------------------------------------------------------
+// D-017 Phase-2 — versioning + imports validation
+// ------------------------------------------------------------------
+
+#[test]
+fn version_flows_through_to_compiled() {
+    let c = compile_ok(r#"policy "p" version "3.0.0" { allow document.read(id) }"#);
+    assert_eq!(c.policy.version.as_deref(), Some("3.0.0"));
+}
+
+#[test]
+fn duplicate_import_alias_is_a_compile_error() {
+    let err = compile(
+        r#"policy "p" {
+            import "std/roles" as roles
+            import "org/roles" as roles
+            allow document.read(id)
+        }"#,
+    )
+    .unwrap_err();
+    assert!(matches!(err, CompileError::DuplicateImportAlias { .. }), "was: {err}");
+}
+
+#[test]
+fn unknown_predicate_alias_is_a_compile_error() {
+    let err = compile(
+        r#"policy "p" {
+            allow document.read(id) if department.is_finance
+        }"#,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, CompileError::UnknownPredicateAlias { .. }),
+        "was: {err}"
+    );
+}
+
+#[test]
+fn stdlib_roles_alias_is_auto_provided_without_import() {
+    // No import line; `roles.is_editor` still compiles because
+    // `std/roles` is auto-registered.
+    let c = compile_ok(
+        r#"policy "p" { allow document.read(id) if roles.is_editor }"#,
+    );
+    assert_eq!(c.authorities.len(), 1);
+}
+
+// ------------------------------------------------------------------
+// D-017 Phase-2 — wildcard slots on Authority
+// ------------------------------------------------------------------
+
+#[test]
+fn operation_wildcard_flows_to_authority_operation() {
+    let c = compile_ok(r#"policy "p" { allow document.*(id) }"#);
+    assert_eq!(c.authorities[0].operation.as_ref(), "*");
+    assert_eq!(c.authorities[0].scope.as_deref().unwrap(), "document");
+}
+
+#[test]
+fn resource_wildcard_flows_to_authority_resource() {
+    let c = compile_ok(r#"policy "p" { allow document.read(*) }"#);
+    assert_eq!(c.authorities[0].resource.as_ref(), "*");
+}
+
+// ------------------------------------------------------------------
+// D-017 Phase-2 — temporal caveats
+// ------------------------------------------------------------------
+
+#[test]
+fn until_rfc3339_encodes_to_caveat() {
+    let c = compile_ok(
+        r#"policy "p" { allow document.read(id) until "2027-01-01T00:00:00Z" }"#,
+    );
+    let cav = c.authorities[0]
+        .caveats
+        .iter()
+        .find(|c| c.key.as_ref() == CAVEAT_KEY_UNTIL)
+        .expect("until caveat");
+    assert_eq!(cav.value.as_ref(), "rfc3339:2027-01-01T00:00:00Z");
+}
+
+#[test]
+fn until_duration_encodes_to_caveat_as_seconds() {
+    let c = compile_ok(r#"policy "p" { allow document.read(id) until 24h }"#);
+    let cav = c.authorities[0]
+        .caveats
+        .iter()
+        .find(|c| c.key.as_ref() == CAVEAT_KEY_UNTIL)
+        .expect("until caveat");
+    assert_eq!(cav.value.as_ref(), "duration:86400");
+}
+
+#[test]
+fn while_expression_encodes_to_caveat() {
+    let c = compile_ok(
+        r#"policy "p" { allow document.read(id) while context.active == true }"#,
+    );
+    let cav = c.authorities[0]
+        .caveats
+        .iter()
+        .find(|c| c.key.as_ref() == CAVEAT_KEY_WHILE)
+        .expect("while caveat");
+    let v = cav.value.as_ref();
+    assert!(v.contains("=="), "was: {v}");
+    assert!(v.contains("active"), "was: {v}");
+}
+
+#[test]
+fn predicate_reference_encodes_to_pred_caveat() {
+    let c = compile_ok(
+        r#"policy "p" {
+            import "std/roles" as roles
+            allow document.read(id) if roles.is_editor
+        }"#,
+    );
+    let cav = c.authorities[0]
+        .caveats
+        .iter()
+        .find(|c| c.key.as_ref() == CAVEAT_KEY_EXPR)
+        .expect("expr caveat");
+    assert!(cav.value.as_ref().contains("(pred roles is_editor)"), "was: {}", cav.value);
 }

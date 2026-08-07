@@ -21,62 +21,71 @@
 //!   policy IS a valid provider — consumers plug it in exactly where
 //!   they'd wire `DevProvider`.
 //!
-//! # Grammar (7-line summary)
+//! # Grammar (7-line summary — D-017 Phase-2)
 //!
 //! ```text
-//! policy    ::= 'policy' STRING '{' rule* '}'
-//! rule      ::= effect action_spec ('if' expr)? ('on' expr)?
-//! effect    ::= 'allow' | 'deny'
-//! action_spec ::= (IDENT | '*') '.' IDENT '(' IDENT ')'
-//! expr      ::= or_expr
-//! or_expr   ::= and_expr ('or' and_expr)*
-//! and_expr  ::= not_expr ('and' not_expr)*
-//! not_expr  ::= 'not' not_expr | primary
-//! primary   ::= '(' expr ')' | comparison | literal | facet_access
-//! comparison ::= facet_access ('==' | '!=') (STRING | NUMBER | BOOL | facet_access)
-//! facet_access ::= ('principal' | 'resource' | 'action' | 'context') '.' IDENT
+//! policy    ::= 'policy' STRING ('version' STRING)? '{' import* rule* '}'
+//! import    ::= 'import' STRING ('as' IDENT)?
+//! rule      ::= effect action_spec ('if' expr)? ('on' expr)? ('until' temporal)? ('while' expr)?
+//! action_spec ::= (IDENT | '*') '.' (IDENT | '*') '(' (IDENT | '*') ')'
+//! expr      ::= facet_access | predicate_ref | comparison | 'and' | 'or' | 'not' | '(' expr ')'
+//! temporal  ::= RFC3339_STRING | DURATION_LITERAL | facet_access
+//! predicate_ref ::= IDENT '.' IDENT
 //! ```
 //!
-//! Comments are `#` to end of line. String literals accept
-//! `\n`, `\t`, `\"`, `\\` escapes. `*` in the action-name slot is a
-//! wildcard that matches any action.
+//! Where `effect ::= 'allow' | 'deny'`,
+//! `facet_access ::= ('principal' | 'resource' | 'action' | 'context') '.' IDENT`,
+//! `comparison ::= expr ('==' | '!=') expr`,
+//! and `DURATION_LITERAL ::= INT ('s' | 'm' | 'h' | 'd' | 'w')`.
+//! Comments are `#` to end of line; string escapes: `\n`, `\t`, `\"`,
+//! `\\`. `*` slots match anything.
 //!
 //! # Example
 //!
 //! ```
 //! use wasmos_policy::compile;
 //! let src = r#"
-//!     policy "document-editor" {
-//!         allow document.read(id)
-//!             if principal.role == "editor" or principal.role == "admin"
-//!         allow document.write(id)
-//!             if principal.role == "admin"
+//!     policy "document-editor" version "2.1.0" {
+//!         import "std/roles" as roles
+//!
+//!         allow document.read(id) if roles.is_editor or roles.is_admin
+//!         allow document.write(id) if roles.is_admin
+//!             or (roles.is_editor and roles.is_owner)
 //!         deny document.write(id) if resource.locked == "true"
 //!     }
 //! "#;
 //! let compiled = compile(src).expect("parse + compile");
 //! assert_eq!(compiled.policy.name.as_ref(), "document-editor");
+//! assert_eq!(compiled.policy.version.as_deref(), Some("2.1.0"));
 //! assert_eq!(compiled.authorities.len(), 3); // one per rule
 //! ```
 //!
-//! # What ships in D-017
+//! # What ships in D-017 Phase-2
 //!
-//! - Parser (all grammar constructs above), compiler, runtime evaluator,
-//!   `RuntimeAuth` impl.
-//! - String / boolean / numeric literals, `==` / `!=` / `and` / `or` /
-//!   `not` / parentheses.
-//! - Facet access on `principal`, `resource`, `action`, `context`.
-//! - Action-slot wildcards (`*`).
-//! - Comments, standard string escapes.
-//! - Deny-overrides-allow precedence (see [`compile`]).
+//! - Everything from Phase-1: parser, compiler, runtime evaluator,
+//!   facet access, wildcard action namespace, `==` / `!=`, `and` /
+//!   `or` / `not`, deny-overrides-allow, fail-closed default.
+//! - **Per-policy versioning** — `policy "..." version "..."`; metadata
+//!   only in Phase-2 (no semver range matching).
+//! - **`import` of shared predicate libraries** — `import "std/roles"
+//!   as roles`; the runtime auto-registers a built-in `std/roles`
+//!   library (`is_editor`, `is_admin`, `is_owner`). Additional
+//!   libraries register via
+//!   [`PolicyProvider::with_predicate_library`].
+//! - **Richer wildcards** — `*` in the operation slot
+//!   (`document.*(id)`) and in the resource slot (`document.read(*)`).
+//!   Facet-key wildcards in comparisons (`principal.claim["*"]`)
+//!   deferred to Phase-3.
+//! - **Temporal caveats** — `until <RFC3339 | duration | facet>` and
+//!   `while <expr>`. Duration forms bind at policy-load time
+//!   (bind-time semantics documented on [`ast::UntilClause::Duration`]).
 //!
-//! # What is deferred to Phase-2
+//! # What remains deferred
 //!
-//! - Per-policy versioning (`[[policy]] version = "..."` metadata).
-//! - `import` of shared predicate libraries.
-//! - Richer wildcards (in resource / facet-key slots).
-//! - Temporal caveats (`until`, `while`).
-//! - Language Server Protocol shim for editor tooling.
+//! - Facet-key wildcards in comparisons.
+//! - Language Server Protocol shim (Phase-3).
+//! - Version-range matching semantics for the `version` header.
+//! - Predicate references with arguments (`roles.is_owner_of(resource)`).
 
 #![deny(rust_2018_idioms)]
 
@@ -85,7 +94,7 @@ pub mod compile;
 pub mod parser;
 pub mod runtime;
 
-pub use ast::{Effect, Expr, Literal, Policy, Rule};
+pub use ast::{Effect, Expr, Import, Literal, Policy, Rule, UntilClause};
 pub use compile::{compile, CompileError, Compiled};
 pub use parser::{parse, ParseError, Position};
-pub use runtime::PolicyProvider;
+pub use runtime::{stdlib_roles, Clock, PolicyProvider, PredicateFn, STD_ROLES_PATH};

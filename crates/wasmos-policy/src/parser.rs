@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use crate::ast::{
-    CompareOp, Effect, Expr, Facet, Literal, LogicalOp, Policy, Rule,
+    CompareOp, Effect, Expr, Facet, Import, Literal, LogicalOp, Policy, Rule, UntilClause,
 };
 
 // ---------------------------------------------------------------------
@@ -91,10 +91,15 @@ impl ParseError {
 enum Token {
     // Keywords
     Policy,
+    Version,
+    Import,
+    As,
     Allow,
     Deny,
     If,
     On,
+    Until,
+    While,
     And,
     Or,
     Not,
@@ -114,16 +119,24 @@ enum Token {
     Ident(Arc<str>),
     Str(Arc<str>),
     Num(f64),
+    /// A duration literal like `24h`, `30m`, `1d`. Carries the value in
+    /// seconds. Suffix set: `s`, `m` (minutes), `h`, `d`, `w`.
+    Duration(u64),
 }
 
 impl Token {
     fn describe(&self) -> String {
         match self {
             Token::Policy => "keyword `policy`".into(),
+            Token::Version => "keyword `version`".into(),
+            Token::Import => "keyword `import`".into(),
+            Token::As => "keyword `as`".into(),
             Token::Allow => "keyword `allow`".into(),
             Token::Deny => "keyword `deny`".into(),
             Token::If => "keyword `if`".into(),
             Token::On => "keyword `on`".into(),
+            Token::Until => "keyword `until`".into(),
+            Token::While => "keyword `while`".into(),
             Token::And => "keyword `and`".into(),
             Token::Or => "keyword `or`".into(),
             Token::Not => "keyword `not`".into(),
@@ -141,6 +154,7 @@ impl Token {
             Token::Ident(s) => format!("identifier `{s}`"),
             Token::Str(_) => "string literal".into(),
             Token::Num(_) => "numeric literal".into(),
+            Token::Duration(_) => "duration literal".into(),
         }
     }
 }
@@ -297,13 +311,15 @@ fn lex(src: &str) -> Result<Vec<TokenWithSpan>, ParseError> {
             continue;
         }
 
-        // Numeric literal — integers or `<int>.<int>` decimals.
+        // Numeric literal — integers, `<int>.<int>` decimals, or a
+        // duration literal (`<int><s|m|h|d|w>`, integer-only,
+        // suffix-immediate).
         if c.is_ascii_digit() {
             let mut end = i + 1;
             while end < bytes.len() && bytes[end].is_ascii_digit() {
                 end += 1;
             }
-            if end < bytes.len()
+            let saw_decimal = if end < bytes.len()
                 && bytes[end] == b'.'
                 && end + 1 < bytes.len()
                 && bytes[end + 1].is_ascii_digit()
@@ -312,8 +328,50 @@ fn lex(src: &str) -> Result<Vec<TokenWithSpan>, ParseError> {
                 while end < bytes.len() && bytes[end].is_ascii_digit() {
                     end += 1;
                 }
-            }
+                true
+            } else {
+                false
+            };
             let raw = &src[i..end];
+            // Duration suffix — only on pure integers (24h ok; 1.5h not).
+            if !saw_decimal
+                && end < bytes.len()
+                && matches!(bytes[end], b's' | b'm' | b'h' | b'd' | b'w')
+                // Next char must not be an ident continuation, or we'd
+                // mis-lex `1meta` as `1m` + `eta`.
+                && (end + 1 >= bytes.len()
+                    || !(bytes[end + 1].is_ascii_alphanumeric() || bytes[end + 1] == b'_'))
+            {
+                let n: u64 = raw.parse().map_err(|_| {
+                    ParseError::new(
+                        Position::new(start_line, start_col),
+                        format!("could not parse integer for duration `{raw}`"),
+                    )
+                })?;
+                let mult: u64 = match bytes[end] {
+                    b's' => 1,
+                    b'm' => 60,
+                    b'h' => 3600,
+                    b'd' => 86_400,
+                    b'w' => 604_800,
+                    _ => unreachable!(),
+                };
+                let secs = n.checked_mul(mult).ok_or_else(|| {
+                    ParseError::new(
+                        Position::new(start_line, start_col),
+                        format!("duration `{raw}{}` overflows u64", bytes[end] as char),
+                    )
+                })?;
+                // consume digits + suffix.
+                for _ in i..=end {
+                    bump(bytes, &mut i, &mut line, &mut col);
+                }
+                out.push(TokenWithSpan {
+                    token: Token::Duration(secs),
+                    position: Position::new(start_line, start_col),
+                });
+                continue;
+            }
             let n: f64 = raw.parse().map_err(|_| {
                 ParseError::new(
                     Position::new(start_line, start_col),
@@ -342,10 +400,15 @@ fn lex(src: &str) -> Result<Vec<TokenWithSpan>, ParseError> {
             let word = &src[i..end];
             let tok = match word {
                 "policy" => Token::Policy,
+                "version" => Token::Version,
+                "import" => Token::Import,
+                "as" => Token::As,
                 "allow" => Token::Allow,
                 "deny" => Token::Deny,
                 "if" => Token::If,
                 "on" => Token::On,
+                "until" => Token::Until,
+                "while" => Token::While,
                 "and" => Token::And,
                 "or" => Token::Or,
                 "not" => Token::Not,
@@ -449,13 +512,46 @@ impl<'a> Parser<'a> {
         self.expect(&Token::Policy, "policy header")?;
         // policy name (string literal)
         let name = self.expect_string_literal("policy name")?;
+        // Optional `version "..."` — D-017 Phase-2 grammar extension.
+        let version = if matches!(self.peek(), Some(Token::Version)) {
+            self.advance();
+            Some(self.expect_string_literal("policy version")?)
+        } else {
+            None
+        };
         self.expect(&Token::LBrace, "policy body")?;
+
+        // Imports come before rules — D-017 Phase-2. Parsed in source
+        // order; the compiler defends against duplicate aliases.
+        let mut imports = Vec::new();
+        while matches!(self.peek(), Some(Token::Import)) {
+            imports.push(self.parse_import()?);
+        }
+
         let mut rules = Vec::new();
         while !matches!(self.peek(), Some(Token::RBrace) | None) {
             rules.push(self.parse_rule()?);
         }
         self.expect(&Token::RBrace, "policy body closing brace")?;
-        Ok(Policy { name, rules })
+        Ok(Policy {
+            name,
+            version,
+            imports,
+            rules,
+        })
+    }
+
+    fn parse_import(&mut self) -> Result<Import, ParseError> {
+        self.expect(&Token::Import, "import statement")?;
+        let path = self.expect_string_literal("import path")?;
+        // Optional `as <IDENT>` — defaults to trailing path segment.
+        let alias = if matches!(self.peek(), Some(Token::As)) {
+            self.advance();
+            self.expect_ident("import alias")?
+        } else {
+            Arc::from(default_alias_for(&path))
+        };
+        Ok(Import { path, alias })
     }
 
     fn expect_string_literal(&mut self, ctx: &str) -> Result<Arc<str>, ParseError> {
@@ -533,7 +629,9 @@ impl<'a> Parser<'a> {
             }
         };
 
-        // action_spec: (IDENT | '*') '.' IDENT '(' IDENT ')'
+        // action_spec: (IDENT | '*') '.' (IDENT | '*') '(' (IDENT | '*') ')'
+        // Phase-2 accepts `*` in the operation slot and in the resource
+        // slot in addition to the namespace slot.
         let action_pos = self.peek_position();
         let action_namespace: Option<Arc<str>> = match self.peek() {
             Some(Token::Star) => {
@@ -558,42 +656,54 @@ impl<'a> Parser<'a> {
             }
         };
         self.expect(&Token::Dot, "action spec (expected `.` after namespace)")?;
-        let action_operation = self.expect_ident("action operation")?;
+        let action_operation = self.expect_ident_or_wildcard("action operation")?;
         self.expect(&Token::LParen, "action spec (expected `(` after operation)")?;
-        let resource_var = self.expect_ident("resource variable")?;
+        let resource_var = self.expect_ident_or_wildcard("resource variable")?;
         self.expect(&Token::RParen, "action spec (expected `)` after resource variable)")?;
 
         // Optional `if <expr>` and/or `on <expr>`. `on` is documented
         // as "extra scope narrower" — semantically equivalent to `if`
         // per the D-017 grammar. When both are present we AND them; the
         // stylistic distinction survives in the source but the AST
-        // collapses them.
+        // collapses them. `until` / `while` are the D-017 Phase-2
+        // temporal caveats — parsed once each (a second occurrence is
+        // a syntax error).
         let mut condition: Option<Expr> = None;
+        let mut until: Option<UntilClause> = None;
+        let mut while_condition: Option<Expr> = None;
         loop {
             match self.peek() {
                 Some(Token::If) => {
                     self.advance();
                     let e = self.parse_expr()?;
-                    condition = Some(match condition {
-                        None => e,
-                        Some(prev) => Expr::Logical {
-                            op: LogicalOp::And,
-                            lhs: Box::new(prev),
-                            rhs: Box::new(e),
-                        },
-                    });
+                    condition = Some(and_merge(condition, e));
                 }
                 Some(Token::On) => {
                     self.advance();
                     let e = self.parse_expr()?;
-                    condition = Some(match condition {
-                        None => e,
-                        Some(prev) => Expr::Logical {
-                            op: LogicalOp::And,
-                            lhs: Box::new(prev),
-                            rhs: Box::new(e),
-                        },
-                    });
+                    condition = Some(and_merge(condition, e));
+                }
+                Some(Token::Until) => {
+                    let pos = self.peek_position();
+                    self.advance();
+                    if until.is_some() {
+                        return Err(ParseError::new(
+                            pos,
+                            "duplicate `until` clause on rule",
+                        ));
+                    }
+                    until = Some(self.parse_until_clause()?);
+                }
+                Some(Token::While) => {
+                    let pos = self.peek_position();
+                    self.advance();
+                    if while_condition.is_some() {
+                        return Err(ParseError::new(
+                            pos,
+                            "duplicate `while` clause on rule",
+                        ));
+                    }
+                    while_condition = Some(self.parse_expr()?);
                 }
                 _ => break,
             }
@@ -605,7 +715,83 @@ impl<'a> Parser<'a> {
             action_operation,
             resource_var,
             condition,
+            until,
+            while_condition,
         })
+    }
+
+    /// Consume either an identifier OR the `*` token, returning the
+    /// text form (identifiers as-is, `*` as `Arc::from("*")`). Used for
+    /// D-017 Phase-2's operation-slot and resource-slot wildcards.
+    fn expect_ident_or_wildcard(&mut self, ctx: &str) -> Result<Arc<str>, ParseError> {
+        let pos = self.peek_position();
+        let Some(t) = self.tokens.get(self.cursor) else {
+            return Err(ParseError::new(
+                pos,
+                format!("expected identifier or `*` for {ctx} but reached end of file"),
+            ));
+        };
+        match &t.token {
+            Token::Star => {
+                self.cursor += 1;
+                Ok(Arc::from("*"))
+            }
+            Token::Ident(s) => {
+                let s = s.clone();
+                self.cursor += 1;
+                Ok(s)
+            }
+            other => Err(ParseError::new(
+                t.position,
+                format!(
+                    "expected identifier or `*` for {ctx}, found {}",
+                    other.describe()
+                ),
+            )),
+        }
+    }
+
+    fn parse_until_clause(&mut self) -> Result<UntilClause, ParseError> {
+        let pos = self.peek_position();
+        let Some(t) = self.tokens.get(self.cursor) else {
+            return Err(ParseError::new(
+                pos,
+                "expected `until` operand (RFC3339 string, duration, or facet access) \
+                 but reached end of file",
+            ));
+        };
+        match &t.token {
+            Token::Str(s) => {
+                let s = s.clone();
+                self.cursor += 1;
+                Ok(UntilClause::Rfc3339(s))
+            }
+            Token::Duration(n) => {
+                let n = *n;
+                self.cursor += 1;
+                Ok(UntilClause::Duration(n))
+            }
+            Token::Ident(ident) => {
+                // Facet access: <facet>.<field>. Reuse the facet-name
+                // validation from expression parsing.
+                let facet = parse_facet_name(ident, t.position)?;
+                self.cursor += 1;
+                self.expect(
+                    &Token::Dot,
+                    "`until` facet access (expected `.` after facet name)",
+                )?;
+                let field = self.expect_ident("`until` facet field name")?;
+                Ok(UntilClause::Facet { facet, field })
+            }
+            other => Err(ParseError::new(
+                t.position,
+                format!(
+                    "expected `until` operand (RFC3339 string, duration like `24h`, \
+                     or facet access like `context.expiry`), found {}",
+                    other.describe()
+                ),
+            )),
+        }
     }
 
     // Precedence: or < and < not < comparison < primary.
@@ -706,31 +892,63 @@ impl<'a> Parser<'a> {
                 Ok(Expr::Literal(Literal::Num(n)))
             }
             Token::Ident(ident) => {
-                // Facet access: <facet>.<field>. The `ident` MUST be
-                // one of the four known facets; anything else is a
-                // parse error (bare identifiers aren't values in this
-                // language).
-                let facet = match ident.as_ref() {
-                    "principal" => Facet::Principal,
-                    "resource" => Facet::Resource,
-                    "action" => Facet::Action,
-                    "context" => Facet::Context,
-                    other => {
+                // `<ident>.<ident>` is either a facet access (when the
+                // leading ident is one of the four known facets) or a
+                // predicate-library reference (D-017 Phase-2) — the
+                // compiler resolves aliases against the policy's
+                // import list.
+                let leading = ident.clone();
+                let leading_pos = t.position;
+                let is_facet = matches!(
+                    leading.as_ref(),
+                    "principal" | "resource" | "action" | "context"
+                );
+                self.advance();
+                // Bare identifier (no trailing `.`) is only meaningful
+                // when it's a facet — even then the DSL requires a
+                // field, so the error message stays "unknown facet"
+                // for the not-a-facet branch (matches Phase-1 behavior
+                // — the parser still points at the offending name).
+                if !matches!(self.peek(), Some(Token::Dot)) {
+                    if !is_facet {
                         return Err(ParseError::new(
-                            t.position,
+                            leading_pos,
                             format!(
-                                "unknown facet `{other}` — expected one of `principal`, `resource`, `action`, `context`",
+                                "unknown facet `{leading}` — expected one of `principal`, `resource`, `action`, `context` (or a predicate reference like `<alias>.<name>`)",
                             ),
                         ));
                     }
-                };
-                self.advance();
+                    // A facet ident with no `.` — fall through to the
+                    // usual `expect Dot` error path, which points at
+                    // the next token.
+                }
                 self.expect(
                     &Token::Dot,
-                    "facet access (expected `.` after facet name)",
+                    "facet or predicate access (expected `.` after name)",
                 )?;
-                let field = self.expect_ident("facet field name")?;
-                Ok(Expr::Var { facet, field })
+                let tail = self.expect_ident("facet field or predicate name")?;
+                match leading.as_ref() {
+                    "principal" => Ok(Expr::Var {
+                        facet: Facet::Principal,
+                        field: tail,
+                    }),
+                    "resource" => Ok(Expr::Var {
+                        facet: Facet::Resource,
+                        field: tail,
+                    }),
+                    "action" => Ok(Expr::Var {
+                        facet: Facet::Action,
+                        field: tail,
+                    }),
+                    "context" => Ok(Expr::Var {
+                        facet: Facet::Context,
+                        field: tail,
+                    }),
+                    _ => Ok(Expr::Predicate {
+                        alias: leading,
+                        name: tail,
+                    }),
+                }
             }
             other => Err(ParseError::new(
                 t.position,
@@ -738,4 +956,59 @@ impl<'a> Parser<'a> {
             )),
         }
     }
+}
+
+/// Merge a fresh predicate expression into an accumulator via AND.
+fn and_merge(prev: Option<Expr>, next: Expr) -> Expr {
+    match prev {
+        None => next,
+        Some(prev) => Expr::Logical {
+            op: LogicalOp::And,
+            lhs: Box::new(prev),
+            rhs: Box::new(next),
+        },
+    }
+}
+
+/// Parse the facet-name spelling into a [`Facet`], erroring at
+/// `position` if the name isn't one of the four known facets.
+fn parse_facet_name(ident: &str, position: Position) -> Result<Facet, ParseError> {
+    match ident {
+        "principal" => Ok(Facet::Principal),
+        "resource" => Ok(Facet::Resource),
+        "action" => Ok(Facet::Action),
+        "context" => Ok(Facet::Context),
+        other => Err(ParseError::new(
+            position,
+            format!(
+                "unknown facet `{other}` — expected one of `principal`, `resource`, `action`, `context`",
+            ),
+        )),
+    }
+}
+
+/// Compute the default alias for an `import "path"` with no `as`
+/// clause: the trailing `/`-separated segment, sanitized to ASCII
+/// alphanumerics + `_` (non-conforming chars fall back to `import`).
+#[must_use]
+pub(crate) fn default_alias_for(path: &str) -> String {
+    let segment = path.rsplit('/').next().unwrap_or(path);
+    // Common case: segment is already a valid identifier.
+    if !segment.is_empty()
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !segment.as_bytes()[0].is_ascii_digit()
+    {
+        return segment.to_string();
+    }
+    // Otherwise strip non-identifier chars.
+    let mut out: String = segment
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if out.is_empty() || out.as_bytes()[0].is_ascii_digit() {
+        out = format!("import_{out}");
+    }
+    out
 }

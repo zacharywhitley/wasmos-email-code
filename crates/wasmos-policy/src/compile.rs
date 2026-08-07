@@ -11,9 +11,11 @@
 //!   - `resource` = the DSL's resource-variable name (e.g. `"id"`) as a
 //!     placeholder; the runtime substitutes `request.resource` when
 //!     matching. A future landing MAY compile in a concrete resource
-//!     URI if the caller provided one.
+//!     URI if the caller provided one. `"*"` when the source used the
+//!     resource-slot wildcard (D-017 Phase-2).
 //!   - `operation` = the DSL's action operation (e.g. `"read"` from
-//!     `document.read`).
+//!     `document.read`). `"*"` when the source used the operation-slot
+//!     wildcard (D-017 Phase-2, e.g. `document.*(id)`).
 //!   - `scope` = the DSL's action namespace when present (e.g.
 //!     `"document"`); `None` for wildcard-namespace rules.
 //!   - `issuer` = `"vela:policy-dsl"`.
@@ -22,7 +24,11 @@
 //!   - `caveats` = a single caveat under the key `vela:policy` whose
 //!     value is the compiled expression (see [`encode_expr`]) — the
 //!     runtime evaluator reads it back and evaluates it against the
-//!     request.
+//!     request. D-017 Phase-2 adds:
+//!     - `vela:policy-until` — the source form of `until` (RFC3339
+//!       string, `<n>s` duration, or facet access), so a downstream
+//!       receiver that inspects the authority sees the caveat's intent.
+//!     - `vela:policy-while` — the encoded `while` expression.
 //! - Each `deny` rule becomes one [`Authority`] with the same
 //!   `resource`/`operation`/`scope` shape plus a
 //!   `vela:policy-effect = deny` caveat. The runtime's
@@ -43,14 +49,16 @@
 //! quoting rules into the caveat value. The runtime evaluator's decoder
 //! lives in [`crate::runtime::decode_expr`].
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use wasmos_auth::{
     Authority, Caveat, DelegationConstraints,
 };
 
-use crate::ast::{CompareOp, Expr, Literal, LogicalOp, Policy, Rule};
+use crate::ast::{CompareOp, Expr, Literal, LogicalOp, Policy, Rule, UntilClause};
 use crate::parser::{parse, ParseError};
+use crate::runtime::STD_ROLES_PATH;
 
 /// The caveat key used to carry the compiled predicate. The runtime
 /// looks for this exact key when evaluating an authority.
@@ -59,6 +67,14 @@ pub const CAVEAT_KEY_EXPR: &str = "vela:policy";
 /// `"deny"` means the runtime treats this authority as a deny-override
 /// against a matching allow.
 pub const CAVEAT_KEY_EFFECT: &str = "vela:policy-effect";
+/// The caveat key that surfaces the source form of the `until` clause
+/// (D-017 Phase-2). Value is `"rfc3339:<literal>"` for RFC3339 strings,
+/// `"duration:<seconds>"` for durations, or `"facet:<facet>.<field>"`
+/// for facet-access forms.
+pub const CAVEAT_KEY_UNTIL: &str = "vela:policy-until";
+/// The caveat key that carries the encoded `while` predicate expression
+/// (D-017 Phase-2). Same encoding as [`CAVEAT_KEY_EXPR`].
+pub const CAVEAT_KEY_WHILE: &str = "vela:policy-while";
 
 /// A compiled policy — the AST plus the emitted authorities.
 ///
@@ -77,36 +93,73 @@ pub struct Compiled {
     pub predicates: Vec<Option<Expr>>,
 }
 
-/// Failure modes distinct from [`ParseError`]. Reserved for downstream
-/// invariant checks — currently the compiler is total (any well-formed
-/// AST compiles), but the shape leaves room for future validation
-/// (e.g. "action namespace `document` is not registered").
+/// Failure modes distinct from [`ParseError`]. D-017 Phase-2 adds
+/// import-validation errors — a predicate reference must resolve to
+/// one of the policy's declared imports.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CompileError {
     #[error("parse error: {0}")]
     Parse(#[from] ParseError),
+    #[error(
+        "duplicate import alias `{alias}` in policy `{policy}` — each import must bind a unique name"
+    )]
+    DuplicateImportAlias { policy: String, alias: String },
+    #[error(
+        "unknown predicate reference `{alias}.{name}` in policy `{policy}` — did you forget an `import \"...\" as {alias}` line?"
+    )]
+    UnknownPredicateAlias {
+        policy: String,
+        alias: String,
+        name: String,
+    },
 }
 
 /// Parse + compile a source string in one step.
 pub fn compile(src: &str) -> Result<Compiled, CompileError> {
     let policy = parse(src)?;
-    Ok(compile_ast(&policy))
+    compile_ast(&policy)
 }
 
 /// Compile an already-parsed AST.
-#[must_use]
-pub fn compile_ast(policy: &Policy) -> Compiled {
+pub fn compile_ast(policy: &Policy) -> Result<Compiled, CompileError> {
+    // Import-alias uniqueness — a duplicate `as roles` would silently
+    // shadow at eval time and confuse authors.
+    let mut alias_set: HashSet<&str> = HashSet::new();
+    for import in &policy.imports {
+        if !alias_set.insert(import.alias.as_ref()) {
+            return Err(CompileError::DuplicateImportAlias {
+                policy: policy.name.as_ref().to_string(),
+                alias: import.alias.as_ref().to_string(),
+            });
+        }
+    }
+    // Predicate references must resolve to a declared import. The
+    // built-in `std/roles` alias `roles` is auto-provided even when the
+    // author didn't `import "std/roles"` explicitly — this matches
+    // scripting-language ergonomics ("stdlib is always in scope").
+    let mut allowed_aliases: HashSet<String> =
+        policy.imports.iter().map(|i| i.alias.to_string()).collect();
+    allowed_aliases.insert(default_alias_for_stdlib().to_string());
+    for rule in &policy.rules {
+        if let Some(cond) = &rule.condition {
+            validate_predicate_refs(cond, &allowed_aliases, &policy.name)?;
+        }
+        if let Some(cond) = &rule.while_condition {
+            validate_predicate_refs(cond, &allowed_aliases, &policy.name)?;
+        }
+    }
+
     let mut authorities = Vec::with_capacity(policy.rules.len());
     let mut predicates = Vec::with_capacity(policy.rules.len());
     for (idx, rule) in policy.rules.iter().enumerate() {
         authorities.push(compile_rule(&policy.name, idx, rule));
         predicates.push(rule.condition.clone());
     }
-    Compiled {
+    Ok(Compiled {
         policy: policy.clone(),
         authorities,
         predicates,
-    }
+    })
 }
 
 fn compile_rule(policy_name: &str, idx: usize, rule: &Rule) -> Authority {
@@ -117,6 +170,18 @@ fn compile_rule(policy_name: &str, idx: usize, rule: &Rule) -> Authority {
         caveats.push(Caveat {
             key: Arc::from(CAVEAT_KEY_EXPR),
             value: Arc::from(encode_expr(cond)),
+        });
+    }
+    if let Some(until) = &rule.until {
+        caveats.push(Caveat {
+            key: Arc::from(CAVEAT_KEY_UNTIL),
+            value: Arc::from(encode_until(until)),
+        });
+    }
+    if let Some(while_expr) = &rule.while_condition {
+        caveats.push(Caveat {
+            key: Arc::from(CAVEAT_KEY_WHILE),
+            value: Arc::from(encode_expr(while_expr)),
         });
     }
     if matches!(rule.effect, crate::ast::Effect::Deny) {
@@ -141,6 +206,43 @@ fn compile_rule(policy_name: &str, idx: usize, rule: &Rule) -> Authority {
     }
 }
 
+fn validate_predicate_refs(
+    expr: &Expr,
+    allowed_aliases: &HashSet<String>,
+    policy_name: &Arc<str>,
+) -> Result<(), CompileError> {
+    match expr {
+        Expr::Predicate { alias, name } => {
+            if !allowed_aliases.contains(alias.as_ref()) {
+                return Err(CompileError::UnknownPredicateAlias {
+                    policy: policy_name.as_ref().to_string(),
+                    alias: alias.as_ref().to_string(),
+                    name: name.as_ref().to_string(),
+                });
+            }
+        }
+        Expr::Compare { lhs, rhs, .. } | Expr::Logical { lhs, rhs, .. } => {
+            validate_predicate_refs(lhs, allowed_aliases, policy_name)?;
+            validate_predicate_refs(rhs, allowed_aliases, policy_name)?;
+        }
+        Expr::Not { inner } => {
+            validate_predicate_refs(inner, allowed_aliases, policy_name)?;
+        }
+        Expr::Var { .. } | Expr::Literal(_) => {}
+    }
+    Ok(())
+}
+
+/// The alias the runtime auto-provides for the built-in `std/roles`
+/// library. Kept in sync with [`crate::runtime::STD_ROLES_PATH`]'s
+/// trailing segment.
+fn default_alias_for_stdlib() -> &'static str {
+    // STD_ROLES_PATH is "std/roles" — trailing segment "roles" is the
+    // canonical alias.
+    debug_assert_eq!(STD_ROLES_PATH, "std/roles");
+    "roles"
+}
+
 // ---------------------------------------------------------------------
 // Expression encode
 // ---------------------------------------------------------------------
@@ -156,6 +258,17 @@ pub fn encode_expr(expr: &Expr) -> String {
     out
 }
 
+/// Encode an [`UntilClause`] into the caveat-value form documented on
+/// [`CAVEAT_KEY_UNTIL`].
+#[must_use]
+pub fn encode_until(until: &UntilClause) -> String {
+    match until {
+        UntilClause::Rfc3339(s) => format!("rfc3339:{s}"),
+        UntilClause::Duration(secs) => format!("duration:{secs}"),
+        UntilClause::Facet { facet, field } => format!("facet:{}.{field}", facet.as_str()),
+    }
+}
+
 fn write_expr(out: &mut String, expr: &Expr) {
     match expr {
         Expr::Var { facet, field } => {
@@ -164,6 +277,14 @@ fn write_expr(out: &mut String, expr: &Expr) {
             out.push_str(facet.as_str());
             out.push(' ');
             out.push_str(field);
+            out.push(')');
+        }
+        Expr::Predicate { alias, name } => {
+            out.push('(');
+            out.push_str("pred ");
+            out.push_str(alias);
+            out.push(' ');
+            out.push_str(name);
             out.push(')');
         }
         Expr::Literal(lit) => match lit {
@@ -244,4 +365,3 @@ fn write_string_literal(out: &mut String, s: &str) {
     }
     out.push('"');
 }
-

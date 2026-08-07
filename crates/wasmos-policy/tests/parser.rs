@@ -3,7 +3,7 @@
 //! line + column verification.
 
 use wasmos_policy::{
-    ast::{CompareOp, Effect, Expr, Facet, Literal, LogicalOp},
+    ast::{CompareOp, Effect, Expr, Facet, Literal, LogicalOp, UntilClause},
     parse, Position,
 };
 
@@ -384,4 +384,242 @@ fn errors_on_extra_junk_after_policy_body() {
 fn errors_on_unexpected_character() {
     let e = parse("policy \"p\" { @ }").unwrap_err();
     assert!(e.message.contains("unexpected character"), "was: {}", e.message);
+}
+
+// ------------------------------------------------------------------
+// D-017 Phase-2 — per-policy versioning
+// ------------------------------------------------------------------
+
+#[test]
+fn parses_policy_with_version() {
+    let p = expect_ok(r#"policy "p" version "2.1.0" { allow document.read(id) }"#);
+    assert_eq!(p.name.as_ref(), "p");
+    assert_eq!(p.version.as_deref(), Some("2.1.0"));
+    assert_eq!(p.rules.len(), 1);
+}
+
+#[test]
+fn version_is_optional() {
+    let p = expect_ok(r#"policy "p" { allow document.read(id) }"#);
+    assert_eq!(p.version, None);
+}
+
+#[test]
+fn errors_when_version_keyword_lacks_string() {
+    let e = parse(r#"policy "p" version { }"#).unwrap_err();
+    assert!(e.message.to_lowercase().contains("string"), "was: {}", e.message);
+}
+
+// ------------------------------------------------------------------
+// D-017 Phase-2 — imports
+// ------------------------------------------------------------------
+
+#[test]
+fn parses_import_with_explicit_alias() {
+    let p = expect_ok(
+        r#"policy "p" {
+            import "std/roles" as r
+            allow document.read(id)
+        }"#,
+    );
+    assert_eq!(p.imports.len(), 1);
+    assert_eq!(p.imports[0].path.as_ref(), "std/roles");
+    assert_eq!(p.imports[0].alias.as_ref(), "r");
+}
+
+#[test]
+fn parses_import_with_default_alias() {
+    let p = expect_ok(
+        r#"policy "p" {
+            import "std/roles"
+            allow document.read(id)
+        }"#,
+    );
+    assert_eq!(p.imports[0].alias.as_ref(), "roles");
+}
+
+#[test]
+fn parses_multiple_imports() {
+    let p = expect_ok(
+        r#"policy "p" {
+            import "std/roles" as roles
+            import "org/departments" as dept
+            allow document.read(id)
+        }"#,
+    );
+    assert_eq!(p.imports.len(), 2);
+    assert_eq!(p.imports[1].alias.as_ref(), "dept");
+}
+
+#[test]
+fn parses_predicate_reference_in_condition() {
+    let p = expect_ok(
+        r#"policy "p" {
+            import "std/roles" as roles
+            allow document.read(id) if roles.is_editor
+        }"#,
+    );
+    let cond = p.rules[0].condition.as_ref().unwrap();
+    match cond {
+        Expr::Predicate { alias, name } => {
+            assert_eq!(alias.as_ref(), "roles");
+            assert_eq!(name.as_ref(), "is_editor");
+        }
+        other => panic!("expected Predicate, got {other:?}"),
+    }
+}
+
+// ------------------------------------------------------------------
+// D-017 Phase-2 — richer wildcards
+// ------------------------------------------------------------------
+
+#[test]
+fn parses_operation_slot_wildcard() {
+    let p = expect_ok(r#"policy "p" { allow document.*(id) }"#);
+    let r = &p.rules[0];
+    assert_eq!(r.action_namespace.as_deref(), Some("document"));
+    assert!(r.is_operation_wildcard());
+    assert_eq!(r.action_operation.as_ref(), "*");
+    assert!(!r.is_resource_wildcard());
+}
+
+#[test]
+fn parses_resource_slot_wildcard() {
+    let p = expect_ok(r#"policy "p" { allow document.read(*) }"#);
+    let r = &p.rules[0];
+    assert!(!r.is_operation_wildcard());
+    assert!(r.is_resource_wildcard());
+    assert_eq!(r.resource_var.as_ref(), "*");
+}
+
+#[test]
+fn parses_wildcards_in_all_slots() {
+    let p = expect_ok(r#"policy "p" { allow *.*(*) }"#);
+    let r = &p.rules[0];
+    assert_eq!(r.action_namespace, None);
+    assert!(r.is_operation_wildcard());
+    assert!(r.is_resource_wildcard());
+}
+
+// ------------------------------------------------------------------
+// D-017 Phase-2 — temporal caveats
+// ------------------------------------------------------------------
+
+#[test]
+fn parses_until_with_rfc3339_string() {
+    let p = expect_ok(
+        r#"policy "p" {
+            allow document.read(id) until "2026-12-31T00:00:00Z"
+        }"#,
+    );
+    match p.rules[0].until.as_ref().unwrap() {
+        UntilClause::Rfc3339(s) => assert_eq!(s.as_ref(), "2026-12-31T00:00:00Z"),
+        other => panic!("expected Rfc3339, got {other:?}"),
+    }
+}
+
+#[test]
+fn parses_until_with_duration() {
+    let p = expect_ok(
+        r#"policy "p" {
+            allow document.read(id) until 24h
+        }"#,
+    );
+    match p.rules[0].until.as_ref().unwrap() {
+        UntilClause::Duration(secs) => assert_eq!(*secs, 24 * 3600),
+        other => panic!("expected Duration, got {other:?}"),
+    }
+}
+
+#[test]
+fn parses_until_with_duration_suffixes() {
+    // Sanity-check every suffix the lexer recognizes.
+    for (src_suffix, expected_secs) in
+        [("30s", 30u64), ("15m", 15 * 60), ("2h", 2 * 3600), ("7d", 7 * 86_400), ("1w", 604_800)]
+    {
+        let src = format!(r#"policy "p" {{ allow document.read(id) until {src_suffix} }}"#);
+        let p = expect_ok(&src);
+        match p.rules[0].until.as_ref().unwrap() {
+            UntilClause::Duration(secs) => assert_eq!(*secs, expected_secs, "suffix {src_suffix}"),
+            other => panic!("expected Duration for {src_suffix}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn parses_until_with_facet_access() {
+    let p = expect_ok(
+        r#"policy "p" {
+            allow document.read(id) until context.session_end
+        }"#,
+    );
+    match p.rules[0].until.as_ref().unwrap() {
+        UntilClause::Facet { facet, field } => {
+            assert_eq!(*facet, Facet::Context);
+            assert_eq!(field.as_ref(), "session_end");
+        }
+        other => panic!("expected Facet, got {other:?}"),
+    }
+}
+
+#[test]
+fn parses_while_clause() {
+    let p = expect_ok(
+        r#"policy "p" {
+            allow document.read(id) while context.session_active == true
+        }"#,
+    );
+    let w = p.rules[0].while_condition.as_ref().unwrap();
+    match w {
+        Expr::Compare { op, .. } => assert_eq!(*op, CompareOp::Eq),
+        other => panic!("expected Compare, got {other:?}"),
+    }
+}
+
+#[test]
+fn parses_if_until_while_together() {
+    let p = expect_ok(
+        r#"policy "p" {
+            allow document.read(id)
+                if principal.role == "editor"
+                until 24h
+                while context.online == true
+        }"#,
+    );
+    let r = &p.rules[0];
+    assert!(r.condition.is_some());
+    assert!(matches!(r.until, Some(UntilClause::Duration(_))));
+    assert!(r.while_condition.is_some());
+}
+
+#[test]
+fn errors_on_duplicate_until() {
+    let e = parse(
+        r#"policy "p" {
+            allow document.read(id) until 24h until 48h
+        }"#,
+    )
+    .unwrap_err();
+    assert!(e.message.contains("duplicate"), "was: {}", e.message);
+}
+
+// ------------------------------------------------------------------
+// D-017 Phase-2 — literal type suppression
+// ------------------------------------------------------------------
+
+#[test]
+fn duration_suffix_does_not_swallow_identifiers() {
+    // `1method` must NOT lex as `1m` + `ethod` — the suffix rule
+    // requires the char after the suffix to be a non-identifier char.
+    // Bare `1method` isn't a valid expression in the DSL, so this
+    // should fail to parse — but the error should NOT be "duration
+    // literal", it should be "numeric literal followed by identifier"
+    // or similar. We just check that the lexer treated it as
+    // Num(1) + Ident("method"), not as Duration(60).
+    let src = r#"policy "p" { allow document.read(id) if context.count == 1method }"#;
+    let e = parse(src).unwrap_err();
+    // A number followed by an ident isn't valid — the parser rejects
+    // the trailing ident somewhere. The important thing is we didn't
+    // silently accept `1method` as `1m` + `ethod`.
+    assert!(!e.message.contains("Duration"), "was: {}", e.message);
 }
