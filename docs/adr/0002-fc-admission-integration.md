@@ -356,6 +356,70 @@ issue workload tokens.
   solves via `permitted-signers` + grant intersection. The menu IS
   the parent cookie's grant set.
 
+## Relationship to ADR-0021 `wasmos:host/capability-authority`
+
+ADR-0021 (landed after this ADR) shipped
+`wasmos:host/capability-authority@0.1.0` — a runtime-attested guest-to-host
+`check(capability, constraints) -> decision` surface backed by the
+native `CapabilityAuthority` (ADR-0011). The two surfaces answer
+different questions at different layers:
+
+| | This ADR (FC admission) | ADR-0021 (capability-authority) |
+|---|---|---|
+| **When** | At workload instantiation, before `Store::new` | During guest execution, per operation |
+| **Direction** | Host asks a controller: "admit this workload?" | Guest asks host: "may I do X?" |
+| **Grant source** | Signed FC envelope carrying FC-0025 `static_grants` | ADR-0011 native rows (SQL-managed) |
+| **Principal** | Cryptographic chain to trust anchor | Ambient invocation-context (ADR-0018) |
+| **Trust boundary** | Cross-org (signed, transportable) | Within-runtime (native state) |
+
+**FC-admitted workloads today do NOT satisfy native
+`capability-authority::check()` calls.** fc-admission returns
+`wasmos:admission/decision::allow(list<capability>)`; the workload
+instantiates with those caps enforced through the executor's
+three-way intersection (per `wasmos:admission/control.wit`
+§Executor obligations), but no corresponding rows land in the
+ADR-0011 store. A workload that gets admitted through FC and then
+imports `wasmos:host/capability-authority` receives `deny` for
+every capability it holds in FC-land — the two authorities live in
+disjoint namespaces.
+
+**This is intentional for the current landing.** No consumer today
+crosses the seam. `wasmos-secure-log-admin` (ADR-0021's first
+guest consumer) is a native admin path — it doesn't run under FC
+admission. The fc-admission-demo (`examples/fc-admission-demo/`)
+is an FC-admitted workload that doesn't call any
+`capability-authority::check()`. The composition question surfaces
+only when a workload is both FC-admitted AND imports the guest
+authority WIT, which no crate does yet.
+
+**Two composition designs have been considered; both are
+deferred.** Neither is spec-committed and neither should be built
+speculatively:
+
+1. **fc-admission stamps ADR-0011 grants** derived from the
+   verified FC token at admission time. Rejected as the default
+   path: constraint-model round-trip is lossy (FC's typed
+   constraint intersection collapses under ADR-0011's byte-exact
+   JSON equality), revocation lifecycle splits between FC-0013 and
+   `wasmos.capabilities.revoke`, and stamping rows with
+   `granted_by = fc-admission` widens the guest's ambient
+   authority in ADR-0011's view.
+2. **ADR-0021 accepts FC envelopes as a first-class grant
+   source.** `CapabilityAuthority::check()` grows a `GrantSource`
+   trait; a new `FcTokenGrantSource` verifies the workload's FC
+   token (cached in `InvocationScope` at admission time) and
+   returns FC-derived permits alongside SQL-derived permits.
+   Coherent design — keeps FC as source-of-truth for FC grants,
+   avoids the stamping trap — but requires restating ADR-0021's
+   "runtime-attested" invariant to "host is the single decider
+   across configured sources," and the ADR-0021 constraint wire
+   shape (flat JSON-string `list<constraint>`) still can't express
+   FC's richer constraint algebra to the guest.
+
+Building either without a real consumer would fix the shape
+against zero constraints. Leave open until a workload needs the
+composition.
+
 ## Open questions
 
 **Digest resolution.** `workload-request.digest` is a string;
