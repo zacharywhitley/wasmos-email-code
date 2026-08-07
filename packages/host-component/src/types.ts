@@ -27,28 +27,42 @@ export interface RemoteTransport {
 
 /**
  * A single component implementation the registry can resolve. All
- * three variants satisfy the same WIT world — resolution is
- * WIT-driven per D-019 §Decision property 1, not
- * implementation-driven. A consumer that asks the registry for
- * `wasmos:log/log@0.1.0` does not know or care which variant
- * answered.
+ * variants satisfy the same WIT world — resolution is WIT-driven
+ * per D-019 §Decision property 1, not implementation-driven. A
+ * consumer that asks the registry for `wasmos:log/log@0.1.0` does
+ * not know or care which variant answered.
  *
  * - `wasm` — a `.wasm` component binary (bytes or a URL the loader
  *   will fetch). Phase-1 declares the variant but does not
  *   instantiate through it; the existing Wasm path in
  *   `wasmos-ui-runtime` handles Wasm components today.
- * - `host` — a JS host component. `module` is the ES module the
- *   loader dynamic-imported; `world` is the fully-qualified WIT
- *   world name (e.g. `wasmos:log/log-implementer@0.1.0`). The
- *   `HostAdapter` produced by `createHostAdapter` wraps this
- *   module for polymorphic invocation.
+ * - `host` — a JS host component, discriminated further by the
+ *   `execution` field per D-019 §Decision property 3:
+ *     - `execution: "trusted-realm"` — Phase-1. `module` is the ES
+ *       module the loader dynamic-imported; direct in-realm
+ *       invocation through a `HostAdapter`.
+ *     - `execution: "worker"` — Phase-2. The extension module lives
+ *       inside a `Worker` and the parent holds a proxy handle
+ *       (`WorkerProxy`). `module` is deliberately absent — the
+ *       parent MUST NOT reach a JS reference into the worker's
+ *       realm; every interaction crosses the `postMessage`
+ *       boundary. See `worker/proxy.ts`.
  * - `remote` — a Phase-3 remote-transport adapter. Placeholder in
- *   Phase-1; the loader rejects `isolation: portable-wasm` and no
- *   other codepath constructs the variant.
+ *   Phase-1; no codepath constructs the variant yet.
  */
 export type ComponentImplementation =
   | { readonly kind: "wasm"; readonly binary: Uint8Array | URL }
-  | { readonly kind: "host"; readonly module: object; readonly world: string }
+  | {
+      readonly kind: "host";
+      readonly execution: "trusted-realm";
+      readonly module: object;
+      readonly world: string;
+    }
+  | {
+      readonly kind: "host";
+      readonly execution: "worker";
+      readonly world: string;
+    }
   | { readonly kind: "remote"; readonly transport: RemoteTransport };
 
 /**

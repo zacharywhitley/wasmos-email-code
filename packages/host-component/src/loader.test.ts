@@ -3,9 +3,21 @@ import {
   fetchManifest,
   loadHostComponent,
   UnsupportedIsolationError,
+  WorkerBootstrapTimeoutError,
 } from "./loader.js";
 import { ManifestError } from "./manifest.js";
 import { AdapterError } from "./adapter.js";
+import {
+  runWorkerDispatcher,
+  WorkerAdapterError,
+  type WorkerLike,
+  type WorkerSelfLike,
+} from "./worker/index.js";
+import {
+  BOOTSTRAP_KIND,
+  HANDSHAKE_KIND,
+  isWorkerBootstrap,
+} from "./worker/envelope.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -110,13 +122,6 @@ export function write(level, message) {
 });
 
 describe("loadHostComponent — isolation gates", () => {
-  it("throws UnsupportedIsolationError for isolation: worker", async () => {
-    stubFetch({ ...validManifest, isolation: "worker" });
-    await expect(
-      loadHostComponent("https://example.test/wasmos-extension.json", tmp),
-    ).rejects.toBeInstanceOf(UnsupportedIsolationError);
-  });
-
   it("throws UnsupportedIsolationError for isolation: portable-wasm", async () => {
     stubFetch({ ...validManifest, isolation: "portable-wasm" });
     try {
@@ -133,10 +138,268 @@ describe("loadHostComponent — isolation gates", () => {
     }
   });
 
-  it("throws AdapterError for target: wasm in Phase-1", async () => {
+  it("throws AdapterError for target: wasm", async () => {
     stubFetch({ ...validManifest, target: "wasm" });
     await expect(
       loadHostComponent("https://example.test/wasmos-extension.json", tmp),
     ).rejects.toBeInstanceOf(AdapterError);
+  });
+});
+
+// Worker-mode fake: a pair of ports where the parent-facing side
+// is what `loadHostComponent` sees, and the worker-facing side
+// runs `runWorkerDispatcher` in-process. Modeled after MessagePort
+// semantics — messages posted before a listener is attached are
+// buffered and flushed when a listener attaches. That way the
+// simulated worker can post `ready` from inside its factory
+// without racing the parent's ready-listener attachment.
+function makeFakeWorkerPair(): {
+  parent: WorkerLike;
+  workerSelf: WorkerSelfLike;
+  terminated: () => number;
+} {
+  const parentListeners = new Set<(ev: MessageEvent) => void>();
+  const workerListeners = new Set<(ev: MessageEvent) => void>();
+  const parentBuffer: unknown[] = [];
+  const workerBuffer: unknown[] = [];
+  let terminatedCount = 0;
+
+  const dispatchToParent = (data: unknown): void => {
+    if (parentListeners.size === 0) {
+      parentBuffer.push(data);
+      return;
+    }
+    for (const listener of [...parentListeners]) {
+      listener({ data } as MessageEvent);
+    }
+  };
+  const dispatchToWorker = (data: unknown): void => {
+    if (workerListeners.size === 0) {
+      workerBuffer.push(data);
+      return;
+    }
+    for (const listener of [...workerListeners]) {
+      listener({ data } as MessageEvent);
+    }
+  };
+  const flushToParent = (): void => {
+    if (parentListeners.size === 0) return;
+    while (parentBuffer.length > 0) {
+      const data = parentBuffer.shift();
+      for (const listener of [...parentListeners]) {
+        listener({ data } as MessageEvent);
+      }
+    }
+  };
+  const flushToWorker = (): void => {
+    if (workerListeners.size === 0) return;
+    while (workerBuffer.length > 0) {
+      const data = workerBuffer.shift();
+      for (const listener of [...workerListeners]) {
+        listener({ data } as MessageEvent);
+      }
+    }
+  };
+
+  const parent: WorkerLike = {
+    postMessage(data) {
+      queueMicrotask(() => dispatchToWorker(data));
+    },
+    addEventListener(_type, handler) {
+      parentListeners.add(handler);
+      queueMicrotask(flushToParent);
+    },
+    removeEventListener(_type, handler) {
+      parentListeners.delete(handler);
+    },
+    terminate() {
+      terminatedCount += 1;
+      parentListeners.clear();
+      workerListeners.clear();
+      parentBuffer.length = 0;
+      workerBuffer.length = 0;
+    },
+  };
+
+  const workerSelf: WorkerSelfLike = {
+    postMessage(data) {
+      queueMicrotask(() => dispatchToParent(data));
+    },
+    addEventListener(_type, handler) {
+      workerListeners.add(handler);
+      queueMicrotask(flushToWorker);
+    },
+    removeEventListener(_type, handler) {
+      workerListeners.delete(handler);
+    },
+  };
+
+  return { parent, workerSelf, terminated: () => terminatedCount };
+}
+
+// Wait long enough for the message-channel microtasks + the
+// bootstrap handshake dance to settle. Each queued postMessage
+// hops one microtask, so a few flushes cover a full round-trip.
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 8; i++) {
+    await Promise.resolve();
+  }
+}
+
+const workerManifest = { ...validManifest, isolation: "worker" as const };
+
+// Factory helper: install the bootstrap-listener + ready-emit
+// dance a real `worker/bootstrap.js` would do, then return the
+// parent-side `WorkerLike`. Emitting `ready` from inside the
+// factory (via `queueMicrotask`) mirrors the real ordering — the
+// worker becomes alive AFTER the parent has attached its ready
+// listener, not before.
+function installFakeWorker(
+  pair: ReturnType<typeof makeFakeWorkerPair>,
+  loadModule: (entrypoint: string) => Promise<object>,
+): WorkerLike {
+  const workerListener = (event: MessageEvent): void => {
+    if (!isWorkerBootstrap(event.data)) return;
+    pair.workerSelf.removeEventListener("message", workerListener);
+    runWorkerDispatcher({
+      entrypoint: event.data.entrypoint,
+      world: event.data.world,
+      self: pair.workerSelf,
+      loadModule,
+    });
+  };
+  pair.workerSelf.addEventListener("message", workerListener);
+  queueMicrotask(() =>
+    pair.workerSelf.postMessage({ kind: HANDSHAKE_KIND }),
+  );
+  return pair.parent;
+}
+
+describe("loadHostComponent — worker isolation happy path", () => {
+  it("wires a worker-backed adapter that round-trips invokes", async () => {
+    const pair = makeFakeWorkerPair();
+    const entries: Array<{ level: string; message: string }> = [];
+    const worker = installFakeWorker(pair, async () => ({
+      write(level: string, message: string): number {
+        entries.push({ level, message });
+        return entries.length;
+      },
+    }));
+
+    stubFetch(workerManifest);
+    const component = await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      tmp,
+      { workerFactory: () => worker },
+    );
+    expect(component.implementation.kind).toBe("host");
+    if (component.implementation.kind === "host") {
+      expect(component.implementation.execution).toBe("worker");
+      expect(component.implementation.world).toBe(
+        "wasmos:log/log-implementer@0.1.0",
+      );
+    }
+    const result = await component.adapter.invoke("write", [
+      "info",
+      "from worker",
+    ]);
+    expect(result).toBe(1);
+    await flushMicrotasks();
+    expect(entries).toEqual([{ level: "info", message: "from worker" }]);
+  });
+
+  it("propagates worker-side adapter errors through the proxy", async () => {
+    const pair = makeFakeWorkerPair();
+    const worker = installFakeWorker(pair, async () => ({
+      write(_level: string, _message: string): void {
+        /* satisfies arity, never invoked cleanly in this test */
+      },
+    }));
+    stubFetch(workerManifest);
+    const component = await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      tmp,
+      { workerFactory: () => worker },
+    );
+    await expect(
+      component.adapter.invoke("write", ["invalid-level", "x"]),
+    ).rejects.toBeInstanceOf(WorkerAdapterError);
+  });
+
+  it("resolves the entrypoint URL relative to entrypointBase for the bootstrap frame", async () => {
+    const pair = makeFakeWorkerPair();
+    let capturedEntrypoint = "";
+    const workerListener = (event: MessageEvent): void => {
+      if (!isWorkerBootstrap(event.data)) return;
+      capturedEntrypoint = event.data.entrypoint;
+      pair.workerSelf.removeEventListener("message", workerListener);
+      runWorkerDispatcher({
+        entrypoint: event.data.entrypoint,
+        world: event.data.world,
+        self: pair.workerSelf,
+        loadModule: async () => ({
+          write(_l: string, _m: string): void {},
+        }),
+      });
+    };
+    pair.workerSelf.addEventListener("message", workerListener);
+    queueMicrotask(() =>
+      pair.workerSelf.postMessage({ kind: HANDSHAKE_KIND }),
+    );
+
+    stubFetch({ ...workerManifest, entrypoint: "./ext.mjs" });
+    const baseUrl = pathToFileURL(`${tmp}/`).href;
+    await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      baseUrl,
+      { workerFactory: () => pair.parent },
+    );
+    // The entrypoint the worker sees should be the fully-resolved
+    // file:// URL — the loader does the join, not the worker.
+    expect(capturedEntrypoint).toBe(`${baseUrl}ext.mjs`);
+    // Reference BOOTSTRAP_KIND so the import stays live even if
+    // future tests don't need it directly.
+    expect(BOOTSTRAP_KIND).toBe("bootstrap");
+  });
+});
+
+describe("loadHostComponent — worker bootstrap failures", () => {
+  it("throws WorkerBootstrapTimeoutError when the worker never sends ready", async () => {
+    const pair = makeFakeWorkerPair();
+    // Do NOT post `ready`. The loader should time out and reject.
+    stubFetch(workerManifest);
+    await expect(
+      loadHostComponent(
+        "https://example.test/wasmos-extension.json",
+        tmp,
+        { workerFactory: () => pair.parent, bootstrapTimeoutMs: 25 },
+      ),
+    ).rejects.toBeInstanceOf(WorkerBootstrapTimeoutError);
+    expect(pair.terminated()).toBe(1);
+  });
+
+  it("throws when workerFactory itself throws", async () => {
+    stubFetch(workerManifest);
+    await expect(
+      loadHostComponent("https://example.test/wasmos-extension.json", tmp, {
+        workerFactory: () => {
+          throw new Error("cannot construct worker");
+        },
+      }),
+    ).rejects.toThrow(/cannot construct worker/);
+  });
+
+  it("throws with a clear message when no workerFactory + no globalThis.Worker", async () => {
+    stubFetch(workerManifest);
+    const g = globalThis as unknown as { Worker?: unknown };
+    const priorWorker = g.Worker;
+    delete g.Worker;
+    try {
+      await expect(
+        loadHostComponent("https://example.test/wasmos-extension.json", tmp),
+      ).rejects.toThrow(/no globalThis\.Worker/);
+    } finally {
+      if (priorWorker !== undefined) g.Worker = priorWorker;
+    }
   });
 });

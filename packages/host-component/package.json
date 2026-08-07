@@ -2,7 +2,7 @@
   "name": "@wasmos/host-component",
   "version": "0.1.0",
   "private": true,
-  "description": "D-019 Phase-1 JavaScript host-component runtime. Ships parseManifest() for the wasmos-extension.json schema, createHostAdapter() for WIT-shape validation over a plain ES module, loadHostComponent() for manifest-driven dynamic-import wiring, and HostComponentRegistry for polymorphic ComponentImplementation lookup (Wasm | Host | Remote). Trusted-realm isolation only in Phase-1; worker (Phase-2) and portable-wasm (Phase-3) modes throw UnsupportedIsolationError at load time.",
+  "description": "D-019 Phase-1+2 JavaScript host-component runtime. Ships parseManifest() for the wasmos-extension.json schema, createHostAdapter() for WIT-shape validation over a plain ES module, loadHostComponent() for manifest-driven dynamic-import wiring, HostComponentRegistry for polymorphic ComponentImplementation lookup (Wasm | Host trusted-realm | Host worker | Remote), and a worker-isolation harness (envelope + dispatcher + proxy + bootstrap) that runs marketplace-shaped extensions inside a Worker with every WIT call crossing postMessage. Trusted-realm + worker isolation supported; portable-wasm (Phase-3) still throws UnsupportedIsolationError.",
   "license": "(MIT OR Apache-2.0)",
   "type": "module",
   "sideEffects": false,
@@ -28,6 +28,14 @@
     "./registry": {
       "types": "./dist/registry.d.ts",
       "default": "./dist/registry.js"
+    },
+    "./worker": {
+      "types": "./dist/worker/index.d.ts",
+      "default": "./dist/worker/index.js"
+    },
+    "./worker/bootstrap": {
+      "types": "./dist/worker/bootstrap.d.ts",
+      "default": "./dist/worker/bootstrap.js"
     }
   },
   "files": [

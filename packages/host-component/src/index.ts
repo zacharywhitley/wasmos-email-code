@@ -30,7 +30,9 @@ export {
   fetchManifest,
   loadHostComponent,
   UnsupportedIsolationError,
+  WorkerBootstrapTimeoutError,
   type HostComponent,
+  type LoadHostComponentOptions,
 } from "./loader.js";
 
 export {
@@ -38,3 +40,29 @@ export {
   DuplicateRegistrationError,
   type RegistryHandle,
 } from "./registry.js";
+
+export {
+  BOOTSTRAP_KIND,
+  ERROR_KIND,
+  HANDSHAKE_KIND,
+  INVOKE_KIND,
+  OK_KIND,
+  createWorkerProxy,
+  installBootstrap,
+  isWorkerBootstrap,
+  isWorkerHandshake,
+  isWorkerRequest,
+  isWorkerResponse,
+  runWorkerDispatcher,
+  WorkerAdapterError,
+  type CreateWorkerProxyOptions,
+  type DispatcherHandle,
+  type DispatcherOptions,
+  type WorkerBootstrap,
+  type WorkerHandshake,
+  type WorkerLike,
+  type WorkerProxy,
+  type WorkerRequest,
+  type WorkerResponse,
+  type WorkerSelfLike,
+} from "./worker/index.js";
