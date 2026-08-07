@@ -1952,13 +1952,68 @@ Explicitly out of Phase-1 scope: worker isolation (Phase-2),
 `componentize-js` portable fallback (Phase-3), JSPI adapter
 (Phase-4+), marketplace surface (cross-repo, WasmOS-side).
 
-**Phase-2 candidate: worker-isolation harness.**
+**Phase-2 shipped 2026-08-07.** The worker-isolation harness landed
+together as one PR alongside a worker-mode extension of the worked
+example:
 
-`isolation: "worker"` becomes selectable. The Vela loader spawns a
-`Worker`, mounts a WIT dispatcher on both sides, proxies capability
-calls across `postMessage`. Capabilities are injected as controlled
-channels — the worker sees only the imports its world declares.
-Marketplace-shaped extensions become deployable at this point.
+- `packages/host-component/src/worker/` — the harness. Five
+  sibling modules: `envelope.ts` (wire types + type guards for the
+  five kind tags — `ready`, `bootstrap`, `invoke`, `ok`, `error`),
+  `dispatcher.ts` (`runWorkerDispatcher` — runs INSIDE the worker,
+  wraps a dynamic-imported extension module via `createHostAdapter`,
+  dispatches `WorkerRequest` frames, replies with `WorkerResponse`;
+  test-seam `loadModule` option lets vitest skip the import),
+  `bootstrap.ts` (`installBootstrap` — posts the `ready` handshake,
+  waits for the `bootstrap` frame, calls `runWorkerDispatcher`;
+  browser deployment loads this module as the Worker's initial
+  entrypoint), `proxy.ts` (parent-side `createWorkerProxy`
+  returning a `HostAdapter`-shaped facade whose `invoke` returns a
+  `Promise<unknown>` correlated by generated request-id; carries
+  `WorkerAdapterError`), `index.ts` (barrel + subpath export
+  `@wasmos/host-component/worker`).
+- `packages/host-component/src/loader.ts` — routes on
+  `manifest.isolation`. `trusted-realm` keeps the direct-import
+  path (Phase-1); `worker` constructs a `Worker` via a
+  caller-supplied `workerFactory` (defaults to `globalThis.Worker`
+  with the harness's own `worker/bootstrap.js` URL), waits for the
+  `ready` handshake, posts a `WorkerBootstrap` frame carrying the
+  resolved entrypoint + world, wraps with `createWorkerProxy`.
+  `portable-wasm` still throws `UnsupportedIsolationError`. Adds
+  `WorkerBootstrapTimeoutError` for bounded-failure surfacing when
+  the worker never handshakes.
+- `packages/host-component/src/types.ts` — the `host` variant of
+  `ComponentImplementation` split into
+  `execution: "trusted-realm" | "worker"` per D-019 §Decision
+  property 3. The worker variant deliberately has no `module`
+  field — the parent MUST NOT reach a JS reference into the
+  worker's realm; every interaction crosses `postMessage`.
+- `examples/js-host-log/wasmos-extension.worker.json` +
+  `consumer-worker.mjs` + `worker-bootstrap.node.mjs` +
+  `test/consumer-worker.test.mjs` — worker-mode extension of the
+  worked example. Uses `node:worker_threads` (adapted into
+  `WorkerLike` via a `workerFactory` callback); the Node bootstrap
+  wrapper adapts `parentPort` to the DOM `self` shape
+  `installBootstrap` expects. Vitest e2e: 1 test proving four
+  invokes round-trip through a real Node worker thread.
+- Vitest suite grew from 49 to 94 tests (39 new worker-harness
+  tests across `envelope.test.ts` + `dispatcher.test.ts` +
+  `proxy.test.ts` + 6 new worker-path loader tests; one obsolete
+  trusted-realm-only isolation-gate test dropped).
+- **Scope discipline held.** Capability injection through the
+  worker boundary — a JS extension in a worker being handed a
+  logger it can call BACK to the parent through — is explicitly
+  OUT of this landing. Worker-mode extensions in this Phase-2 wave
+  are pure "extension provides, host consumes" flows; the
+  cross-worker capability GRANTING flow is a follow-up wave.
+- **Rust-side registry polymorphism still deferred.** Same
+  discipline as Phase-1 — polymorphism lands on the Rust side when
+  a Rust caller genuinely needs to route across implementation
+  kinds (Phase-4+).
+
+Explicitly out of Phase-2 scope: capability grants across the
+worker boundary (follow-up wave), `componentize-js` portable
+fallback (Phase-3), JSPI adapter (Phase-4+), marketplace surface
+(cross-repo, WasmOS-side).
 
 **Phase-3 candidate: portable-wasm fallback wiring.**
 
