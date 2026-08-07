@@ -720,6 +720,13 @@ pub struct HostState {
     /// story as `continuity` — populate via [`HostState::with_host_kv`]
     /// (or its default via [`HostState::with_default_host_kv`]).
     pub host_kv: Option<host_kv::HostKvCtx>,
+    /// ADR-0025 identity-addressed transport backing
+    /// `wasmos:host/network`. `None` until the embedder attaches a
+    /// context via [`HostState::with_host_network`]; the linker
+    /// registration in [`caps::host_network`] still succeeds and
+    /// `connect` returns [`host_network::NetworkError::Unresolved`]
+    /// while the field is empty.
+    pub host_network: Option<host_network::HostNetworkCtx>,
     /// Preopens + fd table backing the fs-* leaves of
     /// `wasip2:host/primitives`. Populate preopens via
     /// [`HostState::with_preopens`]; the fd table starts empty and
@@ -880,6 +887,7 @@ impl HostState {
             wasmcm_table: ResourceTable::new(),
             continuity: None,
             host_kv: None,
+            host_network: None,
             wasip2_fs: wasip2_host::Wasip2FsCtx::default(),
             // ADR-0018 — no scope bound until the runtime wraps
             // a guest export invocation. See
@@ -954,6 +962,25 @@ impl HostState {
     #[must_use]
     pub fn with_default_host_kv(self) -> Self {
         self.with_host_kv(host_kv::HostKvCtx::new())
+    }
+
+    /// Attach a pre-built [`host_network::HostNetworkCtx`]. Same
+    /// opt-in story as [`with_host_kv`](Self::with_host_kv) — the
+    /// linker registration always succeeds; guests that call
+    /// `connect` before this is attached see
+    /// [`host_network::NetworkError::Unresolved`].
+    #[must_use]
+    pub fn with_host_network(mut self, ctx: host_network::HostNetworkCtx) -> Self {
+        self.host_network = Some(ctx);
+        self
+    }
+
+    /// Convenience — attach a default (empty) network context.
+    /// Provider registration happens on the returned ctx's
+    /// [`host_network::HostNetworkCtx::registry`].
+    #[must_use]
+    pub fn with_default_host_network(self) -> Self {
+        self.with_host_network(host_network::HostNetworkCtx::new())
     }
 
     /// Attach a wasmtime Engine so the wasmcm-host linker registrations
@@ -1457,6 +1484,21 @@ pub mod caps {
         g: fn(&mut T) -> &mut HostState,
     ) -> wasmtime::Result<()> {
         super::host_kv::add_to_linker(l, g)
+    }
+
+    /// ADR-0025 — register `wasmos:host/network@0.1.0`. Real
+    /// behaviour requires the embedder to attach a
+    /// [`crate::host_network::HostNetworkCtx`] via
+    /// [`HostState::with_host_network`](super::HostState::with_host_network)
+    /// and register at least one
+    /// [`crate::host_network::TransportProvider`] on the ctx's
+    /// registry. Without any provider registered, every `connect`
+    /// call returns [`crate::host_network::NetworkError::Unresolved`].
+    pub fn host_network<T: Send + 'static>(
+        l: &mut Linker<T>,
+        g: fn(&mut T) -> &mut HostState,
+    ) -> wasmtime::Result<()> {
+        super::host_network::add_to_linker(l, g)
     }
 
     /// ADR-0018 — register `wasmos:host/invocation-context@0.1.0`

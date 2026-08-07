@@ -1,35 +1,27 @@
-//! ADR-0025 S1 — identity-addressed transport registry.
+//! ADR-0025 S1 — identity-addressed transport registry + Layer-1
+//! host wiring for `wasmos:host/network`.
 //!
-//! Runtime-side skeleton for `wasmos:host/network`: the
-//! `TransportProvider` trait providers implement, the
-//! `TransportRegistry` that consults them in bootstrap-declared
-//! order, and a `NullTransport` that always answers `Unresolved` so
-//! embedders that never register a real provider still get a
-//! well-defined `network-error::unresolved` at connect time rather
-//! than a panic.
+//! # Split-brain overview
 //!
-//! # Scope of S1
-//!
-//! Pure Rust infrastructure. This module defines the trait objects
-//! + registry + error type; it does NOT include the wasmtime
-//! `bindgen!` block or the `caps::host_network` linker registration.
-//! Those land in a follow-up commit once the resource-shaped
-//! `connection` type + async host impl are wired against the WIT.
-//!
-//! # Provider match order
-//!
-//! `TransportRegistry::dial` iterates providers in the order they
-//! were registered. The first provider whose `dial` returns
-//! `Some(_)` claims the identity; a `None` from every provider
-//! surfaces as `NetworkError::Unresolved`. This matches the ADR-0025
-//! §Decision "first match wins" contract.
+//! - The **registry** ([`TransportRegistry`], [`TransportProvider`],
+//!   [`NullTransport`]) is pure Rust infrastructure — no wasmtime
+//!   dependency. Downstream `wasmos-transport-*` provider crates (per
+//!   ADR-0025 §Decision) depend on this module only for the trait.
+//! - The **wasmtime bindgen** + [`Host`] / [`HostConnection`] impls
+//!   translate between the guest-visible `wasmos:host/network` WIT
+//!   surface and the registry. This is the S1c wiring landed on top
+//!   of the S1 skeleton.
 //!
 //! # Not yet wired
 //!
 //! - Grant check against `InvocationContext` (ADR-0018) — S3.
 //! - Audit emission on connect/close (ADR-0016) — S3.
-//! - Real transport provider (iroh) — S2, ships in its own
-//!   isolated crate `wasmos-transport-iroh` per ADR-0025 §Decision.
+//! - `GuestStoreState` (nested wasmtime-store lane) impl. The current
+//!   surface targets the outer store only. A nested-store consumer
+//!   surfaces the mirror impl in a follow-up, matching the pattern
+//!   `HostWsConnection for GuestStoreState` uses in `lib.rs`.
+//! - Real transport providers (iroh, zenoh, wireguard) — S2+. Each
+//!   ships as its own isolated crate implementing [`TransportProvider`].
 
 use std::{
     fmt,
@@ -38,63 +30,51 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-/// Errors surfaced across the transport primitive. Mirrors the WIT
-/// `network-error` variant in `wit/deps/wasmos-host/network.wit`.
-#[derive(Debug, Clone)]
-pub enum NetworkError {
-    /// No registered provider claimed the identity.
-    Unresolved,
-    /// Grant check failed. Wired in S3.
-    Unauthorized,
-    /// Provider dialed and failed. String is a diagnostic; callers
-    /// SHOULD NOT branch on its content.
-    Transport(String),
-    /// Connection was closed by the peer or by `Connection::close`.
-    Closed,
-}
+use wasmtime::component::{Linker, Resource};
 
-impl fmt::Display for NetworkError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unresolved => write!(f, "no transport provider claimed the identity"),
-            Self::Unauthorized => write!(f, "invocation lacks a matching network.connect grant"),
-            Self::Transport(msg) => write!(f, "transport error: {msg}"),
-            Self::Closed => write!(f, "connection closed"),
+use crate::{HostData, HostState};
+
+wasmtime::component::bindgen!({
+    inline: r#"
+        package wasmos:host-network-bindings@0.1.0;
+        world host-network {
+            import wasmos:host/network@0.1.0;
         }
-    }
-}
+    "#,
+    path: "wit",
+    // Every op on the interface can block on transport I/O.
+    imports: { "wasmos:host/network@0.1.0": async },
+    with: {
+        "wasmos:host/network.connection": HostNetworkConnection,
+    },
+});
 
-impl std::error::Error for NetworkError {}
+pub use wasmos::host::network as network_wit;
+pub use wasmos::host::network::NetworkError;
 
 /// Bidirectional byte-stream. Backed by whatever concrete type the
-/// provider returned; the runtime never inspects it.
-///
-/// The trait uses `Send + Sync` because the connection handle
-/// crosses the wasmtime store boundary (owned by a resource table
-/// entry, dispatched on the async runtime).
+/// provider returned; the runtime never inspects it. The trait
+/// uses `Send + Sync` because the connection handle crosses the
+/// wasmtime store boundary (owned by a resource table entry,
+/// dispatched on the async runtime).
 pub trait Connection: Send + Sync {
-    /// Send `data` to the peer. Provider-defined framing.
     fn send<'a>(
         &'a self,
         data: &'a [u8],
     ) -> Pin<Box<dyn Future<Output = Result<(), NetworkError>> + Send + 'a>>;
 
-    /// Receive the next chunk of bytes. Blocks until data is
-    /// available or the connection closes.
     fn recv<'a>(
         &'a self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, NetworkError>> + Send + 'a>>;
 
-    /// Close the connection. Idempotent.
     fn close<'a>(&'a self) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 }
 
-/// Boxed connection handle passed back through the registry.
 pub type BoxConnection = Box<dyn Connection>;
 
 /// Provider seam. Implementations register themselves in a
-/// `TransportRegistry` at bootstrap; embedders that never register
-/// any provider still see a `NullTransport` under the hood.
+/// [`TransportRegistry`] at bootstrap; embedders that never register
+/// any provider still see a [`NullTransport`] under the hood.
 ///
 /// A provider's `dial` returns `None` to *decline* the identity so
 /// the registry falls through to the next provider. Return
@@ -102,12 +82,8 @@ pub type BoxConnection = Box<dyn Connection>;
 /// the registry short-circuits in that case rather than trying
 /// later providers.
 pub trait TransportProvider: Send + Sync + 'static {
-    /// Human-readable name; used in logs + audit emissions.
     fn name(&self) -> &str;
 
-    /// Attempt to dial `peer` with `protocol`. `None` = decline;
-    /// `Some(Ok(conn))` = success; `Some(Err(e))` = claimed but
-    /// failed.
     fn dial<'a>(
         &'a self,
         peer: &'a str,
@@ -137,7 +113,7 @@ impl TransportRegistry {
     }
 
     /// Snapshot of currently-registered provider names, in match
-    /// order. Cheap to call — clones the small Vec of &str.
+    /// order.
     pub fn provider_names(&self) -> Vec<String> {
         self.inner
             .read()
@@ -172,13 +148,6 @@ impl fmt::Debug for TransportRegistry {
 /// registry always has *some* provider registered and embedders that
 /// forget to wire a real one see a well-defined `Unresolved` rather
 /// than a silently-empty match loop.
-///
-/// A `TransportRegistry` populated only with `NullTransport` is
-/// functionally identical to an empty one — the null provider
-/// returns `None`, so the loop falls through to `Unresolved`. The
-/// value of registering it explicitly is a) documentation, and b)
-/// `provider_names()` reports it so operators can see the registry
-/// is initialized.
 pub struct NullTransport;
 
 impl TransportProvider for NullTransport {
@@ -194,6 +163,113 @@ impl TransportProvider for NullTransport {
     {
         Box::pin(async { None })
     }
+}
+
+/// Per-embedder network context surfaced through `wasmos:host/
+/// network`. Kept in its own struct so a `HostState` that does not
+/// want the transport primitive (embedders that never load an
+/// adapter importing `wasmos:host/network`) can leave the field
+/// `None`. The linker registration in [`crate::caps::host_network`]
+/// still succeeds — a guest that calls `connect` before the
+/// embedder attaches an [`HostNetworkCtx`] sees
+/// [`NetworkError::Unresolved`] (the registry is empty, no provider
+/// claims the identity).
+#[derive(Clone, Debug, Default)]
+pub struct HostNetworkCtx {
+    pub registry: TransportRegistry,
+}
+
+impl HostNetworkCtx {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn with_registry(registry: TransportRegistry) -> Self {
+        Self { registry }
+    }
+}
+
+/// Resource-table entry backing the `wasmos:host/network.connection`
+/// resource. Wraps a [`BoxConnection`] the provider returned; the
+/// runtime never inspects it.
+pub struct HostNetworkConnection {
+    inner: BoxConnection,
+}
+
+impl HostNetworkConnection {
+    pub fn new(inner: BoxConnection) -> Self {
+        Self { inner }
+    }
+}
+
+fn table_err(kind: &'static str, err: wasmtime::component::ResourceTableError) -> NetworkError {
+    NetworkError::Transport(format!("network resource table {kind}: {err}"))
+}
+
+impl network_wit::Host for HostState {
+    async fn connect(
+        &mut self,
+        peer: String,
+        protocol: String,
+    ) -> std::result::Result<Resource<HostNetworkConnection>, NetworkError> {
+        let registry = match &self.host_network {
+            Some(ctx) => ctx.registry.clone(),
+            None => return Err(NetworkError::Unresolved),
+        };
+        let conn = registry.dial(&peer, &protocol).await?;
+        self.table
+            .push(HostNetworkConnection::new(conn))
+            .map_err(|e| table_err("push", e))
+    }
+}
+
+impl network_wit::HostConnection for HostState {
+    async fn send(
+        &mut self,
+        self_: Resource<HostNetworkConnection>,
+        data: Vec<u8>,
+    ) -> std::result::Result<(), NetworkError> {
+        let conn = self.table.get(&self_).map_err(|e| table_err("get", e))?;
+        conn.inner.send(&data).await
+    }
+
+    async fn recv(
+        &mut self,
+        self_: Resource<HostNetworkConnection>,
+    ) -> std::result::Result<Vec<u8>, NetworkError> {
+        let conn = self.table.get(&self_).map_err(|e| table_err("get", e))?;
+        conn.inner.recv().await
+    }
+
+    async fn close(&mut self, self_: Resource<HostNetworkConnection>) {
+        if let Ok(conn) = self.table.get(&self_) {
+            conn.inner.close().await;
+        }
+    }
+
+    async fn drop(
+        &mut self,
+        rep: Resource<HostNetworkConnection>,
+    ) -> wasmtime::Result<()> {
+        self.table
+            .delete(rep)
+            .map(|_| ())
+            .map_err(wasmtime::Error::from)
+    }
+}
+
+/// Register `wasmos:host/network` on `linker`. Called from
+/// [`crate::caps::host_network`]. Safe to call on any embedder;
+/// guests that call `connect` before the embedder attaches an
+/// [`HostNetworkCtx`] via [`HostState::with_host_network`] see
+/// [`NetworkError::Unresolved`].
+pub fn add_to_linker<T: Send + 'static>(
+    linker: &mut Linker<T>,
+    getter: fn(&mut T) -> &mut HostState,
+) -> wasmtime::Result<()> {
+    network_wit::add_to_linker::<T, HostData>(linker, getter)
 }
 
 #[cfg(test)]
