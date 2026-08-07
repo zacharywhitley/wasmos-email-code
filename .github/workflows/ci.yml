@@ -128,6 +128,23 @@ jobs:
         run: cargo check --workspace --all-targets
       - name: cargo check (no-default-features)
         run: cargo check --workspace --no-default-features
+      # Guard against "default features clean but the deploy-target
+      # feature-union doesn't" regressions. wasmos-node's `nanos-tpm`
+      # feature pulls wasmos-platform-nanos + wasmos-capability + returns
+      # platform-crate types across module boundaries; landed broken
+      # once in fed27d5 because nobody exercised the release feature-
+      # union in CI. Task #22 explicitly asks CI to catch this class
+      # going forward.
+      #
+      # NB: this check does NOT work on macOS hosts — wasmos-platform-
+      # nanos's `libc::syscall` invocation is written against Linux's
+      # i64 signature; macOS's libc::syscall returns i32, producing 4
+      # E0308 type-mismatch errors. Explicit `--target x86_64-unknown-
+      # linux-gnu` here so the check runs against the deploy target,
+      # not the host — matches ubuntu-24.04's default target so no
+      # `rustup target add` needed.
+      - name: cargo check (wasmos-node release feature-union)
+        run: cargo check -p wasmos-node --features wasmtime-engine,nanos-tpm --target x86_64-unknown-linux-gnu
 
   test:
     name: cargo test
