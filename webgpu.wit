@@ -1,0 +1,374 @@
+package browser:webgpu@0.1.0;
+
+/// The minimum WebGPU surface needed to render a single WGSL-shaded
+/// triangle to a canvas. Intentionally *not* a translation of the full
+/// spec — grows only as implementations hit real requirements, matching
+/// the growth discipline of `browser:fetch` and `browser:crypto`.
+///
+/// What v0.1.0 covers (the "triangle path"):
+///   `navigator.gpu.requestAdapter`, `adapter.requestDevice`,
+///   `device.createShaderModule` (WGSL only), `device.createRenderPipeline`
+///   with implicit ("auto") layout + no vertex buffers + no bind groups,
+///   `canvas.getContext('webgpu')` + `context.configure`, per-frame
+///   `getCurrentTexture` + `createView`, `device.createCommandEncoder`,
+///   `beginRenderPass` + `setPipeline` + `draw` + `end`, `encoder.finish`,
+///   `queue.submit`.
+///
+/// Out of scope for v0.1.0 (each is its own follow-up interface or set):
+///   vertex/index/uniform/storage buffers, textures beyond the swapchain
+///   surface, samplers, bind-group layouts and bind groups, compute
+///   pipelines, depth/stencil, MSAA, timestamp queries, error scopes,
+///   feature/limit negotiation beyond adapter defaults, WGSL reflection,
+///   render-bundle encoders. Adding any of these requires a version bump
+///   *unless* the addition is purely additive to a `variant` or new
+///   top-level fn — the current record shapes deliberately leave room
+///   (`fragment-state.targets: list<color-target-state>` etc).
+///
+/// Async model: matches `browser:fetch@0.2.0` — every entrypoint that
+/// wraps a JS `Promise` is declared synchronous here; the JS glue in
+/// `tegmentum/wit-js-bindgen` blocks the guest thread until the promise
+/// settles. This keeps the guest-side ergonomics tight; migrating to
+/// `future<T>` when preview3 async lands is a mechanical rename.
+///
+/// Canvas coupling: WebGPU renders *to* a canvas, but `browser:canvas`
+/// does not exist yet. `gpu.get-canvas-context` therefore takes a CSS
+/// selector string. When `browser:canvas` ships this becomes
+/// `context: borrow<browser:canvas.canvas>` and the selector overload
+/// moves to `browser:canvas` proper.
+///
+/// Shader language: WGSL only. WebGPU spec accepts SPIR-V in some
+/// implementations but WGSL is the only cross-browser interop point.
+///
+/// Naming: kebab-case per WIT convention. JS glue MUST map
+/// `back-face`/`front-face` → `back`/`front`, `less-equal` → `less-equal`
+/// (WGSL happens to match), etc. The mapping is 1:1 to the spec's IDL
+/// enum tokens except for kebab-case.
+interface types {
+    // ---- Colors / geometry primitives ----------------------------------
+
+    /// A four-component RGBA color in the [0.0, 1.0] gamut (per spec —
+    /// the sRGB conversion depends on `canvas-configuration.format`).
+    record color {
+        r: f64,
+        g: f64,
+        b: f64,
+        a: f64,
+    }
+
+    /// GPUExtent3D in its three-field shape. Callers may set
+    /// `depth-or-array-layers = 1` for 2D textures; the spec's variadic
+    /// [width, height] form is not represented — this keeps the surface
+    /// unambiguous.
+    record extent3d {
+        width: u32,
+        height: u32,
+        depth-or-array-layers: u32,
+    }
+
+    // ---- Pixel formats -------------------------------------------------
+
+    /// Subset of `GPUTextureFormat` — the formats every browser supports
+    /// as a *canvas surface* today. Non-surface formats (depth, stencil,
+    /// compressed, integer, etc.) land when their consumers do.
+    enum texture-format {
+        /// 8-bit unsigned normalised BGRA, sRGB-linearised on sample.
+        /// The default surface format returned by
+        /// `gpu.preferred-canvas-format` on Blink/WebKit.
+        bgra8unorm,
+        /// Same layout, no sRGB linearisation.
+        bgra8unorm-srgb,
+        /// 8-bit unsigned normalised RGBA. Default on Gecko.
+        rgba8unorm,
+        rgba8unorm-srgb,
+        /// 16-bit float per channel, linear. Used for HDR canvas output.
+        rgba16float,
+    }
+
+    // ---- Errors --------------------------------------------------------
+
+    /// One-per-arm mapping of the categories WebGPU raises on the JS
+    /// side. Strings are host-formatted and NOT part of the stable ABI —
+    /// tests must match on the arm, not the message.
+    variant gpu-error {
+        /// `GPUValidationError` — descriptor shape / state-machine
+        /// violation caught before submission.
+        validation(string),
+        /// `GPUOutOfMemoryError` — allocation refused by the host.
+        out-of-memory(string),
+        /// `GPUInternalError` — driver failure the browser cannot
+        /// categorise. Callers SHOULD treat as fatal for the device.
+        internal(string),
+        /// The device was lost since the last successful call. Almost
+        /// always fatal for the enclosing context; callers must
+        /// re-request an adapter and device.
+        device-lost(string),
+        /// Wraps unknown / not-yet-categorised failures. String is the
+        /// original JS Error message.
+        other(string),
+    }
+}
+
+interface gpu {
+    use types.{color, extent3d, texture-format, gpu-error};
+
+    // ---- Entrypoint ---------------------------------------------------
+
+    /// `navigator.gpu.requestAdapter({...})`. Returns `none` when the
+    /// host advertises no adapter matching the request (e.g. WebGPU
+    /// disabled, no GPU present, headless environment). The record is
+    /// intentionally minimal for v0.1.0 — feature/limit selection is a
+    /// follow-up.
+    record adapter-options {
+        /// `"low-power"` vs `"high-performance"` hint. `none` = no
+        /// preference (host default, usually low-power on battery,
+        /// high-performance on AC).
+        power-preference: option<power-preference>,
+        /// Force a software (WARP/SwiftShader) adapter. Hosts may
+        /// ignore when they have no fallback implementation.
+        force-fallback-adapter: bool,
+    }
+    enum power-preference {
+        low-power,
+        high-performance,
+    }
+
+    request-adapter: func(options: adapter-options) -> option<adapter>;
+
+    /// The format `configure()` should be called with for the fastest
+    /// path on the current host. `bgra8unorm` on Blink/WebKit,
+    /// `rgba8unorm` on Gecko today.
+    preferred-canvas-format: func() -> texture-format;
+
+    // ---- Adapter ------------------------------------------------------
+
+    resource adapter {
+        /// `adapter.requestDevice({...})`. v0.1.0 requests no features
+        /// and no explicit limits — the returned device carries the
+        /// spec's "required-limits at device creation" defaults, which
+        /// is enough for the triangle path. Fails with
+        /// `gpu-error::validation` if the host cannot even honour the
+        /// defaults, `gpu-error::internal` on driver failure.
+        request-device: func() -> result<device, gpu-error>;
+    }
+
+    // ---- Device -------------------------------------------------------
+
+    /// A GPUDevice plus its owned command queue. `queue` and `device`
+    /// are separate JS objects on the spec side; here `device.queue()`
+    /// borrows the queue for the duration of the call — v0.1.0 has no
+    /// operation that needs the queue to outlive the enclosing device
+    /// method call, so no separate resource is introduced.
+    resource device {
+        /// `device.createShaderModule({ code })`. WGSL only. Validation
+        /// happens lazily at pipeline creation — this call itself only
+        /// fails on out-of-memory.
+        create-shader-module: func(wgsl: string) -> result<shader-module, gpu-error>;
+
+        /// `device.createRenderPipeline({...})`. Layout is always
+        /// `"auto"` in v0.1.0 (bind-group layouts follow when bindings
+        /// do).
+        create-render-pipeline: func(desc: render-pipeline-descriptor)
+            -> result<render-pipeline, gpu-error>;
+
+        /// `device.createCommandEncoder({})`. The descriptor has only
+        /// an optional `label` in the spec, elided here for v0.1.0.
+        create-command-encoder: func() -> command-encoder;
+
+        /// `canvas.getContext('webgpu')` proxied through the device so
+        /// the returned context is bound to the same adapter/device.
+        /// `selector` is a CSS selector matched with `querySelector` on
+        /// the host document. Returns `none` when the selector matches
+        /// nothing or the matched element is not a canvas.
+        ///
+        /// This method moves to `browser:canvas` when that interface
+        /// exists — see the file-level doc comment on canvas coupling.
+        get-canvas-context: func(selector: string) -> option<canvas-context>;
+
+        /// Submit a batch of command buffers to `device.queue`. Buffers
+        /// are consumed (WebGPU spec: a command buffer is single-use).
+        submit: func(buffers: list<command-buffer>);
+    }
+
+    // ---- Shader / pipeline --------------------------------------------
+
+    resource shader-module {}
+
+    /// The vertex stage of a render pipeline. `entry-point` names the
+    /// WGSL function; v0.1.0 hard-codes zero vertex buffers (the shader
+    /// derives position from `@builtin(vertex_index)`), so the
+    /// spec's `buffers` array is absent. Adding it is an additive
+    /// `list<vertex-buffer-layout>` field once buffers land.
+    record vertex-state {
+        module: borrow<shader-module>,
+        entry-point: string,
+    }
+
+    /// One color target for a fragment stage. v0.1.0 exposes `format`
+    /// and nothing else — no blending, no per-channel writemask — which
+    /// matches the spec defaults (opaque, RGBA write). Additive fields
+    /// come alongside the buffer/binding work.
+    record color-target-state {
+        format: texture-format,
+    }
+
+    record fragment-state {
+        module: borrow<shader-module>,
+        entry-point: string,
+        targets: list<color-target-state>,
+    }
+
+    /// Subset of `GPUPrimitiveTopology`. `triangle-list` is enough for
+    /// the triangle; the other arms are here because the mapping is
+    /// trivial and dropping them would be a breaking change later.
+    enum primitive-topology {
+        point-list,
+        line-list,
+        line-strip,
+        triangle-list,
+        triangle-strip,
+    }
+
+    record primitive-state {
+        topology: primitive-topology,
+    }
+
+    record render-pipeline-descriptor {
+        vertex: vertex-state,
+        fragment: fragment-state,
+        primitive: primitive-state,
+    }
+
+    resource render-pipeline {}
+
+    // ---- Canvas + swapchain -------------------------------------------
+
+    /// Alpha compositing mode against page background. Matches
+    /// `GPUCanvasAlphaMode` verbatim.
+    enum canvas-alpha-mode {
+        opaque,
+        premultiplied,
+    }
+
+    record canvas-configuration {
+        /// Which device this context is bound to. Ownership stays with
+        /// the caller — the context internally holds a reference.
+        device: borrow<device>,
+        /// Format the swapchain textures will be created with. For the
+        /// fastest path, call `preferred-canvas-format` and pass the
+        /// result.
+        format: texture-format,
+        alpha-mode: canvas-alpha-mode,
+    }
+
+    resource canvas-context {
+        /// `context.configure(config)`. Idempotent — reconfiguring
+        /// changes the format/alpha-mode for future
+        /// `get-current-texture` calls without recreating the resource.
+        configure: func(config: canvas-configuration);
+
+        /// `context.getCurrentTexture()`. The returned texture is
+        /// invalidated when the next microtask boundary runs (spec:
+        /// "current texture is only valid during the current frame"),
+        /// so callers must create a view, render, and submit inside a
+        /// single guest call — no cross-`gpu.*`-call retention.
+        get-current-texture: func() -> texture;
+    }
+
+    // ---- Command recording --------------------------------------------
+
+    resource command-encoder {
+        /// `commandEncoder.beginRenderPass(desc)`. The returned pass
+        /// encoder borrows the command encoder for its lifetime; you
+        /// must `end()` the pass before dropping either.
+        begin-render-pass: func(desc: render-pass-descriptor)
+            -> render-pass-encoder;
+
+        /// `commandEncoder.finish()`. Consumes the encoder — after
+        /// this call the resource must be dropped.
+        finish: func() -> command-buffer;
+    }
+
+    /// One color attachment on a render pass. v0.1.0 does not model
+    /// `resolve-target` (MSAA) or the `depth-slice`/`base-array-layer`
+    /// selectors — the view alone is enough for a single-layer 2D
+    /// swapchain texture.
+    record color-attachment {
+        view: borrow<texture-view>,
+        /// `"clear"` runs the clearValue below; `"load"` preserves.
+        load-op: load-op,
+        /// Always `"store"` for on-screen output; `"discard"` is a
+        /// perf hint kept for parity with the spec.
+        store-op: store-op,
+        /// Ignored when `load-op` is `load`. Meaningful clear values
+        /// require the color-space of `format` — callers targeting a
+        /// linear `bgra8unorm` should pre-linearise; sRGB variants
+        /// take gamma-space values as per spec.
+        clear-value: color,
+    }
+    enum load-op {
+        load,
+        clear,
+    }
+    enum store-op {
+        store,
+        discard,
+    }
+
+    record render-pass-descriptor {
+        color-attachments: list<color-attachment>,
+    }
+
+    resource render-pass-encoder {
+        set-pipeline: func(pipeline: borrow<render-pipeline>);
+
+        /// `pass.draw(vertexCount, instanceCount, firstVertex, firstInstance)`.
+        /// Named struct-field defaults aren't expressible in WIT, so all
+        /// four are required. Triangle path: `draw(3, 1, 0, 0)`.
+        draw: func(
+            vertex-count: u32,
+            instance-count: u32,
+            first-vertex: u32,
+            first-instance: u32,
+        );
+
+        /// `pass.end()`. Consumes the pass — after this call the
+        /// resource must be dropped.
+        %end: func();
+    }
+
+    resource command-buffer {}
+
+    // ---- Textures (swapchain surface only in v0.1.0) ------------------
+
+    /// Descriptor for `texture.createView()`. v0.1.0 uses the spec's
+    /// "default" view — no explicit dimension, no mip/array slice
+    /// selection — so the record is empty and this call is
+    /// argument-free. Present as a record for forward compatibility.
+    record texture-view-descriptor {}
+
+    resource texture {
+        create-view: func(desc: texture-view-descriptor) -> texture-view;
+
+        /// `texture.destroy()`. Optional in the spec (dropping the
+        /// resource has the same effect) but exposed so callers can
+        /// release the swapchain texture eagerly.
+        destroy: func();
+
+        /// GPUExtent3D reflecting the texture's actual dimensions —
+        /// swapchain textures inherit them from the underlying canvas
+        /// backing store, which may not match the CSS pixel size.
+        size: func() -> extent3d;
+
+        format: func() -> texture-format;
+    }
+
+    resource texture-view {}
+}
+
+/// Guest-side default: the guest imports the full `gpu` interface and
+/// nothing else. Hosts that also want to expose the raw types (records +
+/// variants) as re-exports import `types` separately.
+world webgpu-host {
+    export types;
+    export gpu;
+}

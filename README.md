@@ -48,12 +48,13 @@ requirements.
 | `browser:process@0.1.0` | `args`, `env`, `exit` | Process args / env / exit — empty defaults on web, real on Deno/Bun/Node |
 | `browser:stdio@0.1.0` | `stdin`, `stdout`, `stderr` | Byte-level stdio; default binds to `console.log`/`console.error` |
 | `browser:filesystem@0.2.1` | `preopens`, `files` | Opaque-descriptor fs; OPFS on web, native fs on server-shaped hosts; 0.2.0 added `fs-readdir-{open,next,close}`, 0.2.1 adds `fs-{mkdir,unlink,rmdir,rename}-at` + positional `fs-p{read,write}` + `fs-set-times{,-at}` |
+| `browser:webgpu@0.1.0` | `types`, `gpu` | Minimum viable WebGPU — enough to render a WGSL-shaded triangle to a canvas; no buffers/bindings/compute yet |
 | `tegmentum:common@0.1.0` | `errors`, `handles` | Shared vocabulary tenant — error-category enum + error record used across tegmentum WIT families |
 
 Placeholders for the rest of the migration surface (canvas, dom,
 storage, events, media, notifications, geolocation, clipboard,
 history, screen, fullscreen, vibration, service-worker, worker,
-websocket, broadcast-channel, animation, webgpu) come as the
+websocket, broadcast-channel, animation) come as the
 `@tegmentum/wasi-polyfill` migration progresses per its
 [wasm migration plan](https://github.com/tegmentum/wasi-polyfill#wasm-migration).
 
@@ -70,6 +71,7 @@ browser-wit/
 ├── process.wit                browser:process@0.1.0
 ├── stdio.wit                  browser:stdio@0.1.0
 ├── filesystem.wit             browser:filesystem@0.2.1
+├── webgpu.wit                 browser:webgpu@0.1.0
 └── common.wit                 tegmentum:common@0.1.0
 ```
 
