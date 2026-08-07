@@ -122,27 +122,111 @@ export function write(level, message) {
 });
 
 describe("loadHostComponent — isolation gates", () => {
-  it("throws UnsupportedIsolationError for isolation: portable-wasm", async () => {
-    stubFetch({ ...validManifest, isolation: "portable-wasm" });
-    try {
-      await loadHostComponent(
-        "https://example.test/wasmos-extension.json",
-        tmp,
-      );
-      throw new Error("expected throw");
-    } catch (err) {
-      expect(err).toBeInstanceOf(UnsupportedIsolationError);
-      expect((err as UnsupportedIsolationError).phaseLandingIn).toBe(
-        "phase-3",
-      );
-    }
-  });
-
   it("throws AdapterError for target: wasm", async () => {
     stubFetch({ ...validManifest, target: "wasm" });
     await expect(
       loadHostComponent("https://example.test/wasmos-extension.json", tmp),
     ).rejects.toBeInstanceOf(AdapterError);
+  });
+});
+
+describe("loadHostComponent — portable-wasm isolation (Phase-3)", () => {
+  it("falls back to trusted-realm import + surfaces the artifact URL", async () => {
+    const extPath = join(tmp, "fixture-ext.mjs");
+    writeFileSync(
+      extPath,
+      `export const buffer = [];
+export function write(level, message) {
+  buffer.push({ level, message });
+}
+`,
+      "utf-8",
+    );
+    // Simulate a componentize-js-produced sibling artifact so the
+    // loader has something to surface as wasmArtifact — the file
+    // does not have to be a real wasm binary; the loader treats
+    // portable.artifact as an opaque URL pointer.
+    const artifactPath = join(tmp, "extension.component.wasm");
+    writeFileSync(artifactPath, new Uint8Array([0x00, 0x61, 0x73, 0x6d]));
+    stubFetch({
+      ...validManifest,
+      isolation: "portable-wasm",
+      portable: {
+        wit: "./wit",
+        output: "./extension.component.wasm",
+        artifact: "./extension.component.wasm",
+      },
+    });
+    const baseUrl = pathToFileURL(`${tmp}/`).href;
+    const component = await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      baseUrl,
+    );
+    expect(component.implementation.kind).toBe("host");
+    if (component.implementation.kind === "host") {
+      expect(component.implementation.execution).toBe("trusted-realm");
+    }
+    expect(component.wasmArtifact).toBeDefined();
+    expect(component.wasmArtifact?.href).toBe(
+      `${baseUrl}extension.component.wasm`,
+    );
+  });
+
+  it("loads a portable-wasm manifest without an artifact field", async () => {
+    // A manifest that declares portable-wasm but hasn't been through
+    // `pack:portable` yet: the JS still loads (browser realm), the
+    // wasmArtifact stays undefined.
+    const extPath = join(tmp, "fixture-ext.mjs");
+    writeFileSync(
+      extPath,
+      `export function write(level, message) { void level; void message; }
+`,
+      "utf-8",
+    );
+    stubFetch({
+      ...validManifest,
+      isolation: "portable-wasm",
+      portable: { wit: "./wit" },
+    });
+    const baseUrl = pathToFileURL(`${tmp}/`).href;
+    const component = await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      baseUrl,
+    );
+    expect(component.implementation.kind).toBe("host");
+    expect(component.wasmArtifact).toBeUndefined();
+  });
+
+  it("routes to the worker fallback when portable.browserFallback is 'worker'", async () => {
+    const pair = makeFakeWorkerPair();
+    const worker = installFakeWorker(pair, async () => ({
+      write(_level: string, _message: string): void {},
+    }));
+    stubFetch({
+      ...validManifest,
+      isolation: "portable-wasm",
+      portable: {
+        wit: "./wit",
+        browserFallback: "worker",
+      },
+    });
+    const component = await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      tmp,
+      { workerFactory: () => worker },
+    );
+    expect(component.implementation.kind).toBe("host");
+    if (component.implementation.kind === "host") {
+      expect(component.implementation.execution).toBe("worker");
+    }
+  });
+
+  it("UnsupportedIsolationError.phaseLandingIn stays queryable for legacy callers", () => {
+    // No path constructs it in Phase-3, but the class is retained so
+    // pre-Phase-3 catch blocks still type-check. Verify the shape.
+    const err = new UnsupportedIsolationError("portable-wasm");
+    expect(err.phaseLandingIn).toBe("phase-3");
+    expect(err.mode).toBe("portable-wasm");
   });
 });
 

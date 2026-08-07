@@ -17,16 +17,18 @@ import type {
 } from "./types.js";
 
 /**
- * Structured failure for isolation modes the loader does not
- * support in the current phase. Phase-1 rejected both `worker`
- * and `portable-wasm`; Phase-2 lit up `worker` and now this error
- * only fires for `portable-wasm` (which lands in Phase-3 —
- * `componentize-js` fallback).
+ * Structured failure kept for backwards-compatible exports. Phase-1
+ * rejected both `worker` and `portable-wasm`; Phase-2 lit up
+ * `worker`; Phase-3 lit up `portable-wasm`. No code path constructs
+ * this error today — every isolation mode is supported — but the
+ * class is retained so callers that pattern-match `err instanceof
+ * UnsupportedIsolationError` continue to compile (dead-code branch
+ * once every mode ships is preferable to a rename churn).
  *
  * The class carries both `mode` and `phaseLandingIn` so a caller
- * can surface a targeted message ("wait for @wasmos/host-component
- * 0.3.0 for portable-wasm") without string-matching the message
- * text.
+ * that DID intercept a legacy build can still surface a targeted
+ * message ("upgrade @wasmos/host-component to the Phase-3 build")
+ * without string-matching the message text.
  */
 export class UnsupportedIsolationError extends Error {
   public override readonly name = "UnsupportedIsolationError";
@@ -113,11 +115,20 @@ async function readFileUrl(url: string): Promise<string> {
  * dynamic-imported module, `implementation` is the polymorphic
  * `ComponentImplementation` variant a `HostComponentRegistry` can
  * register against a WIT interface identifier.
+ *
+ * `wasmArtifact` is populated when the manifest declares
+ * `isolation: "portable-wasm"` with a `portable.artifact` field —
+ * a URL a downstream loader on a non-browser host can fetch to get
+ * the `componentize-js`-produced `.wasm` component. In the browser
+ * realm the `implementation` still speaks the `host` variant (the
+ * JS runs directly via the trusted-realm or worker adapter);
+ * `wasmArtifact` is the sidecar reference for cross-host deployment.
  */
 export interface HostComponent {
   readonly manifest: WasmosExtensionManifest;
   readonly adapter: HostAdapter;
   readonly implementation: ComponentImplementation;
+  readonly wasmArtifact?: URL;
 }
 
 /**
@@ -198,13 +209,23 @@ export interface LoadHostComponentOptions {
  *   the `bootstrap` frame carrying the extension entrypoint + world,
  *   returns a `WorkerProxy`-backed adapter. The extension lives
  *   inside the worker; the parent never sees the module object.
- * - `portable-wasm` (Phase-3) — still throws
- *   `UnsupportedIsolationError`.
+ * - `portable-wasm` (Phase-3) — the manifest declares a `.wasm`
+ *   artefact `componentize-js` produced at package time; that
+ *   artefact is what NON-browser hosts (Wasmtime / WAMR / Nanos /
+ *   a native WasmOS instance) load. In the browser realm this
+ *   loader falls back to `manifest.portable.browserFallback`
+ *   (defaults to `trusted-realm`) for the actual in-realm
+ *   execution — the JS runs directly, no embedded engine cost.
+ *   The `wasmArtifact` field on the returned `HostComponent` gives
+ *   downstream tooling the artefact URL for cross-host deployment.
  *
- * `browser-js` target only in Phase-1/2. `wasm` throws because the
- * loader would need to route through `WebAssembly.instantiate` /
- * component-model plumbing — that lives in `wasmos-ui-runtime`,
- * not here.
+ * `browser-js` target only. `wasm` throws because the loader would
+ * need to route through `WebAssembly.instantiate` / component-model
+ * plumbing — that lives in `wasmos-ui-runtime`, not here.
+ * Portable-wasm manifests targeting non-browser hosts continue to
+ * declare `target: "browser-js"` because the JS source is what
+ * runs on the browser side; the `.wasm` sidecar is what
+ * non-browser hosts consume.
  */
 export async function loadHostComponent(
   manifestUrl: string,
@@ -221,7 +242,7 @@ export async function loadHostComponent(
   }
 
   if (manifest.isolation === "portable-wasm") {
-    throw new UnsupportedIsolationError("portable-wasm");
+    return loadPortableHostComponent(manifest, entrypointBase, options);
   }
 
   if (manifest.isolation === "worker") {
@@ -229,6 +250,14 @@ export async function loadHostComponent(
   }
 
   // trusted-realm — Phase-1 path.
+  return loadTrustedRealmHostComponent(manifest, entrypointBase);
+}
+
+async function loadTrustedRealmHostComponent(
+  manifest: WasmosExtensionManifest,
+  entrypointBase: string,
+  wasmArtifact?: URL,
+): Promise<HostComponent> {
   const specifier = resolveEntrypoint(manifest.entrypoint, entrypointBase);
   const module = (await import(specifier)) as object;
   const adapter = createHostAdapter(module, manifest.world);
@@ -240,7 +269,64 @@ export async function loadHostComponent(
     world: manifest.world,
   };
 
-  return Object.freeze({ manifest, adapter, implementation });
+  return Object.freeze({
+    manifest,
+    adapter,
+    implementation,
+    ...(wasmArtifact !== undefined ? { wasmArtifact } : {}),
+  });
+}
+
+/**
+ * Portable-wasm dispatch. The `.wasm` component the pack script
+ * produces via `componentize-js` is bundled alongside the JS
+ * source; on non-browser hosts a sibling loader consumes it. In
+ * the browser realm — which is what this loader runs in — the JS
+ * source runs directly, so we fall back to trusted-realm (or
+ * worker if the manifest opts in). The `wasmArtifact` field on the
+ * returned `HostComponent` surfaces the artefact URL so downstream
+ * deployment tooling can locate it without re-parsing the manifest.
+ */
+async function loadPortableHostComponent(
+  manifest: WasmosExtensionManifest,
+  entrypointBase: string,
+  options: LoadHostComponentOptions,
+): Promise<HostComponent> {
+  const wasmArtifact = resolvePortableArtifact(manifest, entrypointBase);
+  const fallback = manifest.portable?.browserFallback ?? "trusted-realm";
+  if (fallback === "worker") {
+    const inner = await loadWorkerHostComponent(
+      manifest,
+      entrypointBase,
+      options,
+    );
+    if (wasmArtifact === undefined) return inner;
+    return Object.freeze({
+      manifest: inner.manifest,
+      adapter: inner.adapter,
+      implementation: inner.implementation,
+      wasmArtifact,
+    });
+  }
+  return loadTrustedRealmHostComponent(manifest, entrypointBase, wasmArtifact);
+}
+
+function resolvePortableArtifact(
+  manifest: WasmosExtensionManifest,
+  entrypointBase: string,
+): URL | undefined {
+  const rel = manifest.portable?.artifact;
+  if (rel === undefined) return undefined;
+  const specifier = resolveEntrypoint(rel, entrypointBase);
+  // Only surface a URL when the base was a scheme-qualified URL;
+  // a bare filesystem-path base would produce a non-URL string
+  // and we'd rather return undefined than a half-typed value the
+  // caller has to sniff.
+  try {
+    return new URL(specifier);
+  } catch {
+    return undefined;
+  }
 }
 
 async function loadWorkerHostComponent(

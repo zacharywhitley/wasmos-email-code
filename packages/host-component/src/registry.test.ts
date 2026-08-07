@@ -138,7 +138,8 @@ describe("HostComponentRegistry — enumeration", () => {
     const registry = new HostComponentRegistry();
     const wasm: ComponentImplementation = {
       kind: "wasm",
-      binary: new Uint8Array([0x00, 0x61, 0x73, 0x6d]),
+      artifact: new Uint8Array([0x00, 0x61, 0x73, 0x6d]),
+      world: "wasmos:log/log-implementer@0.1.0",
     };
     registry.register(wasm, "wasmos:log/log@0.1.0");
     const looked = registry.lookup("wasmos:log/log@0.1.0");

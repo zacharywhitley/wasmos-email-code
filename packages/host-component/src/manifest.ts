@@ -70,6 +70,38 @@ export const WASMOS_EXTENSION_MANIFEST_SCHEMA = {
         },
       },
     },
+    portable: {
+      type: "object",
+      required: ["wit"],
+      additionalProperties: false,
+      description:
+        "D-019 Phase-3 portable-wasm build metadata. Present when the manifest declares isolation: portable-wasm.",
+      properties: {
+        wit: {
+          type: "string",
+          minLength: 1,
+          description:
+            "Path (relative to the manifest) to the WIT source componentize-js binds against.",
+        },
+        output: {
+          type: "string",
+          minLength: 1,
+          description:
+            "Path (relative to the manifest) the pack script writes the produced .wasm component to.",
+        },
+        artifact: {
+          type: "string",
+          minLength: 1,
+          description:
+            "URL / relative path pointing at the produced .wasm artifact — populated by the pack script.",
+        },
+        browserFallback: {
+          enum: ["trusted-realm", "worker"],
+          description:
+            "Which isolation the browser realm should fall back to when loading a portable-wasm manifest.",
+        },
+      },
+    },
   },
 } as const;
 
@@ -144,7 +176,8 @@ export function parseManifest(json: unknown): WasmosExtensionManifest {
       key !== "entrypoint" &&
       key !== "target" &&
       key !== "isolation" &&
-      key !== "capabilities"
+      key !== "capabilities" &&
+      key !== "portable"
     ) {
       throw new ManifestError(key, "unknown top-level field");
     }
@@ -201,7 +234,57 @@ export function parseManifest(json: unknown): WasmosExtensionManifest {
     requiredStrings.push(entry);
   }
 
-  return {
+  const portableRaw = json["portable"];
+  let portable: WasmosExtensionManifest["portable"] | undefined;
+  if (portableRaw !== undefined) {
+    if (!isRecord(portableRaw)) {
+      throw new ManifestError("portable", "must be an object when present");
+    }
+    for (const key of Object.keys(portableRaw)) {
+      if (
+        key !== "wit" &&
+        key !== "output" &&
+        key !== "artifact" &&
+        key !== "browserFallback"
+      ) {
+        throw new ManifestError(`portable.${key}`, "unknown portable field");
+      }
+    }
+    const wit = requireString(portableRaw, "wit", "portable.wit");
+    const output =
+      "output" in portableRaw
+        ? requireString(portableRaw, "output", "portable.output")
+        : undefined;
+    const artifact =
+      "artifact" in portableRaw
+        ? requireString(portableRaw, "artifact", "portable.artifact")
+        : undefined;
+    let browserFallback: "trusted-realm" | "worker" | undefined;
+    if ("browserFallback" in portableRaw) {
+      const raw = portableRaw["browserFallback"];
+      if (raw !== "trusted-realm" && raw !== "worker") {
+        throw new ManifestError(
+          "portable.browserFallback",
+          `must be one of "trusted-realm" | "worker"`,
+        );
+      }
+      browserFallback = raw;
+    }
+    // Only include optional keys that were actually provided so
+    // downstream `in` / hasOwnProperty checks match author intent.
+    const built: {
+      wit: string;
+      output?: string;
+      artifact?: string;
+      browserFallback?: "trusted-realm" | "worker";
+    } = { wit };
+    if (output !== undefined) built.output = output;
+    if (artifact !== undefined) built.artifact = artifact;
+    if (browserFallback !== undefined) built.browserFallback = browserFallback;
+    portable = built;
+  }
+
+  const built: WasmosExtensionManifest = {
     name,
     world,
     entrypoint,
@@ -210,5 +293,7 @@ export function parseManifest(json: unknown): WasmosExtensionManifest {
     capabilities: {
       required: requiredStrings,
     },
+    ...(portable !== undefined ? { portable } : {}),
   };
+  return built;
 }
