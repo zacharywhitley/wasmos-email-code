@@ -1,0 +1,43 @@
+[package]
+name = "wasmos-policy-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Language Server Protocol shim for the Vela wasmos-policy DSL (D-017 Phase-3). Publishes diagnostics from the parser + compiler, autocompletes facet fields, hovers the compiled Authority, and jumps to imported-predicate definitions. Speaks stdio LSP by default."
+
+[[bin]]
+name = "wasmos-policy-lsp"
+path = "src/bin/wasmos-policy-lsp.rs"
+
+[lib]
+
+[dependencies]
+async-trait = "0.1"
+dashmap     = "6"
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
+tokio       = { version = "1", features = ["io-std", "macros", "rt-multi-thread", "sync"] }
+tower-lsp   = "0.20"
+tracing     = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# In-tree deps
+wasmos-policy = { path = "../wasmos-policy" }
+wasmos-auth   = { path = "../wasmos-auth" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util", "macros"] }
+
+[lints.clippy]
+pedantic                = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown            = "allow"
+missing_errors_doc      = "allow"
+missing_panics_doc      = "allow"
+# LSP positions are `u32` line + column pairs. The DSL sources this LSP
+# handles are hand-authored policy files small enough that a truncated
+# `usize -> u32` is not physically reachable (a policy file with a line
+# > u32::MAX is impossible on any real editor). Keep the ergonomic cast.
+cast_possible_truncation = "allow"

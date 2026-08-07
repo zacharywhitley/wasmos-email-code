@@ -1,0 +1,7 @@
+policy "main-app" version "1.0.0" {
+  import "shared/library" as lib
+
+  allow document.read(id) if lib.is_reviewer
+  allow document.write(id) if lib.is_editor and principal.role == "editor"
+  deny document.write(id) if resource.locked == "true"
+}

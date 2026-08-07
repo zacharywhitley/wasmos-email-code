@@ -1,0 +1,181 @@
+# wasmos-policy-lsp
+
+Language Server Protocol shim for the Vela [wasmos-policy](../wasmos-policy/)
+DSL. Ships D-017 Phase-3 (see
+[`docs/decisions.md#d-017`](../../docs/decisions.md#d-017)):
+
+- **Diagnostics** — parser + compiler errors surface as LSP
+  `Diagnostic`s with the offending line + column highlighted; unused
+  imports and orphan `deny` rules ride the same channel as warnings.
+- **Autocomplete** — statement-position keyword completion (`allow`,
+  `deny`, `import`), condition-position keyword completion (`and`,
+  `or`, `not`, `if`, `on`, `until`, `while`) plus facet roots, and
+  field / predicate completions after a `principal.` /
+  `resource.` / `action.` / `context.` / `<alias>.` prefix.
+- **Hover** — the compiled [`wasmos_auth::Authority`] for the rule
+  under the cursor, rendered as a fenced JSON block.
+- **Go-to-definition** — jumps from a `<alias>.<predicate>` reference
+  to the `import` line, or (when the imported file resolves to a
+  sibling `.policy`) to the peer file's `policy "…"` header.
+
+## Install
+
+```sh
+cargo install --path crates/wasmos-policy-lsp
+```
+
+The binary is called `wasmos-policy-lsp`. Runs on stdio by default
+(the transport every LSP client expects):
+
+```sh
+wasmos-policy-lsp --stdio
+```
+
+Verbosity comes from `WASMOS_POLICY_LSP_LOG` (defaults to `info`):
+
+```sh
+WASMOS_POLICY_LSP_LOG=debug wasmos-policy-lsp --stdio
+```
+
+Logs go to stderr — an editor that surfaces stderr in a per-server
+panel (Neovim `:LspLog`, Zed's LSP output view, etc.) shows every
+trace line.
+
+## Editor integrations
+
+The LSP is standard — any client that can spawn a stdio LSP process
+and route messages by language ID picks it up. Below are one-liners
+for the most common editors; each assumes `wasmos-policy-lsp` is on
+`PATH` and the `.policy` file extension is registered with the
+[tree-sitter grammar](../../tooling/tree-sitter-wasmos-policy/README.md)
+for syntax highlighting.
+
+### VSCode
+
+Handled by [`vscode-wasmos-policy`](../../tooling/vscode-wasmos-policy/README.md)
+— install the extension and it spawns `wasmos-policy-lsp` for every
+`.policy` buffer. Configuration keys:
+
+- `wasmos-policy.languageServer.path` — override the binary path;
+  defaults to `wasmos-policy-lsp` on `PATH`.
+- `wasmos-policy.languageServer.log` — `error`, `warn`, `info`,
+  `debug`, `trace`; passes through as `WASMOS_POLICY_LSP_LOG`.
+
+### Zed
+
+Add to `~/.config/zed/settings.json`:
+
+```json
+{
+  "languages": {
+    "wasmos-policy": {
+      "language_servers": ["wasmos-policy-lsp"]
+    }
+  },
+  "lsp": {
+    "wasmos-policy-lsp": {
+      "binary": {
+        "path": "wasmos-policy-lsp",
+        "arguments": ["--stdio"]
+      }
+    }
+  }
+}
+```
+
+Zed auto-loads the tree-sitter grammar from the workspace when the
+`.policy` extension resolves to the `wasmos-policy` language.
+
+### Neovim (with nvim-lspconfig)
+
+Add to your Neovim config (Lua):
+
+```lua
+local lspconfig = require("lspconfig")
+local configs = require("lspconfig.configs")
+
+if not configs.wasmos_policy then
+  configs.wasmos_policy = {
+    default_config = {
+      cmd = { "wasmos-policy-lsp", "--stdio" },
+      filetypes = { "wasmos-policy" },
+      root_dir = lspconfig.util.root_pattern(".git", "*.policy"),
+      settings = {},
+    },
+  }
+end
+
+lspconfig.wasmos_policy.setup({})
+```
+
+Register the filetype up-front (either via
+`vim.filetype.add({ extension = { policy = "wasmos-policy" } })`
+in `init.lua` or an `ftdetect` file).
+
+### Helix
+
+Add to `~/.config/helix/languages.toml`:
+
+```toml
+[[language]]
+name = "wasmos-policy"
+scope = "source.wasmos-policy"
+file-types = ["policy"]
+roots = [".git"]
+comment-token = "#"
+language-servers = ["wasmos-policy-lsp"]
+
+[language-server.wasmos-policy-lsp]
+command = "wasmos-policy-lsp"
+args = ["--stdio"]
+```
+
+Reload Helix; opening a `.policy` file spawns the server.
+
+### Emacs (eglot)
+
+Add to `init.el`:
+
+```elisp
+(add-to-list 'auto-mode-alist '("\\.policy\\'" . prog-mode))
+(with-eval-after-load 'eglot
+  (add-to-list 'eglot-server-programs
+               '(prog-mode . ("wasmos-policy-lsp" "--stdio"))))
+```
+
+Use `M-x eglot` in a `.policy` buffer to connect.
+
+## Development
+
+Test suite lives in `tests/backend.rs` plus the module-level unit
+tests. Runs against the in-process
+[`TestHarness`](src/test_harness.rs) — no real stdio, no external
+LSP client needed:
+
+```sh
+cargo test -p wasmos-policy-lsp
+```
+
+Fixtures for the cross-file goto-def test live in
+`tests/fixtures/`.
+
+## What ships in D-017 Phase-3
+
+- The four features above (diagnostics + autocomplete + hover +
+  go-to-definition).
+- Full-document sync — the parser + compiler re-run on every change;
+  the DSL is small so this is well under an interactive frame.
+- Stdio transport only.
+
+## What's deferred to Phase-4
+
+- Code actions (auto-import an alias when the author references an
+  undeclared library).
+- Refactorings (rename an alias across a file).
+- Format-on-save.
+- Semantic tokens (the tree-sitter grammar already covers
+  highlighting; semantic-tokens would compete without a clear win).
+
+## License
+
+Dual-licensed under Apache-2.0 and MIT — same terms as the workspace.

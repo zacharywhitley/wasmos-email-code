@@ -1,0 +1,429 @@
+//! End-to-end LSP tests exercising the [`wasmos_policy_lsp::Backend`]
+//! through the [`wasmos_policy_lsp::test_harness::TestHarness`].
+//!
+//! No stdio wiring — the harness drives the backend in-process.
+
+use std::path::PathBuf;
+
+use tower_lsp::lsp_types::{
+    CompletionItemKind, DiagnosticSeverity, GotoDefinitionResponse, HoverContents, MarkupContent,
+    Position, Url,
+};
+use wasmos_policy_lsp::test_harness::TestHarness;
+
+fn fixture_path(name: &str) -> PathBuf {
+    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.push("tests");
+    p.push("fixtures");
+    p.push(name);
+    p
+}
+
+fn fixture_uri(name: &str) -> Url {
+    Url::from_file_path(fixture_path(name)).expect("valid file URL")
+}
+
+fn read_fixture(name: &str) -> String {
+    std::fs::read_to_string(fixture_path(name)).expect("read fixture")
+}
+
+#[tokio::test]
+async fn open_publishes_empty_diagnostics_for_valid_policy() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/ok.policy").unwrap();
+    let diags = harness
+        .open(uri, "policy \"ok\" { allow document.read(id) }")
+        .await;
+    assert!(diags.is_empty(), "got diagnostics: {diags:?}");
+}
+
+#[tokio::test]
+async fn open_publishes_parse_error_diagnostic() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/broken.policy").unwrap();
+    let diags = harness
+        .open(
+            uri,
+            "policy \"broken\" { allow document.read(id) if principal.role = \"editor\" }",
+        )
+        .await;
+    assert!(diags
+        .iter()
+        .any(|d| d.severity == Some(DiagnosticSeverity::ERROR)));
+    let err = diags
+        .iter()
+        .find(|d| d.severity == Some(DiagnosticSeverity::ERROR))
+        .unwrap();
+    assert_eq!(err.source.as_deref(), Some("wasmos-policy"));
+}
+
+#[tokio::test]
+async fn diagnostics_target_the_offending_token_line() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/multi.policy").unwrap();
+    let src = "policy \"m\" {\n  allow document.read(id)\n  bogus\n}";
+    let diags = harness.open(uri, src).await;
+    let err = diags
+        .iter()
+        .find(|d| d.severity == Some(DiagnosticSeverity::ERROR))
+        .unwrap();
+    // Third line (0-indexed: 2) — the `bogus` identifier.
+    assert_eq!(err.range.start.line, 2);
+}
+
+#[tokio::test]
+async fn diagnostics_for_unknown_predicate_alias_carries_error_severity() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/unknown-alias.policy").unwrap();
+    let diags = harness
+        .open(
+            uri,
+            "policy \"x\" {\n  allow document.read(id) if missing.custom\n}",
+        )
+        .await;
+    assert!(diags
+        .iter()
+        .any(|d| d.severity == Some(DiagnosticSeverity::ERROR)
+            && d.message.contains("unknown predicate reference")));
+}
+
+#[tokio::test]
+async fn warning_on_unused_import_alias() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/unused.policy").unwrap();
+    let diags = harness
+        .open(
+            uri,
+            "policy \"x\" {\n  import \"other/lib\" as lib\n  allow document.read(id)\n}",
+        )
+        .await;
+    assert!(diags
+        .iter()
+        .any(|d| d.severity == Some(DiagnosticSeverity::WARNING)
+            && d.message.contains("unused import")));
+}
+
+#[tokio::test]
+async fn warning_on_orphan_deny_rule() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/orphan.policy").unwrap();
+    let diags = harness
+        .open(
+            uri,
+            "policy \"x\" { deny document.write(id) if resource.locked == \"true\" }",
+        )
+        .await;
+    assert!(diags
+        .iter()
+        .any(|d| d.severity == Some(DiagnosticSeverity::WARNING)
+            && d.message.contains("orphan `deny`")));
+}
+
+#[tokio::test]
+async fn did_change_refreshes_diagnostics_and_bumps_version() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/edit.policy").unwrap();
+    // Initial version.
+    harness
+        .open_versioned(uri.clone(), "policy \"e\" { allow document.read(id) }", 1)
+        .await;
+    // Now break it.
+    harness
+        .change(uri.clone(), "policy \"e\" { garbage }", 2)
+        .await;
+    let published = harness.client().latest_for(&uri).await.expect("published");
+    assert_eq!(published.version, Some(2));
+    assert!(!published.diagnostics.is_empty());
+}
+
+#[tokio::test]
+async fn did_close_clears_diagnostics() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/gone.policy").unwrap();
+    harness
+        .open_versioned(uri.clone(), "policy \"g\" { garbage }", 1)
+        .await;
+    harness.close(uri.clone()).await;
+    let latest = harness.client().latest_for(&uri).await.expect("clear pub");
+    assert!(latest.diagnostics.is_empty());
+    assert_eq!(latest.version, None);
+}
+
+#[tokio::test]
+async fn completion_at_facet_dot_offers_field_completions() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/complete.policy").unwrap();
+    let src = "policy \"c\" { allow document.read(id) if principal. }";
+    harness.open(uri.clone(), src).await;
+    let col = "policy \"c\" { allow document.read(id) if principal.".len();
+    let items = harness
+        .complete(
+            uri,
+            Position {
+                line: 0,
+                character: col as u32,
+            },
+        )
+        .await;
+    let labels: Vec<_> = items.iter().map(|c| c.label.as_str()).collect();
+    assert!(labels.contains(&"id"), "labels: {labels:?}");
+    assert!(labels.contains(&"role"), "labels: {labels:?}");
+    assert!(labels.contains(&"kind"), "labels: {labels:?}");
+}
+
+#[tokio::test]
+async fn completion_at_statement_position_offers_keywords() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/kw.policy").unwrap();
+    let src = "policy \"c\" {\n\n}";
+    harness.open(uri.clone(), src).await;
+    let items = harness
+        .complete(
+            uri,
+            Position {
+                line: 1,
+                character: 0,
+            },
+        )
+        .await;
+    let labels: Vec<_> = items.iter().map(|c| c.label.as_str()).collect();
+    for expected in ["allow", "deny", "import"] {
+        assert!(
+            labels.contains(&expected),
+            "expected `{expected}` in {labels:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn completion_after_allow_offers_snippet() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/snip.policy").unwrap();
+    let src = "policy \"c\" { allow  }";
+    harness.open(uri.clone(), src).await;
+    let items = harness
+        .complete(
+            uri,
+            Position {
+                line: 0,
+                character: (src.find("allow ").unwrap() + 6) as u32,
+            },
+        )
+        .await;
+    assert!(items
+        .iter()
+        .any(|c| c.kind == Some(CompletionItemKind::SNIPPET)));
+}
+
+#[tokio::test]
+async fn completion_after_alias_dot_offers_predicate_names() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/alias-complete.policy").unwrap();
+    let src =
+        "policy \"c\" {\n  import \"std/roles\" as roles\n  allow document.read(id) if roles.\n}";
+    harness.open(uri.clone(), src).await;
+    let items = harness
+        .complete(
+            uri,
+            Position {
+                line: 2,
+                character: "  allow document.read(id) if roles.".len() as u32,
+            },
+        )
+        .await;
+    let labels: Vec<_> = items.iter().map(|c| c.label.as_str()).collect();
+    assert!(labels.contains(&"is_editor"), "labels: {labels:?}");
+    assert!(labels.contains(&"is_admin"), "labels: {labels:?}");
+    assert!(labels.contains(&"is_owner"), "labels: {labels:?}");
+}
+
+#[tokio::test]
+async fn hover_over_rule_renders_authority_json() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/hov.policy").unwrap();
+    let src = "policy \"h\" {\n  allow document.read(id) if principal.role == \"editor\"\n}";
+    harness.open(uri.clone(), src).await;
+    let hover = harness
+        .hover(
+            uri,
+            Position {
+                line: 1,
+                character: 5,
+            },
+        )
+        .await
+        .expect("hover");
+    match hover.contents {
+        HoverContents::Markup(MarkupContent { value, .. }) => {
+            assert!(value.contains("Compiled `Authority`"));
+            assert!(value.contains("\"operation\": \"read\""));
+            assert!(value.contains("vela:policy-dsl"));
+        }
+        other => panic!("expected markup hover contents, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn hover_outside_any_rule_returns_none() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/no-hov.policy").unwrap();
+    let src = "policy \"h\" {\n  allow document.read(id)\n}";
+    harness.open(uri.clone(), src).await;
+    // Column 0 of line 0 sits on the `policy` keyword — outside any
+    // rule.
+    let hover = harness
+        .hover(
+            uri,
+            Position {
+                line: 0,
+                character: 0,
+            },
+        )
+        .await;
+    assert!(hover.is_none());
+}
+
+#[tokio::test]
+async fn goto_definition_across_two_files_lands_on_peer_header() {
+    let harness = TestHarness::new();
+    // Open the peer library first so the resolver hits the open-doc
+    // path instead of the on-disk fallback.
+    let lib_uri = fixture_uri("shared/library.policy");
+    let lib_src = read_fixture("shared/library.policy");
+    harness.open(lib_uri.clone(), lib_src).await;
+
+    let main_uri = fixture_uri("main.policy");
+    let main_src = read_fixture("main.policy");
+    harness.open(main_uri.clone(), main_src.clone()).await;
+
+    // Find the `lib.is_reviewer` reference in main.policy.
+    let (line_idx, line_text) = main_src
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.contains("lib.is_reviewer"))
+        .expect("reference line");
+    let col = line_text.find("lib").unwrap() as u32;
+    let resp = harness
+        .goto_definition(
+            main_uri.clone(),
+            Position {
+                line: line_idx as u32,
+                character: col,
+            },
+        )
+        .await
+        .expect("goto def");
+    match resp {
+        GotoDefinitionResponse::Scalar(loc) => {
+            assert_eq!(loc.uri, lib_uri);
+            assert_eq!(loc.range.start.line, 0, "expected peer header on line 0");
+        }
+        other => panic!("expected scalar goto response, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn goto_definition_falls_back_to_import_line_when_peer_missing() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/orphan-import.policy").unwrap();
+    let src = "policy \"h\" {\n  import \"peer/notfound\" as pnf\n  allow document.read(id) if pnf.custom\n}";
+    harness.open(uri.clone(), src).await;
+    let col = "  allow document.read(id) if pnf".len() as u32;
+    let resp = harness
+        .goto_definition(
+            uri.clone(),
+            Position {
+                line: 2,
+                character: col,
+            },
+        )
+        .await
+        .expect("goto def fallback");
+    match resp {
+        GotoDefinitionResponse::Scalar(loc) => {
+            assert_eq!(loc.uri, uri);
+            assert_eq!(loc.range.start.line, 1);
+        }
+        other => panic!("expected scalar goto response, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn goto_definition_on_facet_reference_returns_none() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/facet.policy").unwrap();
+    let src = "policy \"h\" {\n  allow document.read(id) if principal.role == \"editor\"\n}";
+    harness.open(uri.clone(), src).await;
+    let col = "  allow document.read(id) if pri".len() as u32;
+    let resp = harness
+        .goto_definition(
+            uri,
+            Position {
+                line: 1,
+                character: col,
+            },
+        )
+        .await;
+    assert!(resp.is_none());
+}
+
+#[tokio::test]
+async fn completion_returns_empty_for_unknown_document() {
+    let harness = TestHarness::new();
+    // Don't open anything — the completion request targets a URI we
+    // never saw.
+    let uri = Url::parse("file:///tmp/never-opened.policy").unwrap();
+    let items = harness
+        .complete(
+            uri,
+            Position {
+                line: 0,
+                character: 0,
+            },
+        )
+        .await;
+    assert!(items.is_empty());
+}
+
+#[tokio::test]
+async fn hover_returns_none_for_unknown_document() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/never-opened.policy").unwrap();
+    let hover = harness
+        .hover(
+            uri,
+            Position {
+                line: 0,
+                character: 0,
+            },
+        )
+        .await;
+    assert!(hover.is_none());
+}
+
+#[tokio::test]
+async fn goto_definition_returns_none_for_unknown_document() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/never-opened.policy").unwrap();
+    let resp = harness
+        .goto_definition(
+            uri,
+            Position {
+                line: 0,
+                character: 0,
+            },
+        )
+        .await;
+    assert!(resp.is_none());
+}
+
+#[tokio::test]
+async fn published_diagnostics_echo_document_version() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/ver.policy").unwrap();
+    harness
+        .open_versioned(uri.clone(), "policy \"v\" { allow document.read(id) }", 7)
+        .await;
+    let published = harness.client().latest_for(&uri).await.expect("published");
+    assert_eq!(published.version, Some(7));
+}
