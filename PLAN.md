@@ -1554,11 +1554,61 @@ gained a `vscode-languageclient` shim that spawns the binary per an
 Helix / Emacs plug in via the generic LSP snippets documented in
 [`crates/wasmos-policy-lsp/README.md`](./crates/wasmos-policy-lsp/README.md#editor-integrations).
 
+**PR checkpoint 2026-08-07: D-017 Phase-3 grammar extensions shipped.**
+
+Three grammar extensions from the Phase-2 "deferred" list landed
+together on the `d017-p3-grammar-ext` branch:
+
+1. **Facet-key wildcards in comparisons** — `principal.claim["<uri>"]`
+   and `principal.claim["*"]`. AST gains `Expr::Index { facet, field,
+   key }` with `IndexKey::Exact(<uri>)` / `IndexKey::Wildcard`; runtime
+   gains `PredicateValue::Multi` for wildcard resolutions and
+   existential-semantic comparisons (`principal.claim["*"] != ""`
+   reads as "at least one non-empty claim present"; empty claim set
+   is false in both directions). Compiled caveats distinguish the two
+   forms as `(idx <facet> <field> "<key>")` vs `(idxw <facet>
+   <field>)`.
+2. **Predicate references with arguments** — `<alias>.<name>(arg,
+   ...)`. Parser accepts a comma-separated arg list after any
+   predicate ref; compiler encodes args in the caveat wire in source
+   order; runtime evaluates args in the caller's scope before
+   dispatching. `PredicateFn` signature changes to
+   `Fn(&AuthorizationRequest, &[PredicateValue]) -> bool`; Phase-2
+   zero-arg predicates carry `_args: &[PredicateValue]` — no
+   behavioural change. Stdlib adds `roles.is_owner_of(<owner-value>)`
+   — the arg-carrying sibling of `roles.is_owner` that also composes
+   with facet-key wildcards
+   (`roles.is_owner_of(principal.claim["*"])` matches if any claim
+   value equals the principal id).
+3. **Version-range matching semantics** —
+   `PolicyProvider::require_version(&str) -> Result<(), VersionError>`
+   takes a `semver::VersionReq` range and returns structured failures
+   (`NotDeclared` / `UnparseableVersion` /
+   `UnparseableRequirement` / `Mismatch { required, actual }`).
+   `PolicyProvider::version_semver()` returns the parsed
+   `semver::Version`. Phase-2's raw-string `.version()` accessor
+   stays unchanged. Adds `semver = "1"` as a dep.
+
+Test count: 148 unit + integration tests + 1 doctest (parser 61,
+compiler 27, runtime 59, doctest 1). `cargo test -p wasmos-policy`
+green.
+
+The Phase-2 `authz-policy-v2-server` example was extended with a
+`roles.is_owner_of(resource.owner)` rule so the arg-carrying
+predicate shape is visible in the runnable demo.
+
+Grammar summary (Phase-3 delta added on top of Phase-2):
+
+```
+expr          ::= facet_access | indexed_facet | predicate_ref | comparison | ...
+indexed_facet ::= facet_access '[' STRING ']'   # `["*"]` = wildcard
+predicate_ref ::= IDENT '.' IDENT ('(' expr (',' expr)* ')')?
+```
+
 Still deferred (Phase-4):
 
-- Facet-key wildcards in comparisons (`principal.claim["*"]`).
-- Predicate references with arguments (`roles.is_owner_of(resource)`).
-- Version-range matching semantics for the `version` header.
+- Tree-sitter + textmate follow-up wave covering the Phase-3 grammar
+  delta (indexed facet access, predicate arg lists).
 - LSP code actions (auto-import an alias when the author references
   an undeclared library).
 - LSP refactorings (rename an alias across a file).

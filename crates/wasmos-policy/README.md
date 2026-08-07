@@ -12,17 +12,22 @@ parsed+compiled policy IS a valid provider that plugs in wherever
   [D-017](../../docs/decisions.md#d-017) on 2026-08-07.
 - Phase-2 (per-policy versioning, `import` of shared predicate
   libraries, richer wildcards, temporal caveats) landed the same day.
+- Phase-3 (facet-key wildcards in comparisons, predicate references
+  with arguments, version-range matching semantics) also landed
+  2026-08-07 — see the [Phase-3 grammar extensions](#phase-3-grammar-extensions)
+  section below.
 
-## Grammar (Phase-2 summary)
+## Grammar (Phase-3 summary)
 
 ```
-policy    ::= 'policy' STRING ('version' STRING)? '{' import* rule* '}'
-import    ::= 'import' STRING ('as' IDENT)?
-rule      ::= effect action_spec ('if' expr)? ('on' expr)? ('until' temporal)? ('while' expr)?
-action_spec ::= (IDENT | '*') '.' (IDENT | '*') '(' (IDENT | '*') ')'
-expr      ::= facet_access | predicate_ref | comparison | 'and' | 'or' | 'not' | '(' expr ')'
-temporal  ::= RFC3339_STRING | DURATION_LITERAL | facet_access
-predicate_ref ::= IDENT '.' IDENT
+policy        ::= 'policy' STRING ('version' STRING)? '{' import* rule* '}'
+import        ::= 'import' STRING ('as' IDENT)?
+rule          ::= effect action_spec ('if' expr)? ('on' expr)? ('until' temporal)? ('while' expr)?
+action_spec   ::= (IDENT | '*') '.' (IDENT | '*') '(' (IDENT | '*') ')'
+expr          ::= facet_access | indexed_facet | predicate_ref | comparison | 'and' | 'or' | 'not' | '(' expr ')'
+indexed_facet ::= facet_access '[' STRING ']'         # `["*"]` = wildcard (Phase-3)
+predicate_ref ::= IDENT '.' IDENT ('(' expr (',' expr)* ')')?   # arg list optional (Phase-3)
+temporal      ::= RFC3339_STRING | DURATION_LITERAL | facet_access
 ```
 
 Where `effect ::= 'allow' | 'deny'`,
@@ -85,10 +90,10 @@ policy "document-editor" version "2.1.0" {
 - **Cyclic imports** — impossible by construction. `import` in Vela's
   DSL is a pure lookup, not an include-style textual substitution;
   there's no way to build a cycle.
-- **Predicate arguments** — deferred to Phase-3. Phase-2 predicates
-  are zero-arg. The spec-shaped `is_owner_of(resource)` collapses to
-  the zero-arg `roles.is_owner` (which implicitly reads
-  `resource.owner`).
+- **Predicate arguments** — shipped in Phase-3. Phase-2 predicates
+  were zero-arg only; the spec-shaped `is_owner_of(resource)` now
+  works via `roles.is_owner_of(resource.owner)` (see the
+  [Phase-3 grammar extensions](#phase-3-grammar-extensions) section).
 
 ### Richer wildcards
 
@@ -114,9 +119,8 @@ Phase-1 accepted `*` only in the action-namespace slot. Phase-2 adds:
   their own doc. The deny wins because it matches, not because of
   wildcard specificity — Vela does NOT do longest-match-wins.
 - **Facet-key wildcards in comparisons (`principal.claim["*"]`)** —
-  deferred. The grammar around indexed comparisons requires more
-  design work than fits the Phase-2 scope; will land in Phase-3
-  alongside the LSP shim.
+  shipped in Phase-3 (see the [Phase-3 grammar extensions](#phase-3-grammar-extensions)
+  section below).
 
 ### Temporal caveats: `until` and `while`
 
@@ -164,19 +168,21 @@ but bind-time-resolved deadlines are NOT re-computed — they were
 locked in at construction, which is the whole point of "bind-time
 semantics".
 
-## Example policy (all four Phase-2 extensions)
+## Example policy (all four Phase-2 extensions + Phase-3 predicate arg)
 
 ```
-policy "document-editor" version "2.0.0" {
+policy "document-editor" version "2.1.0" {
     import "std/roles" as roles
 
     allow document.read(id)
         if roles.is_editor or roles.is_admin
         while context.online == true
 
+    # The `roles.is_owner_of(...)` call is the Phase-3 arg-carrying
+    # sibling of the Phase-2 zero-arg `roles.is_owner`.
     allow document.write(id)
         if roles.is_admin
-        or (roles.is_editor and roles.is_owner)
+        or (roles.is_editor and roles.is_owner_of(resource.owner))
 
     allow document.*(*)
         if roles.is_admin and principal.role == "emergency"
@@ -339,14 +345,149 @@ clauses (temporal caveats), and the predicate reference production
 facet names). The Phase-1 grammar remains a strict subset — every
 Phase-1 source parses under the extended grammar unchanged.
 
+**Phase-3 grammar delta for the tooling follow-up wave (still
+open).** The Phase-3 grammar adds two constructs the editor tooling
+grammars have not yet caught up on:
+
+- New punctuation: `[`, `]` (indexed facet access).
+- New productions:
+  - Indexed facet access (`<facet>.<field>[<STRING>]`).
+  - Optional argument list on predicate references
+    (`<alias>.<name>(<expr>, <expr>, ...)`).
+
+## Phase-3 grammar extensions
+
+Shipped 2026-08-07 alongside Phase-2.
+
+### Facet-key wildcards in comparisons
+
+```
+allow document.read(id) if principal.claim["http://vela/role"] == "editor"
+allow document.read(id) if principal.claim["*"] != ""
+allow document.read(id) if resource.label["*"] == "restricted"
+```
+
+New grammar shape: `<facet>.<field>["<key>"]` reads an indexed
+facet slot. The bracketed key is a string literal; the exact
+string `"*"` decodes to a wildcard marker.
+
+Semantics:
+
+- **`principal.claim["<uri>"]`** — reads a single claim by URI. A
+  missing claim yields `PredicateValue::Missing`, so `== "editor"`
+  is false when the URI is absent.
+- **`principal.claim["*"]`** — collects every claim value into a
+  `PredicateValue::Multi`. Comparisons against `Multi` are
+  **existential** — `== "v"` is true iff SOME element equals
+  `"v"`; `!= "v"` is true iff SOME element differs from `"v"`.
+  Empty `Multi` reads as false in both directions, so the
+  motivating case `principal.claim["*"] != ""` becomes "at least
+  one non-empty claim present".
+- **Other facets** — `<facet>.<field>["<key>"]` reads the context
+  entry under the composite key `"<facet>.<field>.<key>"`.
+  Wildcard scans all entries prefixed with that composite path
+  and returns their values as `Multi`.
+
+Authoring note: the literal `"*"` claim URI **cannot round-trip**
+— it always parses as the wildcard marker. If you need to index a
+literal-`"*"` URI, don't; rename it.
+
+Compiled caveat encoding distinguishes the two forms so a
+downstream FortuneCookie-shape verifier can decode them
+unambiguously:
+
+- Exact: `(idx <facet> <field> "<key>")` — e.g. `(idx principal
+  claim "http://vela/role")`.
+- Wildcard: `(idxw <facet> <field>)` — e.g. `(idxw principal
+  claim)` (no key argument).
+
+### Predicate references with arguments
+
+```
+allow document.write(id) if roles.is_owner_of(resource.owner)
+allow document.read(id) if perm.has_permission(principal.id, "read", resource.id)
+allow document.read(id) if roles.is_owner_of(principal.claim["*"])
+```
+
+New grammar shape: `<alias>.<name>(arg, ...)` — a predicate
+reference optionally carries a comma-separated argument list.
+Args are ordinary expressions (facet accesses, indexed facets,
+literals, other predicate refs) evaluated in the caller's scope
+at authorization time.
+
+- **Signature.** `PredicateFn` is
+  `Fn(&AuthorizationRequest, &[PredicateValue]) -> bool`. Phase-2
+  zero-arg predicates carry `_args: &[PredicateValue]` in their
+  closures — no behavioural change.
+- **Compiled caveat encoding.** `(pred <alias> <name> <arg1>
+  <arg2> ...)`. Zero-arg calls emit no trailing arg block
+  (`(pred roles is_editor)`) — the wire form for existing
+  Phase-2 policies is byte-identical.
+- **Arg-count mismatch** — a runtime fail-closed (`false`) rather
+  than a panic. The compile stage still catches unknown alias /
+  name combinations at load time.
+- **Stdlib addition** — `roles.is_owner_of(<owner-value>)` is the
+  arg-carrying sibling of the Phase-2 `roles.is_owner`. Callers
+  pass the owner value explicitly
+  (`roles.is_owner_of(resource.owner)`) so the predicate isn't
+  locked into reading a specific facet slot; the Phase-2
+  `roles.is_owner` (zero-arg, reads `resource.owner` implicitly)
+  stays for backward compatibility.
+
+### Version-range matching semantics
+
+Phase-2 shipped the `policy "..." version "..."` header as
+metadata only — surfaced via `PolicyProvider::version() -> Option<&str>`
+but never checked. Phase-3 gives runtimes a first-class
+version-negotiation surface:
+
+```rust
+use wasmos_policy::{PolicyProvider, VersionError};
+
+let src = include_str!("../examples/policy/document-editor-v2.policy");
+let policy = PolicyProvider::from_source(src).expect("compile ok");
+
+// Load-time gate: only accept policies in the 2.x range.
+match policy.require_version(">=2.0.0, <3.0.0") {
+    Ok(()) => { /* proceed */ }
+    Err(VersionError::Mismatch { required, actual }) => {
+        eprintln!("policy version {actual} does not satisfy {required}");
+        std::process::exit(1);
+    }
+    Err(e) => {
+        eprintln!("version check failed: {e}");
+        std::process::exit(1);
+    }
+}
+
+// Or get the parsed form for custom comparisons.
+let v: Option<semver::Version> = policy.version_semver();
+```
+
+Failure modes on [`VersionError`]:
+
+- `NotDeclared` — the policy has no `version "..."` header;
+  runtimes that require versioning reject at this branch.
+- `UnparseableVersion { version, error }` — header present but
+  not valid semver (e.g. `"2.0"` fails; missing patch).
+- `UnparseableRequirement { requirement, error }` — the caller's
+  argument isn't a valid `semver::VersionReq`.
+- `Mismatch { required, actual }` — version parses fine but
+  falls outside the requested range; both source-form strings
+  are carried through for use in error messages / audit records.
+
+Ranges use `semver::VersionReq` syntax:
+`">=2.0.0, <3.0.0"`, `"^2.1"`, `"~1.2.3"`, `"2.1.0"`. Pre-release
+semver requires opt-in per semver rules — a plain `">=2.0.0"`
+does NOT match `"3.0.0-alpha.1"`; use `">=3.0.0-alpha, <4.0.0"`
+for a range that includes pre-releases.
+
+Adds `semver = "1"` as a crate dep.
+
 ## What remains deferred
 
-- Facet-key wildcards in comparisons (`principal.claim["*"]`) —
-  Phase-3.
-- Predicate references with arguments (`roles.is_owner_of(resource)`)
-  — Phase-3.
 - Language Server Protocol shim publishing parser + compiler
   diagnostics, autocomplete, go-to-def, and hover-inspection of
-  compiled `Authority` records — Phase-3.
-- Version-range matching semantics for the `version` header — future
-  landing.
+  compiled `Authority` records — Phase-3+.
+- Tree-sitter + textmate follow-up wave covering the Phase-2 +
+  Phase-3 grammar deltas.
