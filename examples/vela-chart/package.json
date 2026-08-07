@@ -12,6 +12,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@wasmos/dataset": "workspace:*",
     "@wasmos/visualization": "workspace:*"
   },
   "devDependencies": {

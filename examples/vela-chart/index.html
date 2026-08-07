@@ -3,7 +3,7 @@
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <title>&lt;vela-chart&gt; — D-018 Phase-1 reference component</title>
+        <title>&lt;vela-chart&gt; — D-018 Phase-1 + Phase-2 reference</title>
         <style>
             :root {
                 color-scheme: light dark;
@@ -60,6 +60,23 @@
                 display: flex;
                 gap: 0.5rem;
                 align-items: center;
+                flex-wrap: wrap;
+            }
+            .mode-toggle {
+                display: inline-flex;
+                border: 1px solid rgba(128, 128, 128, 0.5);
+                border-radius: 0.35rem;
+                overflow: hidden;
+            }
+            .mode-toggle button {
+                border: 0;
+                background: transparent;
+                padding: 0.35rem 0.75rem;
+                cursor: pointer;
+            }
+            .mode-toggle button[aria-pressed="true"] {
+                background: rgba(128, 128, 128, 0.2);
+                font-weight: 600;
             }
             button {
                 font: inherit;
@@ -90,15 +107,30 @@
     <body>
         <h1>&lt;vela-chart&gt;</h1>
         <p class="lede">
-            D-018 Phase-1 reference component. The bars below are
-            rendered by
-            <code>@wasmos/visualization</code>'s D3 renderer over a
-            static tabular dataset. Click a bar to write to the
-            selection relation; press "Add bar" to apply a DBSP-shaped
-            delta (one positive row, zero negative). Selection state
-            lives in the runtime, so external subscribers observe both
-            paths uniformly.
+            D-018 reference component. <strong>Static mode</strong> renders
+            a Phase-1 hard-coded (category, value) dataset — click a bar
+            to write to the selection relation; press "Add bar" to apply
+            a DBSP-shaped delta.
+            <strong>Live mode</strong> subscribes to a Phase-2 mock
+            <code>@wasmos/dataset</code> provider — mutations applied to
+            the underlying store fan out as <code>apply-delta</code>
+            calls via the WIT <code>subscription</code> handle.
         </p>
+
+        <div class="controls" id="mode-controls">
+            <div class="mode-toggle" role="tablist" aria-label="Data source">
+                <button
+                    id="btn-mode-static"
+                    aria-pressed="true"
+                    data-testid="btn-mode-static"
+                >Static</button>
+                <button
+                    id="btn-mode-live"
+                    aria-pressed="false"
+                    data-testid="btn-mode-live"
+                >Live query</button>
+            </div>
+        </div>
 
         <div class="stage">
             <vela-chart type="bar" data-testid="chart"></vela-chart>
@@ -114,6 +146,8 @@
         </div>
 
         <dl>
+            <dt>mode</dt>
+            <dd id="mode-display" data-testid="mode-display">static</dd>
             <dt>rows</dt>
             <dd id="row-count" data-testid="row-count">0</dd>
             <dt>selection</dt>

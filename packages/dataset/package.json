@@ -1,0 +1,41 @@
+{
+  "name": "@wasmos/dataset",
+  "version": "0.1.0",
+  "description": "JS runtime for Vela's D-018 Phase-2 portable dataset ABI (wasmos:dataset/dataset). Ships createDataset() — the JS-side Dataset interface matching the WIT — a callback-friendly subscribe wrapper on top of the WIT resource-polling shape, a subscribeToChart() helper that pipes a subscription's initial + delta updates into a <vela-chart>'s setData / applyDelta, and an in-memory mock provider for tests + examples. Providers (DuckDB reference in crates/wasmos-dataset-duckdb, DBSP, Zenoh, remote WasmOS) satisfy the Dataset interface.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./mock": {
+      "types": "./dist/mock.d.ts",
+      "default": "./dist/mock.js"
+    },
+    "./vela-chart": {
+      "types": "./dist/vela-chart.d.ts",
+      "default": "./dist/vela-chart.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@wasmos/protocol": "workspace:*",
+    "@wasmos/visualization": "workspace:*"
+  },
+  "devDependencies": {
+    "happy-dom": "^20.11.1",
+    "vitest": "^4.1.10"
+  }
+}
