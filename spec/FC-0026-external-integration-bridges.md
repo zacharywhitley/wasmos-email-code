@@ -200,6 +200,43 @@ The maintained bridge surface is bounded by these rules:
    (the normative surface) blocks on the underlying RFC's
    amendment cycle before the bridge can proceed.
 
+### Non-scope: substrate integrations
+
+The four bridge classes above (wrapping, projection, composition,
+adapter) all translate an external token or policy format into
+FC-shaped decisions, or vice versa. FortuneCookie can also
+participate in an inverse arrangement: the FC verify pipeline is
+compiled as a component and plugged into another execution
+substrate that consumes admission or authorization decisions
+natively through a substrate-defined interface. That arrangement
+is a **substrate integration**, not a bridge, and falls outside
+this RFC's taxonomy.
+
+The distinguishing property is direction. A bridge (per this RFC)
+sits between FC and a foreign *token or policy format* — the
+bridge's job is to translate one into the other. A substrate
+integration crosses no format boundary: the far side is a runtime
+that has already agreed to consume FC-shaped decisions via a WIT
+interface *it* defines, with FC's verify pipeline exported as a
+guest component conforming to that interface. The reference
+example is `runtime/crates/fc-admission-component/`, which exports
+`wasmos:admission/control@0.1.0` for consumption by wasmos as its
+admission controller. See `spec/notes/wasmos-integration.md` for
+the FC ↔ wasmos case, including its relationship to wasmos's
+separate ADR-0021 native capability-authority surface.
+
+Substrate integrations do NOT go through this RFC's tier
+promotion process (§Tier-1, §Tier-2, §Tier-3). The promotion
+criteria — external-token adoption pressure, translation-mapping
+stability, per-bridge governance caps — presuppose a foreign
+token format on the far side and are inapplicable when no
+translation is happening. Governance of a substrate integration
+lives with the substrate that defines the interface (in the
+wasmos case, wasmos's own ADR-0002); FC contributes the component
+implementation and the load-bearing RFC dependencies (FC-0006,
+FC-0007, FC-0025). A substrate integration is not a fifth bridge
+class and does not amend the four-class taxonomy above.
+
 ### Non-goals
 
 - FC-0026 does NOT specify any bridge wire format. That is per-
