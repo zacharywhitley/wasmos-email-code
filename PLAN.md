@@ -1234,3 +1234,82 @@ and leaving the emitter WIP uncommitted — was rejected because a
 published main should not omit the WIP the user is actively iterating
 on; consumers would see a partial improvement and downstream might
 depend on the intermediate state.
+
+### 14.6 Visualization — D-018 Phase-1 delivery — ✅ Shipped 2026-08-06
+
+Delivered per [D-018 §"Follows-from"](./docs/decisions.md#d-018)'s
+Phase-1 candidate: the portable `visualization` WIT ABI + the
+`<vela-chart>` reference component + a live example. Roadmap position
+in the D3-integration outline: outline idea #6 (portable
+visualization components) grounded on ideas #3 (DBSP-shaped deltas)
+and #9 (selection as a first-class relation).
+
+**What shipped.**
+
+- **`wasmos:viz@0.1.0/visualization` WIT interface** under
+  `wit/deps/wasmos-viz/visualization.wit`. Four verbs — `set-data`
+  / `apply-delta` / `set-selection` / `resize` — over typed
+  `dataset` / `delta` / `selection` / `dimensions` records. Two
+  companion worlds inside the same file
+  (`visualization-consumer` / `visualization-implementer`) so a
+  future Wasm renderer plugs in behind the same generated bindings.
+  Top-level `wit/viz.wit` declares the sibling world in the
+  `elena-wasm:worlds@0.1.0` package (peer of `browser-ui` +
+  `auth`).
+- **`gen-protocol` co-generates all three worlds in one pass** so
+  wit-parser's anonymous-type numbering stays consistent — same
+  invariant PR 1 established for browser-ui + auth.
+- **`@wasmos/visualization` package** (`packages/visualization/`):
+  - `createVisualization()` returns a `VisualizationRuntime`
+    — the JS-side mirror of the WIT interface plus a
+    `subscribe`/`getState` observation layer.
+  - `<vela-chart>` custom element (subpath export
+    `@wasmos/visualization/vela-chart`) renders bar / line /
+    scatter charts via D3 v7 over a static tabular dataset. The
+    D3 join is key-based so the enter/update/exit correspondence
+    to DBSP-shaped deltas per D-018 property 5 is real. A
+    `ResizeObserver` drives the `resize` verb automatically.
+  - **Selection is bidirectional per D-018 property 3.** Clicks on
+    marks call `setSelection` on the runtime AND dispatch a
+    `vela-chart-selection` `CustomEvent<VelaChartSelectionDetail>`.
+    External writes to a runtime shared across multiple charts
+    highlight the corresponding marks in every subscribed view
+    (the "linked-view sync" test covers this).
+  - Delta application uses structural row equality — the lenient
+    Phase-1 default the WIT interface's "Ambiguity resolution"
+    note documents; DBSP-fed renderers plug in a `rowKey` option
+    when we introduce one.
+  - Vitest suite (27 tests, happy-dom) covers dataset install,
+    delta application (including paired positive+negative
+    updates), selection round-trip in both directions, resize,
+    unsubscribe semantics, and shared-runtime linked-view sync.
+- **`examples/vela-chart/`** — Vite dev server on port 5199 mounts
+  `<vela-chart type="bar">` over a hard-coded (category, value)
+  dataset. "Add bar" emits an `apply-delta`; "Clear selection"
+  writes an empty selection; clicking a bar highlights it and the
+  status row displays the selection labels received via the
+  `vela-chart-selection` event.
+- **`tests/browser/vela-chart.spec.ts`** — placeholder with
+  `test.skip` + a "PR follow-up: full end-to-end vela-chart spec"
+  note. The happy-dom vitest suite gates the Phase-1 landing; a
+  cross-browser Playwright spec adds paint verification later.
+
+**Scope in this PR.**
+
+Static tabular datasets only. The Phase-2 `dataset` WIT interface
+(`query` + `subscribe`) is **not** wired here — a renderer that
+only binds to `visualization` stays portable across Phase-2's data
+sources without a WIT bump. The `apply-delta` handler is fully
+functional against a host-supplied delta; nothing drives it from a
+live SQL relation yet. Force-layout Wasm components (roadmap
+Phase-7 candidate) and the visualization IR (roadmap Phase-3
+candidate) are also out.
+
+**Cross-links.** [D-018] Six-property bind; [D-018 §"Follows-from"]
+Phase-1 candidate matches this PR exactly. Chart-palette roles land
+via D-011's role-catalog process — a separate PR against
+`docs/styling-ir/roles.md`, not this one (per D-018
+§"Consequences").
+
+[D-018]: ./docs/decisions.md#d-018
+[D-018 §"Follows-from"]: ./docs/decisions.md#d-018
