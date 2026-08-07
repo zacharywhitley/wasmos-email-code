@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Vela auth showcase — identity-enterprise-sso (skeleton)</title>
+    <title>Vela auth showcase — identity-enterprise-sso</title>
     <style>
       :root {
         color-scheme: light dark;
@@ -21,8 +21,8 @@
         padding: 1rem 1.25rem;
         margin: 1rem 0;
       }
-      .todo {
-        border-color: darkorange;
+      h2 {
+        margin-top: 0;
       }
       button {
         font: inherit;
@@ -30,50 +30,88 @@
         cursor: pointer;
         margin: 0.5rem 0.5rem 0 0;
       }
+      pre {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.875rem;
+        background: color-mix(in srgb, currentColor 8%, transparent);
+        padding: 0.5rem 0.75rem;
+        border-radius: 0.25rem;
+        overflow: auto;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      #status {
+        margin-top: 1rem;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        min-height: 1.2em;
+      }
+      #status[data-kind="error"] {
+        color: crimson;
+      }
     </style>
   </head>
   <body>
     <h1>Vela auth showcase — <code>@vela/identity-enterprise-sso</code></h1>
+    <p>
+      SAML 2.0 SP-initiated Web SSO against a small in-process mock
+      IdP running alongside the backend on port 8193. The mock IdP
+      signs assertions with the fixture RSA keypair (XML-DSIG via the
+      pure-Rust <code>bergshamra</code> stack), so the showcase runs
+      fully offline. See <code>examples/auth-enterprise-sso/README.md</code>
+      for the notes on swapping in real Okta / Entra ID / PingID /
+      ADFS metadata.
+    </p>
 
-    <section class="todo">
-      <h2>PR-7 follow-up — in-process IdP + backend wire-up pending</h2>
+    <section id="unauth-panel">
+      <h2>Sign in with an enterprise SAML IdP</h2>
       <p>
-        The full example wires an in-process
-        <code>saml_rs::Saml&lt;Idp&gt;</code> — the same shape the
-        <code>identity-enterprise-sso</code> crate's
-        <code>tests/saml_flow.rs</code> uses — so the SP↔IdP round
-        trip runs offline. That in-process IdP + backend binary are a
-        PR-7 follow-up; today's HTML + Vite scaffold is in place so
-        <code>tests/browser/auth-enterprise-sso.spec.ts</code> has a
-        target directory.
+        Click below for a full-page redirect through the mock IdP.
+        The mock's "IdP" page has a single "Sign in as
+        <code>alice@example.com</code>" button; on click the IdP
+        auto-posts a signed SAMLResponse to
+        <code>/identity/saml/mock/acs</code>, the SP verifies it, and
+        mints a session.
       </p>
-      <p>
-        See <code>examples/auth-enterprise-sso/README.md</code> for the
-        wiring outline, the test-key fixture redistribution notes, and
-        real-IdP (Okta / Entra / Ping) swap-in guidance.
-      </p>
-    </section>
-
-    <section>
-      <h2>Sign in via SAML</h2>
       <button
-        data-testid="btn-sign-in-in-process"
-        disabled
-        title="disabled — in-process IdP is a PR-7 follow-up"
+        data-testid="btn-sign-in-mock"
+        id="btn-sign-in-mock"
       >
-        Sign in with in-process IdP
+        Sign in with corporate SSO (mock IdP)
       </button>
       <button
         data-testid="btn-sign-in-okta"
         disabled
-        title="disabled — configure Okta metadata in README to enable"
+        title="disabled — replace SamlConfig::idp_metadata_xml with real Okta metadata to enable (see README)"
       >
         Sign in with Okta (needs config)
       </button>
     </section>
 
-    <p id="status" data-testid="status">
-      skeleton — see PR-7 follow-up banner above
+    <section id="auth-panel" hidden>
+      <h2>Signed in</h2>
+      <p>
+        The SAML ACS route set a <code>vela.sid</code> cookie signed
+        with the runtime HMAC secret. Every request from this page
+        now flows through the session layer so the
+        <code>Principal</code> extractor is populated on the server.
+      </p>
+      <dl>
+        <dt>Principal</dt>
+        <dd><pre id="principal-json" data-testid="principal-json"></pre></dd>
+      </dl>
+      <button id="btn-protected" data-testid="btn-protected">
+        Call POST /demo/protected (require!-gated)
+      </button>
+      <button id="btn-sign-out" data-testid="btn-sign-out">Sign out</button>
+      <div>
+        <h3>Protected response</h3>
+        <pre id="protected-response" data-testid="protected-response"></pre>
+      </div>
+    </section>
+
+    <p id="status" data-testid="status" role="status" aria-live="polite">
+      booting…
     </p>
 
     <script type="module" src="/src/main.mjs"></script>

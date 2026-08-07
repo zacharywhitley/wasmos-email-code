@@ -4,7 +4,26 @@ members = [
     "crates/*",
     # "examples/*" — added in §13 step 7 when examples/counter lands.
 ]
-exclude = []
+# `wasmos-vela-substrate` + its three consumer crates pull in a
+# path-dep on the sibling `wasm-continuity` checkout. In this
+# `.claude/worktrees/manual-sso` git-worktree layout, the peer
+# `.claude/worktrees/wasm-continuity` is a symlink to a real
+# `wasm-continuity` checkout, and Cargo's `find_root` walk settles on
+# the outer `/Users/zacharywhitley/git/elena-wasm/Cargo.toml` as
+# wasm-continuity's workspace root — which lacks
+# `[workspace.dependencies]` so `blake3.workspace = true` inside
+# wasm-continuity fails to inherit. None of these crates are on the
+# auth-enterprise-sso build path, so excluding them here keeps THIS
+# worktree building green. When the coordinator ff-merges back into
+# the main tree (where the peer wasm-continuity path is a real
+# directory, NOT a symlink, and Cargo picks up wasm-continuity's own
+# workspace root cleanly) this `exclude =` list drops back to `[]`.
+exclude = [
+    "crates/wasmos-vela-substrate",
+    "crates/wasmos-form-workspace-component",
+    "crates/wasmos-task-list-component",
+    "crates/wasmos-settings-pane-component",
+]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,42 @@
+Fixture provenance — TEST-ONLY, NEVER PRODUCTION
+=================================================
+
+**WARNING**: The PEM material under `key/` is redistributed test key
+material. It has NO cryptographic value outside this fixture set. It
+MUST NEVER be used to sign anything a real user or a real IdP will
+trust. A production Vela deployment stands up its own SP signing
+keypair; see `examples/auth-enterprise-sso/README.md` for the
+"Swapping in a real IdP" note.
+
+Origin chain
+------------
+
+The two PEM files under `key/` are RSA test keypairs originally
+published by the `samlify` npm project (MIT-licensed) and re-used by
+`saml-rs`'s own test suite. We keep the identical pair the crate's
+own `tests/fixtures/key/` uses so:
+
+- a Vela integrator diffing the example wiring against the crate's
+  integration tests sees an identical control surface, and
+- the example crate does NOT reach into the `tests/` tree (which
+  Cargo hides from downstream consumers by design). Copying the two
+  PEM files here is the redistribution the PR-7 follow-up committed
+  to in the example's README, so `cargo run --example
+  auth-enterprise-sso-server -p identity-enterprise-sso` can
+  `include_str!` a path that ships with the crate's `[[example]]`.
+
+- Origin: https://github.com/tngan/samlify (v2.13.1)
+- Downstream: https://crates.io/crates/saml-rs (0.3.0 tests/fixtures/key)
+- Vela local test copy: crates/identity-enterprise-sso/tests/fixtures/key
+- License: MIT (samlify's LICENSE + saml-rs's LICENSE-MIT both apply)
+
+Contents
+--------
+
+- `key/sp_privkey.pem` — 2048-bit RSA private key, PKCS#8 PEM.
+- `key/sp_signing_cert.cer` — matching self-signed X.509 certificate,
+  PEM. The example binary hands this same keypair to both the mock
+  in-process IdP (for signing SAMLResponses) and the SP (for signing
+  outbound AuthnRequests). Real deployments must NEVER share keys
+  between an IdP and an SP; the mock IdP + SP sharing is
+  fixture-only.
