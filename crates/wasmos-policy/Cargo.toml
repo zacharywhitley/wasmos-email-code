@@ -33,6 +33,10 @@ serde_json  = "1"
 name = "authz-policy-server"
 path = "examples/authz_policy_server.rs"
 
+[[example]]
+name = "authz-policy-v2-server"
+path = "examples/authz_policy_v2_server.rs"
+
 [lints.clippy]
 pedantic                = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
