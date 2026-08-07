@@ -1,5 +1,7 @@
 //! Phase N3 exit-criterion glue — probe the Nanos-CRB TPM at boot and
-//! produce a compact summary the JSON boot line can carry.
+//! produce a compact summary the JSON boot line can carry, plus the
+//! raw provider rows a future consumer could register into a
+//! runtime-side `ProviderRegistry`.
 //!
 //! The full row-emitting logic lives in
 //! [`wasmos_platform_nanos::NanosSecurityProbe`]; this module condenses
@@ -8,12 +10,30 @@
 //! whether the CRB device was found — and if so, which interface,
 //! which manufacturer, and how many capability rows it emitted.
 //!
+//! Task #21 exposed a sibling entry point,
+//! [`probe_tpm_rows_and_summary`], that returns BOTH the rendered
+//! summary AND the raw `Vec<wasmos_capability::Provider>` rows the
+//! probe emitted. The rows are the shape
+//! [`wasmos_runtime::bootstrap::System::register_providers`] expects,
+//! so a future orchestrator holding a `System` handle alongside this
+//! node's delivery-layer pipeline can register the discovered TPM
+//! rows into the runtime's shared
+//! `wasmos_capability::ProviderRegistry` and make them queryable via
+//! `SELECT * FROM "wasmos.providers.discovered"`. Today `wasmos-node`
+//! itself does not construct a `wasmos_runtime::bootstrap::System`
+//! (its boot pipeline is delivery-layer only — see
+//! [`crate::run::boot_node`]), so [`probe_tpm`] remains the entry
+//! point [`crate::run::render_json`] uses; the rows-side of
+//! [`probe_tpm_rows_and_summary`] is left in place as the seam a
+//! future runtime-composing wasmos-node consumer would call.
+//!
 //! ## Feature gating
 //!
 //! Behind the `nanos-tpm` crate feature. When the feature is off (the
-//! scaffold `cargo check` path) [`probe_tpm`] returns `None` and the
-//! JSON summary omits the `tpm` field entirely. When the feature is
-//! on, [`probe_tpm`] returns `Some(TpmSummary { present: false, .. })`
+//! scaffold `cargo check` path) [`probe_tpm`] returns `None`,
+//! [`probe_tpm_rows_and_summary`] returns `None`, and the JSON summary
+//! omits the `tpm` field entirely. When the feature is on,
+//! [`probe_tpm`] returns `Some(TpmSummary { present: false, .. })`
 //! on any non-Nanos host (`wasmos-platform-nanos`'s syscall wrappers
 //! short-circuit to [`TpmSyscallError::NotSupported`] there); on a
 //! Nanos host with a live CRB device backed by swtpm or hardware, the
@@ -116,35 +136,86 @@ impl TpmSummary {
 ///     - a kernel driver reporting state=Ready,
 ///     - a matching ABI version.
 ///
+/// Callers that also need the raw `Vec<wasmos_capability::Provider>`
+/// rows the probe emitted (e.g. to feed them into a runtime-side
+/// [`wasmos_runtime::bootstrap::System::register_providers`] seam)
+/// should call [`probe_tpm_rows_and_summary`] instead — it runs the
+/// same probe once and returns both halves. That entry point is
+/// itself gated on `nanos-tpm` (its return type references
+/// `wasmos_capability::Provider`, which the scaffold `cargo check`
+/// path deliberately keeps out of the dep graph).
+///
 /// [`NanosSecurityProbe::probe`]: wasmos_platform_nanos::NanosSecurityProbe::probe
 /// [`TpmSyscallError::NotSupported`]: wasmos_platform_nanos::TpmSyscallError::NotSupported
 #[must_use]
 pub fn probe_tpm() -> Option<TpmSummary> {
     #[cfg(feature = "nanos-tpm")]
     {
-        let rows = NanosSecurityProbe::new().probe();
-        if rows.is_empty() {
-            return Some(TpmSummary::absent());
-        }
-        // Every row from a single probe carries the same interface /
-        // manufacturer / abi-version stamp (see
-        // security::build_row) — reading them off the first row is
-        // sufficient.
-        let first = &rows[0];
-        let cfg = &first.configuration;
-        Some(TpmSummary {
-            present: true,
-            provider_count: rows.len(),
-            provider_id: Some(PROVIDER_ID.to_string()),
-            interface: cfg.get(config_keys::INTERFACE).cloned(),
-            manufacturer: cfg.get(config_keys::MANUFACTURER).cloned(),
-            health: Some("ready".to_string()),
-        })
+        probe_tpm_rows_and_summary().map(|(_, summary)| summary)
     }
     #[cfg(not(feature = "nanos-tpm"))]
     {
         None
     }
+}
+
+/// Task #21 sibling of [`probe_tpm`]. Runs the probe once and hands
+/// back both the raw provider rows AND the condensed summary in a
+/// single tuple, so a caller composing a runtime-owned
+/// `ProviderRegistry` alongside the boot-JSON summary path does not
+/// have to double-probe (each probe hits the Nanos-CRB syscall
+/// wrappers; not free on a real device).
+///
+/// Available only under the `nanos-tpm` feature — the crate does not
+/// pull `wasmos-capability` into the scaffold `cargo check` dep
+/// graph, so this fn's `Vec<wasmos_capability::Provider>` return type
+/// is unreachable without the feature. Callers guarding on the
+/// feature flag get either `Some((rows, summary))` (with `rows`
+/// possibly empty on non-Nanos hosts + `summary ==
+/// TpmSummary::absent()` in that case) or `None` when
+/// [`NanosSecurityProbe::probe`] itself returns empty at the syscall
+/// short-circuit.
+///
+/// On a Nanos host with a live CRB device `rows` contains the
+/// provider set [`NanosSecurityProbe::probe`] emitted (one row per
+/// primary capability the Nanos-CRB backend claims: `crypto.sign`,
+/// `crypto.attestation`, `crypto.random`, `crypto.seal`,
+/// `crypto.unseal` — five today).
+///
+/// wasmos-node itself does NOT construct a
+/// [`wasmos_runtime::bootstrap::System`] (its boot pipeline is
+/// delivery-layer only — see [`crate::run::boot_node`]), so the
+/// rows returned here are dropped by [`crate::run::render_json`]
+/// after [`probe_tpm`] extracts the summary half. A future
+/// runtime-composing consumer that boots both `wasmos-node` AND a
+/// `wasmos_runtime::bootstrap::System` in the same process should
+/// call this helper directly and forward the rows to
+/// `system.register_providers(rows)` so they become queryable via
+/// `SELECT * FROM "wasmos.providers.discovered"`.
+///
+/// [`NanosSecurityProbe::probe`]: wasmos_platform_nanos::NanosSecurityProbe::probe
+#[cfg(feature = "nanos-tpm")]
+#[must_use]
+pub fn probe_tpm_rows_and_summary(
+) -> Option<(Vec<wasmos_capability::Provider>, TpmSummary)> {
+    let rows = NanosSecurityProbe::new().probe();
+    if rows.is_empty() {
+        return Some((rows, TpmSummary::absent()));
+    }
+    // Every row from a single probe carries the same interface /
+    // manufacturer / abi-version stamp (see security::build_row) —
+    // reading them off the first row is sufficient.
+    let first = &rows[0];
+    let cfg = &first.configuration;
+    let summary = TpmSummary {
+        present: true,
+        provider_count: rows.len(),
+        provider_id: Some(PROVIDER_ID.to_string()),
+        interface: cfg.get(config_keys::INTERFACE).cloned(),
+        manufacturer: cfg.get(config_keys::MANUFACTURER).cloned(),
+        health: Some("ready".to_string()),
+    };
+    Some((rows, summary))
 }
 
 /// Fold the summary into a `serde_json::Value` suitable for embedding

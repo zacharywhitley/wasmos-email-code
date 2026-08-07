@@ -285,15 +285,24 @@ pub async fn serve(
 
     // F5 — env-driven platform-crate discovery. Both underlying calls
     // are idempotent, so a repeat boot on the same env produces the
-    // same rows without accumulating duplicates. Rows are logged into
-    // the boot trace — the runtime `System` does not currently expose
-    // a `wasmos_capability::ProviderRegistry` seam for external row
-    // injection (see `crate::platform` docstring for the gap
-    // description). Operators watching `journalctl` see one line per
-    // boot with `provider_count = <n>` and the discovered provider
-    // ids.
+    // same rows without accumulating duplicates. Task #21 closed the
+    // registration seam: the discovered rows now flow into the
+    // runtime-owned `wasmos_capability::ProviderRegistry` carried on
+    // `System` via `System::register_providers`, and become
+    // queryable via `SELECT * FROM "wasmos.providers.discovered"`.
+    // The rows are also stamped into the boot trace via
+    // `log_discovery_summary` so operators watching `journalctl` see
+    // one line per boot with `provider_count = <n>` and the
+    // discovered provider ids alongside the registered_count.
     let platform_rows = crate::platform::discover_platform_providers();
+    let registered_count = system.register_providers(platform_rows.clone());
     crate::platform::log_discovery_summary(&platform_rows);
+    tracing::info!(
+        registered_count,
+        provider_count = platform_rows.len(),
+        "wasmos-daemon platform providers registered in shared runtime registry \
+         (queryable via SELECT * FROM \"wasmos.providers.discovered\")"
+    );
 
     // G4 step 3 — open the daemon-side audit sink against the same
     // sqlite file the runtime consumers now target. The tenant lands

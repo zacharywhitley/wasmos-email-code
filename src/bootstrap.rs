@@ -50,11 +50,12 @@
 //! a slice-7+ concern with its own migration story.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use wasmtime::{Config, Engine};
 use wasmos_audit::AuditSink;
+use wasmos_capability::{Provider, ProviderRegistry};
 use wasmos_capability_authority::{
     install as install_authority, install_projections as install_authority_projections,
     CapabilityAuthority, CapabilityId,
@@ -105,6 +106,7 @@ use crate::projections::{
     BootEventRecord, ConfigurationAttemptRecord, ConfigurationSourceRecord,
     ProjectionProvider, SystemProjections,
 };
+use crate::providers_projection::DiscoveredProvidersProjection;
 use crate::sql::{SqlError, SqlService};
 use crate::sql_extensions::{
     discover_sql_extensions, parse_sql_extensions_from_body, DiscoveredExtension,
@@ -277,6 +279,20 @@ pub struct System {
     /// scoped sink here was constructed against, so a `stream_id`
     /// derived from this value matches what the sinks stamp.
     audit_tenant: String,
+    /// Task #21 — shared runtime provider registry. Downstream
+    /// consumers of the F5 platform-crate discovery path
+    /// (wasmos-daemon's `discover_platform_providers`) and the
+    /// Nanos TPM probe (wasmos-node's `probe_tpm`) push their
+    /// discovered [`wasmos_capability::Provider`] rows into this
+    /// registry via [`System::register_providers`]; the
+    /// [`crate::providers_projection::DiscoveredProvidersProjection`]
+    /// registered on the SqlService at boot vends the same handle
+    /// so `SELECT * FROM "wasmos.providers.discovered"` reflects
+    /// every registered row. Wrapped in `Arc<Mutex<...>>` so both
+    /// the SQL scan path and the mutator hold the same handle
+    /// (matches the shape the SqlService's own procedure /
+    /// projection registries use for cross-boundary mutability).
+    provider_registry: Arc<Mutex<ProviderRegistry>>,
 }
 
 impl System {
@@ -421,6 +437,47 @@ impl System {
     /// event.
     pub fn audit_tenant(&self) -> &str {
         &self.audit_tenant
+    }
+
+    /// Task #21 — shared runtime provider registry. Platform-crate
+    /// discovery consumers (wasmos-daemon's F5 path, wasmos-node's
+    /// TPM path) register discovered rows here after their env-probe
+    /// returns. Queryable at runtime via the
+    /// `wasmos.providers.discovered` SQL projection.
+    ///
+    /// The returned `Arc<Mutex<...>>` is the same handle
+    /// [`crate::providers_projection::DiscoveredProvidersProjection`]
+    /// scans through, so a mutation via
+    /// [`Self::register_providers`] (or an out-of-band lock on the
+    /// returned handle) is observable via
+    /// `SELECT * FROM "wasmos.providers.discovered"` on the next
+    /// [`crate::sql::SqlService::refresh`] pass (invocable via
+    /// `CALL wasmos.system.refresh()`).
+    #[must_use]
+    pub fn provider_registry(&self) -> Arc<Mutex<ProviderRegistry>> {
+        Arc::clone(&self.provider_registry)
+    }
+
+    /// Register a batch of [`Provider`] rows into the shared runtime
+    /// catalogue. Returns the number of rows added.
+    ///
+    /// NB: the underlying [`ProviderRegistry`] has no dedup —
+    /// calling `register_providers` with the same rows twice
+    /// produces two entries per capability. Callers that need
+    /// idempotency across repeated boot probes or test loops should
+    /// hold their own state (or vend a fresh registry via a future
+    /// `clear()` seam) rather than expecting merge semantics from
+    /// this call.
+    pub fn register_providers(&self, rows: Vec<Provider>) -> usize {
+        let mut reg = self
+            .provider_registry
+            .lock()
+            .expect("provider registry mutex poisoned");
+        let n = rows.len();
+        for row in rows {
+            reg.register(row);
+        }
+        n
     }
 }
 
@@ -1062,6 +1119,20 @@ pub async fn init() -> Result<System, InitError> {
         format!("state=ready degraded=false attempts={}", discovery.attempts.len()),
     ));
 
+    // Task #21 — construct the shared runtime provider registry.
+    // Starts empty; consumers (wasmos-daemon's F5 platform-crate
+    // discovery, wasmos-node's TPM probe) call
+    // `System::register_providers(...)` after bootstrap returns to
+    // populate it. Seeding with
+    // `wasmos_security::discover_security_providers` was considered
+    // and deferred: the runtime crate would grow a `wasmos-security`
+    // dep (which itself pulls a no_std probe surface) with no
+    // downstream consumer of the seeded rows today. The seam exists
+    // (`System::register_providers` + the projection) — content is a
+    // consumer-side concern.
+    let provider_registry: Arc<Mutex<ProviderRegistry>> =
+        Arc::new(Mutex::new(ProviderRegistry::new()));
+
     let (mut sql, mut providers) = build_service_graph(
         &system_id,
         &boot_id,
@@ -1077,6 +1148,7 @@ pub async fn init() -> Result<System, InitError> {
         component_manager.clone(),
         scheduler.clone(),
         Arc::clone(&sql_audit_sink),
+        Arc::clone(&provider_registry),
     )?;
 
     // ADR-0015 — register Chronos's ProcedureProvider +
@@ -1179,6 +1251,7 @@ pub async fn init() -> Result<System, InitError> {
         chronos_audit_sink,
         authority_audit_sink,
         audit_tenant,
+        provider_registry,
     })
 }
 
@@ -1321,6 +1394,16 @@ fn build_service_graph(
     // Decision::Deny returned from `check_capability` lands as an
     // Outcome::Denied audit event with `producer = wasmos.sql-service`.
     sql_audit_sink: Arc<dyn wasmos_audit::AuditSink>,
+    // Task #21 — the shared runtime provider registry the
+    // `wasmos.providers.discovered` SQL projection scans through.
+    // Both the happy path and recovery mode pass their `System`'s
+    // registry handle here so `SELECT` of the discovered surface is
+    // live under Failed too (empty catalog until a consumer registers
+    // rows). Same referential-stability discipline the authority /
+    // component-manager projection providers observe below —
+    // wrapping the projection in an Arc means dropping the
+    // SqlService does not orphan the registry.
+    provider_registry: Arc<Mutex<ProviderRegistry>>,
 ) -> Result<(SqlService, Vec<Arc<dyn ProjectionProvider>>), InitError> {
     // Ready state string mirrors what SystemState::Ready serializes
     // to in the projection — "ready" for healthy, "degraded" when
@@ -1420,6 +1503,19 @@ fn build_service_graph(
     // are a separate slice.
     sql.register_procedure_provider(install_scheduler(scheduler));
 
+    // Task #21 — register the discovered-providers projection so
+    // `SELECT * FROM "wasmos.providers.discovered"` reaches the
+    // shared `ProviderRegistry` the F5 platform-crate discovery
+    // path (and any other consumer holding a
+    // [`System::provider_registry`] handle) writes into via
+    // [`System::register_providers`]. The projection is registered
+    // before enforcement flips so the SELECT surface is live at
+    // boot even when no rows are present yet.
+    let discovered_providers_projection: Arc<dyn ProjectionProvider> = Arc::new(
+        DiscoveredProvidersProjection::new(Arc::clone(&provider_registry)),
+    );
+    sql.register_provider(Arc::clone(&discovered_providers_projection));
+
     // ADR-0012 §Version-suffix normalization — S7 audit L-1 /
     // Recommendation 5. Walk every registered procedure and log the
     // caps whose `required_capability` omits `@<version>`; the
@@ -1468,6 +1564,7 @@ fn build_service_graph(
             analytics,
             authority_projections,
             component_manager_projections,
+            discovered_providers_projection,
         ],
     ))
 }
@@ -1661,6 +1758,15 @@ fn recovery_system(
     let recovery_denial_counter: Arc<InMemoryDenialCounter> =
         Arc::new(InMemoryDenialCounter::new());
 
+    // Task #21 — recovery-mode provider registry. Empty on a Failed
+    // system; the `wasmos.providers.discovered` projection remains
+    // queryable (surface symmetry with the recovery-mode authority
+    // + chronos + denial-metrics surfaces above) but no consumer
+    // wiring runs in this branch — a broken configuration is not
+    // one to trust for platform-crate discovery either.
+    let recovery_provider_registry: Arc<Mutex<ProviderRegistry>> =
+        Arc::new(Mutex::new(ProviderRegistry::new()));
+
     let (mut sql, mut providers) = build_service_graph(
         &system_id,
         &boot_id,
@@ -1676,6 +1782,7 @@ fn recovery_system(
         recovery_component_manager.clone(),
         recovery_scheduler.clone(),
         Arc::clone(&recovery_sql_audit_sink),
+        Arc::clone(&recovery_provider_registry),
     )
     .unwrap_or_else(|_| {
         (SqlService::new().expect("in-memory sqlite always opens"), Vec::new())
@@ -1747,6 +1854,7 @@ fn recovery_system(
         chronos_audit_sink: recovery_chronos_audit_sink,
         authority_audit_sink: recovery_authority_audit_sink,
         audit_tenant,
+        provider_registry: recovery_provider_registry,
     }
 }
 

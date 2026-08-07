@@ -81,14 +81,6 @@ exclude = [
     # `~/git/openraft-wasm/` checkout, matching the sibling-clone
     # convention `wasmos-chronos` already uses for `~/git/sqlink`.
     "crates/wasmos-chronos-openraft-store",
-    # Isolated workspace root — `wasmos-chronos-http-server` is the
-    # HTTP server counterpart to `wasmos-chronos-browser-delegate`'s
-    # `WasiHttpBackend`. Pulls axum + tokio + transitively hyper,
-    # which would inflate every top-level `cargo check --workspace`.
-    # Downstream embedders link it as a normal path dep. Same
-    # isolation rationale as sibling isolated `wasmos-chronos-*`
-    # crates.
-    "crates/wasmos-chronos-http-server",
     # Isolated workspace root — `wasmos-chronos-guest` is the ADR-0015
     # §Rollout S3 downstream wasm-component. Its own `[workspace]`
     # block plus this exclude keep the top-level native
@@ -219,6 +211,15 @@ wasmtime-wasi = "47.0.2"
 anyhow = "1.0"
 wat = "1.0"
 log = { version = "0.4", features = ["std"] }
+# Slice 9c-3 Part A — `SqlHostServices::{log, log_fields}` route the
+# ducklink extension log surface through `tracing::event!` so guests'
+# structured-field payloads land as tracing fields instead of a
+# concat'd `key=value` tail. Emit-only: the runtime declares the
+# events + `extension.name` field; wiring a subscriber is the
+# operator's job (`wasmos-daemon` already pulls `tracing-subscriber`).
+# Core `tracing` crate (span/event macros) is sufficient — no
+# subscriber / log-bridge features enabled here.
+tracing = "0.1"
 host-wamr = { path = "crates/host-wamr", optional = true }
 wasmcm-host-rust = { path = "../wasm-cm/hosts/rust" }
 wasmcm-cm-host-rust = { path = "../wasm-cm/hosts/rust-cm" }
@@ -249,6 +250,18 @@ wasmos-sql-types = { path = "crates/wasmos-sql-types" }
 # which cargo tolerates). Present-but-permissive at S5; the S7
 # enforcement flip lands separately.
 wasmos-capability-authority = { path = "crates/wasmos-capability-authority" }
+# Task #21 — `wasmos.providers.discovered` SQL projection over a
+# runtime-owned `wasmos_capability::ProviderRegistry` carried on
+# `bootstrap::System`. Downstream consumers (wasmos-daemon's F5
+# platform-crate discovery, wasmos-node's TPM probe) push
+# discovered `wasmos_capability::Provider` rows into the shared
+# registry via `System::register_providers(...)`, and the runtime
+# publishes them for SELECT via the sibling
+# `providers_projection` module. `wasmos-capability` was already
+# pulled in transitively via wasmos-capability-authority; the
+# direct entry here documents the runtime → capability arrow and
+# guards against a future transitive drop from breaking bootstrap.
+wasmos-capability = { path = "crates/wasmos-capability" }
 # ADR-0010 Slice-C wiring — bootstrap constructs a `ComponentManager`
 # and registers it on the boot-time `SqlService` as a
 # `ProcedureProvider` (CALL surface: `wasmos.components.*`). The

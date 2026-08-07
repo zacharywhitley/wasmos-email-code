@@ -20,39 +20,43 @@
 //! matching the "no fake success" discipline the sibling
 //! `wasmos-platform-nanos` observes.
 //!
-//! ## What this does NOT do — the `System` seam gap
+//! ## Registration into the runtime `ProviderRegistry` (Task #21)
 //!
-//! F5 stops one step short of registering the emitted rows into a
-//! live [`wasmos_capability::ProviderRegistry`] on the daemon's
-//! [`wasmos_runtime::bootstrap::System`], for one simple reason: no
-//! such registry exists on `System` today. The `providers` field on
-//! `System` (see `src/bootstrap.rs`) holds
-//! `Arc<dyn ProjectionProvider>` — SQL projection providers, an
-//! entirely different vocabulary from `wasmos_capability::Provider`.
-//! The sibling `wasmos_platform_nanos` reference wiring in
-//! `wasmos-node/src/tpm.rs` follows the same pattern this module does:
-//! it observes what the probe reports and stamps a summary into the
-//! boot log, without threading the result into a live catalogue.
+//! The `System` seam gap this module previously documented is now
+//! closed: [`wasmos_runtime::bootstrap::System`] carries a shared
+//! [`wasmos_capability::ProviderRegistry`] behind
+//! `Arc<Mutex<...>>`, exposed as
+//! [`wasmos_runtime::bootstrap::System::provider_registry`] and
+//! mutated via
+//! [`wasmos_runtime::bootstrap::System::register_providers`]. On
+//! every daemon boot [`crate::server::serve`] calls
+//! `system.register_providers(discover_platform_providers())` so the
+//! emitted rows land in the runtime-owned registry AND get logged
+//! via [`log_discovery_summary`]. Downstream consumers query the
+//! catalogue via the SQL projection the runtime publishes:
 //!
-//! Extending `System` to hold a `wasmos_capability::ProviderRegistry`
-//! and expose a `register_external_providers(Vec<Provider>)` seam is
-//! the right next step — but the F5 constraint set explicitly names
-//! `wasmos-runtime`'s src/ as out-of-scope without approval, so the
-//! observable behaviour today is:
+//! ```sql
+//! SELECT * FROM "wasmos.providers.discovered";
+//! ```
+//!
+//! The observable boot behaviour is now:
 //!
 //! 1. Both env-driven `discover_providers_from_env()` entry points
-//!    fire on every daemon boot (they're cheap — a handful of `getenv`
-//!    calls + `String::new` allocations).
-//! 2. The composed row set is stamped into the boot log via
+//!    fire on every daemon boot (they're cheap — a handful of
+//!    `getenv` calls + `String::new` allocations).
+//! 2. The composed row set is pushed into the runtime's shared
+//!    `ProviderRegistry` via `System::register_providers`; the
+//!    returned count is stamped alongside the summary log line so
+//!    an operator watching `journalctl` sees the row-injection
+//!    happened.
+//! 3. The composed row set is ALSO stamped into the boot log via
 //!    [`tracing::info!`] with `provider_count` + the concrete
-//!    provider ids in the message so an operator watching `journalctl`
-//!    on a fresh boot sees which platform rows were detected.
-//! 3. The rows are dropped after logging. Callers of the
-//!    daemon-runtime pipeline that later need catalogue lookup will
-//!    have to re-invoke `discover_platform_providers()` themselves
-//!    against the same env, and the operator will notice the gap
-//!    exactly when they try to resolve a `storage.object-store` /
-//!    `storage.kv` / `runtime.stateful-actor` capability at runtime.
+//!    provider ids in the message.
+//! 4. Rows remain queryable via the SQL projection for the process
+//!    lifetime; a follow-on `CALL wasmos.system.refresh()` is
+//!    required to re-materialize the projection AFTER a subsequent
+//!    `register_providers` call (bootstrap already refreshes once
+//!    after installing the projection at boot).
 
 use wasmos_capability::Provider;
 

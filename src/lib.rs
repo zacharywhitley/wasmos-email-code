@@ -115,6 +115,15 @@ pub mod configuration;
 /// slice 4.
 pub mod projections;
 
+/// Task #21 — `wasmos.providers.discovered` SQL projection over the
+/// runtime-owned [`wasmos_capability::ProviderRegistry`] carried on
+/// [`bootstrap::System`]. Wires the F5 platform-crate discovery
+/// output (and any other consumer that lands
+/// `wasmos_capability::Provider` rows via
+/// [`bootstrap::System::register_providers`]) into a SELECT-visible
+/// catalogue instead of leaving it as a boot-log-only signal.
+pub mod providers_projection;
+
 /// Native SQL service — slice 4 of the SQL-system-interface arc.
 /// Fronts SQLink's sqlite-component-core wrapper for SELECT
 /// execution and dispatches queries against registered
@@ -140,7 +149,6 @@ pub mod sql_extensions;
 /// docs for the file-backed-store + `GenesisPolicy::Recovery`
 /// deferrals.
 pub mod capability_authority_boot;
-pub mod capability_sweep_job;
 
 /// Bootstrap-side helpers for Chronos store selection —
 /// [`chronos_boot::load_chronos_storage_path`] parses the

@@ -303,6 +303,77 @@ fn repeat_calls_are_idempotent_no_row_accumulation() {
     assert_eq!(first.len(), 2, "expected two CF rows across every call");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn daemon_boot_registers_platform_providers_into_runtime_registry() {
+    // Task #21 — end-to-end proof of the daemon's F5 wiring:
+    // set the CF env vars, boot the runtime via `bootstrap::init`,
+    // register the discovered rows via `System::register_providers`
+    // (matching what `wasmos_daemon::server::serve` does), then
+    // assert both the shared registry and the SQL projection reflect
+    // the row set.
+    let _guard = ENV_LOCK.lock().expect("ENV_LOCK poisoned");
+    let _snapshot = EnvSnapshot::capture(ALL_TOUCHED_VARS);
+    clear_platform_env();
+    // SAFETY: guarded by ENV_LOCK.
+    unsafe {
+        std::env::set_var(WORKER_URL_ENV, "http://mock:8787");
+        std::env::set_var(R2_BINDING_ENV, "MY_BUCKET");
+        std::env::set_var(KV_BINDING_ENV, "MY_KV");
+    }
+
+    // Full boot — mirror what `serve` does with the platform
+    // discovery + register_providers call.
+    let system = wasmos_runtime::bootstrap::init()
+        .await
+        .expect("bootstrap init must succeed");
+    let rows = discover_platform_providers();
+    assert!(
+        !rows.is_empty(),
+        "CF env set → expected discovery to return rows; got {}",
+        rows.len(),
+    );
+    let count = system.register_providers(rows.clone());
+    assert_eq!(count, rows.len(), "register_providers must return row count");
+
+    // The runtime registry now holds the CF rows.
+    let reg = system.provider_registry();
+    let guard = reg.lock().expect("registry mutex");
+    assert!(
+        guard.len() > 0,
+        "provider registry post-count must be > 0; got {}",
+        guard.len(),
+    );
+    assert_eq!(
+        guard.len(),
+        rows.len(),
+        "registry length must match discovered row count exactly",
+    );
+    drop(guard);
+
+    // Refresh materialization + SELECT via the runtime SqlService —
+    // confirms the projection surface is queryable end-to-end.
+    system
+        .sql()
+        .execute("CALL wasmos.system.refresh()")
+        .expect("refresh must succeed");
+    let out = system
+        .sql()
+        .execute(
+            "SELECT COUNT(*) FROM \"wasmos.providers.discovered\"",
+        )
+        .expect("SELECT COUNT must reach the discovered-providers projection");
+    // COUNT(*) returns exactly one row with one S64 column.
+    assert_eq!(out.rows.len(), 1);
+    match &out.rows[0][0] {
+        wasmos_sql_types::Value::S64(n) => assert_eq!(
+            *n as usize,
+            rows.len(),
+            "projected row count must match the discovered row count",
+        ),
+        other => panic!("expected S64 count, got {other:?}"),
+    }
+}
+
 #[test]
 fn empty_env_values_are_treated_as_unset() {
     // A shell `export WASMOS_CF_R2_BINDING=` yields a set-but-empty
