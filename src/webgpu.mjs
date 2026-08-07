@@ -103,11 +103,24 @@ class GpuDevice {
         fragment: {
           module: desc.fragment.module._module,
           entryPoint: desc.fragment.entryPoint,
-          targets: desc.fragment.targets.map((t) => ({ format: t.format })),
+          // v0.6: color-target-state grew `blend?` and `write-mask`.
+          targets: desc.fragment.targets.map(colorTargetStateToJs),
         },
-        primitive: {
-          topology: desc.primitive.topology,
-        },
+        // v0.6: primitive-state widened with front-face, cull-mode,
+        // strip-index-format?
+        primitive: primitiveStateToJs(desc.primitive),
+      }
+      // v0.6: optional depth-stencil pipeline state.
+      if (desc.depthStencil !== undefined) {
+        jsDesc.depthStencil = depthStencilStateToJs(desc.depthStencil)
+      }
+      // v0.6: optional MSAA state.
+      if (desc.multisample !== undefined) {
+        jsDesc.multisample = {
+          count: desc.multisample.count,
+          mask: desc.multisample.mask,
+          alphaToCoverageEnabled: desc.multisample.alphaToCoverageEnabled,
+        }
       }
       const p = this._device.createRenderPipeline(jsDesc)
       return { tag: 'ok', val: new GpuRenderPipeline(p) }
@@ -437,15 +450,29 @@ class GpuCanvasContext {
 class GpuCommandEncoder {
   constructor(encoder) { this._encoder = encoder }
   beginRenderPass(desc) {
-    const pass = this._encoder.beginRenderPass({
+    const jsDesc = {
       colorAttachments: desc.colorAttachments.map((a) => ({
         view: a.view._view,
         loadOp: a.loadOp,
         storeOp: a.storeOp,
         clearValue: a.clearValue,
       })),
-    })
-    return new GpuRenderPassEncoder(pass)
+    }
+    // v0.6: optional depth-stencil attachment.
+    if (desc.depthStencilAttachment !== undefined) {
+      const dsa = desc.depthStencilAttachment
+      const out = { view: dsa.view._view }
+      if (dsa.depthClearValue !== undefined) out.depthClearValue = dsa.depthClearValue
+      if (dsa.depthLoadOp !== undefined) out.depthLoadOp = dsa.depthLoadOp
+      if (dsa.depthStoreOp !== undefined) out.depthStoreOp = dsa.depthStoreOp
+      out.depthReadOnly = dsa.depthReadOnly
+      if (dsa.stencilClearValue !== undefined) out.stencilClearValue = dsa.stencilClearValue
+      if (dsa.stencilLoadOp !== undefined) out.stencilLoadOp = dsa.stencilLoadOp
+      if (dsa.stencilStoreOp !== undefined) out.stencilStoreOp = dsa.stencilStoreOp
+      out.stencilReadOnly = dsa.stencilReadOnly
+      jsDesc.depthStencilAttachment = out
+    }
+    return new GpuRenderPassEncoder(this._encoder.beginRenderPass(jsDesc))
   }
   finish() {
     return new GpuCommandBuffer(this._encoder.finish())
@@ -616,6 +643,69 @@ function mapModeFlagsToBits(flags) {
        | (flags?.write ? MAP_MODE_BITS.write : 0)
 }
 
+// v0.6: color-write-mask
+const COLOR_WRITE_BITS = { red: 0x1, green: 0x2, blue: 0x4, alpha: 0x8 }
+function colorWriteMaskFlagsToBits(flags) {
+  let bits = 0
+  for (const [name, bit] of Object.entries(COLOR_WRITE_BITS)) {
+    if (flags?.[name]) bits |= bit
+  }
+  return bits
+}
+
+// v0.6 marshallers — kept out of the resource wrappers so they're
+// reusable when the same shapes surface elsewhere (render bundles in
+// v0.7 will reuse `colorTargetStateToJs` for their emulated pipelines).
+
+function colorTargetStateToJs(t) {
+  const out = { format: t.format, writeMask: colorWriteMaskFlagsToBits(t.writeMask) }
+  if (t.blend !== undefined) {
+    out.blend = {
+      color: blendComponentToJs(t.blend.color),
+      alpha: blendComponentToJs(t.blend.alpha),
+    }
+  }
+  return out
+}
+
+function blendComponentToJs(bc) {
+  return {
+    operation: bc.operation,
+    srcFactor: bc.srcFactor,
+    dstFactor: bc.dstFactor,
+  }
+}
+
+function primitiveStateToJs(p) {
+  const out = { topology: p.topology, frontFace: p.frontFace, cullMode: p.cullMode }
+  if (p.stripIndexFormat !== undefined) out.stripIndexFormat = p.stripIndexFormat
+  return out
+}
+
+function depthStencilStateToJs(ds) {
+  return {
+    format: ds.format,
+    depthWriteEnabled: ds.depthWriteEnabled,
+    depthCompare: ds.depthCompare,
+    stencilFront: stencilFaceStateToJs(ds.stencilFront),
+    stencilBack: stencilFaceStateToJs(ds.stencilBack),
+    stencilReadMask: ds.stencilReadMask,
+    stencilWriteMask: ds.stencilWriteMask,
+    depthBias: ds.depthBias,
+    depthBiasSlopeScale: ds.depthBiasSlopeScale,
+    depthBiasClamp: ds.depthBiasClamp,
+  }
+}
+
+function stencilFaceStateToJs(f) {
+  return {
+    compare: f.compare,
+    failOp: f.failOp,
+    depthFailOp: f.depthFailOp,
+    passOp: f.passOp,
+  }
+}
+
 // v0.5: texture-usage
 const TEXTURE_USAGE_BITS = {
   copySrc: 0x01,
@@ -675,8 +765,8 @@ export function makeWebgpuImpls({ document, navigator }) {
   GpuDevice.prototype._document = document
 
   return {
-    'browser:webgpu/types@0.5.0': {},
-    'browser:webgpu/gpu@0.5.0': {
+    'browser:webgpu/types@0.6.0': {},
+    'browser:webgpu/gpu@0.6.0': {
       // Resource constructors — wit-js-bindgen tables these when the
       // guest imports the resource type. We never new them ourselves.
       Adapter: GpuAdapter,

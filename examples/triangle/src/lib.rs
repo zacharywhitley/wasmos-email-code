@@ -13,9 +13,10 @@ mod bindings;
 
 use crate::bindings::browser::webgpu::gpu::{
     AdapterOptions, CanvasAlphaMode, CanvasConfiguration, CanvasContext, ColorAttachment,
-    ColorTargetState, Device, FragmentState, LoadOp, PipelineLayoutOption, PrimitiveState,
-    PrimitiveTopology, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, StoreOp,
-    VertexState, preferred_canvas_format, request_adapter,
+    ColorTargetState, ColorWriteMask, CullMode, Device, FragmentState, FrontFace, LoadOp,
+    PipelineLayoutOption, PrimitiveState, PrimitiveTopology, RenderPassDescriptor,
+    RenderPipeline, RenderPipelineDescriptor, StoreOp, VertexState,
+    preferred_canvas_format, request_adapter,
 };
 use crate::bindings::browser::webgpu::types::Color;
 use crate::bindings::Guest;
@@ -79,13 +80,29 @@ impl Guest for Component {
             fragment: FragmentState {
                 module: &shader,
                 entry_point: "fs".to_string(),
-                targets: vec![ColorTargetState { format }],
+                // v0.6: color-target-state grew `blend?` and `write-mask`.
+                targets: vec![ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: ColorWriteMask::RED
+                        | ColorWriteMask::GREEN
+                        | ColorWriteMask::BLUE
+                        | ColorWriteMask::ALPHA,
+                }],
             },
             primitive: PrimitiveState {
                 topology: PrimitiveTopology::TriangleList,
+                // v0.6: strip-index-format only meaningful for strip
+                // topologies; front-face + cull-mode drive rasterisation.
+                strip_index_format: None,
+                front_face: FrontFace::Ccw,
+                cull_mode: CullMode::None,
             },
             // v0.3: explicit layout not needed — shader has no bindings.
             layout: PipelineLayoutOption::Auto,
+            // v0.6: no depth/stencil, no MSAA.
+            depth_stencil: None,
+            multisample: None,
         }) else {
             return false;
         };
@@ -126,6 +143,8 @@ impl Guest for Component {
                         a: 1.0,
                     },
                 }],
+                // v0.6: no depth/stencil buffer bound.
+                depth_stencil_attachment: None,
             });
             pass.set_pipeline(&state.pipeline);
             pass.draw(3, 1, 0, 0);
