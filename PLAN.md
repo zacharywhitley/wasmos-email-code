@@ -1799,10 +1799,13 @@ route boundary above).
 
 - DBSP-native change-data-capture (subscription delta cadence
   drops to sub-millisecond, no snapshot diff).
-- Richer parameter types (arrays, structs, blobs, decimals).
+- ~~Richer parameter types (arrays, structs, blobs, decimals).~~
+  **Shipped 2026-08-07 (Phase-3)** — list (of scalars) / blob /
+  decimal. Structs + nested lists remain deferred (Phase-4).
 - Cross-source federation (a single subscription spanning DuckDB
   + a Zenoh topic + a remote WasmOS instance).
-- Named bind parameters (Phase-3 WIT revision).
+- ~~Named bind parameters (Phase-3 WIT revision).~~ **Shipped
+  2026-08-07 (Phase-3).**
 - LSP for the SQL grammar (out of scope; DuckDB owns its own
   grammar).
 
@@ -1813,6 +1816,83 @@ that already existed for Phase-1.
 **Cross-links.** [D-018 §"Follows-from"] Phase-2 candidate
 matches this PR exactly. D-018 §"Consequences for what's already
 built" gains the Phase-2 note.
+
+**Phase-3 parameter-shape shipped 2026-08-07:** the D-018 §"Follows-from"
+Phase-3 candidate landed as three atomic commits (WIT + regen,
+DuckDB reference, JS surface) plus this docs update.
+
+- **`wasmos:dataset` WIT delta.** `query-spec.parameters` is now a
+  `query-params` variant — `positional(list<parameter-value>)` (the
+  Phase-2 shape) or `named(list<named-parameter>)`. A query binds by
+  position OR by name; mixing is forbidden at the type layer so the
+  wire stays portable across providers that don't allow it.
+  `parameter-value` gains `list-value(list<scalar-parameter>)`,
+  `blob-value(list<u8>)`, and `decimal-value(decimal-payload)`. The
+  `wasmos:viz/visualization` sibling package gains a peer
+  `decimal-payload` record (`{ precision: u8, scale: u8, value: string }` —
+  string-encoded to round-trip DECIMAL(p,s) without f64 truncation),
+  a `scalar-cell` sibling variant, and `list-cell(list<scalar-cell>)` /
+  `blob-cell(list<u8>)` / `decimal-cell(decimal-payload)` arms on the
+  main `cell` variant. `column-type` gains `list-type` / `blob-type` /
+  `decimal-type`. Design call: nested lists (`LIST(LIST(...))`) are
+  deferred — wit-parser rejects a self-recursive variant like
+  `variant cell { … list-cell(list<cell>) }`, so lists carry a
+  scalar-only sibling variant. Phase-4 revisits if a use case demands
+  the deeper structure.
+- **`crates/wasmos-dataset-duckdb` marshal delta.** `Query.parameters`
+  is now `QueryParams::Positional | ::Named`; the builder gains
+  `Query::with_named(name, value)` alongside the existing
+  `Query::with_param`. Named binds route through DuckDB's
+  `Statement::parameter_name` + `raw_bind_parameter` + `raw_execute` +
+  `raw_query`. List parameters go through a placeholder-aware SQL
+  rewrite step (`rewrite_list_placeholders`) that splices `[?, ?, ...]`
+  (or `list_value()` for empty lists) into the SQL and flattens each
+  list into scalar-parameter binds — DuckDB's Rust driver v1.10505
+  rejects `Value::List` directly. The rewriter walks the SQL string
+  and skips single-quoted strings, double-quoted identifiers, and
+  line/block comments so a `?` inside a string literal doesn't shift
+  ordinals. Named-list bindings expand `$name` → `[$name__0, $name__1, ...]`
+  synthetically. Result-row lifting extends
+  `value_ref_to_cell` with `Blob` → `Cell::Blob`, `Decimal` →
+  `Cell::Decimal`, and `List` → `Cell::List` (via the driver's own
+  `ValueRef::to_owned` materialization). `parse_decimal_scaled_i128`
+  parses a plain fixed-point literal back to the driver's scaled-
+  i128 payload. Tests grow from 8 to 21 — new coverage:
+  named-parameter query + undeclared-name rejection, list bind,
+  empty-list bind, blob bind + result round-trip, decimal bind +
+  result round-trip, malformed-decimal rejection, list result-cell
+  lift, mixed BLOB+DECIMAL row, named+list combined, string-literal
+  `?` preserved, named-parameter subscribe, and a `Query`-builder
+  panic test for mixed positional/named.
+- **`@wasmos/dataset` JS surface delta.** `QuerySpec.parameters`
+  becomes the wrapped `QueryParams` shape. The mock provider's
+  WHERE-clause sniff extends to `$name` / `:name` placeholders,
+  resolves them from the named-parameter list, and short-circuits
+  the tiny literal comparison for rich Phase-3 parameter types
+  (list / blob / decimal). Mock `rowsEqual` deep-compares the new
+  Cell tags so `mutate.replace` targets the right row.
+  `@wasmos/visualization`'s `<vela-chart>` cell projections extend
+  to render decimal as `Number(payload.value)` and list / blob as
+  a summary label. Tests grow from 14 to 22 — new coverage:
+  named-parameter filter, named-parameter subscribe, rich-cell
+  round-trip through query and subscribe, `rowsEqual` distinguishes
+  distinct blobs + decimals, `subscribeToChart` with a
+  named-parameter query, and `subscribeToChart` with a decimal
+  cell.
+
+**Deferred beyond Phase-3 (still open work):**
+
+- DBSP-native change-data-capture (Phase-2 non-goal still open).
+- Cross-source federation (Phase-2 non-goal still open).
+- Nested list-cell / list-value (`LIST(LIST(...))`) — wit-parser
+  self-recursion restriction; revisit in a Phase-4 revision.
+- Struct-typed bind parameters (providers disagree on nested-struct
+  wire shape).
+- LSP for the SQL grammar (out of scope).
+
+**Cross-links.** [D-018 §"Follows-from"] Phase-3 parameter-shape
+candidate matches this PR exactly. D-018 §"Consequences for what's
+already built" gains the Phase-3 note above the Phase-4 candidate.
 
 [D-018]: ./docs/decisions.md#d-018
 [D-018 §"Follows-from"]: ./docs/decisions.md#d-018
