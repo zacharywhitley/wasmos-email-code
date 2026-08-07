@@ -234,15 +234,18 @@ fn append_warnings(out: &mut Vec<Diagnostic>, compiled: &wasmos_policy::Compiled
 
 fn collect_predicate_aliases(expr: &Expr, out: &mut HashSet<String>) {
     match expr {
-        Expr::Predicate { alias, .. } => {
+        Expr::Predicate { alias, args, .. } => {
             out.insert(alias.as_ref().to_string());
+            for arg in args {
+                collect_predicate_aliases(arg, out);
+            }
         }
         Expr::Logical { lhs, rhs, .. } | Expr::Compare { lhs, rhs, .. } => {
             collect_predicate_aliases(lhs, out);
             collect_predicate_aliases(rhs, out);
         }
         Expr::Not { inner } => collect_predicate_aliases(inner, out),
-        Expr::Var { .. } | Expr::Literal(_) => {}
+        Expr::Var { .. } | Expr::Literal(_) | Expr::Index { .. } => {}
     }
 }
 
