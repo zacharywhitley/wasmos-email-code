@@ -4,14 +4,22 @@
 
 import type { LiveInstance } from "@wasmos/sdk";
 
-export type ColumnType = { tag: "string-type" } | { tag: "number-type" } | { tag: "boolean-type" } | { tag: "temporal-type" };
+export type ColumnType = { tag: "string-type" } | { tag: "number-type" } | { tag: "boolean-type" } | { tag: "temporal-type" } | { tag: "list-type" } | { tag: "blob-type" } | { tag: "decimal-type" };
 
 export interface Column {
     name: string;
     type: ColumnType;
 }
 
-export type Cell = { tag: "string-cell", val: string } | { tag: "number-cell", val: number } | { tag: "boolean-cell", val: boolean } | { tag: "temporal-cell", val: bigint } | { tag: "null-cell" };
+export interface DecimalPayload {
+    precision: number;
+    scale: number;
+    value: string;
+}
+
+export type ScalarCell = { tag: "string-cell", val: string } | { tag: "number-cell", val: number } | { tag: "boolean-cell", val: boolean } | { tag: "temporal-cell", val: bigint } | { tag: "null-cell" } | { tag: "blob-cell", val: number[] } | { tag: "decimal-cell", val: DecimalPayload };
+
+export type Cell = { tag: "string-cell", val: string } | { tag: "number-cell", val: number } | { tag: "boolean-cell", val: boolean } | { tag: "temporal-cell", val: bigint } | { tag: "null-cell" } | { tag: "list-cell", val: ScalarCell[] } | { tag: "blob-cell", val: number[] } | { tag: "decimal-cell", val: DecimalPayload };
 
 export interface Row {
     cells: Cell[];
@@ -38,11 +46,20 @@ export interface Dimensions {
 
 export type VizDataset = Dataset;
 
-export type ParameterValue = { tag: "string-value", val: string } | { tag: "number-value", val: number } | { tag: "boolean-value", val: boolean } | { tag: "temporal-value", val: bigint } | { tag: "null-value" };
+export type ScalarParameter = { tag: "string-value", val: string } | { tag: "number-value", val: number } | { tag: "boolean-value", val: boolean } | { tag: "temporal-value", val: bigint } | { tag: "null-value" } | { tag: "blob-value", val: number[] } | { tag: "decimal-value", val: DecimalPayload };
+
+export type ParameterValue = { tag: "string-value", val: string } | { tag: "number-value", val: number } | { tag: "boolean-value", val: boolean } | { tag: "temporal-value", val: bigint } | { tag: "null-value" } | { tag: "list-value", val: ScalarParameter[] } | { tag: "blob-value", val: number[] } | { tag: "decimal-value", val: DecimalPayload };
+
+export interface NamedParameter {
+    name: string;
+    value: ParameterValue;
+}
+
+export type QueryParams = { tag: "positional", val: ParameterValue[] } | { tag: "named", val: NamedParameter[] };
 
 export interface QuerySpec {
     sql: string;
-    parameters: ParameterValue[];
+    parameters: QueryParams;
 }
 
 export type DatasetError = { tag: "parse-error", val: string } | { tag: "execution-error", val: string } | { tag: "unsupported", val: string };

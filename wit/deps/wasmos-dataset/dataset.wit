@@ -40,8 +40,18 @@ package wasmos:dataset@0.1.0;
 ///   language + async runtime.
 /// - **Parameters are provider-neutral.** `parameter-value`
 ///   enumerates the primitives DuckDB / SQLite / DBSP / Zenoh all
-///   agree on; complex parameter shapes (arrays, structs, blobs)
-///   are Phase-3 (see [D-018] §"Follows-from" Phase-3).
+///   agree on. The Phase-3 landing adds `list-value` / `blob-value` /
+///   `decimal-value` so a query round-trips arrays, opaque bytes,
+///   and precision-preserving fixed-point numbers without a
+///   `string-value` fallback. Struct-typed bind parameters remain
+///   deferred — providers disagree too much on nested-struct wire
+///   shape to freeze one this early.
+/// - **Bind by position OR by name.** `query-params` is a variant —
+///   `positional(list<parameter-value>)` matches `?` / `?N`
+///   placeholders in order; `named(list<named-parameter>)` matches
+///   `$name` / `:name` placeholders by name. A single query is one
+///   or the other — DuckDB accepts both, but mixing is a source of
+///   bugs; the WIT rejects it at the type layer.
 /// - **Errors are structured.** `dataset-error` splits parse /
 ///   execution / unsupported so callers surface the right message
 ///   without string-matching. `execution-error` is deliberately
@@ -73,12 +83,55 @@ package wasmos:dataset@0.1.0;
 ///
 /// [D-018]: ../../../docs/decisions.md#d-018
 interface dataset {
-    use wasmos:viz/visualization@0.1.0.{dataset as viz-dataset, delta};
+    use wasmos:viz/visualization@0.1.0.{
+        dataset as viz-dataset,
+        delta,
+        decimal-payload,
+    };
 
-    /// One bind parameter for a `query`. Positional — the ordinal
-    /// in `query.parameters` matches the ordinal of the placeholder
-    /// in `query.sql` (`?` in DuckDB / SQLite / DBSP-SQL). Named
-    /// parameters are a Phase-3 concern.
+    /// A scalar bind parameter — the shape a `list-value` carries in
+    /// its elements. Kept as its own variant so `parameter-value`'s
+    /// `list-value` can carry a list of scalars without pulling in
+    /// WIT's self-recursion restriction: `variant parameter-value
+    /// { … list-value(list<parameter-value>) }` is rejected by
+    /// wit-parser as a self-cycle, so lists carry `scalar-parameter`
+    /// instead. Nested lists (`LIST(LIST(...))`) are a Phase-4
+    /// concern; the DuckDB reference rejects a nested list at the
+    /// provider layer, not the wire.
+    variant scalar-parameter {
+        string-value(string),
+        number-value(f64),
+        boolean-value(bool),
+        /// Epoch-millis timestamp — matches the temporal-cell
+        /// convention `wasmos:viz/visualization#cell` documents.
+        temporal-value(u64),
+        null-value,
+        blob-value(list<u8>),
+        decimal-value(decimal-payload),
+    }
+
+    /// One bind parameter for a `query`.
+    ///
+    /// The Phase-3 landing extends the scalar quartet
+    /// (string / number / boolean / temporal / null) with three
+    /// richer shapes DuckDB (and every provider likely to satisfy
+    /// this ABI) supports natively:
+    ///
+    /// - **`list-value(list<scalar-parameter>)`** — a list literal;
+    ///   binds to DuckDB `LIST` parameters and SQL `ANY (?)` shapes.
+    ///   Elements are `scalar-parameter` (nested lists deferred; see
+    ///   `scalar-parameter`).
+    /// - **`blob-value(list<u8>)`** — opaque bytes; DuckDB `BLOB`.
+    ///   Binaries stay bytes on the wire — the WIT `list<u8>` maps
+    ///   to `Uint8Array` in JS and `Vec<u8>` in Rust. Duplicated on
+    ///   `scalar-parameter` so a list of blobs is expressible.
+    /// - **`decimal-value(decimal-payload)`** — DuckDB `DECIMAL(p,s)`.
+    ///   The payload is string-encoded (see
+    ///   `wasmos:viz/visualization#decimal-payload`) to preserve
+    ///   precision across the wire; an `f64` payload would silently
+    ///   truncate at values a fixed-point column can distinguish.
+    ///   Duplicated on `scalar-parameter` so a list of decimals is
+    ///   expressible.
     variant parameter-value {
         string-value(string),
         number-value(f64),
@@ -87,6 +140,35 @@ interface dataset {
         /// convention `wasmos:viz/visualization#cell` documents.
         temporal-value(u64),
         null-value,
+        list-value(list<scalar-parameter>),
+        blob-value(list<u8>),
+        decimal-value(decimal-payload),
+    }
+
+    /// One entry in a `query-params::named` binding — the placeholder
+    /// name (without the `$` / `:` prefix providers use in SQL) and
+    /// the parameter value that fills it. Names appearing more than
+    /// once in the same list are provider-defined behavior; the DuckDB
+    /// reference takes the LAST binding for each name (mirroring
+    /// DuckDB's own last-write-wins for named-parameter maps).
+    record named-parameter {
+        name: string,
+        value: parameter-value,
+    }
+
+    /// Bind-parameter shape for `query-spec`. A single query binds
+    /// EITHER positionally OR by name — providers that natively allow
+    /// mixing (DuckDB does) reject the mix at the WIT boundary to
+    /// keep the wire portable across providers that don't.
+    variant query-params {
+        /// Positional bind parameters. The ordinal matches the
+        /// ordinal of the `?` / `?N` placeholder in `query.sql`.
+        /// Empty for parameterless queries.
+        positional(list<parameter-value>),
+        /// Named bind parameters. Each entry's `name` matches a
+        /// `$name` / `:name` placeholder in `query.sql`. Empty for
+        /// parameterless queries authored in the named idiom.
+        named(list<named-parameter>),
     }
 
     /// A query descriptor. Simple SQL for Phase-2 (SELECT-only —
@@ -100,11 +182,16 @@ interface dataset {
     /// The JS + Rust wrappers surface this shape as `Query`
     /// (dropping the `-spec` suffix) since their language-level
     /// namespaces separate types from methods.
+    ///
+    /// The Phase-3 `parameters` field is a `query-params` variant
+    /// rather than a bare `list<parameter-value>` so callers pick
+    /// positional or named binding at the type layer; the Phase-2
+    /// `list<parameter-value>` shape is the `positional(...)` arm
+    /// of the new variant, so a mechanical port from Phase-2 wraps
+    /// each old parameter list in `query-params::positional(...)`.
     record query-spec {
         sql: string,
-        /// Positional bind parameters. Empty for parameterless
-        /// queries.
-        parameters: list<parameter-value>,
+        parameters: query-params,
     }
 
     /// Why a `query` or `subscribe` call failed. Distinct from a

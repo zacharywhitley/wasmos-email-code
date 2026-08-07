@@ -113,6 +113,9 @@ const _cases_column_type = [
     "number-type",
     "boolean-type",
     "temporal-type",
+    "list-type",
+    "blob-type",
+    "decimal-type",
 ];
 function _encode_column_type(x) {
     switch (x.tag) {
@@ -127,6 +130,15 @@ function _encode_column_type(x) {
         }
         case "temporal-type": {
             return { tag: "variant", caseIndex: 3, caseName: "temporal-type", payload: null };
+        }
+        case "list-type": {
+            return { tag: "variant", caseIndex: 4, caseName: "list-type", payload: null };
+        }
+        case "blob-type": {
+            return { tag: "variant", caseIndex: 5, caseName: "blob-type", payload: null };
+        }
+        case "decimal-type": {
+            return { tag: "variant", caseIndex: 6, caseName: "decimal-type", payload: null };
         }
         default: throw new RangeError("encode column-type: unknown tag " + JSON.stringify(x && x.tag));
     }
@@ -143,6 +155,12 @@ function _decode_column_type(v) {
             return { tag: "boolean-type" };
         case "temporal-type":
             return { tag: "temporal-type" };
+        case "list-type":
+            return { tag: "list-type" };
+        case "blob-type":
+            return { tag: "blob-type" };
+        case "decimal-type":
+            return { tag: "decimal-type" };
         default: throw new RangeError("decode column-type: unknown case " + _name);
     }
 }
@@ -161,12 +179,88 @@ function _decode_column(v) {
     };
 }
 
+function _encode_decimal_payload(x) {
+    return { tag: "record", fields: [
+        { name: "precision", value: _encU8(x["precision"]) },
+        { name: "scale", value: _encU8(x["scale"]) },
+        { name: "value", value: _encString(x["value"]) },
+    ] };
+}
+function _decode_decimal_payload(v) {
+    const _f = _requireRecord(v, "decimal-payload");
+    return {
+        precision: _asU8(_lookup(_f, "precision")),
+        scale: _asU8(_lookup(_f, "scale")),
+        value: _asString(_lookup(_f, "value")),
+    };
+}
+
+const _cases_scalar_cell = [
+    "string-cell",
+    "number-cell",
+    "boolean-cell",
+    "temporal-cell",
+    "null-cell",
+    "blob-cell",
+    "decimal-cell",
+];
+function _encode_scalar_cell(x) {
+    switch (x.tag) {
+        case "string-cell": {
+            return { tag: "variant", caseIndex: 0, caseName: "string-cell", payload: _encString(x.val) };
+        }
+        case "number-cell": {
+            return { tag: "variant", caseIndex: 1, caseName: "number-cell", payload: _encF64(x.val) };
+        }
+        case "boolean-cell": {
+            return { tag: "variant", caseIndex: 2, caseName: "boolean-cell", payload: _encBool(x.val) };
+        }
+        case "temporal-cell": {
+            return { tag: "variant", caseIndex: 3, caseName: "temporal-cell", payload: _encU64(x.val) };
+        }
+        case "null-cell": {
+            return { tag: "variant", caseIndex: 4, caseName: "null-cell", payload: null };
+        }
+        case "blob-cell": {
+            return { tag: "variant", caseIndex: 5, caseName: "blob-cell", payload: _encList(x.val, ((_x) => _encU8(_x))) };
+        }
+        case "decimal-cell": {
+            return { tag: "variant", caseIndex: 6, caseName: "decimal-cell", payload: _encode_decimal_payload(x.val) };
+        }
+        default: throw new RangeError("encode scalar-cell: unknown tag " + JSON.stringify(x && x.tag));
+    }
+}
+function _decode_scalar_cell(v) {
+    const _v = _asVariant(v, "scalar-cell");
+    const _name = _cases_scalar_cell[_v.caseIndex] ?? _v.caseName;
+    switch (_name) {
+        case "string-cell":
+            return { tag: "string-cell", val: _asString(_v.payload) };
+        case "number-cell":
+            return { tag: "number-cell", val: _asF64(_v.payload) };
+        case "boolean-cell":
+            return { tag: "boolean-cell", val: _asBool(_v.payload) };
+        case "temporal-cell":
+            return { tag: "temporal-cell", val: _asU64(_v.payload) };
+        case "null-cell":
+            return { tag: "null-cell" };
+        case "blob-cell":
+            return { tag: "blob-cell", val: _asList(_v.payload).map(((_v) => _asU8(_v))) };
+        case "decimal-cell":
+            return { tag: "decimal-cell", val: _decode_decimal_payload(_v.payload) };
+        default: throw new RangeError("decode scalar-cell: unknown case " + _name);
+    }
+}
+
 const _cases_cell = [
     "string-cell",
     "number-cell",
     "boolean-cell",
     "temporal-cell",
     "null-cell",
+    "list-cell",
+    "blob-cell",
+    "decimal-cell",
 ];
 function _encode_cell(x) {
     switch (x.tag) {
@@ -185,6 +279,15 @@ function _encode_cell(x) {
         case "null-cell": {
             return { tag: "variant", caseIndex: 4, caseName: "null-cell", payload: null };
         }
+        case "list-cell": {
+            return { tag: "variant", caseIndex: 5, caseName: "list-cell", payload: _encList(x.val, ((_x) => _encode_scalar_cell(_x))) };
+        }
+        case "blob-cell": {
+            return { tag: "variant", caseIndex: 6, caseName: "blob-cell", payload: _encList(x.val, ((_x) => _encU8(_x))) };
+        }
+        case "decimal-cell": {
+            return { tag: "variant", caseIndex: 7, caseName: "decimal-cell", payload: _encode_decimal_payload(x.val) };
+        }
         default: throw new RangeError("encode cell: unknown tag " + JSON.stringify(x && x.tag));
     }
 }
@@ -202,6 +305,12 @@ function _decode_cell(v) {
             return { tag: "temporal-cell", val: _asU64(_v.payload) };
         case "null-cell":
             return { tag: "null-cell" };
+        case "list-cell":
+            return { tag: "list-cell", val: _asList(_v.payload).map(((_v) => _decode_scalar_cell(_v))) };
+        case "blob-cell":
+            return { tag: "blob-cell", val: _asList(_v.payload).map(((_v) => _asU8(_v))) };
+        case "decimal-cell":
+            return { tag: "decimal-cell", val: _decode_decimal_payload(_v.payload) };
         default: throw new RangeError("decode cell: unknown case " + _name);
     }
 }

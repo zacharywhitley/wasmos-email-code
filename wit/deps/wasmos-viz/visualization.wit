@@ -91,15 +91,36 @@ interface visualization {
         %type: column-type,
     }
 
-    /// The type-tag a renderer branches on to pick an encoding. Kept
-    /// deliberately small — richer types (interval, duration, unit'd
-    /// number) are Phase-2 concerns; a `string-type` fallback covers
-    /// application-defined shapes today.
+    /// The type-tag a renderer branches on to pick an encoding. The
+    /// Phase-3 landing extends the Phase-1 scalar quartet with
+    /// list / blob / decimal so a viz-shaped column can carry the
+    /// richer types DuckDB (and the D-018 Phase-3 dataset ABI) round-
+    /// trips. Richer application-defined shapes still fall back to
+    /// `string-type`.
     variant column-type {
         string-type,
         number-type,
         boolean-type,
         temporal-type,
+        list-type,
+        blob-type,
+        decimal-type,
+    }
+
+    /// Payload carrier for `decimal-cell` (result rows) and its peer
+    /// `wasmos:dataset/dataset#parameter-value::decimal-value` (bind
+    /// parameters). String-encoded to preserve DECIMAL(p,s) precision
+    /// across the wire — an `f64` payload would silently truncate at
+    /// values a renderer's tick-formatter or an audit trail can
+    /// distinguish. `precision` + `scale` mirror DuckDB's
+    /// `DECIMAL(precision, scale)` declaration; `value` is the
+    /// human-readable decimal (`"123.45"`, `"-0.001"`, `"1e-9"` NOT
+    /// accepted — the string is expected to be a plain fixed-point
+    /// literal a `Decimal::from_str`-shape parser accepts).
+    record decimal-payload {
+        precision: u8,
+        scale: u8,
+        value: string,
     }
 
     /// One row of a `dataset`. The `cells` list's position lines up
@@ -108,9 +129,48 @@ interface visualization {
         cells: list<cell>,
     }
 
+    /// A scalar cell — the type the Phase-1 `cell` variant carried
+    /// end-to-end. Kept as its own variant so the Phase-3 `list-cell`
+    /// can carry a list of scalars without pulling in WIT's
+    /// self-recursion restriction: `variant cell { … list-cell(list<cell>) }`
+    /// is rejected by wit-parser as a self-cycle, so lists carry
+    /// `scalar-cell` instead. Nested lists (`LIST(LIST(...))`) fall
+    /// back to `string-cell` via the provider's lifter; a Phase-4
+    /// revision may lift the restriction if a use case demands it.
+    variant scalar-cell {
+        string-cell(string),
+        number-cell(f64),
+        boolean-cell(bool),
+        /// Epoch-millis timestamp; see the module doc's "Ambiguity
+        /// resolution" note.
+        temporal-cell(u64),
+        null-cell,
+        blob-cell(list<u8>),
+        decimal-cell(decimal-payload),
+    }
+
     /// One typed cell. The variant tag matches its column's
     /// `column-type`; `null-cell` covers missing values uniformly
     /// across every column type.
+    ///
+    /// # Phase-3 extensions
+    ///
+    /// `list-cell` / `blob-cell` / `decimal-cell` land in the D-018
+    /// Phase-3 delivery so the viz payload round-trips DuckDB LIST /
+    /// BLOB / DECIMAL columns without a `string-cell` fallback.
+    ///
+    /// - **`list-cell(list<scalar-cell>)`** — a homogeneous or
+    ///   heterogeneous list of scalars; renderers that don't know
+    ///   how to encode a list-cell MAY project the first N elements
+    ///   as siblings or fold to a count. Nested lists deferred (see
+    ///   `scalar-cell`).
+    /// - **`blob-cell(list<u8>)`** — opaque bytes; renderers MAY
+    ///   render a size or a checksum. Duplicated on `scalar-cell` so
+    ///   a list of blobs is expressible.
+    /// - **`decimal-cell(decimal-payload)`** — a precision-preserving
+    ///   fixed-point number; renderers format via the payload's
+    ///   `scale` for accurate ticks. Duplicated on `scalar-cell` so
+    ///   a list of decimals is expressible.
     variant cell {
         string-cell(string),
         number-cell(f64),
@@ -119,6 +179,9 @@ interface visualization {
         /// resolution" note.
         temporal-cell(u64),
         null-cell,
+        list-cell(list<scalar-cell>),
+        blob-cell(list<u8>),
+        decimal-cell(decimal-payload),
     }
 
     /// A DBSP-shaped incremental delta applied on top of the current

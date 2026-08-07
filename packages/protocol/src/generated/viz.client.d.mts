@@ -4,14 +4,22 @@
 
 import type { LiveInstance } from "@wasmos/sdk";
 
-export type ColumnType = { tag: "string-type" } | { tag: "number-type" } | { tag: "boolean-type" } | { tag: "temporal-type" };
+export type ColumnType = { tag: "string-type" } | { tag: "number-type" } | { tag: "boolean-type" } | { tag: "temporal-type" } | { tag: "list-type" } | { tag: "blob-type" } | { tag: "decimal-type" };
 
 export interface Column {
     name: string;
     type: ColumnType;
 }
 
-export type Cell = { tag: "string-cell", val: string } | { tag: "number-cell", val: number } | { tag: "boolean-cell", val: boolean } | { tag: "temporal-cell", val: bigint } | { tag: "null-cell" };
+export interface DecimalPayload {
+    precision: number;
+    scale: number;
+    value: string;
+}
+
+export type ScalarCell = { tag: "string-cell", val: string } | { tag: "number-cell", val: number } | { tag: "boolean-cell", val: boolean } | { tag: "temporal-cell", val: bigint } | { tag: "null-cell" } | { tag: "blob-cell", val: number[] } | { tag: "decimal-cell", val: DecimalPayload };
+
+export type Cell = { tag: "string-cell", val: string } | { tag: "number-cell", val: number } | { tag: "boolean-cell", val: boolean } | { tag: "temporal-cell", val: bigint } | { tag: "null-cell" } | { tag: "list-cell", val: ScalarCell[] } | { tag: "blob-cell", val: number[] } | { tag: "decimal-cell", val: DecimalPayload };
 
 export interface Row {
     cells: Cell[];

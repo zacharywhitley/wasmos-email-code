@@ -176,6 +176,9 @@ const _cases_ColumnType = [
     "number-type",
     "boolean-type",
     "temporal-type",
+    "list-type",
+    "blob-type",
+    "decimal-type",
 ];
 function _lift_ColumnType(m, p) {
     const disc = _readU8(m, p);
@@ -185,6 +188,9 @@ function _lift_ColumnType(m, p) {
         case 1: return { tag };
         case 2: return { tag };
         case 3: return { tag };
+        case 4: return { tag };
+        case 5: return { tag };
+        case 6: return { tag };
         default: throw new RangeError("variant ColumnType: bad disc " + disc);
     }
 }
@@ -197,6 +203,9 @@ function _lower_ColumnType(m, r, p, v) {
         case 1: break;
         case 2: break;
         case 3: break;
+        case 4: break;
+        case 5: break;
+        case 6: break;
     }
 }
 
@@ -213,7 +222,97 @@ function _lower_Column(m, r, p, v) {
     _lower_ColumnType(m, r, p + 8, v.type);
 }
 
-const _size_Cell = 16;
+const _size_DecimalPayload = 12;
+const _align_DecimalPayload = 4;
+function _lift_DecimalPayload(m, p) {
+    return {
+        precision: _readU8(m, p + 0),
+        scale: _readU8(m, p + 1),
+        value: _readString(m, _readU32(m, p + 4), _readU32(m, (p + 4) + 4)),
+    };
+}
+function _lower_DecimalPayload(m, r, p, v) {
+    _writeU8(m, p + 0, v.precision);
+    _writeU8(m, p + 1, v.scale);
+    { const _s = _writeString(m, r, v.value); _writeU32(m, p + 4, _s[0]); _writeU32(m, (p + 4) + 4, _s[1]); };
+}
+
+const _size_anon90 = 8;
+const _align_anon90 = 4;
+const _elemSize_anon90 = 1;
+const _elemAlign_anon90 = 1;
+const _readElem_anon90 = (m, p) => _readU8(m, p);
+const _writeElem_anon90 = (m, r, p, v) => { _writeU8(m, p, v); };
+function _lift_anon90(m, p) {
+    const ptr = _readU32(m, p);
+    const len = _readU32(m, p + 4);
+    return _readList(m, ptr, len, _elemSize_anon90, _elemAlign_anon90, _readElem_anon90);
+}
+function _lower_anon90(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon90, _elemAlign_anon90, _writeElem_anon90);
+    _writeU32(m, p, ptr);
+    _writeU32(m, p + 4, len);
+}
+
+const _size_ScalarCell = 24;
+const _align_ScalarCell = 8;
+const _payoff_ScalarCell = 8;
+const _cases_ScalarCell = [
+    "string-cell",
+    "number-cell",
+    "boolean-cell",
+    "temporal-cell",
+    "null-cell",
+    "blob-cell",
+    "decimal-cell",
+];
+function _lift_ScalarCell(m, p) {
+    const disc = _readU8(m, p);
+    const tag = _cases_ScalarCell[disc];
+    switch (disc) {
+        case 0: return { tag, val: _readString(m, _readU32(m, p + _payoff_ScalarCell), _readU32(m, (p + _payoff_ScalarCell) + 4)) };
+        case 1: return { tag, val: _readF64(m, p + _payoff_ScalarCell) };
+        case 2: return { tag, val: (_readU8(m, p + _payoff_ScalarCell) !== 0) };
+        case 3: return { tag, val: _readU64(m, p + _payoff_ScalarCell) };
+        case 4: return { tag };
+        case 5: return { tag, val: _lift_anon90(m, p + _payoff_ScalarCell) };
+        case 6: return { tag, val: _lift_DecimalPayload(m, p + _payoff_ScalarCell) };
+        default: throw new RangeError("variant ScalarCell: bad disc " + disc);
+    }
+}
+function _lower_ScalarCell(m, r, p, v) {
+    const disc = _cases_ScalarCell.indexOf(v.tag);
+    if (disc < 0) throw new TypeError("variant ScalarCell: unknown tag: " + v.tag);
+    _writeU8(m, p, disc);
+    switch (disc) {
+        case 0: { const _s = _writeString(m, r, v.val); _writeU32(m, p + _payoff_ScalarCell, _s[0]); _writeU32(m, (p + _payoff_ScalarCell) + 4, _s[1]); }; break;
+        case 1: _writeF64(m, p + _payoff_ScalarCell, v.val); break;
+        case 2: _writeU8(m, p + _payoff_ScalarCell, (v.val) ? 1 : 0); break;
+        case 3: _writeU64(m, p + _payoff_ScalarCell, v.val); break;
+        case 4: break;
+        case 5: _lower_anon90(m, r, p + _payoff_ScalarCell, v.val); break;
+        case 6: _lower_DecimalPayload(m, r, p + _payoff_ScalarCell, v.val); break;
+    }
+}
+
+const _size_anon92 = 8;
+const _align_anon92 = 4;
+const _elemSize_anon92 = 24;
+const _elemAlign_anon92 = 8;
+const _readElem_anon92 = (m, p) => _lift_ScalarCell(m, p);
+const _writeElem_anon92 = (m, r, p, v) => { _lower_ScalarCell(m, r, p, v); };
+function _lift_anon92(m, p) {
+    const ptr = _readU32(m, p);
+    const len = _readU32(m, p + 4);
+    return _readList(m, ptr, len, _elemSize_anon92, _elemAlign_anon92, _readElem_anon92);
+}
+function _lower_anon92(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon92, _elemAlign_anon92, _writeElem_anon92);
+    _writeU32(m, p, ptr);
+    _writeU32(m, p + 4, len);
+}
+
+const _size_Cell = 24;
 const _align_Cell = 8;
 const _payoff_Cell = 8;
 const _cases_Cell = [
@@ -222,6 +321,9 @@ const _cases_Cell = [
     "boolean-cell",
     "temporal-cell",
     "null-cell",
+    "list-cell",
+    "blob-cell",
+    "decimal-cell",
 ];
 function _lift_Cell(m, p) {
     const disc = _readU8(m, p);
@@ -232,6 +334,9 @@ function _lift_Cell(m, p) {
         case 2: return { tag, val: (_readU8(m, p + _payoff_Cell) !== 0) };
         case 3: return { tag, val: _readU64(m, p + _payoff_Cell) };
         case 4: return { tag };
+        case 5: return { tag, val: _lift_anon92(m, p + _payoff_Cell) };
+        case 6: return { tag, val: _lift_anon90(m, p + _payoff_Cell) };
+        case 7: return { tag, val: _lift_DecimalPayload(m, p + _payoff_Cell) };
         default: throw new RangeError("variant Cell: bad disc " + disc);
     }
 }
@@ -245,22 +350,25 @@ function _lower_Cell(m, r, p, v) {
         case 2: _writeU8(m, p + _payoff_Cell, (v.val) ? 1 : 0); break;
         case 3: _writeU64(m, p + _payoff_Cell, v.val); break;
         case 4: break;
+        case 5: _lower_anon92(m, r, p + _payoff_Cell, v.val); break;
+        case 6: _lower_anon90(m, r, p + _payoff_Cell, v.val); break;
+        case 7: _lower_DecimalPayload(m, r, p + _payoff_Cell, v.val); break;
     }
 }
 
-const _size_anon90 = 8;
-const _align_anon90 = 4;
-const _elemSize_anon90 = 16;
-const _elemAlign_anon90 = 8;
-const _readElem_anon90 = (m, p) => _lift_Cell(m, p);
-const _writeElem_anon90 = (m, r, p, v) => { _lower_Cell(m, r, p, v); };
-function _lift_anon90(m, p) {
+const _size_anon94 = 8;
+const _align_anon94 = 4;
+const _elemSize_anon94 = 24;
+const _elemAlign_anon94 = 8;
+const _readElem_anon94 = (m, p) => _lift_Cell(m, p);
+const _writeElem_anon94 = (m, r, p, v) => { _lower_Cell(m, r, p, v); };
+function _lift_anon94(m, p) {
     const ptr = _readU32(m, p);
     const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon90, _elemAlign_anon90, _readElem_anon90);
+    return _readList(m, ptr, len, _elemSize_anon94, _elemAlign_anon94, _readElem_anon94);
 }
-function _lower_anon90(m, r, p, v) {
-    const [ptr, len] = _writeList(m, r, v, _elemSize_anon90, _elemAlign_anon90, _writeElem_anon90);
+function _lower_anon94(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon94, _elemAlign_anon94, _writeElem_anon94);
     _writeU32(m, p, ptr);
     _writeU32(m, p + 4, len);
 }
@@ -269,43 +377,43 @@ const _size_Row = 8;
 const _align_Row = 4;
 function _lift_Row(m, p) {
     return {
-        cells: _lift_anon90(m, p + 0),
+        cells: _lift_anon94(m, p + 0),
     };
 }
 function _lower_Row(m, r, p, v) {
-    _lower_anon90(m, r, p + 0, v.cells);
+    _lower_anon94(m, r, p + 0, v.cells);
 }
 
-const _size_anon92 = 8;
-const _align_anon92 = 4;
-const _elemSize_anon92 = 12;
-const _elemAlign_anon92 = 4;
-const _readElem_anon92 = (m, p) => _lift_Column(m, p);
-const _writeElem_anon92 = (m, r, p, v) => { _lower_Column(m, r, p, v); };
-function _lift_anon92(m, p) {
+const _size_anon96 = 8;
+const _align_anon96 = 4;
+const _elemSize_anon96 = 12;
+const _elemAlign_anon96 = 4;
+const _readElem_anon96 = (m, p) => _lift_Column(m, p);
+const _writeElem_anon96 = (m, r, p, v) => { _lower_Column(m, r, p, v); };
+function _lift_anon96(m, p) {
     const ptr = _readU32(m, p);
     const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon92, _elemAlign_anon92, _readElem_anon92);
+    return _readList(m, ptr, len, _elemSize_anon96, _elemAlign_anon96, _readElem_anon96);
 }
-function _lower_anon92(m, r, p, v) {
-    const [ptr, len] = _writeList(m, r, v, _elemSize_anon92, _elemAlign_anon92, _writeElem_anon92);
+function _lower_anon96(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon96, _elemAlign_anon96, _writeElem_anon96);
     _writeU32(m, p, ptr);
     _writeU32(m, p + 4, len);
 }
 
-const _size_anon93 = 8;
-const _align_anon93 = 4;
-const _elemSize_anon93 = 8;
-const _elemAlign_anon93 = 4;
-const _readElem_anon93 = (m, p) => _lift_Row(m, p);
-const _writeElem_anon93 = (m, r, p, v) => { _lower_Row(m, r, p, v); };
-function _lift_anon93(m, p) {
+const _size_anon97 = 8;
+const _align_anon97 = 4;
+const _elemSize_anon97 = 8;
+const _elemAlign_anon97 = 4;
+const _readElem_anon97 = (m, p) => _lift_Row(m, p);
+const _writeElem_anon97 = (m, r, p, v) => { _lower_Row(m, r, p, v); };
+function _lift_anon97(m, p) {
     const ptr = _readU32(m, p);
     const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon93, _elemAlign_anon93, _readElem_anon93);
+    return _readList(m, ptr, len, _elemSize_anon97, _elemAlign_anon97, _readElem_anon97);
 }
-function _lower_anon93(m, r, p, v) {
-    const [ptr, len] = _writeList(m, r, v, _elemSize_anon93, _elemAlign_anon93, _writeElem_anon93);
+function _lower_anon97(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon97, _elemAlign_anon97, _writeElem_anon97);
     _writeU32(m, p, ptr);
     _writeU32(m, p + 4, len);
 }
@@ -314,37 +422,37 @@ const _size_Dataset = 16;
 const _align_Dataset = 4;
 function _lift_Dataset(m, p) {
     return {
-        columns: _lift_anon92(m, p + 0),
-        rows: _lift_anon93(m, p + 8),
+        columns: _lift_anon96(m, p + 0),
+        rows: _lift_anon97(m, p + 8),
     };
 }
 function _lower_Dataset(m, r, p, v) {
-    _lower_anon92(m, r, p + 0, v.columns);
-    _lower_anon93(m, r, p + 8, v.rows);
+    _lower_anon96(m, r, p + 0, v.columns);
+    _lower_anon97(m, r, p + 8, v.rows);
 }
 
 const _size_Delta = 16;
 const _align_Delta = 4;
 function _lift_Delta(m, p) {
     return {
-        positive: _lift_anon93(m, p + 0),
-        negative: _lift_anon93(m, p + 8),
+        positive: _lift_anon97(m, p + 0),
+        negative: _lift_anon97(m, p + 8),
     };
 }
 function _lower_Delta(m, r, p, v) {
-    _lower_anon93(m, r, p + 0, v.positive);
-    _lower_anon93(m, r, p + 8, v.negative);
+    _lower_anon97(m, r, p + 0, v.positive);
+    _lower_anon97(m, r, p + 8, v.negative);
 }
 
 const _size_Selection = 8;
 const _align_Selection = 4;
 function _lift_Selection(m, p) {
     return {
-        rows: _lift_anon93(m, p + 0),
+        rows: _lift_anon97(m, p + 0),
     };
 }
 function _lower_Selection(m, r, p, v) {
-    _lower_anon93(m, r, p + 0, v.rows);
+    _lower_anon97(m, r, p + 0, v.rows);
 }
 
 const _size_Dimensions = 16;
@@ -369,15 +477,15 @@ export function createImportBag(impls = {}, memoryProvider) {
     _wasmImports["wasmos:viz/visualization@0.1.0"] = {};
     _wasmImports["wasmos:viz/visualization@0.1.0"]["set-data"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
-        (((impls["wasmos:viz/visualization@0.1.0"] ?? {})["set-data"]) ?? (() => { throw new Error("missing import: wasmos:viz/visualization@0.1.0.set-data"); }))({ columns: _readList(_memory, args[0], args[1], _elemSize_anon92, _elemAlign_anon92, _readElem_anon92), rows: _readList(_memory, args[2], args[3], _elemSize_anon93, _elemAlign_anon93, _readElem_anon93) });
+        (((impls["wasmos:viz/visualization@0.1.0"] ?? {})["set-data"]) ?? (() => { throw new Error("missing import: wasmos:viz/visualization@0.1.0.set-data"); }))({ columns: _readList(_memory, args[0], args[1], _elemSize_anon96, _elemAlign_anon96, _readElem_anon96), rows: _readList(_memory, args[2], args[3], _elemSize_anon97, _elemAlign_anon97, _readElem_anon97) });
     };
     _wasmImports["wasmos:viz/visualization@0.1.0"]["apply-delta"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
-        (((impls["wasmos:viz/visualization@0.1.0"] ?? {})["apply-delta"]) ?? (() => { throw new Error("missing import: wasmos:viz/visualization@0.1.0.apply-delta"); }))({ positive: _readList(_memory, args[0], args[1], _elemSize_anon93, _elemAlign_anon93, _readElem_anon93), negative: _readList(_memory, args[2], args[3], _elemSize_anon93, _elemAlign_anon93, _readElem_anon93) });
+        (((impls["wasmos:viz/visualization@0.1.0"] ?? {})["apply-delta"]) ?? (() => { throw new Error("missing import: wasmos:viz/visualization@0.1.0.apply-delta"); }))({ positive: _readList(_memory, args[0], args[1], _elemSize_anon97, _elemAlign_anon97, _readElem_anon97), negative: _readList(_memory, args[2], args[3], _elemSize_anon97, _elemAlign_anon97, _readElem_anon97) });
     };
     _wasmImports["wasmos:viz/visualization@0.1.0"]["set-selection"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
-        (((impls["wasmos:viz/visualization@0.1.0"] ?? {})["set-selection"]) ?? (() => { throw new Error("missing import: wasmos:viz/visualization@0.1.0.set-selection"); }))({ rows: _readList(_memory, args[0], args[1], _elemSize_anon93, _elemAlign_anon93, _readElem_anon93) });
+        (((impls["wasmos:viz/visualization@0.1.0"] ?? {})["set-selection"]) ?? (() => { throw new Error("missing import: wasmos:viz/visualization@0.1.0.set-selection"); }))({ rows: _readList(_memory, args[0], args[1], _elemSize_anon97, _elemAlign_anon97, _readElem_anon97) });
     };
     _wasmImports["wasmos:viz/visualization@0.1.0"]["resize"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
