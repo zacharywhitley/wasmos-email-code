@@ -1599,5 +1599,106 @@ via D-011's role-catalog process — a separate PR against
 `docs/styling-ir/roles.md`, not this one (per D-018
 §"Consequences").
 
+**Phase-2 shipped 2026-08-07:** `wasmos:dataset` WIT +
+DuckDB reference (`crates/wasmos-dataset-duckdb`) +
+`@wasmos/dataset` JS package + live-query example.
+
+- **`wasmos:dataset@0.1.0/dataset` WIT interface** under
+  `wit/deps/wasmos-dataset/dataset.wit`. Two verbs — `query`
+  (one-shot) + `subscribe` (returns a resource-shaped
+  `subscription` the caller polls via `next`) — over typed
+  `query-spec` / `parameter-value` / `subscription-update` /
+  `dataset-error` records. A real cross-package `use` of
+  `wasmos:viz/visualization@0.1.0.{dataset as viz-dataset, delta}`
+  keeps the payload shapes identical between the Phase-1 renderer
+  ABI and the Phase-2 data source ABI — a caller wiring `dataset`
+  → `visualization` passes payloads through unchanged. Two
+  companion worlds (`dataset-consumer` / `dataset-implementer`) so
+  a future Wasm-hosted provider plugs in behind the same generated
+  bindings. Top-level `wit/dataset.wit` declares the sibling world
+  in `elena-wasm:worlds@0.1.0` (peer of `browser-ui` + `auth` +
+  `viz`).
+- **`gen-protocol` co-generates all four worlds in one pass** so
+  wit-parser's anonymous-type numbering stays consistent — same
+  invariant PR 1 established for browser-ui + auth, and PR 3
+  extended for viz.
+- **`crates/wasmos-dataset-duckdb`** — DuckDB reference
+  implementation. `DuckDbDataset::in_memory()` /
+  `DuckDbDataset::open(path)` open the underlying connection;
+  `Dataset::query` runs SQL via `spawn_blocking` and lifts each
+  DuckDB `ValueRef` into a viz-shaped `Cell`; `Dataset::subscribe`
+  spawns a poll+diff loop on a `tokio::time::interval` (default
+  250ms via `DEFAULT_POLL_INTERVAL`, overridable via
+  `DuckDbDataset::with_poll_interval`). Snapshot diffs produce
+  DBSP-shaped deltas — `positive` = rows new to the snapshot;
+  `negative` = rows removed since the previous snapshot. The
+  crate uses `duckdb = { version = "1", features = ["bundled"] }`
+  so consumers don't need a system-wide libduckdb. Tokio
+  integration tests cover query + parameter binding + parse
+  vs execution error mapping + subscribe (insert delta,
+  delete delta, close-aborts-poller, drop-aborts-poller).
+- **`@wasmos/dataset` package** (`packages/dataset/`):
+  - `Dataset` interface (async `query` + `subscribe`) mirrors the
+    WIT.
+  - `subscribeWithCallbacks(subscription, { onInitial, onDelta,
+    onError })` adapts the WIT-shape polling `Subscription` into
+    a callback-driven stream via an internal pull loop.
+  - `subscribeToChart(dataset, query, chart)` (subpath export
+    `@wasmos/dataset/vela-chart`) is the specific wiring for
+    the D-018 Phase-1 `<vela-chart>`: `initial` →
+    `chart.setData`, `delta` → `chart.applyDelta`. Structural
+    typing on the `ChartSink` parameter so a Wasm-hosted
+    renderer / React wrapper / remote-view proxy uses the same
+    helper.
+  - `createMockDataset({ columns, rows })` (subpath export
+    `@wasmos/dataset/mock`) is an in-memory provider used by the
+    vela-chart example + the vitest suite. Mutations
+    (`push`/`pop`/`replace`/`reset`) fan out to every open
+    subscription as one delta.
+  - Vitest suite (14 tests, happy-dom) covers dataset shape
+    round-trip, subscribe → initial → delta round-trip against
+    the mock provider, the callback wrapper's onInitial + onDelta
+    + onError + idempotent close paths, and the
+    `subscribeToChart` wiring against a live `<vela-chart>`.
+- **`examples/vela-chart/` gains a "Live query" mode.** A
+  `<button>` toggle switches between the Phase-1 hard-coded
+  dataset (direct `setData` / `applyDelta` calls on the chart)
+  and a live subscription against a mock in-memory dataset
+  provider. In live mode, "Add bar" mutates the underlying store
+  via `mockHandle.mutate.push(row)`; the delta fans out through
+  the WIT subscription and lands on the chart via `applyDelta`.
+  The example stays a Vite-only frontend for Phase-2 — the
+  DuckDB Rust reference is exercised by tokio integration tests
+  only. Toggling back to Static tears down the subscription
+  cleanly.
+- **`tests/browser/vela-chart-live.spec.ts`** — placeholder with
+  `test.skip` + a "Phase-3 follow-up" note pointing at the DBSP
+  landing.
+
+**Scope for Phase-2.** Poll+diff subscription (10-250ms cadence);
+positional bind parameters only; single-source (one
+`DuckDbDataset` per instance); no connection pool; no
+authorization gate at the query layer (D-015 / D-016 lives at the
+route boundary above).
+
+**Explicit non-goals for Phase-2 (deferred to Phase-3+):**
+
+- DBSP-native change-data-capture (subscription delta cadence
+  drops to sub-millisecond, no snapshot diff).
+- Richer parameter types (arrays, structs, blobs, decimals).
+- Cross-source federation (a single subscription spanning DuckDB
+  + a Zenoh topic + a remote WasmOS instance).
+- Named bind parameters (Phase-3 WIT revision).
+- LSP for the SQL grammar (out of scope; DuckDB owns its own
+  grammar).
+
+The `packages/visualization/` runtime is **unchanged** — the
+Phase-2 subscription wires `chart.setData` / `chart.applyDelta`
+that already existed for Phase-1.
+
+**Cross-links.** [D-018 §"Follows-from"] Phase-2 candidate
+matches this PR exactly. D-018 §"Consequences for what's already
+built" gains the Phase-2 note.
+
 [D-018]: ./docs/decisions.md#d-018
 [D-018 §"Follows-from"]: ./docs/decisions.md#d-018

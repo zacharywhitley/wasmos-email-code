@@ -1222,6 +1222,7 @@ Concretely, six properties bind implementation:
 ### Consequences for what's already built
 
 - No existing code changes as part of THIS decision. Land the `visualization` + `dataset` WIT interfaces + one reference `<vela-chart>` component in their own PRs.
+- **Phase-2 (2026-08-07):** the `dataset` WIT interface + DuckDB reference land as sibling PRs, extending the `<vela-chart>` element from static-dataset to live-query. `wasmos:dataset@0.1.0/dataset` ships under `wit/deps/wasmos-dataset/` (with a cross-package `use` of `wasmos:viz/visualization@0.1.0`); the Rust reference lives in `crates/wasmos-dataset-duckdb` (poll+diff subscription against an in-memory / file-backed DuckDB instance); `@wasmos/dataset` (`packages/dataset/`) exposes the JS-side `Dataset` interface plus a `subscribeToChart(dataset, query, chart)` helper; the vela-chart example gains a "Live query" mode toggle. DBSP-native delta subscription, richer parameter types (arrays, structs, blobs), and cross-source federation remain Phase-3.
 - The [vela-d3-integration.md](./vela-d3-integration.md) outline is the load-bearing spec for the split. Any implementation PR names D-018 and the specific idea # it implements in the PR body.
 - [Fieldbook](https://github.com/tegmentum/fieldbook) intersection documented in the outline (§"The Fieldbook connection") — notebooks + visualizations + selection compose into executable analytical documents. Not shipped as part of D-018; a separate cross-repo landing.
 
