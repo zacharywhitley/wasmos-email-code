@@ -55,6 +55,9 @@ gen-protocol:
     {{WIT_JS_BINDGEN}} wit --world dataset --role consumer,implementer \
         --typed-client \
         --out packages/protocol/src/generated
+    {{WIT_JS_BINDGEN}} wit --world log --role consumer,implementer \
+        --typed-client \
+        --out packages/protocol/src/generated
     for f in packages/protocol/src/generated/*.d.ts; do \
         mv "$f" "${f%.d.ts}.d.mts"; \
     done
