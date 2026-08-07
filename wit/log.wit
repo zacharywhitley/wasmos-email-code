@@ -44,3 +44,19 @@
 world log {
     import wasmos:log/log@0.1.0;
 }
+
+/// Sibling world for a Vela host that GRANTS an `audit-sink`
+/// implementation to a JS log extension running inside a Worker
+/// (D-019 cross-worker capability granting — shipped 2026-08-07).
+/// The host imports both interfaces: `log` is what the extension
+/// exports back to the host, `audit-sink` is what the host provides
+/// as the capability the extension calls back through.
+///
+/// The `log-with-audit` implementer world lives in
+/// `wit/deps/wasmos-log/log.wit`; this file names the top-level
+/// host-side counterpart so `wit-js-bindgen`'s consumer role can
+/// emit bindings for both interfaces in the same generation pass.
+world log-audit {
+    import wasmos:log/log@0.1.0;
+    import wasmos:log/audit-sink@0.1.0;
+}

@@ -115,3 +115,63 @@ world log-consumer {
 world log-implementer {
     export log;
 }
+
+/// Companion sink for audit-mode log implementations. Purpose-built
+/// as the worked example of D-019's cross-worker capability-granting
+/// flow (shipped 2026-08-07 alongside the sibling `log-with-audit`
+/// world below): a JS log extension running inside a `Worker`
+/// receives an `audit-sink` implementation from the parent as a
+/// granted capability, and every `write` on the extension reverses
+/// through `postMessage` to invoke `sink` on the parent-side
+/// implementation.
+///
+/// Kept deliberately narrow — one function, one string argument. The
+/// D-019 follow-up landing needed a plausibly-shaped capability to
+/// exercise the reverse-invoke wire without dragging in the full
+/// audit-record shape a production audit sink would define; a real
+/// audit interface (structured fields, timestamps, principal /
+/// resource / action columns) is a separate WIT interface a future
+/// landing may introduce alongside the D-015 auth model. The
+/// worked-example sink treats `entry` as an opaque line the receiver
+/// records — no schema, no parsing.
+///
+/// Like `log.write`, `sink` is fire-and-forget: the caller cannot
+/// recover from a failed audit write in a meaningful way, and
+/// encoding an error variant would push ceremony onto every call
+/// site (the extension writes a log line hundreds of times per
+/// session; making each one branch on `Result<_, _>` is not the
+/// ergonomic the interface should optimise for).
+interface audit-sink {
+    /// Append an opaque line to the audit log. Fire-and-forget — no
+    /// return value, no error channel. An audit implementation that
+    /// cannot persist the entry MUST trap; the caller has no
+    /// recovery path.
+    sink: func(entry: string);
+}
+
+/// World for an audit-mode implementer of the log ABI. EXPORTS `log`
+/// (same surface as `log-implementer` above) and IMPORTS
+/// `audit-sink` — the extension writes each log line into its own
+/// buffer AND forwards a rendered copy to the granted audit sink.
+///
+/// This is the D-019 cross-worker capability-granting worked example
+/// (`examples/js-host-log-audit/`, shipped 2026-08-07): a JS
+/// extension running inside a `Worker` implements this world, the
+/// parent grants a JS `audit-sink` implementation at load time via
+/// `loadHostComponent(..., { grants })`, and every parent-invoked
+/// `write` triggers a REVERSE invoke from the worker back to the
+/// parent's audit sink through the sibling
+/// `WorkerReverseRequest` / `WorkerReverseResponse` envelope frames.
+/// The parent's audit-sink implementation runs in the parent's
+/// realm; the extension's `write` runs in the worker.
+///
+/// The world stays a demonstration companion — production log
+/// implementations would compose narrower capabilities (a
+/// timestamp source, a request-id lookup, a per-request scope
+/// projection). Named `log-with-audit` rather than `audited-log`
+/// so the "log implementer + audit sink" reading stays legible in
+/// the world's identifier.
+world log-with-audit {
+    import audit-sink;
+    export log;
+}
