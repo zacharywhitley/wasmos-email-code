@@ -191,8 +191,8 @@ class GpuCommandBuffer {
 
 class GpuTexture {
   constructor(texture) { this._texture = texture }
-  createView(/* desc */) {
-    // v0.1.0 TextureViewDescriptor is empty — use the spec default view.
+  createView() {
+    // v0.1.0 create-view takes no args; uses the spec default view.
     return new GpuTextureView(this._texture.createView())
   }
   destroy() { this._texture.destroy() }
