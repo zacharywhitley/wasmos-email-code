@@ -187,6 +187,18 @@ impl RuntimeAuth for DevProvider {
     }
 }
 
+/// Public wrapper around [`derive_impl`] so downstream providers
+/// (`wasmos-policy::PolicyProvider`, future `@vela/authz-fortunecookie`
+/// wiring) can honor the same delegation-constraint contract without
+/// re-implementing it. Kept as a thin re-export so the internal impl
+/// stays crate-private.
+pub fn derive_impl_public(
+    authority: &Authority,
+    restriction: &Restriction,
+) -> Result<Authority, AuthorizationError> {
+    derive_impl(authority, restriction)
+}
+
 /// Shared `derive` logic: enforces the delegation-constraint
 /// contract from the WIT doc-comment (delegable flag, depth,
 /// audience allow-list, `attenuation-only`, tighter expiry). Kept
