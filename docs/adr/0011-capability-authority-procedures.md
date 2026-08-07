@@ -335,12 +335,16 @@ Negative / open:
   This ADR's `SqliteGrantStore` remains the default; multi-node
   deployments select `capability_authority.storage = "openraft"`
   at boot.
-- **Recovery-mode grant scope is inspect-only.** An operator in
-  recovery cannot re-seed a broken genesis from within the running
-  system — they have to fix the config and re-boot. A future
-  `wasmos.capability-authority.recover.grant` cap could allow
-  targeted re-seeding, but that's a security-review-gated
-  addition, not an S1–S7 concern.
+- **Recovery-mode grant scope.** Inspect-only in the baseline
+  landing. Extended by ADR-0023, which scopes a
+  `CapabilityAuthority::recover_grant` host-side primitive with
+  four load-bearing gates (Failed-state gate, deployment-
+  configured capability whitelist, operator-principal peer
+  attestation, paired audit envelope). Default posture matches
+  this ADR's shipped behavior (recovery.grant disabled unless a
+  deployment explicitly opts in via
+  `capability_authority.recovery.grant_scope` +
+  `.operator_principals`).
 
 ## Rollout
 
