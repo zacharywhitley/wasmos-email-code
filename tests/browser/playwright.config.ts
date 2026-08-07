@@ -162,6 +162,16 @@ const SPECS: Record<string, WebServerEntry[]> = {
         ),
         server("auth-local", 5301),
     ],
+    // auth-passkeys showcase (PR 7 follow-up). Vite frontend on 5302
+    // proxies /identity/* + /demo/* to the axum backend on 8091.
+    "auth-passkeys": [
+        backend(
+            "identity-passkeys",
+            "auth-passkeys-server",
+            "http://127.0.0.1:8091/demo/whoami",
+        ),
+        server("auth-passkeys", 5302),
+    ],
 };
 
 // Comma-separated list of spec basenames (matches keys in SPECS).
