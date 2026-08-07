@@ -1,0 +1,81 @@
+# Isolated workspace root — the ADR-0025 §Rollout S2 landing of the
+# first non-HTTP `wasmos:host/network` transport provider. Owns the
+# iroh-side seam: cap-string `iroh://<endpoint-id>` <-> `EndpointId`
+# resolution, endpoint lifecycle, and the `TransportProvider` +
+# `Connection` impls that translate iroh's bidirectional QUIC streams
+# into the wasmos-runtime-side traits `wit/deps/wasmos-host/network.wit`
+# imports through.
+#
+# Isolation rationale — same discipline `wasmos-chronos-openraft-store`
+# / `wasmos-chronos-admin-client` / `wasmos-chronos-girder-dispatcher`
+# use: `iroh` transitively pulls `noq` (its QUIC fork), `rustls` /
+# `aws-lc-rs` or `ring`, `iroh-relay`, `iroh-dns`, `iroh-base`, and
+# a full set of tokio timer/net/rt features. Letting that graph into
+# `cargo check --workspace` would balloon the top-level walk for
+# anyone editing `src/sql.rs` who neither wants nor imports the
+# transport. Downstream embedders that DO want iroh link this crate
+# as a normal path dep + register the provider at bootstrap.
+#
+# Cargo.lock is kept in-tree per the sibling isolated-workspace
+# pattern — the top-level workspace's Cargo.lock does NOT cover this
+# crate.
+
+[workspace]
+
+[package]
+name = "wasmos-transport-iroh"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "ADR-0025 §Rollout S2 — iroh-backed `TransportProvider` for `wasmos:host/network`. Owns an `iroh::Endpoint` and maps the ADR-0012 cap-string `iroh://<endpoint-id>` to `iroh::EndpointId` for identity-addressed peer dial. Kept out of `cargo check --workspace` so the iroh + noq + rustls transitive graph does not balloon the top-level walk; downstream embedders link the crate as a normal path dep and register the provider at bootstrap."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# The runtime-side trait we implement (`TransportProvider`) + the
+# shared `NetworkError` enum bindgen re-exports out of
+# `wasmos:host/network`. Path back into the outer workspace root
+# (wasmos-runtime is the root crate, at `../..` relative to this
+# isolated Cargo.toml) — matches the ADR-0025 §Consequences call for
+# provider crates to depend on this module only for the trait.
+wasmos-runtime = { path = "../.." }
+
+# iroh client surface — `Endpoint`, `EndpointAddr`, `EndpointId`,
+# and the QUIC-flavoured send/recv streams `Connection::open_bi`
+# yields. Deliberately NOT `iroh-relay` (that crate is the
+# server-side DERP surface; the S7 wasm-hosted-relay workload is a
+# separate isolated crate per ADR-0025 §Wasm-hosted relay). Default
+# features enable tls-ring + n0-metrics + portmapper; kept on so
+# `presets::N0` works out of the box for embedders that want DNS-
+# based address lookup.
+iroh = "1"
+
+# Tokio: `sync::Mutex` guards each iroh stream so the `Connection`
+# trait's `&self` methods can serialize concurrent guest-side calls
+# without moving the streams. The outer embedder brings its own
+# multi-thread runtime (per wasmos-runtime's tokio pin); `sync` is
+# the only feature this crate itself needs.
+tokio = { version = "1", features = ["sync"] }
+
+# Diagnostic error carriers. `anyhow` wraps `iroh::Endpoint::bind`'s
+# `BindError` for the optional `IrohTransportProvider::bind()`
+# convenience factory; `thiserror` isn't strictly needed at this
+# slice (we translate directly to `NetworkError::Transport(String)`),
+# but is pulled in so a follow-up that wants a richer provider-side
+# error type does not require a Cargo.toml touch.
+anyhow = "1"
+thiserror = "2"
+
+[dev-dependencies]
+# The smoke test at `tests/roundtrip.rs` needs a multi-thread runtime
+# to drive two endpoints concurrently, `time` for connect timeout,
+# and `macros` for `#[tokio::test]`.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Docstrings use ADR-0025 / WasmOS / iroh as brand nouns and every
+# public type repeats the crate prefix by design.
+module_name_repetitions = "allow"
+doc_markdown = "allow"

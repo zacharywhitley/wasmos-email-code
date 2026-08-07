@@ -81,6 +81,27 @@ exclude = [
     # `~/git/openraft-wasm/` checkout, matching the sibling-clone
     # convention `wasmos-chronos` already uses for `~/git/sqlink`.
     "crates/wasmos-chronos-openraft-store",
+    # Isolated workspace root — `wasmos-transport-iroh` closes
+    # ADR-0025 §Rollout S2 by wrapping the `iroh` crate (n0's QUIC-
+    # over-UDP dialable-by-public-key transport) into the first
+    # non-HTTP `TransportProvider` implementation for the identity-
+    # addressed `wasmos:host/network` Layer-1 cap. Same isolation
+    # rationale as `wasmos-chronos-openraft-store` above: `iroh`
+    # transitively pulls `noq` (its QUIC fork), `rustls` +
+    # `aws-lc-rs` or `ring`, `iroh-relay`, `iroh-dns`, `iroh-base`,
+    # and a full set of tokio timer/net/rt features. Letting that
+    # graph into `cargo check --workspace` would balloon the top-
+    # level walk for anyone editing `src/sql.rs` who neither wants
+    # nor imports the transport. Downstream embedders that DO want
+    # iroh link this crate as a normal path dep and register the
+    # provider on their `TransportRegistry` at bootstrap. Unlike
+    # the openraft entry above, this crate DOES depend on
+    # `wasmos-runtime` (path dep back into the outer workspace
+    # root) because it implements the runtime-side
+    # `TransportProvider` trait directly — the runtime's compile
+    # cost only lands on `cargo check` inside this crate, not on
+    # the top-level workspace walk.
+    "crates/wasmos-transport-iroh",
     # Isolated workspace root — `wasmos-chronos-guest` is the ADR-0015
     # §Rollout S3 downstream wasm-component. Its own `[workspace]`
     # block plus this exclude keep the top-level native
