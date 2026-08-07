@@ -1,0 +1,142 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "wasmos-policy",
+  "scopeName": "source.wasmos-policy",
+  "fileTypes": ["policy"],
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#policy-header" },
+    { "include": "#effect" },
+    { "include": "#logical-operator" },
+    { "include": "#condition-keyword" },
+    { "include": "#action-spec" },
+    { "include": "#facet-access" },
+    { "include": "#boolean-literal" },
+    { "include": "#number-literal" },
+    { "include": "#string-literal" },
+    { "include": "#compare-operator" },
+    { "include": "#wildcard" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comment": {
+      "match": "#.*$",
+      "name": "comment.line.number-sign.wasmos-policy"
+    },
+    "policy-header": {
+      "match": "\\b(policy)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.control.policy.wasmos-policy"
+        }
+      }
+    },
+    "effect": {
+      "match": "\\b(allow|deny)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.control.effect.wasmos-policy"
+        }
+      }
+    },
+    "condition-keyword": {
+      "match": "\\b(if|on)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.control.conditional.wasmos-policy"
+        }
+      }
+    },
+    "logical-operator": {
+      "match": "\\b(and|or|not)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.operator.logical.wasmos-policy"
+        }
+      }
+    },
+    "action-spec": {
+      "begin": "(?:(\\*)|([A-Za-z_][A-Za-z0-9_]*))\\s*(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(\\()",
+      "beginCaptures": {
+        "1": { "name": "keyword.operator.wildcard.wasmos-policy" },
+        "2": { "name": "entity.name.namespace.wasmos-policy" },
+        "3": { "name": "punctuation.accessor.wasmos-policy" },
+        "4": { "name": "entity.name.function.wasmos-policy" },
+        "5": { "name": "punctuation.definition.parameters.begin.wasmos-policy" }
+      },
+      "end": "(\\))",
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.parameters.end.wasmos-policy" }
+      },
+      "patterns": [
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "variable.parameter.wasmos-policy" }
+          }
+        }
+      ]
+    },
+    "facet-access": {
+      "match": "\\b(principal|resource|action|context)\\s*(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)\\b",
+      "captures": {
+        "1": { "name": "entity.name.type.facet.wasmos-policy" },
+        "2": { "name": "punctuation.accessor.wasmos-policy" },
+        "3": { "name": "variable.other.member.wasmos-policy" }
+      }
+    },
+    "boolean-literal": {
+      "match": "\\b(true|false)\\b",
+      "captures": {
+        "1": { "name": "constant.language.boolean.wasmos-policy" }
+      }
+    },
+    "number-literal": {
+      "match": "\\b([0-9]+(?:\\.[0-9]+)?)\\b",
+      "captures": {
+        "1": { "name": "constant.numeric.wasmos-policy" }
+      }
+    },
+    "string-literal": {
+      "name": "string.quoted.double.wasmos-policy",
+      "begin": "\"",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.wasmos-policy" }
+      },
+      "end": "\"",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.wasmos-policy" }
+      },
+      "patterns": [
+        {
+          "match": "\\\\[nt\"\\\\]",
+          "name": "constant.character.escape.wasmos-policy"
+        },
+        {
+          "match": "\\\\.",
+          "name": "invalid.illegal.unknown-escape.wasmos-policy"
+        }
+      ]
+    },
+    "compare-operator": {
+      "match": "(==|!=)",
+      "captures": {
+        "1": { "name": "keyword.operator.comparison.wasmos-policy" }
+      }
+    },
+    "wildcard": {
+      "match": "\\*",
+      "name": "keyword.operator.wildcard.wasmos-policy"
+    },
+    "punctuation": {
+      "patterns": [
+        { "match": "\\{", "name": "punctuation.section.block.begin.wasmos-policy" },
+        { "match": "\\}", "name": "punctuation.section.block.end.wasmos-policy" },
+        { "match": "\\(", "name": "punctuation.section.group.begin.wasmos-policy" },
+        { "match": "\\)", "name": "punctuation.section.group.end.wasmos-policy" },
+        { "match": "\\.", "name": "punctuation.accessor.wasmos-policy" },
+        { "match": ",", "name": "punctuation.separator.wasmos-policy" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "name": "vscode-wasmos-policy",
+  "displayName": "Vela wasmos-policy",
+  "description": "Syntax highlighting for the Vela wasmos-policy DSL (D-017 Phase-1).",
+  "version": "0.1.0",
+  "publisher": "vela",
+  "license": "(MIT OR Apache-2.0)",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "wasmos",
+    "wasmos-policy",
+    "vela",
+    "policy",
+    "authorization",
+    "authz",
+    "dsl"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://example.invalid/vela/elena-wasm.git",
+    "directory": "tooling/vscode-wasmos-policy"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "wasmos-policy",
+        "aliases": [
+          "wasmos-policy",
+          "WasmOS Policy",
+          "Vela Policy"
+        ],
+        "extensions": [
+          ".policy"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "wasmos-policy",
+        "scopeName": "source.wasmos-policy",
+        "path": "./syntaxes/wasmos-policy.tmLanguage.json"
+      }
+    ]
+  }
+}
