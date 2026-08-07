@@ -598,8 +598,8 @@ impl Connection for WireguardConnection {
                 }
                 let mut tunn = self.tunn.lock().await;
                 match tunn.decapsulate(Some(from.ip()), &recv_buf[..n], &mut out_buf) {
-                    TunnResult::WriteToTunnelV4(payload, _src)
-                    | TunnResult::WriteToTunnelV6(payload, _src) => {
+                    TunnResult::WriteToTunnelV4(payload, _)
+                    | TunnResult::WriteToTunnelV6(payload, _) => {
                         // Strip the synthetic IPv4/6 header. For our
                         // send-side framing (§Framing) that is always
                         // 20 bytes; a peer that spoke real WG would
