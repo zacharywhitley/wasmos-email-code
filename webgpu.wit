@@ -340,14 +340,14 @@ interface gpu {
 
     // ---- Textures (swapchain surface only in v0.1.0) ------------------
 
-    /// Descriptor for `texture.createView()`. v0.1.0 uses the spec's
-    /// "default" view — no explicit dimension, no mip/array slice
-    /// selection — so the record is empty and this call is
-    /// argument-free. Present as a record for forward compatibility.
-    record texture-view-descriptor {}
-
     resource texture {
-        create-view: func(desc: texture-view-descriptor) -> texture-view;
+        /// `texture.createView()` with the spec's default view — no
+        /// explicit dimension, no mip/array slice selection. A
+        /// `texture-view-descriptor` record will be added as an
+        /// `option<...>` argument in the version that lands mip/array
+        /// selection; wit-bindgen 0.41 does not accept empty records
+        /// so we can't reserve one now.
+        create-view: func() -> texture-view;
 
         /// `texture.destroy()`. Optional in the spec (dropping the
         /// resource has the same effect) but exposed so callers can
