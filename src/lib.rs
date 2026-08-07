@@ -86,6 +86,20 @@ pub mod host_kv;
 /// [`host_invocation::InvocationScopeGuard`] for the RAII shape).
 pub mod host_invocation;
 
+/// ADR-0025 S1 — identity-addressed transport registry.
+/// Runtime-side skeleton for `wasmos:host/network`: the
+/// [`host_network::TransportProvider`] trait, the
+/// [`host_network::TransportRegistry`] that consults registered
+/// providers in bootstrap-declared order, and
+/// [`host_network::NullTransport`] as a well-defined default.
+///
+/// S1 ships infrastructure only — no wasmtime linker registration
+/// yet. The `bindgen!` block + `caps::host_network` follow-up will
+/// wire the resource-shaped `connection` type once the async host
+/// impl is written. Real transport providers (iroh, ...) live in
+/// out-of-tree crates per ADR-0025 §Decision.
+pub mod host_network;
+
 /// Layer-2 continuity surface — host impls of
 /// `wasmos:continuity/substrate` and `wasmos:continuity/kv`. Backed
 /// by [`continuity::ContinuityCtx`], which itself wraps
