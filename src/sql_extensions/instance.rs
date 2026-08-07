@@ -13,15 +13,25 @@
 //! ducklink dragging live-wasm instantiation into the boot critical
 //! path.
 //!
-//! ## Stage 9c-2b evolution (this stage)
+//! ## Stage 9c-2b evolution
 //!
-//! Grows [`ExtensionConfig`] into a typed record with a
-//! `config_map: HashMap<String, String>` and threads it through to
+//! Grew [`ExtensionConfig`] into a typed record with a
+//! `config_map` and threaded it through to
 //! [`SqlHostServices`](super::SqlHostServices) via [`Self::services`].
-//! Stage 9c-2a's `Ok(None)` getters become real map lookups; the
+//! Stage 9c-2a's `Ok(None)` getters became real map lookups; the
 //! config-provider slot in [`super::discover`] populates the map from
 //! the JSON `sql_extensions` array (see
 //! [`super::config`](crate::sql_extensions::config)).
+//!
+//! ## Stage 9c-3 evolution (this stage, Part B)
+//!
+//! `config_map` becomes
+//! `HashMap<String, `[`ConfigValue`](super::ConfigValue)`>` — the JSON
+//! parser types cells at load time so [`SqlHostServices`]' typed
+//! getters pattern-match the variant instead of re-parsing on every
+//! read. String cells still parse as a fallback so env-var and legacy
+//! integrations keep working (see [`super::config`] for the
+//! typed-when-possible-parse-on-fallback rule).
 //!
 //! ## Stage 9c-2c evolution
 //!
@@ -41,23 +51,25 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use super::config::ConfigValue;
 use super::{ExtensionError, SqlHostServices};
 
 /// Configuration a caller hands an extension at load time.
-///
-/// Stage 9c-2b typing:
 ///
 /// - `name` — optional caller-supplied name. When present, overrides
 ///   the file-stem-derived name; the configuration-provider slot uses
 ///   this to keep names stable across path renames.
 /// - `principal` — who requested this extension load. Threaded into
-///   log-record + audit-entry targets in Stage 9c-3's observability
+///   log-record + audit-entry targets in a follow-up observability
 ///   pass; recorded here to keep the boundary stable.
-/// - `config_map` — flat `String → String` map handed to
+/// - `config_map` — key → [`ConfigValue`] map handed to
 ///   [`SqlHostServices`](super::SqlHostServices) via [`Self::services`].
 ///   Values feed the ducklink `duckdb-extension-config.get-*` surface;
-///   typed getters (`get_bool` / `get_i64` / …) parse the raw string
-///   on read and surface parse failures as
+///   Stage 9c-3 types cells at load time so typed getters pattern-
+///   match the variant instead of re-parsing on every read.
+///   A [`ConfigValue::String`] cell still parses on read as a
+///   fallback so env-var and legacy string↔string integrations keep
+///   working; wrong-type reads on typed cells surface
 ///   [`ConfigError::TypeMismatch`](ducklink_runtime::extension::ConfigError::TypeMismatch).
 #[derive(Debug, Clone, Default)]
 pub struct ExtensionConfig {
@@ -65,14 +77,13 @@ pub struct ExtensionConfig {
     /// file stem in [`ExtensionInstance::load`].
     pub name: Option<String>,
     /// Principal that requested this extension load. Threaded into
-    /// log-record + audit-entry targets in Stage 9c-3; unused
-    /// operationally in 9c-2b beyond being carried through.
+    /// log-record + audit-entry targets in a follow-up observability
+    /// pass; unused operationally today beyond being carried through.
     pub principal: Option<String>,
-    /// Key → value config map handed to the extension. All values
-    /// are strings — see the module docs on
-    /// [`super::config`](crate::sql_extensions::config) for the
-    /// string↔string rationale.
-    pub config_map: HashMap<String, String>,
+    /// Key → [`ConfigValue`] map handed to the extension. See
+    /// [`super::config::ConfigValue`] for the variant catalog + the
+    /// typed-when-possible / parse-on-fallback rule for string cells.
+    pub config_map: HashMap<String, ConfigValue>,
 }
 
 impl ExtensionConfig {
@@ -248,9 +259,10 @@ mod tests {
     #[test]
     fn services_carries_config_map_forward() {
         let tmp = std::env::temp_dir();
-        let path = write_stub_wasm(&tmp, "wasmos-9c2b-services.wasm");
+        let path = write_stub_wasm(&tmp, "wasmos-9c3-services.wasm");
         let mut cfg = ExtensionConfig::default();
-        cfg.config_map.insert("greeting".into(), "hello".into());
+        cfg.config_map
+            .insert("greeting".into(), ConfigValue::String("hello".into()));
         let inst = ExtensionInstance::load(&path, cfg).expect("load");
         let _ = std::fs::remove_file(&path);
         // Sink is a fresh clone per call — mutating one does not

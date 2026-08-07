@@ -153,6 +153,7 @@ pub fn discover_sql_extensions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::config::ConfigValue;
 
     // Env-var mutation in a multithreaded test process is racy; a
     // per-file mutex serializes THIS module's tests. Other test files
@@ -240,7 +241,10 @@ mod tests {
     fn provider_spec_populates_config_map() {
         let path = write_stub_wasm("wasmos-9c2b-disc-spec.wasm");
         let mut config = std::collections::HashMap::new();
-        config.insert("greeting".to_string(), "hello".to_string());
+        config.insert(
+            "greeting".to_string(),
+            ConfigValue::String("hello".to_string()),
+        );
         let spec = SqlExtensionSpec {
             name: "my-ext".into(),
             path: path.clone(),
@@ -257,7 +261,7 @@ mod tests {
                 assert_eq!(inst.config().key_count(), 1);
                 assert_eq!(
                     inst.config().config_map.get("greeting"),
-                    Some(&"hello".to_string()),
+                    Some(&ConfigValue::String("hello".to_string())),
                 );
             }
             _ => panic!("expected loaded"),
@@ -286,7 +290,10 @@ mod tests {
         let path = write_stub_wasm("wasmos-9c2b-disc-dupe.wasm");
         let path_str = path.to_string_lossy().into_owned();
         let mut config = std::collections::HashMap::new();
-        config.insert("winner".to_string(), "provider".to_string());
+        config.insert(
+            "winner".to_string(),
+            ConfigValue::String("provider".to_string()),
+        );
         let spec = SqlExtensionSpec {
             name: "dupe".into(),
             path: path.clone(),
@@ -302,7 +309,7 @@ mod tests {
                 assert_eq!(inst.config().key_count(), 1);
                 assert_eq!(
                     inst.config().config_map.get("winner"),
-                    Some(&"provider".to_string()),
+                    Some(&ConfigValue::String("provider".to_string())),
                 );
             }
             _ => panic!("expected loaded"),

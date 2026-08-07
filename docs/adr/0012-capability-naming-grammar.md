@@ -113,7 +113,7 @@ Concrete examples, per subsystem:
 The `required_capability` field stays `String` in Rust and stays
 `string` in `procedure.wit`. This ADR is a **grammar decision**, not a
 type-system decision — parsing/validation is a helper on the
-authority, and typed representation is a ADR-0024 concern the WIT
+authority, and typed representation is a Slice-12+ concern the WIT
 survey already flags.
 
 ## Rationale
@@ -244,7 +244,7 @@ each names strings that predate it. The rewrites are mechanical:
   (after the optional `@<version>` normalization described below),
   and its `check(principal, capability, constraints)` procedure's
   `capability` parameter is typed `capability-id` at the WIT layer
-  once the typed-parameter migration lands (ADR-0024).
+  once the typed-parameter migration lands (Slice 12+).
 
 ADR-0009 (zerofs) is untouched; its Phase-6 deferred capability
 already used `wasmos:runtime/object-store@0.1.0`, which is prior art
@@ -322,7 +322,7 @@ still fully in-grammar and the authority indexes it identically.
 ### Non-consequences (things this ADR does NOT change)
 
 - **`ProcedureDefinition::required_capability` stays `String`.** No
-  type-system migration lands here. When ADR-0024's bindgen bridge
+  type-system migration lands here. When the Slice-12+ bindgen bridge
   arrives, the field can grow into a typed `capability-id` variant
   without breaking the grammar this ADR pins.
 - **`InvocationContext::capabilities: Vec<String>` shape.** Also

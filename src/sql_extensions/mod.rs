@@ -45,7 +45,7 @@ pub mod discover;
 pub mod instance;
 pub mod services;
 
-pub use config::{parse_sql_extensions_from_body, SqlExtensionSpec};
+pub use config::{parse_sql_extensions_from_body, ConfigValue, SqlExtensionSpec};
 pub use discover::{discover_sql_extensions, DiscoveredExtension, EXTENSIONS_ENV_VAR};
 pub use instance::{ExtensionConfig, ExtensionInstance};
 pub use services::SqlHostServices;

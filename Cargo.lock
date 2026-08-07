@@ -6098,11 +6098,6 @@ dependencies = [
 [[package]]
 name = "wasmos-sql-types"
 version = "0.1.0"
-dependencies = [
- "log",
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "wasmos-time"

@@ -27,14 +27,16 @@
 //! use. It deliberately does NOT touch any tokio timer / dispatch
 //! task; those land with Slice S2.
 //!
-//! ## CALL parser limitation
+//! ## CALL parser
 //!
-//! The Slice-11 CALL argument parser splits on `,` without honouring
-//! string quoting, so trigger JSON with commas (`{"kind":"cron",
-//! "value":"..."}`) cannot be passed through `SqlService::execute`
-//! yet. This suite uses `{"kind":"once-on-boot"}` for the schedule
-//! call — comma-free — and covers the multi-field triggers in the
-//! unit tests, which drive `provider.invoke(...)` directly.
+//! Slice-12 rewrote the CALL argument parser to honour SQL single-
+//! quoted string literals (with `''` for embedded quotes), so trigger
+//! JSON that carries commas — e.g. `{"kind":"cron","value":"..."}` —
+//! now round-trips through `SqlService::execute` unchanged. The
+//! once-on-boot helper below stays because the S1 tests rely on its
+//! deterministic no-fire semantics, and
+//! `trigger_now_fires_via_dispatcher_and_records_firing` exercises
+//! the multi-field cron shape end-to-end via CALL.
 
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
@@ -317,30 +319,30 @@ fn call_pause_and_resume_and_cancel_transition_state() {
 /// job.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trigger_now_fires_via_dispatcher_and_records_firing() {
-    let (svc, store, dispatcher, engine) = service_with_driver();
+    let (svc, _store, dispatcher, engine) = service_with_driver();
     // Schedule under a cron trigger so the driver's timer path does
     // NOT fire it — this test only exercises the trigger-now path.
-    // We bypass the CALL parser (which splits on `,` and mangles
-    // cron/JSON envelopes) by using the direct store put_job — the
-    // dispatched-target still routes through the CALL surface, but
-    // the schedule step is store-direct.
-    let id = uuid::Uuid::now_v7();
-    let job = wasmos_scheduler::Job::new(
-        id,
-        "trigger-me".into(),
-        "test.echo".into(),
-        r#"["hi", 1]"#.into(),
-        wasmos_scheduler::Trigger::Cron("* * * * *".into()),
-        0,
-    );
-    store.put_job(job).unwrap();
+    // Slice-12 upgrade: the schedule step now routes through CALL,
+    // proving the parser handles a multi-field cron trigger JSON
+    // envelope end-to-end (Slice-11 had to bypass with a direct
+    // `store.put_job` because the parser split on the comma between
+    // `"kind"` and `"value"`).
+    let out = svc
+        .execute(
+            "CALL wasmos.scheduler.schedule('trigger-me', 'test.echo', '[\"hi\", 1]', '{\"kind\":\"cron\",\"value\":\"* * * * *\"}')",
+        )
+        .expect("CALL schedule with cron trigger");
+    let handle_str = match &out.rows[0][0] {
+        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        other => panic!("string handle expected, got {other:?}"),
+    };
+    let id = uuid::Uuid::parse_str(&handle_str).expect("uuid parses");
 
     // CALL trigger-now through the SQL surface — the sync provider
     // bridge exercises `block_in_place` internally to park the
     // worker while the driver task services the FireNow command.
     // `#[tokio::test(flavor = "multi_thread")]` gives us the
     // multi-thread flavor `block_in_place` requires.
-    let handle_str = id.to_string();
     let out = svc
         .execute(&format!(
             "CALL wasmos.scheduler.trigger-now('{handle_str}')"

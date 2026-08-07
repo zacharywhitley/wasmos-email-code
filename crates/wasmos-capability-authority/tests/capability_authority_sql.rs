@@ -48,10 +48,6 @@ use wasmos_capability_authority::{
     install, CapabilityAuthority, Clock, GenesisPolicy, GrantStore, SqliteGrantStore,
 };
 use wasmos_runtime::sql::SqlService;
-use wasmos_sql_types::procedures::{
-    InvocationContext, ProcedureProvider, ProcedureResult,
-};
-use wasmos_sql_types::value::Value as SqlValue;
 
 /// Deterministic clock used by the expiry test — advances only when
 /// the test body flips it, so a `CALL … .check(...)` after a `set(...)`
@@ -341,82 +337,40 @@ fn check_respects_expiry_via_test_clock() {
     ));
 }
 
-/// Same shape as `service_with_authority()` but keeps the authority
-/// reachable for direct `invoke(...)` calls that bypass the Slice-11
-/// CALL parser. Needed for tests whose argument strings contain
-/// commas (e.g. constraint JSON literals) — the current parser
-/// splits on `,` without honouring string quoting. Scheduler S1
-/// hit the same limitation for multi-field triggers.
-fn direct_ctx() -> InvocationContext {
-    InvocationContext {
-        principal: "service:wasmos-runtime".into(),
-        capabilities: vec!["wasmos:capability-authority/admin".into()],
-        correlation_id: "corr-int".into(),
-        operation_id: None,
-        cancel: Default::default(),
-    }
-}
-
-fn direct_check(auth: &CapabilityAuthority, principal: &str, cap: &str, constraints: &str) -> bool {
-    let out = auth
-        .invoke(
-            "check",
-            &[
-                SqlValue::String(principal.into()),
-                SqlValue::String(cap.into()),
-                SqlValue::String(constraints.into()),
-            ],
-            &direct_ctx(),
-        )
-        .expect("direct check");
-    match out {
-        ProcedureResult::Rows(rows) if rows.len() == 1 => match &rows[0] {
-            SqlValue::Bool(b) => *b,
-            other => panic!("check must return Bool, got {other:?}"),
-        },
-        other => panic!("expected Rows[1], got {other:?}"),
-    }
-}
-
 #[test]
 fn check_denies_when_constraints_dont_match_then_permits_when_they_do() {
-    // Bypass Slice-11 CALL parser: constraint JSON literals contain
-    // commas, which the current parser splits on without honouring
-    // string quoting. Registration + surface enumeration are
-    // already covered by the CALL-level tests above; this test
-    // exercises the check() semantics themselves.
-    let (_svc, auth) = service_with_authority();
+    // Slice-11 originally routed this through the authority's
+    // `invoke(...)` directly because the CALL argument parser
+    // split on `,` without honouring single-quote string literals —
+    // constraint JSON payloads like `[{"key":"env","value":"prod"}]`
+    // carry commas. The Slice-12 CALL parser rewrite now honours SQL-
+    // standard single-quoted strings (with `''` for embedded quotes),
+    // so the test exercises the constraint-matching semantics
+    // *through* the CALL surface, end-to-end.
+    let (svc, _auth) = service_with_authority();
 
-    // Grant with a single {env: prod} constraint via direct invoke.
-    let constraints_json =
-        serde_json::json!([{"key":"env","value":"prod"}]).to_string();
-    auth.invoke(
-        "grant",
-        &[
-            SqlValue::String("user:dave".into()),
-            SqlValue::String("wasmos:component-manager/instantiate".into()),
-            SqlValue::String(constraints_json),
-        ],
-        &direct_ctx(),
+    // Grant with a single {env: prod} constraint via CALL. The JSON
+    // arg is a single-quoted string; every `"` inside it is a plain
+    // char, no escaping needed at the SQL layer.
+    svc.execute(
+        "CALL wasmos.capabilities.grant('user:dave', 'wasmos:component-manager/instantiate', '[{\"key\":\"env\",\"value\":\"prod\"}]')",
     )
-    .expect("direct grant");
+    .expect("CALL grant with constraints");
 
     // Ask with staging → false.
-    let stag = serde_json::json!([{"key":"env","value":"staging"}]).to_string();
-    assert!(!direct_check(
-        &auth,
+    assert!(!check_bool(
+        &svc,
         "user:dave",
         "wasmos:component-manager/instantiate",
-        &stag
+        "[{\"key\":\"env\",\"value\":\"staging\"}]",
     ));
 
     // Ask with prod → true.
-    let prod = serde_json::json!([{"key":"env","value":"prod"}]).to_string();
-    assert!(direct_check(
-        &auth,
+    assert!(check_bool(
+        &svc,
         "user:dave",
         "wasmos:component-manager/instantiate",
-        &prod
+        "[{\"key\":\"env\",\"value\":\"prod\"}]",
     ));
 }
 

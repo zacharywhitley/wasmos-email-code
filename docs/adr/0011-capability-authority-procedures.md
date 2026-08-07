@@ -296,15 +296,11 @@ Negative / open:
   land with a targeted test that fails if the exception drifts —
   e.g. asserting that a non-runtime principal cannot self-grant
   `wasmos.capability-authority` even during genesis replay.
-- **`parameter-type` remains stringly-typed** (Slice 11 shape)
-  in this ADR's baseline. ADR-0024 scopes the migration to a
-  typed `parameter-type-kind` WIT variant + typed Rust enum,
-  landing as `wasmos:sql-procedure@2.0.0`. Under ADR-0024 §S6
-  (final cleanup slice), the authority's `check(capability,
-  constraints_json)` procedure becomes `check(capability:
-  capability-id, constraints: list<constraint>)` — the
-  parse-per-call step becomes a decode step handled centrally
-  by the SQL service.
+- **`parameter-type` remains stringly-typed** (Slice 11 shape).
+  `constraints_json` arrives as a string that the authority parses
+  per-call. When the Slice-12+ bindgen bridge lands, the parameter
+  types get real WIT variants and the authority's parse step
+  becomes a decode step. Not blocking.
 - **TTL sweep is deferred.** `expires_at` is honoured on `check`
   but no active sweep drops expired rows. A `wasmos:host/timers`
   tick to prune + emit `audit.capability_expired` is an S8

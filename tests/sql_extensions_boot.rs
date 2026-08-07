@@ -33,9 +33,9 @@ use wasmos_runtime::configuration::BootContext;
 use wasmos_runtime::projections::Value;
 use wasmos_runtime::sql::SqlService;
 use wasmos_runtime::sql_extensions::{
-    discover_sql_extensions, parse_sql_extensions_from_body, DiscoveredExtension,
-    ExtensionConfig, ExtensionInstance, ExtensionServices, SqlExtensionSpec,
-    EXTENSIONS_ENV_VAR,
+    discover_sql_extensions, parse_sql_extensions_from_body, ConfigError,
+    ConfigValue, DiscoveredExtension, ExtensionConfig, ExtensionInstance,
+    ExtensionServices, SqlExtensionSpec, EXTENSIONS_ENV_VAR,
 };
 
 // ---------------------------------------------------------------------
@@ -372,6 +372,89 @@ fn boot_event_records_config_keys_from_env_slot_as_zero() {
     );
 }
 
+// ---------------------------------------------------------------------
+// 5. Stage 9c-3 Part B — mixed typed + string cells end-to-end. Proves
+//    the JSON parser types each cell at load time, `SqlHostServices`
+//    pattern-matches typed cells directly, `ConfigValue::String` cells
+//    still parse-on-fallback for env-var-shaped inputs, and asking for
+//    the wrong type on a typed cell surfaces TypeMismatch.
+// ---------------------------------------------------------------------
+
+#[test]
+fn typed_config_values_flow_end_to_end_through_services() {
+    let path = write_stub_wasm("wasmos-9c3-typed-integration.wasm");
+    let path_str = path.to_string_lossy().into_owned();
+    let escaped_path = path_str.replace('\\', "\\\\");
+    // JSON mixes: a typed bool, a typed integer, a typed string, and
+    // a typed list. Nothing here is a string-encoded number/bool —
+    // every cell is a distinct JSON type that must land as the
+    // matching ConfigValue variant.
+    let body = format!(
+        r#"{{
+            "metadata": {{"profile":"default"}},
+            "sql_extensions": [{{
+                "name": "typed-ext",
+                "path": "{escaped_path}",
+                "config": {{
+                    "strict": true,
+                    "port": 5432,
+                    "greeting": "hi",
+                    "hosts": ["a","b","c"]
+                }}
+            }}]
+        }}"#,
+    );
+    let specs = parse_sql_extensions_from_body(body.as_bytes(), "application/json");
+    assert_eq!(specs.len(), 1);
+    // The spec map already carries typed variants — we don't need to
+    // wait for the sink to prove parse-at-load fired.
+    assert_eq!(
+        specs[0].config.get("strict"),
+        Some(&ConfigValue::Bool(true)),
+    );
+    assert_eq!(
+        specs[0].config.get("port"),
+        Some(&ConfigValue::I64(5432)),
+    );
+    assert_eq!(
+        specs[0].config.get("hosts"),
+        Some(&ConfigValue::List(vec!["a".into(), "b".into(), "c".into()])),
+    );
+
+    let discovered = with_env(EXTENSIONS_ENV_VAR, None, || {
+        discover_sql_extensions(&probe_ctx(), &specs)
+    });
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(discovered.len(), 1);
+    let inst = match &discovered[0] {
+        DiscoveredExtension::Loaded(i) => i,
+        other => panic!("expected Loaded, got {other:?}"),
+    };
+    let mut svc = inst.services();
+    // Typed getters short-circuit the parse pass and hit the variant.
+    assert_eq!(svc.get_bool("strict").expect("bool"), Some(true));
+    assert_eq!(svc.get_i64("port").expect("i64"), Some(5432));
+    assert_eq!(
+        svc.get_string("greeting").expect("string"),
+        Some("hi".to_string()),
+    );
+    assert_eq!(
+        svc.get_string_list("hosts").expect("list"),
+        Some(vec!["a".into(), "b".into(), "c".into()]),
+    );
+
+    // Asking for the wrong type on a typed cell surfaces
+    // TypeMismatch — no silent stringification of the integer.
+    assert!(matches!(
+        svc.get_string("port"),
+        Err(ConfigError::TypeMismatch(_)),
+    ));
+    assert!(matches!(
+        svc.get_i64("strict"),
+        Err(ConfigError::TypeMismatch(_)),
+    ));
+}
+
 #[test]
 fn discover_walk_totals_config_keys_across_loaded_extensions() {
     // Prove the aggregate `config_keys=N` really sums across the
@@ -379,12 +462,12 @@ fn discover_walk_totals_config_keys_across_loaded_extensions() {
     let a = write_stub_wasm("wasmos-9c2b-agg-a.wasm");
     let b = write_stub_wasm("wasmos-9c2b-agg-b.wasm");
     let mut cfg_a = std::collections::HashMap::new();
-    cfg_a.insert("k1".to_string(), "v1".to_string());
-    cfg_a.insert("k2".to_string(), "v2".to_string());
+    cfg_a.insert("k1".to_string(), ConfigValue::String("v1".to_string()));
+    cfg_a.insert("k2".to_string(), ConfigValue::String("v2".to_string()));
     let mut cfg_b = std::collections::HashMap::new();
-    cfg_b.insert("j1".to_string(), "w1".to_string());
-    cfg_b.insert("j2".to_string(), "w2".to_string());
-    cfg_b.insert("j3".to_string(), "w3".to_string());
+    cfg_b.insert("j1".to_string(), ConfigValue::String("w1".to_string()));
+    cfg_b.insert("j2".to_string(), ConfigValue::String("w2".to_string()));
+    cfg_b.insert("j3".to_string(), ConfigValue::String("w3".to_string()));
     let specs = vec![
         SqlExtensionSpec {
             name: "ext-a".into(),
