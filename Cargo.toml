@@ -4,28 +4,7 @@ members = [
     "crates/*",
     # "examples/*" — added in §13 step 7 when examples/counter lands.
 ]
-# `wasmos-vela-substrate` + its three consumer crates pull in a
-# path-dep on the sibling `wasm-continuity` checkout. In this
-# `.claude/worktrees/manual-d018p2-dataset` git-worktree layout, the
-# peer `.claude/worktrees/wasm-continuity` is a symlink to a real
-# `wasm-continuity` checkout, and Cargo's `find_root` walk settles on
-# the outer `/Users/zacharywhitley/git/elena-wasm/Cargo.toml` as
-# wasm-continuity's workspace root — which lacks
-# `[workspace.dependencies]` so `blake3.workspace = true` inside
-# wasm-continuity fails to inherit. None of these crates are on the
-# wasmos-dataset-duckdb build path, so excluding them here keeps THIS
-# worktree building green. When the coordinator ff-merges back into
-# the main tree (where the peer wasm-continuity path is a real
-# directory, NOT a symlink, and Cargo picks up wasm-continuity's own
-# workspace root cleanly) this `exclude =` list drops back to `[]`.
-# Mirrors the same-shaped workaround the d017 worktree used in commits
-# 653a086 / 12ddcc2 / b54ddea, later dropped in 4d600c8 on ff-merge.
-exclude = [
-    "crates/wasmos-vela-substrate",
-    "crates/wasmos-form-workspace-component",
-    "crates/wasmos-task-list-component",
-    "crates/wasmos-settings-pane-component",
-]
+exclude = []
 
 [workspace.package]
 version = "0.1.0"
