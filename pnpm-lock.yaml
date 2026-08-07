@@ -493,6 +493,16 @@ importers:
         specifier: ^6.4.3
         version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)
 
+  examples/reactive-counter:
+    dependencies:
+      '@vela/reactive':
+        specifier: workspace:*
+        version: link:../../packages/reactive
+    devDependencies:
+      vite:
+        specifier: ^6.4.3
+        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)
+
   examples/settings-pane:
     dependencies:
       '@tegmentum/wasmos-browser':
@@ -828,6 +838,15 @@ importers:
       '@types/react':
         specifier: ^18.3.0
         version: 18.3.31
+
+  packages/reactive:
+    devDependencies:
+      happy-dom:
+        specifier: ^20.11.1
+        version: 20.11.1
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0))
 
   packages/sdk:
     dependencies:
