@@ -1,5 +1,16 @@
 //! Smoke test — ADR-0025 §Rollout S2, definition-of-done.
 //!
+//! Native-only: `#[cfg(not(target_family = "wasm"))]` at the file
+//! head. The wasm equivalent lives at `tests/browser_roundtrip.rs`
+//! (ADR-0025 §Rollout S5). The native test binds real UDP sockets
+//! on loopback and drives them from a multi-thread tokio runtime —
+//! neither shape has meaning on `wasm32-unknown-unknown`, and
+//! iroh's `address_lookup::MemoryLookup` / `endpoint::presets::
+//! Minimal` are not exported on the wasm cfg. Without this file-
+//! head gate, `cargo check --target wasm32-unknown-unknown --tests`
+//! trips on wasm-side compilation of the tokio + MemoryLookup
+//! references.
+//!
 //! Spins up two iroh endpoints in the same process, shares a
 //! `MemoryLookup` between them so address discovery does not hit
 //! the n0 DNS / DERP mesh, has one dial the other by cap-string
@@ -15,6 +26,8 @@
 //! ```
 //!
 //! [`Connection`]: wasmos_runtime::host_network::Connection
+
+#![cfg(not(target_family = "wasm"))]
 
 use std::time::Duration;
 

@@ -1,0 +1,19 @@
+# ADR-0025 §Rollout S5 — browser-lane build config.
+#
+# `getrandom` 0.3 on `wasm32-unknown-unknown` requires the
+# consumer to opt into a specific randomness backend at compile
+# time via `--cfg getrandom_backend="wasm_js"` (the browser's
+# `crypto.getRandomValues`). Without this cfg every call site
+# fails to link with `no default source of randomness` — iroh's
+# transitive graph exercises `getrandom` in `ed25519-dalek`, key
+# derivation, and QUIC packet-number randomization, so leaving
+# this off breaks the wasm build cold.
+#
+# Setting the cfg here in `.cargo/config.toml` (rather than
+# requiring every embedder to export `RUSTFLAGS` themselves) is
+# scoped to `cargo` invocations run from within this crate, and
+# does not leak into the outer workspace's builds — the isolated-
+# workspace-root pattern this crate already uses makes the file's
+# reach naturally bounded.
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="wasm_js"']

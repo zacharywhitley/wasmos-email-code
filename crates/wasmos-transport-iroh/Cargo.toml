@@ -6,6 +6,16 @@
 # into the wasmos-runtime-side traits `wit/deps/wasmos-host/network.wit`
 # imports through.
 #
+# ADR-0025 §Rollout S5 lands the browser lane on top of the S2 shape:
+# the same crate now compiles for `wasm32-unknown-unknown` alongside
+# native. iroh 1.x carries first-class browser support via the
+# `wasm_browser` cfg alias its build.rs sets — `presets::N0` stays
+# valid on wasm and configures a PkarrResolver + n0 relay mesh
+# (DERP-only) instead of the native direct-QUIC path. The wasm lane
+# below reuses the same `iroh` crate with default features stripped
+# so `portmapper` / `fast-apple-datapath` never sneak into a browser
+# build.
+#
 # Isolation rationale — same discipline `wasmos-chronos-openraft-store`
 # / `wasmos-chronos-admin-client` / `wasmos-chronos-girder-dispatcher`
 # use: `iroh` transitively pulls `noq` (its QUIC fork), `rustls` /
@@ -27,18 +37,53 @@ name = "wasmos-transport-iroh"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-description = "ADR-0025 §Rollout S2 — iroh-backed `TransportProvider` for `wasmos:host/network`. Owns an `iroh::Endpoint` and maps the ADR-0012 cap-string `iroh://<endpoint-id>` to `iroh::EndpointId` for identity-addressed peer dial. Kept out of `cargo check --workspace` so the iroh + noq + rustls transitive graph does not balloon the top-level walk; downstream embedders link the crate as a normal path dep and register the provider at bootstrap."
+description = "ADR-0025 §Rollout S2 + S5 — iroh-backed `TransportProvider` for `wasmos:host/network`. Owns an `iroh::Endpoint` and maps the ADR-0012 cap-string `iroh://<endpoint-id>` to `iroh::EndpointId` for identity-addressed peer dial. Compiles for both native and `wasm32-unknown-unknown` (the browser lane runs iroh in DERP-only relay mode). Kept out of `cargo check --workspace` so the iroh + noq + rustls transitive graph does not balloon the top-level walk; downstream embedders link the crate as a normal path dep and register the provider at bootstrap."
 
 [lib]
 crate-type = ["rlib"]
 
+[features]
+# `browser` is a marker feature. The wasm-lane `IrohTransportProvider`
+# is target-gated on `#[cfg(target_family = "wasm")]`, so the feature
+# is not required to enable it — a plain
+# `cargo check --target wasm32-unknown-unknown` picks up the browser
+# lane automatically. The feature exists as an explicit hook the
+# browser-side smoke test and downstream embedder code use to opt
+# into the wasm-only IrohTransportProvider convenience wiring
+# (`presets::N0`-style bind, wasm-bindgen-futures spawn). Default-off
+# so the native path stays the default.
+default = []
+browser = []
+
 [dependencies]
+# Cross-platform diagnostic error carriers. `anyhow` wraps
+# `iroh::Endpoint::bind`'s `BindError` for the optional
+# `IrohTransportProvider::bind()` convenience factory; `thiserror`
+# isn't strictly needed at this slice (we translate directly to
+# `NetworkError::Transport(String)`), but is pulled in so a follow-up
+# that wants a richer provider-side error type does not require a
+# Cargo.toml touch.
+anyhow = "1"
+thiserror = "2"
+
+# ─── Native lane ───────────────────────────────────────────────
 # The runtime-side trait we implement (`TransportProvider`) + the
 # shared `NetworkError` enum bindgen re-exports out of
 # `wasmos:host/network`. Path back into the outer workspace root
 # (wasmos-runtime is the root crate, at `../..` relative to this
 # isolated Cargo.toml) — matches the ADR-0025 §Consequences call for
 # provider crates to depend on this module only for the trait.
+#
+# Target-gated: `wasmos-runtime` transitively pulls wasmtime,
+# tokio-net, duckdb, object_store, reqwest, tungstenite, and other
+# native-only substrates none of which build for
+# `wasm32-unknown-unknown`. The wasm lane below shims the trait
+# locally (see `src/wasm_shim.rs`) so the crate can still land an
+# iroh-backed `IrohTransportProvider` under the same struct name.
+# ADR-0025 §Consequences already contemplates extracting the trait
+# into its own crate; until that lands, target-gating is the
+# minimal-blast-radius way to unblock S5.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 wasmos-runtime = { path = "../.." }
 
 # iroh client surface — `Endpoint`, `EndpointAddr`, `EndpointId`,
@@ -58,20 +103,61 @@ iroh = "1"
 # the only feature this crate itself needs.
 tokio = { version = "1", features = ["sync"] }
 
-# Diagnostic error carriers. `anyhow` wraps `iroh::Endpoint::bind`'s
-# `BindError` for the optional `IrohTransportProvider::bind()`
-# convenience factory; `thiserror` isn't strictly needed at this
-# slice (we translate directly to `NetworkError::Transport(String)`),
-# but is pulled in so a follow-up that wants a richer provider-side
-# error type does not require a Cargo.toml touch.
-anyhow = "1"
-thiserror = "2"
+# ─── Browser (wasm32-unknown-unknown) lane ────────────────────
+# Same `iroh` crate — iroh 1.x carries first-class browser support
+# gated on the `wasm_browser` cfg its build.rs derives from
+# `target_family = "wasm"` + `target_os = "unknown"`. `presets::N0`
+# stays valid on wasm and swaps the native direct-QUIC path for
+# PkarrResolver + n0 relay mesh (DERP-only). Default features
+# stripped so `portmapper` / `fast-apple-datapath` do not sneak in.
+# `tls-ring` is required for the `with_crypto_provider` gate that
+# in turn gates `presets::Minimal` / `presets::N0`.
+[target.'cfg(target_family = "wasm")'.dependencies]
+iroh = { version = "1", default-features = false, features = ["tls-ring"] }
 
-[dev-dependencies]
-# The smoke test at `tests/roundtrip.rs` needs a multi-thread runtime
-# to drive two endpoints concurrently, `time` for connect timeout,
-# and `macros` for `#[tokio::test]`.
+# iroh spawns async work under the browser event loop via
+# `wasm-bindgen-futures::spawn_local`. We do not need to reach into
+# those APIs ourselves — the S5 wasm-lane provider only calls into
+# iroh's higher-level `Endpoint::connect` / `Connection::open_bi`
+# surface, which drives its own runtime. `wasm-bindgen` /
+# `wasm-bindgen-futures` are listed here so the dev-only smoke
+# test at `tests/browser_roundtrip.rs` can build without a
+# per-target dev-dep block, and so downstream browser embedders
+# picking this crate up as a path-dep can rely on a resolved
+# feature set.
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+
+# `getrandom` on wasm needs the `wasm_js` feature to source
+# randomness from the browser's `crypto.getRandomValues`. iroh
+# depends on `getrandom = { version = "0.4", features = ["wasm_js"] }`
+# already; the explicit dep here documents our reliance on the
+# browser-crypto backend and avoids a `no default source of
+# randomness` compile error if the transitive graph ever drops it.
+# The `wasm_js` feature has no effect on native targets — the dep
+# is target-gated regardless.
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
+# Native-only dev deps. The `tests/roundtrip.rs` smoke test binds
+# two real UDP-backed iroh endpoints in loopback and drives them
+# from a multi-thread tokio runtime — that shape has no meaning on
+# `wasm32-unknown-unknown`, and pulling `tokio/net` unconditionally
+# would drag `mio` into the wasm dev-target build (mio does not
+# compile for wasm). Target-gated so `cargo check --target
+# wasm32-unknown-unknown --tests` stays green.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+# Multi-thread runtime for the native `tests/roundtrip.rs` smoke
+# test — `rt-multi-thread` drives two endpoints concurrently,
+# `time` for connect timeout, `macros` for `#[tokio::test]`.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+
+# Browser-side smoke test at `tests/browser_roundtrip.rs`. Uses
+# `wasm_bindgen_test` — the same runner iroh's own wasm test suite
+# uses — so `cargo test --target wasm32-unknown-unknown` can execute
+# the shape assertion under a headless browser (wasm-pack) or drop
+# it as `#[ignore]` when no runtime is available.
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+wasm-bindgen-test = "0.3"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
