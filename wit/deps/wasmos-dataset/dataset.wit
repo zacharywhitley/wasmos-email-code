@@ -1,0 +1,202 @@
+package wasmos:dataset@0.1.0;
+
+/// Portable dataset ABI per [D-018] property 2 (outline idea #2 —
+/// "datasets are WIT-declared") and the D-018 §"Follows-from" Phase-2
+/// candidate: **`dataset` WIT interface + DuckDB reference**.
+///
+/// # Central position
+///
+/// The Phase-1 `wasmos:viz/visualization` interface ships the four
+/// renderer verbs (`set-data` / `apply-delta` / `set-selection` /
+/// `resize`) but is deliberately silent on where a dataset comes
+/// from — a Phase-1 host hard-codes the payload and drives the
+/// renderer directly.
+///
+/// This interface is the seam a host consumes when the dataset is
+/// live: query a data source, subscribe to changes, and hand each
+/// update to `wasmos:viz/visualization`'s `set-data` /
+/// `apply-delta`. Renderers stay unaware of the source (DuckDB,
+/// DBSP, Zenoh, CRDT, remote WasmOS instance) — the Phase-2 wire is
+/// the only surface they see.
+///
+/// # Design commitments this file encodes
+///
+/// - **Payload shape mirrors `wasmos:viz`.** `query` returns a
+///   `viz-dataset` (aliased from `wasmos:viz/visualization#dataset`);
+///   `subscription-update::initial` carries the same shape; deltas
+///   are `wasmos:viz/visualization#delta`. A caller wiring
+///   `dataset` → `visualization` copies the payloads through
+///   verbatim, no schema translation.
+/// - **Subscription is a first-class resource.** Ownership +
+///   lifecycle is explicit — the caller drops the handle (or calls
+///   `close`) to unsubscribe. Every implementer's memory / poller /
+///   background task attaches to the handle, not to a global
+///   subscription registry.
+/// - **Polling, not callbacks.** WIT does not have first-class
+///   function values, and this file deliberately does not pretend
+///   otherwise — `subscription` exposes `next`, and JS-side +
+///   Rust-side wrappers adapt polling to their preferred callback
+///   idiom. This keeps the WIT wire trivially portable across every
+///   language + async runtime.
+/// - **Parameters are provider-neutral.** `parameter-value`
+///   enumerates the primitives DuckDB / SQLite / DBSP / Zenoh all
+///   agree on; complex parameter shapes (arrays, structs, blobs)
+///   are Phase-3 (see [D-018] §"Follows-from" Phase-3).
+/// - **Errors are structured.** `dataset-error` splits parse /
+///   execution / unsupported so callers surface the right message
+///   without string-matching. `execution-error` is deliberately
+///   opaque — providers stuff their driver-specific detail into the
+///   string; verifier layers may parse it downstream.
+///
+/// # Ambiguity resolution
+///
+/// - **`subscribe` cadence + delta granularity.** The interface
+///   does not prescribe how often a subscription yields deltas, or
+///   what constitutes one delta unit. The DuckDB reference
+///   implementation polls the query on a fixed cadence and diffs
+///   snapshots; a DBSP-native provider (Phase-3) yields deltas as
+///   the incremental dataflow emits them; a Zenoh subscription
+///   yields deltas as messages arrive. Callers that need
+///   latency guarantees compose them with an out-of-band signal
+///   (D-011 / D-013 style capability).
+/// - **Initial vs delta ordering.** `subscription-update::initial`
+///   is delivered exactly once, before any `subscription-update::delta-update`.
+///   The interface encodes this in comment + variant order; a
+///   verifier layer MAY reject implementations that deliver a
+///   delta before an initial or a second initial.
+/// - **Cross-package `use`.** This interface `use`s
+///   `wasmos:viz/visualization@0.1.0.{dataset, delta}` — a real
+///   cross-package dependency wit-parser resolves via the sibling
+///   `wit/deps/wasmos-viz/` package. If a downstream toolchain
+///   rejects the cross-package `use`, the mitigation is to inline
+///   `viz-dataset` + `delta` here; the wire shape does not change.
+///
+/// [D-018]: ../../../docs/decisions.md#d-018
+interface dataset {
+    use wasmos:viz/visualization@0.1.0.{dataset as viz-dataset, delta};
+
+    /// One bind parameter for a `query`. Positional — the ordinal
+    /// in `query.parameters` matches the ordinal of the placeholder
+    /// in `query.sql` (`?` in DuckDB / SQLite / DBSP-SQL). Named
+    /// parameters are a Phase-3 concern.
+    variant parameter-value {
+        string-value(string),
+        number-value(f64),
+        boolean-value(bool),
+        /// Epoch-millis timestamp — matches the temporal-cell
+        /// convention `wasmos:viz/visualization#cell` documents.
+        temporal-value(u64),
+        null-value,
+    }
+
+    /// A query descriptor. Simple SQL for Phase-2 (SELECT-only —
+    /// mutation is out of scope; write-side authority lives with
+    /// D-015 / D-016).
+    ///
+    /// The record is named `query-spec` rather than `query`
+    /// because WIT shares one identifier namespace between types
+    /// and functions within an interface; the verbs `query` and
+    /// `subscribe` need the noun-shape to have a distinct name.
+    /// The JS + Rust wrappers surface this shape as `Query`
+    /// (dropping the `-spec` suffix) since their language-level
+    /// namespaces separate types from methods.
+    record query-spec {
+        sql: string,
+        /// Positional bind parameters. Empty for parameterless
+        /// queries.
+        parameters: list<parameter-value>,
+    }
+
+    /// Why a `query` or `subscribe` call failed. Distinct from a
+    /// `subscription` that legitimately yields no rows — an error
+    /// means the call never reached execution or the underlying
+    /// engine refused it.
+    variant dataset-error {
+        /// The SQL failed to parse. Callers surface the string to
+        /// the user; the shape is opaque so provider vocabulary
+        /// (line + column, tree-sitter node path) can vary.
+        parse-error(string),
+        /// The query parsed but the engine could not execute it —
+        /// unknown table, type mismatch on a bind parameter,
+        /// permission denied at the storage layer. The string
+        /// carries the engine's diagnostic.
+        execution-error(string),
+        /// The query used a feature this provider does not
+        /// implement. Callers that see this SHOULD fall back to a
+        /// simpler shape or route to a more capable provider.
+        unsupported(string),
+    }
+
+    /// One update yielded from a `subscription`. `initial` fires
+    /// exactly once, before any `delta-update`; `delta-update`
+    /// fires 0..N times thereafter.
+    variant subscription-update {
+        /// The full dataset at subscription time. Callers wiring
+        /// to `wasmos:viz/visualization#set-data` pass this
+        /// payload through unchanged.
+        initial(viz-dataset),
+        /// An incremental delta on top of the last seen dataset.
+        /// Callers wiring to
+        /// `wasmos:viz/visualization#apply-delta` pass this
+        /// payload through unchanged.
+        delta-update(delta),
+    }
+
+    /// A subscription handle. Owner drops it (or calls `close`) to
+    /// stop receiving updates.
+    ///
+    /// The intended usage pattern is:
+    ///
+    /// 1. `let sub = dataset.subscribe(q)?;`
+    /// 2. Loop: `match sub.next() { some(update) => ..., none => wait/back-off }`
+    /// 3. On teardown, drop `sub` (or call `sub.close()` early).
+    ///
+    /// A JS or Rust wrapper adapts this polling shape to a
+    /// callback / async-iterator / stream idiom without exposing
+    /// the loop.
+    resource subscription {
+        /// Return the next pending update, or `none` if no update
+        /// is available at this instant. Implementers SHOULD be
+        /// non-blocking; callers that want to sleep between polls
+        /// do so themselves (or use the JS wrapper's cadence
+        /// timer). The Phase-3 revision may replace this with a
+        /// `stream<subscription-update>` once wit-parser +
+        /// wit-js-bindgen fully support Component-Model streams
+        /// end-to-end.
+        next: func() -> option<subscription-update>;
+
+        /// Close the subscription early. Idempotent — calling
+        /// `close` on an already-closed subscription is a no-op.
+        /// Dropping the handle without calling `close` MUST have
+        /// the same effect on the underlying provider.
+        close: func();
+    }
+
+    /// One-shot query. Returns the full result set as a viz-shaped
+    /// dataset so the caller can hand it directly to
+    /// `wasmos:viz/visualization#set-data`.
+    query: func(q: query-spec) -> result<viz-dataset, dataset-error>;
+
+    /// Subscribe to a live query. Returns a `subscription` handle
+    /// the caller polls for updates. The first update is always
+    /// `subscription-update::initial(viz-dataset)`; subsequent
+    /// updates are `subscription-update::delta-update(delta)`.
+    /// Backend decides delta granularity + latency (see the module
+    /// doc's "Ambiguity resolution" note).
+    subscribe: func(q: query-spec) -> result<subscription, dataset-error>;
+}
+
+/// World for consumers of the dataset ABI (a host that DRIVES a
+/// visualization from a live source — `<vela-chart>`'s host, a
+/// notebook cell, a remote-view proxy). Imports the interface
+/// because the provider is host-provided.
+world dataset-consumer {
+    import dataset;
+}
+
+/// World for implementers of the dataset ABI (a DuckDB / DBSP /
+/// Zenoh provider). Exports the interface because this world IS
+/// the data source.
+world dataset-implementer {
+    export dataset;
+}

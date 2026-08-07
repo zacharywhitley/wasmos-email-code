@@ -1,0 +1,46 @@
+// The `package` declaration lives in `browser-ui.wit` — WIT requires
+// one package declaration per directory, and every .wit file in
+// `wit/` shares the `elena-wasm:worlds@0.1.0` package. This file
+// declares an additional world in that package (a sibling of
+// `browser-ui`, `browser-ui-continuity`, `auth`, and `viz`).
+
+/// D-018 Phase-2 world — a Vela host that consumes the portable
+/// `dataset` ABI so a live provider (DuckDB reference in
+/// `crates/wasmos-dataset-duckdb`, an eventual DBSP-native
+/// provider, a Zenoh subscription, a remote WasmOS instance) can
+/// drop in behind the same generated bindings.
+///
+/// Composes the single `wasmos:dataset@0.1.0/dataset` interface so
+/// JS bindings flow through the same wit-js-bindgen pipeline as
+/// `browser-ui`, `auth`, and `viz`. Orthogonal to those worlds — a
+/// guest component MAY consume this world alongside or
+/// independently.
+///
+/// The interface is `import`ed here because Phase-2's host-driven
+/// scenario is: the host owns the dataset provider and drives the
+/// renderer through the two interfaces (`dataset` for source,
+/// `visualization` for sink). The mirror world (`export dataset`)
+/// is declared inside `wit/deps/wasmos-dataset/dataset.wit` as
+/// `dataset-implementer` for a wasm-hosted provider to satisfy.
+///
+/// # Package layout
+///
+/// Interface lives under `wit/deps/wasmos-dataset/`
+/// (`wasmos:dataset@0.1.0`); this world file lives here in
+/// `elena-wasm:worlds@0.1.0` alongside the other worlds. Same
+/// split as `wasmos:ui` + `browser-ui`, `wasmos:auth` + `auth`,
+/// and `wasmos:viz` + `viz` — the interface package stays a
+/// reusable library.
+///
+/// # Consumer wiring
+///
+/// This world lands per [D-018 §"Follows-from"]'s Phase-2
+/// candidate ("`dataset` WIT interface + DuckDB reference"). The
+/// Phase-3 DBSP delta subscription and the visualization IR
+/// compose additively — a consumer that only binds to `dataset`
+/// stays portable across those additions without a WIT bump.
+///
+/// [D-018 §"Follows-from"]: ../docs/decisions.md#d-018
+world dataset {
+    import wasmos:dataset/dataset@0.1.0;
+}

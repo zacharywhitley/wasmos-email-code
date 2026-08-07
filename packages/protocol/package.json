@@ -42,6 +42,18 @@
     "./viz/client": {
       "types": "./dist/generated/viz.client.d.mts",
       "default": "./dist/generated/viz.client.mjs"
+    },
+    "./dataset": {
+      "types": "./dist/generated/dataset.d.mts",
+      "default": "./dist/generated/dataset.mjs"
+    },
+    "./dataset/implementer": {
+      "types": "./dist/generated/dataset.impl.d.mts",
+      "default": "./dist/generated/dataset.impl.mjs"
+    },
+    "./dataset/client": {
+      "types": "./dist/generated/dataset.client.d.mts",
+      "default": "./dist/generated/dataset.client.mjs"
     }
   },
   "files": ["dist", "src"],
