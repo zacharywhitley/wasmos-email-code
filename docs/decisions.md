@@ -1115,6 +1115,67 @@ Concretely, five properties bind implementation:
 
 ---
 
+## D-017 — Custom policy DSL that compiles to FortuneCookie grants
+
+**Status:** accepted, 2026-08-07
+**Affects:** [wasmos-policy crate](../crates/wasmos-policy/), [PLAN.md §14.4.D](../PLAN.md), [vela-fortunecookie-integration.md](./vela-fortunecookie-integration.md)
+**Depends on:** [D-015](#d-015), [D-016](#d-016)
+
+### Decision
+
+Vela ships a **custom, purpose-built declarative policy DSL** — parsed by a hand-rolled recursive-descent parser, compiled to `wasmos_auth::Authority` records (the FortuneCookie grant shape landed by [D-016](#d-016)), and evaluated by a small tree-walking runtime that implements `wasmos_auth::provider::RuntimeAuth`. A parsed+compiled policy IS a valid provider — consumers plug it in wherever `DevProvider` fits (the `require!` macro, session middleware, extractor-gated axum routes).
+
+The DSL is small (a 7-line grammar summary; see the [`wasmos-policy` crate README](../crates/wasmos-policy/README.md)), text-first, hand-editable, and version-controllable per policy file. Grammar highlights:
+
+- `policy "<name>" { ... }` — top-level scope; the name flows into `AuthorizationDecision::policy` as the audit identifier.
+- `allow <ns>.<op>(<var>)` / `deny <ns>.<op>(<var>)` — one rule per line.
+- `if <expr>` / `on <expr>` — predicate clauses; `on` is a stylistic alias for `if` (both AND when combined).
+- `<facet>.<field>` — access to `principal.*`, `resource.*`, `action.*`, `context.*` fields; the runtime substitutes from the `AuthorizationRequest`.
+- `==` / `!=` / `and` / `or` / `not` / parentheses; string / numeric / boolean literals; `#`-to-end-of-line comments; standard string escapes.
+- `*` in the action-namespace slot matches any namespace with the given operation; richer wildcards are Phase-2.
+
+Concretely, four properties bind implementation:
+
+1. **The compilation target is FortuneCookie-shape `Authority` records — not a bespoke policy tree.** Each `allow` rule becomes one `Authority` with the DSL's `<ns>` in `scope`, `<op>` in `operation`, `<var>` in `resource`, `issuer = "vela:policy-dsl"`, and the predicate as a caveat under `vela:policy`. `deny` rules layer on a `vela:policy-effect = deny` caveat. The runtime evaluator consumes the same `Authority` list a Phase-2 `@vela/authz-fortunecookie` provider will consume; the DSL handoff is stable at the grant boundary.
+2. **Predicates ride the wire as expression strings, not as pre-eliminated tables.** The compiler serializes each predicate to a compact prefix-form s-expression under the `vela:policy` caveat key. The runtime keeps the parsed AST for hot-path speed but the caveat string is the authoritative encoding — a downstream FortuneCookie verifier that receives the `Authority` can re-parse and re-evaluate without the compiler in scope. Complexity constraint: the caveat carries its own compact evaluator; static predicate elimination is out of scope.
+3. **Deny overrides allow.** The runtime scans all matching rules for a request. If any matching `deny`'s predicate is true, the decision is `Deny` (with the originating rule's revocation-id surfaced as the policy id). Only if no `deny` fires does a matching `allow` win. This is standard XACML-style precedence; makes the security-first case ("locked → nobody writes") readable at the top of the policy file.
+4. **Fail-closed default.** A request that matches no rule is denied with policy id `<name>#no-match`. Deliberately different from `DevProvider`'s permissive default: the policy provider is opt-in, so the author's declared rules ARE the surface area. `DevProvider` remains the permissive fallback for development.
+
+### Closed alternatives
+
+- **Cedar.** Rejected. Over-scoped to Vela's needs (Cedar's schema + entity model + templates carry weight Vela doesn't need for the role/capability/attribute predicates Phase-1 targets), brings its own execution model that would complicate the runtime, and — more importantly — doesn't compile cleanly to `Authority` records. Vela's authorization interface commits (D-016) already fix the grant shape; a policy language whose native output is a different shape adds a translation layer nobody wants to maintain.
+- **Rego (Open Policy Agent).** Rejected. Datalog-oriented — semantic mismatch with the capability-attenuation shape Vela wants. Large runtime for what Vela actually needs. Would require running Rego alongside the WIT-native `authorization-provider` interface, which negates D-016's provider-neutral commitment.
+- **Embedding policy directly in Rust source (or in `PolicyMap`).** Rejected. Loses hot-reload without a recompile, loses non-developer authoring (a security engineer can read/edit a `.policy` file; they can't hand-edit `HashMap` initializations), and loses the "policy file is version-controllable, diff-able, code-reviewable" property the declarative shape delivers. `PolicyMap` stays as the low-effort in-code shape for `DevProvider`; the DSL is the declarative surface for `PolicyProvider`.
+- **JSON / YAML / TOML policy schemas.** Rejected. All three encode the tree awkwardly (nested `and`/`or` becomes a mess of arrays-of-objects), invite quoting confusion for predicate strings, and are strictly worse than a bespoke text grammar for a language a human writes. The compiled `Authority` records ARE JSON-serializable via `serde` — the wire form is JSON; the AUTHORING form is not.
+- **A proc-macro / attribute-based Rust surface (`#[policy(...)]`).** Rejected. Would tie policy authoring to a Rust build, defeating the file-based / hot-reloadable / non-developer-authoring intent. The runtime is a Rust crate; the authoring surface is not.
+
+### Consequences
+
+- **The `wasmos-policy` crate ships.** Parser + compiler + runtime evaluator + `RuntimeAuth` impl + one worked example (`examples/authz_policy_server.rs`, port 8095). Test suite: 65 unit + integration tests covering happy paths, error paths with line + column verification, deny-override precedence, wildcard matching, missing-field semantics, and full end-to-end through the trait.
+- **Policy files are version-controllable.** A `.policy` file lives next to Rust source; policy changes are code-reviewable diffs.
+- **Downstream FortuneCookie provider (Phase-2 of D-016) consumes the same `Authority` records.** The `@vela/authz-fortunecookie` provider that lands with D-016 Phase-2 gets the DSL-emitted grants for free; the compiled caveats travel on the same authority records the FortuneCookie verifier will inspect.
+- **The `require!` macro surface is unchanged.** Handlers written against `DevProvider` swap to `PolicyProvider` by changing one `SharedAuth` line at wiring time; the macro call sites don't move.
+- **The compiled `Authority` list can be inspected + JSON-dumped for debugging.** `PolicyProvider::compiled()` exposes the underlying `Compiled { policy, authorities, predicates }` triple. Useful for a future ops UI that shows "which rules matched this request and why".
+
+### Consequences for what's already built
+
+- The `DevProvider` in `wasmos-auth` stays as the zero-config fallback. `wasmos-policy::PolicyProvider` is an alternative that consumers opt into when they want declarative policy. No API break — both implement `RuntimeAuth`, both accept the same `AuthorizationRequest`, both return the same `AuthorizationDecision`.
+- One small surface addition in `wasmos-auth`: `provider::derive_impl_public` — a public thin wrapper around the previously crate-private `derive_impl`, so downstream providers (`PolicyProvider`, future `@vela/authz-fortunecookie`) can honor the same delegation-constraint contract without duplicating the logic.
+- No changes to the WIT `authorization-provider` interface. The DSL is a Rust-side authoring convenience; the wire shape (`authority`, `authorization-request`, `authorization-decision`) is what D-016 already fixed.
+
+### Follows-from
+
+Phase-2 additions, deferred out of D-017:
+
+- **Per-policy versioning.** `[[policy]] version = "..."` metadata on the policy header so a runtime can reject a policy authored against a newer grammar than it supports.
+- **`import` of shared predicate libraries.** A predicate library lives in its own file; policies `import "predicates/roles.policylib"` and reference the imported predicates by name. Sharing predicates is the natural next scale-out.
+- **Richer wildcards.** Wildcards in the resource-variable slot (`document.read(*)`), in facet-key slots (`principal.*`), and in namespace-restriction contexts.
+- **Temporal caveats.** `until 2026-12-31T00:00:00Z` on a rule; `while context.working_hours == "true"` for time-of-day restrictions. Both encode as caveats the runtime evaluates at authorize-time.
+- **Language Server Protocol shim.** LSP server that publishes diagnostics from the parser + compiler, autocomplete for facet fields, go-to-definition for imported predicates, and hover-inspection of the compiled `Authority` for the rule under the cursor.
+- **Editor grammar files.** Tree-sitter grammar + textmate bundle for syntax highlighting in editors that don't run the LSP.
+
+---
+
 ## D-018 — D3 as WasmOS's visual encoding layer over live data
 
 **Status:** accepted, 2026-08-06

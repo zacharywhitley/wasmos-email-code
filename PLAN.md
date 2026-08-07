@@ -1364,14 +1364,76 @@ end-to-end:
   `exclude = [...]` back to `[]` on ff-merge to the main tree,
   where the peer wasm-continuity path is a real directory.
 
-**D. Declarative policy grammar — reserved D-017 slot.**
+**D. Declarative policy grammar — D-017 shipped 2026-08-07.**
 
-Direction confirmed 2026-08-06: **custom DSL that compiles to
-FortuneCookie grants** — not Cedar, not Rego. Purpose-built for Vela's
-role/capability/attribute mix; FortuneCookie grants are the compilation
-target. Parser + compiler + tooling land as their own decision (D-017)
-after the auth + FortuneCookie Phase-1 landings so the grammar has a
-real runtime to compile against.
+The purpose-built DSL landed as its own crate + landing PR. See
+[docs/decisions.md#d-017](./docs/decisions.md#d-017) for the full
+architectural commit; a short summary follows.
+
+Grammar (7-line summary; see [`crates/wasmos-policy/README.md`](./crates/wasmos-policy/README.md)):
+
+```
+policy    ::= 'policy' STRING '{' rule* '}'
+rule      ::= effect action_spec ('if' expr)? ('on' expr)?
+effect    ::= 'allow' | 'deny'
+action_spec ::= (IDENT | '*') '.' IDENT '(' IDENT ')'
+expr      ::= facet_access | comparison | 'and' | 'or' | 'not' | '(' expr ')'
+comparison ::= expr ('==' | '!=') expr
+facet_access ::= ('principal' | 'resource' | 'action' | 'context') '.' IDENT
+```
+
+Pieces:
+
+- `crates/wasmos-policy/` — hand-rolled recursive-descent parser
+  (`src/parser.rs`, ~741 LOC including lexer), AST (`src/ast.rs`,
+  ~149 LOC), AST → `wasmos_auth::Authority` compiler (`src/compile.rs`,
+  ~247 LOC with expression encoder), tree-walking runtime evaluator +
+  `RuntimeAuth` impl (`src/runtime.rs`, ~353 LOC). `PolicyProvider`
+  is a valid `RuntimeAuth` — consumers plug it in wherever
+  `DevProvider` fits.
+- Compiled `Authority` records carry the predicate as a `vela:policy`
+  caveat (prefix-form s-expression) plus a `vela:policy-effect =
+  deny` caveat on deny rules. Deny-overrides-allow precedence.
+  Fail-closed default (`<name>#no-match`) — deliberately different
+  from `DevProvider`'s permissive default.
+- Test count: 65 unit + integration tests (33 parser, 9 compiler,
+  23 runtime), plus 1 doctest — `cargo test -p wasmos-policy` green.
+- Example policy: `crates/wasmos-policy/examples/policy/document-editor.policy`.
+- Example server:
+  ```sh
+  cargo run --example authz-policy-server -p wasmos-policy
+  ```
+  Listens on `127.0.0.1:8095`. Loads the example policy, wires it as
+  the `SharedAuth`, and gates `POST /demo/document/{id}/read` +
+  `POST /demo/document/{id}/write` on the DSL. Uses `identity-local`
+  for auth so a browser signs in as `alice` (editor) or `bob`
+  (admin) and can exercise the allow / owner-match / deny-override
+  paths against three fixture documents (`doc-alice`, `doc-bob`,
+  `doc-locked`).
+
+One small surface addition in `wasmos-auth` supports this landing:
+`provider::derive_impl_public` — a public thin wrapper around the
+previously crate-private `derive_impl` so `PolicyProvider` (and the
+Phase-2 `@vela/authz-fortunecookie`) can honor the same
+delegation-constraint contract without duplicating logic. The WIT
+`authorization-provider` interface is unchanged.
+
+Worktree layout note (mirrors the SSO-worktree pattern from §14.4.B):
+this worktree scoped a temporary `[workspace] exclude = [...]` list
+covering `wasmos-vela-substrate` + its three consumer components, so
+the workspace root doesn't chase the `.claude/worktrees/wasm-continuity`
+symlink into an outer workspace context. The coordinator drops the
+exclude back to `[]` on ff-merge to main where the peer
+`wasm-continuity` path is a real directory.
+
+Deferred to Phase-2 (per D-017 follows-from):
+
+- Per-policy versioning: `[[policy]] version = "..."` metadata.
+- `import` of shared predicate libraries.
+- Richer wildcards (in resource / facet-key slots).
+- Temporal caveats: `until`, `while`.
+- Language Server Protocol shim for editor tooling; tree-sitter
+  grammar + textmate bundle for editors that don't run the LSP.
 
 ### 14.5 wit-js-bindgen push coordination
 
