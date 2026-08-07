@@ -375,6 +375,7 @@ test-browser: build-counter build-terminal build-datatable build-continuity-rest
     cd tests/browser && TEST_SPECS=auth-oidc pnpm test
     cd tests/browser && TEST_SPECS=auth-enterprise-sso pnpm test
     cd tests/browser && TEST_SPECS=reactive-counter pnpm test
+    cd tests/browser && TEST_SPECS=vela-chart pnpm test
 
 # Enforce D-007's "adapter packages document their fit tier" clause.
 # Any packages/<name>/ whose package.json describes it as an adapter

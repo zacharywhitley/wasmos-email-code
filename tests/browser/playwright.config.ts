@@ -206,6 +206,15 @@ const SPECS: Record<string, WebServerEntry[]> = {
     // with global-setup.ts NON_STANDARD_PORTS so a stale sibling can
     // never squat on strictPort:true.
     "reactive-counter": [server("reactive-counter", 5310)],
+    // vela-chart showcase (D-018 Phase-1). Vite-only — no wasm blob,
+    // no backend. The frontend on 5199 mounts @wasmos/visualization's
+    // reference <vela-chart> element over a hard-coded (category,
+    // value) dataset and exercises setData / applyDelta /
+    // setSelection / resize plus the outbound vela-chart-selection
+    // CustomEvent. Depends on packages/visualization having been
+    // built (its dist/vela-chart.js is what the example imports);
+    // `pnpm -r build` covers that.
+    "vela-chart": [server("vela-chart", 5199)],
 };
 
 // Comma-separated list of spec basenames (matches keys in SPECS).

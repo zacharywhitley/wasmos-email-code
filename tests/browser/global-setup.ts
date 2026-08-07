@@ -28,6 +28,8 @@ import { execSync } from "node:child_process";
 // Range covers every port hard-coded in webServer[] plus a small
 // buffer. Keep this in sync with playwright.config.ts webServer
 // entries and the corresponding examples/*/vite.config.mjs files.
+// The top of the range (5199) is the vela-chart example — no need
+// to widen when adding the D-018 spec; the sweep already covers it.
 const PORT_RANGE_START = 5178;
 const PORT_RANGE_END = 5199;
 // Examples whose Vite lives OUTSIDE the contiguous 5178–5199 block
