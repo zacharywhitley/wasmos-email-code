@@ -172,6 +172,19 @@ const SPECS: Record<string, WebServerEntry[]> = {
         ),
         server("auth-passkeys", 5302),
     ],
+    // auth-oidc showcase (PR 7 follow-up). Vite frontend on 5303
+    // proxies /identity/* + /demo/* to the axum backend on 8092.
+    // The auth-oidc-server binary co-hosts a tiny mock OpenID Provider
+    // on port 8192 in the same tokio process — when the SP is up the
+    // OP is up too, so Playwright only waits on 8092.
+    "auth-oidc": [
+        backend(
+            "identity-oidc",
+            "auth-oidc-server",
+            "http://127.0.0.1:8092/demo/whoami",
+        ),
+        server("auth-oidc", 5303),
+    ],
 };
 
 // Comma-separated list of spec basenames (matches keys in SPECS).
