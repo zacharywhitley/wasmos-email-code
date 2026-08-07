@@ -211,56 +211,36 @@ and compose with `browser-wasi` via `wac plug`.
 
 ### Building the remote server
 
-Server counterpart:
-[`wasmos-chronos-http-server`](../wasmos-chronos-http-server/) —
-axum-based, isolated-workspace, depends on this crate for the
-`wire` types (single source of truth) so both sides stay in
-lock-step. Backend is any `Arc<dyn ChronosStore>` (in-memory,
-SQLite, OpenRaft-backed).
+There's no HTTP server-side counterpart in this workspace yet.
+`wasmos-chronos-admin-client` is a wasmtime-side embedder that
+instantiates the `chronos-admin.wasm` component and drives its WIT
+export in-process — it does not expose an HTTP surface. A dedicated
+`chronos-http-server` crate that terminates HTTP with any Rust web
+framework (axum / warp / hyper) and dispatches into a native
+`ChronosProcedureProvider` is tracked as a follow-up. Until then, a
+downstream integrator writes their own HTTP handler that:
 
-```rust
-use std::sync::Arc;
-use wasmos_chronos::store::InMemoryStore;
-
-let store = Arc::new(InMemoryStore::new());
-let listener = tokio::net::TcpListener::bind("0.0.0.0:9871").await?;
-wasmos_chronos_http_server::serve(store, listener).await?;
-```
-
-See the [http-server crate's README](../wasmos-chronos-http-server/README.md)
-for full wiring options (custom `axum::Router::layer` middleware,
-routing composition, etc.).
-
-If you'd rather roll your own HTTP handler against a different
-framework (warp / hyper / cloudflare-worker), depend on this crate
-without the `wasi-http` feature to pull in only the wire types +
-`status_for_error`, and dispatch to your own `ChronosStore`.
+1. Accepts `POST /<procedure>` for the three procedures above.
+2. Deserialises the request body per the `wire::*Request` struct.
+3. Calls into a native `wasmos_chronos::procedures::ChronosProcedureProvider`
+   or an equivalent Rust surface backed by a real `ChronosStore`.
+4. Serialises the return value per the `wire::*Response` struct on
+   success, or emits `wire::status_for_error(&err)` + the JSON body
+   `serde_json::to_vec(&err)?` on failure.
 
 ## Browser smoke test
 
-Three layers of smoke coverage, each proving a strictly larger
-slice of the pipe:
+`tests/browser_delegate_roundtrip.rs` covers the delegation seam +
+error-propagation contract using the `InProcessBackend`. It does NOT
+exercise the real `wasi:http` path — that requires a browser-wasi
+runtime.
 
-1. **In-process seam** — `tests/browser_delegate_roundtrip.rs`
-   drives the delegation seam + error-propagation contract using
-   the `InProcessBackend`. No transport in the loop.
-2. **Wasmtime wasi-http end-to-end** —
-   [`tests/e2e-browser-delegate/`](../../tests/e2e-browser-delegate/)
-   builds this crate's `WasiHttpBackend` as a wasm-guest,
-   instantiates it under a real `wasi:http/outgoing-handler` host
-   (wasmtime + `wasmtime-wasi-http`), and points it at a live
-   `wasmos-chronos-http-server` on a random loopback port. Proves
-   the wire path lights up through a real WASI 0.2 host — since
-   both `wasmtime-wasi-http` and `browser:fetch` satisfy the same
-   WIT contract, a green run covers the `browser-wasi` path
-   modulo the backing transport.
-3. **Real browser QA (deferred)** — a headless-Chrome / Playwright
-   run against `browser-wasi` + a live `wasmos-chronos-http-server`
-   is a separate QA follow-up. The wasmtime harness above already
-   proves the wire round-trip is symmetric across the WIT
-   boundary; the real-browser run is about `browser:fetch`'s own
-   behaviour (CORS, private-mode quirks, service-worker
-   interception), not the delegate's wire contract.
+An end-to-end smoke against `browser-wasi` + a real HTTP server
+belongs in a browser test harness (Playwright / headless Chrome
+driving a `wac plug`-composed wasm-component). Tracked as a follow-up
+alongside the `chronos-http-server` server crate; the wire-format
+round-trip tests in `src/wire.rs` cover the fuzz-friendly boundaries
+in the meantime.
 
 ## Failure modes
 
