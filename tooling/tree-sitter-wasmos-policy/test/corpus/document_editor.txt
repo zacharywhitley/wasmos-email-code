@@ -1,0 +1,85 @@
+==================
+Full document-editor example (README golden)
+==================
+
+policy "document-editor" {
+    # Editors and admins can read documents.
+    allow document.read(id)
+        if principal.role == "editor" or principal.role == "admin"
+
+    # Admins can write any document; editors can only write their own.
+    allow document.write(id)
+        if principal.role == "admin"
+        or (principal.role == "editor" and resource.owner == principal.id)
+
+    # A locked document is write-locked for everyone - deny overrides
+    # the matching allow above.
+    deny document.write(id) if resource.locked == "true"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (comment)
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (binary_expression
+            left: (facet_access
+              facet: (facet)
+              field: (identifier))
+            right: (string (string_content)))
+          right: (binary_expression
+            left: (facet_access
+              facet: (facet)
+              field: (identifier))
+            right: (string (string_content))))))
+    (comment)
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (binary_expression
+            left: (facet_access
+              facet: (facet)
+              field: (identifier))
+            right: (string (string_content)))
+          right: (parenthesized_expression
+            (binary_expression
+              left: (binary_expression
+                left: (facet_access
+                  facet: (facet)
+                  field: (identifier))
+                right: (string (string_content)))
+              right: (binary_expression
+                left: (facet_access
+                  facet: (facet)
+                  field: (identifier))
+                right: (facet_access
+                  facet: (facet)
+                  field: (identifier))))))))
+    (comment)
+    (comment)
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (facet_access
+            facet: (facet)
+            field: (identifier))
+          right: (string (string_content)))))))

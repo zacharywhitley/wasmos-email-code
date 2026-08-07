@@ -1,0 +1,108 @@
+==================
+Boolean literals true and false
+==================
+
+policy "p" {
+    allow document.read(id) if resource.public == true
+    allow document.write(id) if resource.locked == false
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (facet_access
+            facet: (facet)
+            field: (identifier))
+          right: (boolean))))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (facet_access
+            facet: (facet)
+            field: (identifier))
+          right: (boolean))))))
+
+==================
+Integer and decimal numbers
+==================
+
+policy "p" {
+    allow document.read(id) if resource.count == 42
+    allow document.read(id) if resource.ratio == 3.14
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (facet_access
+            facet: (facet)
+            field: (identifier))
+          right: (number))))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (facet_access
+            facet: (facet)
+            field: (identifier))
+          right: (number))))))
+
+==================
+String escapes
+==================
+
+policy "p" {
+    allow document.read(id) if resource.label == "tab\there\nline"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (facet_access
+            facet: (facet)
+            field: (identifier))
+          right: (string
+            (string_content)
+            (string_escape)
+            (string_content)
+            (string_escape)
+            (string_content)))))))

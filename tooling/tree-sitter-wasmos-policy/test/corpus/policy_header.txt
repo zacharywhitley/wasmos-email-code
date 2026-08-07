@@ -1,0 +1,33 @@
+==================
+Empty policy body
+==================
+
+policy "empty" {
+}
+
+---
+
+(source_file
+  (policy
+    name: (string
+      (string_content))))
+
+==================
+Policy name with escapes
+==================
+
+policy "escaped \"name\" \\ done" {
+}
+
+---
+
+(source_file
+  (policy
+    name: (string
+      (string_content)
+      (string_escape)
+      (string_content)
+      (string_escape)
+      (string_content)
+      (string_escape)
+      (string_content))))

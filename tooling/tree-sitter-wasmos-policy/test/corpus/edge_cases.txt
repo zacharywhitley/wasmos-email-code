@@ -1,0 +1,108 @@
+==================
+Facet-to-facet comparison
+==================
+
+policy "p" {
+    allow document.write(id) if resource.owner == principal.id
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (facet_access
+            facet: (facet)
+            field: (identifier))
+          right: (facet_access
+            facet: (facet)
+            field: (identifier)))))))
+
+==================
+Double negation
+==================
+
+policy "p" {
+    allow document.read(id) if not not principal.role == "editor"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (unary_expression
+          operand: (unary_expression
+            operand: (binary_expression
+              left: (facet_access
+                facet: (facet)
+                field: (identifier))
+              right: (string (string_content)))))))))
+
+==================
+Wildcard with parenthesized clause
+==================
+
+policy "p" {
+    deny *.write(id) if (resource.locked == "true")
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (wildcard)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (parenthesized_expression
+          (binary_expression
+            left: (facet_access
+              facet: (facet)
+              field: (identifier))
+            right: (string (string_content))))))))
+
+==================
+Identifier with underscores and digits
+==================
+
+policy "p" {
+    allow web_app.read_v2(resource_id) if context.trace_id_v1 == "abc123"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (facet_access
+            facet: (facet)
+            field: (identifier))
+          right: (string (string_content)))))))

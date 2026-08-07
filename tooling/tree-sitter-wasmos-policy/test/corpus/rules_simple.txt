@@ -1,0 +1,93 @@
+==================
+Bare allow rule (no clauses)
+==================
+
+policy "p" {
+    allow document.read(id)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier)))))
+
+==================
+Bare deny rule
+==================
+
+policy "p" {
+    deny document.write(id)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier)))))
+
+==================
+Wildcard namespace
+==================
+
+policy "p" {
+    allow *.read(id)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (wildcard)
+        operation: (identifier)
+        resource: (identifier)))))
+
+==================
+Multiple rules
+==================
+
+policy "multi" {
+    allow document.read(id)
+    allow document.write(id)
+    deny document.delete(id)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier)))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier)))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier)))))
