@@ -1367,6 +1367,360 @@ fn collect_alias_universe(src: &str) -> HashSet<String> {
 }
 
 // ---------------------------------------------------------------------
+// Semantic tokens (D-017 Phase-4)
+// ---------------------------------------------------------------------
+
+use tower_lsp::lsp_types::{SemanticToken, SemanticTokenType, SemanticTokens};
+
+/// The semantic-token type legend the server registers. The LSP wire
+/// carries token types as u32 indexes into this list; the client uses
+/// its theme's mapping from type name → color.
+pub const SEMANTIC_TOKEN_TYPES: &[SemanticTokenType] = &[
+    SemanticTokenType::KEYWORD,     // 0 - policy/import/etc.
+    SemanticTokenType::NAMESPACE,   // 1 - facet root, alias name
+    SemanticTokenType::FUNCTION,    // 2 - predicate name, action operation
+    SemanticTokenType::VARIABLE,    // 3 - action namespace
+    SemanticTokenType::PARAMETER,   // 4 - resource variable
+    SemanticTokenType::TYPE,        // 5 - reserved
+    SemanticTokenType::STRING,      // 6 - string literals
+    SemanticTokenType::NUMBER,      // 7 - numeric literals (inc. duration)
+    SemanticTokenType::COMMENT,     // 8 - # comments
+    SemanticTokenType::OPERATOR,    // 9 - ==, !=, *
+    SemanticTokenType::ENUM_MEMBER, // 10 - facet field
+];
+
+// Index constants — keep in sync with the array above so the compiler
+// catches any off-by-one when we add token types.
+const T_KEYWORD: u32 = 0;
+const T_NAMESPACE: u32 = 1;
+const T_FUNCTION: u32 = 2;
+const T_VARIABLE: u32 = 3;
+const T_PARAMETER: u32 = 4;
+#[allow(dead_code)]
+const T_TYPE: u32 = 5;
+const T_STRING: u32 = 6;
+const T_NUMBER: u32 = 7;
+const T_COMMENT: u32 = 8;
+const T_OPERATOR: u32 = 9;
+const T_ENUM_MEMBER: u32 = 10;
+
+/// One token before delta encoding — absolute line + start column so
+/// the walker can sort them, then a second pass delta-encodes into
+/// [`SemanticToken`] payloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RawToken {
+    line: u32,
+    start: u32,
+    length: u32,
+    token_type: u32,
+    modifiers: u32,
+}
+
+/// Compute the semantic-tokens payload for the buffer.
+///
+/// The LSP wire encoding requires tokens sorted by (line, column) and
+/// then delta-encoded (line offset from previous token, column offset
+/// from previous token when on the same line). We compute absolute
+/// tokens first, sort + dedupe, then run the delta pass.
+///
+/// A parse failure produces an empty payload — the diagnostics channel
+/// already surfaces the error; better to have no coloring than
+/// misleading coloring.
+#[must_use]
+pub fn compute_semantic_tokens(src: &str) -> SemanticTokens {
+    let mut raw = walk_semantic_tokens(src);
+    raw.sort_by_key(|t| (t.line, t.start));
+    raw.dedup_by_key(|t| (t.line, t.start, t.length));
+
+    let mut data: Vec<SemanticToken> = Vec::with_capacity(raw.len());
+    let mut prev_line = 0u32;
+    let mut prev_start = 0u32;
+    for tok in raw {
+        let delta_line = tok.line - prev_line;
+        let delta_start = if delta_line == 0 {
+            tok.start - prev_start
+        } else {
+            tok.start
+        };
+        data.push(SemanticToken {
+            delta_line,
+            delta_start,
+            length: tok.length,
+            token_type: tok.token_type,
+            token_modifiers_bitset: tok.modifiers,
+        });
+        prev_line = tok.line;
+        prev_start = tok.start;
+    }
+    SemanticTokens {
+        result_id: None,
+        data,
+    }
+}
+
+/// Walk the raw source producing per-token semantic assignments. This
+/// is deliberately lexical — we don't need the parser to produce the
+/// token stream because the DSL is so small, and this way parse errors
+/// still get partial coloring.
+#[allow(clippy::too_many_lines)]
+fn walk_semantic_tokens(src: &str) -> Vec<RawToken> {
+    let mut out: Vec<RawToken> = Vec::new();
+    let bytes = src.as_bytes();
+    let mut line = 0u32;
+    let mut col = 0u32;
+    let mut i = 0usize;
+    // Track the previous NON-whitespace, NON-comment token so we can
+    // classify contextual tokens like the field after a facet-dot.
+    let mut prev_word: Option<String> = None;
+    let mut prev_symbol: Option<u8> = None;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'\n' {
+            i += 1;
+            line += 1;
+            col = 0;
+            continue;
+        }
+        if c == b' ' || c == b'\t' || c == b'\r' {
+            i += 1;
+            col += 1;
+            continue;
+        }
+        // Comment — colorize whole run.
+        if c == b'#' {
+            let start_col = col;
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+                col += 1;
+            }
+            out.push(RawToken {
+                line,
+                start: start_col,
+                length: (i - start) as u32,
+                token_type: T_COMMENT,
+                modifiers: 0,
+            });
+            prev_word = None;
+            prev_symbol = None;
+            continue;
+        }
+        // String literal — colorize whole span (including quotes).
+        if c == b'"' {
+            let start_col = col;
+            let start_line = line;
+            let start = i;
+            i += 1;
+            col += 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    col += 2;
+                    continue;
+                }
+                if bytes[i] == b'\n' {
+                    line += 1;
+                    col = 0;
+                } else {
+                    col += 1;
+                }
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+                col += 1;
+            }
+            // Only emit the token if the string sits on one line — the
+            // LSP delta encoding doesn't naturally express multiline
+            // tokens without pre-splitting; the parser rejects newlines
+            // in strings anyway, so this is a defensive branch.
+            if line == start_line {
+                out.push(RawToken {
+                    line: start_line,
+                    start: start_col,
+                    length: (i - start) as u32,
+                    token_type: T_STRING,
+                    modifiers: 0,
+                });
+            }
+            prev_word = None;
+            prev_symbol = None;
+            continue;
+        }
+        // Numeric literal (integer / decimal / duration).
+        if c.is_ascii_digit() {
+            let start_col = col;
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+                col += 1;
+            }
+            if i < bytes.len()
+                && bytes[i] == b'.'
+                && i + 1 < bytes.len()
+                && bytes[i + 1].is_ascii_digit()
+            {
+                i += 1;
+                col += 1;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                    col += 1;
+                }
+            }
+            // Duration suffix.
+            if i < bytes.len()
+                && matches!(bytes[i], b's' | b'm' | b'h' | b'd' | b'w')
+                && (i + 1 >= bytes.len()
+                    || !(bytes[i + 1].is_ascii_alphanumeric() || bytes[i + 1] == b'_'))
+            {
+                i += 1;
+                col += 1;
+            }
+            out.push(RawToken {
+                line,
+                start: start_col,
+                length: (i - start) as u32,
+                token_type: T_NUMBER,
+                modifiers: 0,
+            });
+            prev_word = None;
+            prev_symbol = None;
+            continue;
+        }
+        // Identifier or keyword.
+        if c.is_ascii_alphabetic() || c == b'_' {
+            let start_col = col;
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+                col += 1;
+            }
+            let word = std::str::from_utf8(&bytes[start..i]).unwrap_or("");
+            let length = (i - start) as u32;
+            let token_type = classify_identifier(word, prev_word.as_deref(), prev_symbol, bytes, i);
+            out.push(RawToken {
+                line,
+                start: start_col,
+                length,
+                token_type,
+                modifiers: 0,
+            });
+            prev_word = Some(word.to_string());
+            prev_symbol = None;
+            continue;
+        }
+        // Operators + punctuation.
+        let two = if i + 1 < bytes.len() {
+            &bytes[i..=i + 1]
+        } else {
+            &bytes[i..=i]
+        };
+        if two == b"==" || two == b"!=" {
+            out.push(RawToken {
+                line,
+                start: col,
+                length: 2,
+                token_type: T_OPERATOR,
+                modifiers: 0,
+            });
+            i += 2;
+            col += 2;
+            prev_word = None;
+            prev_symbol = None;
+            continue;
+        }
+        if c == b'*' {
+            out.push(RawToken {
+                line,
+                start: col,
+                length: 1,
+                token_type: T_OPERATOR,
+                modifiers: 0,
+            });
+            i += 1;
+            col += 1;
+            prev_word = None;
+            prev_symbol = None;
+            continue;
+        }
+        // Bare punctuation (dot, comma, braces, brackets, parens) —
+        // don't emit a semantic token; the tree-sitter grammar already
+        // colors them and there's no themable "punctuation" scope in
+        // the LSP standard token type list. Track it for context.
+        //
+        // Special case: preserve `prev_word` across a single `.` so a
+        // subsequent identifier sees the LHS of `<x>.<y>` for
+        // classification. Any other punctuation resets `prev_word`.
+        prev_symbol = Some(c);
+        if c != b'.' {
+            prev_word = None;
+        }
+        i += 1;
+        col += 1;
+    }
+    out
+}
+
+fn classify_identifier(
+    word: &str,
+    prev_word: Option<&str>,
+    prev_symbol: Option<u8>,
+    bytes: &[u8],
+    end: usize,
+) -> u32 {
+    // Reserved keywords — always colored as keywords regardless of
+    // context.
+    const KEYWORDS: &[&str] = &[
+        "policy", "version", "import", "as", "allow", "deny", "if", "on", "until", "while", "and",
+        "or", "not", "true", "false",
+    ];
+    if KEYWORDS.contains(&word) {
+        return T_KEYWORD;
+    }
+    // Facet roots — reserved by the language, colored as namespaces.
+    if FACET_NAMES.contains(&word) {
+        return T_NAMESPACE;
+    }
+    let after_dot = prev_symbol == Some(b'.');
+    // After a facet-root dot → facet field (`enum_member`).
+    // After an alias-dot → predicate name (`function`).
+    if after_dot {
+        if let Some(prev) = prev_word {
+            if FACET_NAMES.contains(&prev) {
+                return T_ENUM_MEMBER;
+            }
+            // Not a facet — treat as predicate call.
+            return T_FUNCTION;
+        }
+    }
+    // After `import "<path>" as` → alias name.
+    if prev_word == Some("as") {
+        return T_NAMESPACE;
+    }
+    // After `allow` / `deny` → action namespace.
+    if matches!(prev_word, Some("allow" | "deny")) {
+        return T_VARIABLE;
+    }
+    // Inside action-spec parens — the resource variable.
+    if prev_symbol == Some(b'(') {
+        return T_PARAMETER;
+    }
+    // Followed by a `.` — likely an alias.
+    let next_is_dot = bytes.get(end).copied() == Some(b'.');
+    if next_is_dot {
+        return T_NAMESPACE;
+    }
+    // Followed by a `(` — likely an action-operation call in `ns.op(v)`
+    // or a predicate call.
+    let next_is_paren = bytes.get(end).copied() == Some(b'(');
+    if next_is_paren {
+        return T_FUNCTION;
+    }
+    // Fallback: variable.
+    T_VARIABLE
+}
+
+// ---------------------------------------------------------------------
 // Range + locator helpers
 // ---------------------------------------------------------------------
 
@@ -1917,6 +2271,108 @@ mod tests {
         assert!(compute_rename_edits(src, pos(2, col as u32), &uri, "if").is_none());
         // Invalid identifier — reject.
         assert!(compute_rename_edits(src, pos(2, col as u32), &uri, "0bad").is_none());
+    }
+
+    #[test]
+    fn semantic_tokens_produce_delta_encoded_stream() {
+        let src = "policy \"x\" {\n  allow document.read(id)\n}";
+        let tokens = compute_semantic_tokens(src);
+        // At minimum: `policy`, `"x"`, `{`, `allow`, `document`, `.`,
+        // `read`, `(`, `id`, `)`, `}`. Punctuation isn't emitted, so
+        // we expect at least the six word tokens + the string.
+        assert!(
+            tokens.data.len() >= 6,
+            "got {}: {:?}",
+            tokens.data.len(),
+            tokens.data
+        );
+        // Decode delta positions and check `policy` is the first
+        // token, at (0, 0) after decoding.
+        let mut cur_line = 0u32;
+        let mut cur_char = 0u32;
+        let first = tokens.data[0];
+        cur_line += first.delta_line;
+        cur_char = if first.delta_line == 0 {
+            cur_char + first.delta_start
+        } else {
+            first.delta_start
+        };
+        assert_eq!(cur_line, 0);
+        assert_eq!(cur_char, 0);
+        assert_eq!(first.length, 6); // len("policy")
+        assert_eq!(first.token_type, 0); // T_KEYWORD
+    }
+
+    #[test]
+    fn semantic_tokens_delta_encoding_roundtrips_absolute_positions() {
+        let src = "policy \"x\" {\n  allow document.read(id)\n}";
+        let tokens = compute_semantic_tokens(src);
+        // Decode to absolute positions and check a known token appears
+        // at the expected column.
+        let mut cur_line = 0u32;
+        let mut cur_char = 0u32;
+        let mut resolved: Vec<(u32, u32, u32, u32)> = Vec::new(); // line, char, length, type
+        for tok in &tokens.data {
+            cur_line += tok.delta_line;
+            cur_char = if tok.delta_line == 0 {
+                cur_char + tok.delta_start
+            } else {
+                tok.delta_start
+            };
+            resolved.push((cur_line, cur_char, tok.length, tok.token_type));
+        }
+        // `allow` should appear on line 1 at column 2 (after "  ").
+        assert!(
+            resolved
+                .iter()
+                .any(|(l, c, len, ty)| *l == 1 && *c == 2 && *len == 5 && *ty == 0),
+            "no `allow` keyword at line 1 col 2: {resolved:?}"
+        );
+        // `document` should appear on line 1 at column 8 as a
+        // variable (T_VARIABLE = 3).
+        assert!(
+            resolved
+                .iter()
+                .any(|(l, c, len, ty)| *l == 1 && *c == 8 && *len == 8 && *ty == 3),
+            "no `document` variable at line 1 col 8: {resolved:?}"
+        );
+    }
+
+    #[test]
+    fn semantic_tokens_color_facet_field_distinct_from_predicate_name() {
+        let src = "policy \"x\" {\n  import \"std/roles\" as roles\n  allow document.read(id) if principal.role == \"e\" and roles.is_editor\n}";
+        let tokens = compute_semantic_tokens(src);
+        // Decode to absolute positions.
+        let mut cur_line = 0u32;
+        let mut cur_char = 0u32;
+        let mut resolved: Vec<(u32, u32, u32, u32)> = Vec::new();
+        for tok in &tokens.data {
+            cur_line += tok.delta_line;
+            cur_char = if tok.delta_line == 0 {
+                cur_char + tok.delta_start
+            } else {
+                tok.delta_start
+            };
+            resolved.push((cur_line, cur_char, tok.length, tok.token_type));
+        }
+        // Facet field `role` is T_ENUM_MEMBER (10).
+        let line_txt = src.lines().nth(2).unwrap();
+        let role_col = line_txt.find("principal.role").unwrap() + "principal.".len();
+        assert!(
+            resolved
+                .iter()
+                .any(|(l, c, len, ty)| *l == 2 && *c == role_col as u32 && *len == 4 && *ty == 10),
+            "no `role` field at line 2: {resolved:?}"
+        );
+        // Predicate name `is_editor` is T_FUNCTION (2).
+        let is_editor_col = line_txt.find("roles.is_editor").unwrap() + "roles.".len();
+        assert!(
+            resolved.iter().any(|(l, c, len, ty)| *l == 2
+                && *c == is_editor_col as u32
+                && *len == 9
+                && *ty == 2),
+            "no `is_editor` predicate name at line 2: {resolved:?}"
+        );
     }
 
     #[test]

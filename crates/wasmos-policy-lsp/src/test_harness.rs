@@ -24,9 +24,10 @@ use tower_lsp::lsp_types::{
     CompletionResponse, Diagnostic, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, DocumentFormattingParams, FormattingOptions, GotoDefinitionParams,
     GotoDefinitionResponse, Hover, HoverParams, MessageType, PartialResultParams, Position,
-    PrepareRenameResponse, Range, RenameParams, TextDocumentContentChangeEvent,
-    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, TextEdit, Url,
-    VersionedTextDocumentIdentifier, WorkDoneProgressParams, WorkspaceEdit,
+    PrepareRenameResponse, Range, RenameParams, SemanticTokens, SemanticTokensParams,
+    SemanticTokensResult, TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
+    TextDocumentPositionParams, TextEdit, Url, VersionedTextDocumentIdentifier,
+    WorkDoneProgressParams, WorkspaceEdit,
 };
 use tower_lsp::LanguageServer;
 
@@ -305,6 +306,24 @@ impl TestHarness {
             .formatting(params)
             .await
             .expect("formatting ok")
+    }
+
+    /// Simulate `textDocument/semanticTokens/full`.
+    pub async fn semantic_tokens(&self, uri: Url) -> Option<SemanticTokens> {
+        let params = SemanticTokensParams {
+            text_document: TextDocumentIdentifier { uri },
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        };
+        let resp = self
+            .backend
+            .semantic_tokens_full(params)
+            .await
+            .expect("semantic_tokens_full ok")?;
+        match resp {
+            SemanticTokensResult::Tokens(t) => Some(t),
+            SemanticTokensResult::Partial(_) => None,
+        }
     }
 
     /// Simulate `textDocument/definition`.

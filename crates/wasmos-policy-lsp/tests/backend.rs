@@ -720,6 +720,96 @@ async fn formatting_idempotent_over_two_passes() {
 }
 
 // ---------------------------------------------------------------------
+// D-017 Phase-4 LSP QoL — semantic tokens
+// ---------------------------------------------------------------------
+
+#[tokio::test]
+async fn semantic_tokens_full_returns_delta_encoded_stream() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/sem.policy").unwrap();
+    let src = "policy \"x\" {\n  allow document.read(id)\n}";
+    harness.open(uri.clone(), src).await;
+    let tokens = harness.semantic_tokens(uri).await.expect("tokens");
+    assert!(!tokens.data.is_empty(), "expected non-empty token stream");
+}
+
+#[tokio::test]
+async fn semantic_tokens_absolute_positions_reproducible() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/sem-abs.policy").unwrap();
+    let src = "policy \"abs\" {\n  allow document.read(id)\n}";
+    harness.open(uri.clone(), src).await;
+    let tokens = harness.semantic_tokens(uri).await.expect("tokens");
+    // Decode delta positions to absolutes.
+    let mut cur_line = 0u32;
+    let mut cur_char = 0u32;
+    let mut resolved: Vec<(u32, u32, u32)> = Vec::new(); // (line, char, len)
+    for tok in &tokens.data {
+        cur_line += tok.delta_line;
+        cur_char = if tok.delta_line == 0 {
+            cur_char + tok.delta_start
+        } else {
+            tok.delta_start
+        };
+        resolved.push((cur_line, cur_char, tok.length));
+    }
+    // The `policy` keyword sits at line 0 col 0, length 6.
+    assert_eq!(resolved[0], (0, 0, 6));
+    // At least one token should sit on line 1 col 2 (the `allow`).
+    assert!(resolved
+        .iter()
+        .any(|(l, c, len)| *l == 1 && *c == 2 && *len == 5));
+}
+
+#[tokio::test]
+async fn semantic_tokens_include_keyword_and_string_types() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/sem-mix.policy").unwrap();
+    let src = "policy \"mix\" {\n  allow document.read(id) if principal.role == \"editor\"\n}";
+    harness.open(uri.clone(), src).await;
+    let tokens = harness.semantic_tokens(uri).await.expect("tokens");
+    // Token types we advertise: 0=KEYWORD, 1=NAMESPACE, 6=STRING.
+    let types: std::collections::HashSet<u32> = tokens.data.iter().map(|t| t.token_type).collect();
+    assert!(types.contains(&0), "no keyword token: {types:?}");
+    assert!(types.contains(&1), "no namespace token: {types:?}");
+    assert!(types.contains(&6), "no string token: {types:?}");
+}
+
+#[tokio::test]
+async fn semantic_tokens_survive_parse_error() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/sem-err.policy").unwrap();
+    // Half a rule — parser will reject, but we still color what we
+    // can.
+    let src = "policy \"err\" {\n  allow document.read(id) if\n}";
+    harness.open(uri.clone(), src).await;
+    let tokens = harness.semantic_tokens(uri).await.expect("tokens");
+    // We should still see at least the `policy`, `"err"`, `allow`,
+    // `document`, `read`, `id`, `if` tokens.
+    assert!(
+        tokens.data.len() >= 5,
+        "got {}: {:?}",
+        tokens.data.len(),
+        tokens.data
+    );
+}
+
+#[tokio::test]
+async fn semantic_tokens_empty_document_returns_empty_stream() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/sem-empty.policy").unwrap();
+    harness.open(uri.clone(), "").await;
+    let tokens = harness.semantic_tokens(uri).await.expect("tokens");
+    assert!(tokens.data.is_empty());
+}
+
+#[tokio::test]
+async fn semantic_tokens_none_for_unknown_document() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/sem-none.policy").unwrap();
+    let tokens = harness.semantic_tokens(uri).await;
+    assert!(tokens.is_none());
+}
 
 #[tokio::test]
 async fn published_diagnostics_echo_document_version() {
