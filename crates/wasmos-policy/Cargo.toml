@@ -19,7 +19,19 @@ serde_json  = "1"
 wasmos-auth = { path = "../wasmos-auth" }
 
 [dev-dependencies]
+axum        = { version = "0.8", features = ["macros"] }
+axum-test   = "17"
 tokio       = { version = "1", features = ["full", "test-util", "macros"] }
+tower       = { version = "0.5", features = ["util"] }
+tower-http  = { version = "0.6", features = ["cors"] }
+tracing     = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+identity-local = { path = "../identity-local" }
+serde_json  = "1"
+
+[[example]]
+name = "authz-policy-server"
+path = "examples/authz_policy_server.rs"
 
 [lints.clippy]
 pedantic                = { level = "warn", priority = -1 }
