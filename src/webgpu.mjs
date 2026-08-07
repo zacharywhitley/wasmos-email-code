@@ -77,8 +77,14 @@ class GpuDevice {
   createRenderPipeline(desc) {
     if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
     try {
+      // v0.3: `layout` is now a variant. `auto` → the string
+      // WebGPU spec expects; `explicit(pl)` → the pipeline-layout
+      // wrapper's underlying GPUPipelineLayout.
+      const jsLayout = desc.layout.tag === 'auto'
+        ? 'auto'
+        : desc.layout.val._layout
       const jsDesc = {
-        layout: 'auto',
+        layout: jsLayout,
         vertex: {
           module: desc.vertex.module._module,
           entryPoint: desc.vertex.entryPoint,
@@ -140,10 +146,145 @@ class GpuDevice {
     this._device.queue.writeBuffer(buf._buffer, Number(bufferOffset), data)
   }
 
+  // ---- v0.3 additions --------------------------------------------------
+
+  createBindGroupLayout(desc) {
+    if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
+    try {
+      const entries = desc.entries.map(bindGroupLayoutEntryToJs)
+      const jsLayout = this._device.createBindGroupLayout({ entries })
+      return { tag: 'ok', val: new GpuBindGroupLayout(jsLayout) }
+    } catch (e) {
+      return { tag: 'err', val: gpuErrorFromException(e) }
+    }
+  }
+  createBindGroup(desc) {
+    if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
+    try {
+      const jsGroup = this._device.createBindGroup({
+        layout: desc.layout._layout,
+        entries: desc.entries.map(bindGroupEntryToJs),
+      })
+      return { tag: 'ok', val: new GpuBindGroup(jsGroup) }
+    } catch (e) {
+      return { tag: 'err', val: gpuErrorFromException(e) }
+    }
+  }
+  createPipelineLayout(layouts) {
+    if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
+    try {
+      const pl = this._device.createPipelineLayout({
+        bindGroupLayouts: layouts.map((l) => l._layout),
+      })
+      return { tag: 'ok', val: new GpuPipelineLayout(pl) }
+    } catch (e) {
+      return { tag: 'err', val: gpuErrorFromException(e) }
+    }
+  }
+
   [Symbol.dispose]() {
     this._device?.destroy?.()
     this._device = null
   }
+}
+
+// ---- v0.3 wrappers -------------------------------------------------------
+
+class GpuBindGroupLayout {
+  constructor(layout) { this._layout = layout }
+  [Symbol.dispose]() { this._layout = null }
+}
+
+class GpuBindGroup {
+  constructor(group) { this._group = group }
+  [Symbol.dispose]() { this._group = null }
+}
+
+class GpuPipelineLayout {
+  constructor(layout) { this._layout = layout }
+  [Symbol.dispose]() { this._layout = null }
+}
+
+// Preview stub — v0.3 declares `resource sampler {}` so bind-group
+// layouts can reference it; actual construction lands in v0.5.
+class GpuSampler {
+  constructor(sampler) { this._sampler = sampler }
+  [Symbol.dispose]() { this._sampler = null }
+}
+
+function bindGroupLayoutEntryToJs(e) {
+  const out = {
+    binding: e.binding,
+    // shader-stage flags → numeric bitmask matching GPUShaderStage.
+    visibility:
+      (e.visibility?.vertex ? 0x1 : 0) |
+      (e.visibility?.fragment ? 0x2 : 0) |
+      (e.visibility?.compute ? 0x4 : 0),
+  }
+  const t = e.ty
+  switch (t.tag) {
+    case 'buffer':
+      out.buffer = {
+        type: t.val.type,
+        hasDynamicOffset: t.val.hasDynamicOffset,
+      }
+      if (t.val.minBindingSize !== undefined) {
+        out.buffer.minBindingSize = Number(t.val.minBindingSize)
+      }
+      break
+    case 'sampler':
+      out.sampler = { type: t.val.type }
+      break
+    case 'texture':
+      out.texture = {
+        sampleType: t.val.sampleType,
+        viewDimension: viewDimensionToJs(t.val.viewDimension),
+        multisampled: t.val.multisampled,
+      }
+      break
+    case 'storage-texture':
+      out.storageTexture = {
+        access: t.val.access,
+        format: t.val.format,
+        viewDimension: viewDimensionToJs(t.val.viewDimension),
+      }
+      break
+  }
+  return out
+}
+
+function bindGroupEntryToJs(e) {
+  let resource
+  const r = e.resource
+  switch (r.tag) {
+    case 'buffer':
+      resource = {
+        buffer: r.val.buffer._buffer,
+        offset: Number(r.val.offset),
+      }
+      if (r.val.size !== undefined) resource.size = Number(r.val.size)
+      break
+    case 'sampler':
+      resource = r.val._sampler
+      break
+    case 'texture-view':
+      resource = r.val._view
+      break
+  }
+  return { binding: e.binding, resource }
+}
+
+// WIT `d1`/`d2`/`d2-array`/`cube`/`cube-array`/`d3` → WebGPU spec strings
+// `1d`/`2d`/`2d-array`/`cube`/`cube-array`/`3d`.
+function viewDimensionToJs(d) {
+  return {
+    'd1': '1d',
+    'd2': '2d',
+    'd2-array': '2d-array',
+    'cube': 'cube',
+    'cube-array': 'cube-array',
+    'd3': '3d',
+  }[d] ?? d
 }
 
 // ---- v0.2 buffer wrappers -------------------------------------------------
@@ -302,6 +443,12 @@ class GpuRenderPassEncoder {
   draw(vertexCount, instanceCount, firstVertex, firstInstance) {
     this._pass.draw(vertexCount, instanceCount, firstVertex, firstInstance)
   }
+  // v0.3 addition
+  setBindGroup(index, group, dynamicOffsets) {
+    // GPURenderPassEncoder.setBindGroup accepts (index, bindGroup, dynamicOffsets)
+    // where dynamicOffsets is Uint32Array | number[]; both are fine here.
+    this._pass.setBindGroup(index, group._group, dynamicOffsets)
+  }
   end() { this._pass.end() }
   [Symbol.dispose]() { this._pass = null }
 }
@@ -419,8 +566,8 @@ export function makeWebgpuImpls({ document, navigator }) {
   GpuDevice.prototype._document = document
 
   return {
-    'browser:webgpu/types@0.2.0': {},
-    'browser:webgpu/gpu@0.2.0': {
+    'browser:webgpu/types@0.3.0': {},
+    'browser:webgpu/gpu@0.3.0': {
       // Resource constructors — wit-js-bindgen tables these when the
       // guest imports the resource type. We never new them ourselves.
       Adapter: GpuAdapter,
@@ -436,6 +583,11 @@ export function makeWebgpuImpls({ document, navigator }) {
       // v0.2 additions
       Buffer: GpuBuffer,
       MappedRange: GpuMappedRange,
+      // v0.3 additions
+      BindGroupLayout: GpuBindGroupLayout,
+      BindGroup: GpuBindGroup,
+      PipelineLayout: GpuPipelineLayout,
+      Sampler: GpuSampler,
 
       // Interface-level functions.
       requestAdapter: async (options) => {

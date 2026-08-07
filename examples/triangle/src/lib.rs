@@ -13,8 +13,8 @@ mod bindings;
 
 use crate::bindings::browser::webgpu::gpu::{
     AdapterOptions, CanvasAlphaMode, CanvasConfiguration, CanvasContext, ColorAttachment,
-    ColorTargetState, Device, FragmentState, LoadOp, PrimitiveState, PrimitiveTopology,
-    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, StoreOp,
+    ColorTargetState, Device, FragmentState, LoadOp, PipelineLayoutOption, PrimitiveState,
+    PrimitiveTopology, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, StoreOp,
     VertexState, preferred_canvas_format, request_adapter,
 };
 use crate::bindings::browser::webgpu::types::Color;
@@ -81,6 +81,8 @@ impl Guest for Component {
             primitive: PrimitiveState {
                 topology: PrimitiveTopology::TriangleList,
             },
+            // v0.3: explicit layout not needed — shader has no bindings.
+            layout: PipelineLayoutOption::Auto,
         }) else {
             return false;
         };

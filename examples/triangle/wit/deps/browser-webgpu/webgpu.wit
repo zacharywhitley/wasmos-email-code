@@ -1,12 +1,12 @@
-package browser:webgpu@0.2.0;
+package browser:webgpu@0.3.0;
 
 /// The minimum WebGPU surface needed to render a WGSL-shaded triangle
-/// to a canvas (v0.1) plus **buffers** (v0.2) — enough to upload
-/// vertex/index/uniform data, staging via mapped ranges, GPU-side
-/// buffer↔buffer and buffer↔texture copies. Intentionally *not* a
-/// translation of the full spec — grows only as implementations hit
-/// real requirements, matching the growth discipline of `browser:fetch`
-/// and `browser:crypto`.
+/// to a canvas (v0.1), buffers to stage GPU data (v0.2), and
+/// **bind groups + explicit pipeline layouts** (v0.3) so shaders can
+/// see uniform buffers, storage buffers, textures, and samplers.
+/// Intentionally *not* a translation of the full spec — grows only as
+/// implementations hit real requirements, matching the growth
+/// discipline of `browser:fetch` and `browser:crypto`.
 ///
 /// What v0.1.0 covers (the "triangle path"):
 ///   `navigator.gpu.requestAdapter`, `adapter.requestDevice`,
@@ -27,11 +27,38 @@ package browser:webgpu@0.2.0;
 ///   `command-encoder.copy-buffer-to-texture` and inverse via
 ///   `record texel-copy-buffer-info` + `record texel-copy-texture-info`.
 ///
-/// Out of scope for v0.2.0 (each is its own follow-up interface or set):
-///   textures beyond the swapchain surface, samplers, bind-group layouts
-///   and bind groups, vertex-buffer layouts wired into pipelines,
-///   compute pipelines, depth/stencil, MSAA, timestamp queries, error
-///   scopes, feature/limit negotiation beyond adapter defaults, WGSL
+/// What v0.3.0 adds (the "bind groups + explicit layouts" layer —
+/// **breaking** against v0.2 because `render-pipeline-descriptor`
+/// grows a required `layout` field):
+///   `flags shader-stage` (vertex | fragment | compute);
+///   `enum buffer-binding-type`, `sampler-binding-type`,
+///   `texture-sample-type`, `texture-view-dimension`,
+///   `storage-texture-access`; `record buffer-binding-layout`,
+///   `sampler-binding-layout`, `texture-binding-layout`,
+///   `storage-texture-binding-layout`;
+///   `variant binding-type` (buffer/sampler/texture/storage-texture);
+///   `record bind-group-layout-entry` and `-descriptor`;
+///   `resource bind-group-layout`;
+///   `variant binding-resource` (buffer/sampler/texture-view);
+///   `record buffer-binding` (buffer + offset + size);
+///   `record bind-group-entry` and `bind-group-descriptor`;
+///   `resource bind-group`;
+///   `resource pipeline-layout`;
+///   `device.create-bind-group-layout` / `create-bind-group` /
+///   `create-pipeline-layout`;
+///   `render-pass-encoder.set-bind-group(index, group, dynamic-offsets)`;
+///   `render-pipeline-descriptor.layout: variant { auto, explicit(...) }`.
+///   `resource sampler` is DECLARED (empty stub) — `device.create-sampler`
+///   still lands in v0.5, so sampler *bindings* only work when composed
+///   against a v0.5+ host that supplies a sampler resource somehow. Buffer
+///   bindings work fully today.
+///
+/// Out of scope for v0.3.0 (each is its own follow-up interface or set):
+///   textures beyond the swapchain surface, `device.create-sampler` +
+///   the full `sampler-descriptor`, vertex-buffer layouts wired into
+///   pipelines, compute pipelines + `set-bind-group` on compute-pass
+///   encoders, depth/stencil, MSAA, timestamp queries, error scopes,
+///   feature/limit negotiation beyond adapter defaults, WGSL
 ///   reflection, render-bundle encoders. Adding any of these requires
 ///   a version bump *unless* the addition is purely additive to a
 ///   `variant` or new top-level fn.
@@ -237,6 +264,32 @@ interface gpu {
             buffer-offset: u64,
             data: list<u8>,
         );
+
+        // -- v0.3 additions: bind groups + explicit layouts -----------
+
+        /// `device.createBindGroupLayout({ entries })`. Describes which
+        /// binding slots a shader expects and what type each slot holds
+        /// (buffer / sampler / texture / storage-texture). Validation
+        /// runs at pipeline creation, not here — this call itself only
+        /// fails on out-of-memory / duplicate bindings.
+        create-bind-group-layout: func(
+            desc: bind-group-layout-descriptor,
+        ) -> result<bind-group-layout, gpu-error>;
+
+        /// `device.createBindGroup({ layout, entries })`. Populates the
+        /// slots declared by `layout` with concrete resources. Every
+        /// entry's `binding` must match a slot in the layout; missing
+        /// slots raise `validation`.
+        create-bind-group: func(
+            desc: bind-group-descriptor,
+        ) -> result<bind-group, gpu-error>;
+
+        /// `device.createPipelineLayout({ bindGroupLayouts })`. The
+        /// ordered list becomes the pipeline's group index space —
+        /// index 0 is `set-bind-group(0, ...)`, and so on.
+        create-pipeline-layout: func(
+            layouts: list<borrow<bind-group-layout>>,
+        ) -> result<pipeline-layout, gpu-error>;
     }
 
     // ---- Shader / pipeline --------------------------------------------
@@ -286,9 +339,25 @@ interface gpu {
         vertex: vertex-state,
         fragment: fragment-state,
         primitive: primitive-state,
+        /// v0.3 addition: `auto` matches v0.1/v0.2 behavior (implicit
+        /// layout derived from shader); `explicit(...)` binds a
+        /// `pipeline-layout` created via `create-pipeline-layout`.
+        /// This field is what makes v0.3 a **breaking** bump — every
+        /// v0.2 caller must add `layout: pipeline-layout-option::auto`.
+        layout: pipeline-layout-option,
+    }
+
+    /// Layout selector on `render-pipeline-descriptor`. Split into its
+    /// own variant so future arms (e.g. a `partial-explicit` for the
+    /// "auto with these entries overridden" pattern the spec is
+    /// considering) can land without a breaking change.
+    variant pipeline-layout-option {
+        auto,
+        explicit(borrow<pipeline-layout>),
     }
 
     resource render-pipeline {}
+    resource pipeline-layout {}
 
     // ---- Canvas + swapchain -------------------------------------------
 
@@ -546,6 +615,17 @@ interface gpu {
             first-instance: u32,
         );
 
+        /// v0.3 addition. `pass.setBindGroup(index, group, dynamic-offsets)`.
+        /// `index` selects the group slot in the pipeline's layout;
+        /// `dynamic-offsets` corresponds to the layout entries whose
+        /// `has-dynamic-offset` is true, in order. Pass empty when the
+        /// layout has no dynamic-offset entries.
+        set-bind-group: func(
+            index: u32,
+            group: borrow<bind-group>,
+            dynamic-offsets: list<u32>,
+        );
+
         /// `pass.end()`. Consumes the pass — after this call the
         /// resource must be dropped.
         %end: func();
@@ -578,6 +658,152 @@ interface gpu {
     }
 
     resource texture-view {}
+
+    // ---- v0.3: Bind groups, layouts, and shader stages ------------------
+
+    /// Which shader stages a binding is visible from. Multiple flags
+    /// may be OR'd (e.g. `{ vertex, fragment }` for a uniform buffer
+    /// read by both stages).
+    flags shader-stage {
+        vertex,
+        fragment,
+        compute,
+    }
+
+    /// Binding-slot description — what a shader's `@group(N) @binding(M)`
+    /// expects to hold. `binding` is the WGSL binding index within its
+    /// group; `visibility` names the stages that read it; `ty` picks
+    /// which of the four binding kinds this slot holds.
+    record bind-group-layout-entry {
+        binding: u32,
+        visibility: shader-stage,
+        ty: binding-type,
+    }
+
+    variant binding-type {
+        buffer(buffer-binding-layout),
+        sampler(sampler-binding-layout),
+        texture(texture-binding-layout),
+        storage-texture(storage-texture-binding-layout),
+    }
+
+    /// Buffer-slot description.
+    record buffer-binding-layout {
+        %type: buffer-binding-type,
+        /// If true, `set-bind-group`'s `dynamic-offsets` list carries
+        /// a u32 per such slot at draw time — lets one bind group
+        /// re-target different byte ranges of the same buffer.
+        has-dynamic-offset: bool,
+        /// Minimum accepted binding size (spec's optional field —
+        /// `none` = derived from shader). Used to reject
+        /// out-of-bounds accesses at bind time.
+        min-binding-size: option<u64>,
+    }
+
+    enum buffer-binding-type {
+        uniform,
+        storage,
+        read-only-storage,
+    }
+
+    /// Sampler-slot description. See file-level v0.3 note — full
+    /// `device.create-sampler` still ships in v0.5.
+    record sampler-binding-layout {
+        %type: sampler-binding-type,
+    }
+    enum sampler-binding-type {
+        filtering,
+        non-filtering,
+        comparison,
+    }
+
+    /// Texture-slot description.
+    record texture-binding-layout {
+        sample-type: texture-sample-type,
+        view-dimension: texture-view-dimension,
+        /// True when the bound view targets a multi-sampled texture.
+        /// Multi-sample creation still ships with textures in v0.5;
+        /// the flag is here so shader-facing layouts don't need a
+        /// version bump when MSAA lands.
+        multisampled: bool,
+    }
+    enum texture-sample-type {
+        float,
+        unfilterable-float,
+        depth,
+        sint,
+        uint,
+    }
+    enum texture-view-dimension {
+        d1,
+        d2,
+        d2-array,
+        cube,
+        cube-array,
+        d3,
+    }
+
+    /// Storage-texture slot description — R/W texture bound to a
+    /// compute or fragment stage that WGSL reads/writes as texels.
+    record storage-texture-binding-layout {
+        access: storage-texture-access,
+        format: texture-format,
+        view-dimension: texture-view-dimension,
+    }
+    enum storage-texture-access {
+        write-only,
+        read-only,
+        read-write,
+    }
+
+    record bind-group-layout-descriptor {
+        entries: list<bind-group-layout-entry>,
+    }
+
+    resource bind-group-layout {}
+
+    /// Concrete resource populating a slot on a bind group.
+    variant binding-resource {
+        buffer(buffer-binding),
+        sampler(borrow<sampler>),
+        texture-view(borrow<texture-view>),
+    }
+
+    /// Bind a range within a buffer to a slot. `offset` must be a
+    /// multiple of 256 for uniform slots, 256 for storage on most
+    /// platforms — the spec's minStorageBufferOffsetAlignment /
+    /// minUniformBufferOffsetAlignment control the exact numbers.
+    record buffer-binding {
+        buffer: borrow<buffer>,
+        offset: u64,
+        /// `none` = to end of buffer.
+        size: option<u64>,
+    }
+
+    record bind-group-entry {
+        binding: u32,
+        /// The concrete resource for this slot. Field is named
+        /// `%resource` because `resource` is a reserved WIT keyword;
+        /// wit-bindgen lowerCamels it to plain `resource` in host
+        /// languages.
+        %resource: binding-resource,
+    }
+
+    record bind-group-descriptor {
+        layout: borrow<bind-group-layout>,
+        entries: list<bind-group-entry>,
+    }
+
+    resource bind-group {}
+
+    /// **Preview stub.** `device.create-sampler` and the full
+    /// `sampler-descriptor` land in v0.5 (textures + samplers). This
+    /// resource declaration exists solely so the v0.3
+    /// `binding-resource::sampler(borrow<sampler>)` variant has a
+    /// type to reference. Guests importing v0.3 today can express
+    /// sampler-typed bind-group layouts but can't yet actually create
+    /// a sampler to populate them.
+    resource sampler {}
 }
 
 /// Guest-side default: the guest imports the full `gpu` interface and
