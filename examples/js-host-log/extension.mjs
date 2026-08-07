@@ -57,3 +57,16 @@ const CONSOLE_METHOD = Object.freeze({
     warning: "warn",
     error: "error",
 });
+
+// Interface-named namespace export for the D-019 Phase-3
+// portable-wasm build. `@bytecodealliance/componentize-js` inspects
+// the JS module for an object export whose name matches the
+// interface it must satisfy — the `wasmos:log/log-implementer`
+// world exports the `log` interface, so componentize-js looks for
+// an `export const log = { ... }` here. The trusted-realm +
+// worker paths keep working: `@wasmos/host-component`'s adapter
+// finds the top-level `write` first via `findMethod`, so this
+// namespace is additive rather than a replacement.
+export const log = {
+    write,
+};

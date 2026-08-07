@@ -1,0 +1,15 @@
+{
+  "name": "js-host-log-portable",
+  "world": "wasmos:log/log-implementer@0.1.0",
+  "entrypoint": "./extension.mjs",
+  "target": "browser-js",
+  "isolation": "portable-wasm",
+  "capabilities": {
+    "required": ["wasmos:log/log@0.1.0"]
+  },
+  "portable": {
+    "wit": "../../wit/deps/wasmos-log",
+    "output": "./dist/extension.component.wasm",
+    "browserFallback": "trusted-realm"
+  }
+}

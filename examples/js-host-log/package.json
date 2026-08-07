@@ -2,12 +2,15 @@
   "name": "@wasmos/example-js-host-log",
   "version": "0.1.0",
   "private": true,
-  "description": "D-019 Phase-1 worked example: a JS module implementing wasmos:log/log-implementer, a wasmos-extension.json manifest describing its shape, and a consumer that loads + registers + invokes it through @wasmos/host-component's HostComponentRegistry. No wasm compilation, no embedded JS runtime — a WIT-typed adapter around a plain ES module.",
+  "description": "D-019 Phase-1+2+3 worked example: a JS module implementing wasmos:log/log-implementer, three sibling wasmos-extension*.json manifests exercising trusted-realm / worker / portable-wasm isolation, and three consumers that load + register + invoke through @wasmos/host-component's HostComponentRegistry. The portable-wasm variant emits a .wasm sidecar via @bytecodealliance/componentize-js — install that package as a dev dependency in this directory to produce the sidecar (the runtime library does not depend on componentize-js and the browser fallback works without it).",
   "license": "(MIT OR Apache-2.0)",
   "type": "module",
   "scripts": {
     "run": "node consumer.mjs",
+    "run:worker": "node consumer-worker.mjs",
+    "run:portable": "node consumer-portable.mjs",
     "build": "echo 'no build step'",
+    "pack:portable": "node ../../packages/host-component/scripts/pack-portable.mjs wasmos-extension.portable.json",
     "test": "vitest run",
     "typecheck": "echo 'no typecheck (plain JS example)'",
     "lint": "echo 'no lint yet'"
