@@ -118,10 +118,87 @@ class GpuDevice {
     this._device.queue.submit(buffers.map((b) => b._buffer))
   }
 
+  // ---- v0.2 additions --------------------------------------------------
+
+  createBuffer(desc) {
+    if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
+    try {
+      const buf = this._device.createBuffer({
+        size: Number(desc.size), // WIT u64 arrives as bigint; WebGPU wants number
+        usage: buffer_usageFlagsToBits(desc.usage),
+        mappedAtCreation: desc.mappedAtCreation,
+      })
+      return { tag: 'ok', val: new GpuBuffer(buf) }
+    } catch (e) {
+      return { tag: 'err', val: gpuErrorFromException(e) }
+    }
+  }
+
+  queueWriteBuffer(buf, bufferOffset, data) {
+    // `data` is a JS Uint8Array on the wit-js-bindgen boundary; queue.writeBuffer
+    // accepts BufferSource so we can pass it straight through.
+    this._device.queue.writeBuffer(buf._buffer, Number(bufferOffset), data)
+  }
+
   [Symbol.dispose]() {
     this._device?.destroy?.()
     this._device = null
   }
+}
+
+// ---- v0.2 buffer wrappers -------------------------------------------------
+
+class GpuBuffer {
+  constructor(buf) { this._buffer = buf }
+  async mapAsync(mode, offset, size) {
+    try {
+      await this._buffer.mapAsync(mapModeFlagsToBits(mode), Number(offset), Number(size))
+      return { tag: 'ok', val: undefined }
+    } catch (e) {
+      return { tag: 'err', val: gpuErrorFromException(e) }
+    }
+  }
+  getMappedRange(offset, size) {
+    try {
+      const ab = this._buffer.getMappedRange(Number(offset), Number(size))
+      return { tag: 'ok', val: new GpuMappedRange(ab) }
+    } catch (e) {
+      return { tag: 'err', val: gpuErrorFromException(e) }
+    }
+  }
+  unmap() { this._buffer.unmap() }
+  destroy() { this._buffer.destroy() }
+  size() { return BigInt(this._buffer.size) }
+  usage() { return buffer_usageBitsToFlags(this._buffer.usage) }
+  [Symbol.dispose]() { this._buffer = null }
+}
+
+class GpuMappedRange {
+  constructor(arrayBuffer) {
+    this._ab = arrayBuffer
+    this._view = new Uint8Array(arrayBuffer)
+  }
+  byteSize() { return BigInt(this._view.byteLength) }
+  read(offset, size) {
+    const o = Number(offset)
+    const s = Number(size)
+    // Return a fresh copy — wit-js-bindgen will lower into guest memory.
+    return this._view.slice(o, o + s)
+  }
+  write(offset, data) {
+    try {
+      const o = Number(offset)
+      // `data` may be a Uint8Array from wit-js-bindgen; copy directly.
+      if (o + data.length > this._view.byteLength) {
+        return { tag: 'err', val: { tag: 'validation', val: `write overflows mapped range (offset=${o}, len=${data.length}, size=${this._view.byteLength})` } }
+      }
+      this._view.set(data, o)
+      return { tag: 'ok', val: undefined }
+    } catch (e) {
+      return { tag: 'err', val: gpuErrorFromException(e) }
+    }
+  }
+  [Symbol.dispose]() { this._ab = null; this._view = null }
 }
 
 class GpuShaderModule {
@@ -171,7 +248,52 @@ class GpuCommandEncoder {
   finish() {
     return new GpuCommandBuffer(this._encoder.finish())
   }
+
+  // ---- v0.2 additions --------------------------------------------------
+
+  copyBufferToBuffer(src, srcOffset, dst, dstOffset, size) {
+    this._encoder.copyBufferToBuffer(
+      src._buffer, Number(srcOffset),
+      dst._buffer, Number(dstOffset),
+      Number(size),
+    )
+  }
+  copyBufferToTexture(src, dst, copySize) {
+    this._encoder.copyBufferToTexture(
+      texelCopyBufferInfoToJs(src),
+      texelCopyTextureInfoToJs(dst),
+      extent3dToJs(copySize),
+    )
+  }
+  copyTextureToBuffer(src, dst, copySize) {
+    this._encoder.copyTextureToBuffer(
+      texelCopyTextureInfoToJs(src),
+      texelCopyBufferInfoToJs(dst),
+      extent3dToJs(copySize),
+    )
+  }
+
   [Symbol.dispose]() { this._encoder = null }
+}
+
+function texelCopyBufferInfoToJs(info) {
+  const out = { buffer: info.buffer._buffer, offset: Number(info.offset) }
+  if (info.bytesPerRow !== undefined) out.bytesPerRow = info.bytesPerRow
+  if (info.rowsPerImage !== undefined) out.rowsPerImage = info.rowsPerImage
+  return out
+}
+function texelCopyTextureInfoToJs(info) {
+  return {
+    texture: info.texture._texture,
+    mipLevel: info.mipLevel,
+    origin: { x: info.origin.x, y: info.origin.y, z: info.origin.z },
+    aspect: info.aspect === 'all' ? 'all'
+      : info.aspect === 'stencil-only' ? 'stencil-only'
+      : 'depth-only',
+  }
+}
+function extent3dToJs(e) {
+  return { width: e.width, height: e.height, depthOrArrayLayers: e.depthOrArrayLayers }
 }
 
 class GpuRenderPassEncoder {
@@ -210,6 +332,48 @@ class GpuTexture {
 class GpuTextureView {
   constructor(view) { this._view = view }
   [Symbol.dispose]() { this._view = null }
+}
+
+// ---------------------------------------------------------------------------
+// v0.2 flag ⇄ bits helpers
+// ---------------------------------------------------------------------------
+// wit-js-bindgen lowers WIT `flags` types as `{ name: bool, ... }` objects
+// (per its README). WebGPU takes numeric bitmasks. These helpers marshal
+// between the two shapes; the ordering matches the WIT `flags buffer-usage`
+// declaration.
+
+const BUFFER_USAGE_BITS = {
+  mapRead: 0x0001,
+  mapWrite: 0x0002,
+  copySrc: 0x0004,
+  copyDst: 0x0008,
+  index: 0x0010,
+  vertex: 0x0020,
+  uniform: 0x0040,
+  storage: 0x0080,
+  indirect: 0x0100,
+  queryResolve: 0x0200,
+}
+
+function buffer_usageFlagsToBits(flags) {
+  let bits = 0
+  for (const [name, bit] of Object.entries(BUFFER_USAGE_BITS)) {
+    if (flags?.[name]) bits |= bit
+  }
+  return bits
+}
+function buffer_usageBitsToFlags(bits) {
+  const out = {}
+  for (const [name, bit] of Object.entries(BUFFER_USAGE_BITS)) {
+    if ((bits & bit) !== 0) out[name] = true
+  }
+  return out
+}
+
+const MAP_MODE_BITS = { read: 0x0001, write: 0x0002 }
+function mapModeFlagsToBits(flags) {
+  return (flags?.read ? MAP_MODE_BITS.read : 0)
+       | (flags?.write ? MAP_MODE_BITS.write : 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -255,8 +419,8 @@ export function makeWebgpuImpls({ document, navigator }) {
   GpuDevice.prototype._document = document
 
   return {
-    'browser:webgpu/types@0.1.0': {},
-    'browser:webgpu/gpu@0.1.0': {
+    'browser:webgpu/types@0.2.0': {},
+    'browser:webgpu/gpu@0.2.0': {
       // Resource constructors — wit-js-bindgen tables these when the
       // guest imports the resource type. We never new them ourselves.
       Adapter: GpuAdapter,
@@ -269,6 +433,9 @@ export function makeWebgpuImpls({ document, navigator }) {
       CommandBuffer: GpuCommandBuffer,
       Texture: GpuTexture,
       TextureView: GpuTextureView,
+      // v0.2 additions
+      Buffer: GpuBuffer,
+      MappedRange: GpuMappedRange,
 
       // Interface-level functions.
       requestAdapter: async (options) => {

@@ -1,10 +1,15 @@
 # @tegmentum/browser-webgpu-js
 
-Reference JavaScript implementer for [`browser:webgpu@0.1.0`](https://github.com/tegmentum/browser-wit/blob/main/webgpu.wit). Binds the WIT surface to `navigator.gpu` with minimal glue — enough to render a WGSL-shaded triangle to a canvas from a WIT-typed wasm component.
+Reference JavaScript implementer for [`browser:webgpu@0.2.0`](https://github.com/tegmentum/browser-wit/blob/main/webgpu.wit). Binds the WIT surface to `navigator.gpu` with minimal glue — enough to render a WGSL-shaded triangle to a canvas and stage GPU data through buffers, from a WIT-typed wasm component.
 
 ## Status
 
-**v0.1.0** — matches `browser:webgpu@0.1.0` exactly. The triangle path is implemented (`request-adapter`, `request-device`, `create-shader-module`, `create-render-pipeline`, canvas configure + `get-current-texture`, command encoder + render pass, submit). Everything the WIT does not model (buffers, samplers, bind groups, compute, depth/stencil, MSAA) is likewise absent here and will be added in lockstep with WIT bumps.
+**v0.2.0** — matches `browser:webgpu@0.2.0`.
+
+- **v0.1 triangle path** (implemented since v0.1.0): `request-adapter`, `request-device`, `create-shader-module`, `create-render-pipeline`, canvas configure + `get-current-texture`, command encoder + render pass, submit.
+- **v0.2 buffers layer** (new): `device.create-buffer`, `device.queue-write-buffer`, `buffer.map-async` / `get-mapped-range` / `unmap` / `destroy` / `size` / `usage`, a `mapped-range` resource with `read` / `write` for staging, `command-encoder.copy-buffer-to-buffer` / `copy-buffer-to-texture` / `copy-texture-to-buffer` with the `texel-copy-buffer-info` and `texel-copy-texture-info` records.
+
+Everything the WIT does not model (samplers, bind groups, compute, depth/stencil, MSAA) is likewise absent here and will be added in lockstep with WIT bumps.
 
 ## Use
 
@@ -48,14 +53,15 @@ Strings are the JS error `message` verbatim — host-formatted, not part of the 
 
 ## What's next
 
-Growth beats spec-order — features land when a real workload needs them. The next likely additions (mirroring the WIT roadmap):
+Growth beats spec-order — features land when a real workload needs them. The upcoming milestones (mirroring the WIT roadmap):
 
-1. Buffers (`create-buffer`, `map-async`, `write-buffer`).
-2. Bind-group layouts + bind groups (unlocks `layout: 'explicit'`).
-3. Textures beyond the swapchain surface (`create-texture`, sampled formats).
-4. Depth/stencil attachment on render passes.
+1. **v0.3** Bind-group layouts + bind groups (unlocks `layout: 'explicit'`).
+2. **v0.4** Vertex-buffer layouts wired into pipelines (`set-vertex-buffer`, `vertex-attribute`).
+3. **v0.5** Textures beyond the swapchain surface (`create-texture`, sampled formats, samplers).
+4. **v0.6** Depth/stencil attachment on render passes + blend/cull/front-face state.
+5. **v0.7** Compute pipelines + render bundles.
 
-See `browser-wit/webgpu.wit`'s doc header for the versioning story.
+See `browser-wit/docs/vtk-webgpu-delta.md` for the full 6-milestone roadmap grounded in VTK's `Rendering/WebGPU` usage.
 
 ## License
 
