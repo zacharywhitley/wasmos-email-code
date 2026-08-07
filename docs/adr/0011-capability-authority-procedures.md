@@ -305,50 +305,21 @@ Negative / open:
   capability-id, constraints: list<constraint>)` — the
   parse-per-call step becomes a decode step handled centrally
   by the SQL service.
-- **TTL sweep is auto-registered.** The active sweep landed as a
-  Chronos-scheduled job (ADR-0015) instead of the originally
-  planned `wasmos:host/timers` tick — every fresh boot registers
-  `wasmos.capabilities/auto-sweep-expired`, a `Standard`-dialect
-  cron job `0 * * * *` (hourly, UTC) whose service target is
-  `wasmos.capabilities.sweep-expired()`. Idempotent across boots:
-  the `(namespace, name)` uniqueness constraint on `JobSpec`
-  turns re-boot on a persistent Chronos store into an `Ok(None)`
-  no-op. See `src/capability_sweep_job.rs` for the helper and
-  `src/bootstrap.rs` for the boot-time registration. Non-fatal
-  on registration failure: `check`'s in-band `expires_at` filter
-  still keeps grants correct, so a missing sweep only grows the
-  store — logged as `system.capability_authority.sweep_job_failed`
-  for operator visibility. **Sweep audit shape:** the sweep emits
-  one `wasmos.capabilities.grant.sweep`/`sweep-expired` event per
-  pass (not the originally planned `audit.capability_expired`
-  per-grant event), carrying `swept-count` + `now-ns` fields.
-  Rationale (in `authority.rs::sweep_expired`): a sweep runs on
-  a schedule with potentially thousands of expired rows to action
-  per invocation; per-grant emission would swamp the secure-log
-  with rows an operator cannot practically browse, and individual
-  grant lifecycle is already covered by the `grant.create` event
-  the grant carries + its `expires_at` field. The sweep is the
-  mechanical extension of check-time expiry, not a fresh policy
-  decision — one aggregated event per pass matches the
-  operator-review model. `Failure` outcomes on the same event
-  kind carry `error` + partial `swept-count` fields for triage.
+- **TTL sweep is deferred.** `expires_at` is honoured on `check`
+  but no active sweep drops expired rows. A `wasmos:host/timers`
+  tick to prune + emit `audit.capability_expired` is an S8
+  follow-up. Grants with short TTLs will pile up soft-alive rows
+  in the meantime; check-time filtering keeps them harmless but
+  the store grows.
 - **Cross-node consistency is single-node.** The SQLite store is
-  authoritative for one runtime. Cross-node replication is
-  addressed by ADR-0022 (Raft-gated `RaftGrantStore` sibling to
-  `SqliteGrantStore`; single-node deployments unchanged).
-  This ADR's `SqliteGrantStore` remains the default; multi-node
-  deployments select `capability_authority.storage = "openraft"`
-  at boot.
-- **Recovery-mode grant scope.** Inspect-only in the baseline
-  landing. Extended by ADR-0023, which scopes a
-  `CapabilityAuthority::recover_grant` host-side primitive with
-  four load-bearing gates (Failed-state gate, deployment-
-  configured capability whitelist, operator-principal peer
-  attestation, paired audit envelope). Default posture matches
-  this ADR's shipped behavior (recovery.grant disabled unless a
-  deployment explicitly opts in via
-  `capability_authority.recovery.grant_scope` +
-  `.operator_principals`).
+  authoritative for one runtime. A girder-clustered deployment
+  needs a girder-continuity provider extension to replicate grants
+  across nodes; that is a separate ADR when the requirement
+  surfaces.
+- **Recovery-mode grant scope is inspect-only.** An operator in
+  recovery cannot re-seed a broken genesis from within the running
+  system — they have to fix the config and re-boot. A future
+  `wasmos.capability-authority.recover.grant` cap could allow
 
 ## Rollout
 
