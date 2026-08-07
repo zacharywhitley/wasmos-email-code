@@ -1514,14 +1514,55 @@ autoclose.
   table in `tooling/vscode-wasmos-policy/README.md` updated
   accordingly.
 
-Still deferred (Phase-3):
+**PR checkpoint 2026-08-07: D-017 Phase-3 LSP shim shipped.**
 
-- Language Server Protocol shim for editor tooling — parser + compiler
-  diagnostics, autocomplete for facet fields, hover-inspection of the
-  compiled `Authority` under the cursor.
+`crates/wasmos-policy-lsp/` — a `tower-lsp` stdio LSP server that
+reuses the `wasmos-policy` parser + compiler as a library. Delivers
+the four features D-017 Follows-from prescribed:
+
+1. **Diagnostics.** Parser + compiler errors surface as
+   `Error`-severity diagnostics with the offending line + column
+   highlighted. Unused imports and orphan `deny` rules ride the same
+   channel as `Warning`s. Republished on every `didOpen` /
+   `didChange`.
+2. **Autocomplete.** Statement-position keyword completion (`allow`,
+   `deny`, `import`), condition-position keyword completion (`and`,
+   `or`, `not`, `if`, `on`, `until`, `while`) plus facet-root and
+   facet-field completion after `principal.` / `resource.` /
+   `action.` / `context.`, plus predicate-name completion after an
+   imported alias like `roles.`.
+3. **Hover.** Hovering inside a rule renders the compiled
+   `wasmos_auth::Authority` for that rule as a fenced JSON code
+   block — the same shape the runtime evaluator consumes.
+4. **Go-to-definition.** Jumping from an `<alias>.<name>` reference
+   resolves to the peer `.policy` file's `policy "…"` header when
+   the import resolves to a sibling on disk, or to the current
+   file's `import` line otherwise.
+
+Test count: 40 tests (19 unit + 21 integration) all green under
+`cargo test -p wasmos-policy-lsp`. The tests exercise the analyses
+through an in-process `TestHarness` that drives the backend without
+real stdio — hermetic, deterministic.
+
+Binary: `wasmos-policy-lsp --stdio` (installed with `cargo install
+--path crates/wasmos-policy-lsp`). Logging via
+`WASMOS_POLICY_LSP_LOG=<level>` to stderr.
+
+Editor integration: [`tooling/vscode-wasmos-policy/`](./tooling/vscode-wasmos-policy/)
+gained a `vscode-languageclient` shim that spawns the binary per an
+`activationEvents: onLanguage:wasmos-policy` trigger. Neovim / Zed /
+Helix / Emacs plug in via the generic LSP snippets documented in
+[`crates/wasmos-policy-lsp/README.md`](./crates/wasmos-policy-lsp/README.md#editor-integrations).
+
+Still deferred (Phase-4):
+
 - Facet-key wildcards in comparisons (`principal.claim["*"]`).
 - Predicate references with arguments (`roles.is_owner_of(resource)`).
 - Version-range matching semantics for the `version` header.
+- LSP code actions (auto-import an alias when the author references
+  an undeclared library).
+- LSP refactorings (rename an alias across a file).
+- LSP format-on-save + semantic tokens.
 
 ### 14.5 wit-js-bindgen push coordination
 
