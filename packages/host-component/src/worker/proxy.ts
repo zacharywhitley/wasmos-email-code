@@ -13,10 +13,14 @@
 import type { HostAdapter } from "../adapter.js";
 import {
   ERROR_KIND,
+  ERROR_PARENT_KIND,
   INVOKE_KIND,
   isWorkerResponse,
+  isWorkerReverseRequest,
   OK_KIND,
+  OK_PARENT_KIND,
   type WorkerRequest,
+  type WorkerReverseResponse,
 } from "./envelope.js";
 
 /**
@@ -78,6 +82,19 @@ export interface CreateWorkerProxyOptions {
   readonly world: string;
   readonly interfaceId?: string;
   readonly idGenerator?: () => string;
+  /**
+   * D-019 cross-worker capability granting (shipped 2026-08-07).
+   * Map of `interface-id → HostAdapter` the parent grants to the
+   * worker. When the worker's dispatcher invokes a granted
+   * capability, it posts a `WorkerReverseRequest` here; the proxy
+   * routes to the adapter registered at `capabilities.get(request.
+   * interface)` and posts back a correlated `WorkerReverseResponse`.
+   *
+   * Absent / empty means the worker gets no capability surface.
+   * The Phase-2 harness path continues to work without this option
+   * (backwards-compatible default).
+   */
+  readonly capabilities?: ReadonlyMap<string, HostAdapter>;
 }
 
 /**
@@ -121,10 +138,19 @@ export function createWorkerProxy(
   const nextId = options.idGenerator ?? defaultIdGenerator();
 
   const pending = new Map<string, Pending>();
+  const capabilities = options.capabilities;
   let disposed = false;
 
   const listener = (event: MessageEvent): void => {
     const data = event.data;
+    // Reverse-invoke request FIRST — a granted capability call
+    // arriving from the worker. The kinds are disjoint from
+    // `WorkerResponse`, so a reply frame will not match this
+    // branch, and vice versa.
+    if (isWorkerReverseRequest(data)) {
+      handleReverseInvoke(data.id, data.interface, data.method, data.args);
+      return;
+    }
     if (!isWorkerResponse(data)) return;
     const entry = pending.get(data.id);
     if (entry === undefined) {
@@ -147,6 +173,79 @@ export function createWorkerProxy(
     }
   };
   worker.addEventListener("message", listener);
+
+  const handleReverseInvoke = (
+    id: string,
+    interfaceId: string,
+    method: string,
+    args: readonly unknown[],
+  ): void => {
+    const adapter = capabilities?.get(interfaceId);
+    if (adapter === undefined) {
+      // The worker asked to invoke a capability we never granted.
+      // Reply with a targeted error so the extension can surface
+      // the misconfiguration (probably a manifest / grant mismatch)
+      // rather than hanging on the timeout.
+      const reply: WorkerReverseResponse = {
+        id,
+        kind: ERROR_PARENT_KIND,
+        message: `no capability granted for interface ${interfaceId}`,
+        name: "WorkerAdapterError",
+      };
+      postSafely(reply);
+      return;
+    }
+    // Dispatch the capability call through the granted adapter.
+    // Sync throws + async rejections funnel through the same reply
+    // path, mirroring the parent-invokes-worker dispatcher's
+    // discipline. The reply is posted regardless of the adapter's
+    // return type — void-returning adapters produce `value:
+    // undefined` frames.
+    Promise.resolve()
+      .then(() => adapter.invoke(method, args))
+      .then(
+        (value): void => {
+          const reply: WorkerReverseResponse = {
+            id,
+            kind: OK_PARENT_KIND,
+            value,
+          };
+          postSafely(reply);
+        },
+        (err: unknown): void => {
+          const message =
+            err instanceof Error
+              ? err.message
+              : typeof err === "string"
+                ? err
+                : `unknown error: ${String(err)}`;
+          const name = err instanceof Error ? err.name : "Error";
+          const reply: WorkerReverseResponse = {
+            id,
+            kind: ERROR_PARENT_KIND,
+            message,
+            name,
+          };
+          postSafely(reply);
+        },
+      );
+  };
+
+  // Robust postMessage — a structured-clone failure or a
+  // terminated worker throws synchronously; the reverse-invoke
+  // reply path swallows the throw so a mis-serializable capability
+  // return value does not tear the proxy down entirely. The
+  // extension side will time out on the missing reply, which is a
+  // more locally-observable failure than a broken proxy listener.
+  const postSafely = (reply: WorkerReverseResponse): void => {
+    if (disposed) return;
+    try {
+      worker.postMessage(reply);
+    } catch {
+      // Best-effort — the failure will surface on the worker side
+      // as a reverse-invoke timeout.
+    }
+  };
 
   const invoke = (method: string, args: readonly unknown[]): unknown => {
     if (disposed) {

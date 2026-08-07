@@ -124,8 +124,54 @@ const LOG_IMPLEMENTER_DESCRIPTOR: WorldDescriptor = {
   ],
 };
 
+/**
+ * D-019 cross-worker capability-granting worked-example descriptor
+ * (shipped 2026-08-07). The world EXPORTS the same `log` interface
+ * as `log-implementer` — arity + validators identical — but also
+ * IMPORTS `audit-sink`, exercised via the worker dispatcher's
+ * granted-capability context. The descriptor's shape only reflects
+ * what the EXTENSION exports (the parent invokes via `write`); the
+ * `audit-sink` side lives on the grants map the loader forwards to
+ * the worker as a `WorkerCapabilityDescriptor`.
+ */
+const LOG_WITH_AUDIT_DESCRIPTOR: WorldDescriptor = {
+  world: "wasmos:log/log-with-audit@0.1.0",
+  interfaceId: "wasmos:log/log@0.1.0",
+  functions: [
+    {
+      name: "write",
+      arity: 2,
+      validators: [LEVEL_VALIDATOR, STRING_VALIDATOR],
+    },
+  ],
+};
+
+/**
+ * D-019 cross-worker capability-granting worked-example descriptor
+ * for the AUDIT SINK the parent grants the worker (shipped
+ * 2026-08-07). Registered so a caller building a parent-side
+ * `HostAdapter` via `createHostAdapter(sinkModule, "wasmos:log/
+ * audit-sink@0.1.0")` gets the same arity + string-validation
+ * discipline the log world enjoys. The `sink` method is a
+ * fire-and-forget string writer per the WIT interface's
+ * fire-and-forget contract.
+ */
+const AUDIT_SINK_DESCRIPTOR: WorldDescriptor = {
+  world: "wasmos:log/audit-sink@0.1.0",
+  interfaceId: "wasmos:log/audit-sink@0.1.0",
+  functions: [
+    {
+      name: "sink",
+      arity: 1,
+      validators: [STRING_VALIDATOR],
+    },
+  ],
+};
+
 const WORLD_DESCRIPTORS = new Map<string, WorldDescriptor>([
   [LOG_IMPLEMENTER_DESCRIPTOR.world, LOG_IMPLEMENTER_DESCRIPTOR],
+  [LOG_WITH_AUDIT_DESCRIPTOR.world, LOG_WITH_AUDIT_DESCRIPTOR],
+  [AUDIT_SINK_DESCRIPTOR.world, AUDIT_SINK_DESCRIPTOR],
 ]);
 
 /**

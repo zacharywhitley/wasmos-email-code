@@ -10,6 +10,7 @@ import {
   BOOTSTRAP_KIND,
   isWorkerHandshake,
   type WorkerBootstrap,
+  type WorkerCapabilityDescriptor,
 } from "./worker/envelope.js";
 import type {
   ComponentImplementation,
@@ -193,6 +194,27 @@ export interface LoadHostComponentOptions {
    * error) surfaces as a bounded failure rather than a hang.
    */
   readonly bootstrapTimeoutMs?: number;
+  /**
+   * D-019 cross-worker capability grants (shipped 2026-08-07). Map
+   * of `interface-id → HostAdapter` — the parent-side
+   * implementations of the capabilities the worker-hosted
+   * extension will call back through. At bootstrap time the loader
+   * forwards each interface + its method-name list as a
+   * `WorkerCapabilityDescriptor` to the worker; the worker's
+   * dispatcher exposes a proxy per interface; every reverse-invoke
+   * routes to `grants.get(descriptor.interface).invoke(method,
+   * args)` on the parent side.
+   *
+   * The worker path uses this option; the trusted-realm and
+   * portable-wasm (browser-fallback) paths ignore it — capabilities
+   * in trusted-realm are ambient (the extension shares the parent's
+   * realm and reaches the same objects the parent could), so a
+   * distinct grant channel is unnecessary. A caller that wants a
+   * consistent grant surface across isolation modes provides the
+   * same adapters via BOTH `grants` here AND its own module-level
+   * seam for the trusted-realm case.
+   */
+  readonly grants?: ReadonlyMap<string, HostAdapter>;
 }
 
 /**
@@ -351,15 +373,33 @@ async function loadWorkerHostComponent(
     manifest.entrypoint,
     entrypointBase,
   );
+  // Build the capability descriptor list from the grants. Each
+  // adapter's `methods` object gives the worker-side proxy the
+  // method-name surface it needs to construct forwarders; the
+  // parent keeps the actual implementations (the adapters
+  // themselves) for reverse-invoke dispatch.
+  const capabilityDescriptors: WorkerCapabilityDescriptor[] = [];
+  if (options.grants !== undefined) {
+    for (const [interfaceId, adapter] of options.grants) {
+      capabilityDescriptors.push({
+        interface: interfaceId,
+        methods: Object.freeze([...Object.keys(adapter.methods)]),
+      });
+    }
+  }
   const bootstrapMessage: WorkerBootstrap = {
     kind: BOOTSTRAP_KIND,
     entrypoint: entrypointSpecifier,
     world: manifest.world,
+    ...(capabilityDescriptors.length > 0
+      ? { capabilities: Object.freeze(capabilityDescriptors) }
+      : {}),
   };
 
   const proxy: WorkerProxy = createWorkerProxy({
     worker,
     world: manifest.world,
+    ...(options.grants !== undefined ? { capabilities: options.grants } : {}),
   });
 
   try {

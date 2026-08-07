@@ -196,6 +196,165 @@ describe("createWorkerProxy — correlation", () => {
   });
 });
 
+describe("createWorkerProxy — reverse-invoke (D-019 capability grants)", () => {
+  it("routes an inbound reverse-invoke to the granted adapter and posts ok-parent", async () => {
+    const mock = makeWorkerMock();
+    const audit: string[] = [];
+    const capabilities = new Map([
+      [
+        "wasmos:log/audit-sink@0.1.0",
+        {
+          world: "wasmos:log/audit-sink@0.1.0",
+          interfaceId: "wasmos:log/audit-sink@0.1.0",
+          methods: {},
+          invoke(method: string, args: readonly unknown[]): unknown {
+            expect(method).toBe("sink");
+            audit.push(args[0] as string);
+            return undefined;
+          },
+        },
+      ],
+    ]);
+    createWorkerProxy({
+      worker: mock.worker,
+      world: WORLD,
+      capabilities,
+    });
+    mock.deliver({
+      id: "rev-1",
+      kind: "invoke-parent",
+      interface: "wasmos:log/audit-sink@0.1.0",
+      method: "sink",
+      args: ["[info] hi"],
+    });
+    // Reverse-invoke dispatch flows through Promise.resolve().then
+    // — flush a couple of microtasks to let the reply land.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(audit).toEqual(["[info] hi"]);
+    const reply = mock.outbound.find(
+      (f) =>
+        typeof f === "object" &&
+        f !== null &&
+        (f as Record<string, unknown>)["kind"] === "ok-parent",
+    );
+    expect(reply).toBeDefined();
+    expect(reply as Record<string, unknown>).toMatchObject({
+      id: "rev-1",
+      kind: "ok-parent",
+      value: undefined,
+    });
+  });
+
+  it("posts error-parent when the granted adapter throws", async () => {
+    const mock = makeWorkerMock();
+    const capabilities = new Map([
+      [
+        "wasmos:log/audit-sink@0.1.0",
+        {
+          world: "wasmos:log/audit-sink@0.1.0",
+          interfaceId: "wasmos:log/audit-sink@0.1.0",
+          methods: {},
+          invoke(): unknown {
+            throw new TypeError("audit sink refused");
+          },
+        },
+      ],
+    ]);
+    createWorkerProxy({
+      worker: mock.worker,
+      world: WORLD,
+      capabilities,
+    });
+    mock.deliver({
+      id: "rev-2",
+      kind: "invoke-parent",
+      interface: "wasmos:log/audit-sink@0.1.0",
+      method: "sink",
+      args: ["bad"],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    const reply = mock.outbound.find(
+      (f) =>
+        typeof f === "object" &&
+        f !== null &&
+        (f as Record<string, unknown>)["kind"] === "error-parent",
+    );
+    expect(reply).toBeDefined();
+    expect(reply as Record<string, unknown>).toMatchObject({
+      id: "rev-2",
+      kind: "error-parent",
+      message: "audit sink refused",
+      name: "TypeError",
+    });
+  });
+
+  it("posts error-parent when the interface was not granted", async () => {
+    const mock = makeWorkerMock();
+    // No capabilities passed — a worker that invokes ANYTHING
+    // gets the targeted error.
+    createWorkerProxy({ worker: mock.worker, world: WORLD });
+    mock.deliver({
+      id: "rev-3",
+      kind: "invoke-parent",
+      interface: "wasmos:log/audit-sink@0.1.0",
+      method: "sink",
+      args: [""],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mock.outbound).toHaveLength(1);
+    expect(mock.outbound[0] as unknown as Record<string, unknown>).toMatchObject(
+      {
+        id: "rev-3",
+        kind: "error-parent",
+        name: "WorkerAdapterError",
+        message:
+          "no capability granted for interface wasmos:log/audit-sink@0.1.0",
+      },
+    );
+  });
+
+  it("does not confuse a reverse-invoke request with a plain-invoke reply", async () => {
+    const mock = makeWorkerMock();
+    const capabilities = new Map([
+      [
+        "wasmos:log/audit-sink@0.1.0",
+        {
+          world: "x",
+          interfaceId: "x",
+          methods: {},
+          invoke(): unknown {
+            return "handled";
+          },
+        },
+      ],
+    ]);
+    const proxy = createWorkerProxy({
+      worker: mock.worker,
+      world: WORLD,
+      capabilities,
+    });
+    // Kick off a normal invoke — its request lands on outbound.
+    const p = proxy.invoke("write", ["info", "hello"]);
+    const req = mock.outbound[0]!;
+    // A reverse-invoke interleaves before the reply.
+    mock.deliver({
+      id: "rev-4",
+      kind: "invoke-parent",
+      interface: "wasmos:log/audit-sink@0.1.0",
+      method: "sink",
+      args: ["interleaved"],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    // Reply to the plain invoke.
+    mock.deliver({ id: req.id, kind: "ok", value: 42 });
+    await expect(p).resolves.toBe(42);
+  });
+});
+
 describe("createWorkerProxy — dispose", () => {
   it("rejects in-flight requests and detaches on dispose", async () => {
     const mock = makeWorkerMock();

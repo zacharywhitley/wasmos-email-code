@@ -37,6 +37,10 @@
       "types": "./dist/worker/bootstrap.d.ts",
       "default": "./dist/worker/bootstrap.js"
     },
+    "./worker/context": {
+      "types": "./dist/worker/context.d.ts",
+      "default": "./dist/worker/context.js"
+    },
     "./scripts/pack-portable": {
       "default": "./scripts/pack-portable.mjs"
     }

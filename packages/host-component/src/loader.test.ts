@@ -447,6 +447,187 @@ describe("loadHostComponent — worker isolation happy path", () => {
   });
 });
 
+// D-019 cross-worker capability granting — the loader threads a
+// `grants` map through the bootstrap frame and constructs a
+// WorkerProxy configured to handle reverse-invoke frames from the
+// worker. The tests below fake the whole round-trip: parent posts
+// invoke, the in-process "worker" module calls the injected
+// capability, the loader's proxy routes the reverse-invoke to the
+// granted adapter.
+describe("loadHostComponent — worker isolation with capability grants", () => {
+  it("forwards grants to the worker via the bootstrap frame and dispatches reverse-invokes", async () => {
+    const pair = makeFakeWorkerPair();
+    const audit: string[] = [];
+    let capturedBootstrap: unknown = null;
+
+    const workerListener = (event: MessageEvent): void => {
+      const data = event.data;
+      if (!isWorkerBootstrap(data)) return;
+      capturedBootstrap = data;
+      pair.workerSelf.removeEventListener("message", workerListener);
+      runWorkerDispatcher({
+        entrypoint: data.entrypoint,
+        world: data.world,
+        self: pair.workerSelf,
+        capabilities: data.capabilities,
+        loadModule: async () => ({
+          createExtension(ctx: {
+            capabilities: Record<
+              string,
+              Record<string, (...args: unknown[]) => Promise<unknown>>
+            >;
+          }) {
+            return {
+              async write(level: string, message: string): Promise<number> {
+                await ctx.capabilities["wasmos:log/audit-sink@0.1.0"]!.sink(
+                  `[${level}] ${message}`,
+                );
+                return 42;
+              },
+            };
+          },
+        }),
+      });
+    };
+    pair.workerSelf.addEventListener("message", workerListener);
+    queueMicrotask(() => pair.workerSelf.postMessage({ kind: HANDSHAKE_KIND }));
+
+    const auditAdapter = {
+      world: "wasmos:log/audit-sink@0.1.0",
+      interfaceId: "wasmos:log/audit-sink@0.1.0",
+      methods: { sink: (entry: string): void => void audit.push(entry) },
+      invoke(method: string, args: readonly unknown[]): unknown {
+        expect(method).toBe("sink");
+        audit.push(args[0] as string);
+        return undefined;
+      },
+    };
+
+    stubFetch({
+      ...workerManifest,
+      world: "wasmos:log/log-with-audit@0.1.0",
+    });
+    const component = await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      tmp,
+      {
+        workerFactory: () => pair.parent,
+        grants: new Map([["wasmos:log/audit-sink@0.1.0", auditAdapter]]),
+      },
+    );
+    // The bootstrap frame carried the descriptor for the grant.
+    expect(capturedBootstrap).toMatchObject({
+      capabilities: [
+        { interface: "wasmos:log/audit-sink@0.1.0", methods: ["sink"] },
+      ],
+    });
+    // Invoke `write` — the extension reverses through to the
+    // granted audit sink and the parent-side adapter records
+    // the entry.
+    const result = await component.adapter.invoke("write", ["info", "hello"]);
+    expect(result).toBe(42);
+    await flushMicrotasks();
+    expect(audit).toEqual(["[info] hello"]);
+  });
+
+  it("omits the capabilities field from bootstrap when no grants are supplied", async () => {
+    const pair = makeFakeWorkerPair();
+    let captured: unknown = null;
+    const workerListener = (event: MessageEvent): void => {
+      const data = event.data;
+      if (!isWorkerBootstrap(data)) return;
+      captured = data;
+      pair.workerSelf.removeEventListener("message", workerListener);
+      runWorkerDispatcher({
+        entrypoint: data.entrypoint,
+        world: data.world,
+        self: pair.workerSelf,
+        loadModule: async () => ({
+          write(_level: string, _message: string): void {},
+        }),
+      });
+    };
+    pair.workerSelf.addEventListener("message", workerListener);
+    queueMicrotask(() => pair.workerSelf.postMessage({ kind: HANDSHAKE_KIND }));
+
+    stubFetch(workerManifest);
+    await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      tmp,
+      { workerFactory: () => pair.parent },
+    );
+    // No `capabilities` field on the bootstrap message — Phase-2
+    // backwards-compatible shape.
+    expect(captured).toBeDefined();
+    expect(
+      (captured as Record<string, unknown>)["capabilities"],
+    ).toBeUndefined();
+  });
+
+  it("propagates a parent-side capability error back to the worker's write", async () => {
+    const pair = makeFakeWorkerPair();
+    const workerListener = (event: MessageEvent): void => {
+      const data = event.data;
+      if (!isWorkerBootstrap(data)) return;
+      pair.workerSelf.removeEventListener("message", workerListener);
+      runWorkerDispatcher({
+        entrypoint: data.entrypoint,
+        world: data.world,
+        self: pair.workerSelf,
+        capabilities: data.capabilities,
+        loadModule: async () => ({
+          createExtension(ctx: {
+            capabilities: Record<
+              string,
+              Record<string, (...args: unknown[]) => Promise<unknown>>
+            >;
+          }) {
+            return {
+              async write(level: string, message: string): Promise<void> {
+                // Delegate to the audit sink; if the sink rejects,
+                // the write rejects too.
+                await ctx.capabilities["wasmos:log/audit-sink@0.1.0"]!.sink(
+                  `[${level}] ${message}`,
+                );
+              },
+            };
+          },
+        }),
+      });
+    };
+    pair.workerSelf.addEventListener("message", workerListener);
+    queueMicrotask(() => pair.workerSelf.postMessage({ kind: HANDSHAKE_KIND }));
+
+    const auditAdapter = {
+      world: "wasmos:log/audit-sink@0.1.0",
+      interfaceId: "wasmos:log/audit-sink@0.1.0",
+      methods: { sink: (_entry: string): void => undefined },
+      invoke(): unknown {
+        throw new TypeError("audit disk full");
+      },
+    };
+
+    stubFetch({
+      ...workerManifest,
+      world: "wasmos:log/log-with-audit@0.1.0",
+    });
+    const component = await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      tmp,
+      {
+        workerFactory: () => pair.parent,
+        grants: new Map([["wasmos:log/audit-sink@0.1.0", auditAdapter]]),
+      },
+    );
+    await expect(
+      component.adapter.invoke("write", ["info", "boom"]),
+    ).rejects.toBeInstanceOf(WorkerAdapterError);
+    await expect(
+      component.adapter.invoke("info" as never, ["info", "b"]),
+    ).rejects.toBeDefined();
+  });
+});
+
 describe("loadHostComponent — worker bootstrap failures", () => {
   it("throws WorkerBootstrapTimeoutError when the worker never sends ready", async () => {
     const pair = makeFakeWorkerPair();
