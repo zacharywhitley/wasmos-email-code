@@ -245,6 +245,61 @@ top-level `Cargo.toml`, linked as a path dep by opt-in embedders.
 - **S6 — additional providers.** zenoh, wireguard, http-tunnel-
   fallback as follow-up providers. No WIT change; each is a new
   isolated crate implementing `TransportProvider`.
+- **S7 — wasm-hosted iroh relay.** Ship a wasm component
+  (`wasmos-transport-iroh-relay`) that implements the iroh DERP
+  relay protocol as a guest workload. Runs on any wasmos instance
+  the fabric elects — browser tabs, edge nodes, or dedicated
+  relays — so the mesh's relay tier is itself a wasmos workload
+  rather than an external service. See §Wasm-hosted relay.
+
+## Wasm-hosted relay
+
+iroh's DERP relay is a lightweight TCP+TLS server that (a) helps
+peers discover each other and (b) forwards packets when direct
+hole-punched connections fail. Every production iroh deployment
+needs one somewhere. The natural place for it in wasmos is **as a
+wasm workload**, not as a separate external service:
+
+- **Same substrate.** The relay is just another guest component
+  scheduled by chronos and audited by ADR-0016. No new operational
+  surface — same deploy, same observability, same identity story as
+  every other wasmos workload.
+- **Browser lane closes cleanly.** A browser tab hosting a wasmos
+  instance can serve as a fallback relay for other browser tabs on
+  the same DERP mesh, without any native process in the loop. This
+  is not achievable with a native-Rust iroh relay.
+- **Elastic relay tier.** Chronos can spin relays up on nodes with
+  spare capacity and reap them under load. The relay tier becomes a
+  wasmos scheduling problem, not an infrastructure one.
+
+**Shape.** New workload crate `wasmos-transport-iroh-relay` that
+compiles to a component with the world:
+
+```wit
+world iroh-relay {
+    import wasmos:host/network;   // to accept inbound peer streams
+    import wasmos:host/timers;    // for connection keepalives
+    import wasi:sockets/tcp;      // fallback for pure-TCP DERP peers
+    export wasmos:transport/relay-control;
+}
+```
+
+The relay component listens on the network cap for peer streams
+carrying DERP framing, forwards them per the DERP wire protocol,
+and exposes `relay-control` for the runtime to query relay stats,
+signal shutdown, and coordinate handoff during migration.
+
+**Dependency shape.** `wasmos-transport-iroh-relay` depends on the
+`iroh-relay` crate (server-only surface), NOT on `iroh` (client
+surface). That means the relay workload's dep graph is *smaller*
+than the client provider's — no `iroh-net` client, no
+hole-punching state machine. Same isolated-workspace pattern as
+`wasmos-transport-iroh`.
+
+**Bootstrap wiring.** A node's boot JSON opts into being a relay by
+listing the relay workload under its `deployments[]` alongside any
+other guest workloads. Nothing runtime-side knows about relays
+specifically — they are workloads that happen to speak DERP.
 
 ## Rejected alternatives
 
