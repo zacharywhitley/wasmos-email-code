@@ -48,7 +48,7 @@ requirements.
 | `browser:process@0.1.0` | `args`, `env`, `exit` | Process args / env / exit — empty defaults on web, real on Deno/Bun/Node |
 | `browser:stdio@0.1.0` | `stdin`, `stdout`, `stderr` | Byte-level stdio; default binds to `console.log`/`console.error` |
 | `browser:filesystem@0.2.1` | `preopens`, `files` | Opaque-descriptor fs; OPFS on web, native fs on server-shaped hosts; 0.2.0 added `fs-readdir-{open,next,close}`, 0.2.1 adds `fs-{mkdir,unlink,rmdir,rename}-at` + positional `fs-p{read,write}` + `fs-set-times{,-at}` |
-| `browser:webgpu@0.4.0` | `types`, `gpu` | WebGPU — triangle path (v0.1) + buffers (v0.2) + bind groups & explicit pipeline layouts (v0.3) + vertex/index buffers wired into pipelines (v0.4: vertex-buffer-layout, vertex-attribute, vertex-format enum, set-vertex-buffer, set-index-buffer, draw-indexed) |
+| `browser:webgpu@0.5.0` | `types`, `gpu` | WebGPU — triangle path (v0.1) + buffers (v0.2) + bind groups & explicit pipeline layouts (v0.3) + vertex/index buffers (v0.4) + textures & samplers (v0.5: create-texture, create-sampler, ~40-arm texture-format, texture-view-descriptor with mip/aspect/layer selection, address/filter/compare enums). Last WIT blocker before VTK Rendering/WebGPU can compile. |
 | `tegmentum:common@0.1.0` | `errors`, `handles` | Shared vocabulary tenant — error-category enum + error record used across tegmentum WIT families |
 
 Placeholders for the rest of the migration surface (canvas, dom,
