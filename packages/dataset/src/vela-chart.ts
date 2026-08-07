@@ -41,7 +41,7 @@ export interface SubscribeToChartOptions {
  *
  *   const sub = await subscribeToChart(dataset, {
  *     sql: "SELECT category, value FROM sales",
- *     parameters: [],
+ *     parameters: { tag: "positional", val: [] },
  *   }, chartElement);
  *
  *   // Later, on teardown:

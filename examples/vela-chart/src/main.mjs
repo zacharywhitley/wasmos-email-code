@@ -116,7 +116,10 @@ async function wireLive(chart) {
     state.mockHandle = handle;
     state.liveSubscription = await subscribeToChart(
         handle.dataset,
-        { sql: "SELECT category, value FROM sales", parameters: [] },
+        {
+            sql: "SELECT category, value FROM sales",
+            parameters: { tag: "positional", val: [] },
+        },
         chart,
         {
             onError: (err) => {

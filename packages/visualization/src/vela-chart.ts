@@ -375,6 +375,17 @@ function cellToNumber(cell: Cell | undefined): number | null {
     }
     case "null-cell":
       return null;
+    // Phase-3 rich types — decimal round-trips to a Number for
+    // charting (accepting the same precision loss the caller opted
+    // out of by picking a Decimal column in the first place); list
+    // and blob don't have a natural numeric projection.
+    case "decimal-cell": {
+      const n = Number(cell.val.value);
+      return Number.isFinite(n) ? n : null;
+    }
+    case "list-cell":
+    case "blob-cell":
+      return null;
   }
 }
 
@@ -391,6 +402,16 @@ function cellToString(cell: Cell | undefined): string | null {
       return String(cell.val);
     case "null-cell":
       return null;
+    // Phase-3 rich types render as summary strings — decimals as
+    // their preserved fixed-point form; lists as a count; blobs as
+    // a byte-length so the label carries something the user can
+    // scan even without a proper renderer branch.
+    case "decimal-cell":
+      return cell.val.value;
+    case "list-cell":
+      return `[${cell.val.length} items]`;
+    case "blob-cell":
+      return `<${cell.val.length} bytes>`;
   }
 }
 

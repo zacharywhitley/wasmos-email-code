@@ -45,7 +45,7 @@ describe("subscribeToChart", () => {
 
     const sub = await subscribeToChart(
       dataset,
-      { sql: "SELECT * FROM t", parameters: [] },
+      { sql: "SELECT * FROM t", parameters: { tag: "positional", val: [] } },
       chart,
     );
     await flush();
@@ -69,6 +69,72 @@ describe("subscribeToChart", () => {
     sub.close();
   });
 
+  it("subscribeToChart pipes a named-parameter query through unchanged", async () => {
+    const { dataset } = createMockDataset({
+      columns: COLUMNS,
+      rows: [row(S("a"), N(1)), row(S("b"), N(2))],
+    });
+    const chart = document.createElement("vela-chart") as VelaChart;
+    chart.setAttribute("type", "bar");
+    document.body.appendChild(chart);
+    await flush();
+
+    const sub = await subscribeToChart(
+      dataset,
+      {
+        sql: "SELECT * FROM t WHERE category = $target",
+        parameters: {
+          tag: "named",
+          val: [{ name: "target", value: { tag: "string-value", val: "a" } }],
+        },
+      },
+      chart,
+    );
+    await flush();
+
+    expect(chart.getRuntime()!.getState().dataset.rows).toEqual([
+      row(S("a"), N(1)),
+    ]);
+    sub.close();
+  });
+
+  it("subscribeToChart pipes rich-type initial payloads to the chart", async () => {
+    const { dataset } = createMockDataset({
+      columns: [
+        { name: "amount", type: { tag: "decimal-type" } },
+      ],
+      rows: [
+        {
+          cells: [
+            {
+              tag: "decimal-cell",
+              val: { precision: 5, scale: 2, value: "12.34" },
+            },
+          ],
+        },
+      ],
+    });
+    const chart = document.createElement("vela-chart") as VelaChart;
+    chart.setAttribute("type", "bar");
+    document.body.appendChild(chart);
+    await flush();
+
+    const sub = await subscribeToChart(
+      dataset,
+      { sql: "SELECT * FROM t", parameters: { tag: "positional", val: [] } },
+      chart,
+    );
+    await flush();
+
+    const state = chart.getRuntime()!.getState().dataset;
+    expect(state.rows).toHaveLength(1);
+    expect(state.rows[0]!.cells[0]).toEqual({
+      tag: "decimal-cell",
+      val: { precision: 5, scale: 2, value: "12.34" },
+    });
+    sub.close();
+  });
+
   it("closing the subscription stops future deltas from reaching the chart", async () => {
     const { dataset, mutate } = createMockDataset({
       columns: COLUMNS,
@@ -81,7 +147,7 @@ describe("subscribeToChart", () => {
 
     const sub = await subscribeToChart(
       dataset,
-      { sql: "SELECT * FROM t", parameters: [] },
+      { sql: "SELECT * FROM t", parameters: { tag: "positional", val: [] } },
       chart,
     );
     await flush();

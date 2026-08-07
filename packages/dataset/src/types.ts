@@ -8,8 +8,11 @@
 
 export type {
   DatasetError,
+  NamedParameter,
   ParameterValue,
+  QueryParams,
   QuerySpec,
+  ScalarParameter,
   SubscriptionInstance,
   SubscriptionUpdate,
   VizDataset,
@@ -22,4 +25,13 @@ export type {
 // `subscription-update::delta-update` payloads into
 // `visualization.applyDelta(delta: Delta)`. Re-exporting keeps the
 // consumer's import list short.
-export type { Cell, Column, Dataset, Delta, Row } from "@wasmos/protocol/viz";
+export type {
+  Cell,
+  Column,
+  ColumnType,
+  Dataset,
+  DecimalPayload,
+  Delta,
+  Row,
+  ScalarCell,
+} from "@wasmos/protocol/viz";

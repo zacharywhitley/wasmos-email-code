@@ -36,6 +36,8 @@ import type {
   Row,
 } from "@wasmos/protocol/viz";
 import type {
+  NamedParameter,
+  ParameterValue,
   QuerySpec,
   SubscriptionUpdate,
 } from "./types.js";
@@ -193,9 +195,12 @@ export function createMockDataset(
 
 function applyFilter(dataset: VizDataset, spec: QuerySpec): VizDataset {
   const sql = spec.sql.trim();
-  const whereMatch = /where\s+(\w+)\s*=\s*(\?|'[^']*'|\d+(?:\.\d+)?)/i.exec(
-    sql,
-  );
+  // Recognize either `WHERE col = <literal>` (Phase-2) or
+  // `WHERE col = $name` / `:name` (Phase-3 named binding). Bare
+  // `?` still binds against the first positional parameter as
+  // before.
+  const whereMatch =
+    /where\s+(\w+)\s*=\s*(\?|\$\w+|:\w+|'[^']*'|\d+(?:\.\d+)?)/i.exec(sql);
   if (!whereMatch) {
     return { columns: dataset.columns.slice(), rows: dataset.rows.slice() };
   }
@@ -218,29 +223,51 @@ function applyFilter(dataset: VizDataset, spec: QuerySpec): VizDataset {
   };
 }
 
+type LiteralValue = string | number | boolean | null;
+
 function resolveLiteral(
   literal: string,
   parameters: QuerySpec["parameters"],
-): string | number | boolean | null | undefined {
+): LiteralValue | undefined {
   if (literal === "?") {
-    const p = parameters[0];
+    if (parameters.tag !== "positional") return undefined;
+    const p = parameters.val[0];
     if (!p) return undefined;
-    switch (p.tag) {
-      case "string-value":
-      case "number-value":
-      case "boolean-value":
-        return p.val;
-      case "temporal-value":
-        return Number(p.val);
-      case "null-value":
-        return null;
-    }
+    return parameterToLiteral(p);
+  }
+  if (literal.startsWith("$") || literal.startsWith(":")) {
+    if (parameters.tag !== "named") return undefined;
+    const name = literal.slice(1);
+    const hit = parameters.val.find((n: NamedParameter) => n.name === name);
+    if (!hit) return undefined;
+    return parameterToLiteral(hit.value);
   }
   if (literal.startsWith("'") && literal.endsWith("'")) {
     return literal.slice(1, -1);
   }
   const n = Number(literal);
   return Number.isFinite(n) ? n : undefined;
+}
+
+function parameterToLiteral(p: ParameterValue): LiteralValue | undefined {
+  switch (p.tag) {
+    case "string-value":
+    case "number-value":
+    case "boolean-value":
+      return p.val;
+    case "temporal-value":
+      return Number(p.val);
+    case "null-value":
+      return null;
+    // Rich Phase-3 parameter types don't participate in the tiny
+    // WHERE-clause sniff — the mock isn't a real SQL engine and
+    // silently declines to filter on them (returns undefined so
+    // the caller sees the full table).
+    case "list-value":
+    case "blob-value":
+    case "decimal-value":
+      return undefined;
+  }
 }
 
 function cellMatchesLiteral(
@@ -259,6 +286,14 @@ function cellMatchesLiteral(
       return typeof literal === "number" && Number(cell.val) === literal;
     case "null-cell":
       return false;
+    // Rich Phase-3 cell types don't participate in the tiny
+    // WHERE-clause sniff. Real relational comparison over lists /
+    // blobs / decimals belongs in a real SQL engine (the DuckDB
+    // reference); the mock stays deliberately narrow.
+    case "list-cell":
+    case "blob-cell":
+    case "decimal-cell":
+      return false;
   }
 }
 
@@ -269,9 +304,69 @@ function rowsEqual(a: Row, b: Row): boolean {
     const cb = b.cells[i]!;
     if (ca.tag !== cb.tag) return false;
     if (ca.tag === "null-cell") continue;
-    if ((ca as { val: unknown }).val !== (cb as { val: unknown }).val) {
-      return false;
-    }
+    if (!cellValueEqual(ca, cb)) return false;
   }
   return true;
+}
+
+function cellValueEqual(a: Cell, b: Cell): boolean {
+  if (a.tag !== b.tag) return false;
+  switch (a.tag) {
+    case "null-cell":
+      return true;
+    case "string-cell":
+    case "number-cell":
+    case "boolean-cell":
+    case "temporal-cell":
+      return a.val === (b as typeof a).val;
+    case "blob-cell": {
+      const other = (b as typeof a).val;
+      if (a.val.length !== other.length) return false;
+      for (let i = 0; i < a.val.length; i++) {
+        if (a.val[i] !== other[i]) return false;
+      }
+      return true;
+    }
+    case "decimal-cell": {
+      const other = (b as typeof a).val;
+      return (
+        a.val.precision === other.precision &&
+        a.val.scale === other.scale &&
+        a.val.value === other.value
+      );
+    }
+    case "list-cell": {
+      const other = (b as typeof a).val;
+      if (a.val.length !== other.length) return false;
+      for (let i = 0; i < a.val.length; i++) {
+        const la = a.val[i]!;
+        const lb = other[i]!;
+        if (la.tag !== lb.tag) return false;
+        if (la.tag === "null-cell") continue;
+        if (la.tag === "blob-cell") {
+          const lbv = (lb as typeof la).val;
+          if (la.val.length !== lbv.length) return false;
+          for (let j = 0; j < la.val.length; j++) {
+            if (la.val[j] !== lbv[j]) return false;
+          }
+          continue;
+        }
+        if (la.tag === "decimal-cell") {
+          const lbv = (lb as typeof la).val;
+          if (
+            la.val.precision !== lbv.precision ||
+            la.val.scale !== lbv.scale ||
+            la.val.value !== lbv.value
+          ) {
+            return false;
+          }
+          continue;
+        }
+        if ((la as { val: unknown }).val !== (lb as { val: unknown }).val) {
+          return false;
+        }
+      }
+      return true;
+    }
+  }
 }
