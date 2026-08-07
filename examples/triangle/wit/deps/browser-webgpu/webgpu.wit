@@ -1,9 +1,10 @@
-package browser:webgpu@0.4.0;
+package browser:webgpu@0.5.0;
 
 /// The minimum WebGPU surface needed to render a WGSL-shaded triangle
 /// to a canvas (v0.1), buffers to stage GPU data (v0.2),
-/// bind groups + explicit pipeline layouts (v0.3), and
-/// **vertex/index buffers wired into pipelines** (v0.4).
+/// bind groups + explicit pipeline layouts (v0.3),
+/// vertex/index buffers wired into pipelines (v0.4), and
+/// **textures beyond the swapchain + samplers** (v0.5).
 /// Intentionally *not* a translation of the full spec — grows only as
 /// implementations hit real requirements, matching the growth
 /// discipline of `browser:fetch` and `browser:crypto`.
@@ -68,14 +69,31 @@ package browser:webgpu@0.4.0;
 ///   index-count, instance-count, first-index, base-vertex,
 ///   first-instance)`.
 ///
-/// Out of scope for v0.4.0 (each is its own follow-up interface or set):
-///   textures beyond the swapchain surface, `device.create-sampler` +
-///   the full `sampler-descriptor`, compute pipelines + `set-bind-group`
-///   on compute-pass encoders, depth/stencil, MSAA, timestamp queries,
+/// What v0.5.0 adds (the "textures + samplers" layer — additive
+/// over v0.4 except for `texture.create-view` gaining an
+/// `option<texture-view-descriptor>` parameter):
+///   `device.create-texture(texture-descriptor)`; expanded
+///   `texture-format` enum (~40 arms — every uncompressed spec
+///   format plus depth/stencil variants); `flags texture-usage`;
+///   `enum texture-dimension`; enriched `texture-view-descriptor`
+///   (format, dimension, base-mip, mip-count, base-layer, layer-count,
+///   aspect); `device.create-sampler(sampler-descriptor)` with
+///   `record sampler-descriptor` covering all filter/address/lod/
+///   compare fields; enums `filter-mode`, `mipmap-filter-mode`,
+///   `address-mode`, `compare-function`. Compressed formats (BC / ETC2
+///   / ASTC) are DEFERRED — they'd triple the enum for a v0.5 that
+///   nothing here needs; landing them later is purely additive.
+///
+/// Out of scope for v0.5.0 (each is its own follow-up interface or set):
+///   compute pipelines + `set-bind-group` on compute-pass encoders,
+///   depth/stencil pipeline state (attachment shape exists; the
+///   render-pipeline-descriptor gets a `depth-stencil-state` field in
+///   v0.6), MSAA (sample-count in the texture-descriptor exists;
+///   wiring it through the pipeline lands in v0.6), timestamp queries,
 ///   error scopes, feature/limit negotiation beyond adapter defaults,
-///   WGSL reflection, render-bundle encoders. Adding any of these
-///   requires a version bump *unless* the addition is purely additive
-///   to a `variant` or new top-level fn.
+///   WGSL reflection, render-bundle encoders, compressed texture
+///   formats. Adding any of these requires a version bump *unless*
+///   the addition is purely additive to a `variant` or new top-level fn.
 ///
 /// Async model: matches `browser:fetch@0.2.0` — every entrypoint that
 /// wraps a JS `Promise` is declared synchronous here; the JS glue in
@@ -139,21 +157,38 @@ interface types {
 
     // ---- Pixel formats -------------------------------------------------
 
-    /// Subset of `GPUTextureFormat` — the formats every browser supports
-    /// as a *canvas surface* today. Non-surface formats (depth, stencil,
-    /// compressed, integer, etc.) land when their consumers do.
+    /// v0.5: expanded to cover all uncompressed spec formats plus
+    /// depth/stencil variants. Compressed formats (BC / ETC2 / ASTC)
+    /// deferred — landing them later is purely additive. Naming
+    /// matches the spec's `GPUTextureFormat` strings 1:1 (kebab-case
+    /// where the spec uses hyphens; digit-leading segments in the spec
+    /// like `rgb10a2unorm` become one hyphenated word `rgb10a2unorm`
+    /// since WIT requires alpha-leading identifier segments — the JS
+    /// glue does not need to remap since these particular strings are
+    /// already valid GPUTextureFormat values).
     enum texture-format {
-        /// 8-bit unsigned normalised BGRA, sRGB-linearised on sample.
-        /// The default surface format returned by
-        /// `gpu.preferred-canvas-format` on Blink/WebKit.
-        bgra8unorm,
-        /// Same layout, no sRGB linearisation.
-        bgra8unorm-srgb,
-        /// 8-bit unsigned normalised RGBA. Default on Gecko.
-        rgba8unorm,
-        rgba8unorm-srgb,
-        /// 16-bit float per channel, linear. Used for HDR canvas output.
-        rgba16float,
+        // 8-bit per component
+        r8unorm, r8snorm, r8uint, r8sint,
+        rg8unorm, rg8snorm, rg8uint, rg8sint,
+        rgba8unorm, rgba8unorm-srgb, rgba8snorm, rgba8uint, rgba8sint,
+        bgra8unorm, bgra8unorm-srgb,
+        // 16-bit per component
+        r16uint, r16sint, r16float,
+        rg16uint, rg16sint, rg16float,
+        rgba16uint, rgba16sint, rgba16float,
+        // 32-bit per component
+        r32uint, r32sint, r32float,
+        rg32uint, rg32sint, rg32float,
+        rgba32uint, rgba32sint, rgba32float,
+        // Packed
+        rgb10a2uint, rgb10a2unorm, rg11b10ufloat, rgb9e5ufloat,
+        // Depth/stencil
+        stencil8,
+        depth16unorm,
+        depth24plus,
+        depth24plus-stencil8,
+        depth32float,
+        depth32float-stencil8,
     }
 
     // ---- Errors --------------------------------------------------------
@@ -304,6 +339,19 @@ interface gpu {
         create-pipeline-layout: func(
             layouts: list<borrow<bind-group-layout>>,
         ) -> result<pipeline-layout, gpu-error>;
+
+        // -- v0.5 additions: textures + samplers -----------------------
+
+        /// `device.createTexture(desc)`. Fails with `out-of-memory` if
+        /// the driver refuses the allocation, `validation` on
+        /// incompatible usage flags / format combinations.
+        create-texture: func(desc: texture-descriptor) -> result<texture, gpu-error>;
+
+        /// `device.createSampler(desc)`. Never fails at the spec
+        /// level (bad descriptors are validation errors caught before
+        /// this call), but we return `result<>` for symmetry and so
+        /// hosts that add validation can surface it.
+        create-sampler: func(desc: sampler-descriptor) -> result<sampler, gpu-error>;
     }
 
     // ---- Shader / pipeline --------------------------------------------
@@ -687,13 +735,11 @@ interface gpu {
     // ---- Textures (swapchain surface only in v0.1.0) ------------------
 
     resource texture {
-        /// `texture.createView()` with the spec's default view — no
-        /// explicit dimension, no mip/array slice selection. A
-        /// `texture-view-descriptor` record will be added as an
-        /// `option<...>` argument in the version that lands mip/array
-        /// selection; wit-bindgen 0.41 does not accept empty records
-        /// so we can't reserve one now.
-        create-view: func() -> texture-view;
+        /// `texture.createView(desc?)`. `none` reproduces the v0.1-v0.4
+        /// behavior (spec-default view — takes the whole texture as a
+        /// 2D view of its format). `some(desc)` selects a specific
+        /// mip/array/aspect slice.
+        create-view: func(desc: option<texture-view-descriptor>) -> texture-view;
 
         /// `texture.destroy()`. Optional in the spec (dropping the
         /// resource has the same effect) but exposed so callers can
@@ -847,14 +893,102 @@ interface gpu {
 
     resource bind-group {}
 
-    /// **Preview stub.** `device.create-sampler` and the full
-    /// `sampler-descriptor` land in v0.5 (textures + samplers). This
-    /// resource declaration exists solely so the v0.3
-    /// `binding-resource::sampler(borrow<sampler>)` variant has a
-    /// type to reference. Guests importing v0.3 today can express
-    /// sampler-typed bind-group layouts but can't yet actually create
-    /// a sampler to populate them.
+    // ---- v0.5: Textures beyond the swapchain + samplers ---------------
+
+    /// Which operations a texture supports. Multiple flags OR'd; the
+    /// spec's usage-vs-format compatibility rules apply at
+    /// `create-texture` time.
+    flags texture-usage {
+        copy-src,
+        copy-dst,
+        texture-binding,
+        storage-binding,
+        render-attachment,
+    }
+
+    enum texture-dimension {
+        d1,
+        d2,
+        d3,
+    }
+
+    record texture-descriptor {
+        size: extent3d,
+        mip-level-count: u32,
+        sample-count: u32,
+        dimension: texture-dimension,
+        format: texture-format,
+        usage: texture-usage,
+        /// Formats this texture's views may be created with, beyond
+        /// its own base format. Empty list = base format only (the
+        /// spec's default).
+        view-formats: list<texture-format>,
+    }
+
+    /// Enriched from v0.1's empty stub. Every field is `option<...>`
+    /// so callers can request the spec-default view by passing
+    /// `some(texture-view-descriptor { format: none, ... })` — all
+    /// `none` = same as the argless-`create-view()` of v0.4.
+    record texture-view-descriptor {
+        /// Override the base format (must appear in the texture's
+        /// `view-formats` list; `none` = inherit from texture).
+        format: option<texture-format>,
+        dimension: option<texture-view-dimension>,
+        aspect: texture-aspect,
+        base-mip-level: u32,
+        mip-level-count: option<u32>,
+        base-array-layer: u32,
+        array-layer-count: option<u32>,
+    }
+
+    // ---- Sampler --------------------------------------------------------
+
     resource sampler {}
+
+    record sampler-descriptor {
+        address-mode-u: address-mode,
+        address-mode-v: address-mode,
+        address-mode-w: address-mode,
+        mag-filter: filter-mode,
+        min-filter: filter-mode,
+        mipmap-filter: mipmap-filter-mode,
+        lod-min-clamp: f32,
+        lod-max-clamp: f32,
+        /// `some(cmp)` makes this a comparison sampler (used with
+        /// `sampler-binding-type::comparison`); `none` for regular
+        /// filtered / nearest samplers.
+        compare: option<compare-function>,
+        /// 1 = disabled anisotropy (spec default). Max is host-defined
+        /// (typically 16).
+        max-anisotropy: u16,
+    }
+
+    enum address-mode {
+        clamp-to-edge,
+        %repeat,
+        mirror-repeat,
+    }
+
+    enum filter-mode {
+        nearest,
+        linear,
+    }
+
+    enum mipmap-filter-mode {
+        nearest,
+        linear,
+    }
+
+    enum compare-function {
+        never,
+        less,
+        equal,
+        less-equal,
+        greater,
+        not-equal,
+        greater-equal,
+        always,
+    }
 
     // ---- v0.4: Vertex + index buffers -----------------------------------
 

@@ -110,7 +110,7 @@ impl Guest for Component {
     fn render() {
         let Some(state) = STATE.get() else { return };
         let texture = state.context.get_current_texture();
-        let view = texture.create_view();
+        let view = texture.create_view(None);
         let encoder = state.device.create_command_encoder();
         {
             let pass = encoder.begin_render_pass(&RenderPassDescriptor {

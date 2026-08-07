@@ -4,14 +4,15 @@ Reference JavaScript implementer for [`browser:webgpu@0.4.0`](https://github.com
 
 ## Status
 
-**v0.4.0** — matches `browser:webgpu@0.4.0`.
+**v0.5.0** — matches `browser:webgpu@0.4.0`.
 
 - **v0.1 triangle path** (implemented since v0.1.0): `request-adapter`, `request-device`, `create-shader-module`, `create-render-pipeline`, canvas configure + `get-current-texture`, command encoder + render pass, submit.
 - **v0.2 buffers layer**: `device.create-buffer`, `device.queue-write-buffer`, `buffer.map-async` / `get-mapped-range` / `unmap` / `destroy` / `size` / `usage`, a `mapped-range` resource with `read` / `write` for staging, `command-encoder.copy-buffer-to-buffer` / `copy-buffer-to-texture` / `copy-texture-to-buffer` with the `texel-copy-buffer-info` and `texel-copy-texture-info` records.
 - **v0.3 bind groups + layouts**: `device.create-bind-group-layout`, `device.create-bind-group`, `device.create-pipeline-layout`, `render-pass-encoder.set-bind-group`. Full type shapes for all four binding kinds (buffer / sampler / texture / storage-texture); sampler creation still lands in v0.5 (preview-stub resource today).
-- **v0.4 vertex + index buffers** (new — breaking bump because `vertex-state.buffers` is required): `vertex-buffer-layout` / `vertex-attribute` records; full `vertex-format` enum (~34 arms including `rgb10a2-unorm` — see `vertexFormatToJs` for the WIT→spec name remap on the packed format); `vertex-step-mode`; `index-format`; `render-pass-encoder.set-vertex-buffer` / `set-index-buffer` / `draw-indexed`.
+- **v0.4 vertex + index buffers** (breaking bump because `vertex-state.buffers` is required): `vertex-buffer-layout` / `vertex-attribute` records; full `vertex-format` enum (~34 arms including `rgb10a2-unorm` — see `vertexFormatToJs` for the WIT→spec name remap on the packed format); `vertex-step-mode`; `index-format`; `render-pass-encoder.set-vertex-buffer` / `set-index-buffer` / `draw-indexed`.
+- **v0.5 textures + samplers** (new — mildly breaking: `texture.create-view()` now takes `option<texture-view-descriptor>` instead of no args): `device.create-texture(texture-descriptor)` + `device.create-sampler(sampler-descriptor)`; expanded `texture-format` enum (~40 arms — every uncompressed spec format + depth/stencil variants); `flags texture-usage`; `enum texture-dimension`; enriched `texture-view-descriptor` (format, dimension, aspect, mip/array selection); `sampler` resource with `filter-mode` / `mipmap-filter-mode` / `address-mode` / `compare-function` enums.
 
-Everything the WIT does not model (`device.create-sampler`, textures beyond the swapchain, compute, depth/stencil, MSAA) is likewise absent here and will be added in lockstep with WIT bumps.
+Everything the WIT does not model (compute pipelines, depth/stencil pipeline state, MSAA wiring beyond `sample-count`, compressed texture formats, render bundles) is likewise absent here and will be added in lockstep with WIT bumps.
 
 ## Use
 
@@ -57,9 +58,9 @@ Strings are the JS error `message` verbatim — host-formatted, not part of the 
 
 Growth beats spec-order — features land when a real workload needs them. The upcoming milestones (mirroring the WIT roadmap):
 
-1. **v0.5** Textures beyond the swapchain surface (`create-texture`, sampled formats, `create-sampler`).
-2. **v0.6** Depth/stencil attachment on render passes + blend/cull/front-face state.
-3. **v0.7** Compute pipelines + render bundles.
+1. **v0.6** Depth/stencil attachment on render passes + blend/cull/front-face state.
+2. **v0.7** Compute pipelines + render bundles.
+3. **v0.8+** Compressed texture formats (BC / ETC2 / ASTC — purely additive to the `texture-format` enum).
 
 See `browser-wit/docs/vtk-webgpu-delta.md` for the full 6-milestone roadmap grounded in VTK's `Rendering/WebGPU` usage.
 

@@ -193,6 +193,48 @@ class GpuDevice {
     }
   }
 
+  // ---- v0.5 additions --------------------------------------------------
+
+  createTexture(desc) {
+    if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
+    try {
+      const t = this._device.createTexture({
+        size: { width: desc.size.width, height: desc.size.height, depthOrArrayLayers: desc.size.depthOrArrayLayers },
+        mipLevelCount: desc.mipLevelCount,
+        sampleCount: desc.sampleCount,
+        dimension: viewDimensionToJs(desc.dimension),
+        format: desc.format,
+        usage: textureUsageFlagsToBits(desc.usage),
+        viewFormats: desc.viewFormats,
+      })
+      return { tag: 'ok', val: new GpuTexture(t) }
+    } catch (e) {
+      return { tag: 'err', val: gpuErrorFromException(e) }
+    }
+  }
+
+  createSampler(desc) {
+    if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
+    try {
+      const jsDesc = {
+        addressModeU: desc.addressModeU,
+        addressModeV: desc.addressModeV,
+        addressModeW: desc.addressModeW,
+        magFilter: desc.magFilter,
+        minFilter: desc.minFilter,
+        mipmapFilter: desc.mipmapFilter,
+        lodMinClamp: desc.lodMinClamp,
+        lodMaxClamp: desc.lodMaxClamp,
+        maxAnisotropy: desc.maxAnisotropy,
+      }
+      if (desc.compare !== undefined) jsDesc.compare = desc.compare
+      const s = this._device.createSampler(jsDesc)
+      return { tag: 'ok', val: new GpuSampler(s) }
+    } catch (e) {
+      return { tag: 'err', val: gpuErrorFromException(e) }
+    }
+  }
+
   [Symbol.dispose]() {
     this._device?.destroy?.()
     this._device = null
@@ -499,9 +541,21 @@ class GpuCommandBuffer {
 
 class GpuTexture {
   constructor(texture) { this._texture = texture }
-  createView() {
-    // v0.1.0 create-view takes no args; uses the spec default view.
-    return new GpuTextureView(this._texture.createView())
+  createView(desc) {
+    // v0.5: desc is now `option<texture-view-descriptor>`. undefined =
+    // spec-default view; a record = pass through with WIT-name fixups.
+    if (desc === undefined) {
+      return new GpuTextureView(this._texture.createView())
+    }
+    const jsDesc = {}
+    if (desc.format !== undefined) jsDesc.format = desc.format
+    if (desc.dimension !== undefined) jsDesc.dimension = viewDimensionToJs(desc.dimension)
+    jsDesc.aspect = desc.aspect
+    jsDesc.baseMipLevel = desc.baseMipLevel
+    if (desc.mipLevelCount !== undefined) jsDesc.mipLevelCount = desc.mipLevelCount
+    jsDesc.baseArrayLayer = desc.baseArrayLayer
+    if (desc.arrayLayerCount !== undefined) jsDesc.arrayLayerCount = desc.arrayLayerCount
+    return new GpuTextureView(this._texture.createView(jsDesc))
   }
   destroy() { this._texture.destroy() }
   size() {
@@ -562,6 +616,22 @@ function mapModeFlagsToBits(flags) {
        | (flags?.write ? MAP_MODE_BITS.write : 0)
 }
 
+// v0.5: texture-usage
+const TEXTURE_USAGE_BITS = {
+  copySrc: 0x01,
+  copyDst: 0x02,
+  textureBinding: 0x04,
+  storageBinding: 0x08,
+  renderAttachment: 0x10,
+}
+function textureUsageFlagsToBits(flags) {
+  let bits = 0
+  for (const [name, bit] of Object.entries(TEXTURE_USAGE_BITS)) {
+    if (flags?.[name]) bits |= bit
+  }
+  return bits
+}
+
 // ---------------------------------------------------------------------------
 // Error mapping
 // ---------------------------------------------------------------------------
@@ -605,8 +675,8 @@ export function makeWebgpuImpls({ document, navigator }) {
   GpuDevice.prototype._document = document
 
   return {
-    'browser:webgpu/types@0.4.0': {},
-    'browser:webgpu/gpu@0.4.0': {
+    'browser:webgpu/types@0.5.0': {},
+    'browser:webgpu/gpu@0.5.0': {
       // Resource constructors — wit-js-bindgen tables these when the
       // guest imports the resource type. We never new them ourselves.
       Adapter: GpuAdapter,
