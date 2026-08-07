@@ -225,9 +225,24 @@ async fn appstate_without_auditor_still_dispatches() {
     // Backwards compatibility with the G3 shape: an `AppState::new`
     // (no auditor) must still dispatch requests — the finalize path
     // skips emission when `state.auditor()` is `None`.
+    //
+    // ENV_LOCK is grabbed for the whole `bootstrap::init()` call —
+    // same reasoning as `fresh_state_with_capturing_auditor` above.
+    // Bootstrap's `build_audit_wiring` reads `WASMOS_AUDIT_STORAGE_PATH`
+    // and, when set (by the sibling `null_sink_warning_...` test
+    // mid-execution), opens a `SecureLogAdapter` against whatever
+    // sqlite file the env var points at. Without the lock this test
+    // can pick up the sibling test's tempdir path and race it on the
+    // same DB — the sibling then trips `NullSecureLogInitFailed
+    // ("sqlite (5/5): database is locked")` or, under a different
+    // interleave, `table secure_log already exists`. The assertion
+    // failure in the sibling poisons ENV_LOCK, cascading every other
+    // env-guarded test to `PoisonError`. Serialize instead.
+    let _env_guard = ENV_LOCK.lock().expect("ENV_LOCK poisoned");
     let system = bootstrap::init()
         .await
         .expect("wasmos-runtime bootstrap must succeed in test env");
+    drop(_env_guard);
     let state = AppState::new(system);
     // Anonymous request → 401 (no auth); we don't need a live grant.
     let resp = call_procedure(
