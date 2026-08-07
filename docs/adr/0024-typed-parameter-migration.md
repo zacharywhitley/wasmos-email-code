@@ -349,24 +349,28 @@ Six slices. S1 lands the type shape and adapters against
 without breaking anything). S2–S5 flip crates one at a time.
 S6 cleans up.
 
-- **S1 — type shape.** Add `ParameterType` enum to
-  `wasmos-sql-types::procedures` (behind the same
-  `ParameterDefinition::parameter_type` field, whose type
-  changes from `String` to `ParameterType`). Add
-  `impl From<&str> for ParameterType` for the migration
-  window (accepts today's nine strings; returns
-  `ParameterType::Text` for unknowns with a warn-log — never a
-  panic). Every existing provider keeps compiling because the
-  parse from string still lands the same enum variant. WIT
-  package unchanged. **Load-bearing**: 3 tests exercise the
-  parse table + round-trip.
+- **S1 — type shape.** ✅ Landed as `e1f1758`. Added
+  `ParameterType` enum to `wasmos-sql-types::procedures`
+  (`#[non_exhaustive]`, serde `rename_all = "kebab-case"`),
+  flipped `ParameterDefinition::parameter_type` from `String`
+  to `ParameterType`, added `From<&str>` bridge (every
+  Slice-11 string maps to a variant; unknowns fall through to
+  `Text` with `log::warn!`), and the reverse `From<ParameterType>
+  for String` for WIT-bindgen callsites. Every workspace
+  provider compiles unchanged because their `.into()`-based
+  declarations still land the same variants. 5 new tests
+  exercise the parse table + serde wire form. Single one-line
+  callsite fix in `wasmos-chronos-guest`.
 
-- **S2 — WIT `@2.0.0` add.** Vendor `wasmos:sql-procedure
-  @2.0.0` alongside `@1.0.0` (both `wit/deps/`). New package
-  carries the `parameter-type-kind` variant + the same
-  `types` + `provider` interface at the new version. Old
-  `@1.0.0` remains untouched — nothing imports the new
-  package yet.
+- **S2 — WIT `@2.0.0` add.** ✅ Landed. Vendored
+  `wit/deps/wasmos-sql-procedure-v2/procedure.wit` alongside
+  the existing `@1.0.0` file. The new package carries the
+  10-arm `parameter-type-kind` variant + the same `types` +
+  `provider` interfaces at the new version. Everything else in
+  the ABI is byte-identical to `@1.0.0`. Nothing imports the
+  new package yet — landing this file lets downstream review
+  happen against the actual WIT shape before §S3 wires the
+  central type-check.
 
 - **S3 — SQL service central type-check.** SqlService's
   `invoke` path gains the pre-invoke pass. Behind a build

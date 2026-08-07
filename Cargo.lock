@@ -5890,6 +5890,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "wasmos-artifact-cache",
+ "wasmos-capability",
  "wasmos-delivery-boot",
  "wasmos-machine",
  "wasmos-manifest-codec",
