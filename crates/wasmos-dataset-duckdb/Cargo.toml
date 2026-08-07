@@ -25,3 +25,13 @@ module_name_repetitions = "allow"
 doc_markdown            = "allow"
 missing_errors_doc      = "allow"
 missing_panics_doc      = "allow"
+# Numeric-cast lints — DuckDB returns i64/u64/i128 payloads the viz
+# layer round-trips as f64 (charts) or u64 epoch-millis. The lossy
+# casts are inherent to the value-shape adapter; individual widening
+# casts route through `i64::from` / `f64::from` where infallible.
+cast_precision_loss     = "allow"
+cast_possible_wrap      = "allow"
+cast_sign_loss          = "allow"
+# Small callers that don't consume their argument still hand ownership
+# so their signature mirrors the driver's Err type, which is Send.
+needless_pass_by_value  = "allow"

@@ -38,10 +38,7 @@ pub trait Dataset: Send + Sync {
     /// subsequent DBSP-shaped deltas as the underlying data
     /// changes. The provider decides delta cadence + granularity
     /// (see the WIT interface's "Ambiguity resolution" note).
-    async fn subscribe(
-        &self,
-        q: Query,
-    ) -> Result<Box<dyn Subscription>, DatasetError>;
+    async fn subscribe(&self, q: Query) -> Result<Box<dyn Subscription>, DatasetError>;
 }
 
 /// A live-query subscription handle. Analogous to a WIT `resource`
@@ -65,4 +62,3 @@ pub trait Subscription: Send + Sync {
     /// underlying provider.
     fn close(&mut self);
 }
-

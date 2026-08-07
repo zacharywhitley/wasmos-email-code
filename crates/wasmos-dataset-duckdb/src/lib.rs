@@ -53,10 +53,21 @@
 //!   works end-to-end. A production provider layers pooling,
 //!   authorization gating (D-015 / D-016), and observability on
 //!   top.
-//! - **Named bind parameters.** WIT `parameter-value` is
-//!   positional (matches the Phase-2 wire); the DuckDB adapter
-//!   maps `?` placeholders positionally. Named parameters are a
-//!   Phase-3 concern.
+//! # Phase-3 landings (2026-08-07)
+//!
+//! - **Named bind parameters.** `Query.parameters` is now a
+//!   [`QueryParams`] variant — `Positional(Vec<ParameterValue>)`
+//!   (the Phase-2 shape) or `Named(Vec<NamedParameter>)`. Named
+//!   parameters bind via DuckDB's `parameter_name` + `raw_bind_parameter`
+//!   pair so `$name` / `:name` placeholders resolve by name, not
+//!   position.
+//! - **Rich parameter + cell types.** [`ParameterValue`] gains
+//!   `List(Vec<ScalarParameter>)`, `Blob(Vec<u8>)`, and
+//!   `Decimal(DecimalPayload)`; [`Cell`] gains the same trio (with
+//!   `ScalarCell` for list elements). The DuckDB reference marshals
+//!   these on send (parameter binding via `duckdb::Value::List /
+//!   Blob / Decimal`) and receive (lifts `ValueRef::List / Blob /
+//!   Decimal` into the viz-shaped `Cell`).
 //!
 //! [D-018 §"Follows-from"]: ../../../docs/decisions.md#d-018
 
@@ -69,6 +80,6 @@ pub mod types;
 pub use dataset::{Dataset, Subscription};
 pub use duckdb::{DuckDbDataset, DuckDbSubscription, DEFAULT_POLL_INTERVAL};
 pub use types::{
-    Cell, Column, ColumnType, DatasetError, DatasetPayload, Delta,
-    ParameterValue, Query, Row, SubscriptionUpdate,
+    Cell, Column, ColumnType, DatasetError, DatasetPayload, DecimalPayload, Delta, NamedParameter,
+    ParameterValue, Query, QueryParams, Row, ScalarCell, ScalarParameter, SubscriptionUpdate,
 };
