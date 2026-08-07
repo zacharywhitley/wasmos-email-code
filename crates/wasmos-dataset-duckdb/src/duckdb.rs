@@ -252,36 +252,47 @@ fn execute_snapshot(
 ) -> Result<DatasetPayload, DatasetError> {
     let mut stmt = conn.prepare(&q.sql).map_err(map_prepare_error)?;
 
-    let column_count = stmt.column_count();
-    let mut columns = Vec::with_capacity(column_count);
-    for i in 0..column_count {
-        // duckdb::Statement::column_name returns Result<&String>;
-        // fall back to an empty name so the wire shape stays honest
-        // even if the driver refuses a specific column's metadata.
-        let name_str: &str = match stmt.column_name(i) {
-            Ok(s) => s.as_str(),
-            Err(_) => "",
-        };
-        let name: Arc<str> = Arc::from(name_str);
-        // DuckDB's column-type inference isn't stable until at least
-        // one row has been read on some drivers; default to String
-        // and refine per-row via the actual `ValueRef` variant. The
-        // renderer branches on cell tag anyway, so a String-typed
-        // column carrying number cells still renders correctly.
-        columns.push(Column {
-            name,
-            column_type: ColumnType::String,
-        });
-    }
-
     let params: Vec<Value> =
         q.parameters.iter().map(parameter_to_value).collect();
     let param_refs: Vec<&dyn ToSql> =
         params.iter().map(|v| v as &dyn ToSql).collect();
 
+    // Execute first — the duckdb driver reports column metadata as
+    // "not yet executed" if we probe before `.query(...)`.
     let mut rows_iter = stmt
         .query(params_from_iter(param_refs.iter().copied()))
         .map_err(map_execute_error)?;
+
+    // With the query executed, column names are available via the
+    // Rows's underlying Statement handle (`Rows::as_ref` returns
+    // `Option<&Statement>`). Column types default to String and
+    // refine per-row from the observed `ValueRef` variant (the
+    // renderer branches on cell tag, so a String-typed column
+    // carrying number cells still renders).
+    let (column_count, column_names) = match rows_iter.as_ref() {
+        Some(stmt_ref) => {
+            let count = stmt_ref.column_count();
+            let names: Vec<String> = (0..count)
+                .map(|i| {
+                    stmt_ref
+                        .column_name(i)
+                        .ok()
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .collect();
+            (count, names)
+        }
+        None => (0, Vec::new()),
+    };
+    let mut columns: Vec<Column> = column_names
+        .into_iter()
+        .map(|name| Column {
+            name: Arc::from(name.as_str()),
+            column_type: ColumnType::String,
+        })
+        .collect();
+
     let mut rows: Vec<Row> = Vec::new();
     while let Some(row) = rows_iter.next().map_err(map_execute_error)? {
         let mut cells = Vec::with_capacity(column_count);
