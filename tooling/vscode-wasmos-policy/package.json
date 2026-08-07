@@ -1,8 +1,8 @@
 {
   "name": "vscode-wasmos-policy",
   "displayName": "Vela wasmos-policy",
-  "description": "Syntax highlighting + LSP client for the Vela wasmos-policy DSL (D-017 Phase-3 — version, import, richer wildcards, until/while, LSP diagnostics + autocomplete + hover + goto-def).",
-  "version": "0.2.0",
+  "description": "Syntax highlighting + LSP client for the Vela wasmos-policy DSL (D-017 Phase-3 — version, import, richer wildcards, until/while, indexed facet access with facet-key wildcards, predicate references with arguments, LSP diagnostics + autocomplete + hover + goto-def).",
+  "version": "0.3.0",
   "publisher": "vela",
   "license": "(MIT OR Apache-2.0)",
   "engines": {

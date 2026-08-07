@@ -4,9 +4,11 @@ VSCode extension for the Vela [wasmos-policy](../../crates/wasmos-policy/)
 DSL. Ships two complementary pieces:
 
 1. **Syntax highlighting** via a textmate bundle. Covers the full
-   D-017 Phase-2 syntax (Phase-1 core plus per-policy versioning,
-   `import`, richer wildcards, temporal caveats). Every Phase-1
-   source highlights unchanged under the Phase-2 rules.
+   D-017 Phase-3 syntax (Phase-1 core plus Phase-2's per-policy
+   versioning, `import`, richer wildcards, temporal caveats plus
+   Phase-3's indexed facet access with facet-key wildcards and
+   predicate references with arguments). Every Phase-1 / Phase-2
+   source highlights unchanged under the Phase-3 rules.
 2. **Language Server Protocol client** (D-017 Phase-3, shipped
    2026-08-07). Spawns the [`wasmos-policy-lsp`](../../crates/wasmos-policy-lsp/)
    binary and connects it to every `.policy` buffer. Delivers
@@ -62,7 +64,7 @@ cd tooling/vscode-wasmos-policy
 npm install
 npm run compile
 npx --yes @vscode/vsce package
-code --install-extension vscode-wasmos-policy-0.2.0.vsix
+code --install-extension vscode-wasmos-policy-0.3.0.vsix
 ```
 
 Publishing to the VSCode Marketplace is out of scope for the initial
@@ -116,7 +118,7 @@ Verified against both `examples/document-editor-v2.policy` (Phase-2) and
 `crates/wasmos-policy/examples/policy/document-editor.policy` (Phase-1)
 in the Extension Development Host:
 
-**Syntax highlighting** (D-017 editor tooling + Phase-2 delta):
+**Syntax highlighting** (D-017 editor tooling + Phase-2 delta + Phase-3 delta):
 
 - [x] `.policy` file registered as `wasmos-policy` language mode.
 - [x] `#` comment highlighted as `comment.line.number-sign.wasmos-policy`.
@@ -142,7 +144,11 @@ in the Extension Development Host:
 - [x] String literal highlighted as `string.quoted.double.wasmos-policy`; escapes as `constant.character.escape.wasmos-policy`; unknown escapes flagged `invalid.illegal.unknown-escape.wasmos-policy`.
 - [x] Brace / paren / dot / comma get `punctuation.*` scopes.
 - [x] `#`-continuation via `onEnterRules`: pressing Return on a comment line inserts `# ` on the next line.
-- [x] Bracket auto-close: typing `{` inserts `}`; typing `"` inserts `"`.
+- [x] Bracket auto-close: typing `{` inserts `}`; typing `"` inserts `"`; typing `[` inserts `]`.
+- [x] **Phase-3 indexed facet access** (`principal.claim["http://vela/role"]`, `resource.label["*"]`): facet root retains `entity.name.type.facet.wasmos-policy`; field retains `variable.other.member.wasmos-policy`; `[` / `]` highlighted as `punctuation.section.brackets.begin.wasmos-policy` / `punctuation.section.brackets.end.wasmos-policy`; the bracketed key string keeps `string.quoted.double.wasmos-policy` (including the wildcard spelling `"*"`).
+- [x] **Phase-3 predicate references with arguments** (`roles.is_owner_of(resource.owner)`, `perm.has_permission(principal.id, "read", resource.id)`): alias + name keep the Phase-2 scopes; `(` / `)` around the arg list highlighted as `punctuation.section.group.begin.wasmos-policy` / `punctuation.section.group.end.wasmos-policy`; `,` between args highlighted as `punctuation.separator.wasmos-policy`; each argument inherits its inner expression's scopes (facet-access args keep facet + member scopes, string args keep the string scope, nested predicate-ref args keep the predicate alias + name scopes).
+- [x] **Phase-3 backwards compatibility**: `roles.is_editor` (no parens) and `roles.is_editor()` (empty parens) highlight identically to Phase-2's zero-arg predicate reference.
+- [x] **Phase-3 composition**: `roles.is_owner_of(principal.claim["*"])` — the argument's indexed-facet key gets bracket + string scopes; the outer predicate call keeps its parens as group punctuation.
 
 **LSP client** (new — D-017 Phase-3):
 
@@ -186,8 +192,13 @@ in the Extension Development Host:
 | Namespace wildcard `*`        | `@operator`                        | `keyword.operator.wildcard.wasmos-policy`            |
 | Facet root                    | `@type`                            | `entity.name.type.facet.wasmos-policy`               |
 | Facet field                   | `@variable.member`                 | `variable.other.member.wasmos-policy`                |
+| Indexed facet key (Phase-3)   | `@string.special`                  | `string.quoted.double.wasmos-policy` (via `#string-literal`) |
+| Index bracket `[` (Phase-3)   | `@punctuation.bracket`             | `punctuation.section.brackets.begin.wasmos-policy`   |
+| Index bracket `]` (Phase-3)   | `@punctuation.bracket`             | `punctuation.section.brackets.end.wasmos-policy`     |
 | Predicate ref alias           | `@namespace`                       | `entity.name.namespace.alias.wasmos-policy`          |
 | Predicate ref name            | `@function.call`                   | `entity.name.function.predicate.wasmos-policy`       |
+| Predicate arg-list `(` `)` (Phase-3) | `@punctuation.bracket`      | `punctuation.section.group.begin.wasmos-policy` / `punctuation.section.group.end.wasmos-policy` (via `#punctuation`) |
+| Predicate arg separator `,` (Phase-3) | `@punctuation.delimiter`   | `punctuation.separator.wasmos-policy` (via `#punctuation`) |
 | `true` / `false`              | `@constant.builtin`                | `constant.language.boolean.wasmos-policy`            |
 | String literal                | `@string`                          | `string.quoted.double.wasmos-policy`                 |
 | String escape                 | `@string.escape`                   | `constant.character.escape.wasmos-policy`            |

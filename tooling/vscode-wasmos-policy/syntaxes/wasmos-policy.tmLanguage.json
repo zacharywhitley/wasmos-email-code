@@ -13,6 +13,7 @@
     { "include": "#logical-operator" },
     { "include": "#condition-keyword" },
     { "include": "#action-spec" },
+    { "include": "#indexed-facet-access" },
     { "include": "#facet-access" },
     { "include": "#predicate-ref" },
     { "include": "#boolean-literal" },
@@ -129,6 +130,23 @@
         }
       ]
     },
+    "indexed-facet-access": {
+      "comment": "D-017 Phase-3 indexed facet access: `<facet>.<field>[\"<key>\"]`. Listed BEFORE #facet-access in the top-level pattern list so it wins when a `[` follows a facet-access spelling. The bracketed key body is delegated to #string-literal (still `string.quoted.double.wasmos-policy`); this pattern tags the facet root, field, dot, and brackets. Regex begin/end is used so the key string can carry escapes without needing a monster single-line regex.",
+      "begin": "\\b(principal|resource|action|context)\\s*(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(\\[)",
+      "beginCaptures": {
+        "1": { "name": "entity.name.type.facet.wasmos-policy" },
+        "2": { "name": "punctuation.accessor.wasmos-policy" },
+        "3": { "name": "variable.other.member.wasmos-policy" },
+        "4": { "name": "punctuation.section.brackets.begin.wasmos-policy" }
+      },
+      "end": "(\\])",
+      "endCaptures": {
+        "1": { "name": "punctuation.section.brackets.end.wasmos-policy" }
+      },
+      "patterns": [
+        { "include": "#string-literal" }
+      ]
+    },
     "facet-access": {
       "match": "\\b(principal|resource|action|context)\\s*(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)\\b",
       "captures": {
@@ -202,6 +220,8 @@
         { "match": "\\}", "name": "punctuation.section.block.end.wasmos-policy" },
         { "match": "\\(", "name": "punctuation.section.group.begin.wasmos-policy" },
         { "match": "\\)", "name": "punctuation.section.group.end.wasmos-policy" },
+        { "match": "\\[", "name": "punctuation.section.brackets.begin.wasmos-policy" },
+        { "match": "\\]", "name": "punctuation.section.brackets.end.wasmos-policy" },
         { "match": "\\.", "name": "punctuation.accessor.wasmos-policy" },
         { "match": ",", "name": "punctuation.separator.wasmos-policy" }
       ]
