@@ -81,6 +81,16 @@ exclude = [
     # `~/git/openraft-wasm/` checkout, matching the sibling-clone
     # convention `wasmos-chronos` already uses for `~/git/sqlink`.
     "crates/wasmos-chronos-openraft-store",
+    # Isolated workspace root — `wasmos-capability-authority-
+    # openraft-store` scaffolds ADR-0022 (Cross-node capability
+    # replication). S1 landing is a stub-only shape (every
+    # GrantStore method returns Codec("S1 stub …")); S2+ layers
+    # in the openraft dep + mutation vocabulary + storage
+    # backends per ADR-0022 §Rollout. Same isolation rationale
+    # as `wasmos-chronos-openraft-store` above — keep the
+    # eventual openraft graph out of `cargo check --workspace`
+    # from day 1 so S2's dep add lands additively.
+    "crates/wasmos-capability-authority-openraft-store",
     # Isolated workspace root — `wasmos-chronos-guest` is the ADR-0015
     # §Rollout S3 downstream wasm-component. Its own `[workspace]`
     # block plus this exclude keep the top-level native
