@@ -48,10 +48,18 @@ export function installBootstrap(
       const data = event.data;
       if (!isWorkerBootstrap(data)) return;
       selfLike.removeEventListener("message", listener);
+      // Forward the bootstrap's `capabilities` list — the D-019
+      // cross-worker capability-granting descriptors the parent
+      // wants the dispatcher to expose to the extension. Absent
+      // when the parent didn't pass a `grants` option; in that
+      // case the dispatcher builds an empty capability surface.
       runWorkerDispatcher({
         entrypoint: data.entrypoint,
         world: data.world,
         self: selfLike,
+        ...(data.capabilities !== undefined
+          ? { capabilities: data.capabilities }
+          : {}),
       }).then(
         () => resolve(),
         (err: unknown) => {

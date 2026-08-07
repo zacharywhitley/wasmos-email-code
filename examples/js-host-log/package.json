@@ -8,6 +8,7 @@
   "scripts": {
     "run": "node consumer.mjs",
     "run:worker": "node consumer-worker.mjs",
+    "run:audit": "node consumer-audit.mjs",
     "run:portable": "node consumer-portable.mjs",
     "build": "echo 'no build step'",
     "pack:portable": "node ../../packages/host-component/scripts/pack-portable.mjs wasmos-extension.portable.json",
