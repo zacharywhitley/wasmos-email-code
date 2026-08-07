@@ -36,11 +36,15 @@
     "./worker/bootstrap": {
       "types": "./dist/worker/bootstrap.d.ts",
       "default": "./dist/worker/bootstrap.js"
+    },
+    "./scripts/pack-portable": {
+      "default": "./scripts/pack-portable.mjs"
     }
   },
   "files": [
     "dist",
-    "src"
+    "src",
+    "scripts"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
