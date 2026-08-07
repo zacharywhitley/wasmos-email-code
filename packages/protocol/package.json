@@ -30,6 +30,18 @@
     "./auth/client": {
       "types": "./dist/generated/auth.client.d.mts",
       "default": "./dist/generated/auth.client.mjs"
+    },
+    "./viz": {
+      "types": "./dist/generated/viz.d.mts",
+      "default": "./dist/generated/viz.mjs"
+    },
+    "./viz/implementer": {
+      "types": "./dist/generated/viz.impl.d.mts",
+      "default": "./dist/generated/viz.impl.mjs"
+    },
+    "./viz/client": {
+      "types": "./dist/generated/viz.client.d.mts",
+      "default": "./dist/generated/viz.client.mjs"
     }
   },
   "files": ["dist", "src"],
