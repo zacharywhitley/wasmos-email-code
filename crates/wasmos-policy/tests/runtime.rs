@@ -5,13 +5,28 @@
 use std::sync::Arc;
 
 use wasmos_auth::{
-    provider::RuntimeAuth, AuthorizationRequest, ContextEntry, Effect, PrincipalKind,
-    PrincipalRecord,
+    provider::RuntimeAuth, AuthorizationRequest, ContextEntry, Effect, PrincipalClaim,
+    PrincipalKind, PrincipalRecord,
 };
 use wasmos_policy::PolicyProvider;
 
 fn principal(id: &str) -> PrincipalRecord {
     PrincipalRecord::new(id, PrincipalKind::HumanUser, "test:idp")
+}
+
+#[allow(dead_code)]
+fn principal_with_claims(id: &str, claims: &[(&str, &str)]) -> PrincipalRecord {
+    let mut p = principal(id);
+    p.claims = Some(
+        claims
+            .iter()
+            .map(|(uri, value)| PrincipalClaim {
+                uri: Arc::from(*uri),
+                value: Arc::from(*value),
+            })
+            .collect(),
+    );
+    p
 }
 
 fn ctx(pairs: &[(&str, &str)]) -> Vec<ContextEntry> {
@@ -89,9 +104,8 @@ async fn principal_role_from_context() {
 
 #[tokio::test]
 async fn resource_id_bound_to_request_resource() {
-    let p = make_provider(
-        r#"policy "docs" { allow document.read(id) if resource.id == "special" }"#,
-    );
+    let p =
+        make_provider(r#"policy "docs" { allow document.read(id) if resource.id == "special" }"#);
     let req = AuthorizationRequest::new(principal("alice"), "document.read", "special");
     let (effect, _) = decide(&p, req).await;
     assert_eq!(effect, Effect::Allow);
@@ -113,9 +127,8 @@ async fn action_name_bound_to_full_action_string() {
 
 #[tokio::test]
 async fn context_lookup_direct() {
-    let p = make_provider(
-        r#"policy "docs" { allow document.read(id) if context.tenant == "acme" }"#,
-    );
+    let p =
+        make_provider(r#"policy "docs" { allow document.read(id) if context.tenant == "acme" }"#);
     let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
     req.context = ctx(&[("tenant", "acme")]);
     let (effect, _) = decide(&p, req).await;
@@ -149,19 +162,13 @@ async fn and_requires_both_sides() {
         }"#,
     );
     let mut req = AuthorizationRequest::new(principal("alice"), "document.write", "doc-1");
-    req.context = ctx(&[
-        ("principal.role", "editor"),
-        ("resource.owner", "alice"),
-    ]);
+    req.context = ctx(&[("principal.role", "editor"), ("resource.owner", "alice")]);
     let (effect, _) = decide(&p, req).await;
     assert_eq!(effect, Effect::Allow);
 
     // Owner mismatch → Deny.
     let mut req2 = AuthorizationRequest::new(principal("alice"), "document.write", "doc-1");
-    req2.context = ctx(&[
-        ("principal.role", "editor"),
-        ("resource.owner", "bob"),
-    ]);
+    req2.context = ctx(&[("principal.role", "editor"), ("resource.owner", "bob")]);
     let (effect2, _) = decide(&p, req2).await;
     assert_eq!(effect2, Effect::Deny);
 }
@@ -238,9 +245,8 @@ async fn deny_before_allow_still_overrides() {
 
 #[tokio::test]
 async fn wildcard_namespace_matches_any_action_ns_with_same_operation() {
-    let p = make_provider(
-        r#"policy "any-read" { allow *.read(id) if principal.role == "auditor" }"#,
-    );
+    let p =
+        make_provider(r#"policy "any-read" { allow *.read(id) if principal.role == "auditor" }"#);
     let mut req = AuthorizationRequest::new(principal("audit-bot"), "billing.read", "invoice-1");
     req.context = ctx(&[("principal.role", "auditor")]);
     let (effect, _) = decide(&p, req).await;
@@ -266,9 +272,7 @@ async fn wildcard_namespace_does_not_match_different_operation() {
 
 #[tokio::test]
 async fn number_string_cross_compare() {
-    let p = make_provider(
-        r#"policy "p" { allow document.read(id) if context.count == 5 }"#,
-    );
+    let p = make_provider(r#"policy "p" { allow document.read(id) if context.count == 5 }"#);
     let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
     // Context values always arrive as strings on the WIT wire — the
     // evaluator should still compare against a numeric literal.
@@ -279,9 +283,8 @@ async fn number_string_cross_compare() {
 
 #[tokio::test]
 async fn ne_operator_flips_the_result() {
-    let p = make_provider(
-        r#"policy "p" { allow document.read(id) if principal.role != "banned" }"#,
-    );
+    let p =
+        make_provider(r#"policy "p" { allow document.read(id) if principal.role != "banned" }"#);
     let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
     req.context = ctx(&[("principal.role", "editor")]);
     let (effect, _) = decide(&p, req).await;
@@ -290,9 +293,7 @@ async fn ne_operator_flips_the_result() {
 
 #[tokio::test]
 async fn boolean_literal_true_vs_string_true() {
-    let p = make_provider(
-        r#"policy "p" { allow document.read(id) if resource.public == true }"#,
-    );
+    let p = make_provider(r#"policy "p" { allow document.read(id) if resource.public == true }"#);
     let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
     req.context = ctx(&[("resource.public", "true")]);
     let (effect, _) = decide(&p, req).await;
@@ -305,9 +306,8 @@ async fn boolean_literal_true_vs_string_true() {
 
 #[tokio::test]
 async fn missing_field_never_equals_a_literal() {
-    let p = make_provider(
-        r#"policy "p" { allow document.read(id) if principal.role == "editor" }"#,
-    );
+    let p =
+        make_provider(r#"policy "p" { allow document.read(id) if principal.role == "editor" }"#);
     // No context, so principal.role is Missing. Should not match "editor".
     let req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
     let (effect, _) = decide(&p, req).await;
@@ -319,9 +319,8 @@ async fn missing_field_ne_returns_true() {
     // Missing != "banned" should be TRUE — the invariant "we're not
     // banned" holds if we don't have the field at all.
     // (Note: values_equal returns false for Missing, so != returns true.)
-    let p = make_provider(
-        r#"policy "p" { allow document.read(id) if principal.role != "banned" }"#,
-    );
+    let p =
+        make_provider(r#"policy "p" { allow document.read(id) if principal.role != "banned" }"#);
     let req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
     let (effect, _) = decide(&p, req).await;
     assert_eq!(effect, Effect::Allow);
@@ -357,18 +356,12 @@ async fn document_editor_end_to_end() {
 
     // Editor writing OWN doc → Allow.
     let mut req = AuthorizationRequest::new(principal("alice"), "document.write", "doc-1");
-    req.context = ctx(&[
-        ("principal.role", "editor"),
-        ("resource.owner", "alice"),
-    ]);
+    req.context = ctx(&[("principal.role", "editor"), ("resource.owner", "alice")]);
     assert_eq!(decide(&p, req).await.0, Effect::Allow);
 
     // Editor writing SOMEONE ELSE'S doc → Deny (no rule matches).
     let mut req = AuthorizationRequest::new(principal("alice"), "document.write", "doc-2");
-    req.context = ctx(&[
-        ("principal.role", "editor"),
-        ("resource.owner", "bob"),
-    ]);
+    req.context = ctx(&[("principal.role", "editor"), ("resource.owner", "bob")]);
     assert_eq!(decide(&p, req).await.0, Effect::Deny);
 
     // Admin writing any doc → Allow.
@@ -378,10 +371,7 @@ async fn document_editor_end_to_end() {
 
     // Admin writing a LOCKED doc → Deny (deny-override).
     let mut req = AuthorizationRequest::new(principal("root"), "document.write", "doc-1");
-    req.context = ctx(&[
-        ("principal.role", "admin"),
-        ("resource.locked", "true"),
-    ]);
+    req.context = ctx(&[("principal.role", "admin"), ("resource.locked", "true")]);
     let (effect, name) = decide(&p, req).await;
     assert_eq!(effect, Effect::Deny);
     assert_eq!(name, "document-editor#rule-2");
@@ -393,7 +383,9 @@ async fn allow_decision_carries_derived_grant() {
     let req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
     let d = p.authorize(req).await.unwrap();
     assert_eq!(d.effect, Effect::Allow);
-    let g = d.grant.expect("allow decisions should surface the compiled authority");
+    let g = d
+        .grant
+        .expect("allow decisions should surface the compiled authority");
     assert_eq!(g.operation.as_ref(), "read");
     assert_eq!(g.scope.as_deref().unwrap(), "document");
 }
@@ -463,9 +455,7 @@ async fn stdlib_roles_is_owner_matches_when_principal_owns_resource() {
 async fn stdlib_roles_auto_registered_without_explicit_import() {
     // No `import "std/roles"` — the runtime still resolves `roles.*`
     // because the stdlib alias is auto-provided.
-    let p = make_provider(
-        r#"policy "docs" { allow document.read(id) if roles.is_admin }"#,
-    );
+    let p = make_provider(r#"policy "docs" { allow document.read(id) if roles.is_admin }"#);
     let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
     req.context = ctx(&[("principal.role", "admin")]);
     assert_eq!(decide(&p, req).await.0, Effect::Allow);
@@ -492,8 +482,7 @@ async fn custom_predicate_library_via_with_predicate_library() {
                 .any(|c| c.key.as_ref() == "principal.department" && c.value.as_ref() == "finance")
         }),
     );
-    let p = PolicyProvider::from_compiled(compiled)
-        .with_predicate_library("org/departments", lib);
+    let p = PolicyProvider::from_compiled(compiled).with_predicate_library("org/departments", lib);
 
     let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
     req.context = ctx(&[("principal.department", "finance")]);
@@ -597,10 +586,9 @@ async fn until_duration_binds_at_load_time_not_request_time() {
     let clock_state = state.clone();
     let clock: wasmos_policy::Clock = StdArc::new(move || *clock_state.lock().unwrap());
 
-    let compiled = wasmos_policy::compile::compile(
-        r#"policy "p" { allow document.read(id) until 1h }"#,
-    )
-    .expect("compile");
+    let compiled =
+        wasmos_policy::compile::compile(r#"policy "p" { allow document.read(id) until 1h }"#)
+            .expect("compile");
 
     // Construct at epoch → deadline = epoch + 1h.
     let p = PolicyProvider::from_compiled_with_clock(compiled, clock);
@@ -663,9 +651,7 @@ async fn while_clause_gates_rule_activity() {
 
 #[tokio::test]
 async fn until_unparseable_rfc3339_deactivates_rule_fail_closed() {
-    let p = make_provider(
-        r#"policy "p" { allow document.read(id) until "not-a-timestamp" }"#,
-    );
+    let p = make_provider(r#"policy "p" { allow document.read(id) until "not-a-timestamp" }"#);
     let req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
     assert_eq!(decide(&p, req).await.0, Effect::Deny);
 }
@@ -723,19 +709,166 @@ async fn phase2_full_extension_end_to_end() {
     assert_eq!(decide(&p, req).await.0, Effect::Deny);
 
     // Admin doing any op → allow (rule 1's operation wildcard).
-    let mut req =
-        AuthorizationRequest::new(principal("root"), "document.approve", "doc-1");
+    let mut req = AuthorizationRequest::new(principal("root"), "document.approve", "doc-1");
     req.context = ctx(&[("principal.role", "admin")]);
     assert_eq!(decide(&p, req).await.0, Effect::Allow);
 
     // Admin writing a locked doc → deny (rule 3's deny-override still
     // fires, since the RFC3339 deadline is in 2030).
     let mut req = AuthorizationRequest::new(principal("root"), "document.write", "doc-1");
-    req.context = ctx(&[
-        ("principal.role", "admin"),
-        ("resource.locked", "true"),
-    ]);
+    req.context = ctx(&[("principal.role", "admin"), ("resource.locked", "true")]);
     let (effect, name) = decide(&p, req).await;
     assert_eq!(effect, Effect::Deny);
     assert!(name.contains("rule-2"), "was: {name}");
+}
+
+// ------------------------------------------------------------------
+// D-017 Phase-3 — facet-key wildcards in comparisons
+// ------------------------------------------------------------------
+
+#[tokio::test]
+async fn indexed_claim_exact_key_matches_claim_uri() {
+    let p = make_provider(
+        r#"policy "docs" {
+            allow document.read(id) if principal.claim["http://vela/role"] == "editor"
+        }"#,
+    );
+    let req = AuthorizationRequest::new(
+        principal_with_claims("alice", &[("http://vela/role", "editor")]),
+        "document.read",
+        "doc-1",
+    );
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    let req2 = AuthorizationRequest::new(
+        principal_with_claims("alice", &[("http://vela/role", "viewer")]),
+        "document.read",
+        "doc-1",
+    );
+    assert_eq!(decide(&p, req2).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn indexed_claim_missing_key_denies() {
+    let p = make_provider(
+        r#"policy "docs" {
+            allow document.read(id) if principal.claim["http://vela/role"] == "editor"
+        }"#,
+    );
+    // No matching claim URI.
+    let req = AuthorizationRequest::new(
+        principal_with_claims("alice", &[("http://other/scope", "admin")]),
+        "document.read",
+        "doc-1",
+    );
+    assert_eq!(decide(&p, req).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn indexed_claim_wildcard_existential_matches_any_key() {
+    // `principal.claim["*"] == "editor"` — true iff SOME claim value
+    // equals "editor" (regardless of its URI).
+    let p = make_provider(
+        r#"policy "docs" {
+            allow document.read(id) if principal.claim["*"] == "editor"
+        }"#,
+    );
+    let req = AuthorizationRequest::new(
+        principal_with_claims(
+            "alice",
+            &[("http://vela/role", "editor"), ("http://vela/tier", "gold")],
+        ),
+        "document.read",
+        "doc-1",
+    );
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+}
+
+#[tokio::test]
+async fn indexed_claim_wildcard_ne_reads_any_claim_present() {
+    // The task's motivating case: `principal.claim["*"] != ""` — true
+    // iff at least one claim has a non-empty value.
+    let p = make_provider(
+        r#"policy "docs" {
+            allow document.read(id) if principal.claim["*"] != ""
+        }"#,
+    );
+    // At least one non-empty claim → allow.
+    let req = AuthorizationRequest::new(
+        principal_with_claims("alice", &[("http://vela/role", "editor")]),
+        "document.read",
+        "doc-1",
+    );
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    // No claims → existential over empty set is false → deny.
+    let req2 = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    assert_eq!(decide(&p, req2).await.0, Effect::Deny);
+
+    // Explicit empty claim → the claim value equals "" so `!= ""` is
+    // false on THAT element; empty existential → deny.
+    let req3 = AuthorizationRequest::new(
+        principal_with_claims("alice", &[("http://vela/role", "")]),
+        "document.read",
+        "doc-1",
+    );
+    assert_eq!(decide(&p, req3).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn indexed_context_facet_reads_composite_key() {
+    // `context.tag["priority"] == "high"` reads context entry
+    // `context.tag.priority == "high"`.
+    let p = make_provider(
+        r#"policy "p" {
+            allow document.read(id) if context.tag["priority"] == "high"
+        }"#,
+    );
+    let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req.context = ctx(&[("context.tag.priority", "high")]);
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    // Different key → deny.
+    let mut req2 = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req2.context = ctx(&[("context.tag.priority", "low")]);
+    assert_eq!(decide(&p, req2).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn indexed_context_facet_wildcard_scans_composite_prefix() {
+    // `resource.label["*"] == "restricted"` — true if any
+    // `resource.label.<something> == "restricted"` in context.
+    let p = make_provider(
+        r#"policy "p" {
+            allow document.read(id) if resource.label["*"] == "restricted"
+        }"#,
+    );
+    let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req.context = ctx(&[
+        ("resource.label.severity", "restricted"),
+        ("resource.label.department", "finance"),
+    ]);
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    // No matching label → deny.
+    let mut req2 = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req2.context = ctx(&[("resource.label.department", "finance")]);
+    assert_eq!(decide(&p, req2).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn indexed_wildcard_encoded_caveat_reads_idxw() {
+    // The compiled Authority caveat must carry the wildcard as
+    // `idxw` (not as the literal string "*"), so a downstream
+    // FortuneCookie-shape receiver can distinguish the two forms.
+    let compiled = wasmos_policy::compile::compile(
+        r#"policy "p" { allow document.read(id) if principal.claim["*"] != "" }"#,
+    )
+    .expect("compile");
+    let ev = compiled.authorities[0].caveats[0]
+        .value
+        .as_ref()
+        .to_string();
+    assert!(ev.contains("(idxw principal claim)"), "was: {ev}");
+    assert!(!ev.contains("(idx principal claim \"*\")"), "was: {ev}");
 }

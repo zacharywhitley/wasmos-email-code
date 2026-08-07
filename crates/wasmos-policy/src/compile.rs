@@ -52,11 +52,9 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use wasmos_auth::{
-    Authority, Caveat, DelegationConstraints,
-};
+use wasmos_auth::{Authority, Caveat, DelegationConstraints};
 
-use crate::ast::{CompareOp, Expr, Literal, LogicalOp, Policy, Rule, UntilClause};
+use crate::ast::{CompareOp, Expr, IndexKey, Literal, LogicalOp, Policy, Rule, UntilClause};
 use crate::parser::{parse, ParseError};
 use crate::runtime::STD_ROLES_PATH;
 
@@ -228,7 +226,7 @@ fn validate_predicate_refs(
         Expr::Not { inner } => {
             validate_predicate_refs(inner, allowed_aliases, policy_name)?;
         }
-        Expr::Var { .. } | Expr::Literal(_) => {}
+        Expr::Var { .. } | Expr::Index { .. } | Expr::Literal(_) => {}
     }
     Ok(())
 }
@@ -285,6 +283,31 @@ fn write_expr(out: &mut String, expr: &Expr) {
             out.push_str(alias);
             out.push(' ');
             out.push_str(name);
+            out.push(')');
+        }
+        Expr::Index { facet, field, key } => {
+            // D-017 Phase-3: `(idx <facet> <field> "<key>")` for exact
+            // and `(idxw <facet> <field>)` for wildcard so the two
+            // forms are unambiguous at decode time. The exact-`"*"`
+            // string cannot round-trip — it parses as wildcard by
+            // design (documented in the crate README).
+            out.push('(');
+            match key {
+                IndexKey::Exact(k) => {
+                    out.push_str("idx ");
+                    out.push_str(facet.as_str());
+                    out.push(' ');
+                    out.push_str(field);
+                    out.push(' ');
+                    write_string_literal(out, k);
+                }
+                IndexKey::Wildcard => {
+                    out.push_str("idxw ");
+                    out.push_str(facet.as_str());
+                    out.push(' ');
+                    out.push_str(field);
+                }
+            }
             out.push(')');
         }
         Expr::Literal(lit) => match lit {

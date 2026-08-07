@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use crate::ast::{
-    CompareOp, Effect, Expr, Facet, Import, Literal, LogicalOp, Policy, Rule, UntilClause,
+    CompareOp, Effect, Expr, Facet, Import, IndexKey, Literal, LogicalOp, Policy, Rule, UntilClause,
 };
 
 // ---------------------------------------------------------------------
@@ -110,6 +110,8 @@ enum Token {
     RBrace,
     LParen,
     RParen,
+    LBracket,
+    RBracket,
     Dot,
     Comma,
     EqEq,
@@ -146,6 +148,8 @@ impl Token {
             Token::RBrace => "`}`".into(),
             Token::LParen => "`(`".into(),
             Token::RParen => "`)`".into(),
+            Token::LBracket => "`[`".into(),
+            Token::RBracket => "`]`".into(),
             Token::Dot => "`.`".into(),
             Token::Comma => "`,`".into(),
             Token::EqEq => "`==`".into(),
@@ -208,6 +212,8 @@ fn lex(src: &str) -> Result<Vec<TokenWithSpan>, ParseError> {
             b'}' => Some(Token::RBrace),
             b'(' => Some(Token::LParen),
             b')' => Some(Token::RParen),
+            b'[' => Some(Token::LBracket),
+            b']' => Some(Token::RBracket),
             b'.' => Some(Token::Dot),
             b',' => Some(Token::Comma),
             b'*' => Some(Token::Star),
@@ -392,9 +398,7 @@ fn lex(src: &str) -> Result<Vec<TokenWithSpan>, ParseError> {
         // `[A-Za-z0-9_]`.
         if c.is_ascii_alphabetic() || c == b'_' {
             let mut end = i + 1;
-            while end < bytes.len()
-                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
-            {
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
                 end += 1;
             }
             let word = &src[i..end];
@@ -449,9 +453,7 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn new(tokens: &'a [TokenWithSpan]) -> Self {
-        let eof_position = tokens
-            .last()
-            .map_or(Position::new(1, 1), |t| t.position);
+        let eof_position = tokens.last().map_or(Position::new(1, 1), |t| t.position);
         Self {
             tokens,
             cursor: 0,
@@ -659,7 +661,10 @@ impl<'a> Parser<'a> {
         let action_operation = self.expect_ident_or_wildcard("action operation")?;
         self.expect(&Token::LParen, "action spec (expected `(` after operation)")?;
         let resource_var = self.expect_ident_or_wildcard("resource variable")?;
-        self.expect(&Token::RParen, "action spec (expected `)` after resource variable)")?;
+        self.expect(
+            &Token::RParen,
+            "action spec (expected `)` after resource variable)",
+        )?;
 
         // Optional `if <expr>` and/or `on <expr>`. `on` is documented
         // as "extra scope narrower" — semantically equivalent to `if`
@@ -687,10 +692,7 @@ impl<'a> Parser<'a> {
                     let pos = self.peek_position();
                     self.advance();
                     if until.is_some() {
-                        return Err(ParseError::new(
-                            pos,
-                            "duplicate `until` clause on rule",
-                        ));
+                        return Err(ParseError::new(pos, "duplicate `until` clause on rule"));
                     }
                     until = Some(self.parse_until_clause()?);
                 }
@@ -698,10 +700,7 @@ impl<'a> Parser<'a> {
                     let pos = self.peek_position();
                     self.advance();
                     if while_condition.is_some() {
-                        return Err(ParseError::new(
-                            pos,
-                            "duplicate `while` clause on rule",
-                        ));
+                        return Err(ParseError::new(pos, "duplicate `while` clause on rule"));
                     }
                     while_condition = Some(self.parse_expr()?);
                 }
@@ -928,22 +927,41 @@ impl<'a> Parser<'a> {
                 )?;
                 let tail = self.expect_ident("facet field or predicate name")?;
                 match leading.as_ref() {
-                    "principal" => Ok(Expr::Var {
-                        facet: Facet::Principal,
-                        field: tail,
-                    }),
-                    "resource" => Ok(Expr::Var {
-                        facet: Facet::Resource,
-                        field: tail,
-                    }),
-                    "action" => Ok(Expr::Var {
-                        facet: Facet::Action,
-                        field: tail,
-                    }),
-                    "context" => Ok(Expr::Var {
-                        facet: Facet::Context,
-                        field: tail,
-                    }),
+                    "principal" | "resource" | "action" | "context" => {
+                        let facet = match leading.as_ref() {
+                            "principal" => Facet::Principal,
+                            "resource" => Facet::Resource,
+                            "action" => Facet::Action,
+                            _ => Facet::Context,
+                        };
+                        // D-017 Phase-3: optional `[<STRING>]` indexer
+                        // for facet-key-wildcard-in-comparisons syntax.
+                        // The bracketed key is always a string literal;
+                        // the exact string `"*"` decodes to the
+                        // wildcard marker at AST-construction time.
+                        if matches!(self.peek(), Some(Token::LBracket)) {
+                            self.advance();
+                            let key_str = self.expect_string_literal(
+                                "indexed facet key (expected `[\"<key>\"]`)",
+                            )?;
+                            self.expect(
+                                &Token::RBracket,
+                                "indexed facet access (expected `]` after key)",
+                            )?;
+                            let key = if key_str.as_ref() == "*" {
+                                IndexKey::Wildcard
+                            } else {
+                                IndexKey::Exact(key_str)
+                            };
+                            Ok(Expr::Index {
+                                facet,
+                                field: tail,
+                                key,
+                            })
+                        } else {
+                            Ok(Expr::Var { facet, field: tail })
+                        }
+                    }
                     _ => Ok(Expr::Predicate {
                         alias: leading,
                         name: tail,

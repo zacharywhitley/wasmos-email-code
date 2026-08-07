@@ -64,9 +64,7 @@ fn deny_rule_carries_effect_caveat() {
 
 #[test]
 fn wildcard_namespace_has_no_scope() {
-    let c = compile_ok(
-        r#"policy "p" { allow *.read(id) if principal.role == "admin" }"#,
-    );
+    let c = compile_ok(r#"policy "p" { allow *.read(id) if principal.role == "admin" }"#);
     let a = &c.authorities[0];
     assert!(a.scope.is_none());
     assert_eq!(a.operation.as_ref(), "read");
@@ -83,9 +81,7 @@ fn condition_absent_no_predicate_caveat() {
 
 #[test]
 fn predicate_is_kept_on_compiled_predicates_field() {
-    let c = compile_ok(
-        r#"policy "p" { allow document.read(id) if principal.role == "editor" }"#,
-    );
+    let c = compile_ok(r#"policy "p" { allow document.read(id) if principal.role == "editor" }"#);
     assert!(c.predicates[0].is_some());
 }
 
@@ -113,9 +109,7 @@ fn encoded_expression_encodes_and_or_not() {
 
 #[test]
 fn integer_literal_encoded_without_trailing_zero() {
-    let c = compile_ok(
-        r#"policy "p" { allow document.read(id) if context.count == 42 }"#,
-    );
+    let c = compile_ok(r#"policy "p" { allow document.read(id) if context.count == 42 }"#);
     let ev = c.authorities[0].caveats[0].value.as_ref().to_string();
     assert!(ev.contains("(num 42)"), "was: {ev}");
     assert!(!ev.contains("42.0"), "should not carry trailing .0: {ev}");
@@ -153,7 +147,10 @@ fn duplicate_import_alias_is_a_compile_error() {
         }"#,
     )
     .unwrap_err();
-    assert!(matches!(err, CompileError::DuplicateImportAlias { .. }), "was: {err}");
+    assert!(
+        matches!(err, CompileError::DuplicateImportAlias { .. }),
+        "was: {err}"
+    );
 }
 
 #[test]
@@ -174,9 +171,7 @@ fn unknown_predicate_alias_is_a_compile_error() {
 fn stdlib_roles_alias_is_auto_provided_without_import() {
     // No import line; `roles.is_editor` still compiles because
     // `std/roles` is auto-registered.
-    let c = compile_ok(
-        r#"policy "p" { allow document.read(id) if roles.is_editor }"#,
-    );
+    let c = compile_ok(r#"policy "p" { allow document.read(id) if roles.is_editor }"#);
     assert_eq!(c.authorities.len(), 1);
 }
 
@@ -203,9 +198,7 @@ fn resource_wildcard_flows_to_authority_resource() {
 
 #[test]
 fn until_rfc3339_encodes_to_caveat() {
-    let c = compile_ok(
-        r#"policy "p" { allow document.read(id) until "2027-01-01T00:00:00Z" }"#,
-    );
+    let c = compile_ok(r#"policy "p" { allow document.read(id) until "2027-01-01T00:00:00Z" }"#);
     let cav = c.authorities[0]
         .caveats
         .iter()
@@ -227,9 +220,7 @@ fn until_duration_encodes_to_caveat_as_seconds() {
 
 #[test]
 fn while_expression_encodes_to_caveat() {
-    let c = compile_ok(
-        r#"policy "p" { allow document.read(id) while context.active == true }"#,
-    );
+    let c = compile_ok(r#"policy "p" { allow document.read(id) while context.active == true }"#);
     let cav = c.authorities[0]
         .caveats
         .iter()
@@ -253,5 +244,49 @@ fn predicate_reference_encodes_to_pred_caveat() {
         .iter()
         .find(|c| c.key.as_ref() == CAVEAT_KEY_EXPR)
         .expect("expr caveat");
-    assert!(cav.value.as_ref().contains("(pred roles is_editor)"), "was: {}", cav.value);
+    assert!(
+        cav.value.as_ref().contains("(pred roles is_editor)"),
+        "was: {}",
+        cav.value
+    );
+}
+
+// ------------------------------------------------------------------
+// D-017 Phase-3 — facet-key wildcards in comparisons
+// ------------------------------------------------------------------
+
+#[test]
+fn exact_indexed_access_encodes_to_idx() {
+    let c = compile_ok(
+        r#"policy "p" {
+            allow document.read(id) if principal.claim["role"] == "editor"
+        }"#,
+    );
+    let ev = c.authorities[0].caveats[0].value.as_ref().to_string();
+    assert!(ev.contains("(idx principal claim \"role\")"), "was: {ev}");
+}
+
+#[test]
+fn wildcard_indexed_access_encodes_to_idxw() {
+    let c = compile_ok(
+        r#"policy "p" {
+            allow document.read(id) if principal.claim["*"] != ""
+        }"#,
+    );
+    let ev = c.authorities[0].caveats[0].value.as_ref().to_string();
+    assert!(ev.contains("(idxw principal claim)"), "was: {ev}");
+    // Wildcard encoding must NOT carry the literal "*" as a string arg
+    // — it's the whole point of the two forms being distinct.
+    assert!(!ev.contains("(idx principal claim \"*\")"), "was: {ev}");
+}
+
+#[test]
+fn indexed_access_on_context_facet_encodes_facet_name() {
+    let c = compile_ok(
+        r#"policy "p" {
+            allow document.read(id) if context.tag["priority"] == "high"
+        }"#,
+    );
+    let ev = c.authorities[0].caveats[0].value.as_ref().to_string();
+    assert!(ev.contains("(idx context tag \"priority\")"), "was: {ev}");
 }

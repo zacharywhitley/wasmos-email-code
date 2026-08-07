@@ -131,10 +131,7 @@ pub enum UntilClause {
     /// `until <facet>.<field>` — the deadline is read from the request
     /// at eval time and parsed as RFC3339. Absent / unparseable values
     /// deactivate the rule (fail-closed).
-    Facet {
-        facet: Facet,
-        field: Arc<str>,
-    },
+    Facet { facet: Facet, field: Arc<str> },
 }
 
 /// A boolean expression over `principal.*`, `resource.*`, `action.*`,
@@ -151,6 +148,29 @@ pub enum Expr {
     /// `context.time_of_day` style variable reference. Split into
     /// (facet, field) for cheap dispatch at eval time.
     Var { facet: Facet, field: Arc<str> },
+    /// An indexed facet access like `principal.claim["role"]` or
+    /// `principal.claim["*"]` (D-017 Phase-3). The `key` is either a
+    /// literal string key (exact match) or the [`IndexKey::Wildcard`]
+    /// marker (any key). Semantics:
+    ///
+    /// - `principal.claim["<uri>"]` reads the claim whose URI matches
+    ///   `<uri>` verbatim; a missing claim yields
+    ///   [`crate::runtime::PredicateValue::Missing`].
+    /// - For any other facet, `<facet>.<field>["<key>"]` reads the
+    ///   context entry under the composite key
+    ///   `"<facet>.<field>.<key>"`.
+    /// - `<facet>.<field>["*"]` resolves to the *set* of matching
+    ///   values (all claim values for `principal.claim`; all context
+    ///   entries prefixed with `"<facet>.<field>."` otherwise). In a
+    ///   comparison, the wildcard is existential — the comparison is
+    ///   true iff SOME element satisfies it. Empty set → false, so
+    ///   `principal.claim["*"] != ""` reads as "at least one non-empty
+    ///   claim exists".
+    Index {
+        facet: Facet,
+        field: Arc<str>,
+        key: IndexKey,
+    },
     /// A predicate-library reference like `roles.is_editor` (D-017
     /// Phase-2). `alias` matches an [`Import`] binding; `name` is the
     /// predicate function within that library. Resolved at eval time
@@ -172,6 +192,22 @@ pub enum Expr {
     },
     /// `not <inner>`.
     Not { inner: Box<Expr> },
+}
+
+/// Index key on an [`Expr::Index`] node (D-017 Phase-3). An exact
+/// string matches the key verbatim (`principal.claim["role"]`); the
+/// wildcard marker matches any key (`principal.claim["*"]`).
+///
+/// The parser turns a bracketed string literal `["*"]` into
+/// [`IndexKey::Wildcard`] and any other bracketed string into
+/// [`IndexKey::Exact`]. This means the literal `"*"` claim URI cannot
+/// be indexed exactly — it always parses as the wildcard. See the
+/// crate README for the authoring note.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum IndexKey {
+    Exact(Arc<str>),
+    Wildcard,
 }
 
 /// The four facets a predicate may access. Matches the WIT

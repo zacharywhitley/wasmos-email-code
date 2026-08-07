@@ -53,11 +53,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use wasmos_auth::{
     provider::{derive_impl_public, RuntimeAuth},
-    AuthorizationDecision, AuthorizationError, AuthorizationRequest, Authority, ContextEntry,
+    Authority, AuthorizationDecision, AuthorizationError, AuthorizationRequest, ContextEntry,
     PrincipalRecord, Restriction,
 };
 
-use crate::ast::{CompareOp, Effect, Expr, Facet, Literal, LogicalOp, UntilClause};
+use crate::ast::{CompareOp, Effect, Expr, Facet, IndexKey, Literal, LogicalOp, UntilClause};
 use crate::compile::{compile, CompileError, Compiled};
 
 // ---------------------------------------------------------------------
@@ -234,8 +234,8 @@ impl PolicyProvider {
         let now = (self.clock)();
         let mut first_allow: Option<usize> = None;
         for (idx, rule) in self.inner.policy.rules.iter().enumerate() {
-            let matches_operation = rule.is_operation_wildcard()
-                || rule.action_operation.as_ref() == operation;
+            let matches_operation =
+                rule.is_operation_wildcard() || rule.action_operation.as_ref() == operation;
             if !matches_operation {
                 continue;
             }
@@ -359,22 +359,22 @@ impl PolicyProvider {
             Expr::Compare { op, lhs, rhs } => {
                 let l = self.eval_value(lhs, request);
                 let r = self.eval_value(rhs, request);
-                let equal = values_equal(&l, &r);
-                match op {
-                    CompareOp::Eq => equal,
-                    CompareOp::Ne => !equal,
-                }
+                compare_values(*op, &l, &r)
             }
             Expr::Literal(lit) => match lit {
                 Literal::Bool(b) => *b,
                 Literal::Str(s) => !s.is_empty(),
                 Literal::Num(n) => *n != 0.0 && !n.is_nan(),
             },
-            Expr::Var { .. } => match self.eval_value(expr, request) {
+            Expr::Var { .. } | Expr::Index { .. } => match self.eval_value(expr, request) {
                 Value::Str(s) => !s.is_empty(),
                 Value::Missing => false,
                 Value::Bool(b) => b,
                 Value::Num(n) => n != 0.0 && !n.is_nan(),
+                // Bare wildcard in a truthy position (D-017 Phase-3) —
+                // true iff any matching entry is non-empty. Mirrors
+                // "any value present" existential.
+                Value::Multi(vs) => vs.iter().any(|v| !v.is_empty()),
             },
             Expr::Predicate { alias, name } => self.eval_predicate(alias, name, request),
         }
@@ -386,6 +386,7 @@ impl PolicyProvider {
             Expr::Literal(Literal::Num(n)) => Value::Num(*n),
             Expr::Literal(Literal::Bool(b)) => Value::Bool(*b),
             Expr::Var { facet, field } => lookup(request, *facet, field),
+            Expr::Index { facet, field, key } => lookup_indexed(request, *facet, field, key),
             Expr::Predicate { alias, name } => {
                 Value::Bool(self.eval_predicate(alias, name, request))
             }
@@ -469,9 +470,7 @@ fn resolve_temporals(compiled: &Compiled, load_time: SystemTime) -> Vec<RuleTemp
                 (Some(resolved), None)
             }
             Some(UntilClause::Duration(secs)) => {
-                let deadline = load_time
-                    .checked_add(Duration::from_secs(*secs))
-                    .ok_or(());
+                let deadline = load_time.checked_add(Duration::from_secs(*secs)).ok_or(());
                 (Some(deadline), None)
             }
             Some(UntilClause::Facet { facet, field }) => (None, Some((*facet, field.clone()))),
@@ -559,15 +558,31 @@ pub(crate) fn split_action(action: &str) -> (&str, &str) {
 // ---------------------------------------------------------------------
 
 /// A resolved runtime value — either a facet lookup result or a
-/// literal. Kept as an enum so `values_equal` can be exact rather than
-/// coercing everything to strings up-front.
+/// literal. Kept as an enum so [`values_equal`] can be exact rather
+/// than coercing everything to strings up-front.
+///
+/// # Multi (D-017 Phase-3)
+///
+/// The [`PredicateValue::Multi`] variant carries the set of matching
+/// values for a wildcard-indexed access like `principal.claim["*"]`.
+/// In a comparison, `Multi` reads as an existential — the comparison
+/// is true iff SOME element satisfies it. Empty `Multi` → false. See
+/// [`compare_values`] for the exact semantics.
 #[derive(Debug, Clone)]
-pub(crate) enum Value {
+pub enum PredicateValue {
     Str(String),
     Num(f64),
     Bool(bool),
+    /// A set of string values produced by a wildcard-indexed facet
+    /// access. Empty `Multi` reads as "no matching entry" in
+    /// comparisons — an existential over the empty set is false, so
+    /// `<facet>.<field>["*"] != ""` on a request with no matching
+    /// entries evaluates to false.
+    Multi(Vec<String>),
     Missing,
 }
+
+pub(crate) type Value = PredicateValue;
 
 /// Look up `<facet>.<field>` against the request. Missing fields
 /// return [`Value::Missing`] rather than a sentinel empty string so
@@ -587,11 +602,7 @@ fn lookup(request: &AuthorizationRequest, facet: Facet, field: &str) -> Value {
     }
 }
 
-fn lookup_principal(
-    principal: &PrincipalRecord,
-    field: &str,
-    context: &[ContextEntry],
-) -> Value {
+fn lookup_principal(principal: &PrincipalRecord, field: &str, context: &[ContextEntry]) -> Value {
     match field {
         "id" => Value::Str(principal.id.as_ref().to_string()),
         "issuer" => Value::Str(principal.issuer.as_ref().to_string()),
@@ -657,6 +668,121 @@ pub(crate) fn values_equal(a: &Value, b: &Value) -> bool {
             (x == "true" && *y) || (x == "false" && !*y)
         }
         (Value::Num(_), Value::Bool(_)) | (Value::Bool(_), Value::Num(_)) => false,
+        // Multi vs anything — handled by `compare_values` for wildcard
+        // semantics; as a raw equality check, treat Multi as never-
+        // equal (the caller should reach for compare_values).
+        (Value::Multi(_), _) | (_, Value::Multi(_)) => false,
+    }
+}
+
+/// Compare two [`PredicateValue`]s under an operator, honoring the
+/// existential semantics of [`PredicateValue::Multi`] introduced in
+/// D-017 Phase-3. Rules:
+///
+/// - Two scalars: standard [`values_equal`] against the operator.
+/// - `Multi` vs scalar: existential — `==` is true iff SOME element
+///   equals the scalar; `!=` is true iff SOME element differs from
+///   the scalar. Empty `Multi` → false in both cases (the existential
+///   over the empty set is false).
+/// - `Multi` vs `Multi`: existential — `==` is true iff SOME pair
+///   `(a, b)` in the product equals; `!=` mirrors.
+pub(crate) fn compare_values(op: CompareOp, a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Multi(xs), Value::Multi(ys)) => {
+            for x in xs {
+                for y in ys {
+                    let eq = x == y;
+                    let matched = match op {
+                        CompareOp::Eq => eq,
+                        CompareOp::Ne => !eq,
+                    };
+                    if matched {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        (Value::Multi(xs), scalar) | (scalar, Value::Multi(xs)) => {
+            for x in xs {
+                let elem = Value::Str(x.clone());
+                let eq = values_equal(&elem, scalar);
+                let matched = match op {
+                    CompareOp::Eq => eq,
+                    CompareOp::Ne => !eq,
+                };
+                if matched {
+                    return true;
+                }
+            }
+            false
+        }
+        _ => {
+            let eq = values_equal(a, b);
+            match op {
+                CompareOp::Eq => eq,
+                CompareOp::Ne => !eq,
+            }
+        }
+    }
+}
+
+/// Resolve a `<facet>.<field>[<key>]` indexed access (D-017 Phase-3).
+///
+/// - `principal.claim[<key>]` reads claims by URI. Exact key returns
+///   [`Value::Str`] or [`Value::Missing`]; wildcard returns
+///   [`Value::Multi`] with all claim values (empty when the principal
+///   has no claims).
+/// - Any other `<facet>.<field>[<key>]` reads from the context map
+///   under the composite key `"<facet>.<field>.<key>"`. Wildcard
+///   collects all context entries whose key starts with
+///   `"<facet>.<field>."` and returns their values as a `Multi`.
+fn lookup_indexed(
+    request: &AuthorizationRequest,
+    facet: Facet,
+    field: &str,
+    key: &IndexKey,
+) -> Value {
+    // principal.claim[...] reads the claim URIs.
+    if matches!(facet, Facet::Principal) && field == "claim" {
+        let claims = match request.principal.claims.as_ref() {
+            Some(cs) => cs.as_slice(),
+            None => &[],
+        };
+        return match key {
+            IndexKey::Exact(k) => claims
+                .iter()
+                .find(|c| c.uri.as_ref() == k.as_ref())
+                .map_or(Value::Missing, |c| Value::Str(c.value.as_ref().to_string())),
+            IndexKey::Wildcard => Value::Multi(
+                claims
+                    .iter()
+                    .map(|c| c.value.as_ref().to_string())
+                    .collect(),
+            ),
+        };
+    }
+    // General case — composite-key lookup in the context map.
+    let prefix = format!("{}.{field}.", facet.as_str());
+    match key {
+        IndexKey::Exact(k) => {
+            let full = format!("{prefix}{k}");
+            for entry in &request.context {
+                if entry.key.as_ref() == full {
+                    return Value::Str(entry.value.as_ref().to_string());
+                }
+            }
+            Value::Missing
+        }
+        IndexKey::Wildcard => {
+            let mut out = Vec::new();
+            for entry in &request.context {
+                if entry.key.as_ref().starts_with(prefix.as_str()) {
+                    out.push(entry.value.as_ref().to_string());
+                }
+            }
+            Value::Multi(out)
+        }
     }
 }
 
@@ -726,12 +852,12 @@ pub fn parse_rfc3339_utc(s: &str) -> Option<SystemTime> {
         return None; // trailing junk after `Z`
     }
 
-    if month == 0 || month > 12 || day == 0 || day > 31 || hour > 23 || minute > 59 || second > 60
-    {
+    if month == 0 || month > 12 || day == 0 || day > 31 || hour > 23 || minute > 59 || second > 60 {
         return None;
     }
     let days = days_from_civil(year, month, day);
-    let total_secs: i64 = i64::from(days) * 86_400 + i64::from(hour) * 3_600
+    let total_secs: i64 = i64::from(days) * 86_400
+        + i64::from(hour) * 3_600
         + i64::from(minute) * 60
         + i64::from(second);
     if total_secs < 0 {

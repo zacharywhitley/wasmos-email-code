@@ -74,16 +74,21 @@
 //!   [`PolicyProvider::with_predicate_library`].
 //! - **Richer wildcards** — `*` in the operation slot
 //!   (`document.*(id)`) and in the resource slot (`document.read(*)`).
-//!   Facet-key wildcards in comparisons (`principal.claim["*"]`)
-//!   deferred to Phase-3.
 //! - **Temporal caveats** — `until <RFC3339 | duration | facet>` and
 //!   `while <expr>`. Duration forms bind at policy-load time
 //!   (bind-time semantics documented on [`ast::UntilClause::Duration`]).
 //!
+//! # What ships in D-017 Phase-3 (rolling)
+//!
+//! - **Facet-key wildcards in comparisons** —
+//!   `principal.claim["<uri>"]` and `principal.claim["*"]`, with
+//!   existential semantics for the wildcard form (`!= ""` reads as
+//!   "at least one non-empty claim present"). See [`ast::IndexKey`]
+//!   and [`runtime::PredicateValue::Multi`].
+//!
 //! # What remains deferred
 //!
-//! - Facet-key wildcards in comparisons.
-//! - Language Server Protocol shim (Phase-3).
+//! - Language Server Protocol shim.
 //! - Version-range matching semantics for the `version` header.
 //! - Predicate references with arguments (`roles.is_owner_of(resource)`).
 
@@ -94,7 +99,9 @@ pub mod compile;
 pub mod parser;
 pub mod runtime;
 
-pub use ast::{Effect, Expr, Import, Literal, Policy, Rule, UntilClause};
+pub use ast::{Effect, Expr, Import, IndexKey, Literal, Policy, Rule, UntilClause};
 pub use compile::{compile, CompileError, Compiled};
 pub use parser::{parse, ParseError, Position};
-pub use runtime::{stdlib_roles, Clock, PolicyProvider, PredicateFn, STD_ROLES_PATH};
+pub use runtime::{
+    stdlib_roles, Clock, PolicyProvider, PredicateFn, PredicateValue, STD_ROLES_PATH,
+};
