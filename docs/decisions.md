@@ -1152,6 +1152,13 @@ Concretely, four properties bind implementation:
 ### Consequences
 
 - **The `wasmos-policy` crate ships.** Parser + compiler + runtime evaluator + `RuntimeAuth` impl + one worked example (`examples/authz_policy_server.rs`, port 8095). Test suite: 65 unit + integration tests covering happy paths, error paths with line + column verification, deny-override precedence, wildcard matching, missing-field semantics, and full end-to-end through the trait.
+- **Consequences: shipped 2026-08-07 (Phase-2).** The Phase-2 grammar extensions listed under Follows-from below all landed the same day as the Phase-1 core. Concretely:
+  - **Per-policy versioning.** `policy "..." version "2.1.0" { ... }` — surfaced via `PolicyProvider::version() -> Option<&str>`. Metadata only in Phase-2 (no semver-range enforcement); the value flows into audit records + authoring tools.
+  - **`import` of shared predicate libraries.** `import "std/roles" as roles` + `roles.is_editor` in a condition. The runtime auto-registers `std/roles` (`is_editor`, `is_admin`, `is_owner`); additional libraries register via `PolicyProvider::with_predicate_library("<path>", <map>)`. Missing imports are compile-time errors (`CompileError::UnknownPredicateAlias`). Cycles are impossible — imports are pure lookups.
+  - **Richer wildcards.** `*` in the operation slot (`document.*(id)`) and in the resource slot (`document.read(*)`). Deny-overrides-allow precedence composes with wildcards without change — Vela does NOT do longest-match-wins. Facet-key wildcards in comparisons (`principal.claim["*"]`) remain deferred (Phase-3).
+  - **Temporal caveats.** `until <RFC3339 | duration | facet>` and `while <expr>`. Duration forms have bind-time semantics: `until 24h` means "the deadline is 24 hours after the policy is LOADED", not "24 hours after the request arrives" (`PolicyProvider::load_time()` surfaces the anchor). Absolute RFC3339 forms do not depend on load time. Test seam is `PolicyProvider::from_compiled_with_clock` / `with_clock`. Fail-closed defaults: unparseable RFC3339, missing facet values, and false `while` predicates all deactivate the rule.
+  - **Second worked example.** `examples/authz_policy_v2_server.rs` on port 8096 loads `examples/policy/document-editor-v2.policy` and gates three demo routes (read/write/approve) — the `approve` route exercises the operation-slot wildcard's break-glass path. Phase-1's server on 8095 is unchanged.
+  - **Test suite grew to 108 unit + integration tests + 1 doctest** (parser 51, compiler 19, runtime 38, doctest 1). All green under `cargo test -p wasmos-policy`.
 - **Policy files are version-controllable.** A `.policy` file lives next to Rust source; policy changes are code-reviewable diffs.
 - **Downstream FortuneCookie provider (Phase-2 of D-016) consumes the same `Authority` records.** The `@vela/authz-fortunecookie` provider that lands with D-016 Phase-2 gets the DSL-emitted grants for free; the compiled caveats travel on the same authority records the FortuneCookie verifier will inspect.
 - **The `require!` macro surface is unchanged.** Handlers written against `DevProvider` swap to `PolicyProvider` by changing one `SharedAuth` line at wiring time; the macro call sites don't move.
@@ -1166,14 +1173,13 @@ Concretely, four properties bind implementation:
 
 ### Follows-from
 
-Phase-2 additions, deferred out of D-017:
+Deferred beyond Phase-2 (still open work):
 
-- **Per-policy versioning.** `[[policy]] version = "..."` metadata on the policy header so a runtime can reject a policy authored against a newer grammar than it supports.
-- **`import` of shared predicate libraries.** A predicate library lives in its own file; policies `import "predicates/roles.policylib"` and reference the imported predicates by name. Sharing predicates is the natural next scale-out.
-- **Richer wildcards.** Wildcards in the resource-variable slot (`document.read(*)`), in facet-key slots (`principal.*`), and in namespace-restriction contexts.
-- **Temporal caveats.** `until 2026-12-31T00:00:00Z` on a rule; `while context.working_hours == "true"` for time-of-day restrictions. Both encode as caveats the runtime evaluates at authorize-time.
-- **Language Server Protocol shim** (still Phase-3). LSP server that publishes diagnostics from the parser + compiler, autocomplete for facet fields, go-to-definition for imported predicates, and hover-inspection of the compiled `Authority` for the rule under the cursor.
-- ~~**Editor grammar files.** Tree-sitter grammar + textmate bundle for syntax highlighting in editors that don't run the LSP.~~ Shipped 2026-08-07 under [`tooling/tree-sitter-wasmos-policy/`](../tooling/tree-sitter-wasmos-policy/) + [`tooling/vscode-wasmos-policy/`](../tooling/vscode-wasmos-policy/); see the Consequences section above.
+- **Language Server Protocol shim** (Phase-3). LSP server that publishes diagnostics from the parser + compiler, autocomplete for facet fields, go-to-definition for imported predicates, and hover-inspection of the compiled `Authority` for the rule under the cursor.
+- ~~**Editor grammar files.** Tree-sitter grammar + textmate bundle for syntax highlighting in editors that don't run the LSP.~~ Shipped 2026-08-07 under [`tooling/tree-sitter-wasmos-policy/`](../tooling/tree-sitter-wasmos-policy/) + [`tooling/vscode-wasmos-policy/`](../tooling/vscode-wasmos-policy/); a follow-up wave extends both to the Phase-2 grammar delta documented in `crates/wasmos-policy/README.md`.
+- **Facet-key wildcards in comparisons.** `principal.claim["*"]` — matches any claim key, useful with `!=` for "any claim present". Deferred out of Phase-2 because the indexed-comparison shape requires more design work than the wildcard-slot extension; Phase-3.
+- **Predicate references with arguments.** `roles.is_owner_of(resource)` — Phase-2 predicates are zero-arg; the arg surface lands in Phase-3.
+- **Version-range matching semantics.** Phase-2's `policy "..." version "..."` header is metadata only. A future landing will let a runtime reject a policy authored against an incompatible grammar version, or a policy that requires a predicate library it doesn't have.
 
 ---
 

@@ -1426,12 +1426,56 @@ symlink into an outer workspace context. The coordinator drops the
 exclude back to `[]` on ff-merge to main where the peer
 `wasm-continuity` path is a real directory.
 
-Deferred to Phase-2 (per D-017 follows-from):
+**PR checkpoint 2026-08-07: D-017 Phase-2 grammar shipped.**
 
-- Per-policy versioning: `[[policy]] version = "..."` metadata.
-- `import` of shared predicate libraries.
-- Richer wildcards (in resource / facet-key slots).
-- Temporal caveats: `until`, `while`.
+The four Phase-2 extensions from D-017's follows-from all landed on
+the same day as the Phase-1 core, on the `d017p2-grammar-manual`
+branch:
+
+1. **Per-policy versioning** — `policy "..." version "2.1.0" { ... }`
+   in the header; surfaced via `PolicyProvider::version() -> Option<&str>`.
+   Metadata only (no semver-range enforcement in Phase-2).
+2. **`import` of shared predicate libraries** — `import "std/roles"
+   as roles` in the policy body; `roles.is_editor` in a condition
+   dispatches to a registered `Fn(&AuthorizationRequest) -> bool`. The
+   runtime auto-registers `std/roles` (`is_editor`, `is_admin`,
+   `is_owner`); additional libraries plug in via
+   `PolicyProvider::with_predicate_library(...)`. Unknown alias →
+   compile-time error. Cycles impossible by construction.
+3. **Richer wildcards** — `*` in the operation slot
+   (`document.*(id)`) and the resource slot (`document.read(*)`).
+   Deny-overrides-allow precedence composes with wildcards without
+   change (Vela does NOT do longest-match-wins).
+4. **Temporal caveats: `until` and `while`** — three `until` forms
+   (`until "RFC3339"`, `until 24h`, `until context.field`) and one
+   `while <expr>`. Bind-time semantics: `until 24h` deadlines lock at
+   provider construction time, NOT at request time. Clock seam is
+   `PolicyProvider::from_compiled_with_clock` / `with_clock` for
+   deterministic tests.
+
+Grammar summary (Phase-2 7-liner replacing the Phase-1 one):
+
+```
+policy    ::= 'policy' STRING ('version' STRING)? '{' import* rule* '}'
+import    ::= 'import' STRING ('as' IDENT)?
+rule      ::= effect action_spec ('if' expr)? ('on' expr)? ('until' temporal)? ('while' expr)?
+action_spec ::= (IDENT | '*') '.' (IDENT | '*') '(' (IDENT | '*') ')'
+expr      ::= facet_access | predicate_ref | comparison | 'and' | 'or' | 'not' | '(' expr ')'
+temporal  ::= RFC3339_STRING | DURATION_LITERAL | facet_access
+predicate_ref ::= IDENT '.' IDENT
+```
+
+Test counts: 108 unit + integration tests + 1 doctest (parser 51,
+compiler 19, runtime 38, doctest 1). `cargo test -p wasmos-policy`
+green.
+
+Example artifacts:
+- `crates/wasmos-policy/examples/policy/document-editor-v2.policy`
+  demonstrates all four extensions in one file.
+- `crates/wasmos-policy/examples/authz_policy_v2_server.rs` loads
+  that policy and gates three demo routes on port 8096 (sibling to
+  the Phase-1 server on 8095). Adds a `POST /demo/document/{id}/approve`
+  route so the browser can watch the operation-slot-wildcard rule fire.
 
 **Editor tooling shipped 2026-08-07**
 (`tooling/tree-sitter-wasmos-policy` + `tooling/vscode-wasmos-policy`).
@@ -1442,14 +1486,19 @@ highlighting through their tree-sitter runtimes. VSCode extension +
 textmate bundle covers the same constructs with `keyword.control.*` /
 `entity.name.*` / `string.quoted.double.*` / `comment.line.number-sign.*`
 scopes and a `language-configuration.json` for comments / brackets /
-autoclose. Both grammars extend together when the DSL grows (Phase-2
-wave picks them up).
+autoclose. A follow-up wave extends both grammars per the delta note
+in `crates/wasmos-policy/README.md`.
 
-Deferred to Phase-3 (per D-017 follows-from):
+Still deferred (Phase-3):
 
 - Language Server Protocol shim for editor tooling — parser + compiler
   diagnostics, autocomplete for facet fields, hover-inspection of the
   compiled `Authority` under the cursor.
+- Tree-sitter + textmate follow-up wave covering the Phase-2 grammar
+  delta (versioning, imports, wildcards, temporal caveats).
+- Facet-key wildcards in comparisons (`principal.claim["*"]`).
+- Predicate references with arguments (`roles.is_owner_of(resource)`).
+- Version-range matching semantics for the `version` header.
 
 ### 14.5 wit-js-bindgen push coordination
 
