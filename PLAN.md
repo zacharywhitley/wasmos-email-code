@@ -1904,30 +1904,49 @@ host components as first-class WIT implementations. Ships in three
 phases; each phase is its own landing PR (or a related set), not a
 monolithic commit.
 
-**Phase-1 candidate: minimal browser JS-host-component runtime.**
+**Phase-1 shipped 2026-08-07.** The minimal browser JS-host-component
+runtime landed together as one PR:
 
-Ships:
-
-- `gen-protocol --target js-host-component` — new generator target
-  that emits, for a given WIT world: (a) TypeScript declarations for
-  the developer, (b) a JS→WIT adapter that validates module shape +
-  normalizes values (string / list / record / result / resource
-  lifting), (c) a canonical-ABI shim so a Wasm caller invokes the JS
-  implementation transparently.
-- `wasmos-extension.json` manifest schema — `name`, `world`,
-  `entrypoint`, `target`, `isolation`, `capabilities.required`.
-  Isolation modes: `trusted-realm` in Phase-1 only.
-- Vela loader change — accepts an extension bundle (JS entrypoint +
-  manifest), inspects the manifest, spawns the appropriate adapter,
-  registers the extension against the component registry.
-- Component registry polymorphism — the registry's internal
-  representation gains `ComponentImplementation::{Wasm, Host,
-  Remote}`. Existing Wasm-only call sites remain byte-identical (they
-  wrap in `ComponentImplementation::Wasm`).
-- One worked example — `examples/js-host-log/` implements
-  `wasmos:log` in ~30 lines of JavaScript, registers as a JS host
-  component, gets invoked from a Wasm consumer (probably a small
-  existing crate like `wasmos-cancel-test-component`).
+- `wasmos:log@0.1.0` WIT under `wit/deps/wasmos-log/log.wit` — one
+  `log` interface (`enum level { debug, info, warning, error }` +
+  `write: func(level: level, message: string)`) plus companion
+  `log-consumer` / `log-implementer` worlds. Top-level
+  `wit/log.wit` peers with `browser-ui` / `auth` / `viz` / `dataset`
+  under `elena-wasm:worlds@0.1.0`. `just gen-protocol` extended to
+  co-generate the five worlds in one pass so wit-parser's
+  anonymous-type numbering stays consistent.
+- `packages/host-component/` — `@wasmos/host-component`, the JS
+  runtime library. Consumes existing `@wasmos/protocol`-generated
+  bindings rather than adding a new `gen-protocol` target — the
+  simpler Phase-1 seam. Modules: `manifest.ts` (schema +
+  `parseManifest`), `adapter.ts` (`createHostAdapter` validates
+  module shape against the WIT implementer surface + normalizes
+  values for the log-world enum + string cases), `loader.ts`
+  (`fetchManifest` + `loadHostComponent`; handles both `http:`
+  and `file:` URLs so Node tests + browser deployments share one
+  entry point), `registry.ts`
+  (`HostComponentRegistry.register`/`lookup` with duplicate-registration
+  semantics), `types.ts` (`ComponentImplementation = { kind: 'wasm' |
+  'host' | 'remote'; ... }` union + `WasmosExtensionManifest`
+  interface + `WASMOS_EXTENSION_MANIFEST_SCHEMA` JSON schema
+  constant). Vitest suite: 49 tests across 4 files.
+- `examples/js-host-log/` (`@wasmos/example-js-host-log`) — worked
+  example: `wasmos-extension.json` manifest + `extension.mjs`
+  (~30 lines implementing `wasmos:log/log-implementer` with an
+  in-memory ring buffer + `console` mirror) + `consumer.mjs`
+  (loads manifest, registers via `HostComponentRegistry`, invokes
+  `write` at each of the four severity levels, prints ring buffer).
+  Vitest e2e: 1 test proving the round-trip works headless in Node —
+  no browser, no wasm compilation.
+- **Scope discipline held.** `isolation: 'trusted-realm'` only in
+  Phase-1; the loader throws `UnsupportedIsolationError` for
+  `worker` + `portable-wasm` (both remain valid manifest values so
+  Phase-2 + Phase-3 don't have to reshape the schema).
+- **Rust-side registry polymorphism deferred.** D-019 §Consequences
+  says "the polymorphism is additive" — Phase-1 adds
+  `ComponentImplementation` on the JS side only. The Rust runtime's
+  component registry stays Wasm-only; polymorphism lands there when
+  Phase-2 (worker isolation) or Phase-3 (portable-wasm) demands it.
 
 Explicitly out of Phase-1 scope: worker isolation (Phase-2),
 `componentize-js` portable fallback (Phase-3), JSPI adapter
