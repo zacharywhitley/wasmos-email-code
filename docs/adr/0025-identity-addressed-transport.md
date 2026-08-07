@@ -193,11 +193,34 @@ top-level `Cargo.toml`, linked as a path dep by opt-in embedders.
   dep and register the provider at bootstrap.
 
 **Capability authority.**
-- New grant scope: `network.connect(identity-pattern, protocol)`. Cap-
-  string patterns per ADR-0012 (`wasmos:actor/*/cart` etc.).
-  `TransportRegistry::dial` checks the current invocation's
-  `InvocationContext` grants (ADR-0018) before calling into any
-  provider.
+- New capability id `wasmos:host-network/connect` (ADR-0012 grammar-
+  compliant), scoped by two named `Constraint` entries —
+  `identity-pattern` (cap-string glob, `wasmos:actor/*/cart` etc.) and
+  `protocol` (literal-or-`*`). Encoded as capability+constraints
+  rather than a single scope token so the authority's existing
+  `Constraint { key, value }` shape carries the pattern with no
+  schema change.
+- `CapabilityAuthority::check_network_connect(principal, peer,
+  protocol)` walks matching grants (applying the standard
+  revoke/expire filters) and returns a `Decision`. Called from the
+  host impl, NOT from the registry — the registry stays a pure I/O
+  seam with no `InvocationScope` or authority handle.
+
+**Check-site (S3 as landed).**
+- `network_wit::Host::connect` on `HostState` reads the ambient
+  [`InvocationScope`] to derive the caller `Principal` (ADR-0018
+  `producer` → `PrincipalKind::Component`; empty producer falls back
+  to `Service("wasmos-runtime")`), consults the authority, then dials
+  through the registry on `Decision::Permit`. This deviates from the
+  original sketch (§Decision) that placed the check inside
+  `TransportRegistry::dial`; the registry has no access to the
+  ambient scope, so the check moved up one layer to the host impl,
+  which already borrows `&mut self`.
+- Per-op checks on `send` / `recv` are deferred to a follow-up
+  sub-slice with a `TODO(ADR-0025 §Rollout S3)` in
+  `HostConnection`. The connect check authorises the session; a
+  re-check per byte-stream verb would multiply authority round-trips
+  into the hot path.
 
 **Continuity.**
 - Continuity-migrated actors keep their cap-string identity. Clients
@@ -208,10 +231,14 @@ top-level `Cargo.toml`, linked as a path dep by opt-in embedders.
   concern.
 
 **Audit.**
-- Every `network.connect` emits an audit record (per ADR-0016) with
-  `{peer, protocol, provider-name, grant-id}`. Failures emit with
-  `{peer, protocol, error-variant}` — never provider-internal
-  diagnostics.
+- Every `network.connect` call emits exactly one
+  `wasmos.host.network.connect` audit event (per ADR-0016) with
+  `Outcome::Success` (accepted — stamped with peer, protocol,
+  provider name(s), and matched grant id), `Outcome::Denied` (grant
+  missing/revoked — emitted before the registry is touched, no
+  provider info), or `Outcome::Failure` (post-permit transport error
+  — stamped with the ADR-0025 `NetworkError` variant bucket, never
+  the provider-internal diagnostic string).
 
 **Browser lane.**
 - `wasmos-transport-iroh` builds for `wasm32-unknown-unknown` (iroh
@@ -251,6 +278,19 @@ top-level `Cargo.toml`, linked as a path dep by opt-in embedders.
   the fabric elects — browser tabs, edge nodes, or dedicated
   relays — so the mesh's relay tier is itself a wasmos workload
   rather than an external service. See §Wasm-hosted relay.
+  **Landed as scaffold only** — crate + WIT + control interface
+  present, relay logic is `todo!()` behind an off-by-default
+  `iroh-relay` feature. Two upstream blockers hit:
+  1. `iroh-relay 0.94.x`'s transitive `curve25519-dalek 5.0.0-pre.1`
+     fails native compile against the current `digest` crate
+     (`unresolved import digest::crypto_common`). Fix path: pin an
+     older iroh-relay minor, or wait for the dalek pre-release to
+     stabilise.
+  2. Even patched, the `quinn` + `rustls` + `tokio` multi-thread + `net`
+     graph iroh-relay pulls does not build for `wasm32-wasip2`. Fix
+     path: `wasi:sockets` maturation + a wasm-friendly QUIC stack, or
+     a fork of `iroh-relay`'s server surface swapping out the tokio-mt
+     runtime for a single-threaded wasi-compatible one.
 
 ## Wasm-hosted relay
 
