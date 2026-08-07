@@ -81,6 +81,17 @@ exclude = [
     # `~/git/openraft-wasm/` checkout, matching the sibling-clone
     # convention `wasmos-chronos` already uses for `~/git/sqlink`.
     "crates/wasmos-chronos-openraft-store",
+    # Isolated workspace root — `wasmos-chronos-http-server` is
+    # the HTTP server counterpart to `wasmos-chronos-browser-
+    # delegate`'s `WasiHttpBackend`. Pulls axum + tokio +
+    # transitively hyper, which would inflate every top-level
+    # `cargo check --workspace`. Downstream embedders link it as
+    # a normal path dep. Same isolation rationale as sibling
+    # isolated `wasmos-chronos-*` crates. Re-adding after a
+    # parallel workstream inadvertently dropped the entry —
+    # ADR-0024 §S1 needs a workspace-loadable Cargo.toml to
+    # test `wasmos-sql-types`.
+    "crates/wasmos-chronos-http-server",
     # Isolated workspace root — `wasmos-capability-authority-
     # openraft-store` scaffolds ADR-0022 (Cross-node capability
     # replication). S1 landing is a stub-only shape (every

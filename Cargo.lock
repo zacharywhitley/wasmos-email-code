@@ -5760,6 +5760,8 @@ dependencies = [
  "wasmos-audit",
  "wasmos-capability",
  "wasmos-capability-authority",
+ "wasmos-platform-cloudflare",
+ "wasmos-platform-fly",
  "wasmos-runtime",
  "wasmos-sql-types",
  "wat",
@@ -6001,6 +6003,7 @@ dependencies = [
  "wasmcm-cm-host-rust",
  "wasmcm-host-rust",
  "wasmos-audit",
+ "wasmos-capability",
  "wasmos-capability-authority",
  "wasmos-chronos",
  "wasmos-component-manager",
@@ -6094,6 +6097,11 @@ dependencies = [
 [[package]]
 name = "wasmos-sql-types"
 version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "wasmos-time"

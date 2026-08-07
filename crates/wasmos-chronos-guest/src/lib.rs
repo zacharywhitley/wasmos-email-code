@@ -343,7 +343,14 @@ mod component {
                         .into_iter()
                         .map(|param| WitParameterDefinition {
                             parameter_name: param.parameter_name,
-                            parameter_type: param.parameter_type,
+                            // ADR-0024 §S1 — `param.parameter_type`
+                            // is now `ParameterType` (was `String`).
+                            // The WIT-side `WitParameterDefinition`
+                            // is still stringly-typed until §S5
+                            // rebuilds the guest against
+                            // `wasmos:sql-procedure@2.0.0`; bridge
+                            // via `From<ParameterType> for String`.
+                            parameter_type: String::from(param.parameter_type),
                             required: param.required,
                         })
                         .collect(),

@@ -9,6 +9,27 @@ license = "MIT OR Apache-2.0"
 crate-type = ["rlib"]
 
 [dependencies]
+# ADR-0024 §S1 typed-parameter migration — `ParameterType::from(&str)`
+# warns (via `log`) when a Slice-11 provider passes an unknown
+# parameter-type string so operators see the drift without a hard
+# fail. `log` is a workspace-wide facade dep already pulled by
+# every consuming provider crate; adding it here is free (no new
+# graph node).
+log = "0.4"
+# ADR-0024 §S1 typed-parameter migration — `ParameterType` derives
+# `Serialize` + `Deserialize` so audit / catalog / tooling
+# consumers (wasmosctl, downstream registries) can round-trip the
+# variant through JSON with the current kebab-case identifiers.
+# Matches the workspace-wide serde 1.x + derive-features pin.
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+# ADR-0024 §S1 test module `tests_parameter_type` exercises the
+# serde round-trip against a real JSON encoder to prove the
+# kebab-case wire form is stable — the migration bridge's whole
+# point is that JSON audit rows keep working across the S1→S6
+# rollout.
+serde_json = "1"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
