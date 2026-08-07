@@ -1235,4 +1235,69 @@ Concretely, six properties bind implementation:
 - **Phase-3 candidate: DBSP delta subscription + visualization IR.** Formalizes the enter/update/exit correspondence per idea #3 and ships the declarative source/marks/interactions/style shape per idea #10.
 - **Phase-4 candidate: WasmOS observability shell.** The full "live projection of the operating system model" per idea #4. Consumes every previous tier plus WasmOS's introspection surface (not yet designed at the WasmOS side).
 - **Chart-palette roles are a D-011 process, not a D-018 sub-decision.** categorical / sequential / diverging / axis-line / chart-grid land via `docs/styling-ir/roles.md`'s "How to add a role" process — one role catalog PR referencing D-018's chart-palette requirement.
-- **The visualization IR is D-011-shaped, not policy-DSL-shaped.** D-017 is the reserved slot for the authorization DSL (D-016); the visualization IR is its own sibling decision when it ships, probably D-019 or later. Do not conflate.
+- **The visualization IR is D-011-shaped, not policy-DSL-shaped.** D-017 is the reserved slot for the authorization DSL (D-016); the visualization IR is its own sibling decision when it ships, probably D-020 or later (D-019 was taken by the JS-host-components decision). Do not conflate.
+
+---
+
+## D-019 — JavaScript host components as first-class WIT implementations
+
+**Status:** accepted, 2026-08-07
+**Affects:** [vela-framework.md](./vela-framework.md), [vela-strategy.md](./vela-strategy.md), [vela-progressive-reactivity.md](./vela-progressive-reactivity.md)
+**Depends on:** [D-001](#d-001), [D-002](#d-002), [D-013](#d-013), [D-014](#d-014), [D-015](#d-015), [D-016](#d-016)
+
+### Decision
+
+**WIT is the contract; WebAssembly is one implementation strategy among several.** A JavaScript developer targeting the browser SHOULD be able to write a Vela extension that implements a WIT world and register it against WasmOS's component registry without compiling their JavaScript through `componentize-js` (Mohabi) into a `.wasm` component that ships an embedded JavaScript runtime. The extension runs directly in the browser's ambient JavaScript engine (V8 / SpiderMonkey / JavaScriptCore) — no nested JS VM.
+
+Concretely, five properties bind implementation:
+
+1. **The component registry is polymorphic.** WasmOS's internal registration surface accepts `ComponentImplementation::{Wasm, Host, Remote}` — a Wasm binary, a native host implementation (Rust, TypeScript, JavaScript), or a remote transport adapter. All three satisfy the same WIT world; resolution is WIT-driven, not implementation-driven. A consumer that requires `wasmos:storage/store@1` doesn't know or care which variant provides it.
+2. **JavaScript host components use generated bindings.** The same generator that produces canonical-ABI glue for Wasm callers produces a JavaScript-side adapter that (a) validates the JS module's shape against the WIT world, (b) normalizes values (string / list / record / result / resource-handle lifting + lowering), (c) injects capabilities as import objects rather than ambient browser globals, and (d) surfaces the same errors a Wasm implementation would surface for shape mismatches. The generator is `gen-protocol`-adjacent; the same WIT source drives both paths.
+3. **Three deployment modes, one programming model.** Extension authors pick a deployment mode independent of the source language:
+   - **trusted-realm** — direct in-realm invocation. Fastest path. Appropriate for first-party extensions the application already trusts (same trust boundary as any imported JS module).
+   - **worker-isolated** — extension runs in a `Worker`; capability calls cross a `postMessage` boundary via the generated WIT dispatcher. No DOM access, no direct application-object access, terminable, CPU-observable. The default for marketplace / third-party extensions.
+   - **portable-wasm** — JS source flows through `componentize-js` (Mohabi) into an actual `.wasm` component with a bundled JS engine. Pays the embedded-runtime cost. Appropriate when the same extension must ALSO run under Wasmtime / WAMR / Nanos / a non-browser WasmOS host.
+   Isolation is deployment policy, not a source-language change. The manifest carries `"isolation": "trusted-realm" | "worker" | "portable-wasm"`; the loader picks the adapter.
+4. **Async is modeled at the WIT layer, not through a browser-specific escape hatch.** Browser-facing capabilities that are asynchronous (fetch, IndexedDB, file pickers, storage APIs) are declared as async WIT surfaces (`resource request { send: func() -> future<response>; }`) or lowered to explicit future/pollable resources. JSPI is an *ergonomic optimization* where the browser supports it — the stable contract does not depend on it. A native WasmOS host maps the same interface onto its own async executor.
+5. **Layering rule: JS extends via public contracts; Rust/C is required for machinery below the WIT boundary.** JavaScript extensions can implement WIT interfaces, compose components, access granted capabilities, provide services, and build UI + application logic. Systems languages are required only when implementing or modifying runtime / scheduler / memory / transport / kernel internals — the layer whose correctness, isolation, or performance depends on direct control over memory and execution. This is not exclusion; it is the analogue of the Linux distinction between "application that uses sockets" and "code that changes the TCP stack."
+
+### The sandbox framing
+
+For **first-party** JavaScript running in the browser, WebAssembly's sandbox is not the primary benefit — the browser's own security model (Same-Origin Policy, CSP, CORS, permission prompts, site isolation) already enforces the top-level boundary, and both JS and Wasm ultimately execute inside it. If your JavaScript can call `fetch`, `localStorage`, and `document.querySelector`, a Wasm module you compose with those imports can effectively do the same. The framing therefore is:
+
+> **Wasm adds an additional sandbox. JavaScript behaves exactly as it normally does in the browser.**
+
+Not: "JavaScript doesn't get the sandbox." A JS-implemented Vela extension is not less safe than the JavaScript already running in the browser page it participates in — it is exactly the same trust model. The developer opts into Wasm's additional isolation properties (stronger capability isolation, no ambient authority, portability across hosts) when their application's requirements warrant it, not on day one.
+
+For **third-party / marketplace** JavaScript, the story is different — a malicious or buggy plugin loaded into the application's realm can monkey-patch globals, inspect objects, modify prototypes, and reach any ambient browser API. This is the case where worker-isolation OR portable-wasm becomes the right default. The WIT capability model does the heavy lifting even before the isolation choice: a JavaScript extension programmed against generated capability imports never sees `window` / `document` / `fetch` / `navigator` as ambient globals; it sees only what the WIT world imports (`storage` / `logger` / `database` / `http` / `scheduler`).
+
+### Closed alternatives
+
+- **"Every JavaScript extension must go through `componentize-js` and ship as a `.wasm` component."** Rejected. Embedding a JavaScript engine inside a WebAssembly module that will be evaluated by the browser's own JavaScript engine is a nested-VM performance and download-size tax paid for no benefit in the browser-only deployment case. Portability under a non-browser host is a legitimate reason to pay it; browser-only extensions have no such reason.
+- **"Only Rust / systems languages can implement WIT interfaces; JavaScript participates only as a consumer."** Rejected. WIT is a language-neutral contract; asserting a language monopoly on the implementation side breaks that neutrality and shuts JavaScript developers out of extending the platform through its own architectural surface. The layering rule (§Decision property 5) already places the correct floor: below the WIT boundary, systems languages are required; at and above it, WIT is the contract and any language that binds to it participates.
+- **"Ship both modes, but present the Wasm mode as the 'safe' one and the direct JS mode as unsafe."** Rejected as messaging. The direct-JS mode is exactly as safe as ordinary browser JavaScript — no more, no less. Presenting it as "unsafe" implies that opting into it degrades the security posture of an application that would otherwise have used browser JS anyway; that framing is false. The honest framing is "Wasm adds a sandbox on top of what the browser already provides."
+- **"Require JSPI for all async browser bindings."** Rejected. JSPI is not universally shipped across engines the same way; making it a hard requirement narrows the deployment surface and couples the extension programming model to a specific browser integration facility. Async WIT surfaces are the stable representation; JSPI is an optimization that the adapter uses when available.
+
+### Consequences
+
+- **A new `wasmos-extension.json` manifest shape is added.** Fields: `name`, `world` (fully-qualified WIT world), `entrypoint`, `target` (`browser-js` / `wasm` / etc), `isolation` (`trusted-realm` / `worker` / `portable-wasm`), `capabilities.required` (list of WIT interfaces the extension needs granted). The loader consumes the manifest and picks the appropriate adapter.
+- **`gen-protocol` gains a JavaScript-host-component target.** Alongside the existing canonical-ABI + WIT-generated-JS-bindings paths, a new path emits (a) TypeScript declarations for the developer, (b) a JS→WIT adapter that validates shape + normalizes values, (c) a canonical-ABI shim that lets a Wasm caller invoke the JS implementation transparently.
+- **The Vela loader gains a worker-isolation harness.** A `Worker`-hosted extension runs against a dispatcher that translates `postMessage` frames into WIT calls and vice-versa. Capabilities are proxied through explicit channels; a compromised extension cannot escape the worker to reach the parent realm.
+- **The component registry grows a `ComponentImplementation` abstraction.** `enum ComponentImplementation { Wasm(ComponentBinary), Host(HostComponent), Remote(RemoteComponent) }` on the Rust side; the browser-side loader has the same shape. Existing Wasm-only call sites remain unchanged (they instantiate the `Wasm` variant).
+- **Documentation guidance changes.** Language-choice docs describe the layering rule (§Decision property 5). Extension-authoring tutorials show the direct-JS path FIRST, with `componentize-js` presented as the portability opt-in.
+
+### Consequences for what's already built
+
+- **Nothing existing breaks.** Existing Wasm components (`wasmos-ui-runtime` guests, `wasmos-dataset-duckdb`, the visualization + auth crates) continue to instantiate as `ComponentImplementation::Wasm`; the polymorphism is additive.
+- **The `@wasmos/protocol` package gains a new subpath export.** `@wasmos/protocol/host-component` (name TBD at landing time) surfaces the JS-host-component runtime — validators, adapter factories, worker-harness plumbing. Existing subpaths (`@wasmos/protocol` barrel, generated bindings) are unchanged.
+- **`@wasmos/dataset` and `@wasmos/visualization` stay as-is.** Neither package's public surface changes; they already speak WIT and would continue to work if a JavaScript-implemented `dataset` provider registered alongside the DuckDB Wasm-implemented one.
+- **D-015 auth capability enforcement composes unchanged.** A JS host component's `authorize` calls flow through the same `RuntimeAuth` boundary a Wasm component's calls do; the WIT interface hides the difference.
+
+### Follows-from
+
+- **Phase-1 delivery candidate: minimal browser JS-host-component runtime.** `gen-protocol --target js-host-component` emits validators + adapter for one small WIT world; the Vela loader accepts an extension bundle with a `wasmos-extension.json` manifest; one worked example (a `wasmos:log` implementation registered as a JS host component, invoked from a Wasm consumer). Isolation modes: `trusted-realm` only (Phase-1). PLAN entry lives at `§14.7`.
+- **Phase-2 candidate: worker-isolation harness.** `isolation: "worker"` becomes selectable in the manifest; the harness proxies WIT calls across `postMessage`. Capability injection through the worker boundary. Marketplace-shaped extensions become deployable.
+- **Phase-3 candidate: portable-wasm fallback wiring.** `isolation: "portable-wasm"` triggers a `componentize-js` build during package publish; the same JS source produces both a browser-native artifact and a `.wasm` component for non-browser hosts. Two-target build tooling.
+- **Companion spec.** A `docs/vela-js-host-components.md` deep-dive covering the full generator design, the worker dispatcher wire shape, the manifest schema, and worked examples (a JS Vela extension implementing `wasmos:log`, a marketplace extension in worker mode, a portable extension flowing through `componentize-js`). Not part of this decision's landing; a follow-up doc PR.
+- **JSPI adapter is a Phase-4+ optimization.** When shipped, it lets synchronous-shaped Wasm callers invoke async JS host components without explicit future/pollable plumbing on the caller side, in browsers that expose it. The WIT contract does not change.
+- **Extension marketplace surface.** Isolation policy + capability manifest + audit records for third-party extensions are prerequisites for a marketplace channel; a separate cross-repo landing (probably WasmOS-side).

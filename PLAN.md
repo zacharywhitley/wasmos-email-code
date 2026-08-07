@@ -1896,3 +1896,77 @@ already built" gains the Phase-3 note above the Phase-4 candidate.
 
 [D-018]: ./docs/decisions.md#d-018
 [D-018 §"Follows-from"]: ./docs/decisions.md#d-018
+
+### 14.7 JavaScript host components — D-019 delivery scope
+
+Roadmap slot for [D-019](./docs/decisions.md#d-019) — JavaScript
+host components as first-class WIT implementations. Ships in three
+phases; each phase is its own landing PR (or a related set), not a
+monolithic commit.
+
+**Phase-1 candidate: minimal browser JS-host-component runtime.**
+
+Ships:
+
+- `gen-protocol --target js-host-component` — new generator target
+  that emits, for a given WIT world: (a) TypeScript declarations for
+  the developer, (b) a JS→WIT adapter that validates module shape +
+  normalizes values (string / list / record / result / resource
+  lifting), (c) a canonical-ABI shim so a Wasm caller invokes the JS
+  implementation transparently.
+- `wasmos-extension.json` manifest schema — `name`, `world`,
+  `entrypoint`, `target`, `isolation`, `capabilities.required`.
+  Isolation modes: `trusted-realm` in Phase-1 only.
+- Vela loader change — accepts an extension bundle (JS entrypoint +
+  manifest), inspects the manifest, spawns the appropriate adapter,
+  registers the extension against the component registry.
+- Component registry polymorphism — the registry's internal
+  representation gains `ComponentImplementation::{Wasm, Host,
+  Remote}`. Existing Wasm-only call sites remain byte-identical (they
+  wrap in `ComponentImplementation::Wasm`).
+- One worked example — `examples/js-host-log/` implements
+  `wasmos:log` in ~30 lines of JavaScript, registers as a JS host
+  component, gets invoked from a Wasm consumer (probably a small
+  existing crate like `wasmos-cancel-test-component`).
+
+Explicitly out of Phase-1 scope: worker isolation (Phase-2),
+`componentize-js` portable fallback (Phase-3), JSPI adapter
+(Phase-4+), marketplace surface (cross-repo, WasmOS-side).
+
+**Phase-2 candidate: worker-isolation harness.**
+
+`isolation: "worker"` becomes selectable. The Vela loader spawns a
+`Worker`, mounts a WIT dispatcher on both sides, proxies capability
+calls across `postMessage`. Capabilities are injected as controlled
+channels — the worker sees only the imports its world declares.
+Marketplace-shaped extensions become deployable at this point.
+
+**Phase-3 candidate: portable-wasm fallback wiring.**
+
+`isolation: "portable-wasm"` in the manifest triggers a
+`componentize-js` build during package publish. The same JavaScript
+source produces two artifacts: a browser-native `.js` bundle + a
+`.wasm` component with a bundled JS engine for non-browser hosts
+(Wasmtime / WAMR / Nanos / a native WasmOS instance). Two-target
+build tooling in the package.json scripts + `vela pack` CLI.
+
+**Deferred beyond Phase-3.**
+
+- JSPI adapter for browsers that support it — lets a synchronous
+  Wasm caller invoke an async JS host component without explicit
+  future/pollable plumbing on the caller side. Phase-4+.
+- `docs/vela-js-host-components.md` companion spec — full generator
+  design, worker dispatcher wire shape, manifest schema, worked
+  examples. Follow-up doc PR, not gated by Phase-1 landing.
+- Marketplace channel infrastructure (audit records for third-party
+  extensions, capability-manifest enforcement, isolation-policy
+  defaults per marketplace tier). Cross-repo, WasmOS-side.
+
+**Framing.** Per D-019 §"The sandbox framing" — the messaging is
+"Wasm adds an additional sandbox; JS behaves exactly as it normally
+does in the browser," NOT "JS extensions are unsafe." First-party
+extensions are exactly as safe as ordinary browser JS the
+application already runs; third-party extensions default to worker
+isolation, where the boundary is enforced.
+
+[D-019]: ./docs/decisions.md#d-019
