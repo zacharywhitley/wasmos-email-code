@@ -1,0 +1,46 @@
+// Local world for the `wasmos-transport-iroh-relay` cdylib.
+//
+// Per ADR-0025 §Wasm-hosted relay §Shape, the relay component's
+// world imports three ambient primitives (peer-stream inbound, timer
+// wheel, pure-TCP fallback listener) and exports one control surface
+// the runtime uses to drive relay lifecycle (query stats, signal
+// shutdown, coordinate handoff during migration).
+//
+// # Import shape
+//
+// - `wasmos:host/network` — inbound peer streams. A DERP peer that
+//   dials this relay lands as a `connection` resource; the relay
+//   reads DERP framing off it and forwards packets to the addressed
+//   destination peer. See `wit/deps/wasmos-host/network.wit`.
+// - `wasmos:host/timers` — connection keepalive scheduling. The
+//   relay must ping idle peer connections on a schedule to prevent
+//   NAT bindings from lapsing; `wait-for-nanos` + `monotonic-now-nanos`
+//   drive that. See `wit/deps/wasmos-host/timers.wit`.
+// - `wasi:sockets/tcp` — pure-TCP DERP fallback for peers that speak
+//   the older iroh-relay TCP profile (before HTTP/2 upgrade landed).
+//   S7 accepts this as a stub-only import — the guest returns
+//   "unsupported" if any peer walks the fallback path, because the
+//   `iroh-relay` crate's TCP-fallback entry point is not exposed in
+//   a shape a wasm-component can drive today. See §S7 blockers in
+//   the crate README. **Not vendored** under `wit/deps/` in the S7
+//   scaffold — the world declares the intent; wit-bindgen expansion
+//   is deferred until the vendor tree lands.
+//
+// # Export shape
+//
+// The `wasmos:transport/relay-control` interface (authored fresh in
+// this crate — see `wit/deps/wasmos-transport/relay-control.wit`)
+// gives the runtime three verbs: `stats`, `shutdown`, and
+// `active-peer-count`. These map to operational needs called out in
+// ADR-0025 §Wasm-hosted relay §Elastic relay tier: chronos wants to
+// reap idle relays and spin new ones up on nodes with capacity, so
+// it needs a way to look at each relay's live state and drain it
+// cooperatively.
+package wasmos:transport-iroh-relay-impl@0.1.0;
+
+world iroh-relay {
+    import wasmos:host/network;
+    import wasmos:host/timers;
+    import wasi:sockets/tcp;
+    export wasmos:transport/relay-control;
+}

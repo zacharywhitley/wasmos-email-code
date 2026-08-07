@@ -1,0 +1,171 @@
+# wasmos-transport-iroh-relay — ADR-0025 §Wasm-hosted relay / §Rollout S7.
+#
+# A wasm-component workload implementing the iroh DERP relay protocol
+# as an ordinary wasmos guest, so the mesh's relay tier itself becomes
+# a scheduled wasmos workload rather than an external service. Same
+# operational surface as any other component: chronos schedules it,
+# ADR-0016 audits it, ADR-0012 cap-strings identify it.
+#
+# See docs/adr/0025-identity-addressed-transport.md §Wasm-hosted relay
+# for the design rationale: the browser lane closes cleanly because a
+# browser tab hosting a wasmos instance can serve as a fallback relay
+# for other browser tabs on the same DERP mesh, without any native
+# process in the loop.
+#
+# # Isolated workspace
+#
+# Own workspace root — the top-level `wasmos-runtime` workspace's
+# `members = ["crates/*"]` glob would otherwise pick this up and
+# native `cargo build --workspace` would try to compile a
+# wasm32-wasip2-only cdylib. The `[workspace]` block below plus the
+# matching `exclude` entry in the top-level Cargo.toml keep the two
+# builds fully independent — same isolation pattern the ADR calls out
+# under §Rejected alternatives ("Put iroh directly in wasmos-runtime")
+# and the same pattern `wasmos-chronos-guest`, `wasmos-audit-provider`,
+# and `wasmos-chronos-openraft-store` already apply.
+#
+# # Dependency shape
+#
+# Per ADR-0025 §Wasm-hosted relay §Dependency shape: this crate is
+# **intended** to depend on the `iroh-relay` server surface, **NOT**
+# on `iroh` (client surface). The client-side hole-punching state
+# machine, `iroh-net` discovery, and QUIC connect path are all
+# outside a relay's job. The relay only accepts inbound peer streams,
+# forwards DERP-framed bytes, and hands out ephemeral peer identifiers.
+#
+# # S7 reality-check status — `iroh-relay` gated behind a feature
+#
+# `iroh-relay` (0.94.x line, matching iroh's current release train) is
+# declared under an off-by-default `iroh-relay` feature rather than in
+# unconditional `[dependencies]`. Two blockers:
+#
+# 1. **Wasm build.** iroh-relay transitively depends on `tokio` with
+#    `rt-multi-thread` + `net`, `quinn`, `rustls`, and a full TLS +
+#    async-runtime stack. None build for `wasm32-wasip2` today —
+#    wasi-preview2 has no true epoll-shaped network primitive, quinn
+#    assumes a UDP socket API WASI does not expose, and rustls's
+#    ring/aws-lc-rs backends require ISA-specific intrinsics missing
+#    on wasm.
+# 2. **Native build.** iroh-relay 0.94 pins an `ed25519-dalek` /
+#    `curve25519-dalek` version pair (curve25519-dalek 5.0.0-pre.1)
+#    that references `digest::crypto_common` which was removed in
+#    the currently-published `digest` crate. `cargo check` on a
+#    fresh index fails at `curve25519-dalek` compile with `unresolved
+#    import digest::crypto_common`. Landing a green native build
+#    requires either pinning to an older iroh-relay minor with a
+#    compatible dalek pair, or waiting on the iroh-relay release
+#    train to catch up.
+#
+# The feature gate makes `cargo check` (no features) succeed at the
+# scaffold level so the crate lands cleanly. When either blocker
+# closes, the feature flips to a default feature (or the dep moves to
+# unconditional `[dependencies]`) and the `todo!()` sites in
+# `src/lib.rs` get their real wiring. Full write-up in README §S7
+# blockers.
+[workspace]
+
+[package]
+name = "wasmos-transport-iroh-relay"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = """
+ADR-0025 §Rollout S7 wasm-component workload implementing the iroh
+DERP relay protocol as an ordinary wasmos guest. Imports
+`wasmos:host/network` (peer-stream inbound), `wasmos:host/timers`
+(keepalive scheduling), and `wasi:sockets/tcp` (pure-TCP DERP
+fallback). Exports `wasmos:transport/relay-control` for the runtime
+to query stats, signal shutdown, and coordinate handoff during
+migration. Depends on `iroh-relay` (server-only surface), not on
+`iroh`. Isolated workspace root — kept out of `cargo check
+--workspace` on the `wasmos-chronos-openraft-store` pattern.
+"""
+
+[lib]
+# `cdylib` so `cargo build --target wasm32-wasip2 --release` emits a
+# core wasm module that `wasm-tools component new` can wrap. Same
+# shape as `wasmos-chronos-guest`, `wasmos-audit-provider`, and every
+# other wasmos wasm-component crate.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+
+# `iroh-relay` — the ADR-designated dep (server-only surface). Off by
+# default in the S7 scaffold because iroh-relay 0.94.x fails to
+# compile against the currently-published `digest` crate (missing
+# `crypto_common` in the pinned `curve25519-dalek 5.0.0-pre.1`) AND
+# does not build for `wasm32-wasip2` at all (quinn + rustls + tokio
+# net stack). See Cargo.toml top-of-file "S7 reality-check status"
+# block and README §S7 blockers. Enable to trigger the native code
+# paths in `src/lib.rs::native` — a downstream embedder that has
+# already pinned a working iroh-relay minor via a workspace-wide
+# patch section can turn this on for the native embedder-side wire-up.
+iroh-relay = ["dep:iroh-relay", "dep:tokio", "dep:tracing", "dep:thiserror"]
+
+[dependencies]
+# wit-bindgen 0.44 matches every other guest in the workspace
+# (wasmos-chronos-guest, wasmos-audit-provider, tests/e2e-wasm32/guest,
+# sqlink/sqlite-wasm/sqlite-lib) so any composed component's emitted
+# component-type custom sections stay ABI-compatible under `wac plug`.
+#
+# NOTE: `wit_bindgen::generate!` is deliberately NOT invoked from
+# `src/lib.rs` in the S7 scaffold — the world imports `wasi:sockets/tcp`
+# which is not vendored under `wit/deps/` yet, so bindgen would fail
+# to resolve the interface. When the wasi-sockets vendor tree lands
+# (or the import is scoped down), flip the guest module to invoke
+# `wit_bindgen::generate!({ path: "wit", world: "iroh-relay",
+# generate_all })` in the same shape `wasmos-chronos-guest` uses.
+wit-bindgen    = { version = "0.44", features = ["macros"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# `iroh-relay` — the ADR-designated dep. Server-only surface: accepts
+# inbound peer streams, forwards DERP-framed bytes per the DERP wire
+# protocol, exposes a shutdown handle. Explicitly NOT `iroh` (client
+# surface) — see the module-level docs and ADR §Dependency shape.
+#
+# `optional = true` so a default `cargo check` does not trip on the
+# transitive `curve25519-dalek 5.0.0-pre.1` compile failure (see
+# Cargo.toml top-of-file "S7 reality-check status" block). Enable via
+# the `iroh-relay` feature above once a downstream embedder pins a
+# working iroh-relay minor.
+iroh-relay = { version = "0.94", optional = true }
+
+# Tokio drives the native side (relay run-loop, timer wheel). Feature
+# union matches iroh-relay's own posture: `rt-multi-thread` for the
+# server accept loop, `net` for the underlying TCP/UDP listeners,
+# `time` for keepalive wakeups, `macros` for `#[tokio::main]` in any
+# native binary that embeds this crate. Optional + gated on the
+# `iroh-relay` feature so a default check does not pull it in.
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "sync"], optional = true }
+
+# Structured error types for the native-side relay orchestrator. Used
+# by the `RelayError` enum in `src/lib.rs` (native cfg only). Optional
+# + feature-gated for the same reason as tokio above.
+thiserror = { version = "2", optional = true }
+
+# Structured logging on the native side — `iroh-relay` emits its own
+# `tracing` events, and the wrapper here adds relay-lifecycle spans
+# (peer accepted / peer dropped / keepalive fired). No subscriber
+# wired here; embedders bring their own (wasmos-daemon already pulls
+# `tracing-subscriber`). Optional + feature-gated.
+tracing = { version = "0.1", optional = true }
+
+[profile.release]
+# Same shape as the wasmos-chronos-guest release profile — small
+# cdylib with LTO + a single codegen unit. `panic = "abort"` matches
+# wasi-preview2's trap-on-panic posture: a panic in guest code traps
+# the instance cleanly instead of unwinding.
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Doc-comment prose uses WasmOS / iroh / DERP / ADR-0025 as brand
+# nouns and every public type repeats the crate prefix by design.
+module_name_repetitions = "allow"
+doc_markdown = "allow"

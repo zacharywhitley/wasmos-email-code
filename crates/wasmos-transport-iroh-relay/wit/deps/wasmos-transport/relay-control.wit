@@ -1,0 +1,96 @@
+package wasmos:transport@0.1.0;
+
+/// Control surface a `wasmos-transport-iroh-relay` component exports
+/// so the enclosing wasmos runtime (chronos scheduler + operator
+/// tooling) can drive relay lifecycle: query live state, signal
+/// cooperative shutdown, and coordinate handoff during Continuity
+/// migration.
+///
+/// Per ADR-0025 §Wasm-hosted relay §Elastic relay tier: chronos
+/// wants to reap idle relays and spin new ones up on nodes with
+/// capacity, so it needs a stable way to look at each relay's live
+/// state and drain it cooperatively. This interface is that stable
+/// look.
+///
+/// # Not part of the DERP wire protocol
+///
+/// Every method here is a **local** control-plane verb spoken by
+/// the runtime that hosts the relay component, not by a DERP peer
+/// on the wire. Peers never see any of these types; they arrive
+/// through the imported `wasmos:host/network` peer-stream surface
+/// and speak DERP framing over that.
+///
+/// # Grants (deferred)
+///
+/// A future revision will gate `shutdown` on an operator-scoped
+/// capability grant (per ADR-0011). The S7 scaffold exposes the
+/// verbs unconditionally — the enclosing runtime is expected to
+/// gate whose invocations reach the exported instance.
+interface relay-control {
+    /// A snapshot of the relay's live state, meant for chronos's
+    /// scheduling decisions and for the operator observability path
+    /// (structured logs / metrics). Fields are additive across
+    /// versions: producers MUST fill every field a consumer might
+    /// read; consumers MUST tolerate encountering unknown fields
+    /// once the interface grows.
+    record relay-stats {
+        /// Count of peer connections the relay currently holds
+        /// open. Mirrors `active-peer-count` — surfaced here so a
+        /// single call yields a coherent snapshot of all fields.
+        active-peers: u32,
+
+        /// Cumulative peer connections accepted since this
+        /// component instance came up. Never decreases across a
+        /// single instance's lifetime; resets on component restart.
+        total-connects-since-start: u64,
+
+        /// Cumulative peer connections closed since this component
+        /// instance came up (by peer close, keepalive timeout, or
+        /// operator drain). `active-peers` +
+        /// `total-disconnects-since-start` -
+        /// `total-connects-since-start` should be zero modulo
+        /// in-flight bookkeeping.
+        total-disconnects-since-start: u64,
+
+        /// Cumulative bytes forwarded across the relay since this
+        /// component instance came up. Both directions counted —
+        /// bytes-in and bytes-out sum here. Useful for the elastic-
+        /// relay-tier scheduler as a load proxy.
+        bytes-forwarded-since-start: u64,
+
+        /// Monotonic-clock timestamp (nanoseconds) at which this
+        /// relay instance started serving traffic. Sourced from the
+        /// imported `wasmos:host/timers.monotonic-now-nanos` at
+        /// first accept, or at export-instantiation if no peer has
+        /// dialed yet.
+        started-monotonic-ns: u64,
+    }
+
+    /// Return the current count of active peer connections. Cheap
+    /// enough to poll on a scheduler tick — implementations MUST
+    /// avoid taking any lock more expensive than the peer
+    /// bookkeeping map already requires.
+    ///
+    /// Semantically equivalent to `stats().active-peers`; provided
+    /// separately so a scheduler that only cares about "is this
+    /// relay reapable" can skip the wider stats snapshot.
+    active-peer-count: func() -> u32;
+
+    /// Return a full snapshot of the relay's live state. See
+    /// `relay-stats` for field semantics. This call is
+    /// point-in-time consistent for the caller — every field
+    /// reflects the same moment.
+    stats: func() -> relay-stats;
+
+    /// Signal cooperative shutdown. The relay stops accepting new
+    /// peer streams immediately; existing peer streams are given a
+    /// short grace period (implementation-defined; the S7 target is
+    /// ~5 seconds) to drain their DERP-framed queues, then closed.
+    ///
+    /// Idempotent — a second call is a no-op. The runtime is free
+    /// to poll `active-peer-count` after this call to observe drain
+    /// progress. On the S7 scaffold this is a `todo!()` seam;
+    /// production wiring drives the underlying `iroh-relay`
+    /// `Server::shutdown()` (or its handle-typed equivalent).
+    shutdown: func();
+}

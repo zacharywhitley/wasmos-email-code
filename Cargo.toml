@@ -109,6 +109,21 @@ exclude = [
     # wasm32-wasip2 cdylib. Same isolation pattern as
     # `wasmos-audit-provider`.
     "crates/wasmos-chronos-guest",
+    # Isolated workspace root — `wasmos-transport-iroh-relay` closes
+    # ADR-0025 §Rollout S7 / §Wasm-hosted relay: a wasm-component
+    # workload that implements the iroh DERP relay protocol as an
+    # ordinary wasmos guest, so the mesh's relay tier itself becomes
+    # a scheduled wasmos workload rather than an external service.
+    # Its own `[workspace]` block plus this exclude keep the top-level
+    # native `cargo build --workspace` walk from trying to compile a
+    # wasm32-wasip2-only cdylib AND from pulling in `iroh-relay`'s
+    # transitive graph (quinn, rustls, tokio-rt-multi-thread) — the
+    # same "keep the network-provider dep graph out of the workspace
+    # hot path" rationale ADR-0025 §Rationale calls out and the same
+    # isolation pattern `wasmos-chronos-openraft-store` uses for its
+    # openraft-wasm sibling graph. Deliberately does NOT depend on
+    # `wasmos-runtime`.
+    "crates/wasmos-transport-iroh-relay",
     # Isolated workspace root — `wasmos-secure-log-admin` is the
     # ADR-0020 wasm-component satisfying
     # `wasmos:secure-log@0.1.0/admin-provider`. Its own `[workspace]`
