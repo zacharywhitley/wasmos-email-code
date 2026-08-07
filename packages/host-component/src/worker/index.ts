@@ -10,25 +10,36 @@
 export {
   BOOTSTRAP_KIND,
   ERROR_KIND,
+  ERROR_PARENT_KIND,
   HANDSHAKE_KIND,
   INVOKE_KIND,
+  INVOKE_PARENT_KIND,
   OK_KIND,
+  OK_PARENT_KIND,
   isWorkerBootstrap,
   isWorkerHandshake,
   isWorkerRequest,
   isWorkerResponse,
+  isWorkerReverseRequest,
+  isWorkerReverseResponse,
   type WorkerBootstrap,
+  type WorkerCapabilityDescriptor,
   type WorkerHandshake,
   type WorkerRequest,
   type WorkerResponse,
+  type WorkerReverseRequest,
+  type WorkerReverseResponse,
 } from "./envelope.js";
 
 export {
   runWorkerDispatcher,
   type DispatcherHandle,
   type DispatcherOptions,
+  type WorkerCapabilityContext,
   type WorkerSelfLike,
 } from "./dispatcher.js";
+
+export { getWorkerCapabilities } from "./context.js";
 
 export { installBootstrap } from "./bootstrap.js";
 
