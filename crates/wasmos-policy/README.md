@@ -308,31 +308,36 @@ Syntax highlighting ships alongside this crate under
 - **[`tooling/tree-sitter-wasmos-policy/`](../../tooling/tree-sitter-wasmos-policy/)**
   — tree-sitter grammar for Neovim (nvim-treesitter), Emacs
   (tree-sitter-langs), Zed, Helix, and any other editor with a
-  tree-sitter runtime. Ships covering D-017 Phase-1 constructs;
+  tree-sitter runtime. Covers the full D-017 Phase-2 syntax;
   `queries/highlights.scm` maps AST nodes to standard highlight
-  groups (`@keyword`, `@type`, `@function`, ...). Build + test:
-  `npm install && npx tree-sitter generate && npx tree-sitter test`.
+  groups (`@keyword`, `@type`, `@function`, `@function.call`,
+  `@namespace`, `@keyword.import`, ...). 53 corpus tests green
+  (Phase-1 baseline + Phase-2 positives + Phase-2 negatives). Build +
+  test: `npm install && npx tree-sitter generate && npx tree-sitter test`.
 - **[`tooling/vscode-wasmos-policy/`](../../tooling/vscode-wasmos-policy/)**
-  — VSCode extension + textmate bundle. Registers `.policy` files as
-  the `wasmos-policy` language; ships
+  — VSCode extension + textmate bundle (v0.2.0). Registers `.policy`
+  files as the `wasmos-policy` language; ships
   `syntaxes/wasmos-policy.tmLanguage.json` covering the same
   constructs as the tree-sitter grammar with standard textmate scope
-  names. Local dev: `code tooling/vscode-wasmos-policy/` then `F5`
-  launches an Extension Development Host.
+  names (including `keyword.control.temporal.wasmos-policy` for
+  `until`/`while`, `keyword.control.import.wasmos-policy` for
+  `import`/`as`, `constant.numeric.duration.wasmos-policy` for the
+  `24h`-shaped duration literal, and
+  `entity.name.function.predicate.wasmos-policy` for the tail of a
+  `<alias>.<name>` predicate reference). Local dev:
+  `code tooling/vscode-wasmos-policy/` then `F5` launches an
+  Extension Development Host.
 
-**Phase-2 grammar delta for the tooling agent's follow-up wave.** The
-Phase-1 tooling grammar is a strict subset of Phase-2; every Phase-1
-source parses under Phase-2 unchanged. To extend tree-sitter +
-textmate for Phase-2, the tokens + productions added are:
-
-- New keywords: `version`, `import`, `as`, `until`, `while`.
-- New literal: duration (integer immediately followed by
-  `s | m | h | d | w`).
-- New productions: optional `version` on the policy header; `import`
-  list before rules; wildcard `*` in operation + resource slots;
-  optional `until` + `while` clauses on rules; predicate references
-  (`<ident>.<ident>` where the leading ident is not one of the four
-  facet names).
+**Phase-2 grammar delta shipped 2026-08-07.** Both grammars extended
+the same day the Phase-2 runtime landed: new keywords
+(`version` / `import` / `as` / `until` / `while`), the duration
+literal (`24h` / `30m` / `1d` / `2w` / `10s`), the version + import
+productions on the policy header, wildcard `*` in every action slot
+(namespace / operation / resource), the `until` + `while` rule
+clauses (temporal caveats), and the predicate reference production
+(`<ident>.<ident>` where the leading ident is not one of the four
+facet names). The Phase-1 grammar remains a strict subset — every
+Phase-1 source parses under the extended grammar unchanged.
 
 ## What remains deferred
 

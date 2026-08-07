@@ -1486,16 +1486,39 @@ highlighting through their tree-sitter runtimes. VSCode extension +
 textmate bundle covers the same constructs with `keyword.control.*` /
 `entity.name.*` / `string.quoted.double.*` / `comment.line.number-sign.*`
 scopes and a `language-configuration.json` for comments / brackets /
-autoclose. A follow-up wave extends both grammars per the delta note
-in `crates/wasmos-policy/README.md`.
+autoclose.
+
+- **Phase-2 delta shipped 2026-08-07** — both grammars extended the
+  same day to cover the full D-017 Phase-2 syntax. Tree-sitter grammar
+  now recognizes `version`/`import`/`as` keywords, the duration
+  literal (`24h` / `30m` / `1d` / `2w` / `10s`), the `until_clause` +
+  `while_clause` rule extensions, `*` in every action slot
+  (namespace / operation / resource), and the `predicate_ref`
+  production (disambiguated from `facet_access` via the reserved-word
+  behaviour of `principal`/`resource`/`action`/`context`). Textmate
+  bundle picks up matching scopes:
+  `keyword.control.import.wasmos-policy` for `import`/`as`,
+  `keyword.control.version.wasmos-policy` for `version`,
+  `keyword.control.temporal.wasmos-policy` for `until`/`while`,
+  `constant.numeric.duration.wasmos-policy` for the duration literal,
+  `entity.name.namespace.alias.wasmos-policy` +
+  `entity.name.function.predicate.wasmos-policy` for the
+  `<alias>.<name>` predicate reference. Corpus grew from 30 → 53
+  tests (20 new Phase-2 positives across
+  `phase2_versioning.txt` / `phase2_imports.txt` /
+  `phase2_wildcards.txt` / `phase2_temporal.txt` /
+  `phase2_predicates.txt`, plus 3 negatives in
+  `phase2_negatives.txt` that pin the ERROR-node shape for the
+  version-not-a-string / import-not-a-string / bare-integer-until
+  syntax errors). VSCode extension bumped to 0.2.0; scope-coverage
+  table in `tooling/vscode-wasmos-policy/README.md` updated
+  accordingly.
 
 Still deferred (Phase-3):
 
 - Language Server Protocol shim for editor tooling — parser + compiler
   diagnostics, autocomplete for facet fields, hover-inspection of the
   compiled `Authority` under the cursor.
-- Tree-sitter + textmate follow-up wave covering the Phase-2 grammar
-  delta (versioning, imports, wildcards, temporal caveats).
 - Facet-key wildcards in comparisons (`principal.claim["*"]`).
 - Predicate references with arguments (`roles.is_owner_of(resource)`).
 - Version-range matching semantics for the `version` header.
