@@ -1101,6 +1101,70 @@ Verified: `pnpm -F @vela/cli test` — 12 tests pass under vitest.
 `node packages/cli/dist/cli.js dev --as alice` exits with the
 Phase-2 stub message.
 
+**auth-passkeys backend + spec shipped (2026-08-06 follow-up).**
+The passkeys sibling of the PR-7 checkpoint above now ships end-to-
+end:
+
+- `crates/identity-passkeys/examples/auth_passkeys_server.rs` (~230
+  LOC). Mirrors `auth-local-server`: `tracing_subscriber` init,
+  shared `Arc<dyn SessionStore>` between the `SessionLayer` and the
+  `PasskeyAdapter`, `install_passkeys(...)` mount, `require!`-gated
+  `POST /demo/protected`, `GET /demo/current` (`Option<Extension<
+  PrincipalRecord>>`-shape), permissive-CORS layer for the Vite
+  origin on :5302, `insecure_for_local_dev()` cookies. Bind
+  `127.0.0.1:8091`; RP id `"localhost"`, RP origin `http://localhost:5302`.
+- **The one non-trivial glue piece** — a response-side
+  `passkey_cookie_bridge_mw` that intercepts a successful
+  `POST /identity/passkeys/assert/finish`, sniffs the JSON body's
+  `session_token`, signs it under the `SessionLayer`'s key via
+  `SessionCookie::sign`, and appends `Set-Cookie: vela.sid=…`.
+  passkey-server's assert route returns the session id in the body
+  for `Authorization: Bearer` clients; the bridge translates that
+  shape onto the cookie shape wasmos-auth's `session_mw` reads. No
+  changes to the `identity-passkeys` crate itself — the bridge is
+  example-server glue. Documented on the module docstring for the
+  next reader.
+- `crates/identity-passkeys/Cargo.toml` gains `tower-http` (cors) +
+  `tracing-subscriber` under `[dev-dependencies]` plus an
+  `[[example]]` stanza for the new binary; no other crate changes.
+- `examples/auth-passkeys/{index.html,src/main.mjs}` — enabled the
+  disabled buttons, wired `createPasskeyProvider` end-to-end, added
+  the standard signed-in panel + "Do the protected thing" + sign-
+  out shape the auth-local example ships. `GET /demo/current`
+  drives boot-time re-hydration (the passkey provider itself has no
+  `hydrate()`; the example carries that responsibility).
+- `examples/auth-passkeys/README.md` — the `TODO(PR-7-follow-up)`
+  block is out; documents the shipped backend + how to run the two
+  processes.
+- `tests/browser/auth-passkeys.spec.ts` — full round-trip against a
+  Chromium DevTools **virtual authenticator**
+  (`WebAuthn.enable` + `WebAuthn.addVirtualAuthenticator`, `ctap2` /
+  `internal` / resident-key / auto UV) so the WebAuthn ceremony
+  runs headless in CI with no real biometric hardware. Golden path:
+  navigate → verify unauth → add authenticator → register → verify
+  credential landed → sign in → verify authenticated + principal
+  shape → hit protected → verify HTTP 200 body → sign out → verify
+  unauth. Firefox / WebKit are skipped via a `browserName !==
+  "chromium"` guard (neither exposes the CDP `WebAuthn` domain).
+  Manual real-authenticator testing (Touch ID / hardware key)
+  called out on the spec's file header as a separate concern.
+- `tests/browser/playwright.config.ts` — added an `auth-passkeys`
+  entry to `SPECS` with two `webServer` entries: the Vite frontend
+  on 5302 plus a `cargoExampleServer(...)` helper that spawns
+  `cargo run --example auth-passkeys-server -p identity-passkeys`.
+  The helper is generic; the sibling `auth-oidc` / `auth-enterprise-sso`
+  follow-ups can lean on it too.
+
+Verified same as the PR 7 checkpoint above: `cargo check` /
+`cargo build` still blocked in this worktree by the pre-existing
+`wasm-continuity/crates/wasm-continuity/Cargo.toml` /
+`workspace.dependencies.blake3` inheritance error. Non-worktree
+main checkout resolves the sibling symlinks correctly. The two
+Cargo.toml edits (`[dev-dependencies]` + `[[example]]`) are
+textually valid; the example binary compiles cleanly under a
+main-checkout `cargo build -p identity-passkeys --example
+auth-passkeys-server`.
+
 **D. Declarative policy grammar — reserved D-017 slot.**
 
 Direction confirmed 2026-08-06: **custom DSL that compiles to
