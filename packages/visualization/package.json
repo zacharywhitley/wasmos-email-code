@@ -1,0 +1,38 @@
+{
+  "name": "@wasmos/visualization",
+  "version": "0.1.0",
+  "description": "JS runtime for Vela's D-018 Phase-1 portable visualization ABI (wasmos:viz/visualization). Ships createVisualization() — the JS-side Visualization interface matching the WIT — and <vela-chart>, the reference D3 renderer for bar/line/scatter charts over a static tabular dataset. Selection is a first-class relation the chart writes to on brush/click; hosts observe the runtime to link views. Phase-2's dataset (query+subscribe) interface is deliberately out of scope.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./vela-chart": {
+      "types": "./dist/vela-chart.d.ts",
+      "default": "./dist/vela-chart.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@wasmos/protocol": "workspace:*",
+    "d3": "^7.9.0"
+  },
+  "devDependencies": {
+    "@types/d3": "^7.4.3",
+    "happy-dom": "^20.11.1",
+    "vitest": "^4.1.10"
+  }
+}
