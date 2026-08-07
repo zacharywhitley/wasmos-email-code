@@ -1103,6 +1103,270 @@ fn insertion_line_and_indent(src: &str) -> Option<(u32, String)> {
 }
 
 // ---------------------------------------------------------------------
+// Rename (D-017 Phase-4)
+// ---------------------------------------------------------------------
+
+/// The kind of token the cursor sits on, per the rename analysis. A
+/// rename is only legal on `Alias` — the other variants explain WHY the
+/// rename isn't offered so `prepare_rename` can pick a specific
+/// rejection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenameTarget {
+    /// Cursor is on an alias — either in an `import "…" as <alias>`
+    /// clause or in an `<alias>.<name>` predicate reference. `range` is
+    /// the token span in the current line.
+    Alias { name: String, range: Range },
+    /// Cursor is on a reserved facet root (`principal`/`resource`/
+    /// `action`/`context`). Reject.
+    FacetRoot,
+    /// Cursor is on the `<name>` half of `<alias>.<name>`. Phase-4
+    /// doesn't cross library boundaries — reject.
+    PredicateName,
+    /// Cursor isn't on a renameable token at all.
+    None,
+}
+
+/// Classify the token at `position` for rename purposes.
+#[must_use]
+pub fn prepare_rename(src: &str, position: Position) -> RenameTarget {
+    let Some(line) = nth_line(src, position.line as usize) else {
+        return RenameTarget::None;
+    };
+    let bytes = line.as_bytes();
+    let col = position.character as usize;
+    let mut start = col.min(bytes.len());
+    while start > 0 && is_ident_continuation(bytes[start - 1]) {
+        start -= 1;
+    }
+    let mut end = col.min(bytes.len());
+    while end < bytes.len() && is_ident_continuation(bytes[end]) {
+        end += 1;
+    }
+    if start == end {
+        return RenameTarget::None;
+    }
+    let Ok(ident) = std::str::from_utf8(&bytes[start..end]) else {
+        return RenameTarget::None;
+    };
+    if FACET_NAMES.contains(&ident) {
+        return RenameTarget::FacetRoot;
+    }
+    // Facet-field / predicate-name distinction: if the token is
+    // preceded by `<leading>.` and `<leading>` is either a facet or an
+    // alias, we're on the RHS half.
+    let has_dot_before = start > 0 && bytes[start - 1] == b'.';
+    let has_dot_after = bytes.get(end).copied() == Some(b'.');
+    if has_dot_before {
+        // We're on the name half. If the leading was a facet, it's a
+        // facet field (a variable-parameter equivalent) — not a rename
+        // target. If leading was an alias, it's a predicate name —
+        // reject per the Phase-4 scope.
+        return RenameTarget::PredicateName;
+    }
+    // Distinguish alias occurrences from bare identifiers we don't
+    // recognize. The alias set spans:
+    //   - declared imports (`import "…" as <ident>`)
+    //   - the auto-stdlib alias `roles` (implicit even when unimported)
+    //   - the alias-half of any `<alias>.<name>` in the source
+    let aliases = collect_alias_universe(src);
+    if !has_dot_after && !aliases.contains(ident) {
+        return RenameTarget::None;
+    }
+    let range = Range {
+        start: Position {
+            line: position.line,
+            character: start as u32,
+        },
+        end: Position {
+            line: position.line,
+            character: end as u32,
+        },
+    };
+    RenameTarget::Alias {
+        name: ident.to_string(),
+        range,
+    }
+}
+
+/// Compute the [`WorkspaceEdit`] that renames every occurrence of the
+/// alias-under-cursor to `new_name` in the current file. Returns `None`
+/// if the cursor isn't on a valid rename target (see [`RenameTarget`]).
+///
+/// The rename touches only the current buffer — cross-file rename is
+/// deferred (needs workspace-symbol machinery Phase-4 doesn't ship).
+#[must_use]
+pub fn compute_rename_edits(
+    src: &str,
+    position: Position,
+    uri: &Url,
+    new_name: &str,
+) -> Option<WorkspaceEdit> {
+    let RenameTarget::Alias { name: old, .. } = prepare_rename(src, position) else {
+        return None;
+    };
+    if !is_valid_identifier(new_name) {
+        return None;
+    }
+    if new_name == old {
+        // No-op rename; return an empty edit rather than `None` so the
+        // client doesn't spuriously report a failed rename.
+        return Some(WorkspaceEdit {
+            changes: Some(std::collections::HashMap::new()),
+            document_changes: None,
+            change_annotations: None,
+        });
+    }
+    let edits = alias_occurrence_edits(src, &old, new_name);
+    if edits.is_empty() {
+        return None;
+    }
+    let mut changes = std::collections::HashMap::new();
+    changes.insert(uri.clone(), edits);
+    Some(WorkspaceEdit {
+        changes: Some(changes),
+        document_changes: None,
+        change_annotations: None,
+    })
+}
+
+/// Reserved words the DSL treats as keywords — including the facet
+/// roots even though they don't reach the lexer's keyword table (the
+/// parser recognizes them by string).
+const RESERVED_KEYWORDS: &[&str] = &[
+    "policy",
+    "version",
+    "import",
+    "as",
+    "allow",
+    "deny",
+    "if",
+    "on",
+    "until",
+    "while",
+    "and",
+    "or",
+    "not",
+    "true",
+    "false",
+    "principal",
+    "resource",
+    "action",
+    "context",
+];
+
+/// Whether `s` is a legal wasmos-policy identifier — the parser's rule:
+/// leading `[A-Za-z_]`, tail `[A-Za-z0-9_]`, and not a reserved
+/// keyword. Kept in sync with the lexer.
+fn is_valid_identifier(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    if !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        return false;
+    }
+    !RESERVED_KEYWORDS.contains(&s)
+}
+
+/// Collect every `TextEdit` that renames the alias `old` → `new` in
+/// `src`. Rewrites the `import "…" as <old>` binding AND every
+/// `<old>.<name>` occurrence in a rule expression. Skips comments and
+/// string literals to avoid false positives.
+fn alias_occurrence_edits(src: &str, old: &str, new: &str) -> Vec<TextEdit> {
+    let mut out = Vec::new();
+    let bytes = src.as_bytes();
+    let old_bytes = old.as_bytes();
+    let mut i = 0usize;
+    let mut in_string = false;
+    let mut in_comment = false;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_comment {
+            if c == b'\n' {
+                in_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_string {
+            if c == b'"' {
+                in_string = false;
+            } else if c == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'#' {
+            in_comment = true;
+            i += 1;
+            continue;
+        }
+        if c == b'"' {
+            in_string = true;
+            i += 1;
+            continue;
+        }
+        // Word-boundary match on `old`.
+        if i + old_bytes.len() <= bytes.len() && &bytes[i..i + old_bytes.len()] == old_bytes {
+            let prev = if i == 0 { b' ' } else { bytes[i - 1] };
+            let after = bytes.get(i + old_bytes.len()).copied().unwrap_or(b' ');
+            if !is_ident_continuation(prev) && !is_ident_continuation(after) {
+                // Emit an edit for this occurrence.
+                let (line, col) = byte_to_line_col(src, i);
+                let range = Range {
+                    start: Position {
+                        line,
+                        character: col,
+                    },
+                    end: Position {
+                        line,
+                        character: col + old_bytes.len() as u32,
+                    },
+                };
+                out.push(TextEdit {
+                    range,
+                    new_text: new.to_string(),
+                });
+                i += old_bytes.len();
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Universe of alias names the LSP considers renameable. Includes
+/// declared imports, `<alias>.<name>` references, and the implicit
+/// `roles` stdlib alias.
+fn collect_alias_universe(src: &str) -> HashSet<String> {
+    let mut out: HashSet<String> = HashSet::new();
+    out.insert("roles".to_string());
+    if let Ok(policy) = wasmos_policy::parse(src) {
+        for imp in &policy.imports {
+            out.insert(imp.alias.as_ref().to_string());
+        }
+        for rule in &policy.rules {
+            if let Some(cond) = &rule.condition {
+                collect_predicate_aliases(cond, &mut out);
+            }
+            if let Some(cond) = &rule.while_condition {
+                collect_predicate_aliases(cond, &mut out);
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------
 // Range + locator helpers
 // ---------------------------------------------------------------------
 
@@ -1588,6 +1852,71 @@ mod tests {
         let (alias, name) = parse_unknown_alias_message(msg).expect("parsed");
         assert_eq!(alias, "roles");
         assert_eq!(name, "is_editor");
+    }
+
+    #[test]
+    fn prepare_rename_on_facet_root_is_rejected() {
+        let src = "policy \"x\" { allow document.read(id) if principal.role == \"editor\" }";
+        // Cursor on `principal`.
+        let target = prepare_rename(src, pos(0, src.find("principal").unwrap() as u32 + 2));
+        assert!(matches!(target, RenameTarget::FacetRoot));
+    }
+
+    #[test]
+    fn prepare_rename_on_predicate_name_is_rejected() {
+        let src = "policy \"x\" {\n  import \"std/roles\" as roles\n  allow document.read(id) if roles.is_editor\n}";
+        // Cursor on `is_editor`.
+        let line2 = src.lines().nth(2).unwrap();
+        let col = line2.find("is_editor").unwrap() + 2; // +2 for middle of word
+        let target = prepare_rename(src, pos(2, col as u32));
+        assert!(
+            matches!(target, RenameTarget::PredicateName),
+            "got {target:?}"
+        );
+    }
+
+    #[test]
+    fn prepare_rename_on_alias_returns_range() {
+        let src = "policy \"x\" {\n  import \"std/roles\" as roles\n  allow document.read(id) if roles.is_editor\n}";
+        // Cursor on the alias half of `roles.is_editor` on line 2.
+        let line2 = src.lines().nth(2).unwrap();
+        let col = line2.find("roles.is_editor").unwrap() + 2;
+        let target = prepare_rename(src, pos(2, col as u32));
+        match target {
+            RenameTarget::Alias { name, range } => {
+                assert_eq!(name, "roles");
+                assert_eq!(range.start.line, 2);
+                assert_eq!(range.end.line, 2);
+                assert!(range.end.character > range.start.character);
+            }
+            other => panic!("expected Alias, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rename_edits_touch_both_definition_and_use() {
+        let src = "policy \"x\" {\n  import \"std/roles\" as roles\n  allow document.read(id) if roles.is_editor\n  allow document.write(id) if roles.is_admin\n}";
+        let uri = Url::parse("file:///tmp/r.policy").unwrap();
+        let col = src.lines().nth(2).unwrap().find("roles.is_editor").unwrap() + 2;
+        let edits = compute_rename_edits(src, pos(2, col as u32), &uri, "authz").unwrap();
+        let per_uri = edits.changes.unwrap();
+        let list = per_uri.get(&uri).unwrap();
+        // One `import "..." as roles` + two uses.
+        assert_eq!(list.len(), 3, "unexpected edit count: {list:?}");
+        for e in list {
+            assert_eq!(e.new_text, "authz");
+        }
+    }
+
+    #[test]
+    fn rename_rejects_invalid_new_name() {
+        let src = "policy \"x\" {\n  import \"std/roles\" as roles\n  allow document.read(id) if roles.is_editor\n}";
+        let uri = Url::parse("file:///tmp/r.policy").unwrap();
+        let col = src.lines().nth(2).unwrap().find("roles.is_editor").unwrap() + 2;
+        // Reserved keyword — reject.
+        assert!(compute_rename_edits(src, pos(2, col as u32), &uri, "if").is_none());
+        // Invalid identifier — reject.
+        assert!(compute_rename_edits(src, pos(2, col as u32), &uri, "0bad").is_none());
     }
 
     #[test]

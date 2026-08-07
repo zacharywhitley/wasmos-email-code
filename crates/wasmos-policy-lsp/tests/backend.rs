@@ -533,6 +533,129 @@ async fn code_action_inserts_after_existing_imports() {
     assert_eq!(list[0].range.start.line, 2);
 }
 
+// ---------------------------------------------------------------------
+// D-017 Phase-4 LSP QoL — rename
+// ---------------------------------------------------------------------
+
+#[tokio::test]
+async fn rename_alias_touches_import_and_uses() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/rename.policy").unwrap();
+    let src = "policy \"x\" {\n  import \"std/roles\" as roles\n  allow document.read(id) if roles.is_editor\n  allow document.write(id) if roles.is_admin\n}";
+    harness.open(uri.clone(), src).await;
+    // Cursor on the `roles` in `roles.is_editor` on line 2.
+    let col = src.lines().nth(2).unwrap().find("roles.is_editor").unwrap() as u32 + 2;
+    let edit = harness
+        .rename(
+            uri.clone(),
+            Position {
+                line: 2,
+                character: col,
+            },
+            "authz",
+        )
+        .await
+        .expect("rename edit");
+    let list = edit.changes.unwrap();
+    let file_edits = list.get(&uri).unwrap();
+    assert_eq!(file_edits.len(), 3, "unexpected count: {file_edits:?}");
+    for e in file_edits {
+        assert_eq!(e.new_text, "authz");
+    }
+}
+
+#[tokio::test]
+async fn prepare_rename_on_facet_root_returns_none() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/pr-facet.policy").unwrap();
+    let src = "policy \"x\" { allow document.read(id) if principal.role == \"editor\" }";
+    harness.open(uri.clone(), src).await;
+    let col = src.find("principal").unwrap() as u32 + 2;
+    let resp = harness
+        .prepare_rename(
+            uri,
+            Position {
+                line: 0,
+                character: col,
+            },
+        )
+        .await;
+    assert!(resp.is_none(), "expected None on facet root, got {resp:?}");
+}
+
+#[tokio::test]
+async fn prepare_rename_on_predicate_name_returns_none() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/pr-pred.policy").unwrap();
+    let src = "policy \"x\" {\n  import \"std/roles\" as roles\n  allow document.read(id) if roles.is_editor\n}";
+    harness.open(uri.clone(), src).await;
+    let col = src.lines().nth(2).unwrap().find("is_editor").unwrap() as u32 + 2;
+    let resp = harness
+        .prepare_rename(
+            uri,
+            Position {
+                line: 2,
+                character: col,
+            },
+        )
+        .await;
+    assert!(
+        resp.is_none(),
+        "expected None on predicate name, got {resp:?}"
+    );
+}
+
+#[tokio::test]
+async fn prepare_rename_on_alias_returns_range() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/pr-alias.policy").unwrap();
+    let src = "policy \"x\" {\n  import \"std/roles\" as roles\n  allow document.read(id) if roles.is_editor\n}";
+    harness.open(uri.clone(), src).await;
+    let col = src.lines().nth(2).unwrap().find("roles.is_editor").unwrap() as u32 + 2;
+    let resp = harness
+        .prepare_rename(
+            uri,
+            Position {
+                line: 2,
+                character: col,
+            },
+        )
+        .await
+        .expect("prepare_rename returned");
+    match resp {
+        PrepareRenameResponse::Range(range) => {
+            assert_eq!(range.start.line, 2);
+            assert_eq!(range.end.line, 2);
+        }
+        other => panic!("expected Range response, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn rename_alias_used_only_once_still_updates_import() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/single.policy").unwrap();
+    let src = "policy \"x\" {\n  import \"std/roles\" as roles\n  allow document.read(id) if roles.is_editor\n}";
+    harness.open(uri.clone(), src).await;
+    let col = src.lines().nth(2).unwrap().find("roles.is_editor").unwrap() as u32 + 2;
+    let edit = harness
+        .rename(
+            uri.clone(),
+            Position {
+                line: 2,
+                character: col,
+            },
+            "roles2",
+        )
+        .await
+        .expect("rename edit");
+    let file_edits = edit.changes.unwrap().remove(&uri).unwrap();
+    // One import line + one use = 2 edits.
+    assert_eq!(file_edits.len(), 2, "unexpected: {file_edits:?}");
+}
+
+// ---------------------------------------------------------------------
+
 #[tokio::test]
 async fn published_diagnostics_echo_document_version() {
     let harness = TestHarness::new();

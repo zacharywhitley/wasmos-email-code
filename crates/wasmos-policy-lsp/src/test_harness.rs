@@ -23,9 +23,10 @@ use tower_lsp::lsp_types::{
     CodeActionContext, CodeActionOrCommand, CodeActionParams, CompletionItem, CompletionParams,
     CompletionResponse, Diagnostic, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverParams,
-    MessageType, PartialResultParams, Position, Range, TextDocumentContentChangeEvent,
-    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Url,
-    VersionedTextDocumentIdentifier, WorkDoneProgressParams,
+    MessageType, PartialResultParams, Position, PrepareRenameResponse, Range, RenameParams,
+    TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
+    TextDocumentPositionParams, Url, VersionedTextDocumentIdentifier, WorkDoneProgressParams,
+    WorkspaceEdit,
 };
 use tower_lsp::LanguageServer;
 
@@ -253,6 +254,40 @@ impl TestHarness {
             .await
             .expect("code_action ok")
             .unwrap_or_default()
+    }
+
+    /// Simulate `textDocument/rename`.
+    pub async fn rename(
+        &self,
+        uri: Url,
+        position: Position,
+        new_name: impl Into<String>,
+    ) -> Option<WorkspaceEdit> {
+        let params = RenameParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position,
+            },
+            new_name: new_name.into(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        };
+        self.backend.rename(params).await.expect("rename ok")
+    }
+
+    /// Simulate `textDocument/prepareRename`.
+    pub async fn prepare_rename(
+        &self,
+        uri: Url,
+        position: Position,
+    ) -> Option<PrepareRenameResponse> {
+        let params = TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri },
+            position,
+        };
+        self.backend
+            .prepare_rename(params)
+            .await
+            .expect("prepare_rename ok")
     }
 
     /// Simulate `textDocument/definition`.
