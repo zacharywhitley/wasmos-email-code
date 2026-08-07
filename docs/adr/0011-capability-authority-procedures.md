@@ -329,10 +329,12 @@ Negative / open:
   operator-review model. `Failure` outcomes on the same event
   kind carry `error` + partial `swept-count` fields for triage.
 - **Cross-node consistency is single-node.** The SQLite store is
-  authoritative for one runtime. A girder-clustered deployment
-  needs a girder-continuity provider extension to replicate grants
-  across nodes; that is a separate ADR when the requirement
-  surfaces.
+  authoritative for one runtime. Cross-node replication is
+  addressed by ADR-0022 (Raft-gated `RaftGrantStore` sibling to
+  `SqliteGrantStore`; single-node deployments unchanged).
+  This ADR's `SqliteGrantStore` remains the default; multi-node
+  deployments select `capability_authority.storage = "openraft"`
+  at boot.
 - **Recovery-mode grant scope is inspect-only.** An operator in
   recovery cannot re-seed a broken genesis from within the running
   system — they have to fix the config and re-boot. A future
