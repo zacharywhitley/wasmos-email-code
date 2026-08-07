@@ -1,0 +1,90 @@
+# Isolated workspace root — the ADR-0025 §Rollout S6 landing of a
+# zenoh-backed `TransportProvider` for the identity-addressed
+# `wasmos:host/network` Layer-1 host capability. Sibling to
+# `wasmos-transport-iroh` under the same isolation discipline; the
+# two crates are independent transports that both implement the same
+# `wasmos_runtime::host_network::TransportProvider` trait and are
+# registered side-by-side on a `TransportRegistry` at bootstrap.
+#
+# The seam this crate owns: cap-string `zenoh://<keyexpr>` <->
+# `zenoh::key_expr::KeyExpr` resolution, session lifecycle, and the
+# `TransportProvider` + `Connection` impls that translate zenoh's
+# pub/sub key-expression addressing into the wasmos-runtime-side
+# byte-stream traits.
+#
+# Isolation rationale — same discipline `wasmos-chronos-openraft-store`
+# / `wasmos-chronos-admin-client` / `wasmos-chronos-girder-dispatcher`
+# / `wasmos-transport-iroh` use: `zenoh` transitively pulls the full
+# `zenoh-transport` stack (tokio, quinn, futures, socket2), `flume`,
+# `serde_json`, and a large graph of internal zenoh-* crates. Letting
+# that graph into `cargo check --workspace` would balloon the top-
+# level walk for anyone editing `src/sql.rs` who neither wants nor
+# imports the transport. Downstream embedders that DO want zenoh
+# link this crate as a normal path dep and register the provider on
+# their `TransportRegistry` at bootstrap.
+#
+# Cargo.lock is kept in-tree per the sibling isolated-workspace
+# pattern — the top-level workspace's Cargo.lock does NOT cover this
+# crate.
+
+[workspace]
+
+[package]
+name = "wasmos-transport-zenoh"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "ADR-0025 §Rollout S6 — zenoh-backed `TransportProvider` for `wasmos:host/network`. Owns a `zenoh::Session` and maps the ADR-0012 cap-string `zenoh://<keyexpr>` to a `zenoh::key_expr::KeyExpr` for identity-addressed peer dial. Kept out of `cargo check --workspace` so the zenoh transitive graph does not balloon the top-level walk; downstream embedders link the crate as a normal path dep and register the provider at bootstrap."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# The runtime-side trait we implement (`TransportProvider`) + the
+# shared `NetworkError` enum bindgen re-exports out of
+# `wasmos:host/network`. Path back into the outer workspace root
+# (wasmos-runtime is the root crate, at `../..` relative to this
+# isolated Cargo.toml) — matches the ADR-0025 §Consequences call for
+# provider crates to depend on this module only for the trait.
+wasmos-runtime = { path = "../.." }
+
+# Zenoh client surface — `Session`, `Publisher`, `Subscriber`, and
+# the `KeyExpr` type this provider decodes cap-strings into. Default
+# features enable the full pub/sub + TCP transport surface an
+# embedder needs to actually reach peers; downstream embedders can
+# override with `default-features = false` and a narrower feature
+# list (`link-memory` for in-process peer sessions, etc.) if they
+# want to shrink the graph further. Latest stable per ADR-0025
+# §Rollout S6.
+zenoh = "1"
+
+# Tokio: `sync::Mutex` guards the zenoh publisher / subscriber
+# handles so the `Connection` trait's `&self` methods can serialize
+# concurrent guest-side calls without moving the handles. The outer
+# embedder brings its own multi-thread runtime; `sync` is the only
+# feature this crate itself needs. Zenoh brings its own tokio
+# transitively — the feature-union with this line resolves to a
+# superset, no rebuild penalty.
+tokio = { version = "1", features = ["sync"] }
+
+# Diagnostic error carriers. `anyhow` wraps `zenoh::open`'s error
+# type for the optional `ZenohTransportProvider::open()` convenience
+# factory; `thiserror` isn't strictly needed at this slice (we
+# translate directly to `NetworkError::Transport(String)`), but is
+# pulled in so a follow-up that wants a richer provider-side error
+# type does not require a Cargo.toml touch.
+anyhow = "1"
+thiserror = "2"
+
+[dev-dependencies]
+# The smoke test at `tests/roundtrip.rs` needs a multi-thread runtime
+# to drive two zenoh sessions concurrently, `time` for connect
+# timeout, and `macros` for `#[tokio::test]`.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Docstrings use ADR-0025 / WasmOS / zenoh as brand nouns and every
+# public type repeats the crate prefix by design.
+module_name_repetitions = "allow"
+doc_markdown = "allow"

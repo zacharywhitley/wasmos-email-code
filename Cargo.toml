@@ -102,6 +102,27 @@ exclude = [
     # cost only lands on `cargo check` inside this crate, not on
     # the top-level workspace walk.
     "crates/wasmos-transport-iroh",
+    # Isolated workspace root — `wasmos-transport-zenoh` closes
+    # ADR-0025 §Rollout S6 by wrapping the `zenoh` crate (Eclipse's
+    # zero-overhead pub/sub/query protocol) into a second non-HTTP
+    # `TransportProvider` implementation for the identity-addressed
+    # `wasmos:host/network` Layer-1 cap, sibling to
+    # `wasmos-transport-iroh` above. Same isolation rationale as
+    # `wasmos-transport-iroh`: `zenoh` transitively pulls the full
+    # `zenoh-transport` stack (tokio, quinn, futures, socket2),
+    # `flume`, `serde_json`, and a large graph of internal `zenoh-*`
+    # crates. Letting that graph into `cargo check --workspace` would
+    # balloon the top-level walk for anyone editing `src/sql.rs` who
+    # neither wants nor imports the transport. Downstream embedders
+    # that DO want zenoh link this crate as a normal path dep and
+    # register the provider on their `TransportRegistry` at
+    # bootstrap. Like the iroh entry above, this crate DOES depend
+    # on `wasmos-runtime` (path dep back into the outer workspace
+    # root) because it implements the runtime-side
+    # `TransportProvider` trait directly — the runtime's compile
+    # cost only lands on `cargo check` inside this crate, not on
+    # the top-level workspace walk.
+    "crates/wasmos-transport-zenoh",
     # Isolated workspace root — `wasmos-chronos-guest` is the ADR-0015
     # §Rollout S3 downstream wasm-component. Its own `[workspace]`
     # block plus this exclude keep the top-level native
