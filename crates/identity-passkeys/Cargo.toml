@@ -29,6 +29,15 @@ serde_json       = "1"
 
 [dev-dependencies]
 tokio            = { version = "1", features = ["full", "test-util", "macros"] }
+# Dev deps needed by `examples/auth_passkeys_server.rs` (the backend for
+# the `examples/auth-passkeys` Vite frontend — see PLAN.md §14.4.B
+# PR 7 follow-up). Mirrors the shape of identity-local's example deps.
+tower-http       = { version = "0.6", features = ["cors"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[[example]]
+name = "auth-passkeys-server"
+path = "examples/auth_passkeys_server.rs"
 
 [lints.clippy]
 pedantic                = { level = "warn", priority = -1 }
