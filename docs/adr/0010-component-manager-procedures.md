@@ -312,7 +312,7 @@ Negative / open:
 - **`parameter_type` is stringly-typed.** `policy-json` envelopes
   (`source`, `config`, `filter`) are parsed inside `invoke`. The
   typed-shape migration is a whole-of-`ProcedureProvider` change
-  (Slice-12+ per the Slice-11 module docs); this ADR does not
+  (ADR-0024 (typed parameter migration)); this ADR does not
   attempt it and does not preclude it.
 - **Crate-cycle prerequisite.** Extracting `procedures` +
   `projections::Value` into `wasmos-sql-types` must land before
@@ -463,7 +463,7 @@ call-site expansion.
   opaque `table` rows.** Rejected under the Slice-11 constraint
   that `parameter_type` and row shapes are stringly-typed. Typed
   rows are the same whole-catalog migration as typed parameters
-  and belong in the Slice-12+ change, not here.
+  and belong in the ADR-0024 change, not here.
 - **Attach `load` policy directly to the `load` procedure
   (allowlisted paths, provenance requirements, size caps).**
   Rejected as out of scope: policy about *who* can load *what*

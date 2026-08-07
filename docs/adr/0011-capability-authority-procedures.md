@@ -296,11 +296,15 @@ Negative / open:
   land with a targeted test that fails if the exception drifts —
   e.g. asserting that a non-runtime principal cannot self-grant
   `wasmos.capability-authority` even during genesis replay.
-- **`parameter-type` remains stringly-typed** (Slice 11 shape).
-  `constraints_json` arrives as a string that the authority parses
-  per-call. When the Slice-12+ bindgen bridge lands, the parameter
-  types get real WIT variants and the authority's parse step
-  becomes a decode step. Not blocking.
+- **`parameter-type` remains stringly-typed** (Slice 11 shape)
+  in this ADR's baseline. ADR-0024 scopes the migration to a
+  typed `parameter-type-kind` WIT variant + typed Rust enum,
+  landing as `wasmos:sql-procedure@2.0.0`. Under ADR-0024 §S6
+  (final cleanup slice), the authority's `check(capability,
+  constraints_json)` procedure becomes `check(capability:
+  capability-id, constraints: list<constraint>)` — the
+  parse-per-call step becomes a decode step handled centrally
+  by the SQL service.
 - **TTL sweep is auto-registered.** The active sweep landed as a
   Chronos-scheduled job (ADR-0015) instead of the originally
   planned `wasmos:host/timers` tick — every fresh boot registers
@@ -488,8 +492,8 @@ list "impose no filter beyond what's cited" per the same S3 rule.
 literal, not a shorthand); no tenant-tree semantics (`"acme.prod"`
 does not imply match on `"acme"`); no per-op override via a
 grant-side "any-tenant" toggle. Any of those become typed-constraint
-shapes when Slice-12+ lands and both native + WIT-guest paths gain
-richer matchers.
+shapes when ADR-0024 (typed parameter migration) lands and both
+native + WIT-guest paths gain richer matchers.
 
 **Consumers.** `wasmos-secure-log-admin` reads the tenant from each
 control-op's `stream-id.tenant` and passes it through as documented.
