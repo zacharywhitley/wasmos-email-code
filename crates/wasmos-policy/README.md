@@ -137,10 +137,43 @@ against them. Deny-overrides-allow precedence. Fail-closed default:
 requests that match no rule are denied with policy id
 `<name>#no-match`.
 
+## Editor tooling
+
+Syntax highlighting ships alongside this crate under
+[`tooling/`](../../tooling/):
+
+- **[`tooling/tree-sitter-wasmos-policy/`](../../tooling/tree-sitter-wasmos-policy/)**
+  — tree-sitter grammar for Neovim (nvim-treesitter), Emacs
+  (tree-sitter-langs), Zed, Helix, and any other editor with a
+  tree-sitter runtime. 30 corpus test cases covering every D-017
+  Phase-1 construct; `queries/highlights.scm` maps AST nodes to
+  standard highlight groups (`@keyword`, `@type`, `@function`, ...).
+  Build + test: `npm install && npx tree-sitter generate && npx tree-sitter test`.
+- **[`tooling/vscode-wasmos-policy/`](../../tooling/vscode-wasmos-policy/)**
+  — VSCode extension + textmate bundle. Registers `.policy` files as
+  the `wasmos-policy` language; ships
+  `syntaxes/wasmos-policy.tmLanguage.json` covering the same
+  constructs as the tree-sitter grammar with standard textmate scope
+  names. Local dev: `code tooling/vscode-wasmos-policy/` then `F5`
+  launches an Extension Development Host.
+
+Both grammars target the same source language. When the DSL grows
+(Phase-2 versioning / imports / wildcards / temporal — see below), both
+grammars extend together.
+
+A Language Server Protocol shim — diagnostics from the parser +
+compiler, autocomplete for facet fields, hover-inspection of the
+compiled `Authority` — is deferred to Phase-3.
+
 ## What's deferred to Phase-2
 
 - Per-policy versioning: `[[policy]] version = "..."` metadata.
 - `import` of shared predicate libraries.
 - Richer wildcards (in resource / facet-key slots).
 - Temporal caveats: `until`, `while`.
-- Language Server Protocol shim for editor tooling.
+
+## What's deferred to Phase-3
+
+- Language Server Protocol shim publishing parser + compiler
+  diagnostics, autocomplete, go-to-def, and hover-inspection of
+  compiled `Authority` records.

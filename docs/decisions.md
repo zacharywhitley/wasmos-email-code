@@ -1156,6 +1156,7 @@ Concretely, four properties bind implementation:
 - **Downstream FortuneCookie provider (Phase-2 of D-016) consumes the same `Authority` records.** The `@vela/authz-fortunecookie` provider that lands with D-016 Phase-2 gets the DSL-emitted grants for free; the compiled caveats travel on the same authority records the FortuneCookie verifier will inspect.
 - **The `require!` macro surface is unchanged.** Handlers written against `DevProvider` swap to `PolicyProvider` by changing one `SharedAuth` line at wiring time; the macro call sites don't move.
 - **The compiled `Authority` list can be inspected + JSON-dumped for debugging.** `PolicyProvider::compiled()` exposes the underlying `Compiled { policy, authorities, predicates }` triple. Useful for a future ops UI that shows "which rules matched this request and why".
+- **Editor tooling shipped 2026-08-07 (tree-sitter + textmate).** [`tooling/tree-sitter-wasmos-policy/`](../tooling/tree-sitter-wasmos-policy/) covers Neovim / Emacs / Zed / Helix; [`tooling/vscode-wasmos-policy/`](../tooling/vscode-wasmos-policy/) covers VSCode via a textmate bundle. Both grammars target the same D-017 Phase-1 syntax and extend together when the DSL grows. 30 tree-sitter corpus tests covering every construct; textmate scope coverage documented in the extension README. Language Server Protocol shim (diagnostics + autocomplete + hover) remains Phase-3.
 
 ### Consequences for what's already built
 
@@ -1171,8 +1172,8 @@ Phase-2 additions, deferred out of D-017:
 - **`import` of shared predicate libraries.** A predicate library lives in its own file; policies `import "predicates/roles.policylib"` and reference the imported predicates by name. Sharing predicates is the natural next scale-out.
 - **Richer wildcards.** Wildcards in the resource-variable slot (`document.read(*)`), in facet-key slots (`principal.*`), and in namespace-restriction contexts.
 - **Temporal caveats.** `until 2026-12-31T00:00:00Z` on a rule; `while context.working_hours == "true"` for time-of-day restrictions. Both encode as caveats the runtime evaluates at authorize-time.
-- **Language Server Protocol shim.** LSP server that publishes diagnostics from the parser + compiler, autocomplete for facet fields, go-to-definition for imported predicates, and hover-inspection of the compiled `Authority` for the rule under the cursor.
-- **Editor grammar files.** Tree-sitter grammar + textmate bundle for syntax highlighting in editors that don't run the LSP.
+- **Language Server Protocol shim** (still Phase-3). LSP server that publishes diagnostics from the parser + compiler, autocomplete for facet fields, go-to-definition for imported predicates, and hover-inspection of the compiled `Authority` for the rule under the cursor.
+- ~~**Editor grammar files.** Tree-sitter grammar + textmate bundle for syntax highlighting in editors that don't run the LSP.~~ Shipped 2026-08-07 under [`tooling/tree-sitter-wasmos-policy/`](../tooling/tree-sitter-wasmos-policy/) + [`tooling/vscode-wasmos-policy/`](../tooling/vscode-wasmos-policy/); see the Consequences section above.
 
 ---
 

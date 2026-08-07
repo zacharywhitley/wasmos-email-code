@@ -1432,8 +1432,24 @@ Deferred to Phase-2 (per D-017 follows-from):
 - `import` of shared predicate libraries.
 - Richer wildcards (in resource / facet-key slots).
 - Temporal caveats: `until`, `while`.
-- Language Server Protocol shim for editor tooling; tree-sitter
-  grammar + textmate bundle for editors that don't run the LSP.
+
+**Editor tooling shipped 2026-08-07**
+(`tooling/tree-sitter-wasmos-policy` + `tooling/vscode-wasmos-policy`).
+Tree-sitter grammar covers every D-017 Phase-1 construct (30 corpus
+tests green under `npx tree-sitter test`) with a standard-scope
+`queries/highlights.scm`, so Neovim / Emacs / Zed / Helix get
+highlighting through their tree-sitter runtimes. VSCode extension +
+textmate bundle covers the same constructs with `keyword.control.*` /
+`entity.name.*` / `string.quoted.double.*` / `comment.line.number-sign.*`
+scopes and a `language-configuration.json` for comments / brackets /
+autoclose. Both grammars extend together when the DSL grows (Phase-2
+wave picks them up).
+
+Deferred to Phase-3 (per D-017 follows-from):
+
+- Language Server Protocol shim for editor tooling — parser + compiler
+  diagnostics, autocomplete for facet fields, hover-inspection of the
+  compiled `Authority` under the cursor.
 
 ### 14.5 wit-js-bindgen push coordination
 
