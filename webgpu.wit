@@ -1,9 +1,12 @@
-package browser:webgpu@0.1.0;
+package browser:webgpu@0.2.0;
 
-/// The minimum WebGPU surface needed to render a single WGSL-shaded
-/// triangle to a canvas. Intentionally *not* a translation of the full
-/// spec — grows only as implementations hit real requirements, matching
-/// the growth discipline of `browser:fetch` and `browser:crypto`.
+/// The minimum WebGPU surface needed to render a WGSL-shaded triangle
+/// to a canvas (v0.1) plus **buffers** (v0.2) — enough to upload
+/// vertex/index/uniform data, staging via mapped ranges, GPU-side
+/// buffer↔buffer and buffer↔texture copies. Intentionally *not* a
+/// translation of the full spec — grows only as implementations hit
+/// real requirements, matching the growth discipline of `browser:fetch`
+/// and `browser:crypto`.
 ///
 /// What v0.1.0 covers (the "triangle path"):
 ///   `navigator.gpu.requestAdapter`, `adapter.requestDevice`,
@@ -14,15 +17,24 @@ package browser:webgpu@0.1.0;
 ///   `beginRenderPass` + `setPipeline` + `draw` + `end`, `encoder.finish`,
 ///   `queue.submit`.
 ///
-/// Out of scope for v0.1.0 (each is its own follow-up interface or set):
-///   vertex/index/uniform/storage buffers, textures beyond the swapchain
-///   surface, samplers, bind-group layouts and bind groups, compute
-///   pipelines, depth/stencil, MSAA, timestamp queries, error scopes,
-///   feature/limit negotiation beyond adapter defaults, WGSL reflection,
-///   render-bundle encoders. Adding any of these requires a version bump
-///   *unless* the addition is purely additive to a `variant` or new
-///   top-level fn — the current record shapes deliberately leave room
-///   (`fragment-state.targets: list<color-target-state>` etc).
+/// What v0.2.0 adds (the "buffers layer" — additive against v0.1):
+///   `resource buffer` with map-async / get-mapped-range /
+///   read+write on a `mapped-range` resource / unmap / destroy / size /
+///   usage; `record buffer-descriptor { size, usage, mapped-at-creation }`;
+///   `flags buffer-usage`; `enum map-mode`; `enum map-async-status`;
+///   `device.create-buffer`; `device.queue-write-buffer` (bulk upload
+///   with no mapping ceremony); `command-encoder.copy-buffer-to-buffer`;
+///   `command-encoder.copy-buffer-to-texture` and inverse via
+///   `record texel-copy-buffer-info` + `record texel-copy-texture-info`.
+///
+/// Out of scope for v0.2.0 (each is its own follow-up interface or set):
+///   textures beyond the swapchain surface, samplers, bind-group layouts
+///   and bind groups, vertex-buffer layouts wired into pipelines,
+///   compute pipelines, depth/stencil, MSAA, timestamp queries, error
+///   scopes, feature/limit negotiation beyond adapter defaults, WGSL
+///   reflection, render-bundle encoders. Adding any of these requires
+///   a version bump *unless* the addition is purely additive to a
+///   `variant` or new top-level fn.
 ///
 /// Async model: matches `browser:fetch@0.2.0` — every entrypoint that
 /// wraps a JS `Promise` is declared synchronous here; the JS glue in
@@ -63,6 +75,25 @@ interface types {
         width: u32,
         height: u32,
         depth-or-array-layers: u32,
+    }
+
+    /// GPUOrigin3D. Callers may set `z = 0` for 2D textures. Used by
+    /// the buffer↔texture copy commands introduced in v0.2.
+    record origin3d {
+        x: u32,
+        y: u32,
+        z: u32,
+    }
+
+    /// GPUTextureAspect selector for copy operations. `all` targets
+    /// every plane of the source/destination texture; the `stencil-only`
+    /// and `depth-only` arms are meaningful for depth-stencil formats
+    /// (which land in the v0.5 texture bump — kept here so v0.2 copies
+    /// don't have to re-shape the record later).
+    enum texture-aspect {
+        all,
+        stencil-only,
+        depth-only,
     }
 
     // ---- Pixel formats -------------------------------------------------
@@ -109,7 +140,7 @@ interface types {
 }
 
 interface gpu {
-    use types.{color, extent3d, texture-format, gpu-error};
+    use types.{color, extent3d, origin3d, texture-aspect, texture-format, gpu-error};
 
     // ---- Entrypoint ---------------------------------------------------
 
@@ -187,6 +218,25 @@ interface gpu {
         /// Submit a batch of command buffers to `device.queue`. Buffers
         /// are consumed (WebGPU spec: a command buffer is single-use).
         submit: func(buffers: list<command-buffer>);
+
+        // -- v0.2 additions: buffers -----------------------------------
+
+        /// `device.createBuffer({...})`. See `buffer-descriptor` for the
+        /// staging vs. GPU-only vs. mapped-at-creation options. Fails
+        /// with `out-of-memory` if the allocation is refused,
+        /// `validation` if `usage` is empty or the size is out of range.
+        create-buffer: func(desc: buffer-descriptor) -> result<buffer, gpu-error>;
+
+        /// `device.queue.writeBuffer(buffer, buffer-offset, data)` —
+        /// bulk upload without the map/unmap ceremony. `data` is copied
+        /// into a driver-owned staging buffer during the call; safe to
+        /// mutate `data` after return. The buffer must have been created
+        /// with `buffer-usage::copy-dst`.
+        queue-write-buffer: func(
+            buf: borrow<buffer>,
+            buffer-offset: u64,
+            data: list<u8>,
+        );
     }
 
     // ---- Shader / pipeline --------------------------------------------
@@ -286,6 +336,171 @@ interface gpu {
         /// `commandEncoder.finish()`. Consumes the encoder — after
         /// this call the resource must be dropped.
         finish: func() -> command-buffer;
+
+        // -- v0.2 additions: buffer copies ------------------------------
+
+        /// `commandEncoder.copyBufferToBuffer(src, src-offset, dst, dst-offset, size)`.
+        /// Records a GPU-side memcpy. Both buffers must have the
+        /// matching `copy-src` / `copy-dst` usage flags.
+        copy-buffer-to-buffer: func(
+            src: borrow<buffer>,
+            src-offset: u64,
+            dst: borrow<buffer>,
+            dst-offset: u64,
+            size: u64,
+        );
+
+        /// `commandEncoder.copyBufferToTexture(src, dst, size)`. Records
+        /// a buffer→texture upload; `src.bytes-per-row` must be a
+        /// multiple of 256 per spec (validation-error otherwise).
+        copy-buffer-to-texture: func(
+            src: texel-copy-buffer-info,
+            dst: texel-copy-texture-info,
+            copy-size: extent3d,
+        );
+
+        /// Inverse of above — texture→buffer readback.
+        copy-texture-to-buffer: func(
+            src: texel-copy-texture-info,
+            dst: texel-copy-buffer-info,
+            copy-size: extent3d,
+        );
+    }
+
+    // ---- v0.2: Buffers -------------------------------------------------
+
+    /// Usage flags on a buffer. The spec's numeric bit values apply
+    /// (`map-read = 0x0001`, `map-write = 0x0002`, `copy-src = 0x0004`,
+    /// `copy-dst = 0x0008`, `index = 0x0010`, `vertex = 0x0020`,
+    /// `uniform = 0x0040`, `storage = 0x0080`, `indirect = 0x0100`,
+    /// `query-resolve = 0x0200`). Multiple flags may be OR'd — the
+    /// spec's validation rules on incompatible combinations still apply
+    /// (e.g. `map-read` + `map-write` is forbidden).
+    flags buffer-usage {
+        map-read,
+        map-write,
+        copy-src,
+        copy-dst,
+        index,
+        vertex,
+        uniform,
+        storage,
+        indirect,
+        query-resolve,
+    }
+
+    /// `GPUMapMode` — bitflags. WebGPU's spec allows only
+    /// `read` or `write`, never both in the same `map-async` call.
+    flags map-mode {
+        read,
+        write,
+    }
+
+    /// `mapAsync` outcome. The spec distinguishes several failure modes
+    /// worth exposing separately so callers can decide whether to
+    /// retry, recreate the buffer, or bail. Native runtimes may map
+    /// `unknown` to any of the specific arms — treat `unknown` as a
+    /// fatal-for-this-buffer default.
+    enum map-async-status {
+        success,
+        validation-error,
+        already-mapped,
+        mapping-invalidated,
+        destroyed,
+        unknown,
+    }
+
+    record buffer-descriptor {
+        /// Size in bytes. Must be > 0 and, for buffers with `map-read`
+        /// or `map-write`, a multiple of 4 (spec requirement).
+        size: u64,
+        usage: buffer-usage,
+        /// If true, the buffer is created in the mapped state — call
+        /// `get-mapped-range` immediately, write initial contents, and
+        /// `unmap()` before use. Bypasses the `map-async` round-trip.
+        mapped-at-creation: bool,
+    }
+
+    resource buffer {
+        /// `buffer.mapAsync(mode, offset, size)`. Waits (JSPI-suspended
+        /// on the JS side) until the mapping is ready. `offset + size`
+        /// must fit inside the buffer; both must be multiples of 8. On
+        /// success, follow with `get-mapped-range` and `unmap`.
+        map-async: func(
+            mode: map-mode,
+            offset: u64,
+            size: u64,
+        ) -> result<_, gpu-error>;
+
+        /// `buffer.getMappedRange(offset, size)` — the view into a
+        /// currently-mapped buffer. The returned resource is valid
+        /// until `unmap` or `destroy` on this buffer; using it after
+        /// invalidation raises `gpu-error::validation`. `offset + size`
+        /// must fit inside the mapped range from the last `map-async`
+        /// (or the whole buffer for `mapped-at-creation`).
+        get-mapped-range: func(
+            offset: u64,
+            size: u64,
+        ) -> result<mapped-range, gpu-error>;
+
+        /// `buffer.unmap()`. Idempotent — safe to call multiple times.
+        /// After unmap, any outstanding `mapped-range` resources are
+        /// invalidated but not dropped; callers should drop them.
+        unmap: func();
+
+        /// `buffer.destroy()`. Explicit release — dropping the resource
+        /// has the same effect. Kept explicit for callers that need to
+        /// release VRAM eagerly during a session.
+        destroy: func();
+
+        size: func() -> u64;
+        usage: func() -> buffer-usage;
+    }
+
+    /// A view into a currently-mapped buffer. Read and write both take
+    /// buffer-relative offsets into the mapped range (0 = start of the
+    /// range returned by `get-mapped-range`, not start of the buffer).
+    ///
+    /// Why a resource instead of `-> list<u8>` on `get-mapped-range`:
+    /// the copy from GPU-mapped memory into a WIT `list<u8>` would be
+    /// unavoidable — a resource keeps the browser-side ArrayBuffer as
+    /// the storage of record, so writes go straight to the GPU-visible
+    /// range and reads copy per request rather than en masse.
+    resource mapped-range {
+        /// Byte size of the mapped range this resource wraps.
+        byte-size: func() -> u64;
+
+        /// Copy `size` bytes starting at `offset` into a fresh list.
+        /// `offset + size` must fit inside the range.
+        read: func(offset: u64, size: u64) -> list<u8>;
+
+        /// Copy `data.len()` bytes into the range at `offset`. Fails
+        /// with `validation` if the range would overflow.
+        write: func(offset: u64, data: list<u8>) -> result<_, gpu-error>;
+    }
+
+    /// Buffer side of `copy-buffer-to-texture` / `copy-texture-to-buffer`.
+    /// `bytes-per-row` and `rows-per-image` follow the spec's row-major
+    /// pixel layout: `bytes-per-row` counts padded row size (multiple
+    /// of 256), `rows-per-image` is the row count per depth slice.
+    /// Both are `option<u32>` so callers can omit them for 1D/tightly-
+    /// packed layouts and let the driver infer.
+    record texel-copy-buffer-info {
+        buffer: borrow<buffer>,
+        offset: u64,
+        bytes-per-row: option<u32>,
+        rows-per-image: option<u32>,
+    }
+
+    /// Texture side of the copy commands. `mip-level` targets the mip
+    /// slice; `origin` is the top-left corner within the mip in texels;
+    /// `aspect` selects color / depth / stencil for depth-stencil
+    /// textures.
+    record texel-copy-texture-info {
+        texture: borrow<texture>,
+        mip-level: u32,
+        origin: origin3d,
+        aspect: texture-aspect,
     }
 
     /// One color attachment on a render pass. v0.1.0 does not model
