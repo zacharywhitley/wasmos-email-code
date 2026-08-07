@@ -80,6 +80,30 @@ function server(exampleDir: string, port: number, timeoutMs = 120_000): WebServe
     };
 }
 
+// Cargo-driven backend helper. Most examples are Vite-only, but the
+// auth-* showcases pair a Vite frontend with a small axum backend on
+// its own port; `backend()` mirrors `server()` for that second
+// process. `readyUrl` is a specific path the backend responds to
+// during warm-up so Playwright's "server ready" probe doesn't have to
+// wait on the root route (which the axum backends deliberately don't
+// mount). A generous timeout allows a cold `cargo run` to compile the
+// example on first invocation.
+function backend(
+    cratePackage: string,
+    exampleBin: string,
+    readyUrl: string,
+    timeoutMs = 300_000,
+): WebServerEntry {
+    return {
+        command: `cargo run --example ${exampleBin} -p ${cratePackage}`,
+        url: readyUrl,
+        reuseExistingServer: !process.env["CI"],
+        timeout: timeoutMs,
+        stdout: "pipe",
+        stderr: "pipe",
+    };
+}
+
 // Map of spec basename (without .spec.ts) → dev servers it
 // requires. `just test-browser` iterates this map so each
 // playwright invocation boots only its own server(s) and no
@@ -122,6 +146,22 @@ const SPECS: Record<string, WebServerEntry[]> = {
     // because the SSR path spins up the wasmos-ui-ssr-render-cli
     // subprocess supervisor.
     "settings-pane": [server("settings-pane", 5198, 180_000)],
+    // Phase-1 auth showcase — the @vela/identity-local end-to-end
+    // demo. Two processes: an axum backend on 8090 (built + run via
+    // `cargo run --example auth-local-server -p identity-local`) and a
+    // Vite frontend on 5301 that proxies /identity/* and /demo/* to
+    // the backend. The frontend Vite is what tests actually navigate
+    // to; the backend readiness probe hits GET /demo/whoami which
+    // returns 204 for the unauthenticated caller (still 2xx, so
+    // Playwright's server-ready check accepts it).
+    "auth-local": [
+        backend(
+            "identity-local",
+            "auth-local-server",
+            "http://127.0.0.1:8090/demo/whoami",
+        ),
+        server("auth-local", 5301),
+    ],
 };
 
 // Comma-separated list of spec basenames (matches keys in SPECS).

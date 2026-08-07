@@ -30,6 +30,14 @@ import { execSync } from "node:child_process";
 // entries and the corresponding examples/*/vite.config.mjs files.
 const PORT_RANGE_START = 5178;
 const PORT_RANGE_END = 5199;
+// Auth-showcase examples pick ports outside the contiguous 5178–5199
+// example range — the Vite frontend on 5301 gets swept here so a
+// stale sibling worktree can't squat on strictPort:true. The axum
+// backend on 8090 is deliberately NOT swept: it's a `cargo run` that
+// may already be alive from a developer's iteration loop, and
+// playwright's reuseExistingServer flag detects it. Keep in sync
+// with the auth-* SPECS entries in playwright.config.ts.
+const AUTH_PORTS = [5301];
 
 function pidsOnPort(port: number): number[] {
     try {
@@ -67,7 +75,10 @@ export default async function globalSetup(): Promise<void> {
     if (process.env["CI"]) return;
 
     const freed: number[] = [];
-    for (let port = PORT_RANGE_START; port <= PORT_RANGE_END; port++) {
+    const portsToSweep: number[] = [];
+    for (let p = PORT_RANGE_START; p <= PORT_RANGE_END; p++) portsToSweep.push(p);
+    for (const p of AUTH_PORTS) portsToSweep.push(p);
+    for (const port of portsToSweep) {
         const pids = pidsOnPort(port);
         if (pids.length === 0) continue;
         for (const pid of pids) {
