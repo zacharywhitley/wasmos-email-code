@@ -1165,6 +1165,44 @@ textually valid; the example binary compiles cleanly under a
 main-checkout `cargo build -p identity-passkeys --example
 auth-passkeys-server`.
 
+**auth-oidc backend + mock OP + spec shipped (2026-08-06 follow-up).**
+The OIDC sibling of the PR-7 checkpoint above ships end-to-end:
+
+- `crates/identity-oidc/examples/auth_oidc_server.rs` — axum backend
+  on `127.0.0.1:8092` with `install_oidc(...)` pointed at a
+  co-hosted **mock OpenID Provider** on `127.0.0.1:8192`. Both
+  bindings live in the same tokio process, so a Playwright
+  `webServer` entry that waits on the SP's readiness probe is
+  transitively also waiting on the OP.
+- Mock OP shape: `/.well-known/openid-configuration` published on
+  8192, JWKS with an **Ed25519** key generated at boot (jwt-wasm
+  vendored subset supports EdDSA; easier to test-key-generate than
+  RS256), `GET /authorize` returns a single-click "Sign in as
+  alice@example.com" HTML page that redirects back to the SP's
+  callback with a fresh code, `POST /token` PKCE-verifies the
+  code and issues a signed id_token. Deliberately not a real IdP;
+  the frontend button demonstrates the ceremony, not the UX.
+- SP side: `require!`-gated `POST /demo/protected`, `GET /demo/whoami`
+  readiness probe, permissive CORS for the Vite origin on :5303,
+  `insecure_for_local_dev` cookies.
+- `examples/auth-oidc/{index.html,src/main.mjs}` — enabled the
+  sign-in button, wired `@vela/identity-oidc` via `installAuth`
+  for the full-page redirect flow.
+- `examples/auth-oidc/README.md` — the `TODO(PR-7-follow-up)` block
+  is out; documents the shipped backend + mock OP + how to swap in
+  real Google or Auth0 by pointing `OidcConfig::issuer_url` at
+  their discovery URL.
+- `tests/browser/auth-oidc.spec.ts` — full SP-initiated redirect
+  round-trip across the two localhost origins (`SP:5303 → OP:8192
+  → SP callback → authed`). Edge case: state-mismatch — bypass the
+  mock OP and hit the SP callback with an invalid `state`; verify
+  SP rejects.
+- `crates/identity-oidc/Cargo.toml` gains dev-deps + one
+  `[[example]]` stanza. No changes to `identity-oidc` src/.
+
+**auth-enterprise-sso backend + mock IdP + spec shipped (2026-08-06
+follow-up).** Deferred; landing in a separate pass after this one.
+
 **D. Declarative policy grammar — reserved D-017 slot.**
 
 Direction confirmed 2026-08-06: **custom DSL that compiles to
