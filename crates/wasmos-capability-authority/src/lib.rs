@@ -121,9 +121,11 @@ use wasmos_sql_types::procedures::ProcedureProvider;
 use wasmos_sql_types::projections::ProjectionProvider;
 
 pub use authority::{
-    constraints_satisfy, AuthorityError, CapabilityAuthority, Clock, Decision,
-    GenesisPolicy, SweepReport, SystemClock, BOOTSTRAP_SERVICE_ID, CAP_ADMIN,
-    CAP_AUTHORITY_PREFIX, CAP_READ, SCHEMA,
+    constraints_satisfy, identity_pattern_matches, network_grant_matches,
+    AuthorityError, CapabilityAuthority, Clock, Decision, GenesisPolicy,
+    SweepReport, SystemClock, BOOTSTRAP_SERVICE_ID, CAP_ADMIN,
+    CAP_AUTHORITY_PREFIX, CAP_NETWORK_CONNECT, CAP_READ,
+    NETWORK_CONNECT_IDENTITY_KEY, NETWORK_CONNECT_PROTOCOL_KEY, SCHEMA,
 };
 pub use grant::{Constraint, Grant};
 pub use principal::{Principal, PrincipalKind};

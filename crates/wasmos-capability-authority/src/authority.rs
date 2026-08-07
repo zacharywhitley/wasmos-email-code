@@ -80,6 +80,32 @@ pub const CAP_READ: &str = "wasmos:capability-authority/read";
 /// picks up the seed without editing the check path.
 pub const CAP_AUTHORITY_PREFIX: &str = "wasmos:capability-authority/";
 
+/// ADR-0025 §Consequences (Capability authority) — capability id
+/// grants gate on when a component calls
+/// `wasmos:host/network.connect(peer, protocol)`. Matches the
+/// ADR-0012 `<namespace>:<subsystem>/<action>` grammar; the
+/// constraint set on each grant carries the
+/// [`NETWORK_CONNECT_IDENTITY_KEY`] pattern +
+/// [`NETWORK_CONNECT_PROTOCOL_KEY`] that scope the grant. Consumers
+/// call [`CapabilityAuthority::check_network_connect`] rather than
+/// the generic [`CapabilityAuthority::check`] — the specialised path
+/// handles the pattern glob and protocol wildcard the generic
+/// exact-equality matcher deliberately does not.
+pub const CAP_NETWORK_CONNECT: &str = "wasmos:host-network/connect";
+
+/// Constraint key on a `network.connect` grant naming the ADR-0012
+/// cap-string pattern the requested `peer` must match. Supports
+/// segment-wise glob (`*` matches one `/`-delimited segment) and a
+/// bare `*` wildcard that matches any identity — per ADR-0025
+/// §Consequences (Capability authority) `wasmos:actor/*/cart`
+/// example.
+pub const NETWORK_CONNECT_IDENTITY_KEY: &str = "identity-pattern";
+
+/// Constraint key on a `network.connect` grant naming the
+/// protocol label the request must match. Literal string OR the
+/// bare wildcard `"*"` (matches any protocol) per ADR-0025 §Decision.
+pub const NETWORK_CONNECT_PROTOCOL_KEY: &str = "protocol";
+
 /// Well-known service name for the wasmos-runtime process. The
 /// bootstrap-paradox seed treats
 /// [`PrincipalKind::Service`]`("wasmos-runtime")` as an admin over
@@ -890,6 +916,180 @@ impl CapabilityAuthority {
         );
         Ok(SweepReport { swept, at_unix })
     }
+
+    /// ADR-0025 §Consequences (Capability authority) + §Rollout S3 —
+    /// check whether `principal` holds a grant on
+    /// [`CAP_NETWORK_CONNECT`] whose
+    /// [`NETWORK_CONNECT_IDENTITY_KEY`] pattern matches `peer` and
+    /// whose [`NETWORK_CONNECT_PROTOCOL_KEY`] literal matches
+    /// `protocol`. Returns [`Decision::Permit`] with the matched
+    /// grant id on the first surviving grant; [`Decision::Deny`] with
+    /// an operator-facing reason on any of the standard filter
+    /// arms (missing grant / revoked / expired / non-matching
+    /// pattern).
+    ///
+    /// # Not routed through [`Self::check`]
+    ///
+    /// The generic `check(...)` path uses byte-exact JSON equality on
+    /// constraints (Slice-S3 semantics — see the module doc). ADR-0025
+    /// grant scopes are inherently pattern-shaped
+    /// (`wasmos:actor/*/cart`), so we short-circuit onto a
+    /// specialised matcher here rather than growing the generic path
+    /// with a wildcard mode that would change existing behaviour.
+    ///
+    /// # Bootstrap-paradox seed does not apply
+    ///
+    /// [`Self::is_bootstrap_paradox`] scopes its blanket-permit to
+    /// [`CAP_AUTHORITY_PREFIX`]. `wasmos:host-network/connect` sits
+    /// outside that prefix, so even the `wasmos-runtime` service
+    /// principal must have an explicit grant. This is deliberate —
+    /// the runtime's transport dials should not silently escalate.
+    pub fn check_network_connect(
+        &self,
+        principal: &Principal,
+        peer: &str,
+        protocol: &str,
+    ) -> Decision {
+        let capability = match CapabilityId::new(CAP_NETWORK_CONNECT) {
+            Ok(c) => c,
+            Err(_) => {
+                // Unreachable in practice — the const is grammar-
+                // compliant. Deny defensively rather than panic in a
+                // hot path.
+                return Decision::Deny(
+                    "network.connect: internal capability id malformed".into(),
+                );
+            }
+        };
+        let index = match self.index.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                return Decision::Deny(
+                    "capability-authority: index mutex poisoned".into(),
+                );
+            }
+        };
+        let ids = index.ids_for(principal, &capability);
+        if ids.is_empty() {
+            return Decision::Deny(format!(
+                "no network.connect grants for principal {p}",
+                p = display_principal(principal)
+            ));
+        }
+        let now = self.clock.now_unix();
+        let mut total = 0usize;
+        let mut revoked = 0usize;
+        let mut expired = 0usize;
+        let mut pattern_miss = 0usize;
+        for id in ids {
+            let Some(grant) = index.by_id.get(id) else {
+                continue;
+            };
+            total += 1;
+            if grant.revoked_at.is_some() {
+                revoked += 1;
+                continue;
+            }
+            if let Some(exp) = grant.expires_at {
+                if exp <= now {
+                    expired += 1;
+                    continue;
+                }
+            }
+            if !network_grant_matches(&grant.constraints, peer, protocol) {
+                pattern_miss += 1;
+                continue;
+            }
+            return Decision::Permit {
+                grant_id: Some(grant.grant_id),
+            };
+        }
+        let reason = if total > 0 && revoked == total {
+            "all network.connect grants revoked".to_string()
+        } else if total > 0 && expired == total {
+            "all network.connect grants expired".to_string()
+        } else {
+            format!(
+                "no network.connect grant matches peer={peer} protocol={protocol} \
+                 (candidates={total}, revoked={revoked}, expired={expired}, \
+                 pattern-miss={pattern_miss})"
+            )
+        };
+        Decision::Deny(reason)
+    }
+}
+
+/// Whether a [`Grant`]'s constraint set permits `network.connect(peer,
+/// protocol)` per ADR-0025 §Consequences (Capability authority).
+///
+/// Both the identity pattern and the protocol constraints must be
+/// present AND match. A grant missing either constraint denies
+/// (well-formed grants issued by [`CAP_NETWORK_CONNECT`]-shaped
+/// tooling always carry both — a missing key is treated as an
+/// operator-authored mistake, not an implicit wildcard). At most one
+/// of each key is honored; a well-formed grant carries one identity
+/// and one protocol.
+#[must_use]
+pub fn network_grant_matches(
+    constraints: &[Constraint],
+    peer: &str,
+    protocol: &str,
+) -> bool {
+    let mut peer_ok = false;
+    let mut proto_ok = false;
+    for c in constraints {
+        if c.key == NETWORK_CONNECT_IDENTITY_KEY {
+            if let Some(pat) = c.value.as_str() {
+                if identity_pattern_matches(pat, peer) {
+                    peer_ok = true;
+                }
+            }
+        } else if c.key == NETWORK_CONNECT_PROTOCOL_KEY {
+            if let Some(pat) = c.value.as_str() {
+                if protocol == pat || pat == "*" {
+                    proto_ok = true;
+                }
+            }
+        }
+    }
+    peer_ok && proto_ok
+}
+
+/// Segment-glob matcher for ADR-0025 identity-pattern constraints.
+///
+/// - A bare `"*"` pattern matches any identity.
+/// - Otherwise the pattern and the identity are split on `/` and
+///   each segment must match: literal segments compare byte-exact;
+///   a `*` segment matches any single non-empty segment. Segment
+///   counts MUST match — `wasmos:actor/*` does NOT match
+///   `wasmos:actor/customer-123/cart`.
+///
+/// The split axis is `/` only (not `:`) — ADR-0012's grammar puts
+/// `:` between namespace and subsystem as one identity-carrying
+/// segment (`wasmos:actor`), whereas `/` separates the identity's
+/// path components (see the `wasmos:actor/*/cart` example). Callers
+/// wanting a subsystem-side wildcard write `*` for the whole first
+/// segment (`*/customer-123/cart`).
+#[must_use]
+pub fn identity_pattern_matches(pattern: &str, identity: &str) -> bool {
+    if pattern == "*" {
+        return !identity.is_empty();
+    }
+    let pat_parts: Vec<&str> = pattern.split('/').collect();
+    let id_parts: Vec<&str> = identity.split('/').collect();
+    if pat_parts.len() != id_parts.len() {
+        return false;
+    }
+    pat_parts
+        .iter()
+        .zip(id_parts.iter())
+        .all(|(p, i)| {
+            if *p == "*" {
+                !i.is_empty()
+            } else {
+                p == i
+            }
+        })
 }
 
 /// Construct a [`NullAuditSink`]-backed handle for the default
@@ -1958,6 +2158,241 @@ mod tests {
         );
         assert!(matches!(d, Decision::Permit { grant_id: None }));
         assert!(counter.keys().is_empty());
+    }
+
+    // ---- ADR-0025 S3 — network.connect grant scope ----------------------
+
+    fn seed_network_grant(
+        auth: &CapabilityAuthority,
+        principal: Principal,
+        identity_pattern: &str,
+        protocol: &str,
+    ) -> Grant {
+        seed_grant(
+            auth,
+            principal,
+            CAP_NETWORK_CONNECT,
+            vec![
+                Constraint::new(
+                    NETWORK_CONNECT_IDENTITY_KEY,
+                    serde_json::json!(identity_pattern),
+                ),
+                Constraint::new(
+                    NETWORK_CONNECT_PROTOCOL_KEY,
+                    serde_json::json!(protocol),
+                ),
+            ],
+            None,
+        )
+    }
+
+    #[test]
+    fn identity_pattern_star_matches_everything_non_empty() {
+        assert!(identity_pattern_matches("*", "wasmos:actor/customer-123/cart"));
+        assert!(identity_pattern_matches("*", "anything"));
+        assert!(!identity_pattern_matches("*", ""));
+    }
+
+    #[test]
+    fn identity_pattern_literal_requires_exact_equality() {
+        assert!(identity_pattern_matches(
+            "wasmos:actor/customer-123/cart",
+            "wasmos:actor/customer-123/cart"
+        ));
+        assert!(!identity_pattern_matches(
+            "wasmos:actor/customer-123/cart",
+            "wasmos:actor/customer-999/cart"
+        ));
+    }
+
+    #[test]
+    fn identity_pattern_segment_wildcard_matches_one_segment() {
+        assert!(identity_pattern_matches(
+            "wasmos:actor/*/cart",
+            "wasmos:actor/customer-123/cart"
+        ));
+        assert!(!identity_pattern_matches(
+            "wasmos:actor/*/cart",
+            "wasmos:actor/customer-123/checkout"
+        ));
+        // Segment counts differ — no match.
+        assert!(!identity_pattern_matches(
+            "wasmos:actor/*",
+            "wasmos:actor/customer-123/cart"
+        ));
+        // Empty middle segment — refuse to match `*`.
+        assert!(!identity_pattern_matches(
+            "wasmos:actor/*/cart",
+            "wasmos:actor//cart"
+        ));
+    }
+
+    #[test]
+    fn check_network_connect_permits_exact_identity_and_protocol_match() {
+        let auth = open_empty();
+        let g = seed_network_grant(
+            &auth,
+            Principal::component("comp-1"),
+            "wasmos:actor/customer-123/cart",
+            "chronos.replay/1",
+        );
+        let d = auth.check_network_connect(
+            &Principal::component("comp-1"),
+            "wasmos:actor/customer-123/cart",
+            "chronos.replay/1",
+        );
+        assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+        assert_eq!(d.grant_id(), Some(g.grant_id));
+    }
+
+    #[test]
+    fn check_network_connect_denies_when_no_grant_exists() {
+        let auth = open_empty();
+        let d = auth.check_network_connect(
+            &Principal::component("comp-1"),
+            "wasmos:actor/customer-123/cart",
+            "chronos.replay/1",
+        );
+        let Decision::Deny(reason) = d else {
+            panic!("expected Deny, got {d:?}");
+        };
+        assert!(
+            reason.contains("no network.connect grants"),
+            "unexpected reason: {reason}"
+        );
+    }
+
+    #[test]
+    fn check_network_connect_permits_wildcard_identity_pattern_on_specific_peer() {
+        let auth = open_empty();
+        seed_network_grant(
+            &auth,
+            Principal::component("comp-1"),
+            "wasmos:actor/*/cart",
+            "chronos.replay/1",
+        );
+        let d = auth.check_network_connect(
+            &Principal::component("comp-1"),
+            "wasmos:actor/customer-999/cart",
+            "chronos.replay/1",
+        );
+        assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+    }
+
+    #[test]
+    fn check_network_connect_permits_wildcard_protocol_on_specific_protocol() {
+        let auth = open_empty();
+        seed_network_grant(
+            &auth,
+            Principal::component("comp-1"),
+            "wasmos:actor/customer-123/cart",
+            "*",
+        );
+        let d = auth.check_network_connect(
+            &Principal::component("comp-1"),
+            "wasmos:actor/customer-123/cart",
+            "kv.stream/1",
+        );
+        assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+    }
+
+    #[test]
+    fn check_network_connect_denies_when_pattern_does_not_match() {
+        let auth = open_empty();
+        seed_network_grant(
+            &auth,
+            Principal::component("comp-1"),
+            "wasmos:actor/customer-123/cart",
+            "chronos.replay/1",
+        );
+        let d = auth.check_network_connect(
+            &Principal::component("comp-1"),
+            "wasmos:actor/customer-999/cart",
+            "chronos.replay/1",
+        );
+        assert!(matches!(d, Decision::Deny(_)), "expected Deny, got {d:?}");
+    }
+
+    #[test]
+    fn check_network_connect_denies_when_protocol_does_not_match() {
+        let auth = open_empty();
+        seed_network_grant(
+            &auth,
+            Principal::component("comp-1"),
+            "wasmos:actor/customer-123/cart",
+            "chronos.replay/1",
+        );
+        let d = auth.check_network_connect(
+            &Principal::component("comp-1"),
+            "wasmos:actor/customer-123/cart",
+            "kv.stream/1",
+        );
+        assert!(matches!(d, Decision::Deny(_)), "expected Deny, got {d:?}");
+    }
+
+    #[test]
+    fn check_network_connect_denies_when_grant_is_revoked() {
+        let auth = open_empty();
+        let g = seed_network_grant(
+            &auth,
+            Principal::component("comp-1"),
+            "wasmos:actor/customer-123/cart",
+            "chronos.replay/1",
+        );
+        auth.index.lock().unwrap().revoke(g.grant_id, 100);
+        let d = auth.check_network_connect(
+            &Principal::component("comp-1"),
+            "wasmos:actor/customer-123/cart",
+            "chronos.replay/1",
+        );
+        let Decision::Deny(reason) = d else {
+            panic!("expected Deny after revoke, got {d:?}");
+        };
+        assert!(
+            reason.contains("revoked"),
+            "unexpected reason: {reason}"
+        );
+    }
+
+    #[test]
+    fn check_network_connect_denies_bootstrap_service_without_explicit_grant() {
+        // The bootstrap-paradox seed is scoped to
+        // wasmos:capability-authority/* — even wasmos-runtime must
+        // hold an explicit grant on wasmos:host-network/connect.
+        let auth = open_empty();
+        let d = auth.check_network_connect(
+            &Principal::service(BOOTSTRAP_SERVICE_ID),
+            "wasmos:actor/customer-123/cart",
+            "chronos.replay/1",
+        );
+        assert!(
+            matches!(d, Decision::Deny(_)),
+            "bootstrap service must NOT be seeded onto network.connect, got {d:?}"
+        );
+    }
+
+    #[test]
+    fn network_grant_matches_requires_both_constraints_present() {
+        // Missing protocol constraint → no match (safety default).
+        let only_identity = vec![Constraint::new(
+            NETWORK_CONNECT_IDENTITY_KEY,
+            serde_json::json!("wasmos:actor/*/cart"),
+        )];
+        assert!(!network_grant_matches(
+            &only_identity,
+            "wasmos:actor/customer-123/cart",
+            "chronos.replay/1"
+        ));
+        // Missing identity constraint → no match.
+        let only_protocol = vec![Constraint::new(
+            NETWORK_CONNECT_PROTOCOL_KEY,
+            serde_json::json!("chronos.replay/1"),
+        )];
+        assert!(!network_grant_matches(
+            &only_protocol,
+            "wasmos:actor/customer-123/cart",
+            "chronos.replay/1"
+        ));
     }
 
     #[test]
