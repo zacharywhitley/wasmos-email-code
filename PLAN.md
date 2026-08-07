@@ -2015,14 +2015,76 @@ worker boundary (follow-up wave), `componentize-js` portable
 fallback (Phase-3), JSPI adapter (Phase-4+), marketplace surface
 (cross-repo, WasmOS-side).
 
-**Phase-3 candidate: portable-wasm fallback wiring.**
+**Phase-3 shipped 2026-08-07.** The portable-wasm fallback wiring
+landed together as one PR alongside a portable-wasm-mode extension
+of the worked example:
 
-`isolation: "portable-wasm"` in the manifest triggers a
-`componentize-js` build during package publish. The same JavaScript
-source produces two artifacts: a browser-native `.js` bundle + a
-`.wasm` component with a bundled JS engine for non-browser hosts
-(Wasmtime / WAMR / Nanos / a native WasmOS instance). Two-target
-build tooling in the package.json scripts + `vela pack` CLI.
+- `packages/host-component/src/loader.ts` — `portable-wasm` no
+  longer throws `UnsupportedIsolationError`. `loadPortableHostComponent`
+  falls back to the trusted-realm import in the browser realm
+  (`portable.browserFallback: "trusted-realm"`, the default) or to
+  the worker path (`portable.browserFallback: "worker"`) — the JS
+  source runs directly in the browser; the `.wasm` sidecar is what
+  non-browser hosts consume. `HostComponent.wasmArtifact` surfaces
+  the URL of the produced artefact so downstream deployment tooling
+  locates it without re-parsing the manifest. `UnsupportedIsolationError`
+  class retained for legacy callers pattern-matching on it.
+- `packages/host-component/src/types.ts` — `ComponentImplementation`'s
+  `wasm` variant now carries `artifact` (was `binary`; the old
+  name is a deprecated alias to keep pre-Phase-3 callers compiling)
+  + `world`. `WasmosExtensionManifest` gains an optional
+  `portable: { wit, output?, artifact?, browserFallback? }` block.
+- `packages/host-component/src/manifest.ts` — schema + parser
+  recognise the new `portable` block. `wit` is required inside it;
+  every other portable field is optional and unknown fields fail
+  fast per Phase-1's `additionalProperties: false` discipline.
+- `packages/host-component/scripts/pack-portable.mjs` — the `vela
+  pack --portable` build step. Reads a portable manifest, spawns a
+  short-lived `node --input-type=module` subprocess with cwd = the
+  manifest dir so `import.meta.resolve` walks the extension
+  package's own node_modules (Node 26's `import.meta.resolve`
+  ignores its `parent` argument for cross-directory lookups, and
+  `createRequire().resolve` cannot handle componentize-js's
+  ESM-only `"exports"` field), invokes `@bytecodealliance/componentize-js`
+  against the manifest's WIT + world, writes the `.wasm` to
+  `portable.output` (defaults to `dist/extension.component.wasm`),
+  and emits a companion `<basename>.built.json` with
+  `portable.artifact` populated. Exit codes: 0 success, 1
+  componentize-js missing (with the exact `pnpm add -D
+  @bytecodealliance/componentize-js` remediation), 2 manifest
+  malformed, 3 componentize-js threw.
+- `examples/js-host-log/wasmos-extension.portable.json` +
+  `consumer-portable.mjs` + `test/consumer-portable.test.mjs` —
+  portable-wasm variant of the worked example. Extension source
+  gained `export const log = { write }` (componentize-js wants the
+  interface exports collected under a namespace object named
+  after the interface; the trusted-realm + worker paths still find
+  top-level `write` first via the adapter's `findMethod` walk).
+  Vitest e2e: 1 test proves the browser fallback round-trips;
+  a second test gated on the built manifest's presence via
+  `describe.skipIf` verifies wasmArtifactHref post-pack.
+- Vitest suite grew from 94 to 105 tests (3 new portable-wasm
+  loader cases + 8 new pack-script cases across the helper
+  functions + manifest-validation error paths).
+- **Scope discipline held.** `@bytecodealliance/componentize-js`
+  is an OPTIONAL peer dependency the runtime library does NOT
+  require — only the pack step needs it. Extension authors install
+  it locally via `pnpm add -D @bytecodealliance/componentize-js`
+  when they want to produce the sidecar; a portable-wasm manifest
+  still loads in a browser realm without it. Verified end-to-end
+  with componentize-js@0.22.0: `pnpm --filter
+  @wasmos/example-js-host-log pack:portable` produces a ~12 MB
+  `.wasm` component from the 30-line extension.
+- **Rust-side registry polymorphism still deferred.** Same
+  discipline as Phase-1 + Phase-2 — polymorphism lands on the
+  Rust side when a Rust caller genuinely needs to route across
+  implementation kinds (Phase-4+).
+
+Explicitly out of Phase-3 scope: running the `.wasm` sidecar under
+Wasmtime / WAMR / Nanos (those hosts speak the component model
+directly; the sibling non-browser host crates own the
+instantiation seam), JSPI adapter (Phase-4+), marketplace surface
+(cross-repo, WasmOS-side).
 
 **Deferred beyond Phase-3.**
 

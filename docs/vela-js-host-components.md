@@ -11,7 +11,7 @@
 
 This document is the deep-dive companion to [D-019](./decisions.md#d-019). D-019 states the decision, the five binding properties, the sandbox framing, the closed alternatives, and the consequences; it does not prescribe the manifest schema, the runtime library's exported API, or the worker dispatcher's wire shape. This spec does. Read the two together: D-019 is what was decided; this document is what was built and what remains to build.
 
-The Phase-1 landing is real. `wit/deps/wasmos-log/log.wit` declares the world; `packages/host-component/` (published as `@wasmos/host-component`) ships the runtime library with 49 vitest tests; `examples/js-host-log/` runs the whole pipeline end-to-end under Node without a browser or a Wasm compile step. The design intent, however, extends past what shipped — this document is authoritative for that intent. Phase-2 and Phase-3 landings must match the shapes described here or amend the spec.
+All three phases have landed as of 2026-08-07. `wit/deps/wasmos-log/log.wit` declares the world; `packages/host-component/` (published as `@wasmos/host-component`) ships the runtime library with 105 vitest tests covering Phase-1 (49) + Phase-2 (46 new / -1 obsolete) + Phase-3 (11 new); `examples/js-host-log/` runs the whole pipeline end-to-end under Node across all three modes (trusted-realm + worker + portable-wasm) without a browser. Phase-3 additionally ships `scripts/pack-portable.mjs` for building the `.wasm` sidecar via `@bytecodealliance/componentize-js` — an optional peer dependency the runtime library does not require. The design intent extends past what shipped; this document is authoritative for the design.
 
 Cross-references are pervasive. When the discussion reaches a topic another decision or companion spec already covers, this document defers rather than restates. [D-001](./decisions.md#d-001) is the browser/capsule boundary; [D-013](./decisions.md#d-013) is mount-time capability enforcement; [D-015](./decisions.md#d-015) is the authorization model; [D-016](./decisions.md#d-016) is the provider-neutral authorization interface; [D-017](./decisions.md#d-017) is the policy DSL that compiles to authority records; [D-018](./decisions.md#d-018) is D3-as-visual-encoding-layer. Each shows up where it matters.
 
@@ -51,13 +51,13 @@ Phase-2 landing. Wire shape is normative and documented in [§The worker dispatc
 
 ### portable-wasm
 
-`isolation: "portable-wasm"` triggers a two-target build: the JavaScript source flows through `componentize-js` (Mohabi) into a `.wasm` component that bundles a JavaScript engine (SpiderMonkey today, others later), AND the same source ships as a browser-native `.js` bundle for the trusted-realm or worker-isolated paths. The manifest carries `target: "wasm"` in the portable-wasm case; the loader picks the `.wasm` artifact when running under a non-browser host (Wasmtime, WAMR, Nanos, a native WasmOS instance).
+`isolation: "portable-wasm"` triggers a two-target build: the JavaScript source flows through `componentize-js` (Mohabi) into a `.wasm` component that bundles a JavaScript engine (SpiderMonkey today, others later), AND the same source runs directly in the browser realm via the trusted-realm or worker fallback the manifest declares. The manifest keeps `target: "browser-js"` — the JS source is what runs on the browser side; the `.wasm` sidecar is what non-browser hosts (Wasmtime, WAMR, Nanos, a native WasmOS instance) consume.
 
 The tradeoff is honest: a `componentize-js`-produced component bundles a JavaScript engine, which adds several megabytes of download in the browser case (where the browser already ships an engine) and startup cost every host pays. Portable-wasm exists because SOME extensions must run under BOTH a browser and a non-browser host — a `wasmos:log` implementer that emits to a browser `console` in the browser but to a systemd journal on Nanos, for example, cannot pick "trusted-realm only" and still be portable. The extension author who does not need cross-host portability should pick `trusted-realm` or `worker` instead.
 
-The semantics are identical to the other two modes: same WIT world, same `capabilities.required`, same `HostComponentRegistry` lookup. Only the execution representation differs.
+The semantics are identical to the other two modes: same WIT world, same `capabilities.required`, same `HostComponentRegistry` lookup. What differs is that portable-wasm carries a `portable` block in its manifest naming the WIT source, the desired output path, an optional browser-realm fallback, and — once the pack step has run — the URL of the produced `.wasm` artefact. The loader in the browser realm follows the fallback and populates `HostComponent.wasmArtifact` with the artefact URL; a non-browser host loader (out of this document's scope) fetches the URL and drives WIT-component instantiation directly.
 
-Phase-3 landing. Not documented in wire-shape detail here because the shape reduces to standard WIT-component instantiation — the loader constructs a `ComponentImplementation.wasm` variant instead of a `ComponentImplementation.host` variant, and the existing Wasm-component path in `wasmos-ui-runtime` handles the rest.
+**Phase-3 shipped 2026-08-07.** The loader recognises `isolation: "portable-wasm"` (Phase-1 + Phase-2 threw `UnsupportedIsolationError` here). The Bytecode-Alliance-side `@bytecodealliance/componentize-js` is an OPTIONAL peer dependency the runtime library does not require — a portable-wasm manifest loads in a browser realm without it. The pack script (`packages/host-component/scripts/pack-portable.mjs`) invokes componentize-js when the extension author has installed it; see [§The pack script](#the-pack-script) below.
 
 ### Decision matrix
 
@@ -73,8 +73,8 @@ Phase-3 landing. Not documented in wire-shape detail here because the shape redu
 | Runs under non-browser host | no | no | yes |
 | Download cost | JS module only | JS module only | JS module + JS engine |
 | Startup cost | dynamic-import | worker + import | Wasm instantiate + engine boot |
-| Phase | Phase-1 (shipped) | Phase-2 | Phase-3 |
-| Loader status | supported | `UnsupportedIsolationError` in Phase-1 | `UnsupportedIsolationError` in Phase-1 |
+| Phase | Phase-1 (shipped) | Phase-2 (shipped) | Phase-3 (shipped) |
+| Loader status | supported | supported | supported (browser: falls back to trusted-realm or worker; non-browser hosts consume the .wasm sidecar) |
 
 Isolation is deployment policy, not a source-language change. The same `extension.mjs` can ship under any of the three modes; the manifest picks the mode; the loader picks the adapter.
 
@@ -89,9 +89,10 @@ The full schema is exported from `@wasmos/host-component/manifest` as `WASMOS_EX
 - **`name`** — human-readable extension name. Used by log messages, error surfaces, and marketplace tooling. Not required to be globally unique — the registry keys on the WIT interface identifier, not the manifest name.
 - **`world`** — fully-qualified WIT world the extension implements. Includes the interface path AND the version tag, e.g. `wasmos:log/log-implementer@0.1.0`. The loader passes this to `createHostAdapter` so the adapter can look the world's shape up in its descriptor table.
 - **`entrypoint`** — path (relative to the manifest's location) to the ES module the loader dynamic-imports. Resolved against the `entrypointBase` argument passed to `loadHostComponent` at call time.
-- **`target`** — deployment target. `browser-js` for a JS module the browser's ambient engine runs; `wasm` for a `.wasm` component compiled ahead-of-time (Phase-3 `componentize-js` output). Phase-1 supports `browser-js` only; the loader throws for `wasm`.
-- **`isolation`** — isolation policy per D-019 §Decision property 3. `trusted-realm` (Phase-1), `worker` (Phase-2), `portable-wasm` (Phase-3). All three values are accepted by the schema so Phase-2 and Phase-3 do not have to reshape the schema — the LOADER is the layer that rejects the modes it does not yet support.
+- **`target`** — deployment target. `browser-js` for a JS module the browser's ambient engine runs; `wasm` for a `.wasm` component compiled ahead-of-time. `browser-js` is the only value the browser-side loader accepts (portable-wasm manifests still carry `target: "browser-js"` because the JS is what runs on the browser side; the `.wasm` sidecar is what non-browser hosts consume).
+- **`isolation`** — isolation policy per D-019 §Decision property 3. `trusted-realm` (Phase-1), `worker` (Phase-2), `portable-wasm` (Phase-3). All three shipped.
 - **`capabilities.required`** — list of fully-qualified WIT interface identifiers the extension will import. Phase-1 does not enforce the list at load time (the trusted-realm mode does not mediate imports); Phase-2+ uses it to decide which import objects to inject through the worker boundary, and a marketplace loader uses it to build the audit record for the [D-013](./decisions.md#d-013) mount-time capability check.
+- **`portable`** — optional Phase-3 block declaring how the pack step produces the `.wasm` sidecar and how the browser-realm loader falls back. Fields: `wit` (path to the WIT source `componentize-js` binds against), `output` (where the pack step writes the produced `.wasm`; defaults to `dist/extension.component.wasm`), `artifact` (URL of the produced `.wasm` — the pack step populates this in the emitted companion manifest), `browserFallback` (`"trusted-realm"` or `"worker"` — how the browser-realm loader executes the JS; defaults to `"trusted-realm"`).
 
 `additionalProperties: false` is intentional at both the top level and inside `capabilities`. A typo in the manifest (`entrypont` instead of `entrypoint`) surfaces at load time as a `ManifestError` with `.field === "entrypont"`, not as a mysterious "entrypoint missing" downstream.
 
@@ -142,15 +143,39 @@ Same extension source, targeting cross-host portability:
   "name": "portable-log-sink",
   "world": "wasmos:log/log-implementer@0.1.0",
   "entrypoint": "./extension.mjs",
-  "target": "wasm",
+  "target": "browser-js",
   "isolation": "portable-wasm",
   "capabilities": {
     "required": ["wasmos:log/log@0.1.0"]
+  },
+  "portable": {
+    "wit": "../../wit/deps/wasmos-log",
+    "output": "./dist/extension.component.wasm",
+    "browserFallback": "trusted-realm"
   }
 }
 ```
 
-`target: "wasm"` tells the loader to fetch the sibling `.wasm` artifact `componentize-js` produced at package-publish time rather than dynamic-importing the `.mjs`. Under a browser, the loader still prefers the `.js` bundle if one is present — portable-wasm is a "worst-case portable" declaration, not a mandate to pay the embedded-engine cost when a native path is available.
+`target: "browser-js"` still applies: the JS is what runs on the browser side, via `portable.browserFallback` (defaults to `trusted-realm`). The `.wasm` sidecar that `pack:portable` writes to `portable.output` is what non-browser hosts (Wasmtime / WAMR / Nanos / a native WasmOS instance) load — portable-wasm is a "worst-case portable" declaration, not a mandate to pay the embedded-engine cost when a native path is available.
+
+Once the pack step has run, it emits a companion manifest (`<basename>.built.json`) with `portable.artifact` populated. A browser-realm loader that consumes the built manifest surfaces the artefact URL on `HostComponent.wasmArtifact`; downstream deployment tooling reads that URL to ship the sidecar without re-parsing the manifest.
+
+### The pack script
+
+The pack step lives at `packages/host-component/scripts/pack-portable.mjs` and is wired into the worked example as `pnpm --filter @wasmos/example-js-host-log pack:portable`. It reads a portable manifest, invokes `@bytecodealliance/componentize-js` against the manifest's WIT + world, writes the `.wasm` to `portable.output`, and emits a companion `<basename>.built.json` with `portable.artifact` populated.
+
+componentize-js is an **optional peer dependency** the runtime library does not require. Extension authors install it locally when they want to produce the sidecar:
+
+```sh
+pnpm add -D @bytecodealliance/componentize-js
+pnpm pack:portable
+```
+
+If componentize-js is not installed, the pack step exits 1 with the exact remediation message rather than silently skipping — the browser-fallback path of the loader continues to work either way.
+
+Node compatibility: componentize-js is ESM-only. Node 26's `import.meta.resolve` ignores its `parent` argument for cross-directory lookups, and `createRequire().resolve` cannot handle componentize-js's `"exports"`-only `package.json`; the pack script therefore spawns a short-lived `node --input-type=module` subprocess with cwd set to the manifest's directory so `import.meta.resolve` walks the correct `node_modules` tree, then dynamic-imports the resulting URL.
+
+Verified on `@bytecodealliance/componentize-js@0.22.0` (Node 26.5.0): the worked example's 30-line extension produces a ~12 MB `.wasm` component including the bundled SpiderMonkey engine.
 
 ## The runtime library
 
@@ -211,7 +236,7 @@ component.implementation; // { kind: "host", module, world }
 
 `loadHostComponent` fetches the manifest, parses + validates it, dynamic-imports the entrypoint, adapts the module against the manifest's declared world, and returns a `HostComponent` with the three fields above. The `manifestUrl` may be `http://`, `https://`, or `file://` — Node tests and browser deployments share one entry point. `entrypointBase` is the URL / filesystem prefix relative paths in the manifest resolve against; the common case is the directory the manifest lives in.
 
-The isolation gate fires early. A manifest with `isolation: "worker"` throws `UnsupportedIsolationError` with `.mode === "worker"` and `.phaseLandingIn === "phase-2"`. `portable-wasm` throws with `.phaseLandingIn === "phase-3"`. No silent fallback to `trusted-realm` — that would silently downgrade a marketplace-shaped extension's isolation policy, which is the exact bug the mode field exists to prevent.
+The isolation dispatch is now complete across all three modes. `trusted-realm` (Phase-1) dynamic-imports the entrypoint in the parent realm; `worker` (Phase-2) spawns the extension inside a `Worker` and returns a proxy-backed adapter; `portable-wasm` (Phase-3) falls back to trusted-realm (or worker, per `portable.browserFallback`) for the actual in-realm execution while populating `HostComponent.wasmArtifact` with the URL of the `.wasm` sidecar for downstream deployment. `UnsupportedIsolationError` is retained as an exported class so legacy callers pattern-matching on it continue to compile, but no loader path constructs it in the Phase-3 build.
 
 `fetchManifest` is exported separately for callers that want just the parse-and-validate step without the dynamic-import (a marketplace loader that fetched a bundle envelope, an IDE that lints on save).
 
@@ -239,14 +264,17 @@ Multi-interface registration is transactional: if any identifier in a passed arr
 
 ```ts
 type ComponentImplementation =
-  | { readonly kind: "wasm"; readonly binary: Uint8Array | URL }
-  | { readonly kind: "host"; readonly module: object; readonly world: string }
+  | { readonly kind: "wasm"; readonly artifact: Uint8Array | URL; readonly world: string }
+  | { readonly kind: "host"; readonly execution: "trusted-realm"; readonly module: object; readonly world: string }
+  | { readonly kind: "host"; readonly execution: "worker"; readonly world: string }
   | { readonly kind: "remote"; readonly transport: RemoteTransport };
 ```
 
-This is D-019 §Decision property 1 in code. A consumer that resolves `wasmos:log/log@0.1.0` from the registry gets back a `ComponentImplementation` and pattern-matches on `.kind` — a Wasm binary, a JS host component, or a remote transport all satisfy the same WIT world; the caller decides how to invoke based on the variant.
+This is D-019 §Decision property 1 in code. A consumer that resolves `wasmos:log/log@0.1.0` from the registry gets back a `ComponentImplementation` and pattern-matches on `.kind` — a Wasm binary, a JS host component (further discriminated by `execution`), or a remote transport all satisfy the same WIT world; the caller decides how to invoke based on the variant.
 
-Phase-1 wires the `host` variant end-to-end. The `wasm` variant is declared for future use (the Rust runtime's existing Wasm path will construct it when the Rust-side registry gains polymorphism in Phase-2 or Phase-3). The `remote` variant is a placeholder — the `RemoteTransport` interface is deliberately empty in Phase-1 because freezing a wire shape now would foreclose design choices (WebSocket vs postMessage vs WebTransport vs raw HTTP) the remote-transport landing needs to make against a concrete use case.
+Phase-1 + Phase-2 wire the `host` variant end-to-end across both execution modes. Phase-3 does NOT construct the `wasm` variant in the browser realm — portable-wasm's browser fallback still returns a `host` variant (the JS runs directly). Non-browser host loaders construct the `wasm` variant by fetching the URL surfaced on `HostComponent.wasmArtifact`; that construction sits outside `@wasmos/host-component`. The `remote` variant is a placeholder — the `RemoteTransport` interface is deliberately empty because freezing a wire shape now would foreclose design choices (WebSocket vs postMessage vs WebTransport vs raw HTTP) the remote-transport landing needs to make against a concrete use case.
+
+The `wasm` variant's `binary` field is retained as a deprecated alias for `artifact` so pre-Phase-3 callers pattern-matching on the old shape continue to compile — new code should read `artifact`.
 
 ### Worked example, unpacked
 
@@ -300,7 +328,7 @@ async function main() {
 }
 ```
 
-Every call in that file resolves to an export of `@wasmos/host-component/src/index.ts`. There is no invented API. The 49 vitest tests under `packages/host-component/src/*.test.ts` exercise every code path this snippet touches; the sibling `examples/js-host-log/test/consumer.test.mjs` runs the whole `main` function and asserts on the returned ring buffer.
+Every call in that file resolves to an export of `@wasmos/host-component/src/index.ts`. There is no invented API. The 105 vitest tests under `packages/host-component/src/*.test.ts` + `scripts/*.test.mjs` exercise every code path this snippet touches; the sibling `examples/js-host-log/test/consumer.test.mjs` runs the whole `main` function and asserts on the returned ring buffer.
 
 ## The worker dispatcher wire shape
 
@@ -457,9 +485,11 @@ The compositional property is that WIT is the seam. Every cross-decision integra
 
 ## What's deferred
 
-The Phase-2 landing wires `isolation: "worker"`. The wire shape is documented in [§The worker dispatcher wire shape](#the-worker-dispatcher-wire-shape); the internal module layout is not this document's concern.
+The Phase-2 landing (shipped 2026-08-07) wires `isolation: "worker"`. The wire shape is documented in [§The worker dispatcher wire shape](#the-worker-dispatcher-wire-shape); the internal module layout is not this document's concern.
 
-The Phase-3 landing wires `isolation: "portable-wasm"` — the two-target build tooling that produces both a browser-native `.js` bundle and a `componentize-js` `.wasm` component from one JavaScript source. The manifest's `target` and `isolation` fields already accept the Phase-3 values; the loader is the piece that opens up.
+The Phase-3 landing (shipped 2026-08-07) wires `isolation: "portable-wasm"` — the loader falls back to trusted-realm or worker for the browser realm, the pack script (`scripts/pack-portable.mjs`) runs `componentize-js` when the extension author has installed it, and `HostComponent.wasmArtifact` surfaces the sidecar URL for downstream deployment tooling. componentize-js remains an optional peer dependency.
+
+Running the `.wasm` sidecar under a non-browser host (Wasmtime / WAMR / Nanos) is a follow-up landing that sits OUTSIDE `@wasmos/host-component` — the sibling non-browser host crates own the wasm-component instantiation seam. Phase-3 produces the artefact; downstream code consumes it.
 
 The Phase-4+ JSPI adapter is an ergonomic optimization for browsers that support JavaScript Promise Integration. When shipped, it lets a synchronous-shaped Wasm caller invoke an async JS host component without explicit `future` / `pollable` plumbing on the caller side. The WIT contract does not change; JSPI is a transport-level optimization that the adapter uses when available and falls back from otherwise. Making JSPI a hard requirement was rejected as a closed alternative in [D-019](./decisions.md#d-019) — the deployment surface narrows too far.
 
@@ -480,7 +510,7 @@ The full deferred list lives in [PLAN §14.7](../PLAN.md); this document is not 
 - **[D-017](./decisions.md#d-017)** — policy DSL. Compiles to the same `Authority` shape; policies apply uniformly across implementation strategies.
 - **[D-018](./decisions.md#d-018)** — dataset + visualization. JS-implemented providers are legal alongside DuckDB-Wasm ones; polymorphism composes.
 - **[D-019](./decisions.md#d-019)** — the decision this document companions.
-- **[PLAN §14.7](../PLAN.md)** — the delivery schedule and Phase-2 / Phase-3 candidate scope.
+- **[PLAN §14.7](../PLAN.md)** — the delivery schedule for the three shipped phases.
 - **[vela-framework.md](./vela-framework.md)** — the overall Vela framework shape.
 - **[vela-strategy.md](./vela-strategy.md)** — the ecosystem strategy the host-component runtime slots into.
 - **[vela-progressive-reactivity.md](./vela-progressive-reactivity.md)** — the reactivity primitive JS host components integrate with.
