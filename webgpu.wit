@@ -1,10 +1,11 @@
-package browser:webgpu@0.5.0;
+package browser:webgpu@0.6.0;
 
 /// The minimum WebGPU surface needed to render a WGSL-shaded triangle
 /// to a canvas (v0.1), buffers to stage GPU data (v0.2),
 /// bind groups + explicit pipeline layouts (v0.3),
-/// vertex/index buffers wired into pipelines (v0.4), and
-/// **textures beyond the swapchain + samplers** (v0.5).
+/// vertex/index buffers wired into pipelines (v0.4),
+/// textures beyond the swapchain + samplers (v0.5), and
+/// **depth/stencil + blend + cull/front-face pipeline state** (v0.6).
 /// Intentionally *not* a translation of the full spec — grows only as
 /// implementations hit real requirements, matching the growth
 /// discipline of `browser:fetch` and `browser:crypto`.
@@ -84,16 +85,32 @@ package browser:webgpu@0.5.0;
 ///   / ASTC) are DEFERRED — they'd triple the enum for a v0.5 that
 ///   nothing here needs; landing them later is purely additive.
 ///
-/// Out of scope for v0.5.0 (each is its own follow-up interface or set):
+/// What v0.6.0 adds (the "depth/stencil + blend + rasterizer" layer —
+/// **breaking** because `primitive-state` and `color-target-state`
+/// each grow required fields; existing v0.5 callers add defaults —
+/// see the migration note in the v0.6 changelog):
+///   `record depth-stencil-state { format, depth-write-enabled,
+///   depth-compare, stencil-{front,back,read-mask,write-mask},
+///   depth-bias{,-slope-scale,-clamp} }` as an optional field on
+///   `render-pipeline-descriptor`; matching optional
+///   `depth-stencil-attachment` on `render-pass-descriptor`;
+///   `record blend-state { color: blend-component, alpha }` as an
+///   optional field on `color-target-state`, plus a required
+///   `write-mask: color-write-mask` flags on the same record;
+///   widened `primitive-state` with `front-face`, `cull-mode`,
+///   `strip-index-format?`; enums `blend-factor` (~14 arms),
+///   `blend-operation`, `cull-mode`, `front-face`,
+///   `stencil-operation`; `flags color-write-mask`;
+///   `render-pipeline-descriptor.multisample: option<multisample-state>`
+///   for MSAA count wiring.
+///
+/// Out of scope for v0.6.0 (each is its own follow-up interface or set):
 ///   compute pipelines + `set-bind-group` on compute-pass encoders,
-///   depth/stencil pipeline state (attachment shape exists; the
-///   render-pipeline-descriptor gets a `depth-stencil-state` field in
-///   v0.6), MSAA (sample-count in the texture-descriptor exists;
-///   wiring it through the pipeline lands in v0.6), timestamp queries,
-///   error scopes, feature/limit negotiation beyond adapter defaults,
-///   WGSL reflection, render-bundle encoders, compressed texture
-///   formats. Adding any of these requires a version bump *unless*
-///   the addition is purely additive to a `variant` or new top-level fn.
+///   render-bundle encoders, timestamp queries, error scopes,
+///   feature/limit negotiation beyond adapter defaults, WGSL
+///   reflection, compressed texture formats. Adding any of these
+///   requires a version bump *unless* the addition is purely additive
+///   to a `variant` or new top-level fn.
 ///
 /// Async model: matches `browser:fetch@0.2.0` — every entrypoint that
 /// wraps a JS `Promise` is declared synchronous here; the JS glue in
@@ -370,12 +387,17 @@ interface gpu {
         buffers: list<vertex-buffer-layout>,
     }
 
-    /// One color target for a fragment stage. v0.1.0 exposes `format`
-    /// and nothing else — no blending, no per-channel writemask — which
-    /// matches the spec defaults (opaque, RGBA write). Additive fields
-    /// come alongside the buffer/binding work.
+    /// One color target for a fragment stage. `blend: none` matches the
+    /// spec default (opaque, no blending); `write-mask` defaults to
+    /// all four channels via `color-write-mask::all()` on the caller
+    /// side (WIT has no default, so pass an explicit flags value).
     record color-target-state {
         format: texture-format,
+        /// v0.6: optional per-target blending.
+        blend: option<blend-state>,
+        /// v0.6: RGBA write-mask. Required — pass a flags value with
+        /// all four bits set to reproduce the v0.5 behavior.
+        write-mask: color-write-mask,
     }
 
     record fragment-state {
@@ -397,6 +419,14 @@ interface gpu {
 
     record primitive-state {
         topology: primitive-topology,
+        /// v0.6: only meaningful for strip topologies (triangle-strip
+        /// / line-strip); `none` for lists. Selects the index format
+        /// the pipeline expects at `set-index-buffer` time.
+        strip-index-format: option<index-format>,
+        /// v0.6: winding order for triangle front-face determination.
+        front-face: front-face,
+        /// v0.6: which face gets discarded before rasterisation.
+        cull-mode: cull-mode,
     }
 
     record render-pipeline-descriptor {
@@ -409,6 +439,22 @@ interface gpu {
         /// This field is what makes v0.3 a **breaking** bump — every
         /// v0.2 caller must add `layout: pipeline-layout-option::auto`.
         layout: pipeline-layout-option,
+        /// v0.6: depth/stencil state. `none` means the pipeline runs
+        /// without depth/stencil (matches v0.5 behavior); `some(...)`
+        /// binds it to the depth-stencil attachment on the render pass.
+        depth-stencil: option<depth-stencil-state>,
+        /// v0.6: MSAA config. `none` = sample-count 1, no mask, no
+        /// alpha-to-coverage (v0.5 behavior). MSAA render targets are
+        /// created via `create-texture` with `sample-count > 1`; this
+        /// field wires the pipeline to consume them.
+        multisample: option<multisample-state>,
+    }
+
+    record multisample-state {
+        /// Must match the sample-count of every render attachment.
+        count: u32,
+        mask: u32,
+        alpha-to-coverage-enabled: bool,
     }
 
     /// Layout selector on `render-pipeline-descriptor`. Split into its
@@ -664,6 +710,26 @@ interface gpu {
 
     record render-pass-descriptor {
         color-attachments: list<color-attachment>,
+        /// v0.6: optional depth/stencil attachment. Required when the
+        /// pipeline was created with `depth-stencil: some(...)`.
+        depth-stencil-attachment: option<depth-stencil-attachment>,
+    }
+
+    /// v0.6: One depth/stencil attachment on a render pass. The `*-op`
+    /// pairs are `none` when the attachment doesn't carry that plane
+    /// (e.g. `stencil-load-op: none` for a depth-only format like
+    /// `depth32float`). `*-clear-value` is ignored when the matching
+    /// `*-load-op` is not `clear`.
+    record depth-stencil-attachment {
+        view: borrow<texture-view>,
+        depth-clear-value: option<f32>,
+        depth-load-op: option<load-op>,
+        depth-store-op: option<store-op>,
+        depth-read-only: bool,
+        stencil-clear-value: u32,
+        stencil-load-op: option<load-op>,
+        stencil-store-op: option<store-op>,
+        stencil-read-only: bool,
     }
 
     resource render-pass-encoder {
@@ -988,6 +1054,99 @@ interface gpu {
         not-equal,
         greater-equal,
         always,
+    }
+
+    // ---- v0.6: Depth/stencil + blend + rasterizer state -----------------
+
+    record depth-stencil-state {
+        format: texture-format,
+        depth-write-enabled: bool,
+        depth-compare: compare-function,
+        stencil-front: stencil-face-state,
+        stencil-back: stencil-face-state,
+        stencil-read-mask: u32,
+        stencil-write-mask: u32,
+        depth-bias: s32,
+        depth-bias-slope-scale: f32,
+        depth-bias-clamp: f32,
+    }
+
+    record stencil-face-state {
+        compare: compare-function,
+        fail-op: stencil-operation,
+        depth-fail-op: stencil-operation,
+        pass-op: stencil-operation,
+    }
+
+    enum stencil-operation {
+        keep,
+        zero,
+        %replace,
+        invert,
+        increment-clamp,
+        decrement-clamp,
+        increment-wrap,
+        decrement-wrap,
+    }
+
+    record blend-state {
+        color: blend-component,
+        alpha: blend-component,
+    }
+
+    record blend-component {
+        operation: blend-operation,
+        src-factor: blend-factor,
+        dst-factor: blend-factor,
+    }
+
+    enum blend-operation {
+        add,
+        subtract,
+        reverse-subtract,
+        min,
+        max,
+    }
+
+    enum blend-factor {
+        zero,
+        one,
+        src,
+        one-minus-src,
+        src-alpha,
+        one-minus-src-alpha,
+        dst,
+        one-minus-dst,
+        dst-alpha,
+        one-minus-dst-alpha,
+        src-alpha-saturated,
+        constant,
+        one-minus-constant,
+        src1,
+        one-minus-src1,
+        src1-alpha,
+        one-minus-src1-alpha,
+    }
+
+    /// RGBA channel-write mask. Pass all four flags true to reproduce
+    /// v0.5's implicit full-write behavior; clear individual channels
+    /// for shader outputs that shouldn't reach the framebuffer.
+    flags color-write-mask {
+        red,
+        green,
+        blue,
+        alpha,
+    }
+
+    enum cull-mode {
+        none,
+        front,
+        back,
+    }
+
+    enum front-face {
+        ccw,
+        cw,
     }
 
     // ---- v0.4: Vertex + index buffers -----------------------------------
