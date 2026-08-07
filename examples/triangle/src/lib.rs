@@ -72,6 +72,9 @@ impl Guest for Component {
             vertex: VertexState {
                 module: &shader,
                 entry_point: "vs".to_string(),
+                // v0.4: no vertex buffers — shader derives position
+                // from @builtin(vertex_index).
+                buffers: vec![],
             },
             fragment: FragmentState {
                 module: &shader,

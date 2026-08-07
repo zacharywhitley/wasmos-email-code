@@ -1,7 +1,7 @@
 {
   "name": "@tegmentum/browser-webgpu-js",
-  "version": "0.3.0",
-  "description": "Reference JS implementer for browser:webgpu@0.3.0 — binds the WIT surface to navigator.gpu.",
+  "version": "0.4.0",
+  "description": "Reference JS implementer for browser:webgpu@0.4.0 — binds the WIT surface to navigator.gpu.",
   "type": "module",
   "main": "src/index.mjs",
   "exports": {

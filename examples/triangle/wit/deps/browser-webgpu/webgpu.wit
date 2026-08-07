@@ -1,9 +1,9 @@
-package browser:webgpu@0.3.0;
+package browser:webgpu@0.4.0;
 
 /// The minimum WebGPU surface needed to render a WGSL-shaded triangle
-/// to a canvas (v0.1), buffers to stage GPU data (v0.2), and
-/// **bind groups + explicit pipeline layouts** (v0.3) so shaders can
-/// see uniform buffers, storage buffers, textures, and samplers.
+/// to a canvas (v0.1), buffers to stage GPU data (v0.2),
+/// bind groups + explicit pipeline layouts (v0.3), and
+/// **vertex/index buffers wired into pipelines** (v0.4).
 /// Intentionally *not* a translation of the full spec — grows only as
 /// implementations hit real requirements, matching the growth
 /// discipline of `browser:fetch` and `browser:crypto`.
@@ -53,15 +53,29 @@ package browser:webgpu@0.3.0;
 ///   against a v0.5+ host that supplies a sampler resource somehow. Buffer
 ///   bindings work fully today.
 ///
-/// Out of scope for v0.3.0 (each is its own follow-up interface or set):
+/// What v0.4.0 adds (the "vertex + index buffers" layer —
+/// **breaking** because `vertex-state` grows a required `buffers`
+/// field; existing v0.3 callers add `buffers: []` to keep their
+/// no-vertex-buffer behavior):
+///   `enum vertex-format` (spec's ~30-arm set); `enum vertex-step-mode`
+///   (vertex | instance); `record vertex-attribute { format, offset,
+///   shader-location }`; `record vertex-buffer-layout { array-stride,
+///   step-mode, attributes }`; `vertex-state.buffers` becomes a
+///   `list<vertex-buffer-layout>`; `enum index-format` (uint16 |
+///   uint32); `render-pass-encoder.set-vertex-buffer(slot, buffer,
+///   offset?, size?)`; `render-pass-encoder.set-index-buffer(buffer,
+///   format, offset?, size?)`; `render-pass-encoder.draw-indexed(
+///   index-count, instance-count, first-index, base-vertex,
+///   first-instance)`.
+///
+/// Out of scope for v0.4.0 (each is its own follow-up interface or set):
 ///   textures beyond the swapchain surface, `device.create-sampler` +
-///   the full `sampler-descriptor`, vertex-buffer layouts wired into
-///   pipelines, compute pipelines + `set-bind-group` on compute-pass
-///   encoders, depth/stencil, MSAA, timestamp queries, error scopes,
-///   feature/limit negotiation beyond adapter defaults, WGSL
-///   reflection, render-bundle encoders. Adding any of these requires
-///   a version bump *unless* the addition is purely additive to a
-///   `variant` or new top-level fn.
+///   the full `sampler-descriptor`, compute pipelines + `set-bind-group`
+///   on compute-pass encoders, depth/stencil, MSAA, timestamp queries,
+///   error scopes, feature/limit negotiation beyond adapter defaults,
+///   WGSL reflection, render-bundle encoders. Adding any of these
+///   requires a version bump *unless* the addition is purely additive
+///   to a `variant` or new top-level fn.
 ///
 /// Async model: matches `browser:fetch@0.2.0` — every entrypoint that
 /// wraps a JS `Promise` is declared synchronous here; the JS glue in
@@ -297,13 +311,15 @@ interface gpu {
     resource shader-module {}
 
     /// The vertex stage of a render pipeline. `entry-point` names the
-    /// WGSL function; v0.1.0 hard-codes zero vertex buffers (the shader
-    /// derives position from `@builtin(vertex_index)`), so the
-    /// spec's `buffers` array is absent. Adding it is an additive
-    /// `list<vertex-buffer-layout>` field once buffers land.
+    /// WGSL function; `buffers` (v0.4 addition) declares one layout per
+    /// vertex-buffer slot the shader reads. Callers with no vertex
+    /// buffers — e.g. shaders that derive position from
+    /// `@builtin(vertex_index)`, like the v0.1 triangle — pass an
+    /// empty list.
     record vertex-state {
         module: borrow<shader-module>,
         entry-point: string,
+        buffers: list<vertex-buffer-layout>,
     }
 
     /// One color target for a fragment stage. v0.1.0 exposes `format`
@@ -626,6 +642,41 @@ interface gpu {
             dynamic-offsets: list<u32>,
         );
 
+        // -- v0.4 additions: vertex + index buffers --------------------
+
+        /// `pass.setVertexBuffer(slot, buffer, offset?, size?)`. `slot`
+        /// indexes into the pipeline's vertex-buffer-layout list; the
+        /// bound buffer's usage must include `buffer-usage::vertex`.
+        /// `offset`/`size` default to 0 / whole-buffer when `none`.
+        set-vertex-buffer: func(
+            slot: u32,
+            buf: borrow<buffer>,
+            offset: option<u64>,
+            size: option<u64>,
+        );
+
+        /// `pass.setIndexBuffer(buffer, format, offset?, size?)`. `format`
+        /// picks the on-wire index width; `buf.usage` must include
+        /// `buffer-usage::index`.
+        set-index-buffer: func(
+            buf: borrow<buffer>,
+            format: index-format,
+            offset: option<u64>,
+            size: option<u64>,
+        );
+
+        /// `pass.drawIndexed(indexCount, instanceCount, firstIndex,
+        ///                    baseVertex, firstInstance)`. `base-vertex`
+        /// is signed per spec so an index-buffer prefix can point at
+        /// vertices before the "current" range.
+        draw-indexed: func(
+            index-count: u32,
+            instance-count: u32,
+            first-index: u32,
+            base-vertex: s32,
+            first-instance: u32,
+        );
+
         /// `pass.end()`. Consumes the pass — after this call the
         /// resource must be dropped.
         %end: func();
@@ -804,6 +855,68 @@ interface gpu {
     /// sampler-typed bind-group layouts but can't yet actually create
     /// a sampler to populate them.
     resource sampler {}
+
+    // ---- v0.4: Vertex + index buffers -----------------------------------
+
+    /// One attribute inside a vertex-buffer-layout. The `offset` is
+    /// bytes-from-start-of-vertex; `shader-location` matches WGSL's
+    /// `@location(N)` annotation on the corresponding input.
+    record vertex-attribute {
+        format: vertex-format,
+        offset: u64,
+        shader-location: u32,
+    }
+
+    /// Layout of a single vertex-buffer slot. `array-stride` is the
+    /// bytes between consecutive vertices; `step-mode` picks whether
+    /// the buffer advances per vertex or per instance.
+    record vertex-buffer-layout {
+        array-stride: u64,
+        step-mode: vertex-step-mode,
+        attributes: list<vertex-attribute>,
+    }
+
+    enum vertex-step-mode {
+        vertex,
+        instance,
+    }
+
+    /// Complete spec enum for GPUVertexFormat. Kebab-case per WIT
+    /// convention: `float32x4` on the JS side becomes `float32x4` here
+    /// (the digit is not a leading identifier char, so no escaping),
+    /// but shape-family names get hyphenated: `uint8x2` → `uint8x2`,
+    /// `snorm16x4` → `snorm16x4`. Every arm here maps 1:1 to a spec
+    /// `GPUVertexFormat` name — no reshaping.
+    enum vertex-format {
+        // 8-bit
+        uint8, uint8x2, uint8x4,
+        sint8, sint8x2, sint8x4,
+        unorm8, unorm8x2, unorm8x4,
+        snorm8, snorm8x2, snorm8x4,
+        // 16-bit
+        uint16, uint16x2, uint16x4,
+        sint16, sint16x2, sint16x4,
+        unorm16, unorm16x2, unorm16x4,
+        snorm16, snorm16x2, snorm16x4,
+        float16, float16x2, float16x4,
+        // 32-bit
+        float32, float32x2, float32x3, float32x4,
+        uint32, uint32x2, uint32x3, uint32x4,
+        sint32, sint32x2, sint32x3, sint32x4,
+        // Packed. WIT identifier rules forbid bare-digit hyphen segments,
+        // so the spec's `unorm10-10-10-2` becomes `rgb10a2-unorm` here
+        // (same RGB10A2 layout, named after the graphics-API convention).
+        // JS glue maps rgb10a2-unorm → 'unorm10-10-10-2'.
+        rgb10a2-unorm,
+        unorm8x4-bgra,
+    }
+
+    /// Width of an index-buffer element. WebGPU only supports the two
+    /// sizes below; `uint8` is not a valid index format in the spec.
+    enum index-format {
+        uint16,
+        uint32,
+    }
 }
 
 /// Guest-side default: the guest imports the full `gpu` interface and

@@ -88,6 +88,17 @@ class GpuDevice {
         vertex: {
           module: desc.vertex.module._module,
           entryPoint: desc.vertex.entryPoint,
+          // v0.4: buffers list. Empty = no vertex buffers (v0.1/v0.2/v0.3
+          // behavior). Nested attributes[] is 1:1 mapped.
+          buffers: desc.vertex.buffers.map((b) => ({
+            arrayStride: Number(b.arrayStride),
+            stepMode: b.stepMode,
+            attributes: b.attributes.map((a) => ({
+              format: vertexFormatToJs(a.format),
+              offset: Number(a.offset),
+              shaderLocation: a.shaderLocation,
+            })),
+          })),
         },
         fragment: {
           module: desc.fragment.module._module,
@@ -287,6 +298,14 @@ function viewDimensionToJs(d) {
   }[d] ?? d
 }
 
+// v0.4: WIT `rgb10a2-unorm` → spec `unorm10-10-10-2` (WIT identifiers can't
+// have bare-digit hyphen segments; every other v0.4 vertex-format arm
+// happens to be spec-compatible after wit-js-bindgen's kebab-case lower).
+function vertexFormatToJs(f) {
+  if (f === 'rgb10a2-unorm') return 'unorm10-10-10-2'
+  return f
+}
+
 // ---- v0.2 buffer wrappers -------------------------------------------------
 
 class GpuBuffer {
@@ -449,6 +468,26 @@ class GpuRenderPassEncoder {
     // where dynamicOffsets is Uint32Array | number[]; both are fine here.
     this._pass.setBindGroup(index, group._group, dynamicOffsets)
   }
+  // v0.4 additions
+  setVertexBuffer(slot, buf, offset, size) {
+    this._pass.setVertexBuffer(
+      slot,
+      buf._buffer,
+      offset === undefined ? undefined : Number(offset),
+      size === undefined ? undefined : Number(size),
+    )
+  }
+  setIndexBuffer(buf, format, offset, size) {
+    this._pass.setIndexBuffer(
+      buf._buffer,
+      format,
+      offset === undefined ? undefined : Number(offset),
+      size === undefined ? undefined : Number(size),
+    )
+  }
+  drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance) {
+    this._pass.drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance)
+  }
   end() { this._pass.end() }
   [Symbol.dispose]() { this._pass = null }
 }
@@ -566,8 +605,8 @@ export function makeWebgpuImpls({ document, navigator }) {
   GpuDevice.prototype._document = document
 
   return {
-    'browser:webgpu/types@0.3.0': {},
-    'browser:webgpu/gpu@0.3.0': {
+    'browser:webgpu/types@0.4.0': {},
+    'browser:webgpu/gpu@0.4.0': {
       // Resource constructors — wit-js-bindgen tables these when the
       // guest imports the resource type. We never new them ourselves.
       Adapter: GpuAdapter,
