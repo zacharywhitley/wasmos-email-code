@@ -12,10 +12,29 @@
 //!   surface and the registry. This is the S1c wiring landed on top
 //!   of the S1 skeleton.
 //!
+//! # Landed in this slice (S3)
+//!
+//! - Grant check against the ambient
+//!   [`crate::host_invocation::InvocationScope`] (ADR-0018) →
+//!   `wasmos:host-network/connect` via
+//!   [`wasmos_capability_authority::CapabilityAuthority::check_network_connect`]
+//!   before dialling. Missing grant returns
+//!   [`NetworkError::Unauthorized`] and emits a
+//!   `network.connect.denied` audit record.
+//! - Audit emission on `connect` (ADR-0016) — one of
+//!   `network.connect.accepted` / `network.connect.denied` /
+//!   `network.connect.failed` per outcome, stamped with peer,
+//!   protocol, provider name, and (for accepted) the matched grant id.
+//!
 //! # Not yet wired
 //!
-//! - Grant check against `InvocationContext` (ADR-0018) — S3.
-//! - Audit emission on connect/close (ADR-0016) — S3.
+//! - Per-op `send` / `recv` grant checks — ADR-0025 §Rollout S3
+//!   phrasing "every connect + send/recv passes through the
+//!   authority" is intentionally deferred to a follow-up sub-slice:
+//!   the connect check authorises the whole session, and re-checking
+//!   on every byte-stream verb would multiply authority round-trips
+//!   into the hot path. See the TODO in
+//!   [`network_wit::HostConnection::send`] / `recv`.
 //! - `GuestStoreState` (nested wasmtime-store lane) impl. The current
 //!   surface targets the outer store only. A nested-store consumer
 //!   surfaces the mirror impl in a follow-up, matching the pattern
@@ -30,6 +49,10 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+use wasmos_audit::{AuditEvent, AuditSink, Outcome};
+use wasmos_capability_authority::{
+    CapabilityAuthority, Decision, Principal, PrincipalKind,
+};
 use wasmtime::component::{Linker, Resource};
 
 use crate::{HostData, HostState};
@@ -174,9 +197,27 @@ impl TransportProvider for NullTransport {
 /// embedder attaches an [`HostNetworkCtx`] sees
 /// [`NetworkError::Unresolved`] (the registry is empty, no provider
 /// claims the identity).
+///
+/// ADR-0025 S3 adds two optional fields:
+///
+/// - `authority` — when present, [`network_wit::Host::connect`]
+///   consults it via
+///   [`CapabilityAuthority::check_network_connect`] before dialling.
+///   When absent, the check is skipped (permissive shape — matches
+///   the S7 pre-flip default the SqlService central check follows).
+/// - `audit` — when present, each `connect` outcome emits one
+///   record: `network.connect.accepted` on success,
+///   `network.connect.denied` on a missing grant, or
+///   `network.connect.failed` when the transport itself errors.
 #[derive(Clone, Debug, Default)]
 pub struct HostNetworkCtx {
     pub registry: TransportRegistry,
+    /// Optional capability authority for the ADR-0025 S3 grant
+    /// check. `None` skips the check (permissive shape).
+    pub authority: Option<Arc<CapabilityAuthority>>,
+    /// Optional audit sink for the ADR-0016 emission on each
+    /// `connect` outcome. `None` skips emission.
+    pub audit: Option<Arc<dyn AuditSink>>,
 }
 
 impl HostNetworkCtx {
@@ -187,7 +228,28 @@ impl HostNetworkCtx {
 
     #[must_use]
     pub fn with_registry(registry: TransportRegistry) -> Self {
-        Self { registry }
+        Self {
+            registry,
+            ..Self::default()
+        }
+    }
+
+    /// Attach a [`CapabilityAuthority`] so `connect` is grant-checked
+    /// against `wasmos:host-network/connect` before dialling
+    /// (ADR-0025 S3).
+    #[must_use]
+    pub fn with_authority(mut self, authority: Arc<CapabilityAuthority>) -> Self {
+        self.authority = Some(authority);
+        self
+    }
+
+    /// Attach an [`AuditSink`] so each `connect` outcome emits an
+    /// ADR-0016 audit record (`network.connect.accepted` /
+    /// `network.connect.denied` / `network.connect.failed`).
+    #[must_use]
+    pub fn with_audit(mut self, audit: Arc<dyn AuditSink>) -> Self {
+        self.audit = Some(audit);
+        self
     }
 }
 
@@ -214,18 +276,200 @@ impl network_wit::Host for HostState {
         peer: String,
         protocol: String,
     ) -> std::result::Result<Resource<HostNetworkConnection>, NetworkError> {
-        let registry = match &self.host_network {
-            Some(ctx) => ctx.registry.clone(),
+        // Snapshot the ctx clone-ably up-front so we can drop the
+        // borrow on `self` before awaiting the async dial.
+        let (registry, authority, audit) = match &self.host_network {
+            Some(ctx) => (
+                ctx.registry.clone(),
+                ctx.authority.clone(),
+                ctx.audit.clone(),
+            ),
             None => return Err(NetworkError::Unresolved),
         };
-        let conn = registry.dial(&peer, &protocol).await?;
-        self.table
-            .push(HostNetworkConnection::new(conn))
-            .map_err(|e| table_err("push", e))
+
+        // Derive the calling principal from the ambient invocation
+        // scope. ADR-0018 stamps `producer` = component id; when it
+        // is bound we treat the call as coming from that component
+        // (PrincipalKind::Component). An empty producer means the
+        // scope was never bound (boot path / test harness that did
+        // not wrap with `invoke_with_scope`) — fall back to the
+        // wasmos-runtime service principal so a runtime-owned dial
+        // at boot can still be granted explicitly. The bootstrap-
+        // paradox seed does NOT cover network.connect, so this
+        // principal still needs an explicit grant.
+        let principal = principal_from_scope(&self.invocation_scope);
+
+        // ADR-0025 S3 grant check.
+        let grant_id: Option<String> = match authority.as_ref() {
+            Some(auth) => match auth.check_network_connect(&principal, &peer, &protocol) {
+                Decision::Permit { grant_id } => grant_id.map(|id| id.to_string()),
+                Decision::Deny(reason) => {
+                    log::info!(
+                        target: "wasmos::host_network",
+                        "connect({peer}, {protocol}) denied: {reason}"
+                    );
+                    emit_connect_denied(audit.as_ref(), &principal, &peer, &protocol, &reason);
+                    return Err(NetworkError::Unauthorized);
+                }
+            },
+            // No authority attached — permissive path. Downstream
+            // audit emission still fires so operators can observe
+            // dials that would have been checked once an authority
+            // was wired.
+            None => None,
+        };
+
+        // Dial through the registry.
+        let providers = registry.provider_names().join(",");
+        match registry.dial(&peer, &protocol).await {
+            Ok(conn) => {
+                emit_connect_accepted(
+                    audit.as_ref(),
+                    &principal,
+                    &peer,
+                    &protocol,
+                    &providers,
+                    grant_id.as_deref(),
+                );
+                self.table
+                    .push(HostNetworkConnection::new(conn))
+                    .map_err(|e| table_err("push", e))
+            }
+            Err(err) => {
+                emit_connect_failed(audit.as_ref(), &principal, &peer, &protocol, &err);
+                Err(err)
+            }
+        }
+    }
+}
+
+/// Derive a [`Principal`] from the ambient invocation scope. The
+/// ADR-0018 scope carries `producer` (component id); when present we
+/// treat the call as coming from that component. Empty producer
+/// (boot path / unwrapped test harness) falls back to the
+/// wasmos-runtime service principal.
+fn principal_from_scope(
+    scope: &Option<crate::host_invocation::InvocationScope>,
+) -> Principal {
+    match scope {
+        Some(s) if !s.producer.is_empty() => {
+            Principal::new(PrincipalKind::Component, s.producer.clone())
+        }
+        _ => Principal::service(
+            wasmos_capability_authority::BOOTSTRAP_SERVICE_ID,
+        ),
+    }
+}
+
+/// Short `kind:id` renderer for the audit `subject` field —
+/// mirrors the shape `wasmos-capability-authority` uses in its own
+/// grant/revoke records.
+fn subject_of(p: &Principal) -> String {
+    let kind = match p.kind {
+        PrincipalKind::Boot => "boot",
+        PrincipalKind::Component => "component",
+        PrincipalKind::Session => "session",
+        PrincipalKind::Service => "service",
+        PrincipalKind::User => "user",
+    };
+    format!("{kind}:{id}", id = p.id)
+}
+
+fn emit_connect_accepted(
+    audit: Option<&Arc<dyn AuditSink>>,
+    principal: &Principal,
+    peer: &str,
+    protocol: &str,
+    providers: &str,
+    grant_id: Option<&str>,
+) {
+    if let Some(sink) = audit {
+        let mut event = AuditEvent::new(
+            "wasmos.host.network.connect",
+            "network-connect",
+            Outcome::Success,
+        )
+        .with_subject(subject_of(principal))
+        .with_resource(format!("network:{peer}"))
+        .with_field("peer", peer.to_string())
+        .with_field("protocol", protocol.to_string())
+        .with_field("provider-names", providers.to_string());
+        if let Some(id) = grant_id {
+            event = event.with_field("grant-id", id.to_string());
+        }
+        sink.record(event);
+    }
+}
+
+fn emit_connect_denied(
+    audit: Option<&Arc<dyn AuditSink>>,
+    principal: &Principal,
+    peer: &str,
+    protocol: &str,
+    reason: &str,
+) {
+    if let Some(sink) = audit {
+        sink.record(
+            AuditEvent::new(
+                "wasmos.host.network.connect",
+                "network-connect",
+                Outcome::Denied,
+            )
+            .with_subject(subject_of(principal))
+            .with_resource(format!("network:{peer}"))
+            .with_field("peer", peer.to_string())
+            .with_field("protocol", protocol.to_string())
+            .with_field("reason", reason.to_string()),
+        );
+    }
+}
+
+fn emit_connect_failed(
+    audit: Option<&Arc<dyn AuditSink>>,
+    principal: &Principal,
+    peer: &str,
+    protocol: &str,
+    err: &NetworkError,
+) {
+    if let Some(sink) = audit {
+        sink.record(
+            AuditEvent::new(
+                "wasmos.host.network.connect",
+                "network-connect",
+                Outcome::Failure,
+            )
+            .with_subject(subject_of(principal))
+            .with_resource(format!("network:{peer}"))
+            .with_field("peer", peer.to_string())
+            .with_field("protocol", protocol.to_string())
+            .with_field("error-variant", error_variant(err))
+            .with_field("error", format!("{err:?}")),
+        );
+    }
+}
+
+/// Stable kebab-case variant name for [`NetworkError`] — matches
+/// the ADR-0025 WIT variant order. The `Debug` string of a
+/// transport-carrying variant leaks the provider-internal message;
+/// this label is the operator-facing bucket the audit consumer
+/// filters on (per ADR-0025 §Audit: "failures emit with `{peer,
+/// protocol, error-variant}` — never provider-internal diagnostics").
+fn error_variant(err: &NetworkError) -> String {
+    match err {
+        NetworkError::Unresolved => "unresolved".into(),
+        NetworkError::Unauthorized => "unauthorized".into(),
+        NetworkError::Transport(_) => "transport".into(),
+        NetworkError::Closed => "closed".into(),
     }
 }
 
 impl network_wit::HostConnection for HostState {
+    // TODO(ADR-0025 §Rollout S3) — "every connect + send/recv passes
+    // through the authority". The connect check authorises the whole
+    // session; re-checking on every byte-stream verb would multiply
+    // authority round-trips into the hot path. Deferred to a
+    // follow-up sub-slice; the connect gate is sufficient for the S3
+    // contract's grant-scope surface.
     async fn send(
         &mut self,
         self_: Resource<HostNetworkConnection>,

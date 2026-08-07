@@ -84,6 +84,11 @@ wit-bindgen-rt = "0.44.0"
 # production consumers wire the other way (runtime → authority) once
 # boot wiring lands.
 wasmos-runtime = { path = "../.." }
+# ADR-0025 S3 integration test observes the audit-record shape the
+# runtime-side `wasmos:host/network.connect` wiring emits. Only used
+# in tests — the crate's own `authority::CapabilityAuthority` already
+# holds an audit sink through the main-deps `wasmos-audit` path.
+wasmos-audit = { path = "../wasmos-audit" }
 # Scratch directories for the file-backed `SqliteGrantStore::open`
 # tests — persist-across-reopen + missing-parent-dir cases. Matches
 # the workspace pin at the root.
@@ -94,6 +99,14 @@ tempfile = "3"
 # `src/authority.rs::tests` and the intrinsics-only sibling in
 # `wasmos-runtime` (commit ddd408c).
 regex = "1"
+# ADR-0025 S3 integration test — `network_wit::Host::connect` is
+# `async fn`; the test spins up a current-thread runtime to drive it.
+tokio = { version = "1", features = ["rt", "macros"] }
+# The integration test constructs `wasmos_capability_authority::Grant`
+# rows directly (rather than through the CALL surface) so it seeds
+# the authority's store with grant-ids explicitly. Same feature set
+# as the main-deps entry.
+serde_json = "1"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
