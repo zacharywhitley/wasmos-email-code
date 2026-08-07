@@ -242,8 +242,50 @@ top-level `Cargo.toml`, linked as a path dep by opt-in embedders.
 
 **Browser lane.**
 - `wasmos-transport-iroh` builds for `wasm32-unknown-unknown` (iroh
-  has documented browser support via DERP-only mode). The browser
-  embedder registers it identically to native.
+  1.0.3 sets a `wasm_browser` cfg alias in its `build.rs` and gates
+  every native-only path behind it; `presets::N0` on wasm swaps
+  direct-QUIC for PkarrResolver + n0 DERP mesh — real browser
+  support, not a stub). Because `wasmos-runtime` itself doesn't
+  build for `wasm32-unknown-unknown` (wasmtime + tokio-net + duckdb),
+  the wasm lane vendors byte-for-byte shim types for
+  `TransportProvider` / `Connection` / `NetworkError` in
+  `src/wasm_shim.rs`; ADR-0025 §Consequences already contemplates
+  the eventual trait-crate extraction. Host toolchain caveat on
+  macOS: the wasm build needs Homebrew LLVM clang for `ring`'s C
+  sources (`CC_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/clang`).
+
+**S5/S6 API deviations landed on top of the guest-visible WIT.** The
+WIT surface stays clean across providers, but each provider's own
+config surface exposes real differences worth documenting so
+consumers don't hit surprises:
+
+- **`wasmos-transport-zenoh`** — the `protocol` argument on
+  `connect(peer, protocol)` is ignored. Zenoh has no per-session
+  protocol handshake (no ALPN analog); providers that need protocol
+  gating must layer it above the byte stream. Byte-stream semantics
+  are synthesised over pub/sub by declaring `<keyexpr>/c2s`
+  (dialer→peer publish) + `<keyexpr>/s2c` (peer→dialer subscribe);
+  peer must mirror. `Connection::close` is a no-op because the
+  underlying zenoh session is shared across every connection the
+  provider handed out.
+- **`wasmos-transport-wireguard`** — boringtun's mandatory IPv4/
+  IPv6 packet validation means the byte-stream `Connection` verbs
+  wrap each payload in a minimal 20-byte IPv4 header (protocol=99,
+  IANA private-use). This is **wasmos-internal only** at S6: a
+  stock `wg-quick` peer would drop the datagrams at the allowed-IPs
+  check. Follow-up decision: real IP-packet routing via a
+  `wasmos:host/tun` cap, or mint a distinct `wg-internal://` URI
+  scheme to signal the incompat loudly. Kernel-free by design (no
+  `wg` netlink) so the browser lane works unchanged.
+- **`wasmos-transport-http-tunnel`** — the identity is the direct
+  `wss://<host>/wasmos-tunnel/<cap-string>` URL. No cap-string ↔
+  URL translation table lives on the provider; the URL IS the cap-
+  string. This is a fallback path for hostile network environments
+  (corporate proxies, restrictive NAT, browser sandboxes) where
+  iroh's QUIC-over-UDP is blocked — not a primary transport.
+
+None of these leak into the guest WIT; they are all provider-side
+choices under the uniform `wasmos:host/network` seam.
 
 ## Rollout
 
@@ -271,7 +313,11 @@ top-level `Cargo.toml`, linked as a path dep by opt-in embedders.
   native peer by cap-string.
 - **S6 — additional providers.** zenoh, wireguard, http-tunnel-
   fallback as follow-up providers. No WIT change; each is a new
-  isolated crate implementing `TransportProvider`.
+  isolated crate implementing `TransportProvider`. **Landed.**
+  See §Consequences "S5/S6 API deviations" for the provider-side
+  choices each surfaced (zenoh ignores `protocol`; wireguard uses
+  a wasmos-internal IPv4 shim over boringtun; http-tunnel maps
+  cap-string directly to a `wss://` URL).
 - **S7 — wasm-hosted iroh relay.** Ship a wasm component
   (`wasmos-transport-iroh-relay`) that implements the iroh DERP
   relay protocol as a guest workload. Runs on any wasmos instance
