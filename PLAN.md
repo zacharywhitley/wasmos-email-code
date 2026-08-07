@@ -1605,10 +1605,26 @@ indexed_facet ::= facet_access '[' STRING ']'   # `["*"]` = wildcard
 predicate_ref ::= IDENT '.' IDENT ('(' expr (',' expr)* ')')?
 ```
 
+**Phase-3 editor tooling delta shipped 2026-08-07.** Both grammars
+extended the same day the Phase-3 runtime + LSP landed. Tree-sitter
+grammar gains `indexed_facet` (`<facet>.<field>['<key>']`) and the
+optional `predicate_arguments` child on `predicate_ref`
+(`<alias>.<name>(<expr>, ...)`), with `[` / `]` added to
+`@punctuation.bracket` and `,` to `@punctuation.delimiter`. Corpus
+grew 53 → 79 tests (26 new: 9 indexed positives + 12 predicate-arg
+positives + 5 negatives with `MISSING "]"` / `MISSING ")"` / trailing
+`ERROR` shapes). Textmate bundle gains a `#indexed-facet-access`
+begin/end pattern (facet root + field keep their scopes; brackets get
+new `punctuation.section.brackets.*` scopes; the key delegates to
+`#string-literal`) and adds `[` / `]` to the shared `#punctuation`
+fallback. Predicate arg-list parens + commas fall through to the
+existing group / separator scopes; arg contents inherit the scopes of
+their inner expression form. VSCode extension bumped 0.2.0 → 0.3.0;
+`language-configuration.json` adds `[` `]` to brackets /
+auto-close / surrounding pairs.
+
 Still deferred (Phase-4):
 
-- Tree-sitter + textmate follow-up wave covering the Phase-3 grammar
-  delta (indexed facet access, predicate arg lists).
 - LSP code actions (auto-import an alias when the author references
   an undeclared library).
 - LSP refactorings (rename an alias across a file).

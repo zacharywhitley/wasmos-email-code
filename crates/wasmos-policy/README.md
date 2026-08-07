@@ -321,17 +321,18 @@ Syntax highlighting ships alongside this crate under
   (Phase-1 baseline + Phase-2 positives + Phase-2 negatives). Build +
   test: `npm install && npx tree-sitter generate && npx tree-sitter test`.
 - **[`tooling/vscode-wasmos-policy/`](../../tooling/vscode-wasmos-policy/)**
-  — VSCode extension + textmate bundle (v0.2.0). Registers `.policy`
+  — VSCode extension + textmate bundle (v0.3.0). Registers `.policy`
   files as the `wasmos-policy` language; ships
   `syntaxes/wasmos-policy.tmLanguage.json` covering the same
   constructs as the tree-sitter grammar with standard textmate scope
   names (including `keyword.control.temporal.wasmos-policy` for
   `until`/`while`, `keyword.control.import.wasmos-policy` for
   `import`/`as`, `constant.numeric.duration.wasmos-policy` for the
-  `24h`-shaped duration literal, and
+  `24h`-shaped duration literal,
   `entity.name.function.predicate.wasmos-policy` for the tail of a
-  `<alias>.<name>` predicate reference). Local dev:
-  `code tooling/vscode-wasmos-policy/` then `F5` launches an
+  `<alias>.<name>` predicate reference, and Phase-3's
+  `punctuation.section.brackets.*` for indexed-facet `[` / `]`). Local
+  dev: `code tooling/vscode-wasmos-policy/` then `F5` launches an
   Extension Development Host.
 
 **Phase-2 grammar delta shipped 2026-08-07.** Both grammars extended
@@ -345,15 +346,24 @@ clauses (temporal caveats), and the predicate reference production
 facet names). The Phase-1 grammar remains a strict subset — every
 Phase-1 source parses under the extended grammar unchanged.
 
-**Phase-3 grammar delta for the tooling follow-up wave (still
-open).** The Phase-3 grammar adds two constructs the editor tooling
-grammars have not yet caught up on:
+**Phase-3 grammar delta shipped 2026-08-07.** Both grammars extended
+the same day the Phase-3 runtime + LSP landed:
 
 - New punctuation: `[`, `]` (indexed facet access).
 - New productions:
   - Indexed facet access (`<facet>.<field>[<STRING>]`).
   - Optional argument list on predicate references
     (`<alias>.<name>(<expr>, <expr>, ...)`).
+
+The tree-sitter grammar grew to 79 corpus tests (30 Phase-1 + 23
+Phase-2 + 26 Phase-3, all green). The VSCode extension bumped from
+0.2.0 to 0.3.0; the textmate grammar scope-coverage table in
+`tooling/vscode-wasmos-policy/README.md` lists the Phase-3 additions
+(`punctuation.section.brackets.*` for `[` / `]`, arg-list parens
+inheriting the group scope, arg separator `,` inheriting
+`punctuation.separator`). The Phase-1 + Phase-2 grammars remain
+strict subsets — every earlier source parses under the extended
+grammar unchanged.
 
 ## Phase-3 grammar extensions
 
@@ -488,6 +498,11 @@ Adds `semver = "1"` as a crate dep.
 
 - Language Server Protocol shim publishing parser + compiler
   diagnostics, autocomplete, go-to-def, and hover-inspection of
-  compiled `Authority` records — Phase-3+.
+  compiled `Authority` records — shipped 2026-08-07 as
+  [`crates/wasmos-policy-lsp/`](../wasmos-policy-lsp/).
 - Tree-sitter + textmate follow-up wave covering the Phase-2 +
-  Phase-3 grammar deltas.
+  Phase-3 grammar deltas — shipped 2026-08-07 across
+  [`tooling/tree-sitter-wasmos-policy/`](../../tooling/tree-sitter-wasmos-policy/)
+  (79 corpus tests, all green) and
+  [`tooling/vscode-wasmos-policy/`](../../tooling/vscode-wasmos-policy/)
+  (VSCode extension v0.3.0).
