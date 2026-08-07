@@ -1,0 +1,27 @@
+[package]
+name = "wasmos-dataset-duckdb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "DuckDB reference implementation of Vela's D-018 Phase-2 dataset ABI. Rust-side counterpart to wasmos:dataset/dataset — `DuckDbDataset` implements the `Dataset` trait (async `query` + `subscribe`) against an in-memory or file-backed DuckDB database, and produces `wasmos:viz/visualization`-shaped datasets so consumers can pipe the result straight into `<vela-chart>`. Subscriptions are Phase-2 poll+diff (fixed cadence, snapshot diff → DBSP-shaped delta); DBSP-native change-data-capture is Phase-3."
+
+[lib]
+
+[dependencies]
+async-trait = "0.1"
+duckdb      = { version = "1", features = ["bundled"] }
+thiserror   = "2"
+tokio       = { version = "1", features = ["sync", "time", "rt", "macros"] }
+tracing     = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util", "macros"] }
+
+[lints.clippy]
+pedantic                = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown            = "allow"
+missing_errors_doc      = "allow"
+missing_panics_doc      = "allow"
