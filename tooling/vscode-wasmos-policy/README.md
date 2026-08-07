@@ -1,40 +1,107 @@
 # vscode-wasmos-policy
 
-VSCode extension + textmate bundle for the Vela [wasmos-policy](../../crates/wasmos-policy/)
-DSL. Covers the full D-017 Phase-2 syntax (Phase-1 core plus per-policy
-versioning, `import`, richer wildcards, temporal caveats). Every
-Phase-1 source highlights unchanged under the Phase-2 rules.
+VSCode extension for the Vela [wasmos-policy](../../crates/wasmos-policy/)
+DSL. Ships two complementary pieces:
+
+1. **Syntax highlighting** via a textmate bundle. Covers the full
+   D-017 Phase-2 syntax (Phase-1 core plus per-policy versioning,
+   `import`, richer wildcards, temporal caveats). Every Phase-1
+   source highlights unchanged under the Phase-2 rules.
+2. **Language Server Protocol client** (D-017 Phase-3, shipped
+   2026-08-07). Spawns the [`wasmos-policy-lsp`](../../crates/wasmos-policy-lsp/)
+   binary and connects it to every `.policy` buffer. Delivers
+   diagnostics, autocomplete, hover-inspection of the compiled
+   `Authority`, and go-to-definition for imported predicates — the
+   full Phase-3 feature set.
 
 Sibling artifact: [`../tree-sitter-wasmos-policy/`](../tree-sitter-wasmos-policy/)
-ships the tree-sitter grammar for Neovim / Emacs / Zed / etc. Both
-grammars cover the same source language; keep them in step when the DSL
-evolves.
+ships the tree-sitter grammar for Neovim / Emacs / Zed / Helix.
+Neovim + Zed + Helix + Emacs users get the same LSP feature set via
+generic LSP client integration — see [`wasmos-policy-lsp/README.md`](../../crates/wasmos-policy-lsp/README.md#editor-integrations)
+for per-editor snippets.
 
 ## Install for local development
 
-1. Open this directory in VSCode: `code tooling/vscode-wasmos-policy/`.
-2. Press `F5` — VSCode launches an **Extension Development Host** window
-   with the extension loaded.
-3. In the new window, open
-   `crates/wasmos-policy/examples/policy/document-editor.policy` (Phase-1
-   golden) or `document-editor-v2.policy` (Phase-2 golden).
-4. Confirm the file is recognized as `wasmos-policy` (bottom-right
-   status bar shows the language mode).
+1. Build the LSP binary once:
 
-Or install the extension globally by copying (or symlinking) this
-directory into `~/.vscode/extensions/vela.vscode-wasmos-policy-0.2.0/`
-and reloading VSCode.
+   ```sh
+   cargo install --path crates/wasmos-policy-lsp
+   ```
+
+   This drops `wasmos-policy-lsp` on your `PATH` (`~/.cargo/bin/` by
+   default).
+
+2. Compile the extension's TypeScript:
+
+   ```sh
+   cd tooling/vscode-wasmos-policy
+   npm install
+   npm run compile
+   ```
+
+3. Open the extension directory in VSCode: `code
+   tooling/vscode-wasmos-policy/`.
+
+4. Press `F5` — VSCode launches an **Extension Development Host**
+   window with the extension loaded.
+
+5. In the new window, open
+   `crates/wasmos-policy/examples/policy/document-editor.policy` (Phase-1
+   golden) or `document-editor-v2.policy` (Phase-2 golden). The status bar
+   should show `wasmos-policy` as the language, and the LSP begins
+   publishing diagnostics + accepting completion / hover / go-to-definition
+   requests.
+
+Or install the extension globally by packaging it and installing the
+`.vsix`:
 
 ## Package + install as a .vsix
 
 ```sh
+cd tooling/vscode-wasmos-policy
+npm install
+npm run compile
 npx --yes @vscode/vsce package
 code --install-extension vscode-wasmos-policy-0.2.0.vsix
 ```
 
 Publishing to the VSCode Marketplace is out of scope for the initial
-landing (D-017 Phase-2 explicitly ships the source, not marketplace
-uploads).
+Phase-3 landing (the source ships; marketplace uploads follow).
+
+## Configuration
+
+Three settings under `wasmos-policy.languageServer.*`:
+
+| Setting  | Default                  | Meaning                                                            |
+|----------|--------------------------|--------------------------------------------------------------------|
+| `path`   | `wasmos-policy-lsp`      | Path to the LSP binary. Change if you've installed it elsewhere.   |
+| `args`   | `["--stdio"]`            | Arguments passed to the binary. Only `--stdio` is supported today. |
+| `log`    | `info`                   | Log verbosity — `error` / `warn` / `info` / `debug` / `trace`.     |
+
+The extension passes the `log` value through as the
+`WASMOS_POLICY_LSP_LOG` environment variable, so server-side stderr
+logs go into the "wasmos-policy language server" output channel at
+your chosen level.
+
+## LSP feature set (D-017 Phase-3)
+
+- **Diagnostics.** Parser + compiler errors surface as
+  `Error`-severity diagnostics with the offending line + column
+  highlighted. Warnings fire for unused imports and orphan `deny`
+  rules that can't override anything.
+- **Autocomplete.** Statement-position keyword completion (`allow`,
+  `deny`, `import`), condition-position keyword completion (`and`,
+  `or`, `not`, `if`, `on`, `until`, `while`) plus facet-field
+  completion after a `principal.` / `resource.` / `action.` /
+  `context.` prefix, and predicate-name completion after an imported
+  alias like `roles.`.
+- **Hover.** Hovering over a rule renders the compiled
+  [`wasmos_auth::Authority`](../../crates/wasmos-auth/) record as a
+  fenced JSON block — the same shape the runtime evaluator consumes.
+- **Go-to-definition.** Jumping from a `<alias>.<predicate>`
+  reference resolves to the peer `.policy` file's header when the
+  import resolves to a sibling on disk, or to the `import` line in
+  the current file otherwise.
 
 ## Example fixtures
 
@@ -48,6 +115,8 @@ Phase-2 construct with no path-mangling from the workspace root.
 Verified against both `examples/document-editor-v2.policy` (Phase-2) and
 `crates/wasmos-policy/examples/policy/document-editor.policy` (Phase-1)
 in the Extension Development Host:
+
+**Syntax highlighting** (D-017 editor tooling + Phase-2 delta):
 
 - [x] `.policy` file registered as `wasmos-policy` language mode.
 - [x] `#` comment highlighted as `comment.line.number-sign.wasmos-policy`.
@@ -74,6 +143,27 @@ in the Extension Development Host:
 - [x] Brace / paren / dot / comma get `punctuation.*` scopes.
 - [x] `#`-continuation via `onEnterRules`: pressing Return on a comment line inserts `# ` on the next line.
 - [x] Bracket auto-close: typing `{` inserts `}`; typing `"` inserts `"`.
+
+**LSP client** (new — D-017 Phase-3):
+
+- [x] Opening a `.policy` buffer spawns `wasmos-policy-lsp` per the
+      `wasmos-policy.languageServer.path` setting.
+- [x] Missing `wasmos-policy-lsp` on `PATH` surfaces an
+      `showErrorMessage` prompt with the install command.
+- [x] Editing a malformed rule shows a red-squiggle Error diagnostic
+      with a line-accurate range.
+- [x] Editing an unused `import "..." as x` line shows a yellow
+      Warning diagnostic.
+- [x] Typing `principal.` triggers a completion popup with `id` /
+      `role` / `kind` / `issuer`.
+- [x] Typing `roles.` (after `import "std/roles" as roles`) triggers a
+      completion popup with `is_editor` / `is_admin` / `is_owner`.
+- [x] Hovering over a rule renders the compiled `Authority` record as
+      a JSON code block in the hover panel.
+- [x] Ctrl-clicking (or F12) on `roles.is_editor` navigates to the
+      `import "std/roles" as roles` line in the current file.
+- [x] `wasmos-policy.languageServer.log = "debug"` bumps the server's
+      stderr verbosity in the output channel.
 
 ## Textmate scope coverage (against tree-sitter/queries/highlights.scm)
 
@@ -113,7 +203,8 @@ The unknown-escape case is the one place the textmate grammar catches
 something the tree-sitter grammar treats as a hard parse error (the
 Rust parser refuses `\q` and friends per `src/parser.rs`). The textmate
 grammar prefers a visual warning over a crash — the runtime still
-rejects the file.
+rejects the file. The LSP publishes an Error diagnostic on the same
+offending span.
 
 ## Facet vs. predicate disambiguation
 
@@ -132,10 +223,10 @@ compiled as a predicate reference).
 - Textmate grammars are line-oriented + regex-based; unlike the
   tree-sitter grammar, they can't express operator precedence. The
   highlighting is correct at the token level but doesn't attempt to
-  bracket subexpressions.
-- No LSP diagnostics — that's D-017 Phase-3 (see `docs/decisions.md`).
-  For now, errors show up when the file loads through
-  `wasmos_policy::PolicyProvider::from_source`.
+  bracket subexpressions. LSP diagnostics fill the semantic gap.
+- No code actions, refactorings, format-on-save, or semantic tokens
+  yet — those are Phase-4 (see `docs/decisions.md#d-017` for the
+  deferred-work list).
 
 ## License
 

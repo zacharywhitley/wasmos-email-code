@@ -1,15 +1,17 @@
 {
   "name": "vscode-wasmos-policy",
   "displayName": "Vela wasmos-policy",
-  "description": "Syntax highlighting for the Vela wasmos-policy DSL (D-017 Phase-2 — version, import, richer wildcards, until/while).",
+  "description": "Syntax highlighting + LSP client for the Vela wasmos-policy DSL (D-017 Phase-3 — version, import, richer wildcards, until/while, LSP diagnostics + autocomplete + hover + goto-def).",
   "version": "0.2.0",
   "publisher": "vela",
   "license": "(MIT OR Apache-2.0)",
   "engines": {
     "vscode": "^1.75.0"
   },
+  "main": "./out/extension.js",
   "categories": [
-    "Programming Languages"
+    "Programming Languages",
+    "Linters"
   ],
   "keywords": [
     "wasmos",
@@ -18,7 +20,11 @@
     "policy",
     "authorization",
     "authz",
-    "dsl"
+    "dsl",
+    "lsp"
+  ],
+  "activationEvents": [
+    "onLanguage:wasmos-policy"
   ],
   "repository": {
     "type": "git",
@@ -46,6 +52,52 @@
         "scopeName": "source.wasmos-policy",
         "path": "./syntaxes/wasmos-policy.tmLanguage.json"
       }
-    ]
+    ],
+    "configuration": {
+      "type": "object",
+      "title": "wasmos-policy",
+      "properties": {
+        "wasmos-policy.languageServer.path": {
+          "type": "string",
+          "default": "wasmos-policy-lsp",
+          "description": "Path to the wasmos-policy-lsp binary. Defaults to `wasmos-policy-lsp` on PATH — install with `cargo install --path crates/wasmos-policy-lsp` from the elena-wasm workspace root."
+        },
+        "wasmos-policy.languageServer.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "--stdio"
+          ],
+          "description": "Command-line arguments passed to the language-server binary. The default `--stdio` is the only transport wasmos-policy-lsp supports today."
+        },
+        "wasmos-policy.languageServer.log": {
+          "type": "string",
+          "default": "info",
+          "enum": [
+            "error",
+            "warn",
+            "info",
+            "debug",
+            "trace"
+          ],
+          "description": "Log verbosity for the language server — passed through as the `WASMOS_POLICY_LSP_LOG` environment variable."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.75.0",
+    "typescript": "^5.3.3"
   }
 }
