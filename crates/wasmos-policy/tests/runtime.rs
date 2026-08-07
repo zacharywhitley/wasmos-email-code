@@ -476,11 +476,13 @@ async fn custom_predicate_library_via_with_predicate_library() {
     let mut lib: HashMap<String, wasmos_policy::PredicateFn> = HashMap::new();
     lib.insert(
         "is_finance".to_string(),
-        StdArc::new(|req: &AuthorizationRequest| {
-            req.context
-                .iter()
-                .any(|c| c.key.as_ref() == "principal.department" && c.value.as_ref() == "finance")
-        }),
+        StdArc::new(
+            |req: &AuthorizationRequest, _args: &[wasmos_policy::PredicateValue]| {
+                req.context.iter().any(|c| {
+                    c.key.as_ref() == "principal.department" && c.value.as_ref() == "finance"
+                })
+            },
+        ),
     );
     let p = PolicyProvider::from_compiled(compiled).with_predicate_library("org/departments", lib);
 
@@ -871,4 +873,174 @@ async fn indexed_wildcard_encoded_caveat_reads_idxw() {
         .to_string();
     assert!(ev.contains("(idxw principal claim)"), "was: {ev}");
     assert!(!ev.contains("(idx principal claim \"*\")"), "was: {ev}");
+}
+
+// ------------------------------------------------------------------
+// D-017 Phase-3 — predicate references with arguments
+// ------------------------------------------------------------------
+
+#[tokio::test]
+async fn stdlib_is_owner_of_with_explicit_owner_arg() {
+    // The Phase-3 shape: `roles.is_owner_of(resource.owner)` — the
+    // owner value is passed as an argument instead of read implicitly
+    // from `resource.owner`.
+    let p = make_provider(
+        r#"policy "docs" {
+            import "std/roles" as roles
+            allow document.write(id) if roles.is_owner_of(resource.owner)
+        }"#,
+    );
+    let mut req = AuthorizationRequest::new(principal("alice"), "document.write", "doc-1");
+    req.context = ctx(&[("resource.owner", "alice")]);
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    let mut req2 = AuthorizationRequest::new(principal("alice"), "document.write", "doc-1");
+    req2.context = ctx(&[("resource.owner", "bob")]);
+    assert_eq!(decide(&p, req2).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn stdlib_is_owner_of_accepts_multi_value_wildcard_arg() {
+    // `roles.is_owner_of(principal.claim["*"])` — true iff ANY claim
+    // value on the principal matches their `id`. Demonstrates that
+    // predicate args carry the Phase-3 Multi shape through correctly.
+    let p = make_provider(
+        r#"policy "docs" {
+            import "std/roles" as roles
+            allow document.read(id) if roles.is_owner_of(principal.claim["*"])
+        }"#,
+    );
+    let req = AuthorizationRequest::new(
+        principal_with_claims(
+            "alice",
+            &[
+                ("http://vela/role", "editor"),
+                ("http://vela/self", "alice"),
+            ],
+        ),
+        "document.read",
+        "doc-1",
+    );
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    let req2 = AuthorizationRequest::new(
+        principal_with_claims("alice", &[("http://vela/role", "editor")]),
+        "document.read",
+        "doc-1",
+    );
+    assert_eq!(decide(&p, req2).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn custom_predicate_receives_evaluated_args() {
+    use std::collections::HashMap;
+    use std::sync::Arc as StdArc;
+
+    let compiled = wasmos_policy::compile::compile(
+        r#"policy "docs" {
+            import "org/perm" as perm
+            allow document.read(id) if perm.matches(principal.id, "read", resource.id)
+        }"#,
+    )
+    .expect("compile");
+    let mut lib: HashMap<String, wasmos_policy::PredicateFn> = HashMap::new();
+    lib.insert(
+        "matches".to_string(),
+        StdArc::new(
+            |_req: &AuthorizationRequest, args: &[wasmos_policy::PredicateValue]| {
+                if args.len() != 3 {
+                    return false;
+                }
+                let subject = match &args[0] {
+                    wasmos_policy::PredicateValue::Str(s) => s.as_str(),
+                    _ => return false,
+                };
+                let action = match &args[1] {
+                    wasmos_policy::PredicateValue::Str(s) => s.as_str(),
+                    _ => return false,
+                };
+                let resource = match &args[2] {
+                    wasmos_policy::PredicateValue::Str(s) => s.as_str(),
+                    _ => return false,
+                };
+                // Simple ACL: alice can read doc-1.
+                subject == "alice" && action == "read" && resource == "doc-1"
+            },
+        ),
+    );
+    let p = PolicyProvider::from_compiled(compiled).with_predicate_library("org/perm", lib);
+
+    let req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    let req2 = AuthorizationRequest::new(principal("alice"), "document.read", "doc-2");
+    assert_eq!(decide(&p, req2).await.0, Effect::Deny);
+
+    let req3 = AuthorizationRequest::new(principal("bob"), "document.read", "doc-1");
+    assert_eq!(decide(&p, req3).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn predicate_arg_literal_string_is_passed_through() {
+    use std::collections::HashMap;
+    use std::sync::Arc as StdArc;
+
+    let compiled = wasmos_policy::compile::compile(
+        r#"policy "docs" {
+            import "org/perm" as perm
+            allow document.read(id) if perm.role_is("admin")
+        }"#,
+    )
+    .expect("compile");
+    let mut lib: HashMap<String, wasmos_policy::PredicateFn> = HashMap::new();
+    lib.insert(
+        "role_is".to_string(),
+        StdArc::new(
+            |req: &AuthorizationRequest, args: &[wasmos_policy::PredicateValue]| {
+                let Some(wasmos_policy::PredicateValue::Str(want)) = args.first() else {
+                    return false;
+                };
+                req.context
+                    .iter()
+                    .any(|c| c.key.as_ref() == "principal.role" && c.value.as_ref() == want)
+            },
+        ),
+    );
+    let p = PolicyProvider::from_compiled(compiled).with_predicate_library("org/perm", lib);
+
+    let mut req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req.context = ctx(&[("principal.role", "admin")]);
+    assert_eq!(decide(&p, req).await.0, Effect::Allow);
+
+    let mut req2 = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    req2.context = ctx(&[("principal.role", "editor")]);
+    assert_eq!(decide(&p, req2).await.0, Effect::Deny);
+}
+
+#[tokio::test]
+async fn predicate_with_arg_count_mismatch_fails_closed() {
+    use std::collections::HashMap;
+    use std::sync::Arc as StdArc;
+
+    // The predicate implementation checks `args.len() == 1`; the
+    // policy calls it with two args. Should evaluate to false (fail-
+    // closed) rather than panicking.
+    let compiled = wasmos_policy::compile::compile(
+        r#"policy "docs" {
+            import "org/perm" as perm
+            allow document.read(id) if perm.one_arg("a", "b")
+        }"#,
+    )
+    .expect("compile");
+    let mut lib: HashMap<String, wasmos_policy::PredicateFn> = HashMap::new();
+    lib.insert(
+        "one_arg".to_string(),
+        StdArc::new(
+            |_req: &AuthorizationRequest, args: &[wasmos_policy::PredicateValue]| args.len() == 1,
+        ),
+    );
+    let p = PolicyProvider::from_compiled(compiled).with_predicate_library("org/perm", lib);
+
+    let req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
+    assert_eq!(decide(&p, req).await.0, Effect::Deny);
 }

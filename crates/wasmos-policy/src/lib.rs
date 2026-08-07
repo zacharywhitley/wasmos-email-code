@@ -85,12 +85,17 @@
 //!   existential semantics for the wildcard form (`!= ""` reads as
 //!   "at least one non-empty claim present"). See [`ast::IndexKey`]
 //!   and [`runtime::PredicateValue::Multi`].
+//! - **Predicate references with arguments** — `<alias>.<name>(arg,
+//!   ...)` calls carry args in source order; args are evaluated in
+//!   the caller's scope and the closure receives a slice of
+//!   [`runtime::PredicateValue`]s. The stdlib `roles.is_owner_of(<v>)`
+//!   is the first arg-carrying built-in. Phase-2 zero-arg predicates
+//!   are unaffected — the encoding stays byte-identical.
 //!
 //! # What remains deferred
 //!
 //! - Language Server Protocol shim.
 //! - Version-range matching semantics for the `version` header.
-//! - Predicate references with arguments (`roles.is_owner_of(resource)`).
 
 #![deny(rust_2018_idioms)]
 

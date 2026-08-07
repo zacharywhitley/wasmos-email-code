@@ -210,13 +210,16 @@ fn validate_predicate_refs(
     policy_name: &Arc<str>,
 ) -> Result<(), CompileError> {
     match expr {
-        Expr::Predicate { alias, name } => {
+        Expr::Predicate { alias, name, args } => {
             if !allowed_aliases.contains(alias.as_ref()) {
                 return Err(CompileError::UnknownPredicateAlias {
                     policy: policy_name.as_ref().to_string(),
                     alias: alias.as_ref().to_string(),
                     name: name.as_ref().to_string(),
                 });
+            }
+            for a in args {
+                validate_predicate_refs(a, allowed_aliases, policy_name)?;
             }
         }
         Expr::Compare { lhs, rhs, .. } | Expr::Logical { lhs, rhs, .. } => {
@@ -277,12 +280,21 @@ fn write_expr(out: &mut String, expr: &Expr) {
             out.push_str(field);
             out.push(')');
         }
-        Expr::Predicate { alias, name } => {
+        Expr::Predicate { alias, name, args } => {
             out.push('(');
             out.push_str("pred ");
             out.push_str(alias);
             out.push(' ');
             out.push_str(name);
+            // D-017 Phase-3: predicate args ride the caveat wire in
+            // source order so a downstream FortuneCookie-shape verifier
+            // that receives the authority can re-evaluate them without
+            // the compiler in scope. Zero-arg calls emit no trailing
+            // block, keeping the Phase-2 encoding byte-identical.
+            for arg in args {
+                out.push(' ');
+                write_expr(out, arg);
+            }
             out.push(')');
         }
         Expr::Index { facet, field, key } => {

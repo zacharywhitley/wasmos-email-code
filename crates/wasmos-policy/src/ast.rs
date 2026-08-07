@@ -172,10 +172,21 @@ pub enum Expr {
         key: IndexKey,
     },
     /// A predicate-library reference like `roles.is_editor` (D-017
-    /// Phase-2). `alias` matches an [`Import`] binding; `name` is the
-    /// predicate function within that library. Resolved at eval time
-    /// against the runtime's registered libraries.
-    Predicate { alias: Arc<str>, name: Arc<str> },
+    /// Phase-2, zero-arg) or `roles.is_owner_of(resource.owner)`
+    /// (D-017 Phase-3, arg-carrying). `alias` matches an [`Import`]
+    /// binding; `name` is the predicate function within that library.
+    /// Resolved at eval time against the runtime's registered
+    /// libraries. `args` is empty for zero-arg calls (Phase-2 shape)
+    /// and non-empty for arg-carrying calls (Phase-3 shape); each
+    /// argument is evaluated in the caller's scope at authorization
+    /// time and the resulting [`crate::runtime::PredicateValue`]
+    /// slice is what the closure sees.
+    Predicate {
+        alias: Arc<str>,
+        name: Arc<str>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<Expr>,
+    },
     /// A string / number / boolean literal.
     Literal(Literal),
     /// `<lhs> == <rhs>` or `<lhs> != <rhs>`.

@@ -290,3 +290,77 @@ fn indexed_access_on_context_facet_encodes_facet_name() {
     let ev = c.authorities[0].caveats[0].value.as_ref().to_string();
     assert!(ev.contains("(idx context tag \"priority\")"), "was: {ev}");
 }
+
+// ------------------------------------------------------------------
+// D-017 Phase-3 — predicate references with arguments
+// ------------------------------------------------------------------
+
+#[test]
+fn predicate_with_single_arg_encodes_arg_in_caveat() {
+    let c = compile_ok(
+        r#"policy "p" {
+            import "std/roles" as roles
+            allow document.write(id) if roles.is_owner_of(resource.owner)
+        }"#,
+    );
+    let ev = c.authorities[0].caveats[0].value.as_ref().to_string();
+    assert!(
+        ev.contains("(pred roles is_owner_of (var resource owner))"),
+        "was: {ev}"
+    );
+}
+
+#[test]
+fn predicate_with_multiple_args_encodes_all() {
+    let c = compile_ok(
+        r#"policy "p" {
+            import "org/perm" as perm
+            allow document.read(id) if perm.matches("finance", 42)
+        }"#,
+    );
+    let ev = c.authorities[0].caveats[0].value.as_ref().to_string();
+    assert!(
+        ev.contains("(pred perm matches (str \"finance\") (num 42))"),
+        "was: {ev}"
+    );
+}
+
+#[test]
+fn predicate_with_zero_args_encoded_same_shape_as_phase2() {
+    let c = compile_ok(
+        r#"policy "p" {
+            import "std/roles" as roles
+            allow document.read(id) if roles.is_editor
+        }"#,
+    );
+    let ev = c.authorities[0].caveats[0].value.as_ref().to_string();
+    // No trailing space or arg block for zero-arg — the encoding
+    // stays byte-identical to Phase-2 for existing predicates.
+    assert!(ev.contains("(pred roles is_editor)"), "was: {ev}");
+}
+
+#[test]
+fn predicate_with_zero_args_and_empty_parens_encoded_same_way() {
+    let c = compile_ok(
+        r#"policy "p" {
+            import "std/roles" as roles
+            allow document.read(id) if roles.is_editor()
+        }"#,
+    );
+    let ev = c.authorities[0].caveats[0].value.as_ref().to_string();
+    assert!(ev.contains("(pred roles is_editor)"), "was: {ev}");
+}
+
+#[test]
+fn predicate_alias_validation_still_fires_with_args() {
+    let err = compile(
+        r#"policy "p" {
+            allow document.write(id) if unknown.helper(resource.owner)
+        }"#,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, CompileError::UnknownPredicateAlias { .. }),
+        "was: {err}"
+    );
+}

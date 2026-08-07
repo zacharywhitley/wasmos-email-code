@@ -23,9 +23,12 @@
 //!   claim URIs and to the `context` map under the same dotted key.
 //!   `resource.id` returns `request.resource`. `action.name` returns
 //!   `request.action`. `context.<k>` reads the `context` map under
-//!   `<k>` verbatim. Predicate references (`<alias>.<name>`) resolve
-//!   against the provider's registered predicate libraries; missing
-//!   predicates evaluate to `false` (fail-closed).
+//!   `<k>` verbatim. Predicate references (`<alias>.<name>(arg,
+//!   ...)`) resolve against the provider's registered predicate
+//!   libraries; missing predicates evaluate to `false` (fail-closed).
+//!   D-017 Phase-3: predicate references may carry an argument list;
+//!   args are evaluated in the caller's scope and the closure
+//!   receives a slice of [`PredicateValue`]s.
 //! - **Temporal caveats (D-017 Phase-2).** `until` deactivates a rule
 //!   after a deadline; `while` requires an expression to be truthy for
 //!   the rule to fire. Bind-time semantics for `until <duration>`:
@@ -69,12 +72,29 @@ pub const STD_ROLES_PATH: &str = "std/roles";
 
 /// A predicate function registered on a [`PolicyProvider`] under a
 /// namespace + name pair. Called during rule evaluation when the AST
-/// contains a matching `<alias>.<name>` reference.
+/// contains a matching `<alias>.<name>(<arg>...)` reference.
 ///
-/// Predicates are pure: they must not mutate observable state. The
-/// argument is the current [`AuthorizationRequest`] and a slice of its
-/// context entries (the same the evaluator sees).
-pub type PredicateFn = Arc<dyn Fn(&AuthorizationRequest) -> bool + Send + Sync>;
+/// Predicates are pure: they must not mutate observable state.
+/// Arguments:
+///
+/// - `request` — the current [`AuthorizationRequest`].
+/// - `args` — the evaluated arguments from the policy source, in
+///   source order. Zero-arg predicates (D-017 Phase-2 shape, and
+///   `stdlib_roles::is_editor` etc.) see an empty slice; arg-carrying
+///   Phase-3 shapes see one [`PredicateValue`] per argument in the
+///   source's parenthesized list.
+///
+/// # Signature evolution note (D-017 Phase-3)
+///
+/// Phase-2 shipped this alias as `Fn(&AuthorizationRequest) -> bool`.
+/// Phase-3 adds the `args` slice; existing zero-arg predicates need
+/// only add `_args: &[PredicateValue]` to their closures. Because
+/// predicate references are validated at compile time
+/// (`CompileError::UnknownPredicateAlias`), an arg-count mismatch is a
+/// runtime detail — the predicate closure inspects `args.len()` and
+/// returns `false` (fail-closed) if the shape doesn't match what it
+/// expects.
+pub type PredicateFn = Arc<dyn Fn(&AuthorizationRequest, &[PredicateValue]) -> bool + Send + Sync>;
 
 /// Clock seam for temporal caveats — a closure that returns "now".
 /// Tests inject a mocked clock via [`PolicyProvider::with_clock`] to
@@ -376,7 +396,9 @@ impl PolicyProvider {
                 // "any value present" existential.
                 Value::Multi(vs) => vs.iter().any(|v| !v.is_empty()),
             },
-            Expr::Predicate { alias, name } => self.eval_predicate(alias, name, request),
+            Expr::Predicate { alias, name, args } => {
+                self.eval_predicate(alias, name, args, request)
+            }
         }
     }
 
@@ -387,8 +409,8 @@ impl PolicyProvider {
             Expr::Literal(Literal::Bool(b)) => Value::Bool(*b),
             Expr::Var { facet, field } => lookup(request, *facet, field),
             Expr::Index { facet, field, key } => lookup_indexed(request, *facet, field, key),
-            Expr::Predicate { alias, name } => {
-                Value::Bool(self.eval_predicate(alias, name, request))
+            Expr::Predicate { alias, name, args } => {
+                Value::Bool(self.eval_predicate(alias, name, args, request))
             }
             // Nested boolean expressions in a value slot become bools.
             Expr::Logical { .. } | Expr::Not { .. } | Expr::Compare { .. } => {
@@ -407,13 +429,26 @@ impl PolicyProvider {
     /// already validated that the alias is declared, so a runtime miss
     /// only fires when a policy references a library that hasn't been
     /// registered on the provider yet.
-    fn eval_predicate(&self, alias: &str, name: &str, request: &AuthorizationRequest) -> bool {
+    ///
+    /// D-017 Phase-3: `args` carries the source-form argument
+    /// expressions; each is evaluated against the request before the
+    /// predicate closure sees it.
+    fn eval_predicate(
+        &self,
+        alias: &str,
+        name: &str,
+        args: &[Expr],
+        request: &AuthorizationRequest,
+    ) -> bool {
+        // Evaluate args once, in source order, into PredicateValues.
+        let evaluated: Vec<PredicateValue> =
+            args.iter().map(|a| self.eval_value(a, request)).collect();
         // Try import table first.
         for imp in &self.inner.policy.imports {
             if imp.alias.as_ref() == alias {
                 if let Some(lib) = self.predicates.get(imp.path.as_ref()) {
                     if let Some(func) = lib.get(name) {
-                        return func(request);
+                        return func(request, &evaluated);
                     }
                 }
                 return false;
@@ -425,7 +460,7 @@ impl PolicyProvider {
         if alias == "roles" {
             if let Some(lib) = self.predicates.get(STD_ROLES_PATH) {
                 if let Some(func) = lib.get(name) {
-                    return func(request);
+                    return func(request, &evaluated);
                 }
             }
         }
@@ -506,24 +541,48 @@ pub fn stdlib_roles() -> HashMap<String, PredicateFn> {
     let mut m: HashMap<String, PredicateFn> = HashMap::new();
     m.insert(
         "is_editor".to_string(),
-        Arc::new(|req: &AuthorizationRequest| principal_role(req) == "editor"),
+        Arc::new(|req: &AuthorizationRequest, _args: &[PredicateValue]| {
+            principal_role(req) == "editor"
+        }),
     );
     m.insert(
         "is_admin".to_string(),
-        Arc::new(|req: &AuthorizationRequest| principal_role(req) == "admin"),
+        Arc::new(|req: &AuthorizationRequest, _args: &[PredicateValue]| {
+            principal_role(req) == "admin"
+        }),
     );
-    // `roles.is_owner` — checks `resource.owner == principal.id`. The
-    // spec spelling was `is_owner_of(resource)`; Phase-2 predicates are
-    // zero-arg so the argument is elided and the semantics are
-    // implicit-`resource`. Phase-3 will add an arg surface.
+    // `roles.is_owner` — the zero-arg convenience shape that reads
+    // `resource.owner` implicitly (Phase-2). Kept for backward compat
+    // with existing policies; the arg-carrying sibling below is the
+    // D-017 Phase-3 replacement authors should reach for.
     m.insert(
         "is_owner".to_string(),
-        Arc::new(|req: &AuthorizationRequest| {
+        Arc::new(|req: &AuthorizationRequest, _args: &[PredicateValue]| {
             let owner = match lookup(req, Facet::Resource, "owner") {
                 Value::Str(s) => s,
                 _ => return false,
             };
             owner == req.principal.id.as_ref()
+        }),
+    );
+    // `roles.is_owner_of(<owner-value>)` — D-017 Phase-3. Takes exactly
+    // one argument; compares it against `req.principal.id`. Callers
+    // pass `resource.owner` at authorship time
+    // (`roles.is_owner_of(resource.owner)`) so the predicate isn't
+    // locked into reading a specific facet slot — a future
+    // multi-owner shape (e.g. `resource.owners` list, indexed
+    // wildcard) plugs in without needing a new predicate name.
+    m.insert(
+        "is_owner_of".to_string(),
+        Arc::new(|req: &AuthorizationRequest, args: &[PredicateValue]| {
+            let Some(arg) = args.first() else {
+                return false; // arg-count mismatch → fail-closed
+            };
+            match arg {
+                PredicateValue::Str(s) => s.as_str() == req.principal.id.as_ref(),
+                PredicateValue::Multi(vs) => vs.iter().any(|v| v == req.principal.id.as_ref()),
+                _ => false,
+            }
         }),
     );
     m

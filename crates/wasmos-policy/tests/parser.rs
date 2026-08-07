@@ -476,9 +476,10 @@ fn parses_predicate_reference_in_condition() {
     );
     let cond = p.rules[0].condition.as_ref().unwrap();
     match cond {
-        Expr::Predicate { alias, name } => {
+        Expr::Predicate { alias, name, args } => {
             assert_eq!(alias.as_ref(), "roles");
             assert_eq!(name.as_ref(), "is_editor");
+            assert!(args.is_empty(), "Phase-2 zero-arg predicate");
         }
         other => panic!("expected Predicate, got {other:?}"),
     }
@@ -726,6 +727,106 @@ fn errors_on_non_string_bracket_key() {
     // Bracket key must be a string literal — the parser should say so.
     assert!(
         e.message.to_lowercase().contains("string") || e.message.contains("["),
+        "was: {}",
+        e.message
+    );
+}
+
+// ------------------------------------------------------------------
+// D-017 Phase-3 — predicate references with arguments
+// ------------------------------------------------------------------
+
+#[test]
+fn parses_predicate_with_single_arg() {
+    let p = expect_ok(
+        r#"policy "p" {
+            import "std/roles" as roles
+            allow document.write(id) if roles.is_owner_of(resource.owner)
+        }"#,
+    );
+    let cond = p.rules[0].condition.as_ref().unwrap();
+    match cond {
+        Expr::Predicate { alias, name, args } => {
+            assert_eq!(alias.as_ref(), "roles");
+            assert_eq!(name.as_ref(), "is_owner_of");
+            assert_eq!(args.len(), 1);
+            match &args[0] {
+                Expr::Var { facet, field } => {
+                    assert_eq!(*facet, Facet::Resource);
+                    assert_eq!(field.as_ref(), "owner");
+                }
+                other => panic!("expected Var arg, got {other:?}"),
+            }
+        }
+        other => panic!("expected Predicate, got {other:?}"),
+    }
+}
+
+#[test]
+fn parses_predicate_with_multiple_args() {
+    let p = expect_ok(
+        r#"policy "p" {
+            import "org/perm" as perm
+            allow document.read(id) if perm.has_permission(principal.id, "read", resource.id)
+        }"#,
+    );
+    let cond = p.rules[0].condition.as_ref().unwrap();
+    match cond {
+        Expr::Predicate { args, .. } => assert_eq!(args.len(), 3),
+        other => panic!("expected Predicate, got {other:?}"),
+    }
+}
+
+#[test]
+fn parses_predicate_with_zero_args_empty_parens() {
+    let p = expect_ok(
+        r#"policy "p" {
+            import "std/roles" as roles
+            allow document.read(id) if roles.is_editor()
+        }"#,
+    );
+    let cond = p.rules[0].condition.as_ref().unwrap();
+    match cond {
+        Expr::Predicate { alias, name, args } => {
+            assert_eq!(alias.as_ref(), "roles");
+            assert_eq!(name.as_ref(), "is_editor");
+            assert!(args.is_empty());
+        }
+        other => panic!("expected Predicate, got {other:?}"),
+    }
+}
+
+#[test]
+fn parses_predicate_args_that_are_literals() {
+    let p = expect_ok(
+        r#"policy "p" {
+            import "org/perm" as perm
+            allow document.read(id) if perm.matches("finance", 42, true)
+        }"#,
+    );
+    let cond = p.rules[0].condition.as_ref().unwrap();
+    match cond {
+        Expr::Predicate { args, .. } => {
+            assert_eq!(args.len(), 3);
+            assert!(matches!(&args[0], Expr::Literal(Literal::Str(s)) if s.as_ref() == "finance"));
+            assert!(matches!(&args[1], Expr::Literal(Literal::Num(_))));
+            assert!(matches!(&args[2], Expr::Literal(Literal::Bool(true))));
+        }
+        other => panic!("expected Predicate, got {other:?}"),
+    }
+}
+
+#[test]
+fn errors_on_predicate_with_missing_close_paren() {
+    let e = parse(
+        r#"policy "p" {
+            import "org/perm" as perm
+            allow document.read(id) if perm.matches("finance", "read"
+        }"#,
+    )
+    .unwrap_err();
+    assert!(
+        e.message.contains("`)`") || e.message.contains("`,`"),
         "was: {}",
         e.message
     );

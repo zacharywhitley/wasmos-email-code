@@ -962,10 +962,23 @@ impl<'a> Parser<'a> {
                             Ok(Expr::Var { facet, field: tail })
                         }
                     }
-                    _ => Ok(Expr::Predicate {
-                        alias: leading,
-                        name: tail,
-                    }),
+                    _ => {
+                        // D-017 Phase-3: optional argument list on a
+                        // predicate reference. `<alias>.<name>(arg,
+                        // ...)` — args are ordinary expressions
+                        // evaluated in the caller's scope.
+                        let args = if matches!(self.peek(), Some(Token::LParen)) {
+                            self.advance();
+                            self.parse_predicate_args()?
+                        } else {
+                            Vec::new()
+                        };
+                        Ok(Expr::Predicate {
+                            alias: leading,
+                            name: tail,
+                            args,
+                        })
+                    }
                 }
             }
             other => Err(ParseError::new(
@@ -973,6 +986,46 @@ impl<'a> Parser<'a> {
                 format!("expected expression, found {}", other.describe()),
             )),
         }
+    }
+
+    /// Parse the argument list of a predicate reference — after the
+    /// opening `(` has already been consumed. Returns the args in
+    /// source order; consumes the closing `)`. Zero-arg empty-parens
+    /// (`<pred>()`) yield an empty vec. D-017 Phase-3.
+    fn parse_predicate_args(&mut self) -> Result<Vec<Expr>, ParseError> {
+        let mut args = Vec::new();
+        if matches!(self.peek(), Some(Token::RParen)) {
+            self.advance();
+            return Ok(args);
+        }
+        loop {
+            args.push(self.parse_expr()?);
+            match self.peek() {
+                Some(Token::Comma) => {
+                    self.advance();
+                }
+                Some(Token::RParen) => {
+                    self.advance();
+                    break;
+                }
+                Some(other) => {
+                    return Err(ParseError::new(
+                        self.peek_position(),
+                        format!(
+                            "expected `,` or `)` in predicate argument list, found {}",
+                            other.describe()
+                        ),
+                    ));
+                }
+                None => {
+                    return Err(ParseError::new(
+                        self.peek_position(),
+                        "expected `,` or `)` in predicate argument list but reached end of file",
+                    ));
+                }
+            }
+        }
+        Ok(args)
     }
 }
 
