@@ -191,6 +191,32 @@ from ADR-0006's numeric-only phases.
       randoms + signatures from a swtpm-backed CRB device via
       the standard `crypto.*` capabilities. No `tpm.*` capabilities
       are added.
+    - **F5-parity closure (Task-#21 sibling).** The
+      `wasmos-platform-nanos` probe already emits
+      `Vec<wasmos_capability::Provider>` rows; on the daemon side
+      Task #21 (`fed27d5`) added
+      `wasmos_runtime::bootstrap::System::register_providers` so
+      those rows land in a runtime-owned
+      `Arc<Mutex<ProviderRegistry>>` and become queryable via
+      `SELECT * FROM "wasmos.providers.discovered"`. wasmos-node
+      does not compose a `bootstrap::System` (its pipeline is
+      delivery-layer only, and pulling `wasmos-runtime` in would
+      balloon the ELF into daemon territory — wasmtime, DuckDB,
+      SQLite, reqwest, tokio-full, secure-log, chronos,
+      component-manager, scheduler, capability-authority). The
+      Nanos closure lives in `crates/wasmos-node/src/providers.rs`:
+      a local `Arc<Mutex<wasmos_capability::ProviderRegistry>>`
+      (pattern mirror of the daemon field, harmless in the single-
+      threaded boot but self-documenting) holds the discovered rows
+      and `render_json` emits them under a top-level `providers`
+      field — the console-side equivalent of the daemon's SQL
+      projection. Gated on `nanos-tpm` and `tpm.present == true`;
+      omitted on the no-TPM / feature-off paths. `wasmos-capability`
+      is `no_std + alloc` with zero external deps and was already
+      transitively pulled in via `wasmos-platform-nanos`, so making
+      the wasmos-node -> wasmos-capability arrow direct compiles
+      nothing new. `tests/nanos-boot-integration` asserts both the
+      populated-rows and field-absent shapes end-to-end.
 
 - **Phase N4 — Attestation-graph-root ↔ manifest signature binding.**
     - New `crates/wasmos-attestation-graph/` composes:

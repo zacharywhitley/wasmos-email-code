@@ -21,6 +21,14 @@
 //!   Nanos-CRB TPM and folds the result into the JSON boot summary.
 //!   Gated behind the `nanos-tpm` feature; the JSON summary omits the
 //!   `tpm` field when the feature is off.
+//! - [`providers`]: Task #21 sibling — registers the platform-crate
+//!   discovery output ([`tpm::probe_tpm_rows_and_summary`]'s rows)
+//!   into a local `Arc<Mutex<wasmos_capability::ProviderRegistry>>`
+//!   and renders it as the boot summary's `providers` field
+//!   (SQL-projection parity with the daemon's
+//!   `wasmos.providers.discovered`). Gated behind `nanos-tpm` since
+//!   the TPM probe is the only current row source; when off, the
+//!   `providers` field is omitted from the boot JSON.
 //!
 //! The bin (`src/main.rs`) is a thin wrapper: read env, call
 //! `run::boot_node`, print JSON, translate errors into exit codes
@@ -35,5 +43,7 @@
 
 pub mod config;
 pub mod platform;
+#[cfg(feature = "nanos-tpm")]
+pub mod providers;
 pub mod run;
 pub mod tpm;

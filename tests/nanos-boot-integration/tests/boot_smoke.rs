@@ -116,6 +116,19 @@ fn boot_smoke_survives_missing_tpm() -> Result<()> {
         Some("absent"),
         "expected tpm.health == \"absent\" when no CRB device attached; summary was {summary}"
     );
+    // Task-#21 sibling closure — the `providers` field is gated on
+    // `tpm.present == true`. With no CRB device the probe emits zero
+    // rows, so wasmos-node's `render_json` omits the field entirely
+    // rather than emitting an empty `{registered_count:0, rows:[]}`
+    // block (would be operator noise). The `wasmos-node`
+    // `render_json_omits_providers_field_when_probe_finds_no_rows`
+    // unit test pins the same shape at the render layer; this is the
+    // end-to-end mirror.
+    assert!(
+        summary.get("providers").is_none(),
+        "expected `providers` field to be absent when no CRB device attached \
+         (mirrors tpm.present=false gating); summary was {summary}"
+    );
 
     let serial = ctx.serial_log_text();
     // With no CRB device the kernel's rprintf lines must NOT fire —
@@ -736,6 +749,62 @@ fn assert_boot_summary_tpm_present(summary: &serde_json::Value) -> Result<()> {
             "tpm.manufacturer was {manuf:?} — expected a real vendor tag \
              (regression against commit 62d9721); summary was {summary}"
         );
+    }
+
+    // Providers subtree — Task-#21 sibling closure. On the swtpm-backed
+    // path the TPM probe emits 5 provider rows (attestation / sign /
+    // random / seal / unseal) and wasmos-node's `providers` module
+    // registers them into a local `ProviderRegistry`, then renders the
+    // subtree as the console-side equivalent of the daemon's
+    // `SELECT * FROM "wasmos.providers.discovered"`. Both counters
+    // (`registered_count` and `rows.len()`) must equal `tpm.provider_count`
+    // above — they trace back to the same probe emission.
+    expect_num(&["providers", "registered_count"], 5)?;
+    let rows = summary
+        .pointer("/providers/rows")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| {
+            anyhow!(
+                "boot summary missing providers.rows array (Task-#21 F5 parity); \
+                 summary was {summary}"
+            )
+        })?;
+    if rows.len() != 5 {
+        bail!(
+            "providers.rows had {} entries — expected 5 (one per TPM \
+             capability); summary was {summary}",
+            rows.len()
+        );
+    }
+    for (idx, row) in rows.iter().enumerate() {
+        let provider_id = row
+            .pointer("/provider_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                anyhow!(
+                    "providers.rows[{idx}] missing provider_id; summary was {summary}"
+                )
+            })?;
+        if provider_id != "citadel-tpm2-nanos-crb" {
+            bail!(
+                "providers.rows[{idx}].provider_id was {provider_id:?} — \
+                 expected \"citadel-tpm2-nanos-crb\"; summary was {summary}"
+            );
+        }
+        let capability = row
+            .pointer("/capability")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                anyhow!(
+                    "providers.rows[{idx}] missing capability; summary was {summary}"
+                )
+            })?;
+        if !capability.starts_with("crypto.") {
+            bail!(
+                "providers.rows[{idx}].capability was {capability:?} — expected \
+                 a `crypto.*` capability id; summary was {summary}"
+            );
+        }
     }
     Ok(())
 }

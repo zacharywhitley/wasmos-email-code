@@ -36,6 +36,20 @@ wasmos-machine = { path = "../wasmos-machine" }
 # non-Nanos build path stays dep-light. When enabled, the boot JSON
 # summary gains a `tpm` field populated from `NanosSecurityProbe::probe`.
 wasmos-platform-nanos = { path = "../wasmos-platform-nanos", optional = true }
+# Task #21 sibling — the Nanos-side platform-crate discovery output
+# (wasmos-platform-nanos's TPM rows) gets registered into a runtime-
+# queryable form. `wasmos-capability` is `no_std + alloc` with ZERO
+# external deps and is already in the transitive graph via
+# `wasmos-platform-nanos` under the `nanos-tpm` feature, so making
+# the dep direct compiles nothing new — it just documents the
+# wasmos-node -> wasmos-capability arrow and lets `crate::providers`
+# build an `Arc<Mutex<ProviderRegistry>>` (pattern mirror of
+# `wasmos-daemon`'s F5 register_providers site added in Task #21).
+# Optional so the scaffold `cargo check` path (feature-off) stays
+# `wasmos-capability`-free — the `providers` module is compiled only
+# when `nanos-tpm` is on, and its consumers (probe_tpm_rows_and_summary
+# + the JSON `providers` field) are all feature-gated.
+wasmos-capability = { path = "../wasmos-capability", optional = true }
 serde_json = "1"
 hex = "0.4"
 thiserror = "2"
@@ -65,7 +79,14 @@ wasmtime-engine = ["wasmos-runtime-provider/wasmtime"]
 # Off in the scaffold `cargo check` path so `wasmos-platform-nanos`
 # does not get pulled unnecessarily; on for every `just build-node`
 # release build so operators watching the console see the row.
-nanos-tpm = ["dep:wasmos-platform-nanos", "wasmos-platform-nanos/nanos-syscall"]
+nanos-tpm = [
+    "dep:wasmos-platform-nanos",
+    "wasmos-platform-nanos/nanos-syscall",
+    # Task #21 sibling — the discovered TPM rows land in a local
+    # `ProviderRegistry` and get rendered as the `providers` field on
+    # the JSON boot summary. See `crate::providers` for the shape.
+    "dep:wasmos-capability",
+]
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

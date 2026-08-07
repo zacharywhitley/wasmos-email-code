@@ -7,7 +7,19 @@ use wasmos_delivery_boot::{run_boot, BootSummary, HttpManifestFetcher, ManifestF
 
 use crate::config::NodeConfig;
 use crate::platform::{self, INTENDED_RUNTIME, INTENDED_RUNTIME_VERSION};
-use crate::tpm::{probe_tpm, summary_to_json};
+#[cfg(feature = "nanos-tpm")]
+use crate::providers::{build_provider_registry, registry_to_json};
+#[cfg(feature = "nanos-tpm")]
+use crate::tpm::probe_tpm_rows_and_summary;
+// `probe_tpm` is the summary-only entry point kept for backwards-compat
+// callers that don't need the raw rows. Under the `nanos-tpm` feature
+// `render_json` uses the combined `probe_tpm_rows_and_summary` above
+// (single probe → both halves), so `probe_tpm` is only reached on the
+// feature-off path (where it unconditionally returns `None`, mirroring
+// the pre-Task-#21 shape).
+#[cfg(not(feature = "nanos-tpm"))]
+use crate::tpm::probe_tpm;
+use crate::tpm::summary_to_json;
 
 /// Drive the delivery-layer pipeline against `config` using `fetcher`.
 ///
@@ -50,10 +62,23 @@ pub fn boot_from_env() -> Result<String, String> {
 /// without shelling into the guest.
 ///
 /// When the `nanos-tpm` feature is enabled a `tpm` field is included,
-/// populated by [`probe_tpm`] — see [`crate::tpm::TpmSummary`] for the
-/// shape. When the feature is off the field is omitted entirely so a
-/// scaffold `cargo check` build produces the same JSON shape it always
-/// has.
+/// populated by [`probe_tpm_rows_and_summary`] — see
+/// [`crate::tpm::TpmSummary`] for the shape. Additionally, when the
+/// probe emits at least one provider row (i.e. `tpm.present == true`),
+/// a `providers` field lands beside `tpm` carrying the console-side
+/// equivalent of `SELECT provider_id, capability FROM
+/// "wasmos.providers.discovered"` — see [`crate::providers`] for the
+/// shape and Task #21's `wasmos-daemon` sibling for the runtime-side
+/// SQL-projection pattern this mirrors. When the feature is off, both
+/// fields are omitted entirely so a scaffold `cargo check` build
+/// produces the same JSON shape it always has.
+///
+/// The `providers` field is gated on `tpm.present == true` (not just
+/// on the feature) — an "absent" probe returns zero rows, and emitting
+/// an empty `providers: {registered_count:0, rows:[]}` block would be
+/// noise for the operator, so the field is dropped in that case.
+/// `tests/nanos-boot-integration/tests/boot_smoke.rs`'s no-TPM path
+/// asserts this absence explicitly.
 ///
 /// # Panics
 ///
@@ -75,10 +100,38 @@ pub fn render_json(summary: &BootSummary) -> String {
             "version": INTENDED_RUNTIME_VERSION,
         },
     });
-    if let Some(tpm) = probe_tpm() {
-        // The `tpm` key lands only when the `nanos-tpm` feature is on.
+    // Feature-on path — single probe hands back BOTH the raw rows AND
+    // the condensed summary. The rows feed the local `ProviderRegistry`
+    // (mirror of the daemon's F5 register_providers site added in
+    // Task #21) that backs the `providers` JSON field; the summary
+    // feeds the `tpm` field. Probing once (vs a `probe_tpm` +
+    // `probe_tpm_rows_and_summary` pair) matters on real Nanos hosts
+    // where each probe hits the CRB syscall wrappers.
+    #[cfg(feature = "nanos-tpm")]
+    if let Some((rows, tpm)) = probe_tpm_rows_and_summary() {
         // Unwrap on as_object_mut is safe — the `json!({..})` literal
         // above is always a JSON object.
+        let object = value
+            .as_object_mut()
+            .expect("render_json root is a JSON object");
+        object.insert("tpm".to_string(), summary_to_json(&tpm));
+        if !rows.is_empty() {
+            // Rows-present branch — build the local registry and emit
+            // the `providers` field. `rows.is_empty()` mirrors
+            // `tpm.present == false`, so the two gates land in lockstep
+            // and the no-TPM boot path stays free of an empty
+            // `providers` block. See the `providers` module docstring
+            // for the F5-parity rationale.
+            let registry = build_provider_registry(rows);
+            object.insert("providers".to_string(), registry_to_json(&registry));
+        }
+    }
+    // Feature-off path — probe_tpm() (kept for backwards-compat callers
+    // that only want the summary half) returns `None`, so neither field
+    // lands. The scaffold `cargo check` build sees the same top-level
+    // JSON shape as before this task.
+    #[cfg(not(feature = "nanos-tpm"))]
+    if let Some(tpm) = probe_tpm() {
         value
             .as_object_mut()
             .expect("render_json root is a JSON object")
@@ -269,5 +322,55 @@ mod tests {
         assert!(tpm["provider_id"].is_null());
         assert!(tpm["interface"].is_null());
         assert!(tpm["manufacturer"].is_null());
+    }
+
+    #[test]
+    #[cfg(not(feature = "nanos-tpm"))]
+    fn render_json_omits_providers_field_when_feature_off() {
+        // Task #21 sibling — the `providers` field lands in lockstep
+        // with `tpm`. Feature-off means neither field is emitted. The
+        // scaffold `cargo check` build path relies on this to keep
+        // the top-level JSON shape byte-identical to the pre-Task-#21
+        // pre-Phase-N3 shape.
+        let summary = BootSummary {
+            manifest_name: None,
+            verified_kid: None,
+            snapshot: "miss",
+            digest_count: 0,
+            total_bytes: 0,
+        };
+        let parsed: serde_json::Value =
+            serde_json::from_str(&render_json(&summary)).unwrap();
+        assert!(parsed.get("providers").is_none());
+    }
+
+    #[test]
+    #[cfg(feature = "nanos-tpm")]
+    fn render_json_omits_providers_field_when_probe_finds_no_rows() {
+        // Feature-on but non-Nanos host (every dev / CI runner today) —
+        // the probe returns an "absent" `TpmSummary` alongside an
+        // empty `Vec<Provider>`. The `providers` field must NOT land
+        // in that case; emitting an empty `providers:
+        // {registered_count:0, rows:[]}` would be operator noise, and
+        // the `tests/nanos-boot-integration` no-TPM path asserts
+        // absence explicitly. The `tpm` field with
+        // `present: false` still lands as the "probe ran + found
+        // nothing" signal.
+        let summary = BootSummary {
+            manifest_name: None,
+            verified_kid: None,
+            snapshot: "miss",
+            digest_count: 0,
+            total_bytes: 0,
+        };
+        let parsed: serde_json::Value =
+            serde_json::from_str(&render_json(&summary)).unwrap();
+        assert_eq!(parsed["tpm"]["present"], false);
+        assert!(
+            parsed.get("providers").is_none(),
+            "providers field must be gated on tpm.present == true; \
+             empty registry means no field (mirrors the no-TPM \
+             boot-integration assertion)"
+        );
     }
 }

@@ -14,18 +14,24 @@
 //! [`probe_tpm_rows_and_summary`], that returns BOTH the rendered
 //! summary AND the raw `Vec<wasmos_capability::Provider>` rows the
 //! probe emitted. The rows are the shape
-//! [`wasmos_runtime::bootstrap::System::register_providers`] expects,
-//! so a future orchestrator holding a `System` handle alongside this
-//! node's delivery-layer pipeline can register the discovered TPM
-//! rows into the runtime's shared
-//! `wasmos_capability::ProviderRegistry` and make them queryable via
-//! `SELECT * FROM "wasmos.providers.discovered"`. Today `wasmos-node`
-//! itself does not construct a `wasmos_runtime::bootstrap::System`
-//! (its boot pipeline is delivery-layer only — see
-//! [`crate::run::boot_node`]), so [`probe_tpm`] remains the entry
-//! point [`crate::run::render_json`] uses; the rows-side of
-//! [`probe_tpm_rows_and_summary`] is left in place as the seam a
-//! future runtime-composing wasmos-node consumer would call.
+//! [`wasmos_runtime::bootstrap::System::register_providers`] expects
+//! on the daemon side, and — as of the Task-#21-sibling closure — the
+//! same rows on the Nanos side land in a local
+//! `Arc<Mutex<wasmos_capability::ProviderRegistry>>` (see
+//! [`crate::providers`]) which `render_json` then serializes into the
+//! boot summary's `providers` field. That gives an operator watching
+//! the Nanos serial console the same "what did discovery find?"
+//! answer the daemon exposes via
+//! `SELECT * FROM "wasmos.providers.discovered"` — same information,
+//! different transport (JSON-on-serial-console vs SQL projection),
+//! because wasmos-node's boot pipeline is delivery-layer only (see
+//! [`crate::run::boot_node`]) and does not compose a
+//! `wasmos_runtime::bootstrap::System`.
+//!
+//! `render_json` calls [`probe_tpm_rows_and_summary`] directly (single
+//! probe → both `tpm` field + optional `providers` field); [`probe_tpm`]
+//! is kept as a summary-only entry point for backwards-compat callers
+//! that don't need the row-side.
 //!
 //! ## Feature gating
 //!
@@ -185,13 +191,18 @@ pub fn probe_tpm() -> Option<TpmSummary> {
 /// wasmos-node itself does NOT construct a
 /// [`wasmos_runtime::bootstrap::System`] (its boot pipeline is
 /// delivery-layer only — see [`crate::run::boot_node`]), so the
-/// rows returned here are dropped by [`crate::run::render_json`]
-/// after [`probe_tpm`] extracts the summary half. A future
-/// runtime-composing consumer that boots both `wasmos-node` AND a
+/// runtime-owned `Arc<Mutex<ProviderRegistry>>` daemon-side path
+/// is not available here. As of the Task-#21 sibling closure the
+/// rows returned by this helper are registered into a LOCAL
+/// `Arc<Mutex<wasmos_capability::ProviderRegistry>>` inside
+/// [`crate::run::render_json`] (see [`crate::providers`]) and
+/// serialized into the boot summary's `providers` field — that
+/// JSON subtree is the Nanos-side equivalent of the daemon's
+/// `SELECT * FROM "wasmos.providers.discovered"`, appropriate to a
+/// serial-console UX. A future consumer that DOES compose a
 /// `wasmos_runtime::bootstrap::System` in the same process should
-/// call this helper directly and forward the rows to
-/// `system.register_providers(rows)` so they become queryable via
-/// `SELECT * FROM "wasmos.providers.discovered"`.
+/// forward the rows to `system.register_providers(rows)` instead of
+/// (or in addition to) the local registry.
 ///
 /// [`NanosSecurityProbe::probe`]: wasmos_platform_nanos::NanosSecurityProbe::probe
 #[cfg(feature = "nanos-tpm")]
