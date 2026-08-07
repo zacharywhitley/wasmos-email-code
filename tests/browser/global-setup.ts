@@ -37,7 +37,7 @@ const PORT_RANGE_END = 5199;
 // may already be alive from a developer's iteration loop, and
 // playwright's reuseExistingServer flag detects it. Keep in sync
 // with the auth-* SPECS entries in playwright.config.ts.
-const AUTH_PORTS = [5301, 5302, 5303];
+const AUTH_PORTS = [5301, 5302, 5303, 5304];
 
 function pidsOnPort(port: number): number[] {
     try {

@@ -185,6 +185,19 @@ const SPECS: Record<string, WebServerEntry[]> = {
         ),
         server("auth-oidc", 5303),
     ],
+    // auth-enterprise-sso showcase (PR 7 follow-up). Vite frontend on
+    // 5304 proxies /identity/* + /demo/* to the axum backend on 8093.
+    // The auth-enterprise-sso-server binary co-hosts a tiny in-process
+    // SAML IdP on port 8193 in the same tokio process — when the SP is
+    // up the IdP is up too, so Playwright only waits on 8093.
+    "auth-enterprise-sso": [
+        backend(
+            "identity-enterprise-sso",
+            "auth-enterprise-sso-server",
+            "http://127.0.0.1:8093/demo/whoami",
+        ),
+        server("auth-enterprise-sso", 5304),
+    ],
 };
 
 // Comma-separated list of spec basenames (matches keys in SPECS).
