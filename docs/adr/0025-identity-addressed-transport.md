@@ -1,0 +1,296 @@
+# ADR 0025 — Identity-addressed transport with iroh as first non-HTTP provider
+
+- **Status:** Proposed
+- **Date:** 2026-08-07
+- **Supersedes:** —
+- **Superseded by:** —
+- **Related docs (this repo):**
+  `docs/adr/0004-portable-adapter-owns-capability-semantics.md` (Layer-1 uniform `wasmos:host/*` — the discipline this ADR extends with a new primitive),
+  `docs/adr/0012-capability-naming-grammar.md` (cap-string grammar that gives us the "identity" half of identity-addressed transport),
+  `docs/adr/0021-cm-linker-sharing.md` (the wiring path any new Layer-1 cap must ride through; this ADR is gated on it),
+  `docs/adr/0018-wasmos-host-invocation-context.md` (per-invocation identity + grants the transport will authenticate against),
+  `wit/deps/wasmos-host/http.wit` + `wit/deps/wasmos-host/websocket.wit` + `wit/deps/wasmos-host/kv.wit` (the sibling Layer-1 interfaces this one joins),
+  `crates/wasmos-chronos-openraft-store/Cargo.toml` (the isolated-workspace pattern the new transport crate must copy)
+- **Related memory:** `wasmos-portability-pillar`
+
+## Context
+
+Every network primitive `wasmos:host/*` exposes today
+(`http`, `websocket`, `kv`) is **location-addressed**: the guest hands
+the host a URL, a socket address, or a bucket path, and the host
+dials that specific endpoint. Two initiatives on the roadmap break
+that model:
+
+- **Continuity migration.** A running actor moves from node A to node
+  B; the client's outstanding handle points at A's IP. Every
+  location-addressed transport must invalidate + redial. There is no
+  primitive that lets the client say "wherever this actor lives now."
+- **The browser lane.** Browser-hosted wasmos instances have no
+  stable IP, no inbound port, no NAT traversal. HTTP and WebSocket
+  work only as client-initiated flows against a public endpoint. A
+  browser cannot be `connect()`ed to today.
+
+The cap-string grammar (ADR-0012) already gives us the vocabulary for
+the identity side — `wasmos:actor/customer-123/cart` is a
+well-formed cap-string, but nothing at the transport layer knows what
+to do with it. Every existing host cap ends up decoding cap-strings
+back to an origin-shaped tuple.
+
+The obvious general shape is a **transport-agnostic host cap** that
+takes an identity, resolves it via a pluggable provider, and returns
+a byte-stream channel. iroh
+(`https://iroh.computer`, `https://github.com/n0-computer/iroh`)
+implements exactly that shape at the transport layer:
+`NodeId → endpoint discovery → direct encrypted QUIC connection`,
+with DERP relay fallback for the NAT/browser case. It is the first
+credible non-HTTP transport that matches the wasmos capability
+worldview end-to-end.
+
+The failure mode to avoid is the mirror image: **iroh-shaped WIT**.
+If `wasmos:host/network` mentions `node-id`, `derp`, or `alpn`, we
+have baked one library's naming into the host boundary and violated
+ADR-0004 — the guest becomes non-portable across transports. The
+right shape is transport-agnostic verbs (`connect-by-identity`,
+`send`, `recv`) with iroh living behind the trait as one provider
+among several.
+
+Three known options:
+
+- **(A) Ship iroh-native WIT.** `wasmos:iroh/node` with `node-id`,
+  `connect`, `send`, `recv`. Rejected — see §Rejected alternatives.
+- **(B) Extend `wasmos:host/http` with an identity-URL scheme**
+  (`iroh://<nodeid>/…`). Reuses the http surface; hides iroh under
+  URL parsing. Viable but conflates request/response with byte-stream
+  semantics.
+- **(C) New `wasmos:host/network` cap** with identity-addressed
+  connect + byte-stream verbs; iroh is the first provider under it.
+
+## Decision
+
+**Adopt Option (C).** Introduce `wasmos:host/network` as a new
+Layer-1 host capability defining transport-agnostic
+connect-by-identity + byte-stream verbs. Land iroh as the first
+non-HTTP provider in a new isolated crate,
+`wasmos-transport-iroh`, kept out of `cargo check --workspace` on
+the `wasmos-chronos-openraft-store` pattern.
+
+Concretely, the WIT surface (sketch):
+
+```wit
+// wit/deps/wasmos-host/network.wit
+package wasmos:host;
+
+interface network {
+    /// Cap-string per ADR-0012. Format policing lives in the
+    /// authority, not in guest-visible types.
+    type identity = string;
+
+    /// Transport-opaque handle. The host chooses which provider
+    /// resolves `peer`; the guest never learns which.
+    resource connection {
+        send: func(data: list<u8>) -> result<_, network-error>;
+        recv: func() -> result<list<u8>, network-error>;
+        close: func();
+    }
+
+    variant network-error {
+        unresolved,          // no provider claimed this identity
+        unauthorized,        // grant missing or revoked
+        transport(string),   // provider-level failure, opaque
+        closed,
+    }
+
+    connect: func(peer: identity, protocol: string)
+        -> result<connection, network-error>;
+}
+```
+
+`protocol` is a free-form label the guest and its peer agree on
+(`"chronos.replay/1"`, `"kv.stream/1"`). It is not a URL scheme; the
+transport provider chooses whether to map it (e.g. iroh ALPN,
+zenoh keyexpr) or ignore it.
+
+The resolver seam lives host-side:
+
+```rust
+// crates/wasmos-runtime/src/net/registry.rs (sketch)
+pub trait TransportProvider: Send + Sync + 'static {
+    /// Return `Some(conn)` if this provider claims the identity,
+    /// `None` to fall through to the next registered provider.
+    fn dial(&self, peer: &str, protocol: &str)
+        -> Option<Pin<Box<dyn Future<Output = Result<Connection, Error>> + Send>>>;
+}
+```
+
+`RuntimeLinkerBuilder` (per ADR-0021) registers
+`wasmos:host/network` and injects a `TransportRegistry` populated by
+the bootstrap. The registry consults providers in order — iroh,
+zenoh, wireguard, an HTTP-tunnel fallback — first match wins.
+
+## Rationale
+
+**Identity/location split falls out for free.** The guest hands the
+host a cap-string. The registry resolves it however it likes today
+(iroh direct connection) and however it likes after Continuity
+migration (fresh endpoint, same identity). The guest never sees the
+change. This is the primitive Continuity has been missing.
+
+**No iroh vocabulary leaks into WIT.** Guests never see `node-id`,
+`derp`, `alpn`, or `quic`. Replacing iroh with a hypothetical future
+transport (`libp2p`, `pigeon`, an in-cluster shortcut) is a
+provider-crate swap, not a WIT change or a guest recompile.
+ADR-0004's Layer-1 discipline holds.
+
+**Browser lane becomes coherent.** A browser-hosted wasmos instance
+registers an iroh identity, joins the DERP mesh, and becomes
+dialable by cap-string. Nothing about `wasmos:host/network`'s guest
+API changes between native and browser lanes.
+
+**Existing caps stay.** `wasmos:host/http` is not deprecated — HTTP is
+still the right shape for request/response against public endpoints,
+and it stays the right shape for external services. `network` is for
+peer-to-peer + intra-fabric addressing where the URL model doesn't
+fit.
+
+**Iroh dep graph stays out of the workspace hot path.** iroh pulls
+`quinn`, `rustls`, `iroh-net`, `iroh-relay`, and the DERP client;
+that graph should never inflate `cargo check --workspace` for
+someone editing `src/sql.rs`. The `wasmos-chronos-openraft-store`
+pattern applies verbatim: isolated workspace-root exclude in the
+top-level `Cargo.toml`, linked as a path dep by opt-in embedders.
+
+### Pros and cons summary
+
+| | Option A (iroh-native WIT) | Option B (URL scheme on http) | Option C (new `network` cap) |
+|---|---|---|---|
+| Portable across transports | No — locks WIT to iroh | Partial — URL parsing is a leaky abstraction | Yes |
+| Continuity migration story | Only if you're on iroh | Only if you're on http+iroh | Yes, uniform |
+| Refactor scope | Small (one WIT + one crate) | Small (extend http) | Medium (new WIT, new crate, new registry) |
+| Guest surface bloat | +1 iroh-specific cap | 0 | +1 primitive cap |
+| Provider-swap cost | Rewrite guests | Rewrite URL scheme | Config change |
+| Adheres to ADR-0004 | No | Partial | Yes |
+
+## Consequences
+
+**New crate: `crates/wasmos-transport-iroh`.**
+- Isolated workspace root — its own `[workspace]` block; excluded from
+  the top-level `Cargo.toml` `[workspace] exclude` list on the
+  `wasmos-chronos-openraft-store` model. Rationale documented in the
+  exclude entry.
+- Exposes one type — `IrohTransportProvider` — implementing
+  `TransportProvider`. Owns the iroh endpoint lifecycle, DERP relay
+  wiring, and cap-string ↔ `NodeId` mapping.
+- Configured via a bootstrap JSON entry (`network.providers[]`),
+  mirroring the `providers` array Task-22 already consumes for
+  platform crates.
+
+**Runtime side.**
+- `crates/wasmos-runtime/src/net/` grows the `TransportRegistry` +
+  `TransportProvider` trait + `wasmos:host/network` linker
+  registration. `RuntimeLinkerBuilder` (ADR-0021) picks it up.
+- No dep on `wasmos-transport-iroh` from `wasmos-runtime`.
+  Embedders that want iroh add `wasmos-transport-iroh` as a path
+  dep and register the provider at bootstrap.
+
+**Capability authority.**
+- New grant scope: `network.connect(identity-pattern, protocol)`. Cap-
+  string patterns per ADR-0012 (`wasmos:actor/*/cart` etc.).
+  `TransportRegistry::dial` checks the current invocation's
+  `InvocationContext` grants (ADR-0018) before calling into any
+  provider.
+
+**Continuity.**
+- Continuity-migrated actors keep their cap-string identity. Clients
+  reconnecting after a migration hit the same
+  `network.connect(peer, protocol)` call site; the registry
+  transparently dials the new location. Continuity does not need a
+  network-aware layer of its own — the primitive absorbs the
+  concern.
+
+**Audit.**
+- Every `network.connect` emits an audit record (per ADR-0016) with
+  `{peer, protocol, provider-name, grant-id}`. Failures emit with
+  `{peer, protocol, error-variant}` — never provider-internal
+  diagnostics.
+
+**Browser lane.**
+- `wasmos-transport-iroh` builds for `wasm32-unknown-unknown` (iroh
+  has documented browser support via DERP-only mode). The browser
+  embedder registers it identically to native.
+
+## Rollout
+
+- **S1 — WIT + registry skeleton.** Add
+  `wit/deps/wasmos-host/network.wit`. Land `TransportRegistry` +
+  `TransportProvider` trait + a `NullTransport` provider that always
+  returns `unresolved`. Wire it through `RuntimeLinkerBuilder`
+  behind an off-by-default `network` feature. Gated on ADR-0021
+  landing.
+- **S2 — iroh provider (real).** New crate
+  `wasmos-transport-iroh`; isolated workspace root. Implements
+  `TransportProvider` against `iroh::Endpoint`. Ships a smoke test
+  that dials from one process to another on loopback DERP.
+- **S3 — grant scope + audit.** Extend capability authority with the
+  `network.connect(identity-pattern, protocol)` scope. Every
+  connect + send/recv passes through the authority; audit emits
+  match ADR-0016.
+- **S4 — Continuity uplift.** Continuity docs (out of tree today)
+  reference `wasmos:host/network` as the migration-safe transport.
+  A migrated actor's cap-string identity survives the move; clients
+  observe zero API change.
+- **S5 — browser lane.** `wasmos-transport-iroh` builds
+  `wasm32-unknown-unknown` with DERP-only relay. Browser embedder
+  registers the provider. End-to-end fixture: browser tab dials a
+  native peer by cap-string.
+- **S6 — additional providers.** zenoh, wireguard, http-tunnel-
+  fallback as follow-up providers. No WIT change; each is a new
+  isolated crate implementing `TransportProvider`.
+
+## Rejected alternatives
+
+- **Option A — iroh-native WIT.** Rejected: bakes iroh's data model
+  (`NodeId`, `alpn`, `derp`) into the host boundary. Every guest
+  recompiles on transport swap. Direct violation of ADR-0004's
+  uniform Layer-1 discipline.
+- **Option B — iroh URLs on `wasmos:host/http`.** Rejected: conflates
+  request/response with byte-stream. HTTP verbs (method, headers,
+  status) are wrong for a persistent bidirectional channel; the
+  translation layer inside the http host would end up either
+  degenerate (`POST /connect`) or a second interface in disguise.
+- **"Make iroh the network stack."** Rejected: same failure Cloudflare
+  hit forcing everything through one worldview. The registry seam
+  keeps iroh as one provider under a uniform host cap — swappable
+  and composable with zenoh/wireguard/http.
+- **Put iroh directly in `wasmos-runtime`.** Rejected: quinn +
+  rustls + DERP would inflate every `cargo check --workspace`.
+  Isolated crate + explicit embedder opt-in per the
+  `wasmos-chronos-openraft-store` model.
+
+## Open questions
+
+- **Stream multiplexing.** iroh's `connection` supports multiple
+  bidirectional streams; the sketch's `connection` resource
+  presents a single-stream view. Do we lift multi-stream to the WIT
+  (a `stream` sub-resource on `connection`), or hide it behind
+  provider-specific framing? Recommendation: single-stream in S2,
+  add multi-stream in a follow-up once a real consumer needs it
+  (chronos replay is the likely first).
+- **Provider match ordering.** Registry consults providers in
+  bootstrap-declared order today. Do we want a scoring/negotiation
+  layer (fastest wins, most-recently-successful wins)? Punt until
+  two production providers are live.
+- **Identity revocation.** A cap-string that resolves to an iroh
+  `NodeId` today may be revoked tomorrow. Does the registry cache
+  resolutions, and if so, how does revocation invalidate the cache?
+  Ties into ADR-0011's grant-revocation semantics; not blocking S1.
+- **Interaction with `wasmos:host/websocket`.** Once `network` ships,
+  is `websocket` still needed? Argument for keeping it: browser
+  interop with legacy HTTP servers. Argument for retiring it:
+  everything websocket does, `network` does with a cleaner surface.
+  Recommend keeping websocket through S5; revisit at S6.
+- **Bootstrap JSON schema.** `network.providers[]` needs a stable
+  shape before S2 wires config. Draft:
+  `{name, kind: "iroh"|"zenoh"|…, config: {…}}`. Fold into the
+  Task-22 providers array or keep separate? Recommend separate —
+  `providers` today is platform-capability providers; `network`
+  providers are a different axis.
