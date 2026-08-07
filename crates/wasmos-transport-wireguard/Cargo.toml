@@ -1,0 +1,97 @@
+# Isolated workspace root — the ADR-0025 §Rollout S6 landing of a
+# WireGuard-backed `TransportProvider` under the identity-addressed
+# `wasmos:host/network` Layer-1 cap. Owns the WireGuard-side seam:
+# cap-string `wireguard://<base64-pubkey>` <-> peer static public
+# key resolution, boringtun tunnel + outer UDP socket lifecycle, and
+# the runtime-side `TransportProvider` + `Connection` impls that
+# translate the WireGuard noise state machine into the traits
+# `wit/deps/wasmos-host/network.wit` imports through.
+#
+# Isolation rationale — same discipline `wasmos-chronos-openraft-store`
+# / `wasmos-transport-iroh` use: `boringtun` transitively pulls
+# `x25519-dalek`, `chacha20poly1305`, `blake2`, `ring`, and an
+# `ip_network_table` trie plus tokio-independent atomics. That graph
+# is not something an engineer editing `src/sql.rs` should pay for on
+# `cargo check --workspace`. Downstream embedders that DO want a
+# WireGuard provider link this crate as a normal path dep + register
+# the provider on their `TransportRegistry` at bootstrap.
+#
+# Deliberately kernel-free: `boringtun` is Cloudflare's *userspace*
+# WireGuard implementation. This crate MUST NOT depend on the kernel
+# `wireguard` module or the `wg` netlink surface — the transport
+# needs to run in a browser tab / edge worker / any wasmos embedder
+# without CAP_NET_ADMIN or a kernel module.
+#
+# Cargo.lock is kept in-tree per the sibling isolated-workspace
+# pattern — the top-level workspace's Cargo.lock does NOT cover this
+# crate.
+
+[workspace]
+
+[package]
+name = "wasmos-transport-wireguard"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "ADR-0025 §Rollout S6 — boringtun-backed `TransportProvider` for `wasmos:host/network`. Owns a userspace WireGuard tunnel driven by `boringtun::noise::Tunn` and maps the ADR-0012 cap-string `wireguard://<base64-pubkey>` to the peer's static public key for identity-addressed dial. Kept out of `cargo check --workspace` so the boringtun + x25519-dalek + chacha20poly1305 transitive graph does not balloon the top-level walk; downstream embedders link the crate as a normal path dep and register the provider at bootstrap. Kernel-free by design (no `wg` netlink, no wireguard kernel module) so browser / edge embedders can host the tunnel."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# The runtime-side trait we implement (`TransportProvider`) + the
+# shared `NetworkError` enum bindgen re-exports out of
+# `wasmos:host/network`. Path back into the outer workspace root
+# (wasmos-runtime is the root crate, at `../..` relative to this
+# isolated Cargo.toml) — matches the ADR-0025 §Consequences call for
+# provider crates to depend on this module only for the trait. Same
+# arrow `wasmos-transport-iroh` uses.
+wasmos-runtime = { path = "../.." }
+
+# Cloudflare's userspace WireGuard — `boringtun::noise::Tunn` is the
+# raw noise state machine (encapsulate / decapsulate + handshake) and
+# `boringtun::x25519` re-exports the x25519_dalek types the tunnel
+# constructor takes. Explicitly the userspace crate — the kernel
+# `wireguard` module + `wg` netlink surface are NOT used here so this
+# transport runs unmodified in a browser tab or edge worker where
+# CAP_NET_ADMIN + kernel modules are not available.
+boringtun = "0.7"
+
+# Base64 encoding for the cap-string identity (`wireguard://<base64-
+# pubkey>`). The 32-byte x25519 public key encodes to 44 URL-safe
+# base64 chars; standard `base64` engine is fine — the cap-string
+# grammar (ADR-0012) does not constrain the alphabet inside the
+# `<opaque>` suffix.
+base64 = "0.22"
+
+# Tokio: `net::UdpSocket` for the outer WireGuard transport and
+# `sync::Mutex` guarding the `Tunn` state so the `Connection` trait's
+# `&self` methods can serialize concurrent guest-side calls without
+# moving the tunnel. The outer embedder brings its own multi-thread
+# runtime (per wasmos-runtime's tokio pin); `net`, `sync`, and `time`
+# (handshake timeout) are the only features this crate itself needs.
+tokio = { version = "1", features = ["net", "sync", "time", "rt"] }
+
+# Diagnostic error carriers. `anyhow` wraps the UDP bind + peer
+# endpoint parse for the optional `WireguardTransportProvider::bind()`
+# convenience factory; `NetworkError::Transport(String)` remains the
+# on-the-wire error shape.
+anyhow = "1"
+
+[dev-dependencies]
+# The smoke test at `tests/roundtrip.rs` needs a multi-thread runtime
+# to drive two tunnels concurrently, `time` for the handshake
+# timeout, `macros` for `#[tokio::test]`, and `net` for the loopback
+# UDP sockets it binds.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+# Deterministic key material for the smoke test — the two peers'
+# static private keys need to be reproducible so the test surface
+# does not depend on OS random state.
+rand = "0.8"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Docstrings use ADR-0025 / WasmOS / WireGuard / boringtun as brand
+# nouns and every public type repeats the crate prefix by design.
+module_name_repetitions = "allow"
+doc_markdown = "allow"
