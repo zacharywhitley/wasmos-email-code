@@ -198,6 +198,14 @@ const SPECS: Record<string, WebServerEntry[]> = {
         ),
         server("auth-enterprise-sso", 5304),
     ],
+    // @vela/reactive Reactivity-101 showcase (PLAN §14.4.A). Pure
+    // static frontend on 5310 — no backend, no wasm. The example
+    // deliberately sits outside the 5178–5199 example range so the
+    // reactive package's demo can be tinkered with without colliding
+    // against a running counter/data-table dev server. Kept in sync
+    // with global-setup.ts NON_STANDARD_PORTS so a stale sibling can
+    // never squat on strictPort:true.
+    "reactive-counter": [server("reactive-counter", 5310)],
 };
 
 // Comma-separated list of spec basenames (matches keys in SPECS).

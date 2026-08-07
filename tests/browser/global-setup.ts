@@ -30,14 +30,22 @@ import { execSync } from "node:child_process";
 // entries and the corresponding examples/*/vite.config.mjs files.
 const PORT_RANGE_START = 5178;
 const PORT_RANGE_END = 5199;
-// Auth-showcase examples pick ports outside the contiguous 5178–5199
-// example range — the Vite frontend on 5301 gets swept here so a
-// stale sibling worktree can't squat on strictPort:true. The axum
-// backend on 8090 is deliberately NOT swept: it's a `cargo run` that
-// may already be alive from a developer's iteration loop, and
-// playwright's reuseExistingServer flag detects it. Keep in sync
-// with the auth-* SPECS entries in playwright.config.ts.
-const AUTH_PORTS = [5301, 5302, 5303, 5304];
+// Examples whose Vite lives OUTSIDE the contiguous 5178–5199 block
+// each need an explicit sweep entry — otherwise a stale sibling
+// worktree can squat on their strictPort:true port and the whole
+// spec run stalls waiting for Vite to bind.
+//
+// Kept in sync with the corresponding SPECS entries in
+// playwright.config.ts:
+//   • 5301–5304 — auth-local / -passkeys / -oidc / -enterprise-sso
+//     Vite frontends. Each also has an axum backend on 8090–8093
+//     which is deliberately NOT swept: it's a `cargo run` that may
+//     already be alive from a developer's iteration loop, and
+//     playwright's reuseExistingServer flag detects it.
+//   • 5310       — reactive-counter (@vela/reactive Reactivity-101
+//                  showcase, PLAN §14.4.A). Pure static Vite, no
+//                  backend.
+const NON_STANDARD_PORTS = [5301, 5302, 5303, 5304, 5310];
 
 function pidsOnPort(port: number): number[] {
     try {
@@ -77,7 +85,7 @@ export default async function globalSetup(): Promise<void> {
     const freed: number[] = [];
     const portsToSweep: number[] = [];
     for (let p = PORT_RANGE_START; p <= PORT_RANGE_END; p++) portsToSweep.push(p);
-    for (const p of AUTH_PORTS) portsToSweep.push(p);
+    for (const p of NON_STANDARD_PORTS) portsToSweep.push(p);
     for (const port of portsToSweep) {
         const pids = pidsOnPort(port);
         if (pids.length === 0) continue;
