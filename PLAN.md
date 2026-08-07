@@ -2017,19 +2017,66 @@ example:
   trusted-realm-only isolation-gate test dropped).
 - **Scope discipline held.** Capability injection through the
   worker boundary — a JS extension in a worker being handed a
-  logger it can call BACK to the parent through — is explicitly
-  OUT of this landing. Worker-mode extensions in this Phase-2 wave
-  are pure "extension provides, host consumes" flows; the
-  cross-worker capability GRANTING flow is a follow-up wave.
+  logger it can call BACK to the parent through — was explicitly
+  OUT of THIS Phase-2 wave. Worker-mode extensions in the initial
+  Phase-2 landing were pure "extension provides, host consumes"
+  flows; the cross-worker capability GRANTING flow was a follow-up
+  wave that landed 2026-08-07 (see sub-bullet below).
+- **Cross-worker capability granting shipped 2026-08-07.** The
+  follow-up wave lit up the worker-invokes-parent direction so a
+  JS extension inside a worker can be handed a capability it
+  reverses through to invoke on the parent side. Wire additions:
+  `WorkerReverseRequest` / `WorkerReverseResponse` envelope frames
+  with kinds `invoke-parent` / `ok-parent` / `error-parent`, and an
+  optional `capabilities: WorkerCapabilityDescriptor[]` field on
+  `WorkerBootstrap`. Dispatcher builds a `WorkerCapabilityContext`
+  from the descriptors and exposes it two ways — as the argument
+  to `createExtension(context)` (when the extension exports a
+  factory) and as `self.__wasmos_capabilities` (reachable via
+  `getWorkerCapabilities()` from
+  `@wasmos/host-component/worker/context`); per-dispatcher
+  reverse-invoke pending table + bounded timeout keep a hung
+  parent from leaking pending calls. Parent-side proxy accepts a
+  `capabilities: ReadonlyMap<string, HostAdapter>` option and
+  dispatches inbound reverse-invoke frames to the granted adapter
+  — with a targeted `error-parent` fallback when the worker asks
+  for an ungranted interface. Loader adds a `grants` option on
+  `LoadHostComponentOptions` that threads the same map into the
+  bootstrap frame + the proxy. New WIT surface:
+  `wasmos:log/audit-sink@0.1.0` + `log-with-audit` implementer
+  world + top-level `log-audit` consumer world, all regenerated
+  through `just gen-protocol`. New adapter descriptors for
+  `log-with-audit` + `audit-sink` reuse the LEVEL / STRING
+  validators from the log-implementer path. New example:
+  `examples/js-host-log/extension-audit.mjs` +
+  `wasmos-extension.audit.json` + `consumer-audit.mjs` +
+  `test/consumer-audit.test.mjs` — extension implements
+  `log-with-audit` via `createExtension(context)`, consumer grants
+  a parent-side audit-sink adapter, e2e proves four writes produce
+  four ring-buffer entries AND four audit entries in matching
+  order. Vitest suite grew from 105 to 136 tests (10 new envelope
+  / capability-array guard cases across `envelope.test.ts`, 8 new
+  dispatcher capability-injection + reverse-invoke correlation +
+  timeout + dispose cases in `dispatcher.test.ts`, 4 new
+  proxy-side reverse-invoke cases in `proxy.test.ts`, 3 new
+  loader-side grant cases in `loader.test.ts`; the example
+  package's suite grew from 3 tests to 4 with the new e2e).
+  Trusted-realm + portable-wasm-browser-fallback paths IGNORE
+  `grants` — capabilities in those modes are ambient in the
+  parent's realm. Componentize-js portable-wasm mode still does
+  NOT grow capabilities; componentize-js's own capability-import
+  story is a Phase-4+ integration.
 - **Rust-side registry polymorphism still deferred.** Same
   discipline as Phase-1 — polymorphism lands on the Rust side when
   a Rust caller genuinely needs to route across implementation
   kinds (Phase-4+).
 
-Explicitly out of Phase-2 scope: capability grants across the
-worker boundary (follow-up wave), `componentize-js` portable
+Explicitly out of Phase-2 scope: `componentize-js` portable
 fallback (Phase-3), JSPI adapter (Phase-4+), marketplace surface
-(cross-repo, WasmOS-side).
+(cross-repo, WasmOS-side). Cross-worker capability granting was
+originally out-of-scope for the initial Phase-2 landing; the
+follow-up wave (documented in the sub-bullet above) lit it up on
+the same day.
 
 **Phase-3 shipped 2026-08-07.** The portable-wasm fallback wiring
 landed together as one PR alongside a portable-wasm-mode extension

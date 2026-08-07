@@ -403,7 +403,38 @@ Termination is the marketplace-critical operation. A misbehaving third-party ext
 
 ### Capability injection
 
-The `WorkerBootstrap.capabilities` field carries the imports the extension declared in `capabilities.required`. Phase-2 injects each as a proxy object the dispatcher exposes to the extension's module. A capability that itself takes a callback (an async subscription, a stream consumer) is bidirectional — the extension calls the injected proxy, the proxy sends a `WorkerRequest` back to the parent (yes, the "parent" and "worker" roles reverse for callbacks), the parent invokes its own registered implementation and sends the result. This is where the [D-013](./decisions.md#d-013) mount-time capability check enforces which capabilities the parent will inject — a capability not on the extension's `capabilities.required` list, or not on the mount-time grant, does not appear on the injected surface at all.
+**Shipped 2026-08-07** as the D-019 cross-worker capability-granting follow-up (the wave that landed after the Phase-2 harness itself). The wire shape is documented here as concrete reality; the sections above cover the parent-invokes-worker direction, and this one covers the worker-invokes-parent direction.
+
+**Loader surface.** `loadHostComponent` accepts an optional `grants: ReadonlyMap<string, HostAdapter>` — an interface-id → parent-side adapter map. Each entry names a WIT interface the parent is granting to the worker, plus the adapter that will service reverse-invokes on that interface. A typical shape:
+
+```ts
+const auditAdapter = createHostAdapter(sinkModule, "wasmos:log/audit-sink@0.1.0");
+const component = await loadHostComponent(manifestUrl, entrypointBase, {
+    workerFactory: makeWorkerFactory(),
+    grants: new Map([
+        ["wasmos:log/audit-sink@0.1.0", auditAdapter],
+    ]),
+});
+```
+
+The loader translates each grant entry into a `WorkerCapabilityDescriptor` — the interface id plus the method-name list from the adapter's `methods` map — and includes the descriptor array in the `WorkerBootstrap` frame's `capabilities` field. The actual adapter implementations stay on the parent; only the method-name metadata crosses the wire.
+
+**Worker surface.** Inside the worker, the dispatcher builds a `WorkerCapabilityContext` from the descriptor list — a per-interface object whose leaves are proxy functions the extension invokes to call back into the parent-side capability. Two access styles are supported:
+
+- **Factory style.** If the extension module exports `createExtension(context)`, the dispatcher calls it at bootstrap and passes the context. The factory's return value replaces the module for adapter-shape validation, so the factory can compose its own methods around the granted capabilities and expose exactly the WIT surface the world requires.
+- **Global-lookup style.** For extensions authored as bare top-level exports, the dispatcher stamps the context onto `self.__wasmos_capabilities`. The extension imports `getWorkerCapabilities` from `@wasmos/host-component/worker/context` to read it. Both styles reach the SAME context object; the accessor is the fallback when the factory shape is inconvenient.
+
+**Reverse-invoke wire.** Each capability method invocation on the worker side posts a `WorkerReverseRequest` (`{ id, kind: "invoke-parent", interface, method, args }`) and parks a promise on the dispatcher's pending-reverse table keyed by id. The parent's proxy routes the frame to `grants.get(request.interface)?.invoke(request.method, request.args)`; the return value (or throw) posts back a `WorkerReverseResponse` (`{ id, kind: "ok-parent" | "error-parent", ... }`) the dispatcher correlates against the pending table. A hung reverse-invoke rejects after a bounded timeout (`reverseInvokeTimeoutMs`, default 5000 ms) — a parent that fails to reply surfaces as a per-call error, not a leak.
+
+**Error propagation.** A capability adapter that throws (a bad argument, a capability-layer exception) posts an `error-parent` frame carrying the flat `message` + `name` shape ordinary JS `Error`s expose; the worker's proxy re-throws an `Error` with the same `name` (`AdapterError`, `TypeError`, ...) so the extension's `try` / `catch` can pattern-match on error class as if the capability had run in the same realm. Structured-clone-hostile throws degrade to a plain `Error` on the worker side rather than losing the failure entirely.
+
+**Trusted-realm path.** Capabilities in trusted-realm mode are ambient — the extension shares the parent's realm and reaches the same objects the parent could. `loadHostComponent`'s `grants` option is silently ignored on the trusted-realm path; a caller that wants a consistent grant surface across isolation modes provides the same adapters via BOTH `grants` AND its own module-level seam for the trusted-realm case. Portable-wasm's browser-fallback path inherits whichever isolation the fallback resolves to (trusted-realm or worker) — the `grants` field flows through to the worker fallback and is ignored on the trusted-realm fallback.
+
+**Enforcement composition.** This is where the [D-013](./decisions.md#d-013) mount-time capability check gates which capabilities the parent will grant — a capability not on the extension's `capabilities.required` list, or not on the mount-time grant, should not appear in the `grants` map the caller passes. The runtime does not currently re-check `capabilities.required` against `grants` at load time (that's a caller responsibility); a Phase-4+ tightening will add cross-checking so a grant of an interface the manifest does not declare fails at load rather than at first reverse-invoke.
+
+**What is NOT shipped in this wave.** Componentize-js portable-wasm mode does NOT grow capabilities — componentize-js has its own capability-import story for the wasm side, and that integration is Phase-4+. The Rust-side registry polymorphism also stays deferred; the JS side grew capability-granting first because the D-019 §"Follows-from" order calls for it there.
+
+The worked example is `examples/js-host-log/extension-audit.mjs` + `consumer-audit.mjs` — the extension implements `wasmos:log/log-with-audit@0.1.0`, imports the granted `audit-sink`, and every log write reverses through `postMessage` to append to the parent's audit array. One e2e test asserts the round-trip against a real Node `worker_threads` boundary.
 
 ## The generator story
 
