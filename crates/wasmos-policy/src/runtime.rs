@@ -70,6 +70,34 @@ use crate::compile::{compile, CompileError, Compiled};
 /// The path identifier for the auto-registered `std/roles` library.
 pub const STD_ROLES_PATH: &str = "std/roles";
 
+/// Failure modes returned by [`PolicyProvider::require_version`]
+/// (D-017 Phase-3). Structured on purpose — a caller can render each
+/// variant differently (a missing header is a policy-authoring bug; a
+/// mismatch is a version-negotiation failure; unparseable inputs are
+/// programmer bugs on either side).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum VersionError {
+    /// The policy source did not declare a `version "..."` header at
+    /// all. Runtimes that require versioning to load a policy should
+    /// reject at this branch.
+    #[error("policy has no `version` header — cannot check version range")]
+    NotDeclared,
+    /// The policy's `version` header is present but doesn't parse as
+    /// semver.
+    #[error("policy version `{version}` is not valid semver: {error}")]
+    UnparseableVersion { version: String, error: String },
+    /// The caller's version range argument doesn't parse as
+    /// `semver::VersionReq`.
+    #[error("version requirement `{requirement}` is not valid: {error}")]
+    UnparseableRequirement { requirement: String, error: String },
+    /// The policy declares a valid semver but it falls outside the
+    /// caller's requested range. The `required` and `actual` strings
+    /// are the source-form spellings from both sides for use in error
+    /// messages / audit records.
+    #[error("policy version `{actual}` does not satisfy requirement `{required}`")]
+    Mismatch { required: String, actual: String },
+}
+
 /// A predicate function registered on a [`PolicyProvider`] under a
 /// namespace + name pair. Called during rule evaluation when the AST
 /// contains a matching `<alias>.<name>(<arg>...)` reference.
@@ -222,11 +250,76 @@ impl PolicyProvider {
     /// The policy's version metadata (from the `policy "..." version
     /// "..."` header). `None` if the source didn't declare one.
     ///
-    /// Phase-2: metadata only — the runtime does NOT do version-range
-    /// matching. Surfaced for authoring tools + audit trails.
+    /// The raw string is surfaced as-is — even if it isn't parseable
+    /// as semver (that decision falls to the caller). Use
+    /// [`Self::version_semver`] for the parsed form or
+    /// [`Self::require_version`] to check it against a caller-supplied
+    /// semver range.
     #[must_use]
     pub fn version(&self) -> Option<&str> {
         self.inner.policy.version.as_deref()
+    }
+
+    /// The policy's version parsed as a [`semver::Version`]. Returns
+    /// `None` if the header is absent or fails to parse.
+    ///
+    /// The parse follows semver.org grammar strictly — a shape like
+    /// `2.0` (missing patch) does NOT parse; `2.0.0` does. Version
+    /// declarations SHOULD carry `<major>.<minor>.<patch>` and MAY
+    /// carry pre-release / build metadata segments.
+    #[must_use]
+    pub fn version_semver(&self) -> Option<semver::Version> {
+        self.inner
+            .policy
+            .version
+            .as_deref()
+            .and_then(|s| semver::Version::parse(s).ok())
+    }
+
+    /// Check that the policy's declared version satisfies a caller-
+    /// supplied semver range (D-017 Phase-3). Failure modes are
+    /// enumerated on [`VersionError`]:
+    ///
+    /// - [`VersionError::NotDeclared`] — the policy source has no
+    ///   `version "..."` header. Runtimes that require versioning
+    ///   should reject the policy at load time via this branch.
+    /// - [`VersionError::UnparseableVersion`] — the header is present
+    ///   but not a valid semver.
+    /// - [`VersionError::UnparseableRequirement`] — the caller's
+    ///   `req` argument is not a valid `semver::VersionReq`.
+    /// - [`VersionError::Mismatch`] — the version parses fine but
+    ///   falls outside the requested range.
+    ///
+    /// Ranges use `semver::VersionReq` syntax:
+    /// `">=2.0.0, <3.0.0"`, `"^2.1"`, `"~1.2.3"`, etc. A `Ok(())`
+    /// return means the policy is compatible with the caller's
+    /// requirement; the intent is that a service loading a policy
+    /// pipeline can gate the load on this check.
+    pub fn require_version(&self, req: &str) -> Result<(), VersionError> {
+        let requirement =
+            semver::VersionReq::parse(req).map_err(|e| VersionError::UnparseableRequirement {
+                requirement: req.to_string(),
+                error: e.to_string(),
+            })?;
+        let raw = self
+            .inner
+            .policy
+            .version
+            .as_deref()
+            .ok_or(VersionError::NotDeclared)?;
+        let version =
+            semver::Version::parse(raw).map_err(|e| VersionError::UnparseableVersion {
+                version: raw.to_string(),
+                error: e.to_string(),
+            })?;
+        if requirement.matches(&version) {
+            Ok(())
+        } else {
+            Err(VersionError::Mismatch {
+                required: req.to_string(),
+                actual: raw.to_string(),
+            })
+        }
     }
 
     /// Access the underlying compiled policy — for debugging, JSON

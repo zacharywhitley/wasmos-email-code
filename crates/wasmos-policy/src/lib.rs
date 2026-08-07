@@ -91,11 +91,16 @@
 //!   [`runtime::PredicateValue`]s. The stdlib `roles.is_owner_of(<v>)`
 //!   is the first arg-carrying built-in. Phase-2 zero-arg predicates
 //!   are unaffected — the encoding stays byte-identical.
+//! - **Version-range matching semantics** —
+//!   [`PolicyProvider::require_version`] takes a semver range like
+//!   `">=2.0.0, <3.0.0"` and returns `Result<(), VersionError>`. Use
+//!   [`PolicyProvider::version_semver`] for the parsed
+//!   [`semver::Version`]. Phase-2 shipped the header as metadata only;
+//!   Phase-3 gives runtimes a first-class version-negotiation surface.
 //!
 //! # What remains deferred
 //!
 //! - Language Server Protocol shim.
-//! - Version-range matching semantics for the `version` header.
 
 #![deny(rust_2018_idioms)]
 
@@ -108,5 +113,5 @@ pub use ast::{Effect, Expr, Import, IndexKey, Literal, Policy, Rule, UntilClause
 pub use compile::{compile, CompileError, Compiled};
 pub use parser::{parse, ParseError, Position};
 pub use runtime::{
-    stdlib_roles, Clock, PolicyProvider, PredicateFn, PredicateValue, STD_ROLES_PATH,
+    stdlib_roles, Clock, PolicyProvider, PredicateFn, PredicateValue, VersionError, STD_ROLES_PATH,
 };

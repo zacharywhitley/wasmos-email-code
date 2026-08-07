@@ -1044,3 +1044,94 @@ async fn predicate_with_arg_count_mismatch_fails_closed() {
     let req = AuthorizationRequest::new(principal("alice"), "document.read", "doc-1");
     assert_eq!(decide(&p, req).await.0, Effect::Deny);
 }
+
+// ------------------------------------------------------------------
+// D-017 Phase-3 — version-range matching
+// ------------------------------------------------------------------
+
+#[test]
+fn version_semver_parses_valid_header() {
+    let p = make_provider(r#"policy "docs" version "2.1.3" { allow document.read(id) }"#);
+    let v = p.version_semver().expect("should parse");
+    assert_eq!(v.major, 2);
+    assert_eq!(v.minor, 1);
+    assert_eq!(v.patch, 3);
+}
+
+#[test]
+fn version_semver_none_when_header_missing() {
+    let p = make_provider(r#"policy "docs" { allow document.read(id) }"#);
+    assert!(p.version_semver().is_none());
+}
+
+#[test]
+fn version_semver_none_when_header_not_valid_semver() {
+    // `2.0` (missing patch) is not valid semver; runtime returns None.
+    let p = make_provider(r#"policy "docs" version "2.0" { allow document.read(id) }"#);
+    assert!(p.version_semver().is_none());
+    // The raw string is still surfaced.
+    assert_eq!(p.version(), Some("2.0"));
+}
+
+#[test]
+fn require_version_ok_when_range_matches() {
+    let p = make_provider(r#"policy "docs" version "2.1.0" { allow document.read(id) }"#);
+    assert!(p.require_version(">=2.0.0, <3.0.0").is_ok());
+    assert!(p.require_version("^2.1").is_ok());
+    assert!(p.require_version("~2.1.0").is_ok());
+    assert!(p.require_version("2.1.0").is_ok());
+}
+
+#[test]
+fn require_version_mismatch_when_range_excludes_actual() {
+    let p = make_provider(r#"policy "docs" version "1.5.0" { allow document.read(id) }"#);
+    let err = p.require_version(">=2.0.0, <3.0.0").unwrap_err();
+    match err {
+        wasmos_policy::VersionError::Mismatch { required, actual } => {
+            assert_eq!(required, ">=2.0.0, <3.0.0");
+            assert_eq!(actual, "1.5.0");
+        }
+        other => panic!("expected Mismatch, got {other:?}"),
+    }
+}
+
+#[test]
+fn require_version_not_declared_when_header_absent() {
+    let p = make_provider(r#"policy "docs" { allow document.read(id) }"#);
+    let err = p.require_version(">=2.0.0").unwrap_err();
+    assert!(matches!(err, wasmos_policy::VersionError::NotDeclared));
+}
+
+#[test]
+fn require_version_unparseable_version_when_header_not_semver() {
+    let p = make_provider(r#"policy "docs" version "not-a-version" { allow document.read(id) }"#);
+    let err = p.require_version(">=2.0.0").unwrap_err();
+    match err {
+        wasmos_policy::VersionError::UnparseableVersion { version, .. } => {
+            assert_eq!(version, "not-a-version");
+        }
+        other => panic!("expected UnparseableVersion, got {other:?}"),
+    }
+}
+
+#[test]
+fn require_version_unparseable_requirement_when_arg_malformed() {
+    let p = make_provider(r#"policy "docs" version "2.0.0" { allow document.read(id) }"#);
+    let err = p.require_version("gibberish!!!").unwrap_err();
+    match err {
+        wasmos_policy::VersionError::UnparseableRequirement { requirement, .. } => {
+            assert_eq!(requirement, "gibberish!!!");
+        }
+        other => panic!("expected UnparseableRequirement, got {other:?}"),
+    }
+}
+
+#[test]
+fn require_version_supports_prerelease_semver() {
+    let p = make_provider(r#"policy "docs" version "3.0.0-alpha.1" { allow document.read(id) }"#);
+    // Pre-releases only match ranges that explicitly opt in per semver
+    // rules — a plain `>=2.0.0` should NOT match a pre-release.
+    assert!(p.require_version(">=2.0.0").is_err());
+    // But an explicit pre-release-aware range does match.
+    assert!(p.require_version(">=3.0.0-alpha, <4.0.0").is_ok());
+}
