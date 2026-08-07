@@ -40,6 +40,7 @@
 import { readFile, writeFile, mkdir, stat } from "node:fs/promises";
 import { dirname, resolve, basename } from "node:path";
 import { pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 
 const DEFAULT_OUTPUT = "dist/extension.component.wasm";
@@ -71,7 +72,10 @@ async function main(argv) {
         `[pack-portable] componentize-js:\n  entrypoint ${entrypointPath}\n  wit        ${witPath}\n  world      ${worldName}\n  output     ${outputPath}`,
     );
 
-    const componentize = await loadComponentizeJs();
+    // Resolve componentize-js starting from the manifest's own
+    // node_modules — the extension package installs it as an
+    // optional peer dependency, not this scripts/ dir's package.
+    const componentize = await loadComponentizeJs(manifestDir);
 
     let component;
     try {
@@ -183,9 +187,57 @@ function extractWorldName(world) {
     return at === -1 ? world.slice(slash + 1) : world.slice(slash + 1, at);
 }
 
-async function loadComponentizeJs() {
+async function loadComponentizeJs(fromDir) {
+    // Resolve componentize-js against the extension package's own
+    // node_modules. `import.meta.resolve` in Node 26 ignores its
+    // `parent` argument for cross-directory lookups, and
+    // `createRequire().resolve` cannot handle the ESM-only
+    // `"exports"` field componentize-js's package.json declares.
+    // The reliable path is to spawn a short-lived `node` subprocess
+    // with cwd = manifest dir, let ITS `import.meta.resolve` walk
+    // the correct node_modules tree, and print the resulting URL
+    // to stdout. We then dynamic-import that URL back in this
+    // process.
+    let specifier = "@bytecodealliance/componentize-js";
+    if (fromDir !== undefined) {
+        const probe = spawnSync(
+            process.execPath,
+            [
+                "--input-type=module",
+                "-e",
+                `try { process.stdout.write(import.meta.resolve('@bytecodealliance/componentize-js')); } catch (e) { process.stderr.write(e.code || e.message); process.exit(2); }`,
+            ],
+            { cwd: fromDir, encoding: "utf-8" },
+        );
+        if (probe.status === 2) {
+            const stderr = probe.stderr ?? "";
+            if (
+                /ERR_MODULE_NOT_FOUND/.test(stderr) ||
+                /Cannot find (module|package)/.test(stderr)
+            ) {
+                fail(1, componentizeAbsenceMessage());
+            }
+            fail(
+                1,
+                `failed to resolve @bytecodealliance/componentize-js: ${stderr.trim()}`,
+            );
+        }
+        if (probe.status !== 0) {
+            fail(
+                1,
+                `componentize-js resolver subprocess exited with status ${probe.status ?? "unknown"}: ${(probe.stderr ?? "").trim()}`,
+            );
+        }
+        specifier = (probe.stdout ?? "").trim();
+        if (!specifier.startsWith("file:")) {
+            fail(
+                1,
+                `resolver returned an unexpected specifier for componentize-js: ${JSON.stringify(specifier)}`,
+            );
+        }
+    }
     try {
-        const mod = await import("@bytecodealliance/componentize-js");
+        const mod = await import(specifier);
         // Historically `componentize` has been exported both as a
         // named export and as the default; accept whichever the
         // installed version exposes.
@@ -202,29 +254,33 @@ async function loadComponentizeJs() {
         // the extension author has not opted in yet) from an actual
         // import error inside the installed package.
         const message = err instanceof Error ? err.message : String(err);
-        if (/Cannot find package/.test(message) || /ERR_MODULE_NOT_FOUND/.test(message)) {
-            fail(
-                1,
-                [
-                    `@bytecodealliance/componentize-js is not installed.`,
-                    ``,
-                    `To produce a portable-wasm artifact, install it as a dev dependency`,
-                    `in the extension package:`,
-                    ``,
-                    `    pnpm add -D @bytecodealliance/componentize-js`,
-                    ``,
-                    `Then re-run this script. The runtime library (@wasmos/host-component)`,
-                    `does NOT depend on componentize-js — only this pack step does. A`,
-                    `portable-wasm manifest still loads in a browser realm without it`,
-                    `(the JS source runs directly via the trusted-realm or worker adapter).`,
-                ].join("\n"),
-            );
+        if (
+            /Cannot find package/.test(message) ||
+            /ERR_MODULE_NOT_FOUND/.test(message)
+        ) {
+            fail(1, componentizeAbsenceMessage());
         }
         fail(
             1,
             `failed to import @bytecodealliance/componentize-js: ${message}`,
         );
     }
+}
+
+function componentizeAbsenceMessage() {
+    return [
+        `@bytecodealliance/componentize-js is not installed.`,
+        ``,
+        `To produce a portable-wasm artifact, install it as a dev dependency`,
+        `in the extension package:`,
+        ``,
+        `    pnpm add -D @bytecodealliance/componentize-js`,
+        ``,
+        `Then re-run this script. The runtime library (@wasmos/host-component)`,
+        `does NOT depend on componentize-js — only this pack step does. A`,
+        `portable-wasm manifest still loads in a browser realm without it`,
+        `(the JS source runs directly via the trusted-realm or worker adapter).`,
+    ].join("\n");
 }
 
 function fail(code, message) {
