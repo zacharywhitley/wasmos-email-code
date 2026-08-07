@@ -6,8 +6,9 @@
 use std::path::PathBuf;
 
 use tower_lsp::lsp_types::{
-    CompletionItemKind, DiagnosticSeverity, GotoDefinitionResponse, HoverContents, MarkupContent,
-    Position, Url,
+    CodeActionKind, CodeActionOrCommand, CompletionItemKind, DiagnosticSeverity,
+    GotoDefinitionResponse, HoverContents, MarkupContent, Position, PrepareRenameResponse, Range,
+    Url,
 };
 use wasmos_policy_lsp::test_harness::TestHarness;
 
@@ -415,6 +416,121 @@ async fn goto_definition_returns_none_for_unknown_document() {
         )
         .await;
     assert!(resp.is_none());
+}
+
+// ---------------------------------------------------------------------
+// D-017 Phase-4 LSP QoL — code actions
+// ---------------------------------------------------------------------
+
+#[tokio::test]
+async fn code_action_offers_import_for_stdlib_alias_without_declaration() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/ca.policy").unwrap();
+    let src = "policy \"x\" {\n  allow document.read(id) if roles.is_editor\n}";
+    harness.open(uri.clone(), src).await;
+    let range = Range {
+        start: Position {
+            line: 1,
+            character: 30,
+        },
+        end: Position {
+            line: 1,
+            character: 40,
+        },
+    };
+    let actions = harness.code_action(uri.clone(), range, Vec::new()).await;
+    assert_eq!(actions.len(), 1, "expected one action, got {actions:?}");
+    let CodeActionOrCommand::CodeAction(action) = &actions[0] else {
+        panic!("expected CodeAction, got {:?}", actions[0]);
+    };
+    assert_eq!(action.kind, Some(CodeActionKind::QUICKFIX));
+    let edit = action.edit.as_ref().unwrap();
+    let map = edit.changes.as_ref().unwrap();
+    let list = map.get(&uri).unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(list[0].new_text.contains("import \"std/roles\" as roles\n"));
+    // Insertion goes at line 1 (after `policy "..." {` on line 0).
+    assert_eq!(list[0].range.start.line, 1);
+    assert_eq!(list[0].range.start.character, 0);
+}
+
+#[tokio::test]
+async fn code_action_ignores_non_stdlib_unknown_alias() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/ca-nostd.policy").unwrap();
+    let src = "policy \"x\" {\n  allow document.read(id) if made_up.stuff\n}";
+    let diags = harness.open(uri.clone(), src).await;
+    let range = Range {
+        start: Position {
+            line: 1,
+            character: 30,
+        },
+        end: Position {
+            line: 1,
+            character: 40,
+        },
+    };
+    let actions = harness.code_action(uri, range, diags).await;
+    assert!(actions.is_empty(), "no action expected, got {actions:?}");
+}
+
+#[tokio::test]
+async fn code_action_returns_none_when_alias_declared() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/ca-decl.policy").unwrap();
+    let src =
+        "policy \"x\" {\n  import \"std/roles\" as roles\n  allow document.read(id) if roles.is_editor\n}";
+    harness.open(uri.clone(), src).await;
+    let range = Range {
+        start: Position {
+            line: 2,
+            character: 30,
+        },
+        end: Position {
+            line: 2,
+            character: 45,
+        },
+    };
+    let actions = harness.code_action(uri, range, Vec::new()).await;
+    assert!(
+        actions.is_empty(),
+        "no action expected when alias already declared"
+    );
+}
+
+#[tokio::test]
+async fn code_action_inserts_after_existing_imports() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/ca-after.policy").unwrap();
+    let src =
+        "policy \"x\" {\n  import \"other/lib\" as lib\n  allow document.read(id) if roles.is_editor\n}";
+    harness.open(uri.clone(), src).await;
+    let range = Range {
+        start: Position {
+            line: 2,
+            character: 30,
+        },
+        end: Position {
+            line: 2,
+            character: 45,
+        },
+    };
+    let actions = harness.code_action(uri.clone(), range, Vec::new()).await;
+    assert_eq!(actions.len(), 1);
+    let CodeActionOrCommand::CodeAction(action) = &actions[0] else {
+        panic!("expected CodeAction");
+    };
+    let list = action
+        .edit
+        .as_ref()
+        .unwrap()
+        .changes
+        .as_ref()
+        .unwrap()
+        .get(&uri)
+        .unwrap();
+    // Insertion line should be 2 (after the existing import on line 1).
+    assert_eq!(list[0].range.start.line, 2);
 }
 
 #[tokio::test]

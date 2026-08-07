@@ -15,6 +15,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tower_lsp::jsonrpc::Result as LspResult;
 use tower_lsp::lsp_types::{
+    CodeActionOrCommand, CodeActionParams, CodeActionProviderCapability, CodeActionResponse,
     CompletionOptions, CompletionParams, CompletionResponse, DidChangeTextDocumentParams,
     DidCloseTextDocumentParams, DidOpenTextDocumentParams, GotoDefinitionParams,
     GotoDefinitionResponse, HoverParams, HoverProviderCapability, InitializeParams,
@@ -143,6 +144,8 @@ impl LanguageServer for Backend {
                 }),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 definition_provider: Some(OneOf::Left(true)),
+                // D-017 Phase-4 additions.
+                code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
                 ..ServerCapabilities::default()
             },
             server_info: Some(ServerInfo {
@@ -240,5 +243,26 @@ impl LanguageServer for Backend {
         };
         let location = analysis::goto_definition(&text, position, &resolver);
         Ok(location.map(GotoDefinitionResponse::Scalar))
+    }
+
+    // ---------------------------------------------------------------
+    // D-017 Phase-4 LSP QoL handlers
+    // ---------------------------------------------------------------
+
+    async fn code_action(&self, params: CodeActionParams) -> LspResult<Option<CodeActionResponse>> {
+        let uri = params.text_document.uri.clone();
+        let Some(text) = self.documents.get(&uri) else {
+            return Ok(None);
+        };
+        // The context.diagnostics list is what the client sends — use
+        // it verbatim so we produce QuickFix actions attached to the
+        // exact diagnostic the user is hovering over.
+        let actions: Vec<CodeActionOrCommand> =
+            analysis::compute_code_actions(&text, &uri, &params.context.diagnostics);
+        if actions.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(actions))
+        }
     }
 }

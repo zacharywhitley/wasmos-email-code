@@ -24,8 +24,9 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use tower_lsp::lsp_types::{
-    CompletionItem, CompletionItemKind, Diagnostic, DiagnosticSeverity, Documentation, Hover,
-    HoverContents, InsertTextFormat, Location, MarkupContent, MarkupKind, Position, Range, Url,
+    CodeAction, CodeActionKind, CodeActionOrCommand, CompletionItem, CompletionItemKind,
+    Diagnostic, DiagnosticSeverity, Documentation, Hover, HoverContents, InsertTextFormat,
+    Location, MarkupContent, MarkupKind, Position, Range, TextEdit, Url, WorkspaceEdit,
 };
 use wasmos_policy::{
     ast::{Expr, Facet},
@@ -877,6 +878,231 @@ fn token_at_alias_reference(src: &str, position: Position) -> Option<(String, St
 }
 
 // ---------------------------------------------------------------------
+// Code actions (D-017 Phase-4)
+// ---------------------------------------------------------------------
+
+/// The alias → stdlib-path mapping the LSP knows about. Currently only
+/// the built-in `std/roles` library is stdlib-resolvable; any additional
+/// library must be author-declared. Kept in sync with
+/// [`wasmos_policy::STD_ROLES_PATH`] + the runtime's
+/// `stdlib_roles()` registration.
+///
+/// Exposed as a slice so the code-action analysis stays a pure function
+/// (no `HashMap` allocation on the hot path) — the list is tiny.
+pub const STDLIB_ALIAS_MAP: &[(&str, &str)] = &[("roles", "std/roles")];
+
+/// Compute code actions for the given URI + range + diagnostics.
+///
+/// Phase-4 emits one class of action — `QuickFix` for a
+/// `<stdlib-alias>.<name>` reference in the buffer that lacks an
+/// explicit `import "<stdlib-path>" as <alias>` line. Fires in two
+/// shapes:
+///
+/// 1. Attached to an `UnknownPredicateAlias` diagnostic (the client
+///    passes it in via `CodeActionContext`) — the classic quickfix
+///    surface. Only stdlib-mapped aliases produce a suggestion; a
+///    user-named unknown alias is the author's decision to resolve.
+/// 2. Cursor-position surfacing — even when the runtime already
+///    auto-provides the alias (as it does for `std/roles`), the LSP
+///    still offers to make the import explicit. Authors that prefer
+///    explicit imports get a one-click way to convert; authors that
+///    don't can ignore the lightbulb.
+///
+/// Deduplicated: at most one action per (stdlib alias) even if both
+/// shapes fire, so the client doesn't render two identical quickfix
+/// entries.
+#[must_use]
+pub fn compute_code_actions(
+    src: &str,
+    uri: &Url,
+    diagnostics: &[Diagnostic],
+) -> Vec<CodeActionOrCommand> {
+    let mut out = Vec::new();
+    let declared: BTreeSet<String> = declared_aliases(src);
+    let mut emitted: HashSet<String> = HashSet::new();
+    // Path 1 — diagnostics-driven.
+    for diag in diagnostics {
+        let Some((alias, _name)) = parse_unknown_alias_message(&diag.message) else {
+            continue;
+        };
+        let Some(path) = stdlib_path_for_alias(&alias) else {
+            continue;
+        };
+        if declared.contains(&alias) || emitted.contains(&alias) {
+            continue;
+        }
+        let Some(edit) = insert_import_edit(src, uri, path, &alias) else {
+            continue;
+        };
+        emitted.insert(alias.clone());
+        out.push(CodeActionOrCommand::CodeAction(CodeAction {
+            title: format!("Import `{path}` as `{alias}`"),
+            kind: Some(CodeActionKind::QUICKFIX),
+            diagnostics: Some(vec![diag.clone()]),
+            edit: Some(edit),
+            command: None,
+            is_preferred: Some(true),
+            disabled: None,
+            data: None,
+        }));
+    }
+    // Path 2 — cursor-context: for each `<alias>.<name>` where `alias`
+    // is a stdlib alias not yet declared, offer the same import action.
+    if let Ok(policy) = wasmos_policy::parse(src) {
+        let mut used_stdlib_aliases: BTreeSet<String> = BTreeSet::new();
+        for rule in &policy.rules {
+            if let Some(cond) = &rule.condition {
+                collect_stdlib_alias_uses(cond, &mut used_stdlib_aliases);
+            }
+            if let Some(cond) = &rule.while_condition {
+                collect_stdlib_alias_uses(cond, &mut used_stdlib_aliases);
+            }
+        }
+        for alias in used_stdlib_aliases {
+            if declared.contains(&alias) || emitted.contains(&alias) {
+                continue;
+            }
+            let Some(path) = stdlib_path_for_alias(&alias) else {
+                continue;
+            };
+            let Some(edit) = insert_import_edit(src, uri, path, &alias) else {
+                continue;
+            };
+            emitted.insert(alias.clone());
+            out.push(CodeActionOrCommand::CodeAction(CodeAction {
+                title: format!("Import `{path}` as `{alias}`"),
+                kind: Some(CodeActionKind::QUICKFIX),
+                diagnostics: None,
+                edit: Some(edit),
+                command: None,
+                is_preferred: Some(false),
+                disabled: None,
+                data: None,
+            }));
+        }
+    }
+    out
+}
+
+/// Collect the set of stdlib-mapped aliases that appear in `expr`.
+fn collect_stdlib_alias_uses(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Predicate { alias, args, .. } => {
+            if stdlib_path_for_alias(alias).is_some() {
+                out.insert(alias.as_ref().to_string());
+            }
+            for a in args {
+                collect_stdlib_alias_uses(a, out);
+            }
+        }
+        Expr::Logical { lhs, rhs, .. } | Expr::Compare { lhs, rhs, .. } => {
+            collect_stdlib_alias_uses(lhs, out);
+            collect_stdlib_alias_uses(rhs, out);
+        }
+        Expr::Not { inner } => collect_stdlib_alias_uses(inner, out),
+        Expr::Var { .. } | Expr::Literal(_) | Expr::Index { .. } => {}
+    }
+}
+
+/// Lookup helper for [`STDLIB_ALIAS_MAP`]. Returns the library path
+/// bound to `alias`, or `None` if the alias isn't a stdlib one.
+#[must_use]
+pub fn stdlib_path_for_alias(alias: &str) -> Option<&'static str> {
+    STDLIB_ALIAS_MAP
+        .iter()
+        .find(|(a, _)| *a == alias)
+        .map(|(_, p)| *p)
+}
+
+/// Extract `(alias, name)` from an `UnknownPredicateAlias`
+/// diagnostic message. The format is fixed by
+/// [`wasmos_policy::CompileError::UnknownPredicateAlias`]'s `Display`
+/// impl — the LSP diagnostic reuses the same text. We match on a
+/// backtick-quoted `<alias>.<name>` substring rather than a code
+/// discriminator so the LSP doesn't have to route error types through
+/// the wire.
+fn parse_unknown_alias_message(message: &str) -> Option<(String, String)> {
+    // Match `<alias>.<name>` inside the diagnostic message, and require
+    // the "unknown predicate reference" prefix (via the compiler's
+    // display form) so an unrelated diagnostic that happened to mention
+    // an `<alias>.<name>`-shaped token in its body isn't misinterpreted.
+    if !message.contains("unknown predicate reference") {
+        return None;
+    }
+    // Find first backtick, then walk to the next backtick; parse
+    // `alias.name` from between.
+    let start = message.find('`')?;
+    let rest = &message[start + 1..];
+    let end = rest.find('`')?;
+    let inside = &rest[..end];
+    let mut parts = inside.splitn(2, '.');
+    let alias = parts.next()?.to_string();
+    let name = parts.next()?.to_string();
+    if alias.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some((alias, name))
+}
+
+/// Produce a [`WorkspaceEdit`] that inserts an `import "<path>" as
+/// <alias>` line at the appropriate spot in `src`:
+///
+/// 1. If any `import` lines already exist, insert on the line
+///    immediately after the last one, matching its indentation.
+/// 2. Otherwise, insert on the line immediately after the `policy "…"
+///    {` header line, matching the header line's indent + 2 spaces.
+/// 3. If we can't find the `{`, return `None` (nothing safe to do).
+fn insert_import_edit(src: &str, uri: &Url, path: &str, alias: &str) -> Option<WorkspaceEdit> {
+    let (line, indent) = insertion_line_and_indent(src)?;
+    let text = format!("{indent}import \"{path}\" as {alias}\n");
+    let position = Position { line, character: 0 };
+    let edit = TextEdit {
+        range: Range {
+            start: position,
+            end: position,
+        },
+        new_text: text,
+    };
+    let mut changes = std::collections::HashMap::new();
+    changes.insert(uri.clone(), vec![edit]);
+    Some(WorkspaceEdit {
+        changes: Some(changes),
+        document_changes: None,
+        change_annotations: None,
+    })
+}
+
+/// Compute where to insert a new `import` line + what indent to use.
+fn insertion_line_and_indent(src: &str) -> Option<(u32, String)> {
+    let mut last_import_line: Option<(u32, String)> = None;
+    let mut policy_body_line: Option<(u32, String)> = None;
+    for (idx, line) in src.split_inclusive('\n').enumerate() {
+        let trimmed = line.trim_start();
+        let indent: String = line
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        if trimmed.starts_with("import ") || trimmed.starts_with("import\t") {
+            last_import_line = Some((idx as u32, indent.clone()));
+            continue;
+        }
+        if policy_body_line.is_none() && trimmed.starts_with("policy") && trimmed.contains('{') {
+            // The body starts on the NEXT line — but pick an indent
+            // that's the header's leading indent plus two spaces (a
+            // sane default for a body statement).
+            let mut body_indent = indent;
+            body_indent.push_str("  ");
+            policy_body_line = Some(((idx + 1) as u32, body_indent));
+        }
+    }
+    if let Some((line, indent)) = last_import_line {
+        // Insert on the line AFTER the last import.
+        return Some((line + 1, indent));
+    }
+    policy_body_line
+}
+
+// ---------------------------------------------------------------------
 // Range + locator helpers
 // ---------------------------------------------------------------------
 
@@ -1297,6 +1523,71 @@ mod tests {
             &resolver,
         );
         assert!(loc.is_none());
+    }
+
+    // -----------------------------------------------------------------
+    // Phase-4 unit tests (code actions / rename / semantic tokens)
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn code_action_emits_quickfix_for_stdlib_alias() {
+        // `roles.is_editor` without an explicit import — even though
+        // the runtime auto-provides it, the LSP still offers to make
+        // the import explicit.
+        let src = "policy \"x\" {\n  allow document.read(id) if roles.is_editor\n}";
+        let uri = Url::parse("file:///tmp/q.policy").unwrap();
+        let diags = diagnostics_for(src);
+        let actions = compute_code_actions(src, &uri, &diags);
+        assert_eq!(
+            actions.len(),
+            1,
+            "expected one quickfix action, got {actions:?}"
+        );
+        if let CodeActionOrCommand::CodeAction(action) = &actions[0] {
+            assert_eq!(action.kind, Some(CodeActionKind::QUICKFIX));
+            assert!(action.title.contains("std/roles"));
+            let edit = action.edit.as_ref().expect("edit present");
+            let changes = edit.changes.as_ref().expect("changes present");
+            let list = changes.get(&uri).expect("edit for uri");
+            assert_eq!(list.len(), 1);
+            assert!(list[0].new_text.contains("import \"std/roles\" as roles"));
+        } else {
+            panic!("expected CodeAction variant");
+        }
+    }
+
+    #[test]
+    fn code_action_skipped_when_alias_already_declared() {
+        // If the author already imported `as roles` (even against a
+        // non-stdlib path), don't offer the auto-import.
+        let src = "policy \"x\" {\n  import \"other/thing\" as roles\n  allow document.read(id) if roles.is_editor\n}";
+        let uri = Url::parse("file:///tmp/s.policy").unwrap();
+        let diags = diagnostics_for(src);
+        let actions = compute_code_actions(src, &uri, &diags);
+        assert!(
+            actions.is_empty(),
+            "declared alias should not offer auto-import"
+        );
+    }
+
+    #[test]
+    fn code_action_ignores_non_stdlib_alias() {
+        let src = "policy \"x\" {\n  allow document.read(id) if custom.pred\n}";
+        let uri = Url::parse("file:///tmp/u.policy").unwrap();
+        let diags = diagnostics_for(src);
+        let actions = compute_code_actions(src, &uri, &diags);
+        assert!(
+            actions.is_empty(),
+            "non-stdlib alias should not offer auto-import"
+        );
+    }
+
+    #[test]
+    fn parse_unknown_alias_message_extracts_pair() {
+        let msg = "unknown predicate reference `roles.is_editor` in policy `x` — did you forget an `import \"...\" as roles` line?";
+        let (alias, name) = parse_unknown_alias_message(msg).expect("parsed");
+        assert_eq!(alias, "roles");
+        assert_eq!(name, "is_editor");
     }
 
     #[test]

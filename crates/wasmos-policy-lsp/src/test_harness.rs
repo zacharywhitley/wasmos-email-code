@@ -20,11 +20,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::RwLock;
 use tower_lsp::lsp_types::{
-    CompletionItem, CompletionParams, CompletionResponse, DidChangeTextDocumentParams,
-    DidCloseTextDocumentParams, DidOpenTextDocumentParams, GotoDefinitionParams,
-    GotoDefinitionResponse, Hover, HoverParams, MessageType, PartialResultParams, Position,
-    TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
-    TextDocumentPositionParams, Url, VersionedTextDocumentIdentifier, WorkDoneProgressParams,
+    CodeActionContext, CodeActionOrCommand, CodeActionParams, CompletionItem, CompletionParams,
+    CompletionResponse, Diagnostic, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
+    DidOpenTextDocumentParams, GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverParams,
+    MessageType, PartialResultParams, Position, Range, TextDocumentContentChangeEvent,
+    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Url,
+    VersionedTextDocumentIdentifier, WorkDoneProgressParams,
 };
 use tower_lsp::LanguageServer;
 
@@ -224,6 +225,34 @@ impl TestHarness {
             })
             .await
             .expect("hover ok")
+    }
+
+    /// Simulate `textDocument/codeAction`. Takes the diagnostics the
+    /// client would include in the request context (mirrors what
+    /// VSCode does — pass in the diagnostics currently active on the
+    /// range).
+    pub async fn code_action(
+        &self,
+        uri: Url,
+        range: Range,
+        diagnostics: Vec<Diagnostic>,
+    ) -> Vec<CodeActionOrCommand> {
+        let params = CodeActionParams {
+            text_document: TextDocumentIdentifier { uri },
+            range,
+            context: CodeActionContext {
+                diagnostics,
+                only: None,
+                trigger_kind: None,
+            },
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        };
+        self.backend
+            .code_action(params)
+            .await
+            .expect("code_action ok")
+            .unwrap_or_default()
     }
 
     /// Simulate `textDocument/definition`.
