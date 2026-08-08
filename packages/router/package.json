@@ -1,0 +1,66 @@
+{
+  "name": "@vela/router",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Framework-neutral routing primitive for Vela. Ships pattern parsing + path matching + navigation history + guarded routes as tree-shakable subpaths. `Router` exposes the current route as a `@vela/reactive` ReadonlyCell so a `derive` / `effect` / `compute` can name it as an explicit dependency. Enabler landing #2 for the Phase-3 analytics-dashboard rewrite (docs/vela-phase-3-analytics-dashboard.md §Landing sequence).",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./parse": {
+      "types": "./dist/parse.d.ts",
+      "default": "./dist/parse.js"
+    },
+    "./router": {
+      "types": "./dist/router.d.ts",
+      "default": "./dist/router.js"
+    },
+    "./browser-history": {
+      "types": "./dist/browser-history.d.ts",
+      "default": "./dist/browser-history.js"
+    },
+    "./memory-history": {
+      "types": "./dist/memory-history.d.ts",
+      "default": "./dist/memory-history.js"
+    },
+    "./guards": {
+      "types": "./dist/guards.d.ts",
+      "default": "./dist/guards.js"
+    }
+  },
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json && vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "peerDependencies": {
+    "@vela/reactive": "workspace:*",
+    "@vela/auth-reactive": "workspace:*"
+  },
+  "peerDependenciesMeta": {
+    "@vela/auth-reactive": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@vela/reactive": "workspace:*",
+    "@vela/auth-reactive": "workspace:*",
+    "@wasmos/auth": "workspace:*",
+    "@wasmos/protocol": "workspace:*",
+    "happy-dom": "^20.11.1",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.10"
+  }
+}

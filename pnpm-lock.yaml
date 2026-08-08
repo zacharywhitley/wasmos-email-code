@@ -962,6 +962,33 @@ importers:
         specifier: ^4.1.10
         version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11))
 
+  packages/router:
+    devDependencies:
+      '@vela/auth-reactive':
+        specifier: workspace:*
+        version: link:../auth-reactive
+      '@vela/reactive':
+        specifier: workspace:*
+        version: link:../reactive
+      '@wasmos/auth':
+        specifier: workspace:*
+        version: link:../auth
+      '@wasmos/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      happy-dom:
+        specifier: ^20.11.1
+        version: 20.11.1
+      tsx:
+        specifier: ^4.19.2
+        version: 4.23.11
+      typescript:
+        specifier: ^5.7.0
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11))
+
   packages/sdk:
     dependencies:
       '@tegmentum/wasmos-browser':
