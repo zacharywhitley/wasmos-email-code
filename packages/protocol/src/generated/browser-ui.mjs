@@ -167,19 +167,19 @@ const _size_handle = 4;
 const _align_handle = 4;
 
 
-const _size_anon36 = 8;
-const _align_anon36 = 4;
-const _elemSize_anon36 = 1;
-const _elemAlign_anon36 = 1;
-const _readElem_anon36 = (m, p) => _readU8(m, p);
-const _writeElem_anon36 = (m, r, p, v) => { _writeU8(m, p, v); };
-function _lift_anon36(m, p) {
+const _size_anon48 = 8;
+const _align_anon48 = 4;
+const _elemSize_anon48 = 1;
+const _elemAlign_anon48 = 1;
+const _readElem_anon48 = (m, p) => _readU8(m, p);
+const _writeElem_anon48 = (m, r, p, v) => { _writeU8(m, p, v); };
+function _lift_anon48(m, p) {
     const ptr = _readU32(m, p);
     const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon36, _elemAlign_anon36, _readElem_anon36);
+    return _readList(m, ptr, len, _elemSize_anon48, _elemAlign_anon48, _readElem_anon48);
 }
-function _lower_anon36(m, r, p, v) {
-    const [ptr, len] = _writeList(m, r, v, _elemSize_anon36, _elemAlign_anon36, _writeElem_anon36);
+function _lower_anon48(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon48, _elemAlign_anon48, _writeElem_anon48);
     _writeU32(m, p, ptr);
     _writeU32(m, p + 4, len);
 }
@@ -204,7 +204,7 @@ function _lift_LeafValue(m, p) {
         case 2: return { tag, val: _readS64(m, p + _payoff_LeafValue) };
         case 3: return { tag, val: _readF64(m, p + _payoff_LeafValue) };
         case 4: return { tag, val: _readString(m, _readU32(m, p + _payoff_LeafValue), _readU32(m, (p + _payoff_LeafValue) + 4)) };
-        case 5: return { tag, val: _lift_anon36(m, p + _payoff_LeafValue) };
+        case 5: return { tag, val: _lift_anon48(m, p + _payoff_LeafValue) };
         default: throw new RangeError("variant LeafValue: bad disc " + disc);
     }
 }
@@ -218,7 +218,7 @@ function _lower_LeafValue(m, r, p, v) {
         case 2: _writeS64(m, p + _payoff_LeafValue, v.val); break;
         case 3: _writeF64(m, p + _payoff_LeafValue, v.val); break;
         case 4: { const _s = _writeString(m, r, v.val); _writeU32(m, p + _payoff_LeafValue, _s[0]); _writeU32(m, (p + _payoff_LeafValue) + 4, _s[1]); }; break;
-        case 5: _lower_anon36(m, r, p + _payoff_LeafValue, v.val); break;
+        case 5: _lower_anon48(m, r, p + _payoff_LeafValue, v.val); break;
     }
 }
 
@@ -270,35 +270,35 @@ function _lower_ViewParameter(m, r, p, v) {
     { const _s = _writeString(m, r, v.value); _writeU32(m, p + 8, _s[0]); _writeU32(m, (p + 8) + 4, _s[1]); };
 }
 
-const _size_anon40 = 8;
-const _align_anon40 = 4;
-const _elemSize_anon40 = 16;
-const _elemAlign_anon40 = 4;
-const _readElem_anon40 = (m, p) => _lift_ViewParameter(m, p);
-const _writeElem_anon40 = (m, r, p, v) => { _lower_ViewParameter(m, r, p, v); };
-function _lift_anon40(m, p) {
+const _size_anon52 = 8;
+const _align_anon52 = 4;
+const _elemSize_anon52 = 16;
+const _elemAlign_anon52 = 4;
+const _readElem_anon52 = (m, p) => _lift_ViewParameter(m, p);
+const _writeElem_anon52 = (m, r, p, v) => { _lower_ViewParameter(m, r, p, v); };
+function _lift_anon52(m, p) {
     const ptr = _readU32(m, p);
     const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon40, _elemAlign_anon40, _readElem_anon40);
+    return _readList(m, ptr, len, _elemSize_anon52, _elemAlign_anon52, _readElem_anon52);
 }
-function _lower_anon40(m, r, p, v) {
-    const [ptr, len] = _writeList(m, r, v, _elemSize_anon40, _elemAlign_anon40, _writeElem_anon40);
+function _lower_anon52(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon52, _elemAlign_anon52, _writeElem_anon52);
     _writeU32(m, p, ptr);
     _writeU32(m, p + 4, len);
 }
 
-const _size_anon41 = 12;
-const _align_anon41 = 4;
-const _payoff_anon41 = 4;
-function _lift_anon41(m, p) {
+const _size_anon53 = 12;
+const _align_anon53 = 4;
+const _payoff_anon53 = 4;
+function _lift_anon53(m, p) {
     const disc = _readU8(m, p);
     if (disc === 0) return undefined;
-    return _readString(m, _readU32(m, p + _payoff_anon41), _readU32(m, (p + _payoff_anon41) + 4));
+    return _readString(m, _readU32(m, p + _payoff_anon53), _readU32(m, (p + _payoff_anon53) + 4));
 }
-function _lower_anon41(m, r, p, v) {
+function _lower_anon53(m, r, p, v) {
     if (v === undefined) { _writeU8(m, p, 0); return; }
     _writeU8(m, p, 1);
-    { const _s = _writeString(m, r, v); _writeU32(m, p + _payoff_anon41, _s[0]); _writeU32(m, (p + _payoff_anon41) + 4, _s[1]); };
+    { const _s = _writeString(m, r, v); _writeU32(m, p + _payoff_anon53, _s[0]); _writeU32(m, (p + _payoff_anon53) + 4, _s[1]); };
 }
 
 const _size_MountRequest = 48;
@@ -307,17 +307,17 @@ function _lift_MountRequest(m, p) {
     return {
         component: _readString(m, _readU32(m, p + 0), _readU32(m, (p + 0) + 4)),
         projection: _readString(m, _readU32(m, p + 8), _readU32(m, (p + 8) + 4)),
-        parameters: _lift_anon40(m, p + 16),
-        continuation: _lift_anon41(m, p + 24),
-        instanceName: _lift_anon41(m, p + 36),
+        parameters: _lift_anon52(m, p + 16),
+        continuation: _lift_anon53(m, p + 24),
+        instanceName: _lift_anon53(m, p + 36),
     };
 }
 function _lower_MountRequest(m, r, p, v) {
     { const _s = _writeString(m, r, v.component); _writeU32(m, p + 0, _s[0]); _writeU32(m, (p + 0) + 4, _s[1]); };
     { const _s = _writeString(m, r, v.projection); _writeU32(m, p + 8, _s[0]); _writeU32(m, (p + 8) + 4, _s[1]); };
-    _lower_anon40(m, r, p + 16, v.parameters);
-    _lower_anon41(m, r, p + 24, v.continuation);
-    _lower_anon41(m, r, p + 36, v.instanceName);
+    _lower_anon52(m, r, p + 16, v.parameters);
+    _lower_anon53(m, r, p + 24, v.continuation);
+    _lower_anon53(m, r, p + 36, v.instanceName);
 }
 
 const _size_ViewMetadata = 32;
@@ -350,36 +350,36 @@ function _lower_Attribute(m, r, p, v) {
     { const _s = _writeString(m, r, v.value); _writeU32(m, p + 8, _s[0]); _writeU32(m, (p + 8) + 4, _s[1]); };
 }
 
-const _size_anon45 = 8;
-const _align_anon45 = 4;
-const _elemSize_anon45 = 16;
-const _elemAlign_anon45 = 4;
-const _readElem_anon45 = (m, p) => _lift_Attribute(m, p);
-const _writeElem_anon45 = (m, r, p, v) => { _lower_Attribute(m, r, p, v); };
-function _lift_anon45(m, p) {
+const _size_anon57 = 8;
+const _align_anon57 = 4;
+const _elemSize_anon57 = 16;
+const _elemAlign_anon57 = 4;
+const _readElem_anon57 = (m, p) => _lift_Attribute(m, p);
+const _writeElem_anon57 = (m, r, p, v) => { _lower_Attribute(m, r, p, v); };
+function _lift_anon57(m, p) {
     const ptr = _readU32(m, p);
     const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon45, _elemAlign_anon45, _readElem_anon45);
+    return _readList(m, ptr, len, _elemSize_anon57, _elemAlign_anon57, _readElem_anon57);
 }
-function _lower_anon45(m, r, p, v) {
-    const [ptr, len] = _writeList(m, r, v, _elemSize_anon45, _elemAlign_anon45, _writeElem_anon45);
+function _lower_anon57(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon57, _elemAlign_anon57, _writeElem_anon57);
     _writeU32(m, p, ptr);
     _writeU32(m, p + 4, len);
 }
 
-const _size_anon46 = 8;
-const _align_anon46 = 4;
-const _elemSize_anon46 = 8;
-const _elemAlign_anon46 = 4;
-const _readElem_anon46 = (m, p) => _readString(m, _readU32(m, p), _readU32(m, (p) + 4));
-const _writeElem_anon46 = (m, r, p, v) => { { const _s = _writeString(m, r, v); _writeU32(m, p, _s[0]); _writeU32(m, (p) + 4, _s[1]); }; };
-function _lift_anon46(m, p) {
+const _size_anon58 = 8;
+const _align_anon58 = 4;
+const _elemSize_anon58 = 8;
+const _elemAlign_anon58 = 4;
+const _readElem_anon58 = (m, p) => _readString(m, _readU32(m, p), _readU32(m, (p) + 4));
+const _writeElem_anon58 = (m, r, p, v) => { { const _s = _writeString(m, r, v); _writeU32(m, p, _s[0]); _writeU32(m, (p) + 4, _s[1]); }; };
+function _lift_anon58(m, p) {
     const ptr = _readU32(m, p);
     const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon46, _elemAlign_anon46, _readElem_anon46);
+    return _readList(m, ptr, len, _elemSize_anon58, _elemAlign_anon58, _readElem_anon58);
 }
-function _lower_anon46(m, r, p, v) {
-    const [ptr, len] = _writeList(m, r, v, _elemSize_anon46, _elemAlign_anon46, _writeElem_anon46);
+function _lower_anon58(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon58, _elemAlign_anon58, _writeElem_anon58);
     _writeU32(m, p, ptr);
     _writeU32(m, p + 4, len);
 }
@@ -389,18 +389,18 @@ const _align_ElementNode = 4;
 function _lift_ElementNode(m, p) {
     return {
         id: _readString(m, _readU32(m, p + 0), _readU32(m, (p + 0) + 4)),
-        namespace: _lift_anon41(m, p + 8),
+        namespace: _lift_anon53(m, p + 8),
         tag: _readString(m, _readU32(m, p + 20), _readU32(m, (p + 20) + 4)),
-        attributes: _lift_anon45(m, p + 28),
-        children: _lift_anon46(m, p + 36),
+        attributes: _lift_anon57(m, p + 28),
+        children: _lift_anon58(m, p + 36),
     };
 }
 function _lower_ElementNode(m, r, p, v) {
     { const _s = _writeString(m, r, v.id); _writeU32(m, p + 0, _s[0]); _writeU32(m, (p + 0) + 4, _s[1]); };
-    _lower_anon41(m, r, p + 8, v.namespace);
+    _lower_anon53(m, r, p + 8, v.namespace);
     { const _s = _writeString(m, r, v.tag); _writeU32(m, p + 20, _s[0]); _writeU32(m, (p + 20) + 4, _s[1]); };
-    _lower_anon45(m, r, p + 28, v.attributes);
-    _lower_anon46(m, r, p + 36, v.children);
+    _lower_anon57(m, r, p + 28, v.attributes);
+    _lower_anon58(m, r, p + 36, v.children);
 }
 
 const _size_TextNode = 16;
@@ -442,19 +442,19 @@ function _lower_ViewNode(m, r, p, v) {
     }
 }
 
-const _size_anon50 = 8;
-const _align_anon50 = 4;
-const _elemSize_anon50 = 48;
-const _elemAlign_anon50 = 4;
-const _readElem_anon50 = (m, p) => _lift_ViewNode(m, p);
-const _writeElem_anon50 = (m, r, p, v) => { _lower_ViewNode(m, r, p, v); };
-function _lift_anon50(m, p) {
+const _size_anon62 = 8;
+const _align_anon62 = 4;
+const _elemSize_anon62 = 48;
+const _elemAlign_anon62 = 4;
+const _readElem_anon62 = (m, p) => _lift_ViewNode(m, p);
+const _writeElem_anon62 = (m, r, p, v) => { _lower_ViewNode(m, r, p, v); };
+function _lift_anon62(m, p) {
     const ptr = _readU32(m, p);
     const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon50, _elemAlign_anon50, _readElem_anon50);
+    return _readList(m, ptr, len, _elemSize_anon62, _elemAlign_anon62, _readElem_anon62);
 }
-function _lower_anon50(m, r, p, v) {
-    const [ptr, len] = _writeList(m, r, v, _elemSize_anon50, _elemAlign_anon50, _writeElem_anon50);
+function _lower_anon62(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon62, _elemAlign_anon62, _writeElem_anon62);
     _writeU32(m, p, ptr);
     _writeU32(m, p + 4, len);
 }
@@ -464,12 +464,12 @@ const _align_Subtree = 4;
 function _lift_Subtree(m, p) {
     return {
         root: _readString(m, _readU32(m, p + 0), _readU32(m, (p + 0) + 4)),
-        nodes: _lift_anon50(m, p + 8),
+        nodes: _lift_anon62(m, p + 8),
     };
 }
 function _lower_Subtree(m, r, p, v) {
     { const _s = _writeString(m, r, v.root); _writeU32(m, p + 0, _s[0]); _writeU32(m, (p + 0) + 4, _s[1]); };
-    _lower_anon50(m, r, p + 8, v.nodes);
+    _lower_anon62(m, r, p + 8, v.nodes);
 }
 
 const _size_ViewSnapshot = 32;
@@ -543,18 +543,18 @@ function _lower_SetPropertyOp(m, r, p, v) {
     _lower_PropertyValue(m, r, p + 16, v.value);
 }
 
-const _size_anon57 = 12;
-const _align_anon57 = 4;
-const _payoff_anon57 = 4;
-function _lift_anon57(m, p) {
+const _size_anon69 = 12;
+const _align_anon69 = 4;
+const _payoff_anon69 = 4;
+function _lift_anon69(m, p) {
     const disc = _readU8(m, p);
     if (disc === 0) return undefined;
-    return _readString(m, _readU32(m, p + _payoff_anon57), _readU32(m, (p + _payoff_anon57) + 4));
+    return _readString(m, _readU32(m, p + _payoff_anon69), _readU32(m, (p + _payoff_anon69) + 4));
 }
-function _lower_anon57(m, r, p, v) {
+function _lower_anon69(m, r, p, v) {
     if (v === undefined) { _writeU8(m, p, 0); return; }
     _writeU8(m, p, 1);
-    { const _s = _writeString(m, r, v); _writeU32(m, p + _payoff_anon57, _s[0]); _writeU32(m, (p + _payoff_anon57) + 4, _s[1]); };
+    { const _s = _writeString(m, r, v); _writeU32(m, p + _payoff_anon69, _s[0]); _writeU32(m, (p + _payoff_anon69) + 4, _s[1]); };
 }
 
 const _size_InsertBeforeOp = 36;
@@ -563,13 +563,13 @@ function _lift_InsertBeforeOp(m, p) {
     return {
         parent: _readString(m, _readU32(m, p + 0), _readU32(m, (p + 0) + 4)),
         insert: _lift_Subtree(m, p + 8),
-        before: _lift_anon57(m, p + 24),
+        before: _lift_anon69(m, p + 24),
     };
 }
 function _lower_InsertBeforeOp(m, r, p, v) {
     { const _s = _writeString(m, r, v.parent); _writeU32(m, p + 0, _s[0]); _writeU32(m, (p + 0) + 4, _s[1]); };
     _lower_Subtree(m, r, p + 8, v.insert);
-    _lower_anon57(m, r, p + 24, v.before);
+    _lower_anon69(m, r, p + 24, v.before);
 }
 
 const _size_AppendChildOp = 24;
@@ -615,13 +615,13 @@ function _lift_MoveNodeOp(m, p) {
     return {
         node: _readString(m, _readU32(m, p + 0), _readU32(m, (p + 0) + 4)),
         parent: _readString(m, _readU32(m, p + 8), _readU32(m, (p + 8) + 4)),
-        before: _lift_anon57(m, p + 16),
+        before: _lift_anon69(m, p + 16),
     };
 }
 function _lower_MoveNodeOp(m, r, p, v) {
     { const _s = _writeString(m, r, v.node); _writeU32(m, p + 0, _s[0]); _writeU32(m, (p + 0) + 4, _s[1]); };
     { const _s = _writeString(m, r, v.parent); _writeU32(m, p + 8, _s[0]); _writeU32(m, (p + 8) + 4, _s[1]); };
-    _lower_anon57(m, r, p + 16, v.before);
+    _lower_anon69(m, r, p + 16, v.before);
 }
 
 const _size_SetClassTokenOp = 16;
@@ -719,19 +719,19 @@ function _lower_PatchOperation(m, r, p, v) {
     }
 }
 
-const _size_anon67 = 8;
-const _align_anon67 = 4;
-const _elemSize_anon67 = 48;
-const _elemAlign_anon67 = 8;
-const _readElem_anon67 = (m, p) => _lift_PatchOperation(m, p);
-const _writeElem_anon67 = (m, r, p, v) => { _lower_PatchOperation(m, r, p, v); };
-function _lift_anon67(m, p) {
+const _size_anon79 = 8;
+const _align_anon79 = 4;
+const _elemSize_anon79 = 48;
+const _elemAlign_anon79 = 8;
+const _readElem_anon79 = (m, p) => _lift_PatchOperation(m, p);
+const _writeElem_anon79 = (m, r, p, v) => { _lower_PatchOperation(m, r, p, v); };
+function _lift_anon79(m, p) {
     const ptr = _readU32(m, p);
     const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon67, _elemAlign_anon67, _readElem_anon67);
+    return _readList(m, ptr, len, _elemSize_anon79, _elemAlign_anon79, _readElem_anon79);
 }
-function _lower_anon67(m, r, p, v) {
-    const [ptr, len] = _writeList(m, r, v, _elemSize_anon67, _elemAlign_anon67, _writeElem_anon67);
+function _lower_anon79(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon79, _elemAlign_anon79, _writeElem_anon79);
     _writeU32(m, p, ptr);
     _writeU32(m, p + 4, len);
 }
@@ -743,14 +743,14 @@ function _lift_PatchSet(m, p) {
         view: _readString(m, _readU32(m, p + 0), _readU32(m, (p + 0) + 4)),
         fromVersion: _readU64(m, p + 8),
         toVersion: _readU64(m, p + 16),
-        operations: _lift_anon67(m, p + 24),
+        operations: _lift_anon79(m, p + 24),
     };
 }
 function _lower_PatchSet(m, r, p, v) {
     { const _s = _writeString(m, r, v.view); _writeU32(m, p + 0, _s[0]); _writeU32(m, (p + 0) + 4, _s[1]); };
     _writeU64(m, p + 8, v.fromVersion);
     _writeU64(m, p + 16, v.toVersion);
-    _lower_anon67(m, r, p + 24, v.operations);
+    _lower_anon79(m, r, p + 24, v.operations);
 }
 
 const _size_PayloadField = 24;
@@ -766,35 +766,35 @@ function _lower_PayloadField(m, r, p, v) {
     _lower_LeafValue(m, r, p + 8, v.value);
 }
 
-const _size_anon70 = 8;
-const _align_anon70 = 4;
-const _elemSize_anon70 = 24;
-const _elemAlign_anon70 = 8;
-const _readElem_anon70 = (m, p) => _lift_PayloadField(m, p);
-const _writeElem_anon70 = (m, r, p, v) => { _lower_PayloadField(m, r, p, v); };
-function _lift_anon70(m, p) {
+const _size_anon82 = 8;
+const _align_anon82 = 4;
+const _elemSize_anon82 = 24;
+const _elemAlign_anon82 = 8;
+const _readElem_anon82 = (m, p) => _lift_PayloadField(m, p);
+const _writeElem_anon82 = (m, r, p, v) => { _lower_PayloadField(m, r, p, v); };
+function _lift_anon82(m, p) {
     const ptr = _readU32(m, p);
     const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon70, _elemAlign_anon70, _readElem_anon70);
+    return _readList(m, ptr, len, _elemSize_anon82, _elemAlign_anon82, _readElem_anon82);
 }
-function _lower_anon70(m, r, p, v) {
-    const [ptr, len] = _writeList(m, r, v, _elemSize_anon70, _elemAlign_anon70, _writeElem_anon70);
+function _lower_anon82(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon82, _elemAlign_anon82, _writeElem_anon82);
     _writeU32(m, p, ptr);
     _writeU32(m, p + 4, len);
 }
 
-const _size_anon71 = 16;
-const _align_anon71 = 8;
-const _payoff_anon71 = 8;
-function _lift_anon71(m, p) {
+const _size_anon83 = 16;
+const _align_anon83 = 8;
+const _payoff_anon83 = 8;
+function _lift_anon83(m, p) {
     const disc = _readU8(m, p);
     if (disc === 0) return undefined;
-    return _readU64(m, p + _payoff_anon71);
+    return _readU64(m, p + _payoff_anon83);
 }
-function _lower_anon71(m, r, p, v) {
+function _lower_anon83(m, r, p, v) {
     if (v === undefined) { _writeU8(m, p, 0); return; }
     _writeU8(m, p, 1);
-    _writeU64(m, p + _payoff_anon71, v);
+    _writeU64(m, p + _payoff_anon83, v);
 }
 
 const _size_UiCommand = 64;
@@ -803,18 +803,18 @@ function _lift_UiCommand(m, p) {
     return {
         view: _readString(m, _readU32(m, p + 0), _readU32(m, (p + 0) + 4)),
         name: _readString(m, _readU32(m, p + 8), _readU32(m, (p + 8) + 4)),
-        target: _lift_anon57(m, p + 16),
-        payload: _lift_anon70(m, p + 28),
-        expectedVersion: _lift_anon71(m, p + 40),
+        target: _lift_anon69(m, p + 16),
+        payload: _lift_anon82(m, p + 28),
+        expectedVersion: _lift_anon83(m, p + 40),
         idempotencyKey: _readString(m, _readU32(m, p + 56), _readU32(m, (p + 56) + 4)),
     };
 }
 function _lower_UiCommand(m, r, p, v) {
     { const _s = _writeString(m, r, v.view); _writeU32(m, p + 0, _s[0]); _writeU32(m, (p + 0) + 4, _s[1]); };
     { const _s = _writeString(m, r, v.name); _writeU32(m, p + 8, _s[0]); _writeU32(m, (p + 8) + 4, _s[1]); };
-    _lower_anon57(m, r, p + 16, v.target);
-    _lower_anon70(m, r, p + 28, v.payload);
-    _lower_anon71(m, r, p + 40, v.expectedVersion);
+    _lower_anon69(m, r, p + 16, v.target);
+    _lower_anon82(m, r, p + 28, v.payload);
+    _lower_anon83(m, r, p + 40, v.expectedVersion);
     { const _s = _writeString(m, r, v.idempotencyKey); _writeU32(m, p + 56, _s[0]); _writeU32(m, (p + 56) + 4, _s[1]); };
 }
 
@@ -928,37 +928,37 @@ function _lower_ViewError(m, r, p, v) {
     }
 }
 
-const _size_anon82 = 32;
-const _align_anon82 = 8;
-const _payoff_anon82 = 8;
-function _lift_anon82(m, p) {
+const _size_anon94 = 32;
+const _align_anon94 = 8;
+const _payoff_anon94 = 8;
+function _lift_anon94(m, p) {
     const disc = _readU8(m, p);
-    if (disc === 0) return { tag: "ok", val: ViewSession._wrap(_readU32(m, p + _payoff_anon82)) };
-    return { tag: "err", val: _lift_ViewError(m, p + _payoff_anon82) };
+    if (disc === 0) return { tag: "ok", val: ViewSession._wrap(_readU32(m, p + _payoff_anon94)) };
+    return { tag: "err", val: _lift_ViewError(m, p + _payoff_anon94) };
 }
-function _lower_anon82(m, r, p, v) {
+function _lower_anon94(m, r, p, v) {
     if (v.tag === "ok") {
         _writeU8(m, p, 0);
-        _writeU32(m, p + _payoff_anon82, (v.val)._handle);
+        _writeU32(m, p + _payoff_anon94, (v.val)._handle);
     } else {
         _writeU8(m, p, 1);
-        _lower_ViewError(m, r, p + _payoff_anon82, v.val);
+        _lower_ViewError(m, r, p + _payoff_anon94, v.val);
     }
 }
 
-const _size_anon83 = 8;
-const _align_anon83 = 4;
-const _elemSize_anon83 = 8;
-const _elemAlign_anon83 = 4;
-const _readElem_anon83 = (m, p) => _readString(m, _readU32(m, p), _readU32(m, (p) + 4));
-const _writeElem_anon83 = (m, r, p, v) => { { const _s = _writeString(m, r, v); _writeU32(m, p, _s[0]); _writeU32(m, (p) + 4, _s[1]); }; };
-function _lift_anon83(m, p) {
+const _size_anon95 = 8;
+const _align_anon95 = 4;
+const _elemSize_anon95 = 8;
+const _elemAlign_anon95 = 4;
+const _readElem_anon95 = (m, p) => _readString(m, _readU32(m, p), _readU32(m, (p) + 4));
+const _writeElem_anon95 = (m, r, p, v) => { { const _s = _writeString(m, r, v); _writeU32(m, p, _s[0]); _writeU32(m, (p) + 4, _s[1]); }; };
+function _lift_anon95(m, p) {
     const ptr = _readU32(m, p);
     const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon83, _elemAlign_anon83, _readElem_anon83);
+    return _readList(m, ptr, len, _elemSize_anon95, _elemAlign_anon95, _readElem_anon95);
 }
-function _lower_anon83(m, r, p, v) {
-    const [ptr, len] = _writeList(m, r, v, _elemSize_anon83, _elemAlign_anon83, _writeElem_anon83);
+function _lower_anon95(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon95, _elemAlign_anon95, _writeElem_anon95);
     _writeU32(m, p, ptr);
     _writeU32(m, p + 4, len);
 }
@@ -995,7 +995,7 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
         command(...args) {
             const _s0 = _writeString(_memory, _realloc, (args[0]).view);
             const _s1 = _writeString(_memory, _realloc, (args[0]).name);
-            const _l2 = _writeList(_memory, _realloc, (args[0]).payload, _elemSize_anon70, _elemAlign_anon70, _writeElem_anon70);
+            const _l2 = _writeList(_memory, _realloc, (args[0]).payload, _elemSize_anon82, _elemAlign_anon82, _writeElem_anon82);
             const _s3 = _writeString(_memory, _realloc, (args[0]).idempotencyKey);
             const _retPtr = _realloc(0, 0, _align_CommandResult, _size_CommandResult);
             _instance.exports["wasmos:ui/reactive-view@0.1.0#[method]view-session.command"](this._handle, _s0[0], _s0[1], _s1[0], _s1[1], /* flat-lower unhandled: option */ 0, _l2[0], _l2[1], /* flat-lower unhandled: option */ 0, _s3[0], _s3[1], _retPtr);
@@ -1035,14 +1035,14 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
     _exports["wasmos:ui/reactive-view@0.1.0"]["mount"] = async (...args) => {
         const _argPtr0 = _realloc(0, 0, _align_MountRequest, _size_MountRequest);
         _lower_MountRequest(_memory, _realloc, _argPtr0, args[0]);
-        const _retPtr = _realloc(0, 0, _align_anon82, _size_anon82);
+        const _retPtr = _realloc(0, 0, _align_anon94, _size_anon94);
         _instance.exports["wasmos:ui/reactive-view@0.1.0#mount"](_argPtr0, _retPtr);
-        return _lift_anon82(_memory, _retPtr);
+        return _lift_anon94(_memory, _retPtr);
     };
     _exports["wasmos:ui/reactive-view@0.1.0"]["list-instances"] = (...args) => {
-        const _retPtr = _realloc(0, 0, _align_anon83, _size_anon83);
+        const _retPtr = _realloc(0, 0, _align_anon95, _size_anon95);
         _instance.exports["wasmos:ui/reactive-view@0.1.0#list-instances"](_retPtr);
-        return _lift_anon83(_memory, _retPtr);
+        return _lift_anon95(_memory, _retPtr);
     };
     Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;

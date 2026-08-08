@@ -1,0 +1,50 @@
+// The `package` declaration lives in `browser-ui.wit` — WIT requires
+// one package declaration per directory, and every .wit file in
+// `wit/` shares the `elena-wasm:worlds@0.1.0` package. This file
+// declares an additional world in that package (a sibling of
+// `browser-ui`, `browser-ui-continuity`, `auth`, `viz`, `dataset`,
+// and `log`).
+
+/// Blob-storage consumer world — a component or host that CALLS the
+/// `wasmos:blob-store/blob-store` six verbs (`put` / `put-strict` /
+/// `get` / `head` / `delete` / `list`). Composes the single
+/// `wasmos:blob-store@0.1.0/blob-store` interface so JS bindings
+/// flow through the same `wit-js-bindgen` pipeline as `browser-ui`,
+/// `auth`, `viz`, `dataset`, and `log`. Orthogonal to those worlds
+/// — a component MAY consume this world alongside or independently.
+///
+/// The interface is `import`ed here because the natural consumer
+/// scenario is: a host (or a guest) needs to put / get / list
+/// blobs against a provider it does not itself implement. The
+/// mirror world (`export blob-store`) is declared inside
+/// `wit/deps/wasmos-blob-store/blob-store.wit` as
+/// `blob-store-implementer` for a provider to satisfy.
+///
+/// # Package layout
+///
+/// Interface lives under `wit/deps/wasmos-blob-store/`
+/// (`wasmos:blob-store@0.1.0`); this world file lives here in
+/// `elena-wasm:worlds@0.1.0` alongside the other worlds. Same
+/// split as `wasmos:ui` + `browser-ui`, `wasmos:auth` + `auth`,
+/// `wasmos:viz` + `viz`, `wasmos:dataset` + `dataset`, and
+/// `wasmos:log` + `log` — the interface package stays a reusable
+/// library that can move verbatim into `~/git/wasmos/wit/deps/`
+/// when Phase-3 upstream happens.
+///
+/// # Consumer wiring
+///
+/// This landing ships the WIT + a Rust in-memory reference impl
+/// (`crates/wasmos-blob-store`) + a JS package
+/// (`packages/blob-store/`). Filesystem-backed and S3-backed
+/// providers are follow-up crates; each satisfies the same six
+/// verbs so a caller wired to `blob-store` stays portable across
+/// them without a WIT bump.
+///
+/// The later Phase-3 rewrites (Notion, CMS, GitHub-viewer, per
+/// [`docs/vela-strategy.md §3` Examples 3-5]) each need blob
+/// storage; this world is the seam they consume when they land.
+///
+/// [`docs/vela-strategy.md §3` Examples 3-5]: ../docs/vela-strategy.md
+world blob-store {
+    import wasmos:blob-store/blob-store@0.1.0;
+}

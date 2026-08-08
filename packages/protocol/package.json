@@ -54,6 +54,18 @@
     "./dataset/client": {
       "types": "./dist/generated/dataset.client.d.mts",
       "default": "./dist/generated/dataset.client.mjs"
+    },
+    "./blob-store": {
+      "types": "./dist/generated/blob-store.d.mts",
+      "default": "./dist/generated/blob-store.mjs"
+    },
+    "./blob-store/implementer": {
+      "types": "./dist/generated/blob-store.impl.d.mts",
+      "default": "./dist/generated/blob-store.impl.mjs"
+    },
+    "./blob-store/client": {
+      "types": "./dist/generated/blob-store.client.d.mts",
+      "default": "./dist/generated/blob-store.client.mjs"
     }
   },
   "files": ["dist", "src"],
