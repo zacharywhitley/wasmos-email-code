@@ -1,6 +1,6 @@
 # ADR 0021 — CM linker sharing: dependency-inverted `LinkerBuilder`
 
-- **Status:** Proposed
+- **Status:** Accepted (C.2a, C.2b, C.2c, Slice D landed on native lane; WasmCM-lane dispatch defers to ADR-0010 §Slice D, invariant scaffold-tested)
 - **Date:** 2026-08-05
 - **Supersedes:** —
 - **Superseded by:** —
@@ -208,6 +208,22 @@ uniformly at the CM boundary.
 - **Slice D.** WasmCM lane's `RuntimeGuest::instantiate_component`
   routes through the same `instantiate_component` call, picking up
   the same linker. No lane-specific code needed on this axis.
+
+  *Landed as a scaffold*: `handle_instantiate` in
+  `crates/wasmos-component-manager/src/procedures.rs` calls
+  `loader::instantiate_component(cm.engine(), compiled,
+  cm.linker_builder.as_ref())` unconditionally — no branch on
+  `record.lane`. The invariant is locked in by the test
+  `procedures::tests::wasm_cm_lane_tag_still_routes_through_linker_builder`
+  which loads a component, re-tags its record to `LaneHint::WasmCm`
+  via `Registry::find_component_mut`, and asserts a counting
+  `LinkerBuilder` was invoked exactly once by the follow-up
+  `instantiate` procedure. When ADR-0010 §Slice D adds real
+  WasmCM-lane dispatch to `handle_instantiate`, that dispatch MUST
+  route through `loader::instantiate_component` (or a sibling that
+  also consumes `cm.linker_builder.as_ref()`) or the scaffold test
+  regresses — which is the whole point of landing it now, before
+  the WasmCM-lane dispatch code exists to bypass it.
 
 ## Rejected alternatives
 

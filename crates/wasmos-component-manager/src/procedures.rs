@@ -450,6 +450,16 @@ fn handle_instantiate<S: Send + 'static>(
     // hands back. `linker_builder` is the field
     // `ComponentManager::new_with_linker` populated (or the null
     // builder the default `::new` / `::default` path wired).
+    //
+    // ADR-0021 Slice D invariant — the call above is lane-agnostic:
+    // no branch on `record.lane` gates which linker gets used. When
+    // ADR-0010 Slice D lands real `LaneHint::WasmCm` dispatch it
+    // MUST route back through `loader::instantiate_component` (or
+    // equivalent) with `cm.linker_builder.as_ref()` so `wasmos:host/*`
+    // caps compose identically on both native and WasmCM lanes.
+    // The scaffold test
+    // `wasm_cm_lane_tag_still_routes_through_linker_builder` locks
+    // this invariant in until the real dispatch arrives.
     let live = match loader::instantiate_component(
         cm.engine(),
         compiled.as_ref(),
@@ -1348,6 +1358,130 @@ mod tests {
             .invoke("nope", &[], &ctx(None))
             .expect_err("unknown must NotFound");
         assert_eq!(err, ProcedureError::NotFound);
+    }
+
+    /// ADR-0021 §Rollout §Slice D — scaffold test that locks in the
+    /// design invariant "WasmCM lane's `instantiate_component` routes
+    /// through the same `LinkerBuilder` as the native lane". The real
+    /// WasmCM-lane dispatch itself is out of scope for ADR-0021 (it
+    /// lands with ADR-0010 §Slice D — see
+    /// `crates/wasmos-component-manager/src/loader.rs` module docs).
+    /// Slice D of ADR-0021 is the *invariant test*: whatever lane a
+    /// record's `LaneHint` names, `handle_instantiate` must call the
+    /// embedder's `LinkerBuilder`.
+    ///
+    /// The scaffold loads a component through the native path,
+    /// re-tags its record to [`crate::registry::LaneHint::WasmCm`]
+    /// via [`crate::registry::Registry::find_component_mut`], then
+    /// drives the `instantiate` procedure and asserts a counting
+    /// [`LinkerBuilder`] impl was invoked exactly once — proving
+    /// the LinkerBuilder path is not conditional on
+    /// `LaneHint::Native`. When ADR-0010 Slice D adds a real
+    /// WasmCM-lane dispatch to `handle_instantiate`, that dispatch
+    /// MUST still call `loader::instantiate_component` (or a sibling
+    /// that also consumes `cm.linker_builder.as_ref()`) or this
+    /// test regresses.
+    #[test]
+    fn wasm_cm_lane_tag_still_routes_through_linker_builder() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wasmtime::component::Linker;
+
+        /// Counting [`LinkerBuilder<()>`] — increments a shared
+        /// counter on each `add_to_linker`. Registers nothing on
+        /// the linker itself (the fixture the test loads is the
+        /// import-free `wat::parse_str("(component)")`, so no
+        /// registration is needed for instantiate to succeed).
+        struct CountingBuilder {
+            counter: Arc<AtomicUsize>,
+        }
+        impl crate::LinkerBuilder<()> for CountingBuilder {
+            fn add_to_linker(
+                &self,
+                _linker: &mut Linker<()>,
+            ) -> wasmtime::Result<()> {
+                self.counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn build_store_state(&self) {}
+        }
+
+        let counter = Arc::new(AtomicUsize::new(0));
+        let builder: Arc<dyn crate::LinkerBuilder<()>> =
+            Arc::new(CountingBuilder {
+                counter: Arc::clone(&counter),
+            });
+        let cm = ComponentManager::<()>::new_with_linker(
+            crate::provider::Config::default(),
+            builder,
+        )
+        .expect("engine construction infallible in practice");
+
+        // Load a real component through the native path so a
+        // compiled artifact is attached to the record — the
+        // `handle_instantiate` prelude requires it.
+        let ProcedureResult::Rows(load_rows) = cm
+            .invoke(
+                "load",
+                &[
+                    Value::String("wasm-cm-scaffold".into()),
+                    Value::String(tiny_component_b64()),
+                    Value::String("{}".into()),
+                ],
+                &ctx(None),
+            )
+            .expect("load")
+        else {
+            panic!("expected Rows from load");
+        };
+        let Value::String(cid_str) = &load_rows[0] else {
+            panic!("string handle expected");
+        };
+        let component_id = Uuid::parse_str(cid_str).expect("uuid");
+
+        // Re-tag the loaded record's lane to `WasmCm` — as-if
+        // ADR-0010 Slice D's lane-selection logic had chosen the
+        // synthesized-guest lane at load time.
+        {
+            let mut state = cm.state.lock().expect("state lock");
+            let record = state
+                .registry
+                .find_component_mut(component_id)
+                .expect("record just loaded above");
+            record.lane = crate::registry::LaneHint::WasmCm;
+        }
+
+        // Baseline: the load path itself does not touch the
+        // linker builder (linker construction happens on
+        // instantiate, not load), so the counter must be zero
+        // here. Guards against a false-positive where a future
+        // refactor moves LinkerBuilder invocation to load time.
+        assert_eq!(
+            counter.load(Ordering::SeqCst),
+            0,
+            "LinkerBuilder must not run at load time — only instantiate touches the linker"
+        );
+
+        // Drive instantiate. The record now carries
+        // `LaneHint::WasmCm`; the ADR-0021 Slice D invariant is
+        // that `handle_instantiate` still calls the LinkerBuilder.
+        cm.invoke(
+            "instantiate",
+            &[
+                Value::String(cid_str.clone()),
+                Value::String("{}".into()),
+            ],
+            &ctx(None),
+        )
+        .expect("instantiate must succeed even with WasmCm-tagged record");
+
+        assert_eq!(
+            counter.load(Ordering::SeqCst),
+            1,
+            "ADR-0021 Slice D invariant — WasmCm-tagged instantiate \
+             must invoke the LinkerBuilder exactly once (native-lane \
+             behaviour), so `wasmos:host/*` caps compose identically \
+             on both lanes"
+        );
     }
 
     // -----------------------------------------------------------------

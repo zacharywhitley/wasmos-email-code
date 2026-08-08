@@ -400,6 +400,24 @@ impl<S: Send + 'static> Registry<S> {
         self.components.get(&id)
     }
 
+    /// Mutable sibling of [`Self::find_component`]. Crate-private —
+    /// the only in-tree caller today is the ADR-0021 Slice D
+    /// scaffold test in `procedures.rs` (which re-tags a native-loaded
+    /// record's [`LaneHint`] to [`LaneHint::WasmCm`] to verify the
+    /// LinkerBuilder invariant); ADR-0010 §Slice D's future WasmCM-
+    /// lane loader is the second intended caller (promotes an
+    /// [`LaneHint::Unresolved`] record to [`LaneHint::WasmCm`] after
+    /// a lane-selection decision). Kept `pub(crate)` so external
+    /// embedders cannot mutate records out-of-band.
+    ///
+    /// `#[allow(dead_code)]` because the sole caller today lives in
+    /// the `#[cfg(test)]` module and the compiler would otherwise
+    /// warn on non-test builds.
+    #[allow(dead_code)]
+    pub(crate) fn find_component_mut(&mut self, id: Uuid) -> Option<&mut ComponentRecord> {
+        self.components.get_mut(&id)
+    }
+
     /// Drop a component. Cascades: every instance of the component
     /// is also removed, matching what the eventual native `unload`
     /// would do to a dropped `Component` (its `Instance`s go with it).

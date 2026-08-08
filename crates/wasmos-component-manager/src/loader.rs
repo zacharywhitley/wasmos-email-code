@@ -27,8 +27,14 @@
 //!   [`instantiate_component`]).
 //! - **Lane selection.** Every real load is tagged
 //!   [`LaneHint::Native`] — Slice C is still the native lane only.
-//!   The WasmCM lane arrives with Slice D and will set
-//!   [`LaneHint::WasmCm`] here.
+//!   The WasmCM lane arrives with ADR-0010 §Slice D and will set
+//!   [`LaneHint::WasmCm`] here. The ADR-0021 §Slice D invariant —
+//!   "whatever lane a record carries, `handle_instantiate` uses the
+//!   embedder's `LinkerBuilder`" — is already locked in by the
+//!   scaffold test
+//!   `procedures::tests::wasm_cm_lane_tag_still_routes_through_linker_builder`,
+//!   so the future WasmCM-lane dispatch has no room to bypass the
+//!   builder without regressing that test.
 //! - **`start`.** The `start` procedure is workflow-class and its
 //!   Slice-A fabrication path is preserved via
 //!   [`load_into_registry`]; Slice E rewires `start` on the
