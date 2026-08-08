@@ -38,10 +38,15 @@
     "./auto-boot": {
       "types": "./dist/auto-boot.d.ts",
       "default": "./dist/auto-boot.js"
+    },
+    "./vela-reactive-element": {
+      "types": "./dist/vela-reactive-element.d.ts",
+      "default": "./dist/vela-reactive-element.js"
     }
   },
   "sideEffects": [
-    "./dist/auto-boot.js"
+    "./dist/auto-boot.js",
+    "./dist/vela-reactive-element.js"
   ],
   "files": [
     "dist",
