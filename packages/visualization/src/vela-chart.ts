@@ -62,6 +62,105 @@ import {
  * `renderChart` — every renderer consumes the same runtime state. */
 export type VelaChartType = "bar" | "line" | "scatter";
 
+/**
+ * Chart palette resolved from Styling IR chart-palette roles.
+ *
+ * The renderer accepts a palette when a theme is bound. When no
+ * palette is bound the renderer falls back to a hard-coded default
+ * (see `DEFAULT_PALETTE` below) — this preserves the design doc's
+ * "component renders as unstyled semantic HTML without a theme"
+ * fallback shape.
+ *
+ * `categorical` is an ordered list of hues. Bar / scatter marks pick
+ * the i-th entry for the i-th series and cycle (`i % categorical.length`)
+ * when the row count exceeds the palette length. `axisLine` colours
+ * axis strokes + ticks; `grid` colours gridlines (Phase-2 concern —
+ * the current renderer draws no explicit grid but the role is
+ * accepted for forward-compatibility).
+ *
+ * Sequential / diverging anchors travel on the palette so a future
+ * ordered-scalar-encoding chart (heatmap, choropleth) can read them
+ * from the same shape.
+ */
+export interface ChartPalette {
+  categorical: readonly string[];
+  axisLine: string;
+  grid: string;
+  sequential?: readonly [string, string];
+  diverging?: readonly [string, string, string];
+}
+
+/**
+ * A theme-shaped object the chart can read tokens from. Matches the
+ * `Theme` shape exported by @vela/theme-{light,dark,high-contrast}
+ * (`{ tokens: Record<string, string> }`) so a caller can pass a
+ * theme directly without depending on a specific theme package.
+ * Kept structural (rather than importing the theme type) so the
+ * visualization package doesn't take a runtime dep on the theme
+ * packages.
+ */
+export interface ChartThemeLike {
+  tokens: Record<string, string>;
+}
+
+/** Fallback palette used when no theme is bound. Values are D3 v7's
+ * scheme defaults — schemeCategory10 for categorical, mid-gray for
+ * scaffolding. Chosen so an untyped-drop-in `<vela-chart>` still
+ * paints something the developer can debug against. */
+const DEFAULT_PALETTE: ChartPalette = {
+  categorical: [
+    "#1f77b4",
+    "#ff7f0e",
+    "#2ca02c",
+    "#d62728",
+    "#9467bd",
+    "#8c564b",
+    "#e377c2",
+    "#7f7f7f",
+    "#bcbd22",
+    "#17becf",
+  ],
+  axisLine: "currentColor",
+  grid: "currentColor",
+};
+
+/**
+ * Read chart-palette tokens from a theme. Missing tokens fall back
+ * to the fallback palette's entry at the same slot — a theme that
+ * defines only a subset of the palette still yields a working
+ * renderer. Returns null if the object doesn't look like a theme
+ * (defensive; callers pass typed themes but the JS surface is
+ * untyped downstream).
+ */
+export function paletteFromTheme(theme: ChartThemeLike): ChartPalette {
+  const tokens = theme.tokens ?? {};
+  const categorical: string[] = [];
+  for (let i = 1; i <= 8; i++) {
+    const val = tokens[`color.chart-categorical.${i}`];
+    if (val) {
+      categorical.push(val);
+    }
+  }
+  const palette: ChartPalette = {
+    categorical:
+      categorical.length > 0 ? categorical : DEFAULT_PALETTE.categorical,
+    axisLine: tokens["color.chart-axis-line"] ?? DEFAULT_PALETTE.axisLine,
+    grid: tokens["color.chart-grid"] ?? DEFAULT_PALETTE.grid,
+  };
+  const seqStart = tokens["color.chart-sequential.start"];
+  const seqEnd = tokens["color.chart-sequential.end"];
+  if (seqStart && seqEnd) {
+    palette.sequential = [seqStart, seqEnd];
+  }
+  const divWarm = tokens["color.chart-diverging.warm"];
+  const divNeutral = tokens["color.chart-diverging.neutral"];
+  const divCool = tokens["color.chart-diverging.cool"];
+  if (divWarm && divNeutral && divCool) {
+    palette.diverging = [divWarm, divNeutral, divCool];
+  }
+  return palette;
+}
+
 /** The CustomEvent detail dispatched on selection writes. Callers
  * that bind to `vela-chart-selection` receive the fresh selection +
  * a reference to the source runtime so a shared-runtime scenario
@@ -92,6 +191,10 @@ export class VelaChart extends HTMLElement {
   #svg: SVGSVGElement | null = null;
   #resizeObserver: ResizeObserver | null = null;
   #renderScheduled = false;
+  /** Chart palette resolved from the Styling IR's chart-palette
+   * roles. `null` = no theme bound; renderers fall back to
+   * DEFAULT_PALETTE. See attachTheme / attachPalette. */
+  #palette: ChartPalette | null = null;
   /** Suppress the selection-echo when the runtime tick that landed
    * originated from this chart's own click handler. Otherwise the
    * event fires twice — once from the click, once from the
@@ -158,6 +261,36 @@ export class VelaChart extends HTMLElement {
    * reads from. Returns `null` before `connectedCallback` runs. */
   getRuntime(): VisualizationRuntime | null {
     return this.#runtime;
+  }
+
+  /**
+   * Bind a chart palette resolved from Styling IR chart-palette
+   * roles. Once a palette is bound, bar / scatter mark colours cycle
+   * through `palette.categorical`, and axis strokes read from
+   * `palette.axisLine`. Passing `null` reverts to the hard-coded
+   * fallback palette (matches the "no theme bound" starting state).
+   */
+  attachPalette(palette: ChartPalette | null): void {
+    this.#palette = palette;
+    this.#scheduleRender();
+  }
+
+  /**
+   * Convenience: extract the chart palette from a theme-shaped
+   * object and bind it. A theme package (@vela/theme-light etc.)
+   * exports a `Theme` whose `.tokens` map holds the chart-palette
+   * tokens the roles doc names; this shortcut avoids the caller
+   * having to call `paletteFromTheme` themselves.
+   *
+   * Passing `null` reverts to the fallback palette.
+   */
+  attachTheme(theme: ChartThemeLike | null): void {
+    this.attachPalette(theme ? paletteFromTheme(theme) : null);
+  }
+
+  /** Return the currently bound palette (null if none bound). */
+  getPalette(): ChartPalette | null {
+    return this.#palette;
   }
 
   // -------------------------------------------------------------------------
@@ -258,6 +391,7 @@ export class VelaChart extends HTMLElement {
     renderChart(this.#svg, this.#currentType(), state.dataset, state.selection, {
       width,
       height,
+      palette: this.#palette ?? DEFAULT_PALETTE,
       onSelect: (selection) => this.#writeSelection(selection),
     });
   }
@@ -298,7 +432,19 @@ export class VelaChart extends HTMLElement {
 interface RenderContext {
   width: number;
   height: number;
+  /** Palette resolved from chart-palette roles (or the fallback
+   * DEFAULT_PALETTE when no theme is bound). Renderers pick
+   * categorical[i % len] for the i-th mark and read axisLine/grid
+   * for scaffolding. */
+  palette: ChartPalette;
   onSelect: (selection: Selection) => void;
+}
+
+/** Pick the i-th palette entry cycling through the categorical set. */
+function categoricalHue(palette: ChartPalette, i: number): string {
+  const arr = palette.categorical;
+  if (arr.length === 0) return DEFAULT_PALETTE.categorical[0]!;
+  return arr[i % arr.length]!;
 }
 
 function renderChart(
@@ -464,12 +610,13 @@ function renderBars(
     .attr("y", (d) => yScale(d.y))
     .attr("width", xScale.bandwidth())
     .attr("height", (d) => Math.max(0, innerHeight - yScale(d.y)))
+    .attr("fill", (_d, i) => categoricalHue(ctx.palette, i))
     .attr("data-vela-selected", (d) =>
       isRowSelected(d.row, selection) ? "true" : "false",
     );
   bars.exit().remove();
 
-  drawAxes(plot, xScale, yScale, innerHeight);
+  drawAxes(plot, xScale, yScale, innerHeight, ctx.palette);
 }
 
 function renderLine(
@@ -504,14 +651,17 @@ function renderLine(
 
   const pathG = ensureLayer(plot, "vela-chart-line");
   const paths = pathG.selectAll<SVGPathElement, XyRow[]>("path").data([points]);
+  // A single-series line chart reads the first categorical hue as
+  // the line colour. Multi-series line charts (Phase-2 candidate)
+  // will map series index -> categoricalHue(ctx.palette, i).
   paths
     .enter()
     .append("path")
     .attr("data-vela-mark", "line")
     .attr("fill", "none")
-    .attr("stroke", "currentColor")
     .attr("stroke-width", 1.5)
     .merge(paths)
+    .attr("stroke", categoricalHue(ctx.palette, 0))
     .attr("d", (d) => lineGen(d) ?? "");
   paths.exit().remove();
 
@@ -534,12 +684,13 @@ function renderLine(
     .merge(dots)
     .attr("cx", (d) => xScale(d.xNumeric))
     .attr("cy", (d) => yScale(d.y))
+    .attr("fill", categoricalHue(ctx.palette, 0))
     .attr("data-vela-selected", (d) =>
       isRowSelected(d.row, selection) ? "true" : "false",
     );
   dots.exit().remove();
 
-  drawAxes(plot, xScale, yScale, innerHeight);
+  drawAxes(plot, xScale, yScale, innerHeight, ctx.palette);
 }
 
 function renderScatter(
@@ -582,12 +733,18 @@ function renderScatter(
     .merge(dots)
     .attr("cx", (d) => xScale(d.xNumeric))
     .attr("cy", (d) => yScale(d.y))
+    // Each scatter point encodes the row's ordinal position via
+    // categorical hue cycling. The categorical semantic is the
+    // right choice for a scatter mark — sequential/diverging want
+    // a shared scalar encoding across marks, which this Phase-1
+    // renderer doesn't take as an input.
+    .attr("fill", (_d, i) => categoricalHue(ctx.palette, i))
     .attr("data-vela-selected", (d) =>
       isRowSelected(d.row, selection) ? "true" : "false",
     );
   dots.exit().remove();
 
-  drawAxes(plot, xScale, yScale, innerHeight);
+  drawAxes(plot, xScale, yScale, innerHeight, ctx.palette);
 }
 
 function toggleRowInSelection(
@@ -639,6 +796,7 @@ function drawAxes<
   xScale: d3.AxisScale<XDomain>,
   yScale: d3.AxisScale<YDomain>,
   innerHeight: number,
+  palette: ChartPalette,
 ): void {
   let xAxis = plot.select<SVGGElement>("g.vela-chart-x-axis");
   if (xAxis.empty()) {
@@ -656,6 +814,17 @@ function drawAxes<
     yAxis = plot.append("g").attr("class", "vela-chart-y-axis");
   }
   yAxis.call(d3.axisLeft(yScale));
+
+  // Axis stroke + tick colour come from the chart-axis-line role.
+  // We stamp `stroke` on the emitted <path> (the domain line) and
+  // <line> (the tick marks). d3-axis emits both under the axis <g>.
+  // Tick text stays default — text.primary is a separate concern
+  // (Phase-2 tick-label styling PR).
+  const axisStroke = palette.axisLine;
+  xAxis.selectAll<SVGPathElement, unknown>("path.domain").attr("stroke", axisStroke);
+  xAxis.selectAll<SVGLineElement, unknown>("g.tick line").attr("stroke", axisStroke);
+  yAxis.selectAll<SVGPathElement, unknown>("path.domain").attr("stroke", axisStroke);
+  yAxis.selectAll<SVGLineElement, unknown>("g.tick line").attr("stroke", axisStroke);
 }
 
 /** Register the element once. Safe to call repeatedly. */
