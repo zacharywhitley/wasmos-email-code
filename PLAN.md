@@ -2709,6 +2709,121 @@ built" gains a Phase-3 sub-note for the viz-IR landing. D-011's
 role catalog is consumed verbatim (no new chart-palette roles land
 here — the five that shipped 2026-08-08 remain the seed).
 
+**`@vela/dashboard` runtime shipped 2026-08-08.** Row 4 of the
+Phase-3 analytics-dashboard rewrite (see
+[`docs/vela-phase-3-analytics-dashboard.md §Landing sequence`](./docs/vela-phase-3-analytics-dashboard.md#landing-sequence)
+row 4) — the runtime that consumes the `CompiledDashboard` manifest
+the row-3 landing produced. Single atomic drop:
+
+- **`packages/dashboard/`** — new `@vela/dashboard` package.
+  `sideEffects: false`. Peer deps: `@wasmos/visualization`,
+  `@wasmos/dataset`, `@wasmos/visualization-ir`, `@vela/reactive`.
+  Optional peer deps: `@vela/auth-reactive` (role gates),
+  `@vela/router` (URL sync). Public surface:
+  - `createDashboardHost()` → `DashboardHost.mount(el, compiled,
+    options) → DashboardHandle`. Options carry the caller-supplied
+    `DatasetProvider.resolve(query, params?) → Promise<Dataset>`
+    (no direct DuckDB / wasm dep here — a consumer plugs in
+    DuckDB, DBSP, a mock, or a remote query router), an optional
+    `AuthRuntime` for role gates, and initial filter / selection
+    state.
+  - `DashboardHandle` exposes `filterCell(name)` /
+    `selectionCell(title)` (`ReadonlyCell` reads), `setFilter` /
+    `publishSelection` (writes), `panels() → PanelHandle[]`, and
+    `dispose()` for atomic teardown.
+  - `PanelHandle` carries the compiled `CompiledPanel`, current
+    `visible()` (reactive against the auth-gate), `element()` (the
+    live `<vela-chart>` or `null` when hidden), `error()` (the last
+    `datasetProvider.resolve` throw — per-panel, does NOT tear down
+    siblings), and `subscribeVisibility` / `subscribeError` for
+    per-panel chrome.
+  - `renderFilterSelects(container, handle)` at
+    `@vela/dashboard/filter-block` — optional `<select>` per
+    compiled filter, bidirectionally bound to the filter cell.
+  - `installRouterSync(handle, router, options?)` at
+    `@vela/dashboard/router-sync` — opt-in URL sync (hydrate
+    filters from query string on install + on every route change;
+    debounced navigate on filter change with a burst-coalesce so
+    N flips = 1 `navigate({ replace: true })`; `keyPrefix` +
+    `filters` allow-list options; preserves unrelated query keys).
+  - `principalSatisfies(principal, authorization)` at
+    `@vela/dashboard/auth-gate` — pure evaluator over
+    `CompiledAuthorization`. AND-of-clauses; reads the principal's
+    primary role (first `role` claim under the canonical Vela
+    claim URI, matching `@vela/auth-reactive`'s `roleCell`
+    convention). Fail-closed defaults: empty list allows;
+    non-empty list + no principal / no role claim / role not in
+    the clause's set → deny.
+- **Design commitments.** Composition, not reimplementation —
+  every reactive cell is a `@vela/reactive` primitive, every DOM
+  node is a `<vela-chart>` from `@wasmos/visualization`, every
+  subscription is a `@wasmos/dataset` `Subscription`. Role-gated
+  panels are ABSENT from the DOM when hidden (not `display: none`)
+  so devtools can't reveal a panel's structure to a caller lacking
+  the role. Selection linking is one-way (`CompiledSelectionEdge
+  { from, to }` — the target panel re-resolves with `sel_<from>`
+  in its params; multi-way brush linking deferred). URL syncing
+  is opt-in via `installRouterSync` (no implicit browser history
+  mutation). Per-panel error isolation — one failing
+  `datasetProvider.resolve` does NOT tear down siblings.
+  `handle.dispose()` fully tears down: DOM removed, subscriptions
+  closed, cell listeners dropped, debounced router-sync writers
+  cancelled.
+- **Tests.** 62 vitest cases across four files —
+  `auth-gate.test.ts` (10 pure-predicate: empty list / missing
+  principal / first-claim-wins / AND-of-clauses),
+  `host.test.ts` (33: mount shape × zero/one/N panels + data
+  attributes + compiled ref; filter cells × seed / override /
+  resolve params / setFilter re-resolve / same-value no-op /
+  unknown-name throws; data plumbing × subscription initial +
+  IR bind; selection linking × publishSelection propagates +
+  DOM event drives publish + selectionInitial seeds + unknown
+  throws; role gates × invisible-when-lacking + grant-mounts +
+  revoke-unmounts + missing-authRuntime fail-closed +
+  dashboard-scope hides all + `subscribeVisibility` fires;
+  dataset errors × per-panel isolation + `subscribeError` +
+  cleared on later success; disposal × DOM cleared +
+  subscriptions closed + idempotent + post-dispose no-op +
+  per-panel dispose), `filter-block.test.ts` (7:
+  `<select>` per filter + options populated + value initialised +
+  bidirectional write + dispose removes + dispose stops
+  propagation), `router-sync.test.ts` (12: hydrate × query →
+  cells + missing key untouched + `filters` allow-list +
+  `keyPrefix` + unknown-filter throws; write × setFilter → URL +
+  coalesce-per-microtask + `debounceMs` + `keyPrefix` +
+  preserve unrelated keys; read × route → cells + dispose stops
+  both + three-stage round-trip).
+- **Docs sweep.** D-018 §Consequences gains a `@vela/dashboard`
+  bullet above the write-side sub-note; the dashboard-plan
+  Landing sequence row 4 annotated "shipped 2026-08-08" with a
+  pointer to [`packages/dashboard/README.md`](./packages/dashboard/README.md).
+  Baselines untouched (`@wasmos/visualization` 38,
+  `@wasmos/dataset` 41, `@wasmos/visualization-ir` 67).
+
+**Deferred beyond the runtime landing:**
+
+- Multi-way (bidirectional) brush linking. Manifest carries
+  directed edges only for Phase-3; a follow-up decision covers
+  the shape a bidirectional edge would take.
+- Structured layout metadata. Panels are laid out in
+  declaration order; a caller picks their own grid / row / span
+  policy. A `grid` / `row` / `column` extension to the IR is a
+  follow-up if a consumer's design language needs it.
+- Selection URL persistence. The default router sync excludes
+  selection edges (opaque payload shape); a caller who wants it
+  writes a bespoke serialiser + calls `handle.publishSelection`
+  on hydrate.
+- The `examples/vela-dashboard/` end-to-end demo — landing
+  sequence row 5, follow-up.
+
+**Cross-links.** D-018 §"Consequences for what's already built"
+gains a `@vela/dashboard` bullet. Dashboard plan's Landing sequence
+row 4 annotated with the shipped pointer. Composes on top of
+`@vela/router` (row 2, shipped) + `@vela/reactive` (D-014) +
+`@vela/auth-reactive` (D-014 §Follows-from) + `@wasmos/dataset`
+write-side (row 1, shipped) + `@wasmos/visualization-ir` dashboard
+container (row 3, shipped).
+
 [D-018]: ./docs/decisions.md#d-018
 [D-018 §"Follows-from"]: ./docs/decisions.md#d-018
 
