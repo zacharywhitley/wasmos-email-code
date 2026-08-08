@@ -84,6 +84,13 @@ pub mod adapter;
 pub mod mapping;
 pub mod session_bridge;
 
+// Opt-in — see `crate::pkcs11_adapter` module docs and
+// `crates/identity-passkeys/README.md` §"PKCS#11-mode (opt-in)".
+// Off by default; requires the sibling `pkcs11-webauthn-adapter`
+// checkout at `../../../pkcs11-webauthn-adapter/`.
+#[cfg(feature = "pkcs11-webauthn")]
+pub mod pkcs11_adapter;
+
 pub use adapter::{
     install_passkeys, PasskeyAdapter, PasskeyAdapterConfig, PasskeyAdapterError, RevocationSink,
 };
