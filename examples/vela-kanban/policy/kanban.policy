@@ -1,0 +1,51 @@
+# Vela policy DSL — kanban demo.
+#
+# This file is the SOURCE OF TRUTH for the per-column drop rules the
+# examples/vela-kanban demo enforces. Because there is no shipped
+# JS-side policy runtime yet (Phase-3 policy DSL runs client-side in
+# Rust; the JS-side compiled-record consumer is a follow-up), the demo
+# hardcodes the equivalent JS evaluation in `src/main.mjs` with a
+# comment pointing back at this file. When a `@vela/policy` package
+# lands with a `compileToJs(source)` seam, this file becomes the sole
+# authoring surface and the JS runtime loads the compiled record.
+#
+# Grammar summary — see the wasmos-policy crate's README + D-017:
+#
+#   policy    ::= 'policy' STRING ('version' STRING)? '{' rule* '}'
+#   rule      ::= effect action_spec ('if' expr)?
+#   effect    ::= 'allow' | 'deny'
+#   action_spec ::= (IDENT | '*') '.' IDENT '(' IDENT ')'
+#
+# Deny overrides allow; unmatched requests are denied (fail-closed).
+
+policy "kanban" version "0.1.0" {
+    # Anyone with a role attached can see cards. The auth-reactive
+    # roleCell returns the primary role from the principal's claims;
+    # a null-role principal (fresh visitor) fails the check and the
+    # UI treats them as read-only until they sign in.
+    allow card.read(card) if principal.role != ""
+
+    # Members and admins can create new cards. Anonymous visitors
+    # cannot. (The demo doesn't wire a "new card" button — this rule
+    # exists so the .policy file documents the shape a future
+    # authoring UI would consult.)
+    allow card.create(card)
+        if principal.role == "member" or principal.role == "admin"
+
+    # The interesting rule. Any column EXCEPT "in-review" is
+    # anyone-may-drop; In Review is admin-only. This is the one
+    # per-column rule the demo actually enforces on every drop.
+    #
+    # `action.target_column` is a caller-populated context field —
+    # the JS runtime packs the drop target's column id into the
+    # AuthorizationRequest.action facet before evaluation. In a
+    # Rust host that would be a `context::insert("target_column",
+    # <id>)` before dispatch.
+    allow card.move(card)
+        if action.target_column != "in-review"
+        or principal.role == "admin"
+
+    # Only admins can delete cards. (Not wired in the UI; documents
+    # the shape a "delete card" affordance would consult.)
+    allow card.delete(card) if principal.role == "admin"
+}

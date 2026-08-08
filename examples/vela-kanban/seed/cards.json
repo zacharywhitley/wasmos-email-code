@@ -1,0 +1,122 @@
+[
+    {
+        "id": "card-001",
+        "column_id": "backlog",
+        "title": "Draft the Q4 planning doc",
+        "description": "Outline OKRs, staffing, and a rough milestone map through December.",
+        "position": 0,
+        "assigned_to": "alice",
+        "updated_at": "2026-07-30T09:15:00Z",
+        "updated_by": "alice"
+    },
+    {
+        "id": "card-002",
+        "column_id": "backlog",
+        "title": "Investigate flaky test in dataset-duckdb suite",
+        "description": "Intermittent timeout in the poll-loop test; needs an event-based rewrite.",
+        "position": 1,
+        "assigned_to": "bob",
+        "updated_at": "2026-07-30T14:02:00Z",
+        "updated_by": "bob"
+    },
+    {
+        "id": "card-003",
+        "column_id": "backlog",
+        "title": "Design doc for D-021 (streaming subscriptions)",
+        "description": "Sketch how DBSP-native deltas fit under the shipped subscription surface.",
+        "position": 2,
+        "assigned_to": "carol",
+        "updated_at": "2026-07-31T08:45:00Z",
+        "updated_by": "carol"
+    },
+    {
+        "id": "card-004",
+        "column_id": "in-progress",
+        "title": "Land the kanban Phase-3 demo",
+        "description": "This card exists inside the demo it describes. Meta.",
+        "position": 0,
+        "assigned_to": "alice",
+        "updated_at": "2026-08-08T10:00:00Z",
+        "updated_by": "alice"
+    },
+    {
+        "id": "card-005",
+        "column_id": "in-progress",
+        "title": "Wire the LSP formatter's range-mode config knob",
+        "description": "Phase-5 QoL follow-up carried over from the policy LSP landing.",
+        "position": 1,
+        "assigned_to": "bob",
+        "updated_at": "2026-08-07T16:20:00Z",
+        "updated_by": "bob"
+    },
+    {
+        "id": "card-006",
+        "column_id": "in-progress",
+        "title": "Bench @vela/router against 10k registered routes",
+        "description": "The parse cache should keep this flat; confirm empirically.",
+        "position": 2,
+        "assigned_to": "alice",
+        "updated_at": "2026-08-05T11:37:00Z",
+        "updated_by": "alice"
+    },
+    {
+        "id": "card-007",
+        "column_id": "in-review",
+        "title": "Cross-engine JSPI probe on Safari TP",
+        "description": "Chromium is green; Safari Technology Preview still flakes on the second suspend.",
+        "position": 0,
+        "assigned_to": "carol",
+        "updated_at": "2026-08-06T19:11:00Z",
+        "updated_by": "carol"
+    },
+    {
+        "id": "card-008",
+        "column_id": "in-review",
+        "title": "Policy DSL: enable range formatting in vscode-wasmos-policy",
+        "description": "Server side has it since Phase-5; extension needs to advertise the capability.",
+        "position": 1,
+        "assigned_to": "bob",
+        "updated_at": "2026-08-08T07:22:00Z",
+        "updated_by": "carol"
+    },
+    {
+        "id": "card-009",
+        "column_id": "shipped",
+        "title": "SP-initiated SAML SLO",
+        "description": "JS logout({global: true}) wraps the SP-initiated flow now.",
+        "position": 0,
+        "assigned_to": "alice",
+        "updated_at": "2026-08-08T09:00:00Z",
+        "updated_by": "alice"
+    },
+    {
+        "id": "card-010",
+        "column_id": "shipped",
+        "title": "D-013 cross-node revocation transport (reference impl)",
+        "description": "Reference in-process broker is green across the D-012 engines.",
+        "position": 1,
+        "assigned_to": "carol",
+        "updated_at": "2026-08-07T22:04:00Z",
+        "updated_by": "carol"
+    },
+    {
+        "id": "card-011",
+        "column_id": "shipped",
+        "title": "@vela/dashboard runtime + vela-dashboard example",
+        "description": "Phase-3 first-rewrite runnable end-to-end.",
+        "position": 2,
+        "assigned_to": "bob",
+        "updated_at": "2026-08-08T02:18:00Z",
+        "updated_by": "bob"
+    },
+    {
+        "id": "card-012",
+        "column_id": "shipped",
+        "title": "@wasmos/dataset write side (apply / insert / upsert / update / delete)",
+        "description": "The write surface this very demo consumes.",
+        "position": 3,
+        "assigned_to": "alice",
+        "updated_at": "2026-08-08T01:41:00Z",
+        "updated_by": "alice"
+    }
+]

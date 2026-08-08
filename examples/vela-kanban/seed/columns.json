@@ -1,0 +1,6 @@
+[
+    { "id": "backlog",     "board_id": "engineering-q3", "title": "Backlog",     "position": 0 },
+    { "id": "in-progress", "board_id": "engineering-q3", "title": "In Progress", "position": 1 },
+    { "id": "in-review",   "board_id": "engineering-q3", "title": "In Review",   "position": 2 },
+    { "id": "shipped",     "board_id": "engineering-q3", "title": "Shipped",     "position": 3 }
+]
