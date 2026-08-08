@@ -2269,6 +2269,103 @@ DuckDB reference, JS surface) plus this docs update.
 candidate matches this PR exactly. D-018 §"Consequences for what's
 already built" gains the Phase-3 note above the Phase-4 candidate.
 
+**Phase-3 visualization IR shipped 2026-08-08; DBSP half deferred.**
+The D-018 §"Follows-from" Phase-3 candidate is a two-halved beast:
+the declarative source / marks / interactions / style shape (idea
+#10 in the D3-integration outline) AND the DBSP-native delta
+subscription that formalizes the enter/update/exit correspondence
+(idea #3). The former lands as its own atomic drop on the
+`d018-viz-ir` branch; the latter is upstream-blocked on the
+wasm-continuity + DBSP integration and stays deferred.
+
+- **`crates/wasmos-viz-ir/`** — new crate. Parser + validator +
+  compiler for the `visualization "name" { source / marks /
+  interactions / style }` grammar per
+  [`docs/viz-ir/grammar.md`](./docs/viz-ir/grammar.md). Mark
+  vocabulary: `bar / line / scatter / area / point / arc` (see
+  [`docs/viz-ir/marks.md`](./docs/viz-ir/marks.md) for the
+  per-mark channel contract). Interactions are intent-shaped
+  (`hover: highlight-mark`, `click: emit-selection`, `brush:
+  emit-selection`). Compile output — `CompiledVisualization` —
+  serializes to camelCase JSON that round-trips deterministically.
+  56 tests all green (46 unit + 9 integration + 1 doc-test). No
+  wasm-continuity path dependency; the crate depends only on
+  `serde` + `serde_json`. Stylistically parallel to
+  `wasmos-styling-ir` — same span-tagged errors, same
+  parser+compiler+validate split, same public-surface shape.
+- **`packages/visualization-ir/`** — new package. Pure-JS mirror
+  of the Rust crate's parser + validator + compiler; consumers use
+  it directly from a browser or a Vite plugin. `compileSource(src)`
+  returns the same `CompiledVisualization` shape the Rust CLI
+  emits. Also ships `bin/vela-viz-ir.mjs` — a Node CLI that reads a
+  `.viz` file (or stdin) and writes the compiled JSON to stdout,
+  for build-time compilation flows. 36 vitest tests: parser happy
+  + negative cases, compile shape assertions, camelCase field
+  validation, `CompiledVisualizationLike` structural round-trip
+  against `@wasmos/visualization`'s consumer surface.
+- **`packages/visualization/`** — the shipped `<vela-chart>`
+  reference renderer gains a `setVisualization(compiled |
+  null)` method + a `getVisualization()` inspector. The compiled
+  shape's first mark type reflects onto the element's `type`
+  attribute; the IR describes intent (which channel binds which
+  column, which role scale applies) while `setData()` continues
+  to deliver rows. Existing programmatic API is unchanged.
+  Vitest suite grows from 33 to 38 tests (5 new
+  `setVisualization` cases).
+- **`docs/viz-ir/`** — new docs tree mirroring `docs/styling-ir/`.
+  `grammar.md` is the authoritative surface spec (TBDs resolved
+  inline like the styling-IR grammar spec); `marks.md` enumerates
+  the Phase-3 mark vocabulary with per-mark channel tables and the
+  "how to add a mark type" process; `roles.md` is a pointer at the
+  chart-palette entries in `docs/styling-ir/roles.md` — the viz IR
+  consumes the D-011-owned catalog verbatim, no new roles land
+  here.
+- **`examples/vela-viz-ir/`** — new Vite-only demo on port 5202.
+  A `.viz` file (`viz/quarterly-revenue.viz`) is imported via
+  Vite's `?raw` loader, compiled at page load by
+  `@wasmos/visualization-ir`, and the resulting shape is passed to
+  a `<vela-chart>` via `setVisualization`. `<details>` accordions
+  display both the source and the compiled JSON so a reviewer can
+  see the intent → wire mapping without opening dev-tools. Static
+  dataset delivered via `setData` (Phase-2 subscription integration
+  is a follow-up on top of this seam).
+
+**Scope for the viz-IR half.** Static grammar (source + marks +
+interactions + style); a small mark vocabulary (6 types); the D3
+`<vela-chart>` renderer is the only backend today (canvas /
+WebGL / static-PNG / terminal peers land under D-011's
+multi-backend pattern as their own follow-ups); chart-palette
+roles are the ONLY colour surface — a `fill: "#ff0000"` is a
+parse error.
+
+**Explicit non-goals for this landing (deferred to Phase-4+):**
+
+- **DBSP delta subscription** — upstream-blocked; the visualization
+  IR compiles the source's query verbatim into a
+  `wasmos:dataset/query-spec` shape (Phase-2 wire), but a
+  DBSP-native subscription that emits sub-millisecond weighted
+  changes stays deferred.
+- **Cross-source federation** — a source with a `from: <other-source>`
+  clause; the grammar accepts multiple source blocks but only
+  lowers the first primary source.
+- **Layered / faceted charts** — Vega-Lite's `layer` and `facet`
+  constructs; multiple sibling marks in one `marks { … }` block
+  render as siblings today, but no shared coordinate system is
+  guaranteed.
+- **Extension escape hatches** — per-backend `extension <backend> { … }`
+  blocks the styling IR ships; deferred until the first non-D3
+  renderer needs one.
+- **Nested list bindings, decimal-axis-scale, temporal
+  bucket-inference** — richer type semantics for the four scalar
+  column types.
+
+**Cross-links.** D-018 §"Follows-from" Phase-3 candidate — the
+visualization-IR half of the two-halved bullet lands here; the
+DBSP half stays open. D-018 §"Consequences for what's already
+built" gains a Phase-3 sub-note for the viz-IR landing. D-011's
+role catalog is consumed verbatim (no new chart-palette roles land
+here — the five that shipped 2026-08-08 remain the seed).
+
 [D-018]: ./docs/decisions.md#d-018
 [D-018 §"Follows-from"]: ./docs/decisions.md#d-018
 
