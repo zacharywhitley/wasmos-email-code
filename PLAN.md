@@ -2605,17 +2605,75 @@ directly; the sibling non-browser host crates own the
 instantiation seam), JSPI adapter (Phase-4+), marketplace surface
 (cross-repo, WasmOS-side).
 
-**Deferred beyond Phase-3.**
+**Phase-4 shipped 2026-08-08.** The JSPI adapter landed together
+as one PR alongside a probe example and a cross-engine Playwright
+spec:
 
-- JSPI adapter for browsers that support it — lets a synchronous
-  Wasm caller invoke an async JS host component without explicit
-  future/pollable plumbing on the caller side. Phase-4+.
+- `packages/host-component/src/jspi/` — the adapter. Three sibling
+  modules: `availability.ts` (`jspiAvailable()` — peer of
+  `@wasmos/sdk`'s own probe with no `@wasmos/sdk` transitive
+  dependency, so the host-component subpath stays standalone),
+  `adapter.ts` (`createJspiAdapter(hostAdapter)` wraps a
+  trusted-realm or worker `HostAdapter` in
+  `WebAssembly.Suspending`-shaped import values; `JspiAdapter`
+  extends `HostAdapter` with `.suspendingImports` and a `.jspi:
+  true` discriminant; `JspiUnavailableError` at construction time
+  when the browser lacks JSPI), `index.ts` (barrel). Subpath
+  export `@wasmos/host-component/jspi` (side-effects-safe — no
+  globals installed at module load).
+- `packages/host-component/src/loader.ts` —
+  `LoadHostComponentOptions.jspi: true` opt-in wraps the resulting
+  adapter with `createJspiAdapter` when the browser exposes JSPI;
+  silent-with-warning fallback via
+  `LoadHostComponentOptions.logMessage` (defaults to
+  `console.warn`) when JSPI is unavailable. Portable-wasm mode
+  ignores `jspi: true` with a warning — componentize-js has its
+  own async model via its embedded JS engine's promising boundary;
+  JSPI applies to trusted-realm + worker only. `HostComponent`
+  grows a `jspi: boolean` reified indicator.
+- `examples/host-component-jspi-probe/` (@wasmos-examples/
+  host-component-jspi-probe) — a lightweight probe: HTML page
+  imports `@wasmos/host-component/jspi`, wraps a `wasmos:log`-
+  shaped extension, drives it through both a JS-side round-trip
+  AND a 66-byte hand-crafted core-Wasm module whose
+  `WebAssembly.promising`-wrapped export invokes the suspending
+  import. Vite dev server on port 5200 (top of the 5178–5200
+  contiguous example range).
+- `tests/browser/host-component-jspi.spec.ts` — 9 Playwright tests
+  (3 assertions × chromium / firefox / webkit) using the existing
+  cross-engine project matrix that D-012 §"Cross-engine JSPI
+  landing (2026-08-06)" verified. Assertions cover capability
+  probe, JS-side JSPI round-trip, and full wasm-suspends-into-JS
+  round-trip.
+- **Scope discipline held.** The WIT contract does NOT change —
+  async WIT surfaces (future/pollable) remain the stable
+  representation; JSPI is a transport-level optimization the
+  adapter uses when available and falls back from otherwise (D-019
+  property 4). JSPI is opt-in per-CALLER, not declared in the
+  manifest — the extension author writes the same code either way.
+- **No new npm deps.** JSPI is a browser primitive; the adapter
+  reaches through `globalThis.WebAssembly` directly.
+
+Vitest suite grew from 136 to 162 tests (21 new
+adapter/availability cases using a mock
+`WebAssembly.Suspending` constructor + 5 new loader-side
+JSPI-opt-in cases). Baseline example suite
+(`@wasmos/example-js-host-log` — 4 passing + 1 skipped) unchanged.
+
+Explicitly out of Phase-4 scope: portable-wasm JSPI wrapping (the
+componentize-js output has its own async model — Phase-4+
+integration), marketplace surface (cross-repo, WasmOS-side).
+
+**Deferred beyond Phase-4.**
+
 - `docs/vela-js-host-components.md` companion spec — full generator
   design, worker dispatcher wire shape, manifest schema, worked
   examples. Follow-up doc PR, not gated by Phase-1 landing.
 - Marketplace channel infrastructure (audit records for third-party
   extensions, capability-manifest enforcement, isolation-policy
   defaults per marketplace tier). Cross-repo, WasmOS-side.
+- componentize-js JSPI integration (the portable-wasm output's own
+  promising boundary interacting with JSPI at the browser layer).
 
 **Framing.** Per D-019 §"The sandbox framing" — the messaging is
 "Wasm adds an additional sandbox; JS behaves exactly as it normally
