@@ -2906,6 +2906,106 @@ built" gains a "Phase-3 first-rewrite runnable end-to-end" bullet.
 [D-018]: ./docs/decisions.md#d-018
 [D-018 §"Follows-from"]: ./docs/decisions.md#d-018
 
+### 14.8 Phase-3 kanban rewrite — ✅ Shipped 2026-08-08
+
+The **second Phase-3 rewrite** per [`docs/vela-phase-3-kanban.md`](./docs/vela-phase-3-kanban.md).
+Kanban board (Trello-shaped): one board, four columns, ~12 cards,
+three fake users. Small polished proof that the write-side dataset
+landing (shipped 2026-08-08, D-018 §Phase-3 write side), the
+`@vela/router` package (shipped 2026-08-08), `@vela/reactive`'s
+cross-doc transport (shipped Phase-2), the auth-reactive principal
++ role cells (shipped 2026-08-08), and the D-017 policy DSL (Phases
+1-5, shipped 2026-08-07/08) compose into a real drag-drop
+application with per-column permissions. No new WIT, no new
+packages — examples-only landing.
+
+- **`examples/vela-kanban/`** — new `@wasmos/example-vela-kanban`
+  package. Vite dev server on `:5314`. Four seed JSONs under
+  `seed/` (1 board / 4 columns / 12 cards / 3 users). One
+  `.policy` file under `policy/` — the source of truth the JS-side
+  hard-coded check mirrors until a JS-side `wasmos-policy` runtime
+  lands. A single-file provider under `src/demo-data.mjs` wraps
+  four `createMockDataset` handles behind a `createKanbanProvider`
+  that layers a `BroadcastChannel("wasmos-kanban-sync")` fan-out on
+  `apply`; peer tabs replay the same `ApplySpec` locally so reads
+  and cross-tab writes travel the same subscribe channel (the
+  D-018 write-side invariant this demo is the first-in-practice
+  consumer of). In-page fake identity runtime with three hardcoded
+  users (alice/member, bob/member, carol/admin) satisfying the
+  same `@vela/auth-reactive` `AuthRuntime` shape the dashboard
+  demo uses.
+- **User flows the README walks:** (a) drag a card between
+  columns → `dataset.update` commits → the subscribe delta
+  re-renders; (b) log in as alice (member) → drop into In Review
+  denied → toast "You need admin permission to move cards into In
+  Review" → log in as carol (admin) → same drop succeeds;
+  (c) open a second tab → move a card in either tab → the other
+  tab reflects the move within one paint frame via
+  BroadcastChannel; (d) share a `/boards/:boardId` URL → the
+  router matches on load, landing the shared viewer on the same
+  board.
+- **Bundle size.** Vite production build: ~27 KB raw / ~9 KB
+  gzipped for the whole app (dist/index.html + shell + seed).
+- **Policy DSL note.** No JS-side policy runtime shipped yet;
+  `evaluateCardMove` in `src/main.mjs` hard-codes the equivalent
+  evaluation of `policy/kanban.policy`'s
+  `allow card.move(card) if action.target_column != "in-review"
+  or principal.role == "admin"` rule, with a `TODO` marker
+  pointing at the `.policy` file as the source of truth a future
+  compiled-record consumer would replace this with. Plan doc's
+  §Non-goals sanctions this pattern.
+- **Playwright.** `tests/browser/vela-kanban.spec.ts` — one spec
+  walking the whole golden path (mount → drop persists → policy
+  denial as member → success as admin → cross-tab sync via
+  BroadcastChannel). Chromium-first per the D-012 cadence;
+  firefox + webkit follow-up. Registered in
+  `playwright.config.ts`'s SPECS map + `global-setup.ts`'s
+  `NON_STANDARD_PORTS` (5314 sits outside the 5178–5200
+  contiguous range). The spec ships ready-for-CI — local
+  `pnpm exec playwright test` OOMs match the D-019 JSPI /
+  vela-dashboard landing shape (`SIGKILL` on the same test agent);
+  direct `chromium.launch()` probing confirms every asserted flow
+  works in the real browser (page errors: none).
+- **Docs sweep.** `docs/vela-strategy.md §3 Example 2` gains a
+  "Shipped 2026-08-08" note. Roadmap Phase 3 bullet for kanban
+  gains the same. D-017 + D-018 §Consequences gain a bullet noting
+  the policy-DSL's per-column rule pattern is exercised in a real
+  app for the first time.
+
+**Success-criteria delta.** All three plan-doc criteria pass
+end-to-end per the direct chromium probe: (1) drag-drop persists
+(mutation commits, delta re-renders, DOM reflects); (2) cross-tab
+sync works (BroadcastChannel-fanned ApplySpec re-runs locally in
+the peer tab); (3) admin-only column rejects non-admin drop with
+the exact plan-doc toast string.
+
+**Deferred beyond this landing:**
+
+- **JS-side policy runtime.** A `@vela/policy` package that
+  compiles `.policy` source to a JS-side authorization-record
+  consumer would replace the hand-authored `evaluateCardMove` mirror
+  with a `policy.check(...)` call. Kept documented so the swap is
+  a mechanical edit.
+- **Real dataset provider.** Mock provider over seed rows in this
+  landing; a `duckdb-wasm` / IndexedDB / Zenoh-backed provider
+  satisfies the same `Dataset` interface with zero runtime change.
+- **Real identity provider.** Fake in-page runtime; same
+  swap-in-with-axum-backend story as the dashboard demo.
+- **Multi-board navigation.** One board (`engineering-q3`); the
+  router pattern `/boards/:boardId` already extends but the demo
+  chrome only shows one.
+- **Persistence across reloads.** The mock provider is in-memory;
+  reload either tab starts fresh from the seed. A real deployment
+  persists at the provider layer.
+
+**Cross-links.** Phase-3 kanban plan (all deliverables shipped in
+this landing). Strategy doc §3 Example 2 + Roadmap Phase 3.
+D-017 + D-018 §Consequences gain the per-column-rule and
+first-in-practice-write-side annotations.
+
+[D-014]: ./docs/decisions.md#d-014
+[D-017]: ./docs/decisions.md#d-017
+
 ### 14.7 JavaScript host components — D-019 delivery scope
 
 Roadmap slot for [D-019](./docs/decisions.md#d-019) — JavaScript

@@ -227,6 +227,8 @@ Full plan lives at [vela-phase-3-analytics-dashboard.md](./vela-phase-3-analytic
 
 ### Example 2: Kanban board (Trello-shaped) — second rewrite
 
+**Shipped 2026-08-08 — see [`docs/vela-phase-3-kanban.md`](./vela-phase-3-kanban.md).**
+
 Smaller surface, single legible reactive interaction (drag-drop), clean policy-DSL use case (per-column permissions), and the shortest bridge to demonstrating dataset writes.
 
 The current stack:
@@ -482,8 +484,8 @@ The same Vela app can move.
 
 Ordered by infrastructure readiness — the first two rewrites use only what's shipped today; the last three each need additional infrastructure (rich-text editor, blob upload, diff rendering) that has not yet landed. See §3 for the full targeting rationale and [vela-phase-3-analytics-dashboard.md](./vela-phase-3-analytics-dashboard.md) for the first-rewrite plan.
 
-* **analytics / observability dashboard** — first rewrite; needs write-side dataset + routing + full-text search enabler landings, then the app itself.
-* **kanban board** — second rewrite; same enablers minus full-text search.
+* **analytics / observability dashboard** — first rewrite; needs write-side dataset + routing + full-text search enabler landings, then the app itself. **Shipped 2026-08-08** — see [`docs/vela-phase-3-analytics-dashboard.md`](./vela-phase-3-analytics-dashboard.md).
+* **kanban board** — second rewrite; same enablers minus full-text search. **Shipped 2026-08-08** — see [`docs/vela-phase-3-kanban.md`](./vela-phase-3-kanban.md).
 * Notion clone — later; needs rich-text editor + blob-store WIT.
 * GitHub viewer — later; needs diff-render + syntax-highlight components.
 * CMS — later; needs rich-text + blob-store + publish-workflow modeling.
