@@ -151,6 +151,23 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 # `time` for connect timeout, `macros` for `#[tokio::test]`.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
 
+# ADR-0025 §Rollout end-to-end integration example
+# (`examples/end_to_end.rs`) — the example wires the whole stack:
+# `HostState` + `HostNetworkCtx` + capability-authority grant check +
+# audit sink + `IrohTransportProvider`. These crates are runtime
+# transitives of `wasmos-runtime` (which we already dep on above),
+# but wasmos-runtime does NOT re-export them; naming them here
+# explicitly lets the example construct grants + inspect audit
+# records without reaching through the runtime's private surface.
+wasmos-audit = { path = "../wasmos-audit" }
+wasmos-capability-authority = { path = "../wasmos-capability-authority" }
+# `serde_json::json!` + `uuid::Uuid::now_v7` used by the example to
+# build a `Grant` inline. These are already transitive deps of
+# wasmos-capability-authority; listing them explicitly here is just
+# to keep the example self-explanatory.
+serde_json = "1"
+uuid = { version = "1", features = ["v7"] }
+
 # Browser-side smoke test at `tests/browser_roundtrip.rs`. Uses
 # `wasm_bindgen_test` — the same runner iroh's own wasm test suite
 # uses — so `cargo test --target wasm32-unknown-unknown` can execute
