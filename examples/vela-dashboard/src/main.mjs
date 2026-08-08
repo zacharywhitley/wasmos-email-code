@@ -25,7 +25,11 @@ import { createDashboardHost, renderFilterSelects, installRouterSync }
 import { loadDashboard } from "@wasmos/visualization-ir";
 import { defineVelaChart } from "@wasmos/visualization/vela-chart";
 import { Router, installBrowserHistory } from "@vela/router";
-import compiledJson from "../dist/engineering-metrics.dashboard.compiled.json" with { type: "json" };
+// Vite transforms JSON imports into ES modules automatically —
+// no `with { type: "json" }` assertion (Vite would then serve the
+// file with a text/javascript MIME type that strict JSON-module
+// checking rejects).
+import compiledJson from "../dist/engineering-metrics.dashboard.compiled.json";
 import { createDatasetProvider, loadDemoSeed, resolveTimeRange, DEMO_NOW_MS }
     from "./demo-data.mjs";
 

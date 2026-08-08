@@ -19,7 +19,16 @@
 // provider. The dashboard runtime itself doesn't care — every
 // aggregation lives here, not in the runtime.
 
-import { createMockDataset } from "@wasmos/dataset/mock";
+// NOTE: we intentionally do NOT use `createMockDataset` here even
+// though it advertises the right shape. That helper's `subscribe`
+// runs its WHERE-clause sniff over the SQL, which for our panels
+// references base-table columns (`kind`, `ts`, `region`, ...) that
+// don't exist on our pre-aggregated result rows — the sniff would
+// filter down to zero rows on every subscribe. Instead we hand back
+// a minimal Dataset that ignores the SQL entirely and returns the
+// pre-computed aggregation as the first (and only) subscription
+// update. A production DuckDB provider would parse the SQL properly
+// and never hit this issue.
 
 // ---------------------------------------------------------------------------
 // Time-range filter → concrete (start, end) UNIX millis pair.
@@ -280,8 +289,52 @@ export function createDatasetProvider({ sales, metrics, nowMs = DEMO_NOW_MS }) {
                     break;
                 }
             }
-            const { dataset } = createMockDataset({ columns, rows });
-            return dataset;
+            return staticDataset(columns, rows);
+        },
+    };
+}
+
+// ---------------------------------------------------------------------------
+// A trivial `Dataset` that returns the same pre-computed dataset
+// snapshot on every query / subscribe. Ignores the SQL — real
+// aggregation happens in `createDatasetProvider.resolve` above; this
+// wrapper's only job is to hand the result to the runtime.
+// `subscribe` emits ONE `initial` update and then blocks forever
+// (never emits a delta, never signals drain) — matching how a
+// static aggregation would behave under a pull loop.
+// ---------------------------------------------------------------------------
+function staticDataset(columns, rows) {
+    const snapshot = { columns, rows };
+    return {
+        async query() {
+            return snapshot;
+        },
+        async subscribe() {
+            const pending = [{ tag: "initial", val: snapshot }];
+            let closed = false;
+            const waiters = [];
+            return {
+                async next() {
+                    if (closed) return null;
+                    const p = pending.shift();
+                    if (p) return p;
+                    // No further deltas — park the waiter until close.
+                    return new Promise((resolve) => waiters.push(resolve));
+                },
+                close() {
+                    if (closed) return;
+                    closed = true;
+                    for (const w of waiters.splice(0)) w(null);
+                },
+                [Symbol.asyncDispose]() {
+                    if (closed) return;
+                    closed = true;
+                    for (const w of waiters.splice(0)) w(null);
+                },
+            };
+        },
+        async apply() {
+            throw new Error("demo-data staticDataset is read-only");
         },
     };
 }
@@ -292,9 +345,11 @@ export function createDatasetProvider({ sales, metrics, nowMs = DEMO_NOW_MS }) {
 // fs.readFileSync.
 // ---------------------------------------------------------------------------
 export async function loadDemoSeed() {
+    // Vite transforms `.json` imports into JS modules without the
+    // `with { type: "json" }` assertion (see main.mjs comment).
     const [sales, metrics] = await Promise.all([
-        import("../seed/sales.json", { with: { type: "json" } }).then((m) => m.default),
-        import("../seed/metrics.json", { with: { type: "json" } }).then((m) => m.default),
+        import("../seed/sales.json").then((m) => m.default),
+        import("../seed/metrics.json").then((m) => m.default),
     ]);
     return { sales, metrics };
 }
