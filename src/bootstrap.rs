@@ -66,6 +66,9 @@ use wasmos_component_manager::{
     install_projections as install_component_manager_projections, ComponentManager,
     Config as ComponentManagerConfig,
 };
+use crate::component_manager_boot::RuntimeLinkerBuilder;
+#[allow(deprecated)]
+use crate::HostState;
 use wasmos_scheduler::{
     install as install_scheduler, InMemoryStore as SchedulerInMemoryStore,
     SchedulerEngine, SchedulerStore,
@@ -235,7 +238,7 @@ pub struct System {
     /// same handle the SqlService's `procedure_providers` vector
     /// holds. No projection provider at this slice — CM projections
     /// (`wasmos.components.*` SELECT views) land in a separate slot.
-    component_manager: Arc<ComponentManager>,
+    component_manager: Arc<ComponentManager<HostState>>,
     /// ADR-0013 Slice-S1/S2 — the scheduler engine wired at boot as
     /// a [`ProcedureProvider`](wasmos_sql_types::procedures::ProcedureProvider)
     /// (CALL surface: `wasmos.scheduler.*`). Constructed with an
@@ -371,7 +374,7 @@ impl System {
     /// surface (native embedders driving `load` / `instantiate`
     /// directly) observe the same in-memory registry the CALL
     /// surface mutates.
-    pub fn components(&self) -> &Arc<ComponentManager> {
+    pub fn components(&self) -> &Arc<ComponentManager<HostState>> {
         &self.component_manager
     }
 
@@ -1271,13 +1274,22 @@ pub async fn init() -> Result<System, InitError> {
 fn build_component_manager_with_metrics_and_audit(
     metrics: Option<(Arc<dyn DenialCounter>, String)>,
     audit: Option<Arc<dyn wasmos_audit::AuditSink>>,
-) -> Result<Arc<ComponentManager>, InitError> {
+) -> Result<Arc<ComponentManager<HostState>>, InitError> {
+    // ADR-0021 §Rollout §C.2b — the CM's fresh linker per instantiate
+    // is populated by `RuntimeLinkerBuilder`, which registers
+    // `wasmos:host/timers` (only). C.2c will fold in the rest of the
+    // Layer-1 surface via the same builder handle.
+    let builder = RuntimeLinkerBuilder::shared();
     let mut cm = match audit {
-        Some(sink) => ComponentManager::new_with_audit(
+        Some(sink) => ComponentManager::<HostState>::new_with_linker_and_audit(
             ComponentManagerConfig::default(),
+            builder,
             sink,
         )?,
-        None => ComponentManager::new(ComponentManagerConfig::default())?,
+        None => ComponentManager::<HostState>::new_with_linker(
+            ComponentManagerConfig::default(),
+            builder,
+        )?,
     };
     if let Some((counter, tenant)) = metrics {
         cm = cm.with_metrics(counter, tenant);
@@ -1378,7 +1390,7 @@ fn build_service_graph(
     // too so the CALL surface remains live under Failed — the
     // catalog is empty but reachable, matching the shape the
     // authority observability surfaces take for consistency.
-    component_manager: Arc<ComponentManager>,
+    component_manager: Arc<ComponentManager<HostState>>,
     // ADR-0013 Slice-S1/S2 — the scheduler engine registered on the
     // SqlService as a ProcedureProvider (CALL surface:
     // `wasmos.scheduler.*`). Metadata-only in this slice (no driver

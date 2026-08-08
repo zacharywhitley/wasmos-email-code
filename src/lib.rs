@@ -172,6 +172,21 @@ pub mod capability_authority_boot;
 /// in-memory store.
 pub mod chronos_boot;
 
+/// ADR-0021 Slice C.2b — the runtime's implementation of the
+/// [`wasmos_component_manager::LinkerBuilder<HostState>`] trait the
+/// component manager's `new_with_linker` constructor consumes.
+///
+/// Registers exactly `wasmos:host/timers` today — the smallest
+/// Layer-1 surface, matching §Rollout §C.2b's "no HTTP client, no
+/// I/O tables" scope. C.2c will fold in the rest of `add_all_to_linker`
+/// (network, KV, invocation-context, etc.) once the CM's async lane
+/// is settled.
+///
+/// Cycle discipline: the builder trait is defined in
+/// `wasmos-component-manager`; the impl lives here (where `HostState`
+/// is defined) so no new arrow crosses into `wasmos-runtime`.
+pub mod component_manager_boot;
+
 /// ADR-0016 Phase 3 — audit-sink construction and the
 /// tenant/stream binding policy. Bootstrap resolves the
 /// operator-declared audit storage path + tenant, constructs the
