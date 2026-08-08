@@ -56,6 +56,21 @@ Strings are the JS error `message` verbatim — host-formatted, not part of the 
 - A host that supports [WebGPU](https://caniuse.com/webgpu) (`navigator.gpu`).
 - [JSPI](https://github.com/WebAssembly/js-promise-integration) if the runtime-guest wires async imports through `WebAssembly.Suspending`.
 
+## Tests
+
+`npm test` (or `node --test test/glue.test.mjs`) runs the regression harness — 16 cases covering every polarity-sensitive marshaller across v0.1-v0.7:
+
+- Adapter/device chain, shader/pipeline creation, canvas configure/getCurrentTexture.
+- Buffer flag bitmasks + mapped-range bounds-checking.
+- Bind-group-layout shader-stage flags + binding-type variant dispatch; explicit-vs-auto pipeline-layout marshalling.
+- Vertex-format WIT→spec remap (`rgb10a2-unorm` → `unorm10-10-10-2`).
+- Texture-usage flags; sampler descriptor with `compare` option.
+- Color-write-mask bit packing; depth-stencil-state with nested stencil-face-state.
+- Compute pipeline + dispatch; render-bundle-encoder → finish → execute-bundles.
+- `gpu-error` catching thrown `GPUValidationError`.
+
+The mock in `test/webgpu-mock.mjs` records every mock-`navigator.gpu` call — extend the mock and add a case there when a WIT method changes shape.
+
 ## What's next
 
 Growth beats spec-order — features land when a real workload needs them. The upcoming milestones (mirroring the WIT roadmap):

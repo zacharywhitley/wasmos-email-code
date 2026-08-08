@@ -1,0 +1,372 @@
+// Regression harness for @tegmentum/browser-webgpu-js.
+//
+// Drives every WIT method through makeWebgpuImpls with a mock
+// navigator.gpu, asserting that the marshalling side (flag → bitmask,
+// variant → per-tag branch, enum name remap, resource wrap/unwrap,
+// option<u64> → JS number | undefined) round-trips correctly. Runs
+// under Node's built-in test runner — no npm deps.
+//
+//   node --test test/glue.test.mjs
+//
+// Adding a WIT method:
+//   1. Add a wrapper method in ../src/webgpu.mjs.
+//   2. Register the resource / update the Impls-bag key here.
+//   3. Add a case below that calls the method and asserts on
+//      { navigator/document/fakeDevice }-recorded arguments via `log`.
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { makeWebgpuImpls } from '../src/webgpu.mjs'
+import { makeMock } from './webgpu-mock.mjs'
+
+// Some WIT-side records reference resources by their wrapper class;
+// the tests need small helpers to reach through to the mock JS object.
+function unwrap(w, key) { return w[key] }
+
+// Convenience: build the Impls bag + return the top-level entry helpers.
+function setup() {
+  const mock = makeMock()
+  const impls = makeWebgpuImpls({ document: mock.document, navigator: mock.navigator })
+  const gpu = impls['browser:webgpu/gpu@0.7.0']
+  return { mock, impls, gpu }
+}
+
+// ---- v0.1 triangle path ---------------------------------------------
+
+test('v0.1 request-adapter → adapter → request-device → device chain', async () => {
+  const { mock, gpu } = setup()
+  const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance', forceFallbackAdapter: false })
+  assert.ok(adapter, 'adapter returned')
+  const dev = await adapter.requestDevice()
+  assert.equal(dev.tag, 'ok', 'device request returned Ok')
+  assert.equal(mock.log[0].op, 'requestAdapter')
+  assert.equal(mock.log[0].args[0].powerPreference, 'high-performance')
+})
+
+test('v0.1 preferred-canvas-format returns the mock string', () => {
+  const { gpu } = setup()
+  assert.equal(gpu.preferredCanvasFormat(), 'bgra8unorm')
+})
+
+test('v0.1 create-shader-module returns Ok wrapping mock module', async () => {
+  const { gpu } = setup()
+  const adapter = await gpu.requestAdapter({ forceFallbackAdapter: false })
+  const dev = (await adapter.requestDevice()).val
+  const sm = dev.createShaderModule('@vertex fn vs(){}')
+  assert.equal(sm.tag, 'ok')
+  assert.ok(sm.val._module)
+})
+
+test('v0.1 canvas get-context → configure → get-current-texture', async () => {
+  const { mock, gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice()).val
+  const ctx = dev.getCanvasContext('#screen')
+  assert.ok(ctx, 'context returned for #screen')
+  ctx.configure({ device: dev, format: 'bgra8unorm', alphaMode: 'opaque' })
+  const tex = ctx.getCurrentTexture()
+  assert.ok(tex._texture)
+  const view = tex.createView(undefined)
+  assert.equal(view._view.__view, 'swap-view')
+  // Non-canvas selector returns undefined.
+  assert.equal(dev.getCanvasContext('#missing'), undefined)
+})
+
+// ---- v0.2 buffers ----------------------------------------------------
+
+test('v0.2 create-buffer marshals u64 size + flag bits', async () => {
+  const { mock, gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice()).val
+  const r = dev.createBuffer({
+    size: 1024n, // bigint → mock sees Number(1024)
+    usage: { vertex: true, copyDst: true },
+    mappedAtCreation: false,
+  })
+  assert.equal(r.tag, 'ok')
+  // The underlying GPUBuffer sees the numeric bitmask (WebGPU's shape);
+  // the wrapper's usage() reconstitutes flags via buffer_usageBitsToFlags.
+  assert.equal(r.val._buffer.size, 1024, 'size lowered to number')
+  assert.equal(r.val._buffer.usage, 0x20 | 0x08, 'vertex|copyDst bits')
+  assert.equal(r.val.size(), 1024n, 'wrapper size() lifts back to bigint')
+  const flags = r.val.usage()
+  assert.equal(flags.vertex, true)
+  assert.equal(flags.copyDst, true)
+  assert.equal(flags.uniform, undefined, 'unset flags not on the object')
+})
+
+test('v0.2 mapped-range read/write bounds-check', async () => {
+  const { gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice()).val
+  const buf = dev.createBuffer({
+    size: 16n, usage: { mapWrite: true }, mappedAtCreation: true,
+  }).val
+  const rangeR = buf.getMappedRange(0n, 16n)
+  assert.equal(rangeR.tag, 'ok')
+  const mr = rangeR.val
+  assert.equal(mr.byteSize(), 16n)
+  const okWrite = mr.write(0n, new Uint8Array([1, 2, 3, 4]))
+  assert.equal(okWrite.tag, 'ok', 'in-bounds write succeeds')
+  const overflow = mr.write(14n, new Uint8Array([9, 9, 9, 9]))
+  assert.equal(overflow.tag, 'err', 'overflow returns validation error')
+  assert.equal(overflow.val.tag, 'validation')
+  assert.match(overflow.val.val, /overflow/)
+})
+
+// ---- v0.3 bind groups + explicit layouts ----------------------------
+
+test('v0.3 bind-group-layout marshals shader-stage flags + binding-type variant', async () => {
+  const { mock, gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice()).val
+  const bgl = dev.createBindGroupLayout({
+    entries: [
+      {
+        binding: 0,
+        visibility: { vertex: true, fragment: true },
+        ty: { tag: 'buffer', val: { type: 'uniform', hasDynamicOffset: false } },
+      },
+      {
+        binding: 1,
+        visibility: { fragment: true },
+        ty: { tag: 'texture', val: { sampleType: 'float', viewDimension: 'd2', multisampled: false } },
+      },
+    ],
+  })
+  assert.equal(bgl.tag, 'ok')
+  const call = mock.log.find((e) => e.op === 'createBindGroupLayout')
+  const entries = call.args[0].entries
+  assert.equal(entries[0].visibility, 0x1 | 0x2, 'shader-stage vertex|fragment → 0x3')
+  assert.equal(entries[0].buffer.type, 'uniform')
+  assert.equal(entries[1].visibility, 0x2, 'fragment-only → 0x2')
+  assert.equal(entries[1].texture.viewDimension, '2d', 'WIT d2 → spec 2d')
+})
+
+test('v0.3 pipeline-layout-option variant threads through', async () => {
+  const { gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice()).val
+  const bgl = dev.createBindGroupLayout({ entries: [] }).val
+  const pl = dev.createPipelineLayout([bgl])
+  assert.equal(pl.tag, 'ok')
+  const shader = dev.createShaderModule('x').val
+  const pipe = dev.createRenderPipeline({
+    layout: { tag: 'explicit', val: pl.val },
+    vertex: { module: shader, entryPoint: 'vs', buffers: [] },
+    fragment: {
+      module: shader, entryPoint: 'fs',
+      targets: [{
+        format: 'bgra8unorm', blend: undefined,
+        writeMask: { red: true, green: true, blue: true, alpha: true },
+      }],
+    },
+    primitive: {
+      topology: 'triangle-list', stripIndexFormat: undefined,
+      frontFace: 'ccw', cullMode: 'none',
+    },
+    depthStencil: undefined,
+    multisample: undefined,
+  })
+  assert.equal(pipe.tag, 'ok', 'explicit layout pipeline builds')
+})
+
+// ---- v0.4 vertex/index buffers --------------------------------------
+
+test('v0.4 vertex-format rgb10a2-unorm gets remapped to spec name', async () => {
+  const { mock, gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice()).val
+  const shader = dev.createShaderModule('x').val
+  dev.createRenderPipeline({
+    layout: { tag: 'auto' },
+    vertex: {
+      module: shader, entryPoint: 'vs',
+      buffers: [{
+        arrayStride: 16n, stepMode: 'vertex',
+        attributes: [{ format: 'rgb10a2-unorm', offset: 0n, shaderLocation: 0 }],
+      }],
+    },
+    fragment: {
+      module: shader, entryPoint: 'fs',
+      targets: [{
+        format: 'bgra8unorm', blend: undefined,
+        writeMask: { red: true, green: true, blue: true, alpha: true },
+      }],
+    },
+    primitive: { topology: 'triangle-list', stripIndexFormat: undefined, frontFace: 'ccw', cullMode: 'none' },
+    depthStencil: undefined, multisample: undefined,
+  })
+  const call = mock.log.find((e) => e.op === 'createRenderPipeline')
+  assert.equal(
+    call.args[0].vertex.buffers[0].attributes[0].format,
+    'unorm10-10-10-2',
+    'WIT rgb10a2-unorm → spec unorm10-10-10-2',
+  )
+})
+
+// ---- v0.5 textures + samplers ---------------------------------------
+
+test('v0.5 create-texture marshals texture-usage flag bits', async () => {
+  const { mock, gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice()).val
+  const r = dev.createTexture({
+    size: { width: 256, height: 256, depthOrArrayLayers: 1 },
+    mipLevelCount: 1, sampleCount: 1, dimension: 'd2',
+    format: 'rgba8unorm',
+    usage: { textureBinding: true, copyDst: true },
+    viewFormats: [],
+  })
+  assert.equal(r.tag, 'ok')
+  const call = mock.log.find((e) => e.op === 'createTexture')
+  assert.equal(call.args[0].usage, 0x04 | 0x02, 'textureBinding|copyDst bits')
+  assert.equal(call.args[0].dimension, '2d')
+})
+
+test('v0.5 create-sampler passes optional compare through', async () => {
+  const { mock, gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice()).val
+  dev.createSampler({
+    addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', addressModeW: 'clamp-to-edge',
+    magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear',
+    lodMinClamp: 0, lodMaxClamp: 32,
+    compare: 'less-equal', maxAnisotropy: 1,
+  })
+  const call = mock.log.find((e) => e.op === 'createSampler')
+  assert.equal(call.args[0].compare, 'less-equal', 'compare threaded through')
+})
+
+// ---- v0.6 depth/stencil + blend + color-write ------------------------
+
+test('v0.6 color-write-mask flags → bitmask', async () => {
+  const { mock, gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice()).val
+  const shader = dev.createShaderModule('x').val
+  dev.createRenderPipeline({
+    layout: { tag: 'auto' },
+    vertex: { module: shader, entryPoint: 'vs', buffers: [] },
+    fragment: {
+      module: shader, entryPoint: 'fs',
+      targets: [{
+        format: 'bgra8unorm', blend: undefined,
+        writeMask: { red: true, green: false, blue: true, alpha: false },
+      }],
+    },
+    primitive: { topology: 'triangle-list', stripIndexFormat: undefined, frontFace: 'ccw', cullMode: 'none' },
+    depthStencil: undefined, multisample: undefined,
+  })
+  const call = mock.log.find((e) => e.op === 'createRenderPipeline')
+  // red=0x1, blue=0x4 → 0x5
+  assert.equal(call.args[0].fragment.targets[0].writeMask, 0x5, 'RGBA mask R+B')
+})
+
+test('v0.6 depth-stencil-state threads through with nested stencil-face-state', async () => {
+  const { mock, gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice()).val
+  const shader = dev.createShaderModule('x').val
+  const stencilFace = { compare: 'always', failOp: 'keep', depthFailOp: 'keep', passOp: 'keep' }
+  dev.createRenderPipeline({
+    layout: { tag: 'auto' },
+    vertex: { module: shader, entryPoint: 'vs', buffers: [] },
+    fragment: {
+      module: shader, entryPoint: 'fs',
+      targets: [{
+        format: 'bgra8unorm', blend: undefined,
+        writeMask: { red: true, green: true, blue: true, alpha: true },
+      }],
+    },
+    primitive: { topology: 'triangle-list', stripIndexFormat: undefined, frontFace: 'ccw', cullMode: 'back' },
+    depthStencil: {
+      format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less',
+      stencilFront: stencilFace, stencilBack: stencilFace,
+      stencilReadMask: 0xff, stencilWriteMask: 0xff,
+      depthBias: 0, depthBiasSlopeScale: 0, depthBiasClamp: 0,
+    },
+    multisample: undefined,
+  })
+  const call = mock.log.find((e) => e.op === 'createRenderPipeline')
+  assert.equal(call.args[0].depthStencil.format, 'depth24plus')
+  assert.equal(call.args[0].depthStencil.depthCompare, 'less')
+  assert.equal(call.args[0].depthStencil.stencilFront.compare, 'always')
+  assert.equal(call.args[0].primitive.cullMode, 'back')
+})
+
+// ---- v0.7 compute + render bundles ----------------------------------
+
+test('v0.7 compute pipeline + dispatch-workgroups', async () => {
+  const { mock, gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice()).val
+  const shader = dev.createShaderModule('@compute @workgroup_size(64) fn cs(){}').val
+  const cp = dev.createComputePipeline({
+    layout: { tag: 'auto' },
+    compute: { module: shader, entryPoint: 'cs' },
+  })
+  assert.equal(cp.tag, 'ok')
+  const enc = dev.createCommandEncoder()
+  const pass = enc.beginComputePass()
+  pass.setPipeline(cp.val)
+  pass.dispatchWorkgroups(8, 4, 2)
+  pass.end()
+  const cmd = enc.finish()
+  dev.submit([cmd])
+  assert.deepEqual(
+    mock.log.find((e) => e.op === 'cpDispatchWorkgroups').args,
+    [8, 4, 2],
+  )
+  assert.equal(mock.log.find((e) => e.op === 'queueSubmit').args[0], 1)
+})
+
+test('v0.7 render-bundle-encoder → finish → execute-bundles', async () => {
+  const { mock, gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice()).val
+  const rbe = dev.createRenderBundleEncoder({
+    colorFormats: ['bgra8unorm'],
+    depthStencilFormat: undefined,
+    sampleCount: 1,
+    depthReadOnly: false,
+    stencilReadOnly: false,
+  })
+  assert.equal(rbe.tag, 'ok')
+  const bundle = rbe.val.finish()
+  const enc = dev.createCommandEncoder()
+  const ctx = dev.getCanvasContext('#screen')
+  ctx.configure({ device: dev, format: 'bgra8unorm', alphaMode: 'opaque' })
+  const tex = ctx.getCurrentTexture()
+  const view = tex.createView(undefined)
+  const pass = enc.beginRenderPass({
+    colorAttachments: [{
+      view, loadOp: 'clear', storeOp: 'store',
+      clearValue: { r: 0, g: 0, b: 0, a: 1 },
+    }],
+    depthStencilAttachment: undefined,
+  })
+  pass.executeBundles([bundle])
+  pass.end()
+  const bundleCall = mock.log.find((e) => e.op === 'rpExecuteBundles')
+  assert.equal(bundleCall.args[0], 1, 'one bundle handed to executeBundles')
+})
+
+// ---- Error mapping ---------------------------------------------------
+
+test('gpu-error catches thrown GPUValidationError', async () => {
+  const { navigator, document } = makeMock()
+  // Poison createRenderPipeline so it throws a synthetic validation error.
+  globalThis.GPUValidationError = class GPUValidationError extends Error {}
+  const impls = makeWebgpuImpls({ document, navigator })
+  const gpu = impls['browser:webgpu/gpu@0.7.0']
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice()).val
+  const badShader = dev.createShaderModule('x').val
+  // Force the mock device to throw on next createRenderPipeline.
+  dev._device.createRenderPipeline = () => { throw new globalThis.GPUValidationError('bad') }
+  const r = dev.createRenderPipeline({
+    layout: { tag: 'auto' },
+    vertex: { module: badShader, entryPoint: 'vs', buffers: [] },
+    fragment: {
+      module: badShader, entryPoint: 'fs',
+      targets: [{
+        format: 'bgra8unorm', blend: undefined,
+        writeMask: { red: true, green: true, blue: true, alpha: true },
+      }],
+    },
+    primitive: { topology: 'triangle-list', stripIndexFormat: undefined, frontFace: 'ccw', cullMode: 'none' },
+    depthStencil: undefined, multisample: undefined,
+  })
+  assert.equal(r.tag, 'err')
+  assert.equal(r.val.tag, 'validation')
+  assert.equal(r.val.val, 'bad')
+  delete globalThis.GPUValidationError
+})
