@@ -112,7 +112,11 @@ pub mod runtime;
 
 pub use ast::{Effect, Expr, Import, IndexKey, Literal, Policy, Rule, UntilClause};
 pub use compile::{compile, CompileError, Compiled};
-pub use format::{format_source, format_source_or_original, FormatError};
+pub use format::{
+    format_range, format_range_with, format_source, format_source_or_original,
+    format_source_or_original_with, format_source_with, FormatAlignment, FormatError, FormatIndent,
+    FormatOptions, FormatSpacing, RangeEdit,
+};
 pub use parser::{parse, ParseError, Position};
 pub use runtime::{
     stdlib_roles, Clock, PolicyProvider, PredicateFn, PredicateValue, VersionError, STD_ROLES_PATH,
