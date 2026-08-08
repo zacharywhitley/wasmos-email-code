@@ -99,8 +99,8 @@ impl IdempotencyCache {
 /// # Errors
 ///
 /// See individual handlers; propagated verbatim.
-pub fn dispatch(
-    cm: &ComponentManager,
+pub fn dispatch<S: Send + 'static>(
+    cm: &ComponentManager<S>,
     procedure: &str,
     arguments: &[Value],
     context: &InvocationContext,
@@ -129,7 +129,7 @@ pub fn dispatch(
 // list — table of ComponentRecord rows, one JSON per row.
 // ---------------------------------------------------------------------
 
-fn handle_list(cm: &ComponentManager) -> Result<ProcedureResult, ProcedureError> {
+fn handle_list<S: Send + 'static>(cm: &ComponentManager<S>) -> Result<ProcedureResult, ProcedureError> {
     let state = cm.state.lock().map_err(poisoned)?;
     let rows: Vec<Value> = state
         .registry
@@ -145,8 +145,8 @@ fn handle_list(cm: &ComponentManager) -> Result<ProcedureResult, ProcedureError>
 // lives on the registry record for Slice C's `instantiate`.
 // ---------------------------------------------------------------------
 
-fn handle_load(
-    cm: &ComponentManager,
+fn handle_load<S: Send + 'static>(
+    cm: &ComponentManager<S>,
     args: &[Value],
     ctx: &InvocationContext,
 ) -> Result<ProcedureResult, ProcedureError> {
@@ -263,8 +263,8 @@ fn handle_load(
 /// this event marks "did the handler-internal check deny after
 /// central check passed". Auditors filtering by `event_kind` see
 /// the layer that refused the CALL, not just that it was refused.
-fn emit_load_failure(
-    cm: &ComponentManager,
+fn emit_load_failure<S: Send + 'static>(
+    cm: &ComponentManager<S>,
     ctx: &InvocationContext,
     name: &str,
     err: &ProcedureError,
@@ -303,8 +303,8 @@ fn emit_load_failure(
 // unload — atomic; drops the component + cascades instances.
 // ---------------------------------------------------------------------
 
-fn handle_unload(
-    cm: &ComponentManager,
+fn handle_unload<S: Send + 'static>(
+    cm: &ComponentManager<S>,
     args: &[Value],
     ctx: &InvocationContext,
 ) -> Result<ProcedureResult, ProcedureError> {
@@ -392,8 +392,8 @@ fn handle_unload(
 // `handle_load` policy).
 // ---------------------------------------------------------------------
 
-fn handle_instantiate(
-    cm: &ComponentManager,
+fn handle_instantiate<S: Send + 'static>(
+    cm: &ComponentManager<S>,
     args: &[Value],
     ctx: &InvocationContext,
 ) -> Result<ProcedureResult, ProcedureError> {
@@ -444,7 +444,17 @@ fn handle_instantiate(
     // Slice-C real instantiation. Runs OUTSIDE the compiled-borrow
     // scope so we can re-borrow the registry mutably to register
     // the resulting live handle.
-    let live = match loader::instantiate_component(cm.engine(), compiled.as_ref()) {
+    // ADR-0021 C.2b — thread the embedder's builder through so the
+    // fresh linker gets the caps the composed guest is expected to
+    // import, and the fresh sub-store owns the state the builder
+    // hands back. `linker_builder` is the field
+    // `ComponentManager::new_with_linker` populated (or the null
+    // builder the default `::new` / `::default` path wired).
+    let live = match loader::instantiate_component(
+        cm.engine(),
+        compiled.as_ref(),
+        cm.linker_builder.as_ref(),
+    ) {
         Ok(l) => l,
         Err(e) => {
             let mapped = loader_err(e);
@@ -492,8 +502,8 @@ fn handle_instantiate(
 /// assigned on the failure path — matches the `handle_load` shape
 /// where a failed load references the attempted name rather than a
 /// non-existent id.
-fn emit_instantiate_failure(
-    cm: &ComponentManager,
+fn emit_instantiate_failure<S: Send + 'static>(
+    cm: &ComponentManager<S>,
     ctx: &InvocationContext,
     component_id: Uuid,
     err: &ProcedureError,
@@ -530,8 +540,8 @@ fn emit_instantiate_failure(
 // instances — filtered table read.
 // ---------------------------------------------------------------------
 
-fn handle_instances(
-    cm: &ComponentManager,
+fn handle_instances<S: Send + 'static>(
+    cm: &ComponentManager<S>,
     args: &[Value],
 ) -> Result<ProcedureResult, ProcedureError> {
     // Zero args → no filter; one arg → filter by component_id
@@ -575,8 +585,8 @@ fn handle_instances(
 // policy).
 // ---------------------------------------------------------------------
 
-fn handle_stop(
-    cm: &ComponentManager,
+fn handle_stop<S: Send + 'static>(
+    cm: &ComponentManager<S>,
     args: &[Value],
     ctx: &InvocationContext,
 ) -> Result<ProcedureResult, ProcedureError> {
@@ -637,8 +647,8 @@ fn handle_stop(
 // rewires this to the workflow substrate.
 // ---------------------------------------------------------------------
 
-fn handle_start(
-    cm: &ComponentManager,
+fn handle_start<S: Send + 'static>(
+    cm: &ComponentManager<S>,
     args: &[Value],
     ctx: &InvocationContext,
 ) -> Result<ProcedureResult, ProcedureError> {
@@ -785,7 +795,7 @@ struct InstanceRow<'a> {
     principal: &'a str,
 }
 
-fn instance_row_json(i: &InstanceRecord) -> String {
+fn instance_row_json<S: Send + 'static>(i: &InstanceRecord<S>) -> String {
     let row = InstanceRow {
         instance_id: i.id.to_string(),
         component_id: i.component_id.to_string(),
@@ -869,8 +879,8 @@ fn required_capability_for_procedure(procedure: &str) -> &'static str {
 /// one. When the runtime threads a typed principal through the
 /// context (deferred to a separate ADR follow-up), this call site
 /// picks the kind up without a signature change.
-fn maybe_bump_denied(
-    cm: &ComponentManager,
+fn maybe_bump_denied<S: Send + 'static>(
+    cm: &ComponentManager<S>,
     procedure: &str,
     err: &ProcedureError,
 ) {
@@ -951,7 +961,7 @@ mod tests {
 
     #[test]
     fn load_returns_fabricated_uuid_and_list_sees_it() {
-        let cm = ComponentManager::default();
+        let cm = ComponentManager::<()>::default();
         let out = cm
             .invoke(
                 "load",
@@ -995,7 +1005,7 @@ mod tests {
 
     #[test]
     fn idempotent_load_returns_same_handle() {
-        let cm = ComponentManager::default();
+        let cm = ComponentManager::<()>::default();
         let b64 = tiny_component_b64();
         let call = |op: &str| {
             cm.invoke(
@@ -1022,7 +1032,7 @@ mod tests {
         // Slice-B compile error should map to InvalidArgument via
         // `loader_err`. Pass base64 of 3-byte garbage — resolves,
         // then wasmtime rejects on parse.
-        let cm = ComponentManager::default();
+        let cm = ComponentManager::<()>::default();
         let b64 =
             base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
         let err = cm
@@ -1053,7 +1063,7 @@ mod tests {
         // guard in Slice A/B — Slice C hoists the lookup ahead of
         // the wasmtime call so we can distinguish "component id
         // not known" from "wasmtime rejected the compile" cleanly).
-        let cm = ComponentManager::default();
+        let cm = ComponentManager::<()>::default();
         let bogus = Uuid::now_v7().to_string();
         let err = cm
             .invoke(
@@ -1070,7 +1080,7 @@ mod tests {
         // Slice-C contract: instantiate against a real loaded
         // component returns a UUIDv7 handle AND the instances()
         // listing gains a row referencing it.
-        let cm = ComponentManager::default();
+        let cm = ComponentManager::<()>::default();
         let ProcedureResult::Rows(load_rows) = cm
             .invoke(
                 "load",
@@ -1125,7 +1135,7 @@ mod tests {
         // Slice-C: stop should route through remove_instance and
         // the record's Arc<Mutex<Store>> should drop. Observed via
         // the post-stop instances() call being empty.
-        let cm = ComponentManager::default();
+        let cm = ComponentManager::<()>::default();
         let ProcedureResult::Rows(load_rows) = cm
             .invoke(
                 "load",
@@ -1176,7 +1186,7 @@ mod tests {
 
     #[test]
     fn unload_cascades_and_stop_removes_instance() {
-        let cm = ComponentManager::default();
+        let cm = ComponentManager::<()>::default();
         let ProcedureResult::Rows(rows) = cm
             .invoke(
                 "load",
@@ -1231,7 +1241,7 @@ mod tests {
 
     #[test]
     fn instances_filter_by_component_id() {
-        let cm = ComponentManager::default();
+        let cm = ComponentManager::<()>::default();
         let b64 = tiny_component_b64();
         let load = |name: &str| {
             let ProcedureResult::Rows(rows) = cm
@@ -1287,7 +1297,7 @@ mod tests {
         // Slice-A stub — so the opaque `{}` source stays acceptable
         // through Slice B. Slice E swaps `start` onto the workflow
         // substrate.
-        let cm = ComponentManager::default();
+        let cm = ComponentManager::<()>::default();
         let out = cm
             .invoke(
                 "start",
@@ -1333,7 +1343,7 @@ mod tests {
 
     #[test]
     fn unknown_procedure_returns_not_found() {
-        let cm = ComponentManager::default();
+        let cm = ComponentManager::<()>::default();
         let err = cm
             .invoke("nope", &[], &ctx(None))
             .expect_err("unknown must NotFound");
@@ -1372,9 +1382,9 @@ mod tests {
         }
     }
 
-    fn make_manager_with_audit() -> (Arc<RecorderSink>, ComponentManager) {
+    fn make_manager_with_audit() -> (Arc<RecorderSink>, ComponentManager<()>) {
         let sink = Arc::new(RecorderSink::default());
-        let cm = ComponentManager::new_with_audit(
+        let cm = ComponentManager::<()>::new_with_audit(
             Config::default(),
             Arc::clone(&sink) as Arc<dyn AuditSink>,
         )
@@ -1823,8 +1833,8 @@ mod tests {
     fn make_manager_with_metrics(
         counter: Arc<RecorderCounter>,
         tenant: &str,
-    ) -> ComponentManager {
-        ComponentManager::new(Config::default())
+    ) -> ComponentManager<()> {
+        ComponentManager::<()>::new(Config::default())
             .expect("engine construction infallible in practice")
             .with_metrics(
                 counter as Arc<dyn wasmos_metrics::DenialCounter>,
@@ -1960,8 +1970,8 @@ mod tests {
         sink: Arc<RecorderSink>,
         counter: Arc<RecorderCounter>,
         tenant: &str,
-    ) -> ComponentManager {
-        ComponentManager::new_with_audit(
+    ) -> ComponentManager<()> {
+        ComponentManager::<()>::new_with_audit(
             Config::default(),
             Arc::clone(&sink) as Arc<dyn AuditSink>,
         )

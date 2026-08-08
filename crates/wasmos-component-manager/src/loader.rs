@@ -11,7 +11,7 @@
 //! builds a fresh sub-store, runs `Linker::instantiate`, and hands
 //! back an [`InstantiateResult`] that
 //! [`crate::registry::InstanceRecord`] parks under an
-//! `Arc<Mutex<Store<CmStoreState>>>` so the store stays live until
+//! `Arc<Mutex<Store<S>>>` so the store stays live until
 //! `stop` drops the last `Arc`.
 //!
 //! What Slice C does NOT do:
@@ -44,7 +44,7 @@ use uuid::Uuid;
 use wasmtime::component::{Component, Instance, Linker};
 use wasmtime::{Engine, Store};
 
-use crate::registry::{Compiled, CmStoreState, ComponentRecord, LaneHint, Registry};
+use crate::registry::{Compiled, ComponentRecord, LaneHint, Registry};
 
 /// ADR-0021 §Decision seam for CM linker sharing.
 ///
@@ -65,13 +65,15 @@ use crate::registry::{Compiled, CmStoreState, ComponentRecord, LaneHint, Registr
 ///   instance gets an independent host state — the returned value
 ///   becomes the `Store<S>`'s data.
 ///
-/// # Not yet wired
+/// # Wiring
 ///
-/// C.2a lands the trait + [`NullLinkerBuilder`] as public API. The
-/// existing [`instantiate_component`] runtime path still builds an
-/// empty linker — C.2b threads the builder handle through
-/// `ComponentManager` and reaches this trait's `add_to_linker` on
-/// each instantiate.
+/// C.2a landed the trait + [`NullLinkerBuilder`] as public API.
+/// C.2b threads the builder handle through
+/// [`crate::ComponentManager::new_with_linker`] and reaches this
+/// trait's `add_to_linker` on each
+/// [`crate::loader::instantiate_component`] call, and adds a real
+/// `RuntimeLinkerBuilder<HostState>` on the `wasmos-runtime` side
+/// that registers exactly `wasmos:host/timers`.
 ///
 /// See `docs/adr/0021-cm-linker-sharing.md` §Decision for the full
 /// rationale + rejected alternatives.
@@ -87,15 +89,17 @@ pub trait LinkerBuilder<S>: Send + Sync + 'static {
 /// No-op [`LinkerBuilder`]: registers nothing on the linker and
 /// hands back `S::default()` as the store state.
 ///
-/// This is the shape [`ComponentManager::default()`] uses today
-/// (via the not-yet-wired C.2b path) and the shape import-free
-/// component fixtures — `wat::parse_str("(component)")` — need
-/// during Slice-C tests. Embedders that DO need real Layer-1 caps
-/// implement their own [`LinkerBuilder`] and pick a non-unit `S`.
+/// This is the shape [`crate::ComponentManager::new`] /
+/// [`crate::ComponentManager::default`] use — the default type
+/// parameter `S = ()` composes with `NullLinkerBuilder::<()>` for
+/// the empty-linker path Slice-C tests rely on
+/// (`wat::parse_str("(component)")` and other import-free fixtures).
+/// Embedders that DO need real Layer-1 caps implement their own
+/// [`LinkerBuilder`] and pick a non-unit `S`.
 ///
 /// # Type parameter
 ///
-/// `S: Default + Send + Sync + 'static` — `Default` so
+/// `S: Default + Send + 'static` — `Default` so
 /// `build_store_state` has something to hand back; the other bounds
 /// match wasmtime's store-data requirements.
 ///
@@ -111,11 +115,11 @@ pub trait LinkerBuilder<S>: Send + Sync + 'static {
 /// builder.add_to_linker(&mut linker).unwrap();
 /// let _state: () = builder.build_store_state();
 /// ```
-pub struct NullLinkerBuilder<S: Default + Send + Sync + 'static>(
+pub struct NullLinkerBuilder<S: Default + Send + 'static>(
     std::marker::PhantomData<fn() -> S>,
 );
 
-impl<S: Default + Send + Sync + 'static> NullLinkerBuilder<S> {
+impl<S: Default + Send + 'static> NullLinkerBuilder<S> {
     /// Fresh null builder. No allocation; the `PhantomData` is a
     /// zero-sized carrier for the `S` type parameter.
     #[must_use]
@@ -124,13 +128,13 @@ impl<S: Default + Send + Sync + 'static> NullLinkerBuilder<S> {
     }
 }
 
-impl<S: Default + Send + Sync + 'static> Default for NullLinkerBuilder<S> {
+impl<S: Default + Send + 'static> Default for NullLinkerBuilder<S> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<S: Default + Send + Sync + 'static> LinkerBuilder<S> for NullLinkerBuilder<S> {
+impl<S: Default + Send + 'static> LinkerBuilder<S> for NullLinkerBuilder<S> {
     fn add_to_linker(&self, _linker: &mut Linker<S>) -> wasmtime::Result<()> {
         Ok(())
     }
@@ -222,22 +226,25 @@ pub enum LoaderError {
 /// [`crate::registry::InstanceRecord`] where the `Arc<Mutex<Store>>`
 /// keeps the store alive until `stop` drops the last reference.
 ///
-/// `Debug` is implemented by hand because [`Store<CmStoreState>`]
-/// prints as `Store { .. }` which is noisy; the placeholder here
-/// matches the [`crate::registry::InstanceRecord`] convention.
-pub struct InstantiateResult {
+/// `Debug` is implemented by hand because `Store<S>` prints as
+/// `Store { .. }` which is noisy; the placeholder here matches the
+/// [`crate::registry::InstanceRecord`] convention.
+///
+/// ADR-0021 C.2b — generic on the store-data type `S` (default
+/// `S = ()`), matching [`crate::registry::InstanceRecord<S>`].
+pub struct InstantiateResult<S: Send + 'static = ()> {
     /// Live sub-store — owns the instance memory + module state.
     /// `Arc<Mutex<...>>` for Send+Sync while still allowing
     /// interior mutation on future export calls.
-    pub store: Arc<Mutex<Store<CmStoreState>>>,
+    pub store: Arc<Mutex<Store<S>>>,
     /// Handle into the store. `Copy`, so freely embedded.
     pub instance: Instance,
 }
 
-impl std::fmt::Debug for InstantiateResult {
+impl<S: Send + 'static> std::fmt::Debug for InstantiateResult<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("InstantiateResult")
-            .field("store", &"<Arc<Mutex<Store<CmStoreState>>>>")
+            .field("store", &"<Arc<Mutex<Store<S>>>>")
             .field("instance", &self.instance)
             .finish()
     }
@@ -322,52 +329,90 @@ pub fn compile_component(
 /// Slice-C instantiation: build a fresh sub-store, run
 /// `Linker::instantiate`, hand back the live pair.
 ///
-/// **Empty linker on purpose.** The Slice-C landing intentionally
-/// builds `Linker::<CmStoreState>::new(&engine)` with nothing
-/// linked. Rationale:
+/// ADR-0021 C.2b — takes a `builder: &dyn LinkerBuilder<S>` so the
+/// embedder can populate the fresh `Linker<S>` with whatever
+/// `wasmos:host/*` (or other) capabilities the composed guest is
+/// expected to import, and so `Store<S>`'s data is whatever the
+/// same builder decides to hand back. The default constructor path
+/// wires a [`NullLinkerBuilder<()>`], preserving the Slice-C
+/// empty-linker behaviour for import-free component fixtures like
+/// `wat::parse_str("(component)")`.
 ///
-/// 1. It ships the mechanism (Store + Instance + drop chain) that
-///    Slice C.2 needs, without co-shipping the linker-sharing
-///    design that Slice B deferred (whether the component manager
-///    reuses `wasmos-runtime`'s
-///    `caps::wasmcm_host::add_to_linker` machinery or owns its
-///    own copy — that's a workspace-topology call, not a Slice C
-///    call).
-/// 2. It succeeds on components that import nothing — the empty
-///    `wat::parse_str("(component)")` fixture the tests use,
-///    plus any real component that speaks its whole surface over
-///    exports only.
-/// 3. It fails cleanly (`LoaderError::Instantiate` carrying the
-///    unresolved import name from wasmtime) on components that do
-///    import `wasmos:host/*`, and that error surfaces as
-///    `ProcedureError::InvalidArgument` at the `instantiate`
-///    CALL — a caller sees a diagnostic pointing at the missing
-///    import rather than a silent partial start.
+/// A component that imports something the supplied builder did not
+/// register still fails cleanly as
+/// [`LoaderError::Instantiate`] carrying the unresolved import name
+/// from wasmtime; that error surfaces as
+/// `ProcedureError::InvalidArgument` at the `instantiate` CALL so a
+/// caller sees a diagnostic pointing at the missing import rather
+/// than a silent partial start.
 ///
-/// Slice C.2 replaces this call site with the linker that
-/// `wasmos-runtime` already populates for the runtime crate's
-/// own instantiate paths — same signature, different linker
-/// construction.
+/// Uses the sync `Linker::instantiate` — enough for components
+/// whose start section does not invoke async host imports. Guests
+/// whose `run` (or other exports) exercise async imports go through
+/// `.call_async(...)` from the caller (see the ADR-0021 §Rollout
+/// C.2b smoke test in `wasmos-runtime` for the shape).
 ///
 /// # Errors
 ///
-/// [`LoaderError::Instantiate`] wrapping the wasmtime error when
-/// the linker cannot satisfy imports or the component's start
-/// section traps.
-pub fn instantiate_component(
+/// - [`LoaderError::Instantiate`] wrapping the wasmtime error when
+///   the linker cannot satisfy imports or the component's start
+///   section traps.
+/// - [`LoaderError::Instantiate`] wrapping any error returned from
+///   `builder.add_to_linker(&mut linker)` — a failing registration
+///   is treated the same as a failed instantiate because the
+///   consequence for the caller is the same (an unresolved-import
+///   diagnostic).
+pub fn instantiate_component<S: Send + 'static>(
     engine: &Engine,
     compiled: &Component,
-) -> Result<InstantiateResult, LoaderError> {
-    // Placeholder store data — Slice C.2 grows this into the
-    // capability set / host-state pointers the Layer-1 wiring
-    // reads. See `CmStoreState`'s doc.
-    let mut store = Store::new(engine, CmStoreState);
-    // Empty linker on purpose (see fn doc). Sync `instantiate` is
-    // the correct call for empty-import components; async_support
-    // stays off on the manager's engine (see `ComponentManager::new`).
-    let linker: Linker<CmStoreState> = Linker::new(engine);
+    builder: &dyn LinkerBuilder<S>,
+) -> Result<InstantiateResult<S>, LoaderError> {
+    let mut linker: Linker<S> = Linker::new(engine);
+    builder
+        .add_to_linker(&mut linker)
+        .map_err(|e| LoaderError::Instantiate(format!("add_to_linker: {e:#}")))?;
+    let mut store = Store::new(engine, builder.build_store_state());
+    // Sync `instantiate` is the correct call for components whose
+    // start section does not invoke async imports — the CALL surface
+    // for `instantiate` on the manager is itself sync.
     let instance = linker
         .instantiate(&mut store, compiled)
+        .map_err(|e| LoaderError::Instantiate(format!("{e:#}")))?;
+    Ok(InstantiateResult {
+        store: Arc::new(Mutex::new(store)),
+        instance,
+    })
+}
+
+/// Async sibling of [`instantiate_component`] — same builder-driven
+/// linker + store construction, but drives `Linker::instantiate_async`
+/// so guests whose start section (or downstream export calls chained
+/// off the returned handle) invoke async host imports (`wasmos:host/*`
+/// marked `async` in their `bindgen!` block) succeed instead of
+/// panicking inside wasmtime's futures poll.
+///
+/// The sync sibling stays the CM's CALL path because
+/// `ProcedureProvider::invoke` is sync; this async helper is the
+/// entry point ADR-0021 §Rollout C.2b's smoke test uses to prove a
+/// real `wasmos:host/timers/monotonic-now-nanos` call reaches the
+/// host handler.
+///
+/// # Errors
+///
+/// Same shape as [`instantiate_component`].
+pub async fn instantiate_component_async<S: Send + 'static>(
+    engine: &Engine,
+    compiled: &Component,
+    builder: &dyn LinkerBuilder<S>,
+) -> Result<InstantiateResult<S>, LoaderError> {
+    let mut linker: Linker<S> = Linker::new(engine);
+    builder
+        .add_to_linker(&mut linker)
+        .map_err(|e| LoaderError::Instantiate(format!("add_to_linker: {e:#}")))?;
+    let mut store = Store::new(engine, builder.build_store_state());
+    let instance = linker
+        .instantiate_async(&mut store, compiled)
+        .await
         .map_err(|e| LoaderError::Instantiate(format!("{e:#}")))?;
     Ok(InstantiateResult {
         store: Arc::new(Mutex::new(store)),
@@ -395,8 +440,8 @@ pub fn instantiate_component(
 ///
 /// Any [`LoaderError`] surfaces verbatim; the caller
 /// (`procedures::handle_load`) maps to `ProcedureError`.
-pub fn load(
-    registry: &mut Registry,
+pub fn load<S: Send + 'static>(
+    registry: &mut Registry<S>,
     engine: &Engine,
     name: String,
     source_envelope: String,
@@ -433,8 +478,8 @@ pub fn load(
 /// that assert the fabricated shape. `sha256` stays empty and
 /// `size` stays zero — the caller has to know the record is a
 /// stub, not a real compile.
-pub fn load_into_registry(
-    registry: &mut Registry,
+pub fn load_into_registry<S: Send + 'static>(
+    registry: &mut Registry<S>,
     name: String,
     source_envelope: String,
     provenance: String,
@@ -529,7 +574,7 @@ mod tests {
     #[test]
     fn load_into_registry_assigns_unique_uuids() {
         // Legacy Slice-A stub path — still used by `start`.
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let a = load_into_registry(
             &mut r,
             "a".into(),
@@ -557,7 +602,7 @@ mod tests {
     fn load_into_registry_stores_caller_metadata_verbatim() {
         // Legacy Slice-A stub path — records the metadata but
         // does not touch wasmtime; used only by `start` today.
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let out = load_into_registry(
             &mut r,
             "my-name".into(),
@@ -645,7 +690,7 @@ mod tests {
         let engine = test_engine();
         let bytes = tiny_component_bytes();
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let out = load(
             &mut r,
             &engine,
@@ -672,7 +717,7 @@ mod tests {
         let engine = test_engine();
         let b64 =
             base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let err =
             load(&mut r, &engine, "bad".into(), b64, "{}".into(), "p".into())
                 .expect_err("garbage must not compile");
@@ -688,7 +733,9 @@ mod tests {
         let engine = test_engine();
         let bytes = tiny_component_bytes();
         let compiled = Component::from_binary(&engine, &bytes).expect("compile");
-        let live = instantiate_component(&engine, &compiled).expect("instantiate");
+        let builder = NullLinkerBuilder::<()>::new();
+        let live = instantiate_component(&engine, &compiled, &builder)
+            .expect("instantiate");
         assert_eq!(
             Arc::strong_count(&live.store),
             1,
@@ -708,7 +755,9 @@ mod tests {
         let engine = test_engine();
         let bytes = tiny_component_bytes();
         let compiled = Component::from_binary(&engine, &bytes).expect("compile");
-        let live = instantiate_component(&engine, &compiled).expect("instantiate");
+        let builder = NullLinkerBuilder::<()>::new();
+        let live = instantiate_component(&engine, &compiled, &builder)
+            .expect("instantiate");
         let witness = live.store.clone();
         assert_eq!(Arc::strong_count(&witness), 2);
         drop(live);
@@ -733,7 +782,8 @@ mod tests {
         "#;
         let bytes = wat::parse_str(wat).expect("wat parses import-only component");
         let compiled = Component::from_binary(&engine, &bytes).expect("compile");
-        let err = instantiate_component(&engine, &compiled)
+        let builder = NullLinkerBuilder::<()>::new();
+        let err = instantiate_component(&engine, &compiled, &builder)
             .expect_err("empty linker cannot satisfy `foo`");
         assert!(matches!(err, LoaderError::Instantiate(_)), "{err:?}");
     }
@@ -753,7 +803,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::write(&p, &bytes).expect("write fixture");
-        let mut r_path = Registry::new();
+        let mut r_path: Registry<()> = Registry::new();
         let via_path = load(
             &mut r_path,
             &engine,
@@ -767,7 +817,7 @@ mod tests {
 
         // Base64 branch.
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let mut r_b64 = Registry::new();
+        let mut r_b64: Registry<()> = Registry::new();
         let via_b64 = load(
             &mut r_b64,
             &engine,

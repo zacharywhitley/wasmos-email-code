@@ -93,24 +93,28 @@ pub const RELATION_INSTANCES: &str = "instances";
 /// exercise it in isolation.
 ///
 /// Construct via [`crate::install_projections`].
-pub struct ComponentManagerProjections {
-    manager: Arc<ComponentManager>,
+///
+/// ADR-0021 C.2b — generic on the store-data type `S` (default
+/// `S = ()`) so the projections wrapper composes with any
+/// [`ComponentManager<S>`] the embedder picked.
+pub struct ComponentManagerProjections<S: Send + 'static = ()> {
+    manager: Arc<ComponentManager<S>>,
 }
 
-impl std::fmt::Debug for ComponentManagerProjections {
+impl<S: Send + 'static> std::fmt::Debug for ComponentManagerProjections<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ComponentManagerProjections")
-            .field("manager", &"<Arc<ComponentManager>>")
+            .field("manager", &"<Arc<ComponentManager<S>>>")
             .finish()
     }
 }
 
-impl ComponentManagerProjections {
+impl<S: Send + 'static> ComponentManagerProjections<S> {
     /// Wrap `manager` for publication as a [`ProjectionProvider`].
     /// Prefer [`crate::install_projections`] at call sites — it
     /// upcasts to `Arc<dyn ProjectionProvider>` in one step.
     #[must_use]
-    pub fn new(manager: Arc<ComponentManager>) -> Self {
+    pub fn new(manager: Arc<ComponentManager<S>>) -> Self {
         Self { manager }
     }
 
@@ -166,7 +170,7 @@ impl ComponentManagerProjections {
     }
 }
 
-impl ProjectionProvider for ComponentManagerProjections {
+impl<S: Send + 'static> ProjectionProvider for ComponentManagerProjections<S> {
     fn schemas(&self) -> Vec<SchemaDefinition> {
         vec![
             SchemaDefinition {
@@ -316,7 +320,7 @@ mod tests {
     #[test]
     fn schemas_advertise_two_snapshot_relations() {
         let projections =
-            ComponentManagerProjections::new(Arc::new(ComponentManager::default()));
+            ComponentManagerProjections::new(Arc::new(ComponentManager::<()>::default()));
         let schemas = projections.schemas();
         let names: Vec<_> = schemas.iter().map(|s| s.schema_name.as_str()).collect();
         assert_eq!(names, vec![SCHEMA_COMPONENTS, SCHEMA_INSTANCES]);
@@ -369,7 +373,7 @@ mod tests {
     #[test]
     fn scan_empty_registry_returns_zero_rows_for_both() {
         let projections =
-            ComponentManagerProjections::new(Arc::new(ComponentManager::default()));
+            ComponentManagerProjections::new(Arc::new(ComponentManager::<()>::default()));
         for (schema, relation) in [
             (SCHEMA_COMPONENTS, RELATION_COMPONENTS),
             (SCHEMA_INSTANCES, RELATION_INSTANCES),
@@ -388,7 +392,7 @@ mod tests {
     #[test]
     fn scan_unknown_schema_returns_schema_not_found() {
         let projections =
-            ComponentManagerProjections::new(Arc::new(ComponentManager::default()));
+            ComponentManagerProjections::new(Arc::new(ComponentManager::<()>::default()));
         let err = projections
             .scan(&empty_scan("nope.nada", RELATION_COMPONENTS))
             .expect_err("must fail");
@@ -398,7 +402,7 @@ mod tests {
     #[test]
     fn scan_unknown_relation_returns_relation_not_found() {
         let projections =
-            ComponentManagerProjections::new(Arc::new(ComponentManager::default()));
+            ComponentManagerProjections::new(Arc::new(ComponentManager::<()>::default()));
         let err = projections
             .scan(&empty_scan(SCHEMA_COMPONENTS, "not_a_real_relation"))
             .expect_err("must fail");
@@ -407,7 +411,7 @@ mod tests {
 
     #[test]
     fn components_row_shape_matches_declared_columns() {
-        let manager = Arc::new(ComponentManager::default());
+        let manager = Arc::new(ComponentManager::<()>::default());
         // Drive the manager's own CALL surface so the row we
         // materialize reflects a real Slice-B compile (sha256 +
         // size populated, lane = "native").
@@ -487,7 +491,7 @@ mod tests {
 
     #[test]
     fn instances_row_shape_matches_declared_columns() {
-        let manager = Arc::new(ComponentManager::default());
+        let manager = Arc::new(ComponentManager::<()>::default());
         // Load then instantiate through the CALL surface.
         let component_id = match manager
             .invoke(
@@ -564,7 +568,7 @@ mod tests {
         // Slice-C stop chain must be visible on the projection: after
         // a stop CALL, the `wasmos.instances.instances` scan returns
         // zero rows for the just-stopped instance.
-        let manager = Arc::new(ComponentManager::default());
+        let manager = Arc::new(ComponentManager::<()>::default());
         let component_id = match manager
             .invoke(
                 "load",
@@ -628,7 +632,7 @@ mod tests {
         // loaded-at-ish order friendly for eyeball inspection.
         // Regression coverage: two loads produce two rows in a
         // deterministic order across scans.
-        let manager = Arc::new(ComponentManager::default());
+        let manager = Arc::new(ComponentManager::<()>::default());
         for name in ["a", "b", "c"] {
             manager
                 .invoke(

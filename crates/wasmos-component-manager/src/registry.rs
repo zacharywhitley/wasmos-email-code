@@ -10,17 +10,19 @@
 //! `Debug`) plus the sha256 + byte size the `list()` row shape
 //! publishes. Slice C (ADR-0010 §Rollout step 4) now grows
 //! [`InstanceRecord`] to also hold a live `wasmtime::Store` (via
-//! `Arc<Mutex<Store<CmStoreState>>>` so the record stays Send+Sync)
-//! and the resulting `wasmtime::component::Instance` handle;
+//! `Arc<Mutex<Store<S>>>` so the record stays Send+Sync) and the
+//! resulting `wasmtime::component::Instance` handle;
 //! [`Registry::remove_instance`] drops the last `Arc` and the store
 //! goes with it, freeing the wasmtime resources.
 //!
-//! A `bindings` table (per-instance capability wiring records) is
-//! **still deferred** — the shape depends on how the native
-//! lane surfaces its `HostComponentLinker` capability set. Slice C
-//! ships the mechanism against an empty linker (see
-//! [`crate::loader::instantiate_component`]); the capability set
-//! lives on [`CmStoreState`] once Slice C.2 wires it.
+//! ADR-0021 C.2b grows [`Registry`] / [`InstanceRecord`] generic on
+//! the store-data type `S` (default `S = ()`) so an embedder-supplied
+//! [`crate::LinkerBuilder`] picks the concrete type. The default
+//! `S = ()` preserves every existing call site that names
+//! `Registry` / `InstanceRecord` without a type argument, and
+//! [`CmStoreState`] is now a thin alias for `()` retained as a
+//! compatibility name for callers that referenced the old unit
+//! struct.
 //!
 //! Task-20 (ADR-0010 §Rollout §Idle-instance reap) grew
 //! [`InstanceRecord`] with a `last_used_ns` atomic + [`InstanceRecord::touch`]
@@ -129,20 +131,19 @@ pub struct ComponentRecord {
     pub compiled: Option<Compiled>,
 }
 
-/// Store-data type parametrising [`Store<CmStoreState>`]. Slice C
-/// ships this as an empty unit struct — a named placeholder so
-/// Slice C.2 can grow real fields (host-state pointers, capability
-/// set, `wasmos:host/*` binding table) as additive changes without
-/// churning every `Store` construction site.
+/// Store-data type alias retained for compatibility with the
+/// pre-ADR-0021 CM API. Slice C shipped `CmStoreState` as an empty
+/// unit struct — the Slice C.2b refactor genericised
+/// [`ComponentManager`](crate::provider::ComponentManager),
+/// [`InstanceRecord`] and [`crate::loader::InstantiateResult`] on
+/// the store-data type `S` (default `S = ()`), so any consumer that
+/// named `CmStoreState` continues to compile because it now aliases
+/// `()` — the same shape the default type parameter picks.
 ///
-/// Kept `pub` (not `pub(crate)`) because it flows through
-/// [`crate::loader::InstantiateResult::store`] and
-/// [`InstanceRecord::store`], both of which are `pub`. Deriving
-/// `Debug + Default + Clone + Copy` is safe on a unit struct and
-/// keeps `Store<CmStoreState>: Debug` (which the derives on
-/// [`InstanceRecord`] rely on transitively).
-#[derive(Debug, Default, Clone, Copy)]
-pub struct CmStoreState;
+/// New callers should either take the default (`ComponentManager`
+/// with no type argument) or name their own concrete state type
+/// (e.g. `ComponentManager::<HostState>::new_with_linker`).
+pub type CmStoreState = ();
 
 /// One live instance of a loaded component.
 ///
@@ -168,7 +169,14 @@ pub struct CmStoreState;
 /// same store — semantically confusing and never needed by the
 /// current call sites (`insert_instance` moves the record in,
 /// `instances()` hands out `&InstanceRecord`).
-pub struct InstanceRecord {
+///
+/// ADR-0021 C.2b — generic on the store-data type `S` (default
+/// `S = ()`). The default preserves every existing consumer that
+/// wrote `InstanceRecord` without a type argument; an embedder
+/// wiring `RuntimeLinkerBuilder` picks `S = HostState`. Bound on
+/// `Send + 'static` mirrors wasmtime's `Store<S>: Send` requirement
+/// and the manager's Mutex around the outer registry.
+pub struct InstanceRecord<S: Send + 'static = ()> {
     /// UUIDv7 handle.
     pub id: Uuid,
     /// The component this instance was created from. Referential
@@ -209,13 +217,13 @@ pub struct InstanceRecord {
     /// lets Slice-D+ export calls acquire `&mut Store`. Dropping
     /// the last `Arc` releases the store — that happens when
     /// [`Registry::remove_instance`] removes the record.
-    pub store: Arc<Mutex<Store<CmStoreState>>>,
+    pub store: Arc<Mutex<Store<S>>>,
     /// The instantiated component handle. `Copy` handle into the
     /// backing `store`; only meaningful while `store` is alive.
     pub instance: Instance,
 }
 
-impl InstanceRecord {
+impl<S: Send + 'static> InstanceRecord<S> {
     /// Publish `SystemTime::now()` to [`Self::last_used_ns`] as
     /// nanoseconds since Unix epoch. Called at every "operator is
     /// watching this instance" site so the sweep does not reap an
@@ -243,13 +251,13 @@ impl InstanceRecord {
     }
 }
 
-impl std::fmt::Debug for InstanceRecord {
+impl<S: Send + 'static> std::fmt::Debug for InstanceRecord<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Custom Debug: `Store<CmStoreState>: Debug` (because
-        // `CmStoreState: Debug`) but the Mutex/Arc wrapping renders
-        // as `Mutex { data: Store { .. } }` which is noisy in test
-        // failure messages. An opaque placeholder is friendlier
-        // and matches the [`Compiled`] convention above.
+        // Custom Debug: `Store<S>` is only Debug when S: Debug — a
+        // constraint the generic InstanceRecord cannot rely on, so the
+        // Mutex/Arc wrapping renders with an opaque placeholder. Also
+        // friendlier in test-failure output than the underlying
+        // `Mutex { data: Store { .. } }`.
         f.debug_struct("InstanceRecord")
             .field("id", &self.id)
             .field("component_id", &self.component_id)
@@ -257,7 +265,7 @@ impl std::fmt::Debug for InstanceRecord {
             .field("started_at_ns", &self.started_at_ns)
             .field("last_used_ns", &self.last_used_ns())
             .field("principal", &self.principal)
-            .field("store", &"<Arc<Mutex<Store<CmStoreState>>>>")
+            .field("store", &"<Arc<Mutex<Store<S>>>>")
             .field("instance", &self.instance)
             .finish()
     }
@@ -267,10 +275,31 @@ impl std::fmt::Debug for InstanceRecord {
 /// enclosing [`crate::ComponentManager`] wraps the whole registry in a
 /// single `Mutex` for the interior-mutability the `ProcedureProvider`
 /// trait's `&self` signature requires.
-#[derive(Debug, Default)]
-pub struct Registry {
+///
+/// ADR-0021 C.2b — generic on the store-data type `S` (default
+/// `S = ()`) so [`InstanceRecord<S>`]'s `Store<S>` picks the shape
+/// an embedder's [`crate::LinkerBuilder`] populated.
+pub struct Registry<S: Send + 'static = ()> {
     components: HashMap<Uuid, ComponentRecord>,
-    instances: HashMap<Uuid, InstanceRecord>,
+    instances: HashMap<Uuid, InstanceRecord<S>>,
+}
+
+impl<S: Send + 'static> Default for Registry<S> {
+    fn default() -> Self {
+        Self {
+            components: HashMap::new(),
+            instances: HashMap::new(),
+        }
+    }
+}
+
+impl<S: Send + 'static> std::fmt::Debug for Registry<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registry")
+            .field("components", &self.components)
+            .field("instance_count", &self.instances.len())
+            .finish()
+    }
 }
 
 /// Failure modes the registry surfaces. Small enum so
@@ -291,7 +320,7 @@ pub enum RegistryError {
     ComponentNotLoaded(Uuid),
 }
 
-impl Registry {
+impl<S: Send + 'static> Registry<S> {
     /// Fresh registry with zero components + zero instances.
     #[must_use]
     pub fn new() -> Self {
@@ -316,7 +345,7 @@ impl Registry {
     /// is not present in the components map.
     pub fn insert_instance(
         &mut self,
-        record: InstanceRecord,
+        record: InstanceRecord<S>,
     ) -> Result<(), RegistryError> {
         if !self.components.contains_key(&record.component_id) {
             return Err(RegistryError::ComponentNotLoaded(record.component_id));
@@ -346,7 +375,7 @@ impl Registry {
         instance_id: Uuid,
         principal: String,
         config: String,
-        live: crate::loader::InstantiateResult,
+        live: crate::loader::InstantiateResult<S>,
     ) -> Result<(), RegistryError> {
         let started_at_ns = wall_clock_ns();
         let record = InstanceRecord {
@@ -418,7 +447,7 @@ impl Registry {
     pub fn instances<'a>(
         &'a self,
         filter: Option<Uuid>,
-    ) -> impl Iterator<Item = &'a InstanceRecord> + 'a {
+    ) -> impl Iterator<Item = &'a InstanceRecord<S>> + 'a {
         self.instances.values().filter(move |i| match filter {
             None => true,
             Some(cid) => i.component_id == cid,
@@ -541,7 +570,8 @@ mod tests {
         let bytes = wat::parse_str("(component)").expect("wat parses");
         let engine = test_engine();
         let component = Component::from_binary(&engine, &bytes).expect("compile");
-        let live = crate::loader::instantiate_component(&engine, &component)
+        let builder = crate::loader::NullLinkerBuilder::<()>::new();
+        let live = crate::loader::instantiate_component(&engine, &component, &builder)
             .expect("empty-import component instantiates against empty linker");
         InstanceRecord {
             id,
@@ -557,7 +587,7 @@ mod tests {
 
     #[test]
     fn insert_then_list_components() {
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let a = Uuid::now_v7();
         let b = Uuid::now_v7();
         r.insert_component(mk_component(a, "a"));
@@ -570,7 +600,7 @@ mod tests {
 
     #[test]
     fn instance_referential_integrity_enforced() {
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let missing = Uuid::now_v7();
         let inst_id = Uuid::now_v7();
         let err = r
@@ -581,7 +611,7 @@ mod tests {
 
     #[test]
     fn remove_component_cascades_instances() {
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let cid = Uuid::now_v7();
         let iid = Uuid::now_v7();
         r.insert_component(mk_component(cid, "c"));
@@ -594,7 +624,7 @@ mod tests {
 
     #[test]
     fn remove_missing_reports_not_found() {
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let id = Uuid::now_v7();
         assert!(matches!(
             r.remove_component(id),
@@ -614,7 +644,7 @@ mod tests {
 
     #[test]
     fn instances_filter_by_component_id() {
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let c1 = Uuid::now_v7();
         let c2 = Uuid::now_v7();
         r.insert_component(mk_component(c1, "c1"));
@@ -635,14 +665,15 @@ mod tests {
         // Slice-C helper: `register_instance` should build an
         // `InstanceRecord` from the supplied identity + live handle
         // and insert it under referential-integrity constraints.
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let cid = Uuid::now_v7();
         r.insert_component(mk_component(cid, "c"));
 
         let engine = test_engine();
         let bytes = wat::parse_str("(component)").expect("wat");
         let component = Component::from_binary(&engine, &bytes).expect("compile");
-        let live = crate::loader::instantiate_component(&engine, &component)
+        let builder = crate::loader::NullLinkerBuilder::<()>::new();
+        let live = crate::loader::instantiate_component(&engine, &component, &builder)
             .expect("instantiate");
 
         let iid = Uuid::now_v7();
@@ -659,13 +690,14 @@ mod tests {
 
     #[test]
     fn register_instance_rejects_when_component_missing() {
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let cid = Uuid::now_v7();
         let iid = Uuid::now_v7();
         let engine = test_engine();
         let bytes = wat::parse_str("(component)").expect("wat");
         let component = Component::from_binary(&engine, &bytes).expect("compile");
-        let live = crate::loader::instantiate_component(&engine, &component)
+        let builder = crate::loader::NullLinkerBuilder::<()>::new();
+        let live = crate::loader::instantiate_component(&engine, &component, &builder)
             .expect("instantiate");
         let err = r
             .register_instance(cid, iid, "p".into(), "{}".into(), live)
@@ -682,7 +714,7 @@ mod tests {
         // sibling clone we hold outside the registry: it goes from
         // 2 (registry + our clone) to 1 (our clone only) after
         // `remove_instance`.
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let cid = Uuid::now_v7();
         r.insert_component(mk_component(cid, "c"));
         let iid = Uuid::now_v7();
@@ -700,7 +732,7 @@ mod tests {
 
     #[test]
     fn find_component_by_id() {
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let cid = Uuid::now_v7();
         r.insert_component(mk_component(cid, "c"));
         assert!(r.find_component(cid).is_some());
@@ -724,7 +756,7 @@ mod tests {
         let id = Uuid::now_v7();
         let mut record = mk_component(id, "compiled");
         record.compiled = Some(Compiled(arc.clone()));
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         r.insert_component(record);
 
         let stored = r
@@ -777,7 +809,7 @@ mod tests {
         // that even a low-resolution timer sees the delta.
         let cid = Uuid::now_v7();
         let iid = Uuid::now_v7();
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         r.insert_component(mk_component(cid, "c"));
         r.insert_instance(mk_live_instance(iid, cid)).expect("insert");
         // mk_live_instance seeds last_used_ns to 0; touch() must
@@ -806,7 +838,7 @@ mod tests {
         // Build three instances with hand-set last_used_ns spanning
         // the sweep threshold; assert sweep returns exactly the
         // expired ones and removes them from the map.
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let cid = Uuid::now_v7();
         r.insert_component(mk_component(cid, "c"));
 
@@ -849,7 +881,7 @@ mod tests {
         // ttl_secs = 0 is the "never reap" sentinel per the task
         // brief. Even an instance whose last_used_ns is 0 (i.e. as
         // old as the epoch) must survive.
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let cid = Uuid::now_v7();
         r.insert_component(mk_component(cid, "c"));
         let iid = Uuid::now_v7();
@@ -866,7 +898,7 @@ mod tests {
         // release the last registry-side `Arc<Mutex<Store>>` on the
         // reaped instance, the same guarantee `remove_instance`
         // gives. Observed via a sibling clone we hold outside.
-        let mut r = Registry::new();
+        let mut r: Registry<()> = Registry::new();
         let cid = Uuid::now_v7();
         r.insert_component(mk_component(cid, "c"));
         let iid = Uuid::now_v7();

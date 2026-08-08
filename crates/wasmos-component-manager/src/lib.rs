@@ -126,7 +126,10 @@ use std::sync::Arc;
 use wasmos_sql_types::procedures::ProcedureProvider;
 use wasmos_sql_types::projections::ProjectionProvider;
 
-pub use loader::{InstantiateResult, LinkerBuilder, NullLinkerBuilder};
+pub use loader::{
+    instantiate_component, instantiate_component_async, InstantiateResult,
+    LinkerBuilder, NullLinkerBuilder,
+};
 pub use projections::{
     ComponentManagerProjections, RELATION_COMPONENTS, RELATION_INSTANCES,
     SCHEMA_COMPONENTS, SCHEMA_INSTANCES,
@@ -143,8 +146,16 @@ pub use registry::{CmStoreState, ComponentRecord, InstanceRecord, LaneHint};
 /// creating a workspace cycle with `wasmos-runtime`, so the shipped
 /// shape is a cycle-free upcast — the caller performs the actual
 /// `register_procedure_provider` call.
+///
+/// ADR-0021 C.2b — generic on `S` so a manager wired via
+/// [`ComponentManager::new_with_linker`] with a real
+/// `RuntimeLinkerBuilder<HostState>` installs through the same
+/// helper as an unparameterised `ComponentManager` (`S = ()`) —
+/// the trait-object erasure hides `S`.
 #[must_use]
-pub fn install(manager: Arc<ComponentManager>) -> Arc<dyn ProcedureProvider> {
+pub fn install<S: Send + 'static>(
+    manager: Arc<ComponentManager<S>>,
+) -> Arc<dyn ProcedureProvider> {
     manager
 }
 
@@ -160,9 +171,11 @@ pub fn install(manager: Arc<ComponentManager>) -> Arc<dyn ProcedureProvider> {
 /// ADR-0010 Slice-E (the unblocked half — a projection surface on
 /// the existing registry state, without waiting for the workflow
 /// substrate that Slice E's `start`-rewiring also asks for).
+///
+/// ADR-0021 C.2b — generic on `S`, matching [`install`].
 #[must_use]
-pub fn install_projections(
-    manager: Arc<ComponentManager>,
+pub fn install_projections<S: Send + 'static>(
+    manager: Arc<ComponentManager<S>>,
 ) -> Arc<dyn ProjectionProvider> {
     Arc::new(ComponentManagerProjections::new(manager))
 }

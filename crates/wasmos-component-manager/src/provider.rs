@@ -38,6 +38,7 @@ use wasmos_sql_types::procedures::{
 use wasmos_sql_types::Value;
 use wasmtime::Engine;
 
+use crate::loader::{LinkerBuilder, NullLinkerBuilder};
 use crate::procedures::{dispatch, IdempotencyCache};
 use crate::registry::Registry;
 
@@ -89,7 +90,13 @@ pub struct Config {
 /// promote this to a shared engine passed at construction; the
 /// public surface (`ComponentManager::new`, `Default`) stays
 /// stable across that flip.
-pub struct ComponentManager {
+///
+/// ADR-0021 C.2b — generic on the store-data type `S` (default
+/// `S = ()`). The default preserves every existing consumer that
+/// wrote `ComponentManager` without a type argument;
+/// [`ComponentManager::new_with_linker`] lets an embedder wire a
+/// real `RuntimeLinkerBuilder<HostState>` and pick `S = HostState`.
+pub struct ComponentManager<S: Send + 'static = ()> {
     #[allow(dead_code)] // Slice C onward reads config fields.
     config: Config,
     /// Slice-B engine used by `load` for `Component::from_binary`.
@@ -100,7 +107,15 @@ pub struct ComponentManager {
     /// Registry + idempotency cache under one lock. The pair is
     /// updated atomically per `invoke` — the cache stores the
     /// result of the same call that mutated the registry.
-    pub(crate) state: Mutex<State>,
+    pub(crate) state: Mutex<State<S>>,
+    /// ADR-0021 C.2b — the embedder-supplied linker builder used
+    /// by every `handle_instantiate` call to build the fresh
+    /// `Linker<S>` and hand back a fresh `S` for the sub-store.
+    /// [`ComponentManager::new`] / [`ComponentManager::default`]
+    /// wire a [`NullLinkerBuilder<()>`] (the empty-linker path
+    /// Slice-C tests rely on); [`ComponentManager::new_with_linker`]
+    /// accepts any embedder impl.
+    pub(crate) linker_builder: Arc<dyn LinkerBuilder<S>>,
     /// Precomputed procedure definitions. Handed to
     /// `SqlService::register_procedure_provider` via
     /// [`ProcedureProvider::procedures`]; the same list also
@@ -169,7 +184,7 @@ impl std::fmt::Debug for IdleSweeperHandle {
     }
 }
 
-impl std::fmt::Debug for ComponentManager {
+impl<S: Send + 'static> std::fmt::Debug for ComponentManager<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let has_sweeper = self
             .idle_sweeper
@@ -184,23 +199,55 @@ impl std::fmt::Debug for ComponentManager {
             .field("audit", &"<dyn AuditSink>")
             .field("metrics", &"<dyn DenialCounter>")
             .field("tenant", &self.tenant)
+            .field("linker_builder", &"<Arc<dyn LinkerBuilder<S>>>")
             .field("has_idle_sweeper", &has_sweeper)
             .finish()
     }
 }
 
 /// Combined mutable state — registry + idempotency cache.
-#[derive(Debug, Default)]
-pub struct State {
+///
+/// ADR-0021 C.2b — generic on the store-data type `S` (default
+/// `S = ()`) because [`Registry<S>`] is generic; the
+/// [`IdempotencyCache`] is not.
+pub struct State<S: Send + 'static = ()> {
     /// The in-memory component + instance registry.
-    pub registry: Registry,
+    pub registry: Registry<S>,
     /// Last-N `operation-id` → result memoisation buffer for the
     /// `idempotent`-class procedures (`load`, `instantiate`).
     pub idempotency: IdempotencyCache,
 }
 
-impl ComponentManager {
-    /// Construct a component manager with the given config.
+impl<S: Send + 'static> Default for State<S> {
+    fn default() -> Self {
+        Self {
+            registry: Registry::<S>::default(),
+            idempotency: IdempotencyCache::default(),
+        }
+    }
+}
+
+impl<S: Send + 'static> std::fmt::Debug for State<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("State")
+            .field("registry", &self.registry)
+            .field("idempotency", &self.idempotency)
+            .finish()
+    }
+}
+
+impl<S: Send + 'static + Default> ComponentManager<S> {
+    /// Construct a component manager with the given config, wiring
+    /// a [`NullLinkerBuilder<S>`] internally.
+    ///
+    /// The `S: Default` bound is required because the null builder
+    /// hands back `S::default()` on every `build_store_state()`
+    /// call. For `S = ()` (the default type parameter) this trivially
+    /// holds; embedders that pick a non-unit `S` and want an empty-
+    /// linker manager still need `S: Default`. Embedders wiring a
+    /// real linker builder should call
+    /// [`Self::new_with_linker`] instead, which drops the `Default`
+    /// bound.
     ///
     /// # Errors
     ///
@@ -233,6 +280,49 @@ impl ComponentManager {
         config: Config,
         audit: Arc<dyn AuditSink>,
     ) -> Result<Self, EngineInitError> {
+        Self::new_with_linker_and_audit(
+            config,
+            Arc::new(NullLinkerBuilder::<S>::new()),
+            audit,
+        )
+    }
+}
+
+impl<S: Send + 'static> ComponentManager<S> {
+    /// ADR-0021 C.2b — construct a component manager wired to an
+    /// embedder-supplied [`LinkerBuilder<S>`]. The builder's
+    /// `add_to_linker` runs on every `handle_instantiate`; its
+    /// `build_store_state` supplies the fresh `S` each new sub-store
+    /// owns. Drops the `S: Default` bound the empty-linker
+    /// constructors need — embedders wiring real Layer-1 caps
+    /// (e.g. `RuntimeLinkerBuilder<HostState>`) supply the state
+    /// factory on the builder itself.
+    ///
+    /// # Errors
+    ///
+    /// Same shape as [`Self::new`] — propagates any error from
+    /// building the internal `wasmtime::Engine`.
+    pub fn new_with_linker(
+        config: Config,
+        builder: Arc<dyn LinkerBuilder<S>>,
+    ) -> Result<Self, EngineInitError> {
+        Self::new_with_linker_and_audit(config, builder, default_null_audit_sink())
+    }
+
+    /// Sibling of [`Self::new_with_linker`] that also accepts an
+    /// explicit [`AuditSink`]. Used by both the null-builder default
+    /// path ([`Self::new_with_audit`]) and by embedders wiring a
+    /// real builder plus a real audit sink at boot.
+    ///
+    /// # Errors
+    ///
+    /// Same shape as [`Self::new`] — propagates any error from
+    /// building the internal `wasmtime::Engine`.
+    pub fn new_with_linker_and_audit(
+        config: Config,
+        builder: Arc<dyn LinkerBuilder<S>>,
+        audit: Arc<dyn AuditSink>,
+    ) -> Result<Self, EngineInitError> {
         let mut wt = wasmtime::Config::new();
         wt.wasm_component_model(true);
         let engine =
@@ -240,11 +330,12 @@ impl ComponentManager {
         Ok(Self {
             config,
             engine,
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State::<S>::default()),
             definitions: build_definitions(),
             audit,
             metrics: Arc::new(NullDenialCounter::new()),
             tenant: String::new(),
+            linker_builder: builder,
             idle_sweeper: Mutex::new(None),
         })
     }
@@ -457,8 +548,8 @@ impl ComponentManager {
 /// clock source) and calls
 /// [`ComponentManager::sweep_expired_instances`] on the upgraded
 /// strong reference.
-async fn idle_sweep_loop(
-    weak_cm: Weak<ComponentManager>,
+async fn idle_sweep_loop<S: Send + 'static>(
+    weak_cm: Weak<ComponentManager<S>>,
     ttl_secs: u64,
     shutdown: Arc<Notify>,
 ) {
@@ -502,7 +593,7 @@ fn wall_clock_ns() -> u64 {
         .unwrap_or(0)
 }
 
-impl Drop for ComponentManager {
+impl<S: Send + 'static> Drop for ComponentManager<S> {
     fn drop(&mut self) {
         // Fire the shutdown signal so the sweep task exits cleanly.
         // Uses `get_mut` (not `lock`) — we have `&mut self` at Drop,
@@ -545,7 +636,7 @@ fn default_null_audit_sink() -> Arc<dyn AuditSink> {
 #[error("component manager: engine construction failed: {0}")]
 pub struct EngineInitError(String);
 
-impl Default for ComponentManager {
+impl<S: Send + 'static + Default> Default for ComponentManager<S> {
     fn default() -> Self {
         // `Engine::new(wasm_component_model(true))` never fails on
         // supported hosts; `expect` here so `Default` stays cheap
@@ -555,7 +646,7 @@ impl Default for ComponentManager {
     }
 }
 
-impl ProcedureProvider for ComponentManager {
+impl<S: Send + 'static> ProcedureProvider for ComponentManager<S> {
     fn procedures(&self) -> Vec<ProcedureDefinition> {
         self.definitions.clone()
     }
@@ -751,7 +842,7 @@ mod tests {
         use regex::Regex;
         use wasmos_capability::CapabilityId;
 
-        let cm = ComponentManager::default();
+        let cm = ComponentManager::<()>::default();
         let re = Regex::new(
             r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$",
         )
@@ -778,7 +869,7 @@ mod tests {
 
     #[test]
     fn declares_seven_procedures_under_wasmos_components() {
-        let cm = ComponentManager::default();
+        let cm = ComponentManager::<()>::default();
         let defs = cm.procedures();
         assert_eq!(defs.len(), 7);
         for d in &defs {
@@ -801,7 +892,7 @@ mod tests {
 
     #[test]
     fn required_capabilities_use_adr_0012_grammar() {
-        let cm = ComponentManager::default();
+        let cm = ComponentManager::<()>::default();
         let by_name: std::collections::HashMap<String, String> = cm
             .procedures()
             .into_iter()
@@ -821,7 +912,7 @@ mod tests {
 
     #[test]
     fn execution_classes_match_adr_0010() {
-        let cm = ComponentManager::default();
+        let cm = ComponentManager::<()>::default();
         let by_name: std::collections::HashMap<String, ExecutionClass> = cm
             .procedures()
             .into_iter()
@@ -841,7 +932,7 @@ mod tests {
         // Sanity: the manager's engine must accept a
         // minimum-viable component. Confirms `wasm_component_model(true)`
         // reached `Engine::new`.
-        let cm = ComponentManager::default();
+        let cm = ComponentManager::<()>::default();
         let bytes = wat::parse_str("(component)").expect("wat");
         wasmtime::component::Component::from_binary(cm.engine(), &bytes)
             .expect("engine must parse empty component");
@@ -935,7 +1026,7 @@ mod tests {
         // pointing at the sweep identity.
         let sink = Arc::new(RecorderSink::default());
         let cm = Arc::new(
-            ComponentManager::new_with_audit(
+            ComponentManager::<()>::new_with_audit(
                 Config::default(),
                 Arc::clone(&sink) as Arc<dyn AuditSink>,
             )
@@ -1001,7 +1092,7 @@ mod tests {
         // + audit chain contains the expired event" ask.
         let sink = Arc::new(RecorderSink::default());
         let cm = Arc::new(
-            ComponentManager::new_with_audit(
+            ComponentManager::<()>::new_with_audit(
                 Config::default(),
                 Arc::clone(&sink) as Arc<dyn AuditSink>,
             )
@@ -1051,7 +1142,7 @@ mod tests {
         // no-op (no audit event, no reap).
         let sink = Arc::new(RecorderSink::default());
         let cm = Arc::new(
-            ComponentManager::new_with_audit(
+            ComponentManager::<()>::new_with_audit(
                 Config::default(),
                 Arc::clone(&sink) as Arc<dyn AuditSink>,
             )
@@ -1084,7 +1175,7 @@ mod tests {
     async fn spawn_idle_sweeper_returns_false_when_ttl_none() {
         // Backward compat: with `idle_instance_ttl_secs = None`
         // the spawn helper must be a no-op — no task, no timer.
-        let cm = Arc::new(ComponentManager::default());
+        let cm = Arc::new(ComponentManager::<()>::default());
         let spawned = cm.spawn_idle_sweeper();
         assert!(!spawned, "spawn must be no-op when TTL is off");
         assert!(
@@ -1096,7 +1187,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn spawn_idle_sweeper_is_idempotent_when_ttl_set() {
         let cm = Arc::new(
-            ComponentManager::new(Config {
+            ComponentManager::<()>::new(Config {
                 idle_instance_ttl_secs: Some(3600),
                 ..Config::default()
             })
@@ -1112,7 +1203,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn stop_idle_sweeper_clears_handle_and_is_idempotent() {
         let cm = Arc::new(
-            ComponentManager::new(Config {
+            ComponentManager::<()>::new(Config {
                 idle_instance_ttl_secs: Some(3600),
                 ..Config::default()
             })
