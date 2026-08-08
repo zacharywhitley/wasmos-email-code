@@ -40,6 +40,12 @@ thiserror = "2"
 # tests.
 uuid = { version = "1", features = ["v7"] }
 
+# ProcedureProvider trait + ProcedureDefinition + Value — the
+# substrate registers as a SqlService provider publishing the five
+# `wasmos.workflow.*` CALLs. Same dep every other in-process
+# provider crate uses.
+wasmos-sql-types = { path = "../wasmos-sql-types" }
+
 [dev-dependencies]
 # Reproducible key material in tests via a fixed-seed rng —
 # already a transitive dep, listed for the direct use.

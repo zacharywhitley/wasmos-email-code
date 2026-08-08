@@ -389,6 +389,448 @@ impl WorkflowProvider for NullWorkflowProvider {
     }
 }
 
+// -----------------------------------------------------------------
+// ADR-0014 §S1.b — WorkflowSubstrate ProcedureProvider
+// -----------------------------------------------------------------
+
+use std::sync::Arc;
+use wasmos_sql_types::procedures::{
+    ExecutionClass, InvocationContext, ParameterDefinition, ProcedureDefinition,
+    ProcedureError, ProcedureProvider, ProcedureResult, ReturnShape,
+};
+use wasmos_sql_types::Value;
+
+/// The workflow substrate. Holds `Vec<Arc<dyn WorkflowProvider>>`
+/// keyed by prefix and implements [`ProcedureProvider`] to publish
+/// the five `wasmos.workflow.*` CALLs the ADR defines.
+///
+/// Construction is empty — the bootstrap wires providers in one at
+/// a time via [`Self::install_workflow`] (matches the existing
+/// `install()` / `install_projections()` pattern the SqlService
+/// uses). Provider registration is boot-time-only; the ADR pins
+/// that as a resolved decision (§Resolved decisions #1) so dispatch
+/// stays a cheap `Vec` scan.
+pub struct WorkflowSubstrate {
+    /// Registered providers. Ordered — the substrate scans in
+    /// insertion order and takes the first prefix match. Duplicate
+    /// prefixes are rejected at registration; see
+    /// [`Self::install_workflow`].
+    providers: std::sync::Mutex<Vec<Arc<dyn WorkflowProvider>>>,
+    /// Precomputed procedure definitions — same shape every other
+    /// `ProcedureProvider` uses (see `CapabilityAuthority::provider`).
+    definitions: Vec<ProcedureDefinition>,
+}
+
+impl Default for WorkflowSubstrate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for WorkflowSubstrate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `dyn WorkflowProvider` is not itself Debug (the trait bound
+        // would force every impl to derive it); render as the list of
+        // registered prefixes instead — enough for boot logs + test
+        // failure output.
+        f.debug_struct("WorkflowSubstrate")
+            .field("registered_prefixes", &self.registered_prefixes())
+            .finish()
+    }
+}
+
+impl WorkflowSubstrate {
+    /// Fresh substrate with zero providers. Bootstrap wires the null
+    /// provider + subsystem providers via [`Self::install_workflow`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            providers: std::sync::Mutex::new(Vec::new()),
+            definitions: build_definitions(),
+        }
+    }
+
+    /// Register a [`WorkflowProvider`] under its own claimed prefix.
+    /// Returns an error if another provider with the same prefix is
+    /// already registered (per ADR-0014 §Resolved decision #1 —
+    /// registration is boot-time; a duplicate is a bootstrap bug,
+    /// not a runtime condition).
+    ///
+    /// # Errors
+    ///
+    /// - Returns a `String` diagnostic when the provider's prefix
+    ///   collides with an already-registered one. Callers surface
+    ///   this in boot logs; the SqlService itself never sees the
+    ///   error path.
+    pub fn install_workflow(
+        &self,
+        provider: Arc<dyn WorkflowProvider>,
+    ) -> Result<(), String> {
+        let prefix = provider.provider_prefix().to_string();
+        if prefix.is_empty() {
+            return Err(
+                "workflow provider registered an empty prefix; must be lowercase-kebab"
+                    .into(),
+            );
+        }
+        let mut lock = self
+            .providers
+            .lock()
+            .map_err(|e| format!("workflow substrate poisoned: {e}"))?;
+        if lock.iter().any(|p| p.provider_prefix() == prefix) {
+            return Err(format!(
+                "workflow provider prefix collision: {prefix:?} already registered"
+            ));
+        }
+        lock.push(provider);
+        Ok(())
+    }
+
+    /// Snapshot of registered prefixes — useful for bootstrap logs
+    /// and tests. Order matches registration order.
+    #[must_use]
+    pub fn registered_prefixes(&self) -> Vec<String> {
+        self.providers
+            .lock()
+            .map(|l| l.iter().map(|p| p.provider_prefix().to_string()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Fan the given closure across every registered provider —
+    /// used by both the [`ProcedureProvider::invoke`] `list`
+    /// dispatch and the future [`crate::projections`] materialiser.
+    /// Closure receives an `Arc<dyn WorkflowProvider>` so it can
+    /// hold the borrow across method calls without keeping the
+    /// substrate's outer lock.
+    fn each_provider<T, F: FnMut(Arc<dyn WorkflowProvider>) -> T>(
+        &self,
+        mut f: F,
+    ) -> Vec<T> {
+        let lock = match self.providers.lock() {
+            Ok(l) => l,
+            Err(_) => return Vec::new(),
+        };
+        let snapshot: Vec<Arc<dyn WorkflowProvider>> =
+            lock.iter().map(Arc::clone).collect();
+        drop(lock);
+        snapshot.into_iter().map(&mut f).collect()
+    }
+
+    /// Look up a provider by prefix. Returns `None` if the prefix
+    /// is not registered.
+    fn provider_for(&self, prefix: &str) -> Option<Arc<dyn WorkflowProvider>> {
+        let lock = self.providers.lock().ok()?;
+        lock.iter()
+            .find(|p| p.provider_prefix() == prefix)
+            .cloned()
+    }
+}
+
+/// Precomputed procedure definitions — matches the ADR-0014 §CALL
+/// surface table byte-for-byte. Called once from
+/// [`WorkflowSubstrate::new`]; the substrate stores + clones on
+/// every `procedures()` call.
+fn build_definitions() -> Vec<ProcedureDefinition> {
+    vec![
+        ProcedureDefinition {
+            schema_name: "wasmos.workflow".into(),
+            procedure_name: "status".into(),
+            parameters: vec![ParameterDefinition {
+                parameter_name: "workflow-id".into(),
+                parameter_type: "string".into(),
+                required: true,
+            }],
+            returns: Some(ReturnShape {
+                shape_kind: "scalar".into(),
+            }),
+            required_capability: "wasmos:workflow/read".into(),
+            execution_class: ExecutionClass::Idempotent,
+        },
+        ProcedureDefinition {
+            schema_name: "wasmos.workflow".into(),
+            procedure_name: "describe".into(),
+            parameters: vec![ParameterDefinition {
+                parameter_name: "workflow-id".into(),
+                parameter_type: "string".into(),
+                required: true,
+            }],
+            returns: Some(ReturnShape {
+                shape_kind: "table".into(),
+            }),
+            required_capability: "wasmos:workflow/read".into(),
+            execution_class: ExecutionClass::Idempotent,
+        },
+        ProcedureDefinition {
+            schema_name: "wasmos.workflow".into(),
+            procedure_name: "cancel".into(),
+            parameters: vec![
+                ParameterDefinition {
+                    parameter_name: "workflow-id".into(),
+                    parameter_type: "string".into(),
+                    required: true,
+                },
+                ParameterDefinition {
+                    parameter_name: "reason".into(),
+                    parameter_type: "string".into(),
+                    required: false,
+                },
+            ],
+            returns: None,
+            required_capability: "wasmos:workflow/cancel".into(),
+            execution_class: ExecutionClass::Atomic,
+        },
+        ProcedureDefinition {
+            schema_name: "wasmos.workflow".into(),
+            procedure_name: "list".into(),
+            parameters: vec![
+                ParameterDefinition {
+                    parameter_name: "principal-filter".into(),
+                    parameter_type: "string".into(),
+                    required: false,
+                },
+                ParameterDefinition {
+                    parameter_name: "status-filter".into(),
+                    parameter_type: "string".into(),
+                    required: false,
+                },
+                ParameterDefinition {
+                    parameter_name: "provider-filter".into(),
+                    parameter_type: "string".into(),
+                    required: false,
+                },
+            ],
+            returns: Some(ReturnShape {
+                shape_kind: "table".into(),
+            }),
+            required_capability: "wasmos:workflow/read".into(),
+            execution_class: ExecutionClass::Idempotent,
+        },
+        ProcedureDefinition {
+            schema_name: "wasmos.workflow".into(),
+            procedure_name: "firings-history".into(),
+            parameters: vec![ParameterDefinition {
+                parameter_name: "workflow-id".into(),
+                parameter_type: "string".into(),
+                required: true,
+            }],
+            returns: Some(ReturnShape {
+                shape_kind: "table".into(),
+            }),
+            required_capability: "wasmos:workflow/read".into(),
+            execution_class: ExecutionClass::Idempotent,
+        },
+    ]
+}
+
+impl ProcedureProvider for WorkflowSubstrate {
+    fn procedures(&self) -> Vec<ProcedureDefinition> {
+        self.definitions.clone()
+    }
+
+    fn invoke(
+        &self,
+        procedure: &str,
+        arguments: &[Value],
+        _context: &InvocationContext,
+    ) -> Result<ProcedureResult, ProcedureError> {
+        // Parse-once helper: extracts arg[0] as a wire-form workflow-
+        // id + delegates to a per-CALL handler with the parsed
+        // WorkflowId + owning provider already resolved.
+        match procedure {
+            "status" => handle_status(self, arguments),
+            "describe" => handle_describe(self, arguments),
+            "cancel" => handle_cancel(self, arguments),
+            "list" => handle_list(self, arguments),
+            "firings-history" => handle_firings_history(self, arguments),
+            _ => Err(ProcedureError::NotFound),
+        }
+    }
+}
+
+/// Extract the first argument as a wire-form workflow-id string.
+fn extract_workflow_id_arg(args: &[Value]) -> Result<&str, ProcedureError> {
+    match args.first() {
+        Some(Value::String(s)) => Ok(s.as_str()),
+        _ => Err(ProcedureError::InvalidArgument(
+            "workflow-id argument required (string)".into(),
+        )),
+    }
+}
+
+/// Extract an optional string argument at `idx`. `None` when the arg
+/// is absent OR when it is present as a null-shaped value the SqlService
+/// might hand us (matches the ADR-0011 optional-arg convention).
+fn extract_optional_string(args: &[Value], idx: usize) -> Option<String> {
+    match args.get(idx) {
+        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// Parse the wire form + resolve the owning provider. Returns the
+/// [`WorkflowId`] + a cloned `Arc` to the provider.
+fn resolve_provider_for_id(
+    substrate: &WorkflowSubstrate,
+    wire: &str,
+) -> Result<(WorkflowId, Arc<dyn WorkflowProvider>), ProcedureError> {
+    let id = WorkflowId::parse(wire).map_err(workflow_err_to_procedure_err)?;
+    let provider = substrate.provider_for(&id.provider).ok_or_else(|| {
+        ProcedureError::InvalidArgument(format!(
+            "no workflow provider registered for prefix {:?}",
+            id.provider
+        ))
+    })?;
+    Ok((id, provider))
+}
+
+/// Map a [`WorkflowError`] to the SqlService's [`ProcedureError`]
+/// shape. WrongProvider + NotFound both surface as `NotFound` /
+/// `InvalidArgument` respectively; `Internal` becomes
+/// `InvalidArgument` with the message (until the SqlService grows a
+/// generic `Internal` variant — see the ADR-0013 error-shape note).
+fn workflow_err_to_procedure_err(err: WorkflowError) -> ProcedureError {
+    match err {
+        WorkflowError::NotFound => ProcedureError::NotFound,
+        WorkflowError::WrongProvider(msg) => {
+            ProcedureError::InvalidArgument(format!("wrong provider: {msg}"))
+        }
+        WorkflowError::AlreadyTerminal => ProcedureError::InvalidArgument(
+            "workflow is already in a terminal state; cancel is a no-op".into(),
+        ),
+        WorkflowError::Internal(msg) => {
+            ProcedureError::InvalidArgument(format!("workflow provider error: {msg}"))
+        }
+    }
+}
+
+/// Serialize a [`WorkflowDescriptor`] to the JSON row shape the
+/// SqlService's scalar/table return path consumes.
+fn descriptor_row(desc: &WorkflowDescriptor) -> Value {
+    // Substrate serializes as {id, provider, tail, origin, principal,
+    // status, started_at_ns, updated_at_ns, completed_at_ns,
+    // progress_pct}. Keeping the flat shape (rather than nesting
+    // `id: {provider, tail}`) matches how the projection provider
+    // will materialise rows so operators writing SELECT queries see
+    // the same columns everywhere.
+    let json = serde_json::json!({
+        "id": desc.id.wire_form(),
+        "provider": desc.id.provider,
+        "tail": desc.id.tail,
+        "origin": desc.origin,
+        "principal": desc.principal,
+        "status": desc.status.as_str(),
+        "started_at_ns": desc.started_at_ns,
+        "updated_at_ns": desc.updated_at_ns,
+        "completed_at_ns": desc.completed_at_ns,
+        "progress_pct": desc.progress_pct,
+    });
+    Value::Json(json.to_string())
+}
+
+/// Serialize a [`StepRecord`] to the JSON row shape.
+fn step_row(step: &StepRecord) -> Value {
+    let json = serde_json::json!({
+        "seq": step.seq,
+        "timestamp_ns": step.timestamp_ns,
+        "kind": step.kind,
+        "payload": step.payload,
+        "correlation_id": step.correlation_id,
+    });
+    Value::Json(json.to_string())
+}
+
+fn handle_status(
+    substrate: &WorkflowSubstrate,
+    args: &[Value],
+) -> Result<ProcedureResult, ProcedureError> {
+    let wire = extract_workflow_id_arg(args)?;
+    let (id, provider) = resolve_provider_for_id(substrate, wire)?;
+    let desc = provider.status(&id).map_err(workflow_err_to_procedure_err)?;
+    Ok(ProcedureResult::Rows(vec![descriptor_row(&desc)]))
+}
+
+fn handle_describe(
+    substrate: &WorkflowSubstrate,
+    args: &[Value],
+) -> Result<ProcedureResult, ProcedureError> {
+    let wire = extract_workflow_id_arg(args)?;
+    let (id, provider) = resolve_provider_for_id(substrate, wire)?;
+    let steps = provider
+        .describe(&id)
+        .map_err(workflow_err_to_procedure_err)?;
+    Ok(ProcedureResult::Rows(
+        steps.iter().map(step_row).collect(),
+    ))
+}
+
+fn handle_cancel(
+    substrate: &WorkflowSubstrate,
+    args: &[Value],
+) -> Result<ProcedureResult, ProcedureError> {
+    let wire = extract_workflow_id_arg(args)?;
+    let reason = extract_optional_string(args, 1).unwrap_or_else(|| "".into());
+    let (id, provider) = resolve_provider_for_id(substrate, wire)?;
+    provider
+        .cancel(&id, &reason)
+        .map_err(workflow_err_to_procedure_err)?;
+    Ok(ProcedureResult::Void)
+}
+
+fn handle_list(
+    substrate: &WorkflowSubstrate,
+    args: &[Value],
+) -> Result<ProcedureResult, ProcedureError> {
+    let principal_filter = extract_optional_string(args, 0);
+    let status_filter = extract_optional_string(args, 1);
+    let provider_filter = extract_optional_string(args, 2);
+    let parsed_status_filter: Option<WorkflowStatus> =
+        status_filter.as_deref().and_then(|s| match s {
+            "pending" => Some(WorkflowStatus::Pending),
+            "running" => Some(WorkflowStatus::Running),
+            "suspended" => Some(WorkflowStatus::Suspended),
+            "cancelling" => Some(WorkflowStatus::Cancelling),
+            "completed" => Some(WorkflowStatus::Completed),
+            "failed" => Some(WorkflowStatus::Failed),
+            "cancelled" => Some(WorkflowStatus::Cancelled),
+            "interrupted" => Some(WorkflowStatus::Interrupted),
+            _ => None,
+        });
+
+    // Fan out: for every registered provider (or only the one whose
+    // prefix matches `provider_filter`), collect list_ids →
+    // hydrate → filter by status.
+    let per_provider = substrate.each_provider(|provider| {
+        if let Some(want) = provider_filter.as_deref() {
+            if provider.provider_prefix() != want {
+                return Vec::new();
+            }
+        }
+        let ids = provider.list_ids(principal_filter.as_deref());
+        ids.into_iter()
+            .filter_map(|id| provider.status(&id).ok())
+            .filter(|desc| {
+                parsed_status_filter.map_or(true, |want| desc.status == want)
+            })
+            .map(|d| descriptor_row(&d))
+            .collect::<Vec<Value>>()
+    });
+    Ok(ProcedureResult::Rows(
+        per_provider.into_iter().flatten().collect(),
+    ))
+}
+
+fn handle_firings_history(
+    substrate: &WorkflowSubstrate,
+    args: &[Value],
+) -> Result<ProcedureResult, ProcedureError> {
+    // S1.b: passthrough to describe() — the ADR calls out that
+    // providers without a richer-than-step history "return the same
+    // rows describe would". S2 wires the scheduler's real firings-
+    // history through this path with its extra target/args/outcome
+    // columns.
+    handle_describe(substrate, args)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,5 +929,237 @@ mod tests {
         let np = NullWorkflowProvider::with_prefix("test");
         assert_eq!(np.provider_prefix(), "test");
         assert!(np.list_ids(None).is_empty());
+    }
+
+    // ---- ADR-0014 §S1.b — WorkflowSubstrate tests ----
+
+    fn test_ctx() -> InvocationContext {
+        InvocationContext {
+            principal: "test:workflow".into(),
+            capabilities: vec!["wasmos:workflow/read".into()],
+            correlation_id: "corr-wf".into(),
+            operation_id: None,
+            cancel: Default::default(),
+        }
+    }
+
+    #[test]
+    fn substrate_procedures_publishes_five_definitions_in_the_wasmos_workflow_schema() {
+        // Guard against a regression where a follow-up drops or
+        // renames a CALL. Every entry must live under wasmos.workflow.
+        let sub = WorkflowSubstrate::new();
+        let defs = sub.procedures();
+        assert_eq!(defs.len(), 5, "ADR-0014 pins exactly five CALLs");
+        let names: Vec<&str> = defs.iter().map(|d| d.procedure_name.as_str()).collect();
+        for expected in ["status", "describe", "cancel", "list", "firings-history"] {
+            assert!(
+                names.contains(&expected),
+                "missing procedure {expected}; got {names:?}"
+            );
+        }
+        for def in &defs {
+            assert_eq!(def.schema_name, "wasmos.workflow");
+            assert!(
+                def.required_capability.starts_with("wasmos:workflow/"),
+                "capability must sit under wasmos:workflow/*; got {:?}",
+                def.required_capability
+            );
+        }
+    }
+
+    #[test]
+    fn substrate_registration_rejects_duplicate_prefix() {
+        let sub = WorkflowSubstrate::new();
+        sub.install_workflow(Arc::new(NullWorkflowProvider::with_prefix("dup")))
+            .expect("first registration");
+        let err = sub
+            .install_workflow(Arc::new(NullWorkflowProvider::with_prefix("dup")))
+            .expect_err("second must collide");
+        assert!(err.contains("dup"), "error must name the colliding prefix");
+    }
+
+    #[test]
+    fn substrate_registration_rejects_empty_prefix() {
+        let sub = WorkflowSubstrate::new();
+        let err = sub
+            .install_workflow(Arc::new(NullWorkflowProvider::with_prefix("")))
+            .expect_err("empty prefix must be rejected");
+        assert!(err.contains("empty prefix"), "error must name the condition");
+    }
+
+    #[test]
+    fn substrate_list_returns_empty_rows_with_only_null_provider() {
+        // The bare-install smoke: with just the null provider
+        // registered, CALL wasmos.workflow.list() must return zero
+        // rows (not error). This is the ADR-0014 §S1 acceptance
+        // criterion.
+        let sub = WorkflowSubstrate::new();
+        sub.install_workflow(Arc::new(NullWorkflowProvider::new()))
+            .expect("null provider registers");
+        let out = sub
+            .invoke("list", &[], &test_ctx())
+            .expect("list must not error on a bare install");
+        let ProcedureResult::Rows(rows) = out else {
+            panic!("expected Rows, got {out:?}");
+        };
+        assert!(rows.is_empty(), "null-provider list must yield zero rows");
+    }
+
+    #[test]
+    fn substrate_status_on_unknown_prefix_returns_invalid_argument() {
+        // status('unknown:foo') — no provider registered under
+        // 'unknown', so the substrate surfaces InvalidArgument
+        // rather than delegating.
+        let sub = WorkflowSubstrate::new();
+        sub.install_workflow(Arc::new(NullWorkflowProvider::new()))
+            .expect("register");
+        let err = sub
+            .invoke(
+                "status",
+                &[Value::String("unknown:tail".into())],
+                &test_ctx(),
+            )
+            .expect_err("unknown prefix must error");
+        let ProcedureError::InvalidArgument(msg) = err else {
+            panic!("expected InvalidArgument, got {err:?}");
+        };
+        assert!(msg.contains("unknown"), "error must name the prefix");
+    }
+
+    #[test]
+    fn substrate_status_on_null_provider_returns_not_found() {
+        // status('null:any-tail') — prefix resolves, null provider
+        // returns NotFound → surfaces as ProcedureError::NotFound.
+        let sub = WorkflowSubstrate::new();
+        sub.install_workflow(Arc::new(NullWorkflowProvider::new()))
+            .expect("register");
+        let err = sub
+            .invoke(
+                "status",
+                &[Value::String("null:any-tail".into())],
+                &test_ctx(),
+            )
+            .expect_err("null provider returns NotFound");
+        assert_eq!(err, ProcedureError::NotFound);
+    }
+
+    #[test]
+    fn substrate_status_rejects_missing_id_argument() {
+        let sub = WorkflowSubstrate::new();
+        let err = sub
+            .invoke("status", &[], &test_ctx())
+            .expect_err("missing arg must error");
+        let ProcedureError::InvalidArgument(msg) = err else {
+            panic!("expected InvalidArgument, got {err:?}");
+        };
+        assert!(msg.contains("workflow-id"), "error must name the missing arg");
+    }
+
+    #[test]
+    fn substrate_unknown_procedure_returns_not_found() {
+        let sub = WorkflowSubstrate::new();
+        let err = sub
+            .invoke("nope", &[], &test_ctx())
+            .expect_err("unknown procedure must NotFound");
+        assert_eq!(err, ProcedureError::NotFound);
+    }
+
+    #[test]
+    fn substrate_cancel_on_null_provider_returns_not_found() {
+        let sub = WorkflowSubstrate::new();
+        sub.install_workflow(Arc::new(NullWorkflowProvider::new()))
+            .expect("register");
+        let err = sub
+            .invoke(
+                "cancel",
+                &[
+                    Value::String("null:t".into()),
+                    Value::String("operator-abort".into()),
+                ],
+                &test_ctx(),
+            )
+            .expect_err("null cancel returns NotFound");
+        assert_eq!(err, ProcedureError::NotFound);
+    }
+
+    #[test]
+    fn substrate_list_dispatches_across_multiple_providers() {
+        // A provider that returns fixed rows lets us assert the
+        // list() fan-out actually reaches every registered provider.
+        struct FixedProvider {
+            prefix: String,
+            fixed_id: WorkflowId,
+        }
+        impl WorkflowProvider for FixedProvider {
+            fn provider_prefix(&self) -> &str {
+                &self.prefix
+            }
+            fn status(&self, id: &WorkflowId) -> Result<WorkflowDescriptor, WorkflowError> {
+                if id == &self.fixed_id {
+                    Ok(WorkflowDescriptor {
+                        id: id.clone(),
+                        origin: "test.origin".into(),
+                        principal: "test:p".into(),
+                        status: WorkflowStatus::Running,
+                        started_at_ns: 100,
+                        updated_at_ns: 200,
+                        completed_at_ns: None,
+                        progress_pct: Some(42),
+                    })
+                } else {
+                    Err(WorkflowError::NotFound)
+                }
+            }
+            fn describe(&self, _id: &WorkflowId) -> Result<Vec<StepRecord>, WorkflowError> {
+                Ok(Vec::new())
+            }
+            fn cancel(&self, _id: &WorkflowId, _reason: &str) -> Result<(), WorkflowError> {
+                Ok(())
+            }
+            fn list_ids(&self, _principal_filter: Option<&str>) -> Vec<WorkflowId> {
+                vec![self.fixed_id.clone()]
+            }
+        }
+        let sub = WorkflowSubstrate::new();
+        sub.install_workflow(Arc::new(FixedProvider {
+            prefix: "prov-a".into(),
+            fixed_id: WorkflowId {
+                provider: "prov-a".into(),
+                tail: "aaa".into(),
+            },
+        }))
+        .expect("register a");
+        sub.install_workflow(Arc::new(FixedProvider {
+            prefix: "prov-b".into(),
+            fixed_id: WorkflowId {
+                provider: "prov-b".into(),
+                tail: "bbb".into(),
+            },
+        }))
+        .expect("register b");
+        let ProcedureResult::Rows(rows) = sub
+            .invoke("list", &[], &test_ctx())
+            .expect("list must succeed")
+        else {
+            panic!("expected Rows");
+        };
+        assert_eq!(rows.len(), 2, "list must fan across both providers");
+        // Filter by provider-filter — only rows from the requested
+        // prefix.
+        let ProcedureResult::Rows(filtered) = sub
+            .invoke(
+                "list",
+                &[
+                    Value::String("".into()), // principal-filter: empty
+                    Value::String("".into()), // status-filter: empty
+                    Value::String("prov-a".into()),
+                ],
+                &test_ctx(),
+            )
+            .expect("filtered list must succeed")
+        else {
+            panic!("expected Rows");
+        };
+        assert_eq!(filtered.len(), 1, "provider-filter must narrow to prov-a");
     }
 }
