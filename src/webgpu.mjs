@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Reference implementer for browser:webgpu@0.1.0 — binds the WIT
+// Reference implementer for browser:webgpu@0.9.0 — binds the WIT
 // surface to navigator.gpu with the smallest possible amount of glue.
 //
 // Consumers: import `makeWebgpuImpls` and hand the returned object to
@@ -42,32 +42,15 @@ class GpuAdapter {
     this._adapter = adapter
   }
   async requestDevice(desc) {
-    // v0.8: desc.requiredFeatures + desc.requiredLimits are optional-shaped
-    // in the WIT (desc.requiredLimits is option<limits>; requiredFeatures
-    // is list<string> — pass empty to reproduce the v0.1-v0.7 default).
+    // v0.9: desc.requiredLimits now carries the full 32-field limits
+    // record; drop-zero fields (host treats 0 as spec-default). The
+    // v0.8 13-field caller can still be reproduced by leaving unset
+    // limit fields at 0 or by passing requiredLimits: undefined.
     try {
       const jsDesc = {}
       if (desc?.requiredFeatures?.length) jsDesc.requiredFeatures = desc.requiredFeatures
       if (desc?.requiredLimits) {
-        // WIT limits use snake_case fields; WebGPU spec expects camelCase.
-        // wit-js-bindgen already lowerCamels field names, so pass through.
-        // u64 fields arrive as BigInt — GPUSupportedLimits wants Number.
-        const l = desc.requiredLimits
-        jsDesc.requiredLimits = {
-          maxTextureDimension1D: l.maxTextureDimensionD1,
-          maxTextureDimension2D: l.maxTextureDimensionD2,
-          maxTextureDimension3D: l.maxTextureDimensionD3,
-          maxTextureArrayLayers: l.maxTextureArrayLayers,
-          maxBindGroups: l.maxBindGroups,
-          maxUniformBufferBindingSize: Number(l.maxUniformBufferBindingSize),
-          maxStorageBufferBindingSize: Number(l.maxStorageBufferBindingSize),
-          maxVertexBuffers: l.maxVertexBuffers,
-          maxVertexAttributes: l.maxVertexAttributes,
-          maxComputeWorkgroupSizeX: l.maxComputeWorkgroupSizeX,
-          maxComputeWorkgroupSizeY: l.maxComputeWorkgroupSizeY,
-          maxComputeWorkgroupSizeZ: l.maxComputeWorkgroupSizeZ,
-          maxComputeWorkgroupsPerDimension: l.maxComputeWorkgroupsPerDimension,
-        }
+        jsDesc.requiredLimits = witLimitsToJs(desc.requiredLimits, { dropZero: true })
       }
       const device = await this._adapter.requestDevice(jsDesc)
       return { tag: 'ok', val: new GpuDevice(device) }
@@ -76,15 +59,27 @@ class GpuAdapter {
     }
   }
   info() {
-    // v0.8: GPUAdapterInfo — every field is a string in the spec; hosts
-    // that don't populate them return "".
-    const i = this._adapter.info ?? {}
-    return {
-      vendor: i.vendor ?? '',
-      architecture: i.architecture ?? '',
-      device: i.device ?? '',
-      description: i.description ?? '',
+    // v0.8/v0.9: GPUAdapterInfo — first four fields are strings; hosts
+    // that don't populate them return "". v0.9 additions
+    // (backend-type/adapter-type/vendor-id/device-id) fall back to
+    // 'unknown'/'unknown'/0/0 when the host doesn't publish them.
+    return adapterInfoFromJs(this._adapter.info)
+  }
+  // v0.9 additions
+  getInfo() { return adapterInfoFromJs(this._adapter.info) }
+  getFeatures() {
+    // GPUAdapter.features is a GPUSupportedFeatures (Set-like).
+    const set = this._adapter.features
+    if (!set) return []
+    const out = []
+    for (const s of set) {
+      const arm = featureNameFromJs(s)
+      if (arm !== undefined) out.push(arm)
     }
+    return out
+  }
+  getLimits() {
+    return jsLimitsToWit(this._adapter.limits ?? {})
   }
   [Symbol.dispose]() { this._adapter = null }
 }
@@ -312,6 +307,11 @@ class GpuDevice {
     } catch (e) {
       return { tag: 'err', val: gpuErrorFromException(e) }
     }
+  }
+
+  // v0.9 addition
+  getLimits() {
+    return jsLimitsToWit(this._device.limits ?? {})
   }
 
   createRenderBundleEncoder(desc) {
@@ -870,6 +870,120 @@ function stencilFaceStateToJs(f) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// v0.9: limits + adapter-info + feature-name marshalling
+// ---------------------------------------------------------------------------
+// LIMITS_FIELDS lists every field of the WIT `record limits`. Order is
+// insignificant; used by both directions of the marshaller.
+//   [WIT-camel field on the wit-js-bindgen boundary,
+//    spec camelCase field on GPUSupportedLimits,
+//    isU64 (WIT-side value is BigInt / spec-side is Number)]
+const LIMITS_FIELDS = [
+  ['maxTextureDimension1d', 'maxTextureDimension1D', false],
+  ['maxTextureDimension2d', 'maxTextureDimension2D', false],
+  ['maxTextureDimension3d', 'maxTextureDimension3D', false],
+  ['maxTextureArrayLayers', 'maxTextureArrayLayers', false],
+  ['maxBindGroups', 'maxBindGroups', false],
+  ['maxBindGroupsPlusVertexBuffers', 'maxBindGroupsPlusVertexBuffers', false],
+  ['maxBindingsPerBindGroup', 'maxBindingsPerBindGroup', false],
+  ['maxDynamicUniformBuffersPerPipelineLayout', 'maxDynamicUniformBuffersPerPipelineLayout', false],
+  ['maxDynamicStorageBuffersPerPipelineLayout', 'maxDynamicStorageBuffersPerPipelineLayout', false],
+  ['maxSampledTexturesPerShaderStage', 'maxSampledTexturesPerShaderStage', false],
+  ['maxSamplersPerShaderStage', 'maxSamplersPerShaderStage', false],
+  ['maxStorageBuffersPerShaderStage', 'maxStorageBuffersPerShaderStage', false],
+  ['maxStorageTexturesPerShaderStage', 'maxStorageTexturesPerShaderStage', false],
+  ['maxUniformBuffersPerShaderStage', 'maxUniformBuffersPerShaderStage', false],
+  ['maxUniformBufferBindingSize', 'maxUniformBufferBindingSize', true],
+  ['maxStorageBufferBindingSize', 'maxStorageBufferBindingSize', true],
+  ['minUniformBufferOffsetAlignment', 'minUniformBufferOffsetAlignment', false],
+  ['minStorageBufferOffsetAlignment', 'minStorageBufferOffsetAlignment', false],
+  ['maxVertexBuffers', 'maxVertexBuffers', false],
+  ['maxBufferSize', 'maxBufferSize', true],
+  ['maxVertexAttributes', 'maxVertexAttributes', false],
+  ['maxVertexBufferArrayStride', 'maxVertexBufferArrayStride', false],
+  ['maxInterStageShaderVariables', 'maxInterStageShaderVariables', false],
+  ['maxColorAttachments', 'maxColorAttachments', false],
+  ['maxColorAttachmentBytesPerSample', 'maxColorAttachmentBytesPerSample', false],
+  ['maxComputeWorkgroupStorageSize', 'maxComputeWorkgroupStorageSize', false],
+  ['maxComputeInvocationsPerWorkgroup', 'maxComputeInvocationsPerWorkgroup', false],
+  ['maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeX', false],
+  ['maxComputeWorkgroupSizeY', 'maxComputeWorkgroupSizeY', false],
+  ['maxComputeWorkgroupSizeZ', 'maxComputeWorkgroupSizeZ', false],
+  ['maxComputeWorkgroupsPerDimension', 'maxComputeWorkgroupsPerDimension', false],
+  ['maxImmediateSize', 'maxImmediateSize', false],
+]
+
+// WIT `limits` record → spec GPUSupportedLimits dict. On the
+// required-limits path we drop 0/undefined fields so the host applies
+// spec defaults instead of clamping.
+function witLimitsToJs(wit, { dropZero = false } = {}) {
+  const out = {}
+  for (const [witKey, specKey, isU64] of LIMITS_FIELDS) {
+    const v = wit[witKey]
+    if (v === undefined) continue
+    const num = isU64 ? Number(v) : v
+    if (dropZero && !num) continue
+    out[specKey] = num
+  }
+  return out
+}
+
+// Spec GPUSupportedLimits → WIT `limits` record. Missing fields
+// (Firefox has omitted several historically) come back as 0 / 0n.
+function jsLimitsToWit(js) {
+  const out = {}
+  for (const [witKey, specKey, isU64] of LIMITS_FIELDS) {
+    const raw = js[specKey]
+    if (isU64) out[witKey] = raw === undefined || raw === null ? 0n : BigInt(raw)
+    else out[witKey] = raw === undefined || raw === null ? 0 : raw
+  }
+  return out
+}
+
+// GPUAdapterInfo (or undefined) → WIT `adapter-info` record. Spec
+// browsers publish strings only; Dawn hosts add backend-type /
+// adapter-type / vendor-id / device-id. Missing fields default to
+// ''/undefined/0.
+function adapterInfoFromJs(i) {
+  const info = i ?? {}
+  return {
+    vendor: info.vendor ?? '',
+    architecture: info.architecture ?? '',
+    device: info.device ?? '',
+    description: info.description ?? '',
+    backendType: backendTypeFromJs(info.backendType ?? info.backend),
+    adapterType: adapterTypeFromJs(info.adapterType ?? info.type),
+    vendorId: info.vendorId ?? 0,
+    deviceId: info.deviceId ?? 0,
+  }
+}
+
+function backendTypeFromJs(s) {
+  if (s == null) return 'undefined'
+  if (s === 'null') return 'null-backend'
+  // Dawn spellings — kebab-case on the wire matches WIT enum arms.
+  return s
+}
+function adapterTypeFromJs(s) {
+  if (s == null) return 'unknown'
+  // Dawn strings are already kebab-case (`discrete-gpu` etc.).
+  return s
+}
+
+// v0.9: GPUFeatureName string → WIT `feature-name` arm. Two spec arms
+// end in `-3d` which WIT can't encode (bare-digit segment); the JS
+// glue folds the trailing hyphen so `sliced-3d` becomes `sliced3d`.
+function featureNameFromJs(s) {
+  if (typeof s !== 'string') return undefined
+  return s.replace(/-sliced-3d$/, '-sliced3d')
+}
+// (Inverse used when marshalling required-features WIT-side enums to
+// spec strings — currently required-features is `list<string>` so this
+// isn't wired into any code path, kept here for symmetry.)
+// function featureNameToJs(s) {
+//   return typeof s === 'string' ? s.replace(/-sliced3d$/, '-sliced-3d') : s
+// }
+
 // v0.5: texture-usage
 const TEXTURE_USAGE_BITS = {
   copySrc: 0x01,
@@ -929,8 +1043,8 @@ export function makeWebgpuImpls({ document, navigator }) {
   GpuDevice.prototype._document = document
 
   return {
-    'browser:webgpu/types@0.8.0': {},
-    'browser:webgpu/gpu@0.8.0': {
+    'browser:webgpu/types@0.9.0': {},
+    'browser:webgpu/gpu@0.9.0': {
       // Resource constructors — wit-js-bindgen tables these when the
       // guest imports the resource type. We never new them ourselves.
       Adapter: GpuAdapter,

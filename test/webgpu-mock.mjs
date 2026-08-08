@@ -129,9 +129,20 @@ export function makeMock() {
     destroy() { record('deviceDestroy') },
   }
 
+  // v0.9: adapter also carries `features` (Set) + `limits` +
+  // `info`. Tests can override these on the returned fakeAdapter
+  // after makeMock() if they need populated values.
   const fakeAdapter = {
     async requestDevice(desc) { record('requestDevice', desc); return fakeDevice },
+    // Empty defaults — makes the "hosts that don't populate them"
+    // path exercisable without any per-test wiring.
+    features: new Set(),
+    limits: {},
+    info: undefined,
   }
+  // v0.9: device.limits mirrors the adapter's shape at construction
+  // time, so wire up an empty stub the same way.
+  fakeDevice.limits = {}
 
   const navigator = {
     gpu: {

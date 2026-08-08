@@ -31,7 +31,7 @@ const EMPTY_DEV_DESC = { requiredFeatures: [], requiredLimits: undefined }
 function setup() {
   const mock = makeMock()
   const impls = makeWebgpuImpls({ document: mock.document, navigator: mock.navigator })
-  const gpu = impls['browser:webgpu/gpu@0.8.0']
+  const gpu = impls['browser:webgpu/gpu@0.9.0']
   return { mock, impls, gpu }
 }
 
@@ -346,15 +346,16 @@ test('v0.7 render-bundle-encoder → finish → execute-bundles', async () => {
 
 // ---- v0.8 polish batch -----------------------------------------------
 
-test('v0.8 request-device threads required-features + limits', async () => {
+test('v0.9 request-device threads required-features + full limits record', async () => {
   const { mock, gpu } = setup()
   const adapter = await gpu.requestAdapter({ forceFallbackAdapter: false })
   const r = await adapter.requestDevice({
     requiredFeatures: ['depth-clip-control', 'timestamp-query'],
     requiredLimits: {
-      maxTextureDimensionD1: 8192,
-      maxTextureDimensionD2: 8192,
-      maxTextureDimensionD3: 2048,
+      // v0.9: WIT field naming — `dimension1d` (segment starts with alpha).
+      maxTextureDimension1d: 8192,
+      maxTextureDimension2d: 8192,
+      maxTextureDimension3d: 2048,
       maxTextureArrayLayers: 256,
       maxBindGroups: 4,
       maxUniformBufferBindingSize: 65536n,
@@ -365,18 +366,22 @@ test('v0.8 request-device threads required-features + limits', async () => {
       maxComputeWorkgroupSizeY: 256,
       maxComputeWorkgroupSizeZ: 64,
       maxComputeWorkgroupsPerDimension: 65535,
+      // Other fields left undefined → dropped from the spec dict so
+      // the host applies its default (0 would clamp).
     },
   })
   assert.equal(r.tag, 'ok')
   const call = mock.log.find((e) => e.op === 'requestDevice')
   assert.deepEqual(call.args[0].requiredFeatures, ['depth-clip-control', 'timestamp-query'])
-  // Field-name remap: WIT snake-cased-with-d-prefix → spec camelCase.
+  // Field-name remap: WIT `dimension1d` → spec camelCase `Dimension1D`.
   assert.equal(call.args[0].requiredLimits.maxTextureDimension1D, 8192)
   assert.equal(call.args[0].requiredLimits.maxTextureDimension2D, 8192)
   assert.equal(call.args[0].requiredLimits.maxUniformBufferBindingSize, 65536, 'bigint lowered to number')
+  // dropZero: undefined / 0 fields never reach the spec dict.
+  assert.equal('maxBufferSize' in call.args[0].requiredLimits, false, 'unset field dropped')
 })
 
-test('v0.8 adapter.info returns spec fields with "" fallbacks', async () => {
+test('v0.8/v0.9 adapter.info returns spec fields with "" / default fallbacks', async () => {
   const { gpu } = setup()
   const adapter = await gpu.requestAdapter({ forceFallbackAdapter: false })
   const info = adapter.info()
@@ -385,6 +390,90 @@ test('v0.8 adapter.info returns spec fields with "" fallbacks', async () => {
   assert.equal(info.architecture, '')
   assert.equal(info.device, '')
   assert.equal(info.description, '')
+  // v0.9 additions default to the "unknown" bucket + 0 ids.
+  assert.equal(info.backendType, 'undefined')
+  assert.equal(info.adapterType, 'unknown')
+  assert.equal(info.vendorId, 0)
+  assert.equal(info.deviceId, 0)
+})
+
+// ---- v0.9 introspection ---------------------------------------------
+
+test('v0.9 adapter.get-info returns the full 8-field record', async () => {
+  const { mock, gpu } = setup()
+  // Populate the mock adapter's info with a Dawn-shaped record.
+  const adapter = await gpu.requestAdapter({ forceFallbackAdapter: false })
+  adapter._adapter.info = {
+    vendor: 'apple', architecture: 'apple-family7',
+    device: 'apple m2', description: 'Apple M2',
+    backendType: 'metal', adapterType: 'integrated-gpu',
+    vendorId: 0x106b, deviceId: 0x1234,
+  }
+  const info = adapter.getInfo()
+  assert.equal(info.vendor, 'apple')
+  assert.equal(info.backendType, 'metal')
+  assert.equal(info.adapterType, 'integrated-gpu')
+  assert.equal(info.vendorId, 0x106b)
+  assert.equal(info.deviceId, 0x1234)
+})
+
+test('v0.9 adapter.get-info remaps spec "null" backend → WIT null-backend', async () => {
+  const { gpu } = setup()
+  const adapter = await gpu.requestAdapter({ forceFallbackAdapter: false })
+  adapter._adapter.info = { backendType: 'null' }
+  assert.equal(adapter.getInfo().backendType, 'null-backend')
+})
+
+test('v0.9 adapter.get-features enumerates the adapter features set', async () => {
+  const { gpu } = setup()
+  const adapter = await gpu.requestAdapter({ forceFallbackAdapter: false })
+  adapter._adapter.features = new Set([
+    'depth-clip-control', 'texture-compression-bc',
+    'texture-compression-bc-sliced-3d', // → sliced3d via featureNameFromJs
+  ])
+  const features = adapter.getFeatures()
+  assert.ok(features.includes('depth-clip-control'))
+  assert.ok(features.includes('texture-compression-bc'))
+  assert.ok(features.includes('texture-compression-bc-sliced3d'),
+    'spec sliced-3d remapped to WIT sliced3d')
+})
+
+test('v0.9 adapter.get-limits marshals numeric + u64 fields', async () => {
+  const { gpu } = setup()
+  const adapter = await gpu.requestAdapter({ forceFallbackAdapter: false })
+  adapter._adapter.limits = {
+    maxTextureDimension1D: 8192,
+    maxTextureDimension2D: 8192,
+    maxTextureDimension3D: 2048,
+    maxUniformBufferBindingSize: 65536,
+    maxStorageBufferBindingSize: 134217728,
+    maxBufferSize: 268435456,
+    maxComputeWorkgroupsPerDimension: 65535,
+  }
+  const limits = adapter.getLimits()
+  assert.equal(limits.maxTextureDimension1d, 8192)
+  assert.equal(limits.maxTextureDimension2d, 8192)
+  assert.equal(limits.maxTextureDimension3d, 2048)
+  assert.equal(limits.maxUniformBufferBindingSize, 65536n, 'u64 lifted to bigint')
+  assert.equal(limits.maxBufferSize, 268435456n)
+  assert.equal(limits.maxComputeWorkgroupsPerDimension, 65535)
+  // Missing spec fields fall back to 0 / 0n.
+  assert.equal(limits.maxColorAttachments, 0)
+  assert.equal(limits.maxImmediateSize, 0)
+})
+
+test('v0.9 device.get-limits mirrors adapter shape but off device.limits', async () => {
+  const { gpu } = setup()
+  const adapter = await gpu.requestAdapter({ forceFallbackAdapter: false })
+  const dev = (await adapter.requestDevice(EMPTY_DEV_DESC)).val
+  dev._device.limits = {
+    maxTextureDimension2D: 4096,
+    maxBufferSize: 100,
+  }
+  const limits = dev.getLimits()
+  assert.equal(limits.maxTextureDimension2d, 4096)
+  assert.equal(limits.maxBufferSize, 100n)
+  assert.equal(limits.maxTextureDimension1d, 0, 'unset fields = 0')
 })
 
 test('v0.8 canvas configure passes presentMode through when set', async () => {
@@ -401,7 +490,7 @@ test('v0.8 compressed texture-format WIT→spec astc rename', () => {
   // whose format field runs through textureFormatToJs.
   const { mock } = setup()
   const impls = makeWebgpuImpls({ document: mock.document, navigator: mock.navigator })
-  const gpu = impls['browser:webgpu/gpu@0.8.0']
+  const gpu = impls['browser:webgpu/gpu@0.9.0']
   return gpu.requestAdapter({ forceFallbackAdapter: false }).then(async (a) => {
     const dev = (await a.requestDevice(EMPTY_DEV_DESC)).val
     dev.createTexture({
@@ -435,7 +524,7 @@ test('gpu-error catches thrown GPUValidationError', async () => {
   // Poison createRenderPipeline so it throws a synthetic validation error.
   globalThis.GPUValidationError = class GPUValidationError extends Error {}
   const impls = makeWebgpuImpls({ document, navigator })
-  const gpu = impls['browser:webgpu/gpu@0.8.0']
+  const gpu = impls['browser:webgpu/gpu@0.9.0']
   const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice(EMPTY_DEV_DESC)).val
   const badShader = dev.createShaderModule('x').val
   // Force the mock device to throw on next createRenderPipeline.
