@@ -314,6 +314,12 @@ class GpuDevice {
     return jsLimitsToWit(this._device.limits ?? {})
   }
 
+  // v0.9: label writer — GPUDevice.label is a public assignable string.
+  setLabel(label) { this._device.label = label }
+  // v0.9: browser:webgpu has no queue resource; queue.set-label writes
+  // through to the device's owned queue.
+  setQueueLabel(label) { this._device.queue.label = label }
+
   createRenderBundleEncoder(desc) {
     if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
     try {
@@ -340,6 +346,7 @@ class GpuDevice {
 
 class GpuComputePipeline {
   constructor(pipeline) { this._pipeline = pipeline }
+  setLabel(label) { this._pipeline.label = label }
   [Symbol.dispose]() { this._pipeline = null }
 }
 
@@ -391,6 +398,10 @@ class GpuRenderBundleEncoder {
     this._encoder.drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance)
   }
   finish() { return new GpuRenderBundle(this._encoder.finish()) }
+  // v0.9 additions
+  pushDebugGroup(label) { this._encoder.pushDebugGroup(label) }
+  popDebugGroup() { this._encoder.popDebugGroup() }
+  setLabel(label) { this._encoder.label = label }
   [Symbol.dispose]() { this._encoder = null }
 }
 
@@ -398,16 +409,19 @@ class GpuRenderBundleEncoder {
 
 class GpuBindGroupLayout {
   constructor(layout) { this._layout = layout }
+  setLabel(label) { this._layout.label = label }
   [Symbol.dispose]() { this._layout = null }
 }
 
 class GpuBindGroup {
   constructor(group) { this._group = group }
+  setLabel(label) { this._group.label = label }
   [Symbol.dispose]() { this._group = null }
 }
 
 class GpuPipelineLayout {
   constructor(layout) { this._layout = layout }
+  setLabel(label) { this._layout.label = label }
   [Symbol.dispose]() { this._layout = null }
 }
 
@@ -415,6 +429,7 @@ class GpuPipelineLayout {
 // layouts can reference it; actual construction lands in v0.5.
 class GpuSampler {
   constructor(sampler) { this._sampler = sampler }
+  setLabel(label) { this._sampler.label = label }
   [Symbol.dispose]() { this._sampler = null }
 }
 
@@ -533,6 +548,7 @@ class GpuBuffer {
   destroy() { this._buffer.destroy() }
   size() { return BigInt(this._buffer.size) }
   usage() { return buffer_usageBitsToFlags(this._buffer.usage) }
+  setLabel(label) { this._buffer.label = label }
   [Symbol.dispose]() { this._buffer = null }
 }
 
@@ -566,11 +582,13 @@ class GpuMappedRange {
 
 class GpuShaderModule {
   constructor(module) { this._module = module }
+  setLabel(label) { this._module.label = label }
   [Symbol.dispose]() { this._module = null }
 }
 
 class GpuRenderPipeline {
   constructor(pipeline) { this._pipeline = pipeline }
+  setLabel(label) { this._pipeline.label = label }
   [Symbol.dispose]() { this._pipeline = null }
 }
 
@@ -662,6 +680,11 @@ class GpuCommandEncoder {
     return new GpuComputePassEncoder(this._encoder.beginComputePass())
   }
 
+  // v0.9 additions
+  pushDebugGroup(label) { this._encoder.pushDebugGroup(label) }
+  popDebugGroup() { this._encoder.popDebugGroup() }
+  setLabel(label) { this._encoder.label = label }
+
   [Symbol.dispose]() { this._encoder = null }
 }
 
@@ -722,6 +745,23 @@ class GpuRenderPassEncoder {
     this._pass.executeBundles(bundles.map((b) => b._bundle))
   }
   end() { this._pass.end() }
+
+  // v0.9 additions
+  setViewport(x, y, width, height, minDepth, maxDepth) {
+    this._pass.setViewport(x, y, width, height, minDepth, maxDepth)
+  }
+  setScissorRect(x, y, width, height) {
+    this._pass.setScissorRect(x, y, width, height)
+  }
+  setBlendConstant(color) {
+    // color arrives as WIT record {r, g, b, a} — GPURenderPassEncoder
+    // accepts the same 4-field shape (or a length-4 array).
+    this._pass.setBlendConstant({ r: color.r, g: color.g, b: color.b, a: color.a })
+  }
+  pushDebugGroup(label) { this._pass.pushDebugGroup(label) }
+  popDebugGroup() { this._pass.popDebugGroup() }
+  setLabel(label) { this._pass.label = label }
+
   [Symbol.dispose]() { this._pass = null }
 }
 
@@ -757,11 +797,13 @@ class GpuTexture {
     }
   }
   format() { return this._texture.format }
+  setLabel(label) { this._texture.label = label }
   [Symbol.dispose]() { this._texture = null }
 }
 
 class GpuTextureView {
   constructor(view) { this._view = view }
+  setLabel(label) { this._view.label = label }
   [Symbol.dispose]() { this._view = null }
 }
 

@@ -51,7 +51,7 @@ export function makeMock() {
       return {
         beginRenderPass(desc) {
           record('beginRenderPass', desc)
-          return {
+          const enc = {
             setPipeline(p) { record('rpSetPipeline', p.__pipeline) },
             setBindGroup(...args) { record('rpSetBindGroup', ...args) },
             setVertexBuffer(...args) { record('rpSetVertexBuffer', ...args) },
@@ -60,7 +60,14 @@ export function makeMock() {
             drawIndexed(...args) { record('rpDrawIndexed', ...args) },
             executeBundles(bundles) { record('rpExecuteBundles', bundles.length) },
             end() { record('rpEnd') },
+            // v0.9 additions
+            setViewport(...args) { record('rpSetViewport', ...args) },
+            setScissorRect(...args) { record('rpSetScissorRect', ...args) },
+            setBlendConstant(color) { record('rpSetBlendConstant', color) },
+            pushDebugGroup(l) { record('rpPushDebugGroup', l) },
+            popDebugGroup() { record('rpPopDebugGroup') },
           }
+          return enc
         },
         beginComputePass() {
           record('beginComputePass')
@@ -78,6 +85,9 @@ export function makeMock() {
         copyBufferToBuffer(...args) { record('copyBufferToBuffer', ...args) },
         copyBufferToTexture(...args) { record('copyBufferToTexture', ...args) },
         copyTextureToBuffer(...args) { record('copyTextureToBuffer', ...args) },
+        // v0.9 additions
+        pushDebugGroup(l) { record('cePushDebugGroup', l) },
+        popDebugGroup() { record('cePopDebugGroup') },
       }
     },
     createBuffer: makeBuffer,
@@ -117,6 +127,9 @@ export function makeMock() {
         setPipeline() {}, setBindGroup() {}, setVertexBuffer() {},
         setIndexBuffer() {}, draw() {}, drawIndexed() {},
         finish() { return { __bundle: true } },
+        // v0.9 additions
+        pushDebugGroup(l) { record('rbePushDebugGroup', l) },
+        popDebugGroup() { record('rbePopDebugGroup') },
       }
     },
     lost: new Promise(() => {}), // never resolves

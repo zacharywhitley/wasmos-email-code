@@ -517,6 +517,140 @@ test('v0.8 device.onSubmittedWorkDone returns success from mock', async () => {
   assert.equal(await dev.onSubmittedWorkDone(), 'unknown')
 })
 
+// ---- v0.9 render-pass geometry + debug groups + labels --------------
+
+test('v0.9 render-pass set-viewport / set-scissor-rect / set-blend-constant', async () => {
+  const { mock, gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice(EMPTY_DEV_DESC)).val
+  const ctx = dev.getCanvasContext('#screen')
+  ctx.configure({ device: dev, format: 'bgra8unorm', alphaMode: 'opaque', presentMode: undefined })
+  const view = ctx.getCurrentTexture().createView(undefined)
+  const enc = dev.createCommandEncoder()
+  const pass = enc.beginRenderPass({
+    colorAttachments: [{
+      view, loadOp: 'clear', storeOp: 'store',
+      clearValue: { r: 0, g: 0, b: 0, a: 1 },
+    }],
+    depthStencilAttachment: undefined,
+  })
+  pass.setViewport(0, 0, 640, 480, 0, 1)
+  pass.setScissorRect(10, 20, 100, 200)
+  pass.setBlendConstant({ r: 0.25, g: 0.5, b: 0.75, a: 1 })
+  pass.pushDebugGroup('phase')
+  pass.popDebugGroup()
+  pass.end()
+  const vp = mock.log.find((e) => e.op === 'rpSetViewport')
+  assert.deepEqual(vp.args, [0, 0, 640, 480, 0, 1])
+  const sc = mock.log.find((e) => e.op === 'rpSetScissorRect')
+  assert.deepEqual(sc.args, [10, 20, 100, 200])
+  const bc = mock.log.find((e) => e.op === 'rpSetBlendConstant')
+  assert.deepEqual(bc.args[0], { r: 0.25, g: 0.5, b: 0.75, a: 1 })
+  assert.equal(mock.log.find((e) => e.op === 'rpPushDebugGroup').args[0], 'phase')
+  assert.ok(mock.log.find((e) => e.op === 'rpPopDebugGroup'))
+})
+
+test('v0.9 command-encoder + render-bundle-encoder debug groups', async () => {
+  const { mock, gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice(EMPTY_DEV_DESC)).val
+  const enc = dev.createCommandEncoder()
+  enc.pushDebugGroup('outer')
+  enc.popDebugGroup()
+  const rbe = dev.createRenderBundleEncoder({
+    colorFormats: ['bgra8unorm'], depthStencilFormat: undefined,
+    sampleCount: 1, depthReadOnly: false, stencilReadOnly: false,
+  }).val
+  rbe.pushDebugGroup('inner')
+  rbe.popDebugGroup()
+  assert.equal(mock.log.find((e) => e.op === 'cePushDebugGroup').args[0], 'outer')
+  assert.ok(mock.log.find((e) => e.op === 'cePopDebugGroup'))
+  assert.equal(mock.log.find((e) => e.op === 'rbePushDebugGroup').args[0], 'inner')
+  assert.ok(mock.log.find((e) => e.op === 'rbePopDebugGroup'))
+})
+
+test('v0.9 set-label propagates onto the JS object label field', async () => {
+  const { gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice(EMPTY_DEV_DESC)).val
+  // Device + queue label (queue.set-label writes through device.queue.label).
+  dev.setLabel('the-device')
+  dev.setQueueLabel('the-queue')
+  assert.equal(dev._device.label, 'the-device')
+  assert.equal(dev._device.queue.label, 'the-queue')
+  // Every resource wrapper's set-label writes through to `.label`.
+  const buf = dev.createBuffer({ size: 4n, usage: { uniform: true }, mappedAtCreation: false }).val
+  buf.setLabel('the-buffer')
+  assert.equal(buf._buffer.label, 'the-buffer')
+  const sm = dev.createShaderModule('x').val
+  sm.setLabel('the-shader')
+  assert.equal(sm._module.label, 'the-shader')
+  const tex = dev.createTexture({
+    size: { width: 8, height: 8, depthOrArrayLayers: 1 },
+    mipLevelCount: 1, sampleCount: 1, dimension: 'd2',
+    format: 'rgba8unorm', usage: { textureBinding: true }, viewFormats: [],
+  }).val
+  tex.setLabel('the-texture')
+  assert.equal(tex._texture.label, 'the-texture')
+  const view = tex.createView(undefined)
+  view.setLabel('the-view')
+  assert.equal(view._view.label, 'the-view')
+  const bgl = dev.createBindGroupLayout({ entries: [] }).val
+  bgl.setLabel('the-bgl')
+  assert.equal(bgl._layout.label, 'the-bgl')
+  const bg = dev.createBindGroup({ layout: bgl, entries: [] }).val
+  bg.setLabel('the-bg')
+  assert.equal(bg._group.label, 'the-bg')
+  const pl = dev.createPipelineLayout([bgl]).val
+  pl.setLabel('the-pl')
+  assert.equal(pl._layout.label, 'the-pl')
+  const samp = dev.createSampler({
+    addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', addressModeW: 'clamp-to-edge',
+    magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear',
+    lodMinClamp: 0, lodMaxClamp: 1, compare: undefined, maxAnisotropy: 1,
+  }).val
+  samp.setLabel('the-sampler')
+  assert.equal(samp._sampler.label, 'the-sampler')
+  const cp = dev.createComputePipeline({
+    layout: { tag: 'auto' }, compute: { module: sm, entryPoint: 'cs' },
+  }).val
+  cp.setLabel('the-compute')
+  assert.equal(cp._pipeline.label, 'the-compute')
+  const rp = dev.createRenderPipeline({
+    layout: { tag: 'auto' },
+    vertex: { module: sm, entryPoint: 'vs', buffers: [] },
+    fragment: {
+      module: sm, entryPoint: 'fs',
+      targets: [{
+        format: 'bgra8unorm', blend: undefined,
+        writeMask: { red: true, green: true, blue: true, alpha: true },
+      }],
+    },
+    primitive: { topology: 'triangle-list', stripIndexFormat: undefined, frontFace: 'ccw', cullMode: 'none' },
+    depthStencil: undefined, multisample: undefined,
+  }).val
+  rp.setLabel('the-render')
+  assert.equal(rp._pipeline.label, 'the-render')
+  const enc = dev.createCommandEncoder()
+  enc.setLabel('the-encoder')
+  assert.equal(enc._encoder.label, 'the-encoder')
+  const rbe = dev.createRenderBundleEncoder({
+    colorFormats: ['bgra8unorm'], depthStencilFormat: undefined,
+    sampleCount: 1, depthReadOnly: false, stencilReadOnly: false,
+  }).val
+  rbe.setLabel('the-rbe')
+  assert.equal(rbe._encoder.label, 'the-rbe')
+  const ctx = dev.getCanvasContext('#screen')
+  ctx.configure({ device: dev, format: 'bgra8unorm', alphaMode: 'opaque', presentMode: undefined })
+  const view2 = ctx.getCurrentTexture().createView(undefined)
+  const pass = enc.beginRenderPass({
+    colorAttachments: [{
+      view: view2, loadOp: 'clear', storeOp: 'store',
+      clearValue: { r: 0, g: 0, b: 0, a: 1 },
+    }],
+    depthStencilAttachment: undefined,
+  })
+  pass.setLabel('the-pass')
+  assert.equal(pass._pass.label, 'the-pass')
+})
+
 // ---- Error mapping ---------------------------------------------------
 
 test('gpu-error catches thrown GPUValidationError', async () => {
