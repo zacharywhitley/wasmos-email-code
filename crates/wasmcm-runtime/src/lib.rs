@@ -5211,10 +5211,16 @@ impl<E: HostEngine> Runtime<E> {
                      #1 retptr protocol)"
                 )));
             };
+            // M15.7d: hand the raw CM ValTypes down so the
+            // params-spill path can walk the guest-memory tuple layout
+            // via `load_value_at_dyn` at synth-computed offsets.
+            let param_types: Vec<ValType> =
+                func_ty.params.iter().map(|(_, vt)| vt.clone()).collect();
             return self.mint_host_callback_handle_memfull(
                 component,
                 core_ty,
                 param_shapes,
+                &param_types,
                 result_shape,
                 dispatch,
                 func_idx_in_interface,
@@ -6054,6 +6060,13 @@ impl<E: HostEngine> Runtime<E> {
         component: &Arc<Component>,
         core_ty: wasmcm_host_api::FuncType,
         param_shapes: Vec<ValShape>,
+        // M15.7d: raw CM-level `ValType` for each param. Parallel to
+        // `param_shapes`. Required by the params-spill path so
+        // `load_value_at_dyn` can walk each param off the guest-memory
+        // spill tuple at its computed offset — the ValShape enum
+        // erases the ValType for the `Scalar` arm, so we can't
+        // reconstruct it from `param_shapes` alone.
+        param_types: &[ValType],
         result_shape: Option<ValShape>,
         dispatch: HostCallbackDispatch,
         func_idx_in_interface: u32,
@@ -6072,22 +6085,42 @@ impl<E: HostEngine> Runtime<E> {
         params_spilled: bool,
         results_spilled: bool,
     ) -> Result<FuncHandle, RuntimeError> {
-        // Params-spill (all params collapse into a single i32 retptr
-        // into a tuple in guest memory) requires a per-param
-        // `load_value_at_dyn` walk that the current trampoline body
-        // does not yet do — refuse cleanly at synth time rather than
-        // trap opaquely at call time.
-        if params_spilled {
-            return Err(RuntimeError::Unsupported(
-                "canon-lower trampoline: the CM func's flat params exceed \
-                 MAX_FLAT_PARAMS — the canonical-ABI spill rule collapses \
-                 all params into a single i32 retptr into a tuple in \
-                 guest memory, and the memfull trampoline body does not \
-                 yet implement the per-param `load_value_at_dyn` walk \
-                 that shape requires (M7 wall #1 landing wired the \
-                 mirror results-spill path first)".into(),
-            ));
-        }
+        // M15.7d: precompute the per-param byte offsets inside the
+        // params-spill tuple. Canonical-ABI §Flattening: when
+        // `len(flat_params) > MAX_FLAT_PARAMS` the caller stores the
+        // params as a heterogeneous tuple in linear memory and passes
+        // a single `i32` address. The tuple's layout matches the
+        // canonical `TupleType(param_types)`: each field is aligned
+        // up to its own alignment, then followed by its size.
+        //
+        // We compute these at synthesis time so the closure can
+        // capture a `Vec<u32>` and skip layout math on every call.
+        let local_types_opt: Option<&[Option<TypeDef>]> = if local_types.is_empty() {
+            None
+        } else {
+            Some(local_types)
+        };
+        let param_offsets: Vec<u32> = if params_spilled {
+            debug_assert_eq!(
+                param_types.len(),
+                param_shapes.len(),
+                "param_types must be parallel to param_shapes"
+            );
+            let mut offsets = Vec::with_capacity(param_types.len());
+            let mut cursor: u32 = 0;
+            for vt in param_types.iter() {
+                let field_align =
+                    marshal::align_of_vt_local(component, local_types_opt, vt)?;
+                let field_size =
+                    marshal::size_of_vt_local(component, local_types_opt, vt)?;
+                cursor = wasmcm_canonical::align_up(cursor, field_align);
+                offsets.push(cursor);
+                cursor = cursor.saturating_add(field_size);
+            }
+            offsets
+        } else {
+            Vec::new()
+        };
         let param_flat_lens: Vec<usize> = param_shapes
             .iter()
             .map(|s| match s {
@@ -6097,10 +6130,15 @@ impl<E: HostEngine> Runtime<E> {
             })
             .collect();
         let sum_param_flat: usize = param_flat_lens.iter().sum();
-        // The wire receives `sum_param_flat` slots for the CM-level
-        // params plus (when results spill) one trailing `i32` retptr.
-        let expected_arg_count: usize =
-            sum_param_flat + usize::from(results_spilled);
+        // The wire receives either `sum_param_flat` slots for the
+        // CM-level params (Flat) OR a single `i32` params-retptr
+        // (Spill), plus (when results spill) one trailing `i32`
+        // results-retptr. Canonical-ABI §Flattening.
+        let expected_arg_count: usize = if params_spilled {
+            1
+        } else {
+            sum_param_flat
+        } + usize::from(results_spilled);
         // On the return side, the wire receives the full flat form
         // of the result — unless results spilled, in which case the
         // return list is empty (results have been written into guest
@@ -6123,6 +6161,14 @@ impl<E: HostEngine> Runtime<E> {
         let result_shape_captured = result_shape;
         let param_flat_lens_captured = param_flat_lens;
         let local_types_captured: Vec<Option<TypeDef>> = local_types.to_vec();
+        // M15.7d: capture the raw CM ValTypes + per-param offsets
+        // used by the params-spill call path to drive
+        // `load_value_at_dyn` at `params_retptr + offsets[i]`.
+        // Non-spill calls never index these; keeping them harmless
+        // empty vectors avoids branching the capture set on
+        // `params_spilled`.
+        let param_types_captured: Vec<ValType> = param_types.to_vec();
+        let param_offsets_captured: Vec<u32> = param_offsets;
         // Wall 20: capture the local -> outer TypeIdx preimage
         // mapping alongside `local_types_captured`. The `store result
         // at retptr` path (below) hands this to the ResourceCtx so
@@ -6165,11 +6211,52 @@ impl<E: HostEngine> Runtime<E> {
                 } else {
                     Some(&local_types_captured)
                 };
-                // Carve the results-spill retptr off the tail so the
-                // per-param walker sees only the CM-level flat slots
-                // (`sum_param_flat` of them). The retptr itself is
-                // consumed after the dispatch.
-                let (param_args, result_retptr) = if results_spilled {
+                // M15.7d: split off the params-spill retptr (if the
+                // params flat sequence exceeded `MAX_FLAT_PARAMS` and
+                // collapsed to a single `i32`) and the results-spill
+                // retptr (if the results flat sequence exceeded
+                // `MAX_FLAT_RESULTS` and the callee expects to write
+                // its return through a caller-provided pointer). The
+                // wire layout after canonical-ABI flattening is:
+                //   - Neither spilled: [flat_params...]
+                //   - Only params:     [params_retptr]
+                //   - Only results:    [flat_params..., results_retptr]
+                //   - Both spilled:    [params_retptr, results_retptr]
+                let (params_retptr, param_args, result_retptr): (
+                    Option<u32>,
+                    &[Value],
+                    Option<u32>,
+                ) = if params_spilled {
+                    let params_ptr = match args[0] {
+                        Value::I32(p) => {
+                            #[allow(clippy::cast_sign_loss)]
+                            (p as u32)
+                        }
+                        other => {
+                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm canon-lower trampoline (memfull): params retptr \
+                                 arg #0 must be I32, got {other:?}",
+                            )));
+                        }
+                    };
+                    let res_ptr = if results_spilled {
+                        match args[1] {
+                            Value::I32(p) => {
+                                #[allow(clippy::cast_sign_loss)]
+                                Some(p as u32)
+                            }
+                            other => {
+                                return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                    "wasmcm canon-lower trampoline (memfull): result \
+                                     retptr arg #1 must be I32, got {other:?}",
+                                )));
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    (Some(params_ptr), &[] as &[Value], res_ptr)
+                } else if results_spilled {
                     let last = args.len() - 1;
                     let ptr = match args[last] {
                         Value::I32(p) => {
@@ -6183,11 +6270,52 @@ impl<E: HostEngine> Runtime<E> {
                             )));
                         }
                     };
-                    (&args[..last], Some(ptr))
+                    (None, &args[..last], Some(ptr))
                 } else {
-                    (args, None)
+                    (None, args, None)
                 };
-                let cm_args: Vec<ComponentValue> = {
+                let cm_args: Vec<ComponentValue> = if let Some(retptr) = params_retptr {
+                    // M15.7d params-spill path: the CM-level params
+                    // live packed as a heterogeneous tuple in guest
+                    // memory at `retptr`; walk each per its raw
+                    // ValType and precomputed byte offset.
+                    let mut resources_ctx = marshal::ResourceCtx {
+                        resources: &resources_captured,
+                        local_to_outer_res: l2o_ref,
+                    };
+                    let mut out: Vec<ComponentValue> =
+                        Vec::with_capacity(param_types_captured.len());
+                    for (i, vt) in param_types_captured.iter().enumerate() {
+                        let field_off = retptr
+                            .checked_add(param_offsets_captured[i])
+                            .ok_or_else(|| {
+                                wasmcm_host_api::Error::Invalid(alloc::format!(
+                                    "wasmcm canon-lower trampoline (memfull): params \
+                                     retptr={retptr:#x} + field offset={} overflows u32",
+                                    param_offsets_captured[i],
+                                ))
+                            })?;
+                        let v = marshal::load_value_at_dyn(
+                            engine_dyn,
+                            &component_captured,
+                            local_ref,
+                            vt,
+                            memory,
+                            field_off,
+                            encoding,
+                            &mut resources_ctx,
+                        )
+                        .map_err(|e| {
+                            wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm canon-lower trampoline (memfull, params-spill): \
+                                 load_value_at_dyn param #{i} at \
+                                 offset={field_off:#x}: {e}"
+                            ))
+                        })?;
+                        out.push(v);
+                    }
+                    out
+                } else {
                     // Wall 27: build the ctx unguarded — leaf ops
                     // lock briefly via `with_registry`.
                     let mut resources_ctx = marshal::ResourceCtx {
