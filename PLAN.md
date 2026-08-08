@@ -514,7 +514,8 @@ broadcast the sketch called for now lives in
 [`crates/wasmos-ui-runtime-core/src/revocation.rs`](./crates/wasmos-ui-runtime-core/src/revocation.rs).
 Public shape: `RevocationChannel` (Sender-holder, one per `UiRuntime`),
 `RevocationSubscriber` (per-actor `Receiver` newtype), `RevocationSignal`
-(`Idle` initial + `Revoked { session_id, reason, at }`), `RevocationReason`
+(`Idle` initial + `Revoked { session_id, reason, at, origin }`),
+`RevocationReason`
 (`CheckerRequested / OperatorRequested / PrincipalRevoked / PolicyChanged /
 Other(String)` with a stable `tag()` string), and `SessionId` (an
 `Arc<str>` newtype so the API can't accept arbitrary strings as actor
@@ -525,13 +526,42 @@ races the subscriber in the same `select!` as `fault_notify` and inbound
 commands; on a matching `SessionId` it drains its inflight map to
 synthetic `Rejected { code: "authority-revoked" }` results, emits
 `AuditEvent::RevocationExecuted`, and detaches with
-`DetachReason::Revoked`. 14 new integration tests at
+`DetachReason::Revoked`. 14 integration tests at
 [`crates/wasmos-ui-runtime/tests/revocation.rs`](./crates/wasmos-ui-runtime/tests/revocation.rs)
-plus 7 core unit tests in the primitive itself. Not in scope: cross-node
-revocation (Phase-5+ WasmOS broadcast overlay), synchronous
+plus 7 core unit tests in the primitive itself. Not in scope: synchronous
 `revoke_and_await()` semantics (add when a consumer needs it), and any
 WIT wire change — the wire's existing `rejected(code, message)` variant
 already round-trips the new code.
+
+**Cross-node transport trait shipped 2026-08-08 (in-process reference
+impl only).** The transport-agnostic seam a future WasmOS-side broadcast
+overlay implements now lives in
+[`crates/wasmos-ui-runtime-core/src/transport.rs`](./crates/wasmos-ui-runtime-core/src/transport.rs).
+Trait: `RevocationTransport` with `publish(signal) -> Result<(), TransportError>`
+(OUT to peers, fire-and-forget from the runtime's perspective),
+`subscribe_inbound(channel) -> Result<(), TransportError>` (the peer→local
+relay, spawned once at runtime construction), and
+`local_node_id() -> NodeId` (loop-detection anchor). Reference
+implementation: `InProcessRevocationTransport::pair()` (two
+`tokio::mpsc`-backed transports wired back-to-back, exercised in tests
+and shipped as a template for real overlays). Loop-detection rides on a
+new `RevocationSignal::Revoked::origin` field
+(`Option<NodeId>` — `None` for locally-minted, `Some(peer_node_id)` for
+peer-relayed) plus the runtime rule "only re-publish signals whose
+`origin` is `None`". Wire-in point: `UiRuntimeBuilder::with_revocation_transport(Arc<dyn RevocationTransport>)`;
+no transport is installed by default and the single-process behaviour is
+preserved verbatim. Publish failure is fire-and-forget — local bus fires
+first, transport publish runs afterwards on a spawned task, errors log
+via `tracing` and record a synthetic `AuditEvent::ResourceReleaseFailed`
+so a partition CANNOT block local revocation semantics.
+[`crates/wasmos-ui-runtime/tests/cross_node_revocation.rs`](./crates/wasmos-ui-runtime/tests/cross_node_revocation.rs)
+adds 8 integration tests covering the wire-in surface, the peer→local
+relay, loop-detection, and partition semantics; the core transport
+module adds 15 unit tests covering trait-shape smoke, in-process
+`pair()` behaviour, and error-kind coverage. Deliberately NOT in this
+landing: a real network-backed transport (Zenoh / gRPC / Redis are all
+cross-repo, Phase-5+); delivery guarantees beyond "at-most-once, best
+effort"; a WIT wire change.
 
 ### 14.3 Styling IR Phase-3 scope
 
