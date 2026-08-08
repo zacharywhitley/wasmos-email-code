@@ -639,13 +639,15 @@ entry commits Phase 3 to *having* a written next-consumer bar before a
 consumer PR opens, not to which consumer.
 
 *Cross-link.* Role catalog additions (chip, tag, indeterminate,
-help-text, …) are their own concern. They flow through the "How to add
-a role" process in [`docs/styling-ir/roles.md`](./docs/styling-ir/roles.md#how-to-add-a-role)
+help-text, chart-palette, …) are their own concern. They flow through
+the "How to add a role" process in
+[`docs/styling-ir/roles.md`](./docs/styling-ir/roles.md#how-to-add-a-role)
 per [D-011](./docs/decisions.md#d-011)'s "role catalog is a living
 document" clause — a docs-PR against the catalog, not code, not a
 component-adoption gate. §14.3 does not gate on any specific role
 landing; adapters raise role TODOs against their own README mapping
-tables when they need one.
+tables when they need one. Chart-palette roles landed 2026-08-08 via
+this process — see §14.6.
 
 **Landed next-consumer: `examples/settings-pane` (2026-08-06).** The
 first consumer that hits the four bars above end-to-end.
@@ -1782,6 +1784,33 @@ Phase-1 candidate matches this PR exactly. Chart-palette roles land
 via D-011's role-catalog process — a separate PR against
 `docs/styling-ir/roles.md`, not this one (per D-018
 §"Consequences").
+
+**Chart-palette roles shipped 2026-08-08.** The D-018 §Consequences
+follow-up landed as one branch (`d011-chart-palette-roles`) across
+four commits: (1) docs against `docs/styling-ir/roles.md` adding a
+new "Chart palette" category with `chart.categorical` (≥8 hues,
+cycled when N>8), `chart.sequential` (two-anchor ramp),
+`chart.diverging` (three-anchor warm/neutral/cool ramp),
+`chart.axis-line`, and `chart.grid`; (2) the three reference themes
+(`@vela/theme-light`, `@vela/theme-dark`, `@vela/theme-high-contrast`)
+gain concrete values sourced from ColorBrewer Set2 (categorical),
+viridis (sequential), and ColorBrewer RdBu (diverging), with the
+high-contrast theme swapping to the Okabe-Ito colourblind-safe
+palette and collapsing axis + grid to pure black to hit WCAG AAA
+large-graphical (4.5:1) contrast on paper white; plus the Rust
+`crates/wasmos-styling-ir/src/roles.rs` mirror gaining a
+`ChartPalette` `RoleFamily` and the five seed entries (32
+wasmos-styling-ir tests, up from 28); (3) `<vela-chart>` gains
+`attachTheme(theme)` / `attachPalette(palette)` / `getPalette()`
+plus a module-level `paletteFromTheme(theme)` extractor — bar +
+scatter mark fills cycle categorical hues, line stroke reads the
+first categorical hue, axis stroke + tick lines resolve from
+`chart.axis-line`; the fallback path (no theme bound → D3
+`schemeCategory10`) is preserved (D-011 non-goal invariant); +6
+vitest cases for a suite total of 33; (4) docs sweep — this bullet
+plus D-011 §Consequences and D-018 §Consequences / §Follows-from
+annotations. Seed catalog grows from 44 to 49 roles across 10
+categories.
 
 **Phase-2 shipped 2026-08-07:** `wasmos:dataset` WIT +
 DuckDB reference (`crates/wasmos-dataset-duckdb`) +
