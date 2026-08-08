@@ -191,6 +191,110 @@ describe("refresh", () => {
   });
 });
 
+describe("IdP-initiated SLO — client-side observation", () => {
+  // The Rust `/slo` handler tears down the server session + expires
+  // the vela.sid cookie; the browser is redirected back to the app
+  // with a `?slo-initiated=1` marker on the URL. This suite covers
+  // the JS-side behavior triggered by that marker:
+  //
+  // - `currentPrincipal()` returns undefined even if the seeded tag
+  //   is still in the DOM (the tag is stale — the SP hasn't
+  //   re-rendered the page yet).
+  // - `refresh()` returns `not-authenticated` on the marker path.
+  // - Once the marker's been seen, subsequent calls keep returning
+  //   the not-authenticated shape until the provider instance is
+  //   discarded (which happens on the next full page load).
+
+  const originalSearch = window.location.search;
+
+  afterEach(() => {
+    // happy-dom lets us round-trip the query string via history.
+    window.history.replaceState({}, "", `${window.location.pathname}`);
+    // Restore the search to whatever it was at test start.
+    if (originalSearch) {
+      window.history.replaceState(
+        {},
+        "",
+        `${window.location.pathname}${originalSearch}`,
+      );
+    }
+  });
+
+  function seedPrincipal(): void {
+    const el = document.createElement("script");
+    el.type = "application/json";
+    el.id = "__vela_principal__";
+    el.textContent = JSON.stringify({
+      id: "alice@example.com",
+      kind: { tag: "human-user" },
+      issuer: "saml:https://idp.example.com/metadata",
+      claims: [],
+    });
+    document.body.appendChild(el);
+  }
+
+  it("currentPrincipal returns undefined when ?slo-initiated=1 is on the URL", () => {
+    window.history.replaceState({}, "", "/?slo-initiated=1");
+    seedPrincipal();
+    const p = createSamlProvider({ enableSlo: true });
+    expect(p.currentPrincipal()).toBeUndefined();
+  });
+
+  it("ignores the marker when enableSlo is false (opt-in default)", () => {
+    // The Rust-side SLO endpoint is off by default; the JS marker
+    // check must also be off unless the caller opts in. Otherwise a
+    // hostile query param could clear a session unexpectedly.
+    window.history.replaceState({}, "", "/?slo-initiated=1");
+    seedPrincipal();
+    const p = createSamlProvider(); // enableSlo defaults to false
+    const principal = p.currentPrincipal();
+    expect(principal).toBeDefined();
+    expect(principal?.id).toBe("alice@example.com");
+  });
+
+  it("honors a custom sloInitiatedQueryParam", () => {
+    window.history.replaceState({}, "", "/?logged-out=1");
+    seedPrincipal();
+    const p = createSamlProvider({
+      enableSlo: true,
+      sloInitiatedQueryParam: "logged-out",
+    });
+    expect(p.currentPrincipal()).toBeUndefined();
+  });
+
+  it("refresh returns not-authenticated on the SLO-initiated URL", async () => {
+    window.history.replaceState({}, "", "/?slo-initiated=1");
+    seedPrincipal();
+    const p = createSamlProvider({ enableSlo: true });
+    const r = await p.refresh();
+    expect(r.tag).toBe("err");
+    if (r.tag === "err") expect(r.val.tag).toBe("not-authenticated");
+  });
+
+  it("keeps returning not-authenticated on subsequent calls once the marker was seen", () => {
+    window.history.replaceState({}, "", "/?slo-initiated=1");
+    seedPrincipal();
+    const p = createSamlProvider({ enableSlo: true });
+    // First call fires the check.
+    expect(p.currentPrincipal()).toBeUndefined();
+    // Now flip the URL back to the un-marked state (mimics an SPA
+    // that stripped the query param after handling it). The provider
+    // instance still remembers.
+    window.history.replaceState({}, "", "/");
+    expect(p.currentPrincipal()).toBeUndefined();
+  });
+
+  it("without the marker, currentPrincipal reads the seeded tag normally", () => {
+    // Sanity check: enableSlo on + no marker = default behavior.
+    window.history.replaceState({}, "", "/");
+    seedPrincipal();
+    const p = createSamlProvider({ enableSlo: true });
+    const principal = p.currentPrincipal();
+    expect(principal).toBeDefined();
+    expect(principal?.id).toBe("alice@example.com");
+  });
+});
+
 describe("logout", () => {
   it("POSTs to /identity/saml/logout with credentials included", async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));

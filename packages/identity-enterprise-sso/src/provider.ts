@@ -25,10 +25,28 @@
 // passkeys providers use.
 //
 // `logout()` POSTs to `/identity/saml/logout` — server-side session
-// clear. IdP-side Single Logout (SLO) is optional per the PR-6 brief;
-// callers that need it set `enableSlo: true` in the constructor and
-// the logout POST is redirected to the IdP's SLO endpoint by the Rust
-// side (currently a TODO — see the ACS route's docs).
+// clear.
+//
+// **IdP-initiated SLO** shipped 2026-08-08 on the Rust side (D-015
+// follow-up). When the IdP posts a signed `LogoutRequest` to the SP's
+// `/slo` endpoint the Rust router tears down the wasmos-auth session,
+// expires the `vela.sid` cookie, and returns a signed
+// `LogoutResponse` — either as an auto-submit POST form that carries
+// the browser back to the IdP's SLO endpoint (POST binding) or as a
+// 302 (Redirect binding).
+//
+// The JS side of the flow: the auto-submit form is a top-level
+// navigation the browser follows on its own. When the round-trip
+// finishes and the browser lands back on our app, the SP-side URL
+// carries `?slo-initiated=1` (a tag the Rust router can be
+// configured to append via its `respond_slo` RelayState, or the
+// caller's post-logout template can add — see the crate README's
+// "Two SLO directions" section). This module's
+// [`checkForIdpInitiatedLogout`] helper watches for that query
+// parameter and clears any cached principal state so
+// `currentPrincipal()` returns `undefined` on the very next call —
+// before a downstream `<script id="__vela_principal__">` tag has a
+// chance to re-seed a stale value.
 
 import type { IdentityProvider } from "@wasmos/auth";
 import type { AuthError, AuthRequest, Principal } from "@wasmos/auth";
@@ -50,13 +68,29 @@ export interface SamlProviderOptions {
    */
   principalTagId?: string;
   /**
-   * Enable IdP-side Single Logout on `logout()`. Server-side support
-   * lands in a follow-up; today the flag is a no-op above the plain
-   * session-clear POST. Kept in the shape so a caller wiring against
-   * an SLO-capable IdP doesn't need to re-open this contract when
-   * the server side ships.
+   * Enable IdP-initiated Single Logout wiring. Server-side support
+   * shipped 2026-08-08 (see the file-level docs). When `true`:
+   *
+   * - the SP-side `/slo` endpoint is wired (server-side), and
+   *   [`checkForIdpInitiatedLogout`] runs on every
+   *   [`currentPrincipal`] / [`refresh`] call, clearing the cached
+   *   principal when the URL carries the SLO-initiated marker.
+   * - `logout()` still POSTs `/identity/saml/logout` (the plain
+   *   session-clear path) — SP-initiated SLO isn't wired here yet;
+   *   callers driving SP-initiated SLO POST `/identity/saml/{provider}/slo/init`
+   *   from a form on their app instead.
+   *
+   * Default `false` — callers who haven't turned on the Rust-side
+   * `SamlConfig::with_slo_url` should leave this off so the query
+   * param check doesn't run on unrelated apps.
    */
   enableSlo?: boolean;
+  /**
+   * Name of the URL query parameter the Rust SLO handler stamps on
+   * the post-logout redirect target. Defaults to `"slo-initiated"`
+   * — matches the string the crate README documents.
+   */
+  sloInitiatedQueryParam?: string;
 }
 
 /**
@@ -100,10 +134,30 @@ export function createSamlProvider(
 ): IdentityProvider {
   const baseUrl = (options.baseUrl ?? "/identity/saml").replace(/\/+$/, "");
   const tagId = options.principalTagId ?? "__vela_principal__";
-  // `enableSlo` is currently a documented-but-inert flag — see the
-  // file-level docs for the follow-up work.
-  const _slo = options.enableSlo ?? false;
-  void _slo;
+  const enableSlo = options.enableSlo ?? false;
+  const sloQueryParam = options.sloInitiatedQueryParam ?? "slo-initiated";
+  // When the SLO round-trip lands us back on the app, we set this
+  // flag on the module state so `currentPrincipal()` returns
+  // undefined even if a stale `<script id="__vela_principal__">` tag
+  // is still in the DOM (the SP-side template will render
+  // `not-authenticated` on the next full page load, but the current
+  // in-flight app may still hold the pre-logout DOM). One-shot: the
+  // flag flips true when `checkForIdpInitiatedLogout` fires and stays
+  // true for the lifetime of this provider instance — the next full
+  // page load rebuilds the provider anyway.
+  let idpInitiatedLogoutSeen = false;
+
+  /** Look for the SLO-initiated marker on the current URL. */
+  function checkForIdpInitiatedLogout(): void {
+    if (!enableSlo) return;
+    if (typeof window === "undefined") return;
+    const q = window.location?.search;
+    if (typeof q !== "string" || q.length === 0) return;
+    const params = new URLSearchParams(q);
+    if (params.has(sloQueryParam)) {
+      idpInitiatedLogoutSeen = true;
+    }
+  }
 
   return {
     async authenticate(request: AuthRequest) {
@@ -163,6 +217,8 @@ export function createSamlProvider(
     },
 
     currentPrincipal() {
+      checkForIdpInitiatedLogout();
+      if (idpInitiatedLogoutSeen) return undefined;
       return readSeededPrincipal(tagId);
     },
 
@@ -171,6 +227,13 @@ export function createSamlProvider(
       // OIDC-style refresh token. Return the currently-seeded
       // principal (or `not-authenticated`) — callers that need a
       // fresh assertion drive `authenticate` again.
+      checkForIdpInitiatedLogout();
+      if (idpInitiatedLogoutSeen) {
+        return {
+          tag: "err" as const,
+          val: { tag: "not-authenticated" as const } as AuthError,
+        };
+      }
       const p = readSeededPrincipal(tagId);
       if (p) return { tag: "ok" as const, val: p };
       return {
