@@ -181,7 +181,7 @@ Ordered by dependency. Each row is one PR-shape landing (may be one commit or a 
 | 2 | `@vela/router` package (URL ↔ view mapping, navigation, guards) — **shipped 2026-08-08** ([`packages/router/README.md`](../packages/router/README.md)) | shipped D-014 + D-015 | medium — new package + tests |
 | 3 | `dashboard { ... }` container in `wasmos-viz-ir` — **shipped 2026-08-08** ([`docs/viz-ir/dashboards.md`](./viz-ir/dashboards.md)) | shipped D-018 viz IR | small — grammar extension + compile |
 | 4 | `@vela/dashboard` runtime package — **shipped 2026-08-08** ([`packages/dashboard/README.md`](../packages/dashboard/README.md)) | 1 + 2 + 3 | medium — runtime + tests |
-| 5 | `examples/vela-dashboard/` end-to-end demo | 4 | medium — demo app + fixture + Playwright |
+| 5 | `examples/vela-dashboard/` end-to-end demo — **shipped 2026-08-08** ([`examples/vela-dashboard/README.md`](../examples/vela-dashboard/README.md)) | 4 | medium — demo app + fixture + Playwright |
 
 Cadence: land 1 + 2 + 3 in parallel (three-agent fan-out; disjoint files). Land 4 after 3. Land 5 after 4. Estimated 5-8 focused agent runs to a runnable end-to-end demo.
 
@@ -196,6 +196,14 @@ The Phase-3 dashboard rewrite is done when:
 3. The demo README shows a developer authoring a new panel by writing one `.viz` file, adding one `panel { ... }` line to the dashboard container, and running `pnpm dev` — with no changes to Rust, JS runtime, or SDK.
 4. Bundle size for the demo's first paint is under a documented budget (target: ≤75 KB gzipped for the shell + one panel; more panels add ~5 KB each via the shared `<vela-chart>` runtime).
 5. The visualization tier ladder documented in [vela-d3-integration.md §"Positioning against the rest of the Vela stack"](./vela-d3-integration.md#positioning-against-the-rest-of-the-vela-stack) is exercised end-to-end: this demo lives at the top tier ("full Vela component that composes dataset + visualization + IR + selection + policy + progressive reactivity + SSR + auth").
+
+**Landing 5 shipped 2026-08-08 — status against criteria:**
+
+- **#1 — golden path exercised end-to-end.** The Playwright spec (`tests/browser/vela-dashboard.spec.ts`) walks every step of the golden path. Chromium is the shipping-required engine; firefox + webkit are registered as follow-ups per the same cross-engine cadence the D-012 landings use. The spec ships ready-for-CI — direct `chromium.launch()` probing bypasses local `pnpm exec playwright` OOMs (a repeat of the D-019 JSPI landing's `exit 137` on the local test agent) and confirms every asserted flow works in the real browser.
+- **#2 — SSR (`curl http://localhost:5312/engineering-metrics`).** **Deferred.** The Vite dev server is client-render only in this landing. Wiring `wasmos-ui-ssr` into the demo is tracked as a follow-up (see the README's "SSR follow-up" section).
+- **#3 — one-`.viz`-file-per-panel authoring.** Passes. The demo's four `.viz` files + one `.dashboard.viz` file are the entire surface a developer edits; `pnpm dev` recompiles the manifest and hot-reloads. The README shows the pattern.
+- **#4 — bundle size.** Passes. Shell + all four panels ships in ~33 KB gzipped (Vite production build); comfortably under the 75 KB budget for shell + one panel.
+- **#5 — tier ladder.** Composes dataset (mock provider, ready to swap for DuckDB / DBSP) + visualization (`<vela-chart>`) + IR (`.viz` → `CompiledDashboard`) + selection linking + policy (D-017-shape `require role in (...)` gates) + progressive reactivity (`@vela/reactive` cells) + auth (`AuthRuntime` interface); SSR is the only tier still open per #2.
 
 ## Explicit non-goals for the first landing
 

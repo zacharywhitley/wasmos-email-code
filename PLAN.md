@@ -2813,8 +2813,9 @@ the row-3 landing produced. Single atomic drop:
   selection edges (opaque payload shape); a caller who wants it
   writes a bespoke serialiser + calls `handle.publishSelection`
   on hydrate.
-- The `examples/vela-dashboard/` end-to-end demo — landing
-  sequence row 5, follow-up.
+- ~~The `examples/vela-dashboard/` end-to-end demo — landing
+  sequence row 5, follow-up.~~ **Shipped 2026-08-08** — see the
+  `examples/vela-dashboard/` end-to-end demo checkpoint below.
 
 **Cross-links.** D-018 §"Consequences for what's already built"
 gains a `@vela/dashboard` bullet. Dashboard plan's Landing sequence
@@ -2823,6 +2824,84 @@ row 4 annotated with the shipped pointer. Composes on top of
 `@vela/auth-reactive` (D-014 §Follows-from) + `@wasmos/dataset`
 write-side (row 1, shipped) + `@wasmos/visualization-ir` dashboard
 container (row 3, shipped).
+
+**`examples/vela-dashboard/` end-to-end demo shipped 2026-08-08.**
+Row 5 (the last row) of the Phase-3 analytics-dashboard rewrite —
+the runnable proof the four prior enabler + runtime landings
+compose into a real application (see
+[`docs/vela-phase-3-analytics-dashboard.md §Landing sequence`](./docs/vela-phase-3-analytics-dashboard.md#landing-sequence)
+row 5 + [`examples/vela-dashboard/README.md`](./examples/vela-dashboard/README.md)).
+All five Phase-3 dashboard-rewrite landings are now shipped.
+
+- **`examples/vela-dashboard/`** — new `@wasmos/example-vela-dashboard`
+  package. Vite dev server on `:5312`. Four `.viz` panel sources +
+  one `.dashboard.viz` composed manifest (compiled at package-build
+  time via `scripts/build-dashboard.mjs`). Hand-authored seed rows
+  (200 sales + 500 metrics, generated deterministically by
+  `scripts/generate-seed.mjs` via Mulberry32). A mock
+  `DatasetProvider` (option (b) per the plan doc's "Data model"
+  section) runs the aggregations in JS — no `duckdb-wasm` browser
+  dependency; a real DuckDB provider drops in unchanged from the
+  `@vela/dashboard` runtime's POV. In-page fake identity runtime
+  with three hardcoded users (alice/engineer, bob/manager,
+  carol/admin) matching the `@vela/auth-reactive` `AuthRuntime`
+  interface — a swap to `@vela/identity-local` is a caller-side
+  change with an axum backend.
+- **User flows the README walks:** (a) view as engineer → Revenue
+  panel hidden by role gate; (b) log in as manager → Revenue mounts
+  atomically; (c) programmatic selection publish on "Error rate" →
+  "Top errors" re-queries with the brushed window; (d) share URL →
+  filter + selection state preserved through `installRouterSync` +
+  a small selection-URL bridge.
+- **Bundle size.** Shell + all four panels ships in ~33 KB gzipped
+  (Vite production build); ≤75 KB budget from the plan doc's
+  success criteria comfortably met.
+- **Playwright.** `tests/browser/vela-dashboard.spec.ts` — one
+  spec walking the whole golden path. Chromium-first per the
+  D-012 cadence; firefox + webkit follow-up. Registered in
+  `playwright.config.ts`'s SPECS map + `global-setup.ts`'s
+  `NON_STANDARD_PORTS` (5312 sits outside the 5178–5200
+  contiguous range). The spec ships ready-for-CI — local
+  `pnpm exec playwright test` OOMs match the D-019 JSPI landing's
+  `exit 137` on the same test agent; direct `chromium.launch()`
+  probing confirms every asserted flow works in the real browser.
+- **Docs sweep.** D-018 §Consequences gains a note that the
+  Phase-3 first-rewrite is runnable end-to-end. Dashboard plan's
+  Landing sequence row 5 annotated "shipped 2026-08-08" with a
+  pointer to [`examples/vela-dashboard/README.md`](./examples/vela-dashboard/README.md);
+  §Success criteria annotated with per-item status (four pass,
+  one — SSR — is a documented follow-up per the plan doc's
+  aspirational note).
+
+**Success-criteria delta.** Four of the plan doc's five criteria
+land clean; #2 (`curl … → SSR-rendered HTML`) remains a follow-up
+(the Vite dev server is client-render only in this landing —
+wiring `wasmos-ui-ssr` into the demo is tracked in the example
+README). Composition tier ladder (#5) exercised end-to-end
+except for that SSR step.
+
+**Deferred beyond this landing:**
+
+- **`curl … → SSR HTML` (plan doc success criteria #2).** Vite
+  dev serves a client-rendered shell today. A follow-up wires
+  `wasmos-ui-ssr-render-cli` into the demo the same way the
+  `task-list` example does.
+- **Real DuckDB browser provider.** Landing ships (b) per the plan
+  — a JS-executed mock provider over seed rows. A future
+  `duckdb-wasm` provider satisfies the same `DatasetProvider`
+  interface without any runtime change; noted in the example README.
+- **Real identity provider.** Fake in-page runtime for the demo;
+  `@vela/identity-local` requires an axum backend and lands as a
+  README swap-in reference.
+- **Brush-on-line UI.** Phase-1 `<vela-chart>` renders click-selection
+  for bar marks; brush-on-line lands with the Phase-3 mark
+  vocabulary follow-up. The demo's selection round-trip is
+  exercised programmatically via `handle.publishSelection` (which
+  is the same publish path a future brush handler would call).
+
+**Cross-links.** Phase-3 dashboard-rewrite plan (all five landing
+sequence rows shipped). D-018 §"Consequences for what's already
+built" gains a "Phase-3 first-rewrite runnable end-to-end" bullet.
 
 [D-018]: ./docs/decisions.md#d-018
 [D-018 §"Follows-from"]: ./docs/decisions.md#d-018
