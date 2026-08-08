@@ -180,90 +180,95 @@ Do not make toy demos.
 
 Rewrite things developers recognize.
 
-### Example 1: GitHub repository page
+**Choose rewrites whose essence is what Vela is for.** Not every well-known app makes a good first rewrite. Hacker News (originally on this list) is a table of links that reloads on vote — cloning it in Vela would prove "we can do what a 1996 CGI script did," which sells nothing. Similarly, a static blog or a marketing page trivializes the demonstration. Lead with apps whose everyday operation demands the specific things Vela built infrastructure for: live data subscriptions, cross-view synchronization, capability-gated writes, role-differentiated views, portable component boundaries.
 
-Current architecture:
+The two rewrites below are the strongest first Phase-3 targets by that criterion. Later Phase-3 rewrites (Notion, GitHub, CMS) each need additional infrastructure that has not yet landed, and are called out below with the specific gap.
+
+### Example 1: Analytics / observability dashboard (Grafana-shaped) — first rewrite
+
+Every company builds these, and they are already reactive — no one squints at "why use Vela for this?"
+
+The current stack:
 
 ```
-Browser
- React
- GraphQL
- REST
- API gateway
- backend services
- database
- cache
+Chart library (D3 / Recharts / ECharts)
+Fetch layer + polling
+Backend query API
+Query planner
+Auth middleware
+Row-level security
+Warehouse (Snowflake / DuckDB / Postgres)
 ```
 
 Vela:
 
 ```
-<RepositoryPage repo="wasmos"/>
+<Dashboard>
+   <Panel title="Revenue by region" query="sales-region"/>
+   <Panel title="Latency p99"       query="latency-p99"/>
+   <Panel title="Errors"            query="errors-rate"/>
+</Dashboard>
 ```
 
-The component directly composes:
+The demo carries load because every subsystem Vela built shows up:
 
-* repository metadata
-* file tree
-* issues
-* commits
-* permissions
+- Live SQL via [`wasmos:dataset`](./decisions.md#d-018) — panels resubscribe on filter change; deltas propagate through the visualization IR.
+- [`<vela-chart>`](./vela-d3-integration.md) + the [visualization IR](./viz-ir/) do rendering; the same IR compiles to canvas / WebGL later without changing the panels.
+- [D-018 §property 3](./decisions.md#d-018) — brushing a chart writes to a relational selection namespace that every panel subscribes to; linked-view sync is not custom event-bus code.
+- [D-011 chart-palette roles](./styling-ir/roles.md#chart-palette) do color; light + dark + high-contrast themes swap without touching panels.
+- [D-014 progressive reactivity](./decisions.md#d-014) drives derived KPIs on top of the panel data (change filter → all dependent tiles recompute).
+- [D-015 auth](./decisions.md#d-015) + [D-017 policy DSL](./decisions.md#d-017) gate which panels each role sees; the DSL compiles to authorization records, not manual middleware.
+- [D-008 SSR](./decisions.md#d-008) makes share-a-link URLs render immediately for onboarding, then hydrate.
+- [D-013 mount-time capabilities](./decisions.md#d-013) + [revocation channel](./decisions.md#d-013) enforce that a viewer whose grant expires mid-session loses the panel cleanly.
+
+Full plan lives at [vela-phase-3-analytics-dashboard.md](./vela-phase-3-analytics-dashboard.md).
 
 ---
 
-### Example 2: Hacker News clone
+### Example 2: Kanban board (Trello-shaped) — second rewrite
 
-This is the classic benchmark.
+Smaller surface, single legible reactive interaction (drag-drop), clean policy-DSL use case (per-column permissions), and the shortest bridge to demonstrating dataset writes.
 
-But don't just clone it.
-
-Show the difference.
-
-Traditional:
+The current stack:
 
 ```
-Frontend
-Backend
-API
-ORM
+React DnD
+Redux / Zustand state
+REST or GraphQL endpoint
+Realtime layer (websockets / SSE)
+Backend service
 Database
+Permission middleware
 ```
 
 Vela:
 
 ```
-<HackerNews/>
+<Board id="engineering-q3">
+   <Column id="backlog"    role="anyone-may-drop"/>
+   <Column id="in-progress" role="anyone-may-drop"/>
+   <Column id="in-review"   role="admin-only-may-drop"/>
+   <Column id="shipped"     role="admin-only-may-drop"/>
+</Board>
 ```
 
-with:
+- Live subscription per column via `wasmos:dataset` (needs write-side dataset — see infrastructure gaps below).
+- Optimistic drag via `@vela/reactive` — commit fires when the write completes; the local delta rolls back on a policy denial.
+- D-017 policy DSL owns the "admin-only-may-drop" rule; a non-admin card drop is rejected at the dataset write, not by hidden-in-CSS UI.
+- Live cross-tab sync via [D-014 cross-document sync](./decisions.md#d-014) — a teammate moving a card shows up immediately in the other viewer without any custom WebSocket glue.
 
-```
-story.query()
-comment.tree()
-vote.submit()
-```
-
-The application graph is the deployment.
+Kanban stays smaller than dashboard by design so a first-pass rewrite can ship faster; it's the "small polished proof" while the dashboard is the "everything at once" story.
 
 ---
 
-### Example 3: Notion / Linear / Jira style application
+### Example 3: Notion / Linear / Jira style application — later Phase-3
 
-This is probably the strongest demonstration.
+Probably the strongest final demonstration, but blocked by rich-text editor + real-time collaborative editing infrastructure that has not shipped. Deferred until:
 
-Modern stack:
+- A rich-text / block-based editor component lands (probably CRDT-backed for the collaborative half).
+- A blob-store WIT interface lands (attachments, embedded images).
 
-```
-React
-Redux
-GraphQL
-Websocket server
-Workers
-Database
-Sync engine
-```
-
-Vela:
+Once those land, the composition is:
 
 ```
 <Workspace/>
@@ -272,35 +277,44 @@ Vela:
 because:
 
 * state lives in components
-* persistence is native
-* sync is WasmOS infrastructure
+* persistence is native (via write-side dataset)
+* sync is WasmOS infrastructure (Zenoh / Girder overlay)
 
 ---
 
-### Example 4: Dashboard
+### Example 4: GitHub repository viewer — later Phase-3
 
-Every company builds these.
+Read-only viewer is achievable with current infrastructure; the full experience blocked by:
 
-The current process:
+- Diff-rendering component (adaptable from OSS libraries; not blocking).
+- Syntax-highlighting component (adaptable).
+- Blob / attachment upload for PR comments.
 
-```
-Chart library
-API endpoint
-JSON serialization
-authentication
-authorization
-polling
-caching
-```
-
-Vela:
+The composition once shipped:
 
 ```
-<Dashboard>
-   <Chart query="sales"/>
-   <Chart query="latency"/>
-</Dashboard>
+<RepositoryPage repo="wasmos"/>
 ```
+
+directly composes repository metadata, file tree, issues, commits, permissions — but each of those is a distinct dataset query today, so the read-only walkthrough is achievable in a Phase-3 landing that skips the write side (issue comments, PR reviews) until the rich-text infrastructure ships alongside Notion.
+
+---
+
+### Example 5: CMS — later Phase-3
+
+Blocked by:
+
+- Rich-text editor (shared with Notion).
+- Blob / file upload interface.
+- Preview / publish workflow modeling.
+
+Naturally the last Phase-3 landing, since it needs everything Notion needs plus a publishing state machine.
+
+---
+
+### Dropped from the roadmap: Hacker News
+
+HN was originally on this list as "the classic benchmark." It has been removed because its essence — a table of links that reloads on vote — doesn't exercise anything Vela was built to enable. Cloning it plainly wouldn't be a demo of the programming model; adding reactive features to it just to have something to demo produces "HN plus features," not HN. The dashboard and kanban rewrites cover what HN would have showcased (authentication, threading, live counts) inside apps that genuinely need reactivity.
 
 ---
 
@@ -466,11 +480,15 @@ The same Vela app can move.
 
 ### Phase 3 — "Rewrite the Web"
 
-* Hacker News
-* GitHub viewer
-* Notion clone
-* dashboard
-* CMS
+Ordered by infrastructure readiness — the first two rewrites use only what's shipped today; the last three each need additional infrastructure (rich-text editor, blob upload, diff rendering) that has not yet landed. See §3 for the full targeting rationale and [vela-phase-3-analytics-dashboard.md](./vela-phase-3-analytics-dashboard.md) for the first-rewrite plan.
+
+* **analytics / observability dashboard** — first rewrite; needs write-side dataset + routing + full-text search enabler landings, then the app itself.
+* **kanban board** — second rewrite; same enablers minus full-text search.
+* Notion clone — later; needs rich-text editor + blob-store WIT.
+* GitHub viewer — later; needs diff-render + syntax-highlight components.
+* CMS — later; needs rich-text + blob-store + publish-workflow modeling.
+
+Hacker News was previously on this list; removed because its essence doesn't exercise anything Vela was built for. See §3's "Dropped from the roadmap" note.
 
 ### Phase 4 — "The WasmOS Advantage"
 
