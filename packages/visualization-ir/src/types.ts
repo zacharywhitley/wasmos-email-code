@@ -67,3 +67,61 @@ export interface CompiledVisualization {
    * this to precompute palette entries without walking every mark. */
   requiredRoles: string[];
 }
+
+// ---------------------------------------------------------------------
+// Dashboard container — Phase-3 analytics-dashboard rewrite enabler.
+// Mirrors `crates/wasmos-viz-ir/src/compile.rs`'s CompiledDashboard.
+// A `.dashboard.compiled.json` file is a serialised `CompiledDashboard`.
+// ---------------------------------------------------------------------
+
+/** A compiled `require role in (...)` clause — mirrors the D-017
+ * policy DSL's authorization-record shape. Runtime evaluators consume
+ * this against an `AuthorizationRequest`'s principal facet. */
+export interface CompiledAuthorization {
+  /** Originating DSL clause tag — currently `"require role in"`. */
+  kind: string;
+  /** The role-set. Preserved in source order. */
+  roles: string[];
+  /** Stable prefix-form s-expression — the same wire shape D-017
+   * caveats use. Downstream verifiers re-evaluate this string
+   * without needing the compiler in scope. */
+  predicate: string;
+}
+
+/** One shared filter cell — the runtime binds panels to this by name. */
+export interface CompiledFilter {
+  name: string;
+  default: string;
+  options: string[];
+}
+
+/** One panel entry. Carries the compiled visualization inline (no
+ * separate loader step) plus panel-scope authorization gates. */
+export interface CompiledPanel {
+  title: string;
+  visualizationRef: string;
+  visualization: CompiledVisualization;
+  authorization: CompiledAuthorization[];
+}
+
+/** A directed edge in the selection graph, from source panel title to
+ * target panel title. */
+export interface CompiledSelectionEdge {
+  from: string;
+  to: string;
+}
+
+/** The compiled dashboard manifest — the shape a `.dashboard.compiled.json`
+ * file carries. The `@vela/dashboard` runtime (landing sequence row 4)
+ * consumes this at mount time. */
+export interface CompiledDashboard {
+  name: string;
+  version: string | null;
+  dashboardAuthorization: CompiledAuthorization[];
+  filters: CompiledFilter[];
+  panels: CompiledPanel[];
+  selectionGraph: CompiledSelectionEdge[];
+  /** Deterministic, deduped, sorted. Every visualization-ref name
+   * any panel referenced. */
+  referencedVisualizations: string[];
+}

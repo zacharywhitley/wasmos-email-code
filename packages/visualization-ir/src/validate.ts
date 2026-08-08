@@ -5,6 +5,7 @@
 
 import type {
   AstBinding,
+  AstDashboard,
   AstMark,
   AstVisualization,
   Span,
@@ -20,7 +21,14 @@ export type ValidateErrorKind =
   | "duplicate-column"
   | "duplicate-source"
   | "no-marks"
-  | "no-source";
+  | "no-source"
+  // Dashboard-scope kinds.
+  | "undefined-visualization-ref"
+  | "undefined-selection-target"
+  | "duplicate-panel-title"
+  | "empty-filter-options"
+  | "filter-default-not-in-options"
+  | "no-panels";
 
 export class VizIrValidateError extends Error {
   readonly kind: ValidateErrorKind;
@@ -230,6 +238,98 @@ function checkBindingValue(
       ),
     );
   }
+}
+
+/** Validate a dashboard AST against a set of known visualization-ref
+ * names. Returns every failure in one pass — matches the Rust shape.
+ *
+ * The dashboard's own `import "..." as name` clauses are folded into
+ * the effective known-names set before reference-resolution. */
+export function validateDashboard(
+  d: AstDashboard,
+  knownVizRefs: Set<string>,
+): VizIrValidateError[] {
+  const errors: VizIrValidateError[] = [];
+
+  if (d.panels.length === 0) {
+    errors.push(
+      new VizIrValidateError("no-panels", "dashboard has no panels", d.span),
+    );
+  }
+
+  const effectiveRefs = new Set<string>(knownVizRefs);
+  for (const imp of d.imports) {
+    effectiveRefs.add(imp.alias);
+  }
+
+  for (const f of d.filters) {
+    if (f.options.length === 0) {
+      errors.push(
+        new VizIrValidateError(
+          "empty-filter-options",
+          `filter '${f.name}' has no options`,
+          f.span,
+        ),
+      );
+    } else if (!f.options.includes(f.default)) {
+      errors.push(
+        new VizIrValidateError(
+          "filter-default-not-in-options",
+          `filter '${f.name}' default '${f.default}' is not in options list`,
+          f.span,
+        ),
+      );
+    }
+  }
+
+  const seenTitles = new Set<string>();
+  for (const p of d.panels) {
+    if (seenTitles.has(p.title)) {
+      errors.push(
+        new VizIrValidateError(
+          "duplicate-panel-title",
+          `duplicate panel title '${p.title}'`,
+          p.titleSpan,
+        ),
+      );
+    } else {
+      seenTitles.add(p.title);
+    }
+  }
+
+  for (const p of d.panels) {
+    if (!effectiveRefs.has(p.visualizationRef)) {
+      errors.push(
+        new VizIrValidateError(
+          "undefined-visualization-ref",
+          `panel '${p.title}' references undefined visualization '${p.visualizationRef}' (add an \`import "..." as ${p.visualizationRef}\` clause or register the name with the compiler resolver)`,
+          p.visualizationRefSpan,
+        ),
+      );
+    }
+    for (const link of p.selectionLinks) {
+      if (!seenTitles.has(link.target)) {
+        errors.push(
+          new VizIrValidateError(
+            "undefined-selection-target",
+            `selection-link target '${link.target}' does not match any panel title in dashboard '${d.name}'`,
+            link.targetSpan,
+          ),
+        );
+      }
+      if (link.target === p.title) {
+        errors.push(
+          new VizIrValidateError(
+            "undefined-selection-target",
+            `selection-link target '${link.target}' is the same panel — self-links are not permitted`,
+            link.targetSpan,
+          ),
+        );
+      }
+    }
+  }
+
+  return errors;
 }
 
 function channelsForMark(mark: IrMarkType): string[] {

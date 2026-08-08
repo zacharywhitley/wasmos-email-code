@@ -80,6 +80,62 @@ export interface AstStyle {
 }
 
 // ---------------------------------------------------------------------
+// Dashboard AST — mirrors `crates/wasmos-viz-ir/src/ast.rs`'s
+// Dashboard / RequireRole / DashboardImport / Filter / Panel /
+// SelectionLink structs.
+// ---------------------------------------------------------------------
+
+export type AstTopLevel =
+  | { kind: "visualization"; visualization: AstVisualization }
+  | { kind: "dashboard"; dashboard: AstDashboard };
+
+export interface AstDashboard {
+  span: Span;
+  name: string;
+  nameSpan: Span;
+  version: string | null;
+  versionSpan: Span | null;
+  requires: AstRequireRole[];
+  imports: AstDashboardImport[];
+  filters: AstFilter[];
+  panels: AstPanel[];
+}
+
+export interface AstRequireRole {
+  span: Span;
+  roles: string[];
+}
+
+export interface AstDashboardImport {
+  span: Span;
+  path: string;
+  alias: string;
+}
+
+export interface AstFilter {
+  span: Span;
+  name: string;
+  default: string;
+  options: string[];
+}
+
+export interface AstPanel {
+  span: Span;
+  title: string;
+  titleSpan: Span;
+  requires: AstRequireRole[];
+  visualizationRef: string;
+  visualizationRefSpan: Span;
+  selectionLinks: AstSelectionLink[];
+}
+
+export interface AstSelectionLink {
+  span: Span;
+  target: string;
+  targetSpan: Span;
+}
+
+// ---------------------------------------------------------------------
 // ParseError
 // ---------------------------------------------------------------------
 
@@ -146,14 +202,29 @@ const KNOWN_INTERACTION_ACTIONS: readonly IrInteractionAction[] = [
 ];
 
 export function parse(source: string): AstVisualization {
+  const top = parseTopLevel(source);
+  if (top.kind === "dashboard") {
+    throw new VizIrParseError(
+      "expected top-level 'visualization' block; found 'dashboard' (use parseTopLevel for dashboard files)",
+      top.dashboard.span,
+    );
+  }
+  return top.visualization;
+}
+
+/** Parse a viz-IR source into a top-level construct — either a
+ * `visualization` block (the shipped shape) or a `dashboard` block
+ * (the Phase-3 analytics-dashboard extension). Mirrors
+ * `parse_top_level` in `crates/wasmos-viz-ir/src/parser.rs`. */
+export function parseTopLevel(source: string): AstTopLevel {
   const p = new Parser(source);
   p.skipWsAndComments();
-  const viz = p.parseVisualization();
+  const top = p.parseTopLevelConstruct();
   p.skipWsAndComments();
   if (!p.eof()) {
-    throw p.err("unexpected trailing content after visualization block");
+    throw p.err("unexpected trailing content after top-level block");
   }
-  return viz;
+  return top;
 }
 
 class Parser {
@@ -318,9 +389,49 @@ class Parser {
     return { value: n, span: { start, end } };
   }
 
+  parseTopLevelConstruct(): AstTopLevel {
+    this.skipWsAndComments();
+    const start = this.pos;
+    const first = this.peek();
+    if (first === null) {
+      throw this.err(
+        "expected top-level 'visualization' or 'dashboard' block, got end of file",
+      );
+    }
+    if (!isAsciiAlpha(first)) {
+      throw this.err(
+        `expected top-level 'visualization' or 'dashboard' block, got '${first}'`,
+      );
+    }
+    const { value: kw, span: kwSpan } = this.parseIdentifier();
+    if (kw === "visualization") {
+      return {
+        kind: "visualization",
+        visualization: this.finishParseVisualization(start),
+      };
+    }
+    if (kw === "dashboard") {
+      return {
+        kind: "dashboard",
+        dashboard: this.finishParseDashboard(start),
+      };
+    }
+    throw new VizIrParseError(
+      `expected top-level 'visualization' or 'dashboard' block, got '${kw}'`,
+      kwSpan,
+    );
+  }
+
   parseVisualization(): AstVisualization {
     const start = this.pos;
     this.parseKeyword("visualization");
+    return this.finishParseVisualization(start);
+  }
+
+  /** Complete parsing a `visualization "name" { ... }` block whose
+   * leading keyword has already been consumed. `start` is the byte
+   * offset of the keyword. */
+  private finishParseVisualization(start: number): AstVisualization {
     const nameLit = this.parseStringLiteral();
     this.expectChar("{", "opening visualization block");
     const sources: AstSource[] = [];
@@ -616,6 +727,256 @@ class Parser {
       span: { start: kwSpan.start, end: this.pos },
       padding,
       axisRoles,
+    };
+  }
+
+  // -------------------------------------------------------------------
+  // Dashboard: dashboard "name" version "x.y.z" { require|import|filter|panel* }
+  // -------------------------------------------------------------------
+
+  /** Complete parsing a `dashboard "name" { ... }` block whose leading
+   * keyword has already been consumed. */
+  private finishParseDashboard(start: number): AstDashboard {
+    const nameLit = this.parseStringLiteral();
+    const { value: version, span: versionSpan } = this.parseOptionalVersion();
+    this.expectChar("{", "opening dashboard block");
+    const requires: AstRequireRole[] = [];
+    const imports: AstDashboardImport[] = [];
+    const filters: AstFilter[] = [];
+    const panels: AstPanel[] = [];
+
+    while (true) {
+      this.skipWsAndComments();
+      const ch = this.peek();
+      if (ch === "}") break;
+      if (ch === null) {
+        throw this.err("unexpected end of file inside dashboard block");
+      }
+      const { value: kw, span: kwSpan } = this.parseIdentifier();
+      switch (kw) {
+        case "require":
+          requires.push(this.parseRequireRole(kwSpan));
+          break;
+        case "import":
+          imports.push(this.parseDashboardImport(kwSpan));
+          break;
+        case "filter":
+          filters.push(this.parseFilter(kwSpan));
+          break;
+        case "panel":
+          panels.push(this.parsePanel(kwSpan));
+          break;
+        default:
+          throw new VizIrParseError(
+            `unknown dashboard clause '${kw}'; expected one of require / import / filter / panel`,
+            kwSpan,
+          );
+      }
+    }
+    this.expectChar("}", "closing dashboard block");
+    return {
+      span: { start, end: this.pos },
+      name: nameLit.value,
+      nameSpan: nameLit.span,
+      version,
+      versionSpan,
+      requires,
+      imports,
+      filters,
+      panels,
+    };
+  }
+
+  private parseOptionalVersion(): {
+    value: string | null;
+    span: Span | null;
+  } {
+    this.skipWsAndComments();
+    const first = this.peek();
+    if (first === null || !isAsciiAlpha(first)) {
+      return { value: null, span: null };
+    }
+    const saved = this.pos;
+    const { value: kw } = this.parseIdentifier();
+    if (kw !== "version") {
+      this.pos = saved;
+      return { value: null, span: null };
+    }
+    const lit = this.parseStringLiteral();
+    return { value: lit.value, span: lit.span };
+  }
+
+  private parseRequireRole(kwSpan: Span): AstRequireRole {
+    this.parseKeyword("role");
+    this.parseKeyword("in");
+    this.expectChar("(", "opening role list");
+    const roles: string[] = [];
+    while (true) {
+      this.skipWsAndComments();
+      if (this.peek() === ")") break;
+      roles.push(this.parseStringLiteral().value);
+      this.skipWsAndComments();
+      const c = this.peek();
+      if (c === ",") {
+        this.pos += 1;
+        continue;
+      }
+      if (c === ")") break;
+      throw this.err("expected ',' or ')' in role list");
+    }
+    this.expectChar(")", "closing role list");
+    return { span: { start: kwSpan.start, end: this.pos }, roles };
+  }
+
+  private parseDashboardImport(kwSpan: Span): AstDashboardImport {
+    const path = this.parseStringLiteral().value;
+    this.parseKeyword("as");
+    const alias = this.parseIdentifier().value;
+    return {
+      span: { start: kwSpan.start, end: this.pos },
+      path,
+      alias,
+    };
+  }
+
+  private parseFilter(kwSpan: Span): AstFilter {
+    const nameId = this.parseIdentifier();
+    this.expectChar("{", "opening filter block");
+    let defaultValue: string | null = null;
+    let seenDefault = false;
+    let options: string[] | null = null;
+    let seenOptions = false;
+    while (true) {
+      this.skipWsAndComments();
+      if (this.peek() === "}") break;
+      const { value: field, span: fieldSpan } = this.parseIdentifier();
+      this.expectChar(":", "':' after filter-block field");
+      if (field === "default") {
+        if (seenDefault) {
+          throw new VizIrParseError(
+            "duplicate 'default' field in filter block",
+            fieldSpan,
+          );
+        }
+        seenDefault = true;
+        defaultValue = this.parseStringLiteral().value;
+      } else if (field === "options") {
+        if (seenOptions) {
+          throw new VizIrParseError(
+            "duplicate 'options' field in filter block",
+            fieldSpan,
+          );
+        }
+        seenOptions = true;
+        this.expectChar("[", "opening filter options list");
+        const opts: string[] = [];
+        while (true) {
+          this.skipWsAndComments();
+          if (this.peek() === "]") break;
+          opts.push(this.parseStringLiteral().value);
+          this.skipWsAndComments();
+          const c = this.peek();
+          if (c === ",") {
+            this.pos += 1;
+            continue;
+          }
+          if (c === "]") break;
+          throw this.err("expected ',' or ']' in filter options list");
+        }
+        this.expectChar("]", "closing filter options list");
+        options = opts;
+      } else {
+        throw new VizIrParseError(
+          `unknown filter field '${field}'; expected 'default' or 'options'`,
+          fieldSpan,
+        );
+      }
+      this.eatFieldSeparator();
+    }
+    this.expectChar("}", "closing filter block");
+    if (defaultValue === null) {
+      throw new VizIrParseError(
+        `filter '${nameId.value}' requires a 'default' field`,
+        kwSpan,
+      );
+    }
+    if (options === null) {
+      throw new VizIrParseError(
+        `filter '${nameId.value}' requires an 'options' field`,
+        kwSpan,
+      );
+    }
+    return {
+      span: { start: kwSpan.start, end: this.pos },
+      name: nameId.value,
+      default: defaultValue,
+      options,
+    };
+  }
+
+  private parsePanel(kwSpan: Span): AstPanel {
+    const titleLit = this.parseStringLiteral();
+    this.expectChar("{", "opening panel block");
+    const requires: AstRequireRole[] = [];
+    let visualizationRef: { value: string; span: Span } | null = null;
+    const selectionLinks: AstSelectionLink[] = [];
+
+    while (true) {
+      this.skipWsAndComments();
+      if (this.peek() === "}") break;
+      const { value: kw, span: kwSpan2 } = this.parseIdentifier();
+      switch (kw) {
+        case "require":
+          requires.push(this.parseRequireRole(kwSpan2));
+          break;
+        case "visualization":
+          if (visualizationRef !== null) {
+            throw new VizIrParseError(
+              "duplicate 'visualization' clause in panel",
+              kwSpan2,
+            );
+          }
+          {
+            const id = this.parseIdentifier();
+            visualizationRef = { value: id.value, span: id.span };
+          }
+          break;
+        case "link":
+          selectionLinks.push(this.parseSelectionLink(kwSpan2));
+          break;
+        default:
+          throw new VizIrParseError(
+            `unknown panel clause '${kw}'; expected one of require / visualization / link`,
+            kwSpan2,
+          );
+      }
+    }
+    this.expectChar("}", "closing panel block");
+    if (visualizationRef === null) {
+      throw new VizIrParseError(
+        `panel '${titleLit.value}' requires a 'visualization <name>' clause`,
+        kwSpan,
+      );
+    }
+    return {
+      span: { start: kwSpan.start, end: this.pos },
+      title: titleLit.value,
+      titleSpan: titleLit.span,
+      requires,
+      visualizationRef: visualizationRef.value,
+      visualizationRefSpan: visualizationRef.span,
+      selectionLinks,
+    };
+  }
+
+  private parseSelectionLink(kwSpan: Span): AstSelectionLink {
+    this.parseKeyword("selection");
+    this.parseKeyword("to");
+    const target = this.parseStringLiteral();
+    return {
+      span: { start: kwSpan.start, end: this.pos },
+      target: target.value,
+      targetSpan: target.span,
     };
   }
 
