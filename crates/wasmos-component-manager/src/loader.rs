@@ -186,6 +186,17 @@ pub trait LaneDispatcher<S: Send + 'static>: Send + Sync + 'static {
     /// [`LoaderError::Instantiate`] with a clear "not attached"
     /// message.
     ///
+    /// `source_envelope` is the original policy-json blob the caller
+    /// passed to `wasmos.components.load` — path, base64, or CAS
+    /// digest per [`resolve_source`]. Native-lane dispatchers ignore
+    /// it (they have the pre-compiled [`Component`] to work from);
+    /// WasmCm-lane dispatchers call [`resolve_source`] to get the
+    /// raw bytes needed for `RuntimeGuest::parse_component`. Passed
+    /// on every call rather than resolved once at load time so a
+    /// scaffold dispatcher does not need a component-id side-table
+    /// to cache the resolution — production dispatchers can add
+    /// their own memoisation.
+    ///
     /// # Errors
     ///
     /// - [`LoaderError::Instantiate`] wrapping the underlying
@@ -195,6 +206,7 @@ pub trait LaneDispatcher<S: Send + 'static>: Send + Sync + 'static {
         lane: crate::registry::LaneHint,
         engine: &Engine,
         compiled: &Component,
+        source_envelope: &str,
         builder: &dyn LinkerBuilder<S>,
     ) -> Result<InstantiateResult<S>, LoaderError>;
 }
@@ -240,6 +252,7 @@ impl<S: Send + 'static> LaneDispatcher<S> for NullLaneDispatcher<S> {
         lane: crate::registry::LaneHint,
         engine: &Engine,
         compiled: &Component,
+        _source_envelope: &str,
         builder: &dyn LinkerBuilder<S>,
     ) -> Result<InstantiateResult<S>, LoaderError> {
         match lane {

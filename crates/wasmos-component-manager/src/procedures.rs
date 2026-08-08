@@ -414,7 +414,11 @@ fn handle_instantiate<S: Send + 'static>(
     // InvalidArgument if the record exists but has no compiled
     // artifact (Slice-A stub path — only `start` still routes
     // through that today).
-    let (compiled, record_lane): (Arc<Component>, crate::registry::LaneHint) = {
+    let (compiled, record_lane, source_envelope): (
+        Arc<Component>,
+        crate::registry::LaneHint,
+        String,
+    ) = {
         let record = match state.registry.find_component(component_id) {
             Some(r) => r,
             None => {
@@ -428,8 +432,9 @@ fn handle_instantiate<S: Send + 'static>(
             }
         };
         let lane = record.lane;
+        let envelope = record.source_envelope.clone();
         match record.compiled.as_ref() {
-            Some(c) => (c.0.clone(), lane),
+            Some(c) => (c.0.clone(), lane, envelope),
             None => {
                 let err = ProcedureError::InvalidArgument(format!(
                     "component {component_id} has no compiled artifact \
@@ -457,6 +462,7 @@ fn handle_instantiate<S: Send + 'static>(
         record_lane,
         cm.engine(),
         compiled.as_ref(),
+        &source_envelope,
         cm.linker_builder.as_ref(),
     ) {
         Ok(l) => l,
@@ -1414,6 +1420,7 @@ mod tests {
                 _lane: crate::registry::LaneHint,
                 engine: &wasmtime::Engine,
                 compiled: &Component,
+                _source_envelope: &str,
                 builder: &dyn crate::LinkerBuilder<()>,
             ) -> Result<crate::InstantiateResult<()>, crate::loader::LoaderError> {
                 crate::instantiate_component(engine, compiled, builder)

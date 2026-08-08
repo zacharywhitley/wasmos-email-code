@@ -1271,24 +1271,18 @@ pub async fn init() -> Result<System, InitError> {
 /// one construction site — if the manager grows a boot-record write,
 /// both paths pick it up. See the `From<EngineInitError>` impl below
 /// for the failure mapping.
-fn build_component_manager_with_metrics_and_audit(
+fn build_component_manager_with_metrics_and_audit_and_wasmcm(
     metrics: Option<(Arc<dyn DenialCounter>, String)>,
     audit: Option<Arc<dyn wasmos_audit::AuditSink>>,
+    wasmcm_runtime_guest: Option<
+        wasmcm_cm_host::component_runtime::RuntimeGuest,
+    >,
 ) -> Result<Arc<ComponentManager<HostState>>, InitError> {
-    // ADR-0021 §Rollout §C.2b/C.2c — the CM's fresh linker per
-    // instantiate is populated by `RuntimeLinkerBuilder`, which now
-    // registers the full Layer-1 surface (see the boot module docs).
-    // ADR-0010 §Slice D.3 — the CM's per-lane instantiation dispatch
-    // is populated by `RuntimeLaneDispatcher`. Native + Unresolved
-    // arms delegate to the wasmtime path (unchanged from before);
-    // WasmCm arm currently errors with a "D.4 pending" diagnostic
-    // that D.4 replaces with the wasmcm-cm-host wire-up. Wiring the
-    // dispatcher through the bootstrap now (before D.4) means any
-    // embedder loading a component with `{"engine":"wasmcm"}` in its
-    // policy-json sees the runtime-side diagnostic rather than the
-    // null-dispatcher generic — clearer for operators.
     let builder = RuntimeLinkerBuilder::shared();
-    let lane_dispatcher = RuntimeLaneDispatcher::shared();
+    let lane_dispatcher = match wasmcm_runtime_guest {
+        Some(guest) => RuntimeLaneDispatcher::shared_with_wasmcm_runtime_guest(guest),
+        None => RuntimeLaneDispatcher::shared(),
+    };
     let sink: Arc<dyn wasmos_audit::AuditSink> = audit
         .unwrap_or_else(|| Arc::new(wasmos_audit::NullAuditSink::new()));
     let mut cm = ComponentManager::<HostState>::new_with_linker_lane_and_audit(
@@ -1301,6 +1295,31 @@ fn build_component_manager_with_metrics_and_audit(
         cm = cm.with_metrics(counter, tenant);
     }
     Ok(Arc::new(cm))
+}
+
+/// Legacy wrapper — no runtime-guest attached; the WasmCm lane arm
+/// of the dispatcher errors with "wasmcm runtime-guest not attached".
+/// Kept as a convenience shim for boot paths that do not have a
+/// wasm-cm runtime-guest available; new callers should invoke
+/// [`build_component_manager_with_metrics_and_audit_and_wasmcm`]
+/// directly and pass `None` explicitly.
+fn build_component_manager_with_metrics_and_audit(
+    metrics: Option<(Arc<dyn DenialCounter>, String)>,
+    audit: Option<Arc<dyn wasmos_audit::AuditSink>>,
+) -> Result<Arc<ComponentManager<HostState>>, InitError> {
+    // ADR-0021 §Rollout §C.2b/C.2c — the CM's fresh linker per
+    // instantiate is populated by `RuntimeLinkerBuilder`, which
+    // registers the full Layer-1 surface (see the boot module docs).
+    // ADR-0010 §Slice D.4.b — the CM's per-lane dispatch is populated
+    // by `RuntimeLaneDispatcher`. Without a runtime-guest attached,
+    // the WasmCm arm errors with "wasmcm runtime-guest not attached"
+    // pointing operators at `RuntimeLaneDispatcher::
+    // with_wasmcm_runtime_guest`. Call sites that DO have a
+    // runtime-guest available should use the
+    // `_and_wasmcm`-suffixed sibling and pass `Some(guest)`.
+    build_component_manager_with_metrics_and_audit_and_wasmcm(
+        metrics, audit, None,
+    )
 }
 
 /// Construct the boot-time metadata-only [`SchedulerEngine`]. Store
