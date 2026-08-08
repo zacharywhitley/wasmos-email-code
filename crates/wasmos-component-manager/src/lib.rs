@@ -126,7 +126,7 @@ use std::sync::Arc;
 use wasmos_sql_types::procedures::ProcedureProvider;
 use wasmos_sql_types::projections::ProjectionProvider;
 
-pub use loader::InstantiateResult;
+pub use loader::{InstantiateResult, LinkerBuilder, NullLinkerBuilder};
 pub use projections::{
     ComponentManagerProjections, RELATION_COMPONENTS, RELATION_INSTANCES,
     SCHEMA_COMPONENTS, SCHEMA_INSTANCES,

@@ -46,6 +46,100 @@ use wasmtime::{Engine, Store};
 
 use crate::registry::{Compiled, CmStoreState, ComponentRecord, LaneHint, Registry};
 
+/// ADR-0021 §Decision seam for CM linker sharing.
+///
+/// A `LinkerBuilder<S>` is what the embedder implements to populate
+/// the `wasmtime::component::Linker<S>` that
+/// [`instantiate_component`] would otherwise build empty. The trait
+/// is intentionally generic on the store-data type `S` because
+/// wasmtime pins `Linker<T>` and `Store<T>` to the same `T`: an
+/// embedder wiring `HostState`-shaped `add_to_linker` fns picks
+/// `S = HostState`; a downstream that only needs a subset picks
+/// something narrower.
+///
+/// # Contract
+///
+/// - `add_to_linker` is called once per instantiate; the linker is
+///   fresh per call so failures do not leak partial registrations.
+/// - `build_store_state` is called once per instantiate so each
+///   instance gets an independent host state — the returned value
+///   becomes the `Store<S>`'s data.
+///
+/// # Not yet wired
+///
+/// C.2a lands the trait + [`NullLinkerBuilder`] as public API. The
+/// existing [`instantiate_component`] runtime path still builds an
+/// empty linker — C.2b threads the builder handle through
+/// `ComponentManager` and reaches this trait's `add_to_linker` on
+/// each instantiate.
+///
+/// See `docs/adr/0021-cm-linker-sharing.md` §Decision for the full
+/// rationale + rejected alternatives.
+pub trait LinkerBuilder<S>: Send + Sync + 'static {
+    /// Populate `linker` with every capability the CM's guest
+    /// instances are expected to import.
+    fn add_to_linker(&self, linker: &mut Linker<S>) -> wasmtime::Result<()>;
+
+    /// Build a fresh `S` for the new store the instance will own.
+    fn build_store_state(&self) -> S;
+}
+
+/// No-op [`LinkerBuilder`]: registers nothing on the linker and
+/// hands back `S::default()` as the store state.
+///
+/// This is the shape [`ComponentManager::default()`] uses today
+/// (via the not-yet-wired C.2b path) and the shape import-free
+/// component fixtures — `wat::parse_str("(component)")` — need
+/// during Slice-C tests. Embedders that DO need real Layer-1 caps
+/// implement their own [`LinkerBuilder`] and pick a non-unit `S`.
+///
+/// # Type parameter
+///
+/// `S: Default + Send + Sync + 'static` — `Default` so
+/// `build_store_state` has something to hand back; the other bounds
+/// match wasmtime's store-data requirements.
+///
+/// # Example
+///
+/// ```
+/// use wasmos_component_manager::{LinkerBuilder, NullLinkerBuilder};
+/// use wasmtime::{Engine, component::Linker};
+///
+/// let engine = Engine::default();
+/// let builder: NullLinkerBuilder<()> = NullLinkerBuilder::new();
+/// let mut linker: Linker<()> = Linker::new(&engine);
+/// builder.add_to_linker(&mut linker).unwrap();
+/// let _state: () = builder.build_store_state();
+/// ```
+pub struct NullLinkerBuilder<S: Default + Send + Sync + 'static>(
+    std::marker::PhantomData<fn() -> S>,
+);
+
+impl<S: Default + Send + Sync + 'static> NullLinkerBuilder<S> {
+    /// Fresh null builder. No allocation; the `PhantomData` is a
+    /// zero-sized carrier for the `S` type parameter.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(std::marker::PhantomData)
+    }
+}
+
+impl<S: Default + Send + Sync + 'static> Default for NullLinkerBuilder<S> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<S: Default + Send + Sync + 'static> LinkerBuilder<S> for NullLinkerBuilder<S> {
+    fn add_to_linker(&self, _linker: &mut Linker<S>) -> wasmtime::Result<()> {
+        Ok(())
+    }
+
+    fn build_store_state(&self) -> S {
+        S::default()
+    }
+}
+
 /// Load-time result: the fabricated component id + the record that
 /// went into the registry. `procedures.rs` returns the id; the
 /// caller-visible record is exposed for tests and future audit logs.
@@ -407,6 +501,29 @@ mod tests {
         let mut cfg = wasmtime::Config::new();
         cfg.wasm_component_model(true);
         Engine::new(&cfg).expect("engine")
+    }
+
+    /// ADR-0021 C.2a — the null builder registers nothing on the
+    /// linker and hands back `S::default()`. Exercises the trait
+    /// object path an embedder would consume.
+    #[test]
+    fn null_linker_builder_is_a_no_op() {
+        let engine = test_engine();
+        let builder: NullLinkerBuilder<()> = NullLinkerBuilder::new();
+        let mut linker: Linker<()> = Linker::new(&engine);
+        // add_to_linker is Ok; nothing to observe on the linker
+        // itself (wasmtime does not expose a "count registered" API).
+        builder.add_to_linker(&mut linker).expect("null add_to_linker");
+        // build_store_state hands back S::default() — unit is unit.
+        let _state: () = builder.build_store_state();
+
+        // Trait-object dispatch works: an embedder holding an
+        // `Arc<dyn LinkerBuilder<()>>` from C.2b will call these
+        // via vtable.
+        let boxed: std::sync::Arc<dyn LinkerBuilder<()>> =
+            std::sync::Arc::new(NullLinkerBuilder::<()>::new());
+        let mut linker: Linker<()> = Linker::new(&engine);
+        boxed.add_to_linker(&mut linker).expect("dyn add_to_linker");
     }
 
     #[test]
