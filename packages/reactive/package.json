@@ -31,6 +31,10 @@
       "types": "./dist/cross-doc.d.ts",
       "default": "./dist/cross-doc.js"
     },
+    "./event-input": {
+      "types": "./dist/event-input.d.ts",
+      "default": "./dist/event-input.js"
+    },
     "./graph": {
       "types": "./dist/graph.d.ts",
       "default": "./dist/graph.js"

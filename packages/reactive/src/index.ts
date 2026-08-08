@@ -22,6 +22,8 @@ export { computeSelector } from "./computed-selector.js";
 export type { ComputedSelector } from "./computed-selector.js";
 export { syncAcrossDocuments } from "./cross-doc.js";
 export type { SyncHandle, SyncOptions, BroadcastChannelLike } from "./cross-doc.js";
+export { eventCell } from "./event-input.js";
+export type { EventCell, EventExtractor } from "./event-input.js";
 export type { Dep } from "./deps.js";
 export type { Target, Disposable } from "./derive.js";
 export type { ReadonlyCell } from "./graph.js";
