@@ -1,0 +1,49 @@
+# Vela policy DSL — chat demo.
+#
+# This file is the SOURCE OF TRUTH for the send / read authorization
+# rules the examples/vela-chat demo enforces. Because there is no
+# shipped JS-side policy runtime yet (Phase-3 policy DSL runs client-
+# side in Rust; the JS-side compiled-record consumer is a follow-up),
+# the demo hardcodes the equivalent JS evaluation in `src/main.mjs`
+# with a comment pointing back at this file. When a `@vela/policy`
+# package lands with a `compileToJs(source)` seam, this file becomes
+# the sole authoring surface and the JS runtime loads the compiled
+# record.
+#
+# Grammar summary — see the wasmos-policy crate's README + D-017:
+#
+#   policy    ::= 'policy' STRING ('version' STRING)? '{' rule* '}'
+#   rule      ::= effect action_spec ('if' expr)?
+#   effect    ::= 'allow' | 'deny'
+#   action_spec ::= (IDENT | '*') '.' IDENT '(' IDENT ')'
+#
+# Deny overrides allow; unmatched requests are denied (fail-closed).
+
+policy "chat" version "0.1.0" {
+    # Anyone who is a member of a channel can read messages from it.
+    # `action.target_channel` is a caller-populated context field —
+    # the JS runtime packs the current channel id into the
+    # AuthorizationRequest.action facet before evaluation.
+    # `principal.channel_memberships` is a caller-populated list
+    # facet — the runtime materializes the caller's channel-member
+    # rows into it at sign-in / on membership change.
+    allow message.read(message)
+        if action.target_channel in principal.channel_memberships
+
+    # Symmetric on send: a caller can send to a channel they're a
+    # member of. Non-membership implicitly handles the admin-only
+    # channel case — non-admins aren't in the `admins` channel's
+    # membership, so the send is denied. This is the rule the demo
+    # enforces on every send.
+    allow message.send(message)
+        if action.target_channel in principal.channel_memberships
+
+    # Explicit clarity for the admin-only channel: joining any
+    # channel whose id is "admins" requires the admin role. Not
+    # wired into the UI in this landing (the demo doesn't grow a
+    # join-channel affordance); documents the rule shape a future
+    # authoring UI would consult.
+    allow channel.join(channel)
+        if action.target_channel != "admins"
+        or principal.role == "admin"
+}

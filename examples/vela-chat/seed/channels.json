@@ -1,0 +1,5 @@
+[
+    { "id": "general",     "title": "general",     "admin_only": false },
+    { "id": "engineering", "title": "engineering", "admin_only": false },
+    { "id": "admins",      "title": "admins",      "admin_only": true  }
+]

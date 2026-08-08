@@ -1,0 +1,128 @@
+[
+    {
+        "id": "msg-0001",
+        "channel_id": "general",
+        "author_id": "alice",
+        "body": "Morning, team. Q3 planning doc draft goes out today.",
+        "ts": "2026-08-08T09:02:00Z"
+    },
+    {
+        "id": "msg-0002",
+        "channel_id": "general",
+        "author_id": "bob",
+        "body": "Nice. I'll grab the staffing rows once you post.",
+        "ts": "2026-08-08T09:04:12Z"
+    },
+    {
+        "id": "msg-0003",
+        "channel_id": "general",
+        "author_id": "carol",
+        "body": "Reminder: SLO review at 11.",
+        "ts": "2026-08-08T09:15:47Z"
+    },
+    {
+        "id": "msg-0004",
+        "channel_id": "general",
+        "author_id": "alice",
+        "body": "On it. Draft here: https://docs.internal/q3-draft (WIP)",
+        "ts": "2026-08-08T09:32:30Z"
+    },
+    {
+        "id": "msg-0005",
+        "channel_id": "general",
+        "author_id": "bob",
+        "body": "Lunch order tally: five sandwiches, two salads.",
+        "ts": "2026-08-08T11:47:11Z"
+    },
+    {
+        "id": "msg-0006",
+        "channel_id": "general",
+        "author_id": "carol",
+        "body": "Add one salad to that please.",
+        "ts": "2026-08-08T11:48:03Z"
+    },
+    {
+        "id": "msg-0007",
+        "channel_id": "general",
+        "author_id": "alice",
+        "body": "Kanban demo is live at :5314. Take it for a spin.",
+        "ts": "2026-08-08T13:22:19Z"
+    },
+    {
+        "id": "msg-0008",
+        "channel_id": "general",
+        "author_id": "bob",
+        "body": "Dragging cards feels crisp. In Review is admin-only — nice touch.",
+        "ts": "2026-08-08T13:28:44Z"
+    },
+    {
+        "id": "msg-0009",
+        "channel_id": "engineering",
+        "author_id": "bob",
+        "body": "Poll-loop test flake landed a fix. Green three runs in a row.",
+        "ts": "2026-08-08T08:41:02Z"
+    },
+    {
+        "id": "msg-0010",
+        "channel_id": "engineering",
+        "author_id": "alice",
+        "body": "Great. I'll rebase the D-021 sketch on top.",
+        "ts": "2026-08-08T08:44:37Z"
+    },
+    {
+        "id": "msg-0011",
+        "channel_id": "engineering",
+        "author_id": "carol",
+        "body": "Range-formatter shim is enabled in the vscode extension now.",
+        "ts": "2026-08-08T09:52:14Z"
+    },
+    {
+        "id": "msg-0012",
+        "channel_id": "engineering",
+        "author_id": "alice",
+        "body": "Router bench: 10k patterns, ~0.4ms per match cold, ~0.02ms warm.",
+        "ts": "2026-08-08T10:11:29Z"
+    },
+    {
+        "id": "msg-0013",
+        "channel_id": "engineering",
+        "author_id": "bob",
+        "body": "Parse cache pulling its weight. Nice.",
+        "ts": "2026-08-08T10:13:05Z"
+    },
+    {
+        "id": "msg-0014",
+        "channel_id": "engineering",
+        "author_id": "carol",
+        "body": "SP-initiated SAML SLO deployed to staging. E2E is green.",
+        "ts": "2026-08-08T14:03:58Z"
+    },
+    {
+        "id": "msg-0015",
+        "channel_id": "engineering",
+        "author_id": "alice",
+        "body": "Reactive cross-doc: bidirectional_revocations test still deferred on view_id collision.",
+        "ts": "2026-08-08T14:47:22Z"
+    },
+    {
+        "id": "msg-0016",
+        "channel_id": "engineering",
+        "author_id": "bob",
+        "body": "Chat demo starts today. Should shake out cross-doc under actual keystroke load.",
+        "ts": "2026-08-08T15:02:41Z"
+    },
+    {
+        "id": "msg-0017",
+        "channel_id": "general",
+        "author_id": "alice",
+        "body": "Standup at 16, quick one — mostly demo prep.",
+        "ts": "2026-08-08T15:31:00Z"
+    },
+    {
+        "id": "msg-0018",
+        "channel_id": "engineering",
+        "author_id": "carol",
+        "body": "Bundle-size baseline for the chat demo: aiming closer to kanban than dashboard.",
+        "ts": "2026-08-08T15:44:18Z"
+    }
+]
