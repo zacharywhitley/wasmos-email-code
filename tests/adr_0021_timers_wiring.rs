@@ -168,6 +168,49 @@ async fn instantiate_and_call_monotonic_now_nanos_returns_real_value() {
     );
 }
 
+/// ADR-0021 §Rollout §C.2c — verify a second Layer-1 cap
+/// (`wasmos:host/invocation-context`) also resolves through the
+/// same `RuntimeLinkerBuilder`. Chosen because it is a sync-only
+/// interface (no `bindgen!` async marker) with a well-defined
+/// empty-scope fallback per ADR-0018 §Fallback shape, so the test
+/// needs no async runtime and no `HostState::bind_invocation_scope`
+/// setup — instantiate + call is the whole exercise.
+///
+/// Proves C.2c actually enlarged the surface: on C.2b's timers-only
+/// wiring this instantiation would have failed with an unresolved-
+/// import error identical to `null_linker_builder_leaves_timers_...`.
+#[test]
+fn instantiate_invocation_context_importing_component_after_c2c_wire() {
+    // Import + re-export invocation-context.current — the current()
+    // fn returns a context record; guest-side we just have to
+    // resolve the import for instantiation to succeed. A minimal
+    // component that imports the interface but never actually calls
+    // any of its funcs is enough to prove the linker registered it
+    // (wasmtime resolves import bindings at instantiate time, not
+    // at first call).
+    const IMPORT_ONLY_WAT: &str = r#"
+        (component
+            (import "wasmos:host/invocation-context@0.1.0" (instance $ic))
+        )
+    "#;
+    let builder: Arc<dyn LinkerBuilder<HostState>> = RuntimeLinkerBuilder::shared();
+    let cm: ComponentManager<HostState> =
+        ComponentManager::<HostState>::new_with_linker(
+            CmConfig::default(),
+            Arc::clone(&builder),
+        )
+        .expect("component-manager engine construction infallible in practice");
+    let bytes = wat::parse_str(IMPORT_ONLY_WAT).expect("wat parses");
+    let compiled =
+        Component::from_binary(cm.engine(), &bytes).expect("component compiles");
+    // Sync loader helper — invocation-context is not async-marked
+    // in the runtime's `bindgen!` block, so `instantiate` (not
+    // `instantiate_async`) is the right path.
+    let _live =
+        wasmos_component_manager::instantiate_component(cm.engine(), &compiled, builder.as_ref())
+            .expect("instantiate — C.2c must register wasmos:host/invocation-context");
+}
+
 /// Sanity: the reverse assertion — with a component that imports
 /// `wasmos:host/timers` but the CM wired to a *no-op* linker
 /// (`NullLinkerBuilder<()>` via `ComponentManager::default()`),

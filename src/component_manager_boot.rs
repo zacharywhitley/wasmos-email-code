@@ -12,15 +12,36 @@
 //!
 //! # Registered surface
 //!
-//! Exactly `wasmos:host/timers` today, matching ADR-0021 §Rollout
-//! §C.2b's "smallest Layer-1 surface — no HTTP client, no I/O
-//! tables". C.2c will fold in the rest of
-//! [`crate::add_all_to_linker`] (network, KV, invocation-context,
-//! websocket, HTTP client, etc.) once the CM's async lane is
-//! settled; keeping this list minimal for C.2b confines the smoke
-//! test's surface area and defers the ADR-0025 network provider
-//! wiring (which requires per-boot ctx construction) to its own
-//! slice.
+//! ADR-0021 §Rollout §C.2c — the full Layer-1 set. The builder
+//! now delegates to [`crate::add_all_to_linker`], which registers:
+//!
+//! - Every `host:wasmtime/*` interface (types, trap, config, engine,
+//!   store, module, instance, linker, refs, cache, threads, gc,
+//!   gc-heap) plus `host:bootstrap/bootstrap`, `host:caps/caps`,
+//!   `host:grants/grants` — the wasmtime-in-wasm surface a guest
+//!   that reifies its own runtime would import.
+//! - Every ADR-0004 Layer-1 host primitive — `wasmos:host/timers`
+//!   (retained from C.2b), `wasmos:host/http`,
+//!   `wasmos:host/http-streaming`, `wasmos:host/websocket`,
+//!   `wasmos:host/kv`.
+//! - The Layer-2 continuity surface — `wasmos:continuity/substrate`,
+//!   `wasmos:continuity/kv`.
+//! - `wasip2:host/primitives` + `wasmos:runtime/timers` for
+//!   componentized wasi-p3 adapters.
+//! - ADR-0018 runtime-attested surfaces —
+//!   `wasmos:host/invocation-context`, `wasmos:host/audit-scope`.
+//!
+//! It also registers `wasmos:host/network` on top (ADR-0025 §S1c),
+//! which `add_all_to_linker` does not know about — the network cap
+//! ships as opt-in wiring so pre-ADR-0025 embedders keep working
+//! unchanged, and folding it in here is the ADR-0021 boot-side
+//! answer to "how does the standard wasmos boot bring identity-
+//! addressed transport?"
+//!
+//! Ctx-less caps (`host_kv` / `continuity` / `host_network`) return
+//! documented `internal` errors when the corresponding
+//! [`HostState`] field is `None` — the C.2c wiring makes the linker
+//! surface complete without changing the runtime attach story.
 //!
 //! # Fresh state per instance
 //!
@@ -78,15 +99,17 @@ impl RuntimeLinkerBuilder {
 }
 
 impl LinkerBuilder<HostState> for RuntimeLinkerBuilder {
-    /// Register `wasmos:host/timers` and nothing else. `caps::host_timers`
-    /// hangs the impl off the `HostState` pointer the getter returns —
-    /// the identity getter `|s| s` matches the shape the runtime's own
-    /// `add_all_to_linker` uses for the outer store.
+    /// Register the full Layer-1 set on `linker`. Delegates to
+    /// [`crate::add_all_to_linker`] (the identity getter `|s| s`
+    /// matches the shape the outer store uses), then folds in
+    /// `wasmos:host/network` from ADR-0025 §S1c which
+    /// `add_all_to_linker` does not know about.
     fn add_to_linker(
         &self,
         linker: &mut Linker<HostState>,
     ) -> wasmtime::Result<()> {
-        caps::host_timers(linker, |s| s)?;
+        crate::add_all_to_linker(linker, |s| s)?;
+        caps::host_network(linker, |s| s)?;
         Ok(())
     }
 
