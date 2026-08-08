@@ -33,11 +33,10 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use uuid::Uuid;
-use wasmtime::component::{Component, Instance};
-use wasmtime::Store;
+use wasmtime::component::Component;
 
 /// Hint at which wasm-cm lane a component was loaded on. Recorded
 /// at `load` time so `instantiate` for the same component uses the
@@ -212,15 +211,22 @@ pub struct InstanceRecord<S: Send + 'static = ()> {
     pub last_used_ns: Arc<AtomicU64>,
     /// Principal that requested the instantiation.
     pub principal: String,
-    /// Live wasmtime sub-store owning this instance's state. The
-    /// `Arc<Mutex<...>>` wrapper keeps the record Send+Sync and
-    /// lets Slice-D+ export calls acquire `&mut Store`. Dropping
-    /// the last `Arc` releases the store — that happens when
-    /// [`Registry::remove_instance`] removes the record.
-    pub store: Arc<Mutex<Store<S>>>,
-    /// The instantiated component handle. `Copy` handle into the
-    /// backing `store`; only meaningful while `store` is alive.
-    pub instance: Instance,
+    /// The lane-specific live artifact this instance owns. On the
+    /// native lane this is [`InstantiateResult::Native`] carrying an
+    /// `Arc<Mutex<Store<S>>>` + `Instance` (the shape Slice C
+    /// shipped); on the WasmCM lane it is
+    /// [`InstantiateResult::WasmCm`] carrying an opaque runtime-guest
+    /// instance handle. Dropping the last reference to a Native
+    /// variant releases the store; WasmCm instances live for the
+    /// whole runtime-guest lifetime and have no per-instance drop.
+    ///
+    /// ADR-0010 §Slice D.4.a — the field replaces the previous
+    /// `store` / `instance` pair to carry the lane-tagged variant
+    /// directly.
+    ///
+    /// [`InstantiateResult::Native`]: crate::loader::InstantiateResult::Native
+    /// [`InstantiateResult::WasmCm`]: crate::loader::InstantiateResult::WasmCm
+    pub live: crate::loader::InstantiateResult<S>,
 }
 
 impl<S: Send + 'static> InstanceRecord<S> {
@@ -254,10 +260,11 @@ impl<S: Send + 'static> InstanceRecord<S> {
 impl<S: Send + 'static> std::fmt::Debug for InstanceRecord<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Custom Debug: `Store<S>` is only Debug when S: Debug — a
-        // constraint the generic InstanceRecord cannot rely on, so the
-        // Mutex/Arc wrapping renders with an opaque placeholder. Also
-        // friendlier in test-failure output than the underlying
-        // `Mutex { data: Store { .. } }`.
+        // constraint the generic InstanceRecord cannot rely on, so
+        // the Mutex/Arc wrapping renders with an opaque placeholder.
+        // Also friendlier in test-failure output than the underlying
+        // `Mutex { data: Store { .. } }`. The `live` field's own
+        // Debug impl handles the enum-arm split.
         f.debug_struct("InstanceRecord")
             .field("id", &self.id)
             .field("component_id", &self.component_id)
@@ -265,8 +272,7 @@ impl<S: Send + 'static> std::fmt::Debug for InstanceRecord<S> {
             .field("started_at_ns", &self.started_at_ns)
             .field("last_used_ns", &self.last_used_ns())
             .field("principal", &self.principal)
-            .field("store", &"<Arc<Mutex<Store<S>>>>")
-            .field("instance", &self.instance)
+            .field("live", &self.live)
             .finish()
     }
 }
@@ -385,8 +391,7 @@ impl<S: Send + 'static> Registry<S> {
             started_at_ns,
             last_used_ns: Arc::new(AtomicU64::new(started_at_ns)),
             principal,
-            store: live.store,
-            instance: live.instance,
+            live,
         };
         self.insert_instance(record)
     }
@@ -598,8 +603,7 @@ mod tests {
             started_at_ns: 0,
             last_used_ns: Arc::new(AtomicU64::new(0)),
             principal: "test".into(),
-            store: live.store,
-            instance: live.instance,
+            live,
         }
     }
 
@@ -737,7 +741,13 @@ mod tests {
         r.insert_component(mk_component(cid, "c"));
         let iid = Uuid::now_v7();
         let record = mk_live_instance(iid, cid);
-        let store_witness = record.store.clone();
+        // D.4.a — record.live is the InstantiateResult enum; assert
+        // on the Native variant's store Arc.
+        let (store, _instance) = record
+            .live
+            .as_native()
+            .expect("mk_live_instance produces Native variant");
+        let store_witness = store.clone();
         assert_eq!(Arc::strong_count(&store_witness), 2);
         r.insert_instance(record).expect("insert");
         r.remove_instance(iid).expect("remove");
@@ -922,7 +932,13 @@ mod tests {
         let iid = Uuid::now_v7();
         let record = mk_live_instance(iid, cid);
         record.last_used_ns.store(1, Ordering::Relaxed);
-        let store_witness = record.store.clone();
+        // D.4.a — same as insert-then-remove: dig into the Native
+        // variant to observe the Arc's strong count.
+        let (store, _instance) = record
+            .live
+            .as_native()
+            .expect("mk_live_instance produces Native variant");
+        let store_witness = store.clone();
         assert_eq!(Arc::strong_count(&store_witness), 2);
         r.insert_instance(record).expect("insert");
         let reaped = r.sweep_expired_instances(1_000_000_000_000, 1);

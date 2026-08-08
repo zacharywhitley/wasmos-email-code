@@ -116,9 +116,15 @@ async fn instantiate_and_call_monotonic_now_nanos_returns_real_value() {
     // the store for the duration of the export call (the CM's
     // CALL surface takes the same lock in the future when the
     // invoke procedure lands per ADR-0010 Slice-D).
-    let mut store = live.store.lock().expect("store mutex not poisoned");
-    let run = live
-        .instance
+    // ADR-0010 §Slice D.4.a — InstantiateResult is now an enum;
+    // extract the Native variant's Arc<Mutex<Store>> + Instance
+    // (async instantiate always produces Native on the wasmtime
+    // path).
+    let (store_arc, run_instance) = live
+        .as_native()
+        .expect("instantiate_component_async always returns Native variant");
+    let mut store = store_arc.lock().expect("store mutex not poisoned");
+    let run = run_instance
         .get_func(&mut *store, "run")
         .expect("component must export `run`");
 

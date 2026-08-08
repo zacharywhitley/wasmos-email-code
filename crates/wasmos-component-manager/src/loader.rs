@@ -345,21 +345,96 @@ pub enum LoaderError {
 ///
 /// ADR-0021 C.2b — generic on the store-data type `S` (default
 /// `S = ()`), matching [`crate::registry::InstanceRecord<S>`].
-pub struct InstantiateResult<S: Send + 'static = ()> {
-    /// Live sub-store — owns the instance memory + module state.
-    /// `Arc<Mutex<...>>` for Send+Sync while still allowing
-    /// interior mutation on future export calls.
-    pub store: Arc<Mutex<Store<S>>>,
-    /// Handle into the store. `Copy`, so freely embedded.
-    pub instance: Instance,
+pub enum InstantiateResult<S: Send + 'static = ()> {
+    /// Native wasmtime lane result — the sub-store owns the instance
+    /// memory, and the [`Instance`] handle indexes into it. This is
+    /// what [`instantiate_component`] produces and what every
+    /// [`LaneDispatcher`] impl's Native / Unresolved arm returns
+    /// today.
+    Native {
+        /// Live sub-store — owns the instance memory + module state.
+        /// `Arc<Mutex<...>>` for Send+Sync while still allowing
+        /// interior mutation on future export calls.
+        store: Arc<Mutex<Store<S>>>,
+        /// Handle into the store. `Copy`, so freely embedded.
+        instance: Instance,
+    },
+    /// ADR-0010 §Slice D.4 WasmCM lane result — an opaque `u32`
+    /// handle inside the runtime-guest's memory, plus a lane-specific
+    /// "invoker" the dispatcher supplies for future export-call
+    /// routing. The runtime-guest owns instance lifetime for its
+    /// whole life; there is no per-instance drop on this variant, so
+    /// storing the handle is sufficient. The invoker is
+    /// [`Arc<dyn WasmCmInstance>`] so wasmos-runtime can hand back a
+    /// concrete impl (holding an `Arc<Mutex<RuntimeGuest>>`) without
+    /// the CM crate depending on `wasmcm-cm-host`.
+    ///
+    /// D.4.a lands the shape; the CM's default null dispatcher does
+    /// not produce this variant (WasmCm still errors). D.4.b wires
+    /// the runtime-side dispatcher to return it for real.
+    WasmCm {
+        /// Runtime-guest-owned handle to the live instance.
+        /// Diagnostic + future-invoke use; the CM never inspects it.
+        instance_handle: u32,
+        /// Opaque per-lane instance handle. Concrete impl holds the
+        /// shared runtime-guest reference; the trait keeps the CM
+        /// crate free of a `wasmcm-cm-host` dep.
+        invoker: Arc<dyn WasmCmInstance>,
+    },
+}
+
+/// Opaque per-lane instance handle for the
+/// [`InstantiateResult::WasmCm`] variant. Concrete impls live in
+/// wasmos-runtime (D.4.b); this trait is the CM-side seam so the
+/// CM crate does NOT depend on `wasmcm-cm-host`.
+///
+/// The trait is deliberately minimal — the CM never invokes exports
+/// today. When Slice E / F lands the export-call surface, this
+/// trait grows a `call_export` (or equivalent) method that routes
+/// through the runtime-guest's `call_export` entry point.
+pub trait WasmCmInstance: std::fmt::Debug + Send + Sync + 'static {
+    /// Runtime-guest instance handle. Same value as the outer
+    /// [`InstantiateResult::WasmCm::instance_handle`]; exposed here
+    /// so an `Arc<dyn WasmCmInstance>` alone is self-describing.
+    fn instance_handle(&self) -> u32;
+
+    /// Short human-readable identifier for operator diagnostics
+    /// (audit fields, log lines). Concrete impls typically fold the
+    /// runtime-guest identity + this instance's handle into one
+    /// string.
+    fn debug_id(&self) -> String;
+}
+
+impl<S: Send + 'static> InstantiateResult<S> {
+    /// Native-arm accessor helpers — Slice-C tests use these
+    /// heavily. Returns `Some((store, instance))` on the Native
+    /// variant, `None` on the WasmCm variant.
+    #[must_use]
+    pub fn as_native(&self) -> Option<(&Arc<Mutex<Store<S>>>, &Instance)> {
+        match self {
+            InstantiateResult::Native { store, instance } => Some((store, instance)),
+            InstantiateResult::WasmCm { .. } => None,
+        }
+    }
 }
 
 impl<S: Send + 'static> std::fmt::Debug for InstantiateResult<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InstantiateResult")
-            .field("store", &"<Arc<Mutex<Store<S>>>>")
-            .field("instance", &self.instance)
-            .finish()
+        match self {
+            InstantiateResult::Native { instance, .. } => f
+                .debug_struct("InstantiateResult::Native")
+                .field("store", &"<Arc<Mutex<Store<S>>>>")
+                .field("instance", instance)
+                .finish(),
+            InstantiateResult::WasmCm {
+                instance_handle,
+                invoker,
+            } => f
+                .debug_struct("InstantiateResult::WasmCm")
+                .field("instance_handle", instance_handle)
+                .field("invoker_debug_id", &invoker.debug_id())
+                .finish(),
+        }
     }
 }
 
@@ -491,7 +566,7 @@ pub fn instantiate_component<S: Send + 'static>(
     let instance = linker
         .instantiate(&mut store, compiled)
         .map_err(|e| LoaderError::Instantiate(format!("{e:#}")))?;
-    Ok(InstantiateResult {
+    Ok(InstantiateResult::Native {
         store: Arc::new(Mutex::new(store)),
         instance,
     })
@@ -527,7 +602,7 @@ pub async fn instantiate_component_async<S: Send + 'static>(
         .instantiate_async(&mut store, compiled)
         .await
         .map_err(|e| LoaderError::Instantiate(format!("{e:#}")))?;
-    Ok(InstantiateResult {
+    Ok(InstantiateResult::Native {
         store: Arc::new(Mutex::new(store)),
         instance,
     })
@@ -1010,22 +1085,23 @@ mod tests {
     #[test]
     fn instantiate_component_builds_live_pair() {
         // Slice-C: an empty component instantiates against an empty
-        // linker. Result carries a live Store (single Arc) + Instance.
+        // linker. Result carries a live Store (single Arc) + Instance
+        // on the Native variant (D.4.a enum).
         let engine = test_engine();
         let bytes = tiny_component_bytes();
         let compiled = Component::from_binary(&engine, &bytes).expect("compile");
         let builder = NullLinkerBuilder::<()>::new();
         let live = instantiate_component(&engine, &compiled, &builder)
             .expect("instantiate");
+        let (store, _instance) =
+            live.as_native().expect("Native variant on the wasmtime path");
         assert_eq!(
-            Arc::strong_count(&live.store),
+            Arc::strong_count(store),
             1,
             "InstantiateResult owns the sole Arc"
         );
-        // Instance is Copy — Debug format should contain the type
-        // name, sanity check that we actually got something back.
         let dbg = format!("{live:?}");
-        assert!(dbg.contains("InstantiateResult"), "{dbg}");
+        assert!(dbg.contains("InstantiateResult::Native"), "{dbg}");
     }
 
     #[test]
@@ -1039,7 +1115,9 @@ mod tests {
         let builder = NullLinkerBuilder::<()>::new();
         let live = instantiate_component(&engine, &compiled, &builder)
             .expect("instantiate");
-        let witness = live.store.clone();
+        let (store, _instance) =
+            live.as_native().expect("Native variant on the wasmtime path");
+        let witness = store.clone();
         assert_eq!(Arc::strong_count(&witness), 2);
         drop(live);
         assert_eq!(
