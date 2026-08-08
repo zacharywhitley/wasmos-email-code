@@ -457,6 +457,13 @@ pub fn load<S: Send + 'static>(
     let bytes = resolve_source(&source_envelope)?;
     let compiled = compile_component(engine, &bytes)?;
     let component_id = Uuid::now_v7();
+    // ADR-0010 §Lane selection D.1 — parse the `policy-json`
+    // provenance blob and honour an explicit `{"engine": "wasmcm" |
+    // "native"}` override. Missing key / malformed JSON / any other
+    // shape falls back to Native (permissive default matching the
+    // ADR: "explicit override, then BootResult.cm_selection, then
+    // native"). BootResult.cm_selection integration is a follow-up.
+    let lane = parse_lane_from_provenance(&provenance);
     let record = ComponentRecord {
         id: component_id,
         name,
@@ -466,7 +473,7 @@ pub fn load<S: Send + 'static>(
         size: compiled.size,
         loaded_at_ns: wall_clock_ns(),
         principal,
-        lane: LaneHint::Native,
+        lane,
         compiled: Some(Compiled(compiled.component.clone())),
     };
     registry.insert_component(record.clone());
@@ -474,6 +481,41 @@ pub fn load<S: Send + 'static>(
         component_id,
         record,
     })
+}
+
+/// Parse the `policy-json` provenance blob and extract the caller's
+/// explicit lane override, if any. Recognised shape:
+///
+/// ```json
+/// {"engine": "wasmcm"}
+/// {"engine": "native"}
+/// ```
+///
+/// Anything else — JSON with no `engine` key, non-object root, unknown
+/// engine string, or bytes that do not parse as JSON — resolves to
+/// [`LaneHint::Native`] (the ADR-0010 default). Rejecting on malformed
+/// input would surprise callers who pass provenance blobs that carry
+/// unrelated metadata; the CM records the whole envelope on the
+/// record regardless, so a downstream audit can still tell what the
+/// caller sent.
+///
+/// Non-string `engine` values, or unknown strings, are also treated as
+/// "native" — a future ADR that adds more lanes can add matches here
+/// without changing the fallback shape.
+fn parse_lane_from_provenance(provenance: &str) -> LaneHint {
+    // Empty provenance is common in tests; short-circuit before
+    // parsing.
+    if provenance.trim().is_empty() {
+        return LaneHint::Native;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(provenance) else {
+        return LaneHint::Native;
+    };
+    match value.get("engine").and_then(|v| v.as_str()) {
+        Some("wasmcm") => LaneHint::WasmCm,
+        Some("native") => LaneHint::Native,
+        _ => LaneHint::Native,
+    }
 }
 
 /// Insert a fabricated component record into `registry` and return
@@ -716,6 +758,132 @@ mod tests {
         assert_eq!(out.record.lane, LaneHint::Native);
         assert!(out.record.compiled.is_some());
         assert_eq!(r.component_count(), 1);
+    }
+
+    /// ADR-0010 §Lane selection — `load` reads
+    /// `{"engine": "wasmcm"}` from provenance and tags the record
+    /// [`LaneHint::WasmCm`]. Actual dispatch on the tag is D.2/D.3
+    /// (LaneDispatcher); the D.1 landing is the tag itself.
+    #[test]
+    fn load_honours_provenance_engine_wasmcm() {
+        let engine = test_engine();
+        let bytes = tiny_component_bytes();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let mut r: Registry<()> = Registry::new();
+        let out = load(
+            &mut r,
+            &engine,
+            "demo".into(),
+            b64,
+            r#"{"engine":"wasmcm"}"#.into(),
+            "p".into(),
+        )
+        .expect("load");
+        assert_eq!(out.record.lane, LaneHint::WasmCm);
+    }
+
+    #[test]
+    fn load_honours_provenance_engine_native_explicit() {
+        // Explicit "native" is the same as absent — the default —
+        // but it should not error and should tag Native.
+        let engine = test_engine();
+        let bytes = tiny_component_bytes();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let mut r: Registry<()> = Registry::new();
+        let out = load(
+            &mut r,
+            &engine,
+            "demo".into(),
+            b64,
+            r#"{"engine":"native","other":"metadata"}"#.into(),
+            "p".into(),
+        )
+        .expect("load");
+        assert_eq!(out.record.lane, LaneHint::Native);
+    }
+
+    #[test]
+    fn load_falls_back_to_native_on_malformed_provenance() {
+        let engine = test_engine();
+        let bytes = tiny_component_bytes();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let mut r: Registry<()> = Registry::new();
+        // Bad JSON — permissive fallback per parse_lane_from_provenance
+        // docs. Loader must not surface this as an error since the
+        // provenance field is documented as opaque to the manager.
+        let out = load(
+            &mut r,
+            &engine,
+            "demo".into(),
+            b64.clone(),
+            "not-json-at-all".into(),
+            "p".into(),
+        )
+        .expect("load");
+        assert_eq!(out.record.lane, LaneHint::Native);
+
+        // Valid JSON but non-object root — fallback.
+        let mut r2: Registry<()> = Registry::new();
+        let out2 = load(
+            &mut r2,
+            &engine,
+            "demo".into(),
+            b64.clone(),
+            "[\"array\",\"root\"]".into(),
+            "p".into(),
+        )
+        .expect("load");
+        assert_eq!(out2.record.lane, LaneHint::Native);
+
+        // Valid JSON object, no `engine` key — fallback.
+        let mut r3: Registry<()> = Registry::new();
+        let out3 = load(
+            &mut r3,
+            &engine,
+            "demo".into(),
+            b64.clone(),
+            r#"{"other":"metadata"}"#.into(),
+            "p".into(),
+        )
+        .expect("load");
+        assert_eq!(out3.record.lane, LaneHint::Native);
+
+        // Unknown engine string — fallback (forward-compat for
+        // future lane names).
+        let mut r4: Registry<()> = Registry::new();
+        let out4 = load(
+            &mut r4,
+            &engine,
+            "demo".into(),
+            b64,
+            r#"{"engine":"jvm"}"#.into(),
+            "p".into(),
+        )
+        .expect("load");
+        assert_eq!(out4.record.lane, LaneHint::Native);
+    }
+
+    #[test]
+    fn parse_lane_from_provenance_direct() {
+        // Direct-driver tests for the parser — cheaper than a full
+        // `load()` and catches regressions on the fallback shape
+        // even if `load()`'s call site changes.
+        assert_eq!(parse_lane_from_provenance(""), LaneHint::Native);
+        assert_eq!(parse_lane_from_provenance("   "), LaneHint::Native);
+        assert_eq!(parse_lane_from_provenance("{}"), LaneHint::Native);
+        assert_eq!(
+            parse_lane_from_provenance(r#"{"engine":"native"}"#),
+            LaneHint::Native
+        );
+        assert_eq!(
+            parse_lane_from_provenance(r#"{"engine":"wasmcm"}"#),
+            LaneHint::WasmCm
+        );
+        // Non-string engine value — fallback.
+        assert_eq!(
+            parse_lane_from_provenance(r#"{"engine":42}"#),
+            LaneHint::Native
+        );
     }
 
     #[test]
