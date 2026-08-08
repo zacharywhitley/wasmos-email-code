@@ -2414,11 +2414,30 @@ runtime landed together as one PR:
   Phase-1; the loader throws `UnsupportedIsolationError` for
   `worker` + `portable-wasm` (both remain valid manifest values so
   Phase-2 + Phase-3 don't have to reshape the schema).
-- **Rust-side registry polymorphism deferred.** D-019 §Consequences
+- ~~**Rust-side registry polymorphism deferred.** D-019 §Consequences
   says "the polymorphism is additive" — Phase-1 adds
   `ComponentImplementation` on the JS side only. The Rust runtime's
   component registry stays Wasm-only; polymorphism lands there when
-  Phase-2 (worker isolation) or Phase-3 (portable-wasm) demands it.
+  Phase-2 (worker isolation) or Phase-3 (portable-wasm) demands it.~~
+  **Shipped 2026-08-08 (speculative).** No Rust caller genuinely
+  needed to route across implementation kinds yet, but the abstraction
+  is in place before Phase-4+ consumers arrive. Landing:
+  `crates/wasmos-ui-runtime-core/src/component_impl.rs`
+  (`ComponentImplementation::{Wasm, Host, Remote}` enum + `HostComponent`
+  trait + `RemoteComponent` placeholder trait + `HostValue` +
+  `ComponentError`; all `Send + Sync`, no new dependencies),
+  `crates/wasmos-ui-runtime-core/src/component_cache.rs` (`ComponentCache`
+  now stores `Arc<ComponentImplementation>`; gains `register_host` /
+  `register_remote` / `resolve`; `get_or_compile` stays byte-identical
+  for the Wasm path and surfaces a variant-named error for `Host` /
+  `Remote` entries), `crates/wasmos-ui-runtime/src/runtime.rs` +
+  `crates/wasmos-ui-ssr/src/runtime.rs` (mount / render dispatch on
+  the variant — Wasm path unchanged, Host / Remote arms return a
+  `RuntimeError::internal` naming the trait's identifier until a
+  Phase-4+ dispatcher wires trait invocation through). 20 new unit
+  tests in `wasmos-ui-runtime-core` (55 total in the four ui-runtime
+  crates, up from 34). Existing tests all pass unmodified. Wasm
+  behaviour is byte-identical to the pre-D-019 shape.
 
 Explicitly out of Phase-1 scope: worker isolation (Phase-2),
 `componentize-js` portable fallback (Phase-3), JSPI adapter
@@ -2522,10 +2541,11 @@ example:
   parent's realm. Componentize-js portable-wasm mode still does
   NOT grow capabilities; componentize-js's own capability-import
   story is a Phase-4+ integration.
-- **Rust-side registry polymorphism still deferred.** Same
+- ~~**Rust-side registry polymorphism still deferred.** Same
   discipline as Phase-1 — polymorphism lands on the Rust side when
   a Rust caller genuinely needs to route across implementation
-  kinds (Phase-4+).
+  kinds (Phase-4+).~~ **Shipped 2026-08-08 (speculative)** —
+  see the Phase-1 note above for the full landing summary.
 
 Explicitly out of Phase-2 scope: `componentize-js` portable
 fallback (Phase-3), JSPI adapter (Phase-4+), marketplace surface
@@ -2594,10 +2614,12 @@ of the worked example:
   with componentize-js@0.22.0: `pnpm --filter
   @wasmos/example-js-host-log pack:portable` produces a ~12 MB
   `.wasm` component from the 30-line extension.
-- **Rust-side registry polymorphism still deferred.** Same
+- ~~**Rust-side registry polymorphism still deferred.** Same
   discipline as Phase-1 + Phase-2 — polymorphism lands on the
   Rust side when a Rust caller genuinely needs to route across
-  implementation kinds (Phase-4+).
+  implementation kinds (Phase-4+).~~ **Shipped 2026-08-08
+  (speculative)** — see the Phase-1 note above for the full landing
+  summary.
 
 Explicitly out of Phase-3 scope: running the `.wasm` sidecar under
 Wasmtime / WAMR / Nanos (those hosts speak the component model
