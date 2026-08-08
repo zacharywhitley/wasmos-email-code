@@ -116,6 +116,21 @@ pub struct ComponentManager<S: Send + 'static = ()> {
     /// Slice-C tests rely on); [`ComponentManager::new_with_linker`]
     /// accepts any embedder impl.
     pub(crate) linker_builder: Arc<dyn LinkerBuilder<S>>,
+    /// ADR-0010 §Slice D.2 — the embedder-supplied lane dispatcher
+    /// that `handle_instantiate` routes through so a
+    /// [`crate::registry::LaneHint::WasmCm`]-tagged record can go
+    /// through the wasm-cm runtime-guest path while
+    /// [`crate::registry::LaneHint::Native`] / [`Unresolved`] stay on
+    /// the wasmtime path. Defaults to
+    /// [`crate::NullLaneDispatcher`] (native-only; WasmCm errors
+    /// with a clear "not attached" diagnostic) on the
+    /// [`ComponentManager::new`] / [`Default`] constructors; a
+    /// downstream embedder wires a real dispatcher via
+    /// [`ComponentManager::new_with_lane_dispatcher`] once the D.3
+    /// runtime-side stub lands.
+    ///
+    /// [`Unresolved`]: crate::registry::LaneHint::Unresolved
+    pub(crate) lane_dispatcher: Arc<dyn crate::loader::LaneDispatcher<S>>,
     /// Precomputed procedure definitions. Handed to
     /// `SqlService::register_procedure_provider` via
     /// [`ProcedureProvider::procedures`]; the same list also
@@ -323,6 +338,34 @@ impl<S: Send + 'static> ComponentManager<S> {
         builder: Arc<dyn LinkerBuilder<S>>,
         audit: Arc<dyn AuditSink>,
     ) -> Result<Self, EngineInitError> {
+        Self::new_with_linker_lane_and_audit(
+            config,
+            builder,
+            Arc::new(crate::loader::NullLaneDispatcher::<S>::new()),
+            audit,
+        )
+    }
+
+    /// Sibling of [`Self::new_with_linker_and_audit`] that also
+    /// accepts an embedder-supplied [`crate::LaneDispatcher`]. This is
+    /// the ADR-0010 §Slice D.2 constructor — the runtime bootstrap
+    /// wires a `RuntimeLaneDispatcher<HostState>` here so
+    /// `handle_instantiate` can dispatch WasmCm-tagged records
+    /// through the wasm-cm runtime-guest path. Native + Unresolved
+    /// arms still fall back to [`crate::instantiate_component`]
+    /// (which respects the same [`LinkerBuilder`] passed in
+    /// `builder`), so the LinkerBuilder invariant holds regardless
+    /// of dispatcher choice.
+    ///
+    /// # Errors
+    ///
+    /// Same shape as [`Self::new`].
+    pub fn new_with_linker_lane_and_audit(
+        config: Config,
+        builder: Arc<dyn LinkerBuilder<S>>,
+        lane_dispatcher: Arc<dyn crate::loader::LaneDispatcher<S>>,
+        audit: Arc<dyn AuditSink>,
+    ) -> Result<Self, EngineInitError> {
         let mut wt = wasmtime::Config::new();
         wt.wasm_component_model(true);
         let engine =
@@ -336,8 +379,30 @@ impl<S: Send + 'static> ComponentManager<S> {
             metrics: Arc::new(NullDenialCounter::new()),
             tenant: String::new(),
             linker_builder: builder,
+            lane_dispatcher,
             idle_sweeper: Mutex::new(None),
         })
+    }
+
+    /// Convenience — same as [`Self::new_with_linker`] but also
+    /// accepts a [`LaneDispatcher`]. Default audit sink; embedders
+    /// wanting all three (linker + lane + audit) call
+    /// [`Self::new_with_linker_lane_and_audit`] directly.
+    ///
+    /// # Errors
+    ///
+    /// Same shape as [`Self::new`].
+    pub fn new_with_lane_dispatcher(
+        config: Config,
+        builder: Arc<dyn LinkerBuilder<S>>,
+        lane_dispatcher: Arc<dyn crate::loader::LaneDispatcher<S>>,
+    ) -> Result<Self, EngineInitError> {
+        Self::new_with_linker_lane_and_audit(
+            config,
+            builder,
+            lane_dispatcher,
+            default_null_audit_sink(),
+        )
     }
 
     /// Wire an aggregate denial counter + the runtime-owned tenant

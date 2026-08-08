@@ -414,7 +414,7 @@ fn handle_instantiate<S: Send + 'static>(
     // InvalidArgument if the record exists but has no compiled
     // artifact (Slice-A stub path — only `start` still routes
     // through that today).
-    let compiled: Arc<Component> = {
+    let (compiled, record_lane): (Arc<Component>, crate::registry::LaneHint) = {
         let record = match state.registry.find_component(component_id) {
             Some(r) => r,
             None => {
@@ -427,8 +427,9 @@ fn handle_instantiate<S: Send + 'static>(
                 return Err(ProcedureError::NotFound);
             }
         };
+        let lane = record.lane;
         match record.compiled.as_ref() {
-            Some(c) => c.0.clone(),
+            Some(c) => (c.0.clone(), lane),
             None => {
                 let err = ProcedureError::InvalidArgument(format!(
                     "component {component_id} has no compiled artifact \
@@ -441,26 +442,19 @@ fn handle_instantiate<S: Send + 'static>(
         }
     };
 
-    // Slice-C real instantiation. Runs OUTSIDE the compiled-borrow
-    // scope so we can re-borrow the registry mutably to register
-    // the resulting live handle.
-    // ADR-0021 C.2b — thread the embedder's builder through so the
-    // fresh linker gets the caps the composed guest is expected to
-    // import, and the fresh sub-store owns the state the builder
-    // hands back. `linker_builder` is the field
-    // `ComponentManager::new_with_linker` populated (or the null
-    // builder the default `::new` / `::default` path wired).
-    //
-    // ADR-0021 Slice D invariant — the call above is lane-agnostic:
-    // no branch on `record.lane` gates which linker gets used. When
-    // ADR-0010 Slice D lands real `LaneHint::WasmCm` dispatch it
-    // MUST route back through `loader::instantiate_component` (or
-    // equivalent) with `cm.linker_builder.as_ref()` so `wasmos:host/*`
-    // caps compose identically on both native and WasmCM lanes.
-    // The scaffold test
-    // `wasm_cm_lane_tag_still_routes_through_linker_builder` locks
-    // this invariant in until the real dispatch arrives.
-    let live = match loader::instantiate_component(
+    // ADR-0010 §Slice D.2 — dispatch through the embedder-supplied
+    // `LaneDispatcher`. The dispatcher's Native + Unresolved arms fall
+    // back to `loader::instantiate_component` (unchanged Slice-C
+    // behaviour); the WasmCm arm is where the wasm-cm runtime-guest
+    // path enters when a real dispatcher is wired (D.3 stub, D.4
+    // real). Either way, the ADR-0021 Slice D invariant holds — the
+    // returned `Store<S>` is constructed via
+    // `cm.linker_builder.build_store_state()` and the linker was
+    // populated via `cm.linker_builder.add_to_linker()`. The scaffold
+    // test `wasm_cm_lane_tag_still_routes_through_linker_builder`
+    // locks the invariant across dispatcher implementations.
+    let live = match cm.lane_dispatcher.instantiate(
+        record_lane,
         cm.engine(),
         compiled.as_ref(),
         cm.linker_builder.as_ref(),
@@ -1405,14 +1399,36 @@ mod tests {
             fn build_store_state(&self) {}
         }
 
+        /// Test dispatcher that routes BOTH Native and WasmCm through
+        /// the native path — proving the ADR-0021 §Slice D invariant
+        /// (LinkerBuilder is called regardless of lane tag) under the
+        /// D.2 dispatch layer. A production embedder that wires a
+        /// real wasm-cm-aware dispatcher must also route WasmCm
+        /// through code that consumes `builder` — the invariant is
+        /// what makes both native and WasmCm lanes see the same host
+        /// caps.
+        struct LaneAgnosticNativeDispatcher;
+        impl crate::LaneDispatcher<()> for LaneAgnosticNativeDispatcher {
+            fn instantiate(
+                &self,
+                _lane: crate::registry::LaneHint,
+                engine: &wasmtime::Engine,
+                compiled: &Component,
+                builder: &dyn crate::LinkerBuilder<()>,
+            ) -> Result<crate::InstantiateResult<()>, crate::loader::LoaderError> {
+                crate::instantiate_component(engine, compiled, builder)
+            }
+        }
+
         let counter = Arc::new(AtomicUsize::new(0));
         let builder: Arc<dyn crate::LinkerBuilder<()>> =
             Arc::new(CountingBuilder {
                 counter: Arc::clone(&counter),
             });
-        let cm = ComponentManager::<()>::new_with_linker(
+        let cm = ComponentManager::<()>::new_with_lane_dispatcher(
             crate::provider::Config::default(),
             builder,
+            Arc::new(LaneAgnosticNativeDispatcher),
         )
         .expect("engine construction infallible in practice");
 
@@ -1481,6 +1497,66 @@ mod tests {
              must invoke the LinkerBuilder exactly once (native-lane \
              behaviour), so `wasmos:host/*` caps compose identically \
              on both lanes"
+        );
+    }
+
+    /// ADR-0010 §Slice D.2 — with the default (null) lane dispatcher,
+    /// a WasmCm-tagged record surfaces a clear "not attached" error
+    /// at instantiate rather than silently downgrading to native.
+    /// Complements the scaffold test above: that one asserts a
+    /// real-embedder dispatcher preserves the LinkerBuilder invariant;
+    /// this one asserts an unwired dispatcher fails safe.
+    #[test]
+    fn null_lane_dispatcher_errors_on_wasm_cm_tagged_record() {
+        let cm = ComponentManager::<()>::default();
+        let ProcedureResult::Rows(load_rows) = cm
+            .invoke(
+                "load",
+                &[
+                    Value::String("null-lane-dispatcher-test".into()),
+                    Value::String(tiny_component_b64()),
+                    Value::String("{}".into()),
+                ],
+                &ctx(None),
+            )
+            .expect("load")
+        else {
+            panic!("expected Rows from load");
+        };
+        let Value::String(cid_str) = &load_rows[0] else {
+            panic!("string handle expected");
+        };
+        let component_id = Uuid::parse_str(cid_str).expect("uuid");
+
+        // Re-tag as WasmCm — normally the load path would tag this
+        // via `{"engine":"wasmcm"}` in provenance, but the default
+        // ComponentManager wires NullLaneDispatcher which errors on
+        // the WasmCm arm.
+        {
+            let mut state = cm.state.lock().expect("state lock");
+            let record = state
+                .registry
+                .find_component_mut(component_id)
+                .expect("record just loaded above");
+            record.lane = crate::registry::LaneHint::WasmCm;
+        }
+
+        let err = cm
+            .invoke(
+                "instantiate",
+                &[
+                    Value::String(cid_str.clone()),
+                    Value::String("{}".into()),
+                ],
+                &ctx(None),
+            )
+            .expect_err("null dispatcher must error on WasmCm-tagged record");
+        let ProcedureError::InvalidArgument(msg) = err else {
+            panic!("expected InvalidArgument, got {err:?}");
+        };
+        assert!(
+            msg.contains("wasmcm lane not attached"),
+            "error must name the missing-attachment condition; got: {msg}"
         );
     }
 

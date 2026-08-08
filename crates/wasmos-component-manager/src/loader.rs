@@ -150,6 +150,113 @@ impl<S: Default + Send + 'static> LinkerBuilder<S> for NullLinkerBuilder<S> {
     }
 }
 
+/// ADR-0010 §Slice D seam for per-lane instantiation dispatch.
+///
+/// A [`LaneDispatcher<S>`] chooses the concrete instantiation path
+/// for a component based on the [`crate::registry::LaneHint`] tag the
+/// loader put on the record at load time. The dependency-inversion
+/// shape mirrors [`LinkerBuilder<S>`]: the CM crate holds the trait,
+/// downstream embedders (wasmos-runtime, tests) provide impls that
+/// route WasmCM-lane instantiations through the wasm-cm runtime-guest
+/// while keeping the CM crate itself free of a `wasm-cm` dep.
+///
+/// # Invariant
+///
+/// Whichever lane the dispatcher routes through, the returned
+/// [`InstantiateResult<S>`]'s `Store<S>` MUST have been constructed
+/// via `builder.build_store_state()`, and the linker used to
+/// instantiate MUST have been populated via `builder.add_to_linker()`.
+/// This is the ADR-0021 §Slice D invariant — the LinkerBuilder is
+/// lane-agnostic. The scaffold test
+/// `procedures::tests::wasm_cm_lane_tag_still_routes_through_linker_builder`
+/// enforces it across dispatcher implementations.
+///
+/// # Wiring
+///
+/// D.2 lands the trait + [`NullLaneDispatcher`] as public API. D.3
+/// lands the runtime-side `RuntimeLaneDispatcher<HostState>` stub
+/// (errors on `LaneHint::WasmCm` with "wasm-cm parse/instantiate
+/// wiring not yet landed"). D.4 wires it to `RuntimeGuest::
+/// parse_component` / `instantiate_component` from wasmcm-cm-host.
+pub trait LaneDispatcher<S: Send + 'static>: Send + Sync + 'static {
+    /// Instantiate `compiled` for the given `lane`. Native + Unresolved
+    /// arms fall back to [`instantiate_component`] (the wasmtime path
+    /// D.2 already ships). The WasmCm arm is where lane-specific
+    /// routing lives; impls that do not know about wasm-cm return
+    /// [`LoaderError::Instantiate`] with a clear "not attached"
+    /// message.
+    ///
+    /// # Errors
+    ///
+    /// - [`LoaderError::Instantiate`] wrapping the underlying
+    ///   wasmtime or wasm-cm error message.
+    fn instantiate(
+        &self,
+        lane: crate::registry::LaneHint,
+        engine: &Engine,
+        compiled: &Component,
+        builder: &dyn LinkerBuilder<S>,
+    ) -> Result<InstantiateResult<S>, LoaderError>;
+}
+
+/// Default [`LaneDispatcher`]: native + unresolved lanes go through
+/// [`instantiate_component`]; WasmCm returns
+/// [`LoaderError::Instantiate`] with "wasmcm lane not attached".
+///
+/// This is what [`crate::ComponentManager::new`] /
+/// [`crate::ComponentManager::default`] wire when no embedder-supplied
+/// dispatcher is provided — behaviour matches the pre-D.2 code path
+/// exactly for records the loader has tagged Native / Unresolved. A
+/// component tagged WasmCm (which today requires an explicit
+/// `{"engine":"wasmcm"}` in provenance) fails at instantiate with a
+/// clear diagnostic pointing the operator at the follow-up wiring.
+pub struct NullLaneDispatcher<S>(std::marker::PhantomData<fn() -> S>);
+
+impl<S> NullLaneDispatcher<S> {
+    /// Fresh null dispatcher. No allocation.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(std::marker::PhantomData)
+    }
+}
+
+impl<S> Default for NullLaneDispatcher<S> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// Manual Debug: PhantomData<fn() -> S> is not Debug for arbitrary S,
+// but the struct itself carries no runtime state.
+impl<S> std::fmt::Debug for NullLaneDispatcher<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NullLaneDispatcher").finish()
+    }
+}
+
+impl<S: Send + 'static> LaneDispatcher<S> for NullLaneDispatcher<S> {
+    fn instantiate(
+        &self,
+        lane: crate::registry::LaneHint,
+        engine: &Engine,
+        compiled: &Component,
+        builder: &dyn LinkerBuilder<S>,
+    ) -> Result<InstantiateResult<S>, LoaderError> {
+        match lane {
+            crate::registry::LaneHint::Native | crate::registry::LaneHint::Unresolved => {
+                instantiate_component(engine, compiled, builder)
+            }
+            crate::registry::LaneHint::WasmCm => Err(LoaderError::Instantiate(
+                "wasmcm lane not attached — install a real LaneDispatcher \
+                 via ComponentManager::new_with_lane_dispatcher (D.3 landing) \
+                 or drop the {\"engine\":\"wasmcm\"} override from the load's \
+                 policy-json to route through the native lane"
+                    .into(),
+            )),
+        }
+    }
+}
+
 /// Load-time result: the fabricated component id + the record that
 /// went into the registry. `procedures.rs` returns the id; the
 /// caller-visible record is exposed for tests and future audit logs.
