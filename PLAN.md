@@ -2471,6 +2471,106 @@ DuckDB reference, JS surface) plus this docs update.
 candidate matches this PR exactly. D-018 §"Consequences for what's
 already built" gains the Phase-3 note above the Phase-4 candidate.
 
+**Phase-3 write side shipped 2026-08-08:** the first landing of the
+Phase-3 analytics-dashboard rewrite (see
+[`docs/vela-phase-3-analytics-dashboard.md §Landing sequence`](./docs/vela-phase-3-analytics-dashboard.md#landing-sequence)
+row 1) — dashboards need mutation persistence, so the D-018 dataset
+ABI grows the write side that Phase-2 deferred. Four atomic drops
+match the standard D-018 landing shape:
+
+- **`wasmos:dataset` WIT delta.** New `apply: func(spec: apply-spec)
+  -> result<apply-result, dataset-error>` verb + `variant apply-op
+  { insert | upsert | update | delete }` under a target
+  `apply-spec.table: string`. Body records `insert-spec { rows }`,
+  `upsert-spec { rows, key-columns }`,
+  `update-spec { set: list<column-value>, where: query-spec }`,
+  `delete-spec { where: query-spec }`. `column-value { name, value:
+  parameter-value }` reuses the bind-parameter vocabulary so list /
+  blob / decimal round-trip through updates identically to reads.
+  `apply-result { affected-rows: u64, delta: delta }` carries the
+  DBSP-shaped delta a subscriber against the target table would
+  observe from the mutation — the same wire shape a subscribe
+  delta-update carries. `dataset-error` gains three arms —
+  `write-conflict`, `write-forbidden`, `unknown-table` — surfaced
+  only by `apply` (reads still land in parse / execution-error).
+  `wasmos:dataset@0.1.0` package version unchanged (additive within
+  Phase-3's evolving shape). Design commitments: no transactions
+  (one `apply` = one atomic mutation from the caller's POV; multi-
+  call grouping lands later); no authorization at this layer
+  (D-016 / D-017 policy DSL owns write authz at the route boundary
+  above; `write-forbidden` exists so a policy-aware wrapping
+  provider CAN propagate a denial verbatim). Regen via
+  `just gen-protocol` produces the JS bindings mechanically.
+- **`crates/wasmos-dataset-duckdb` write path + delta fan-out.**
+  `Dataset` trait gains `apply(spec) -> Result<ApplyResult,
+  DatasetError>`. `DuckDbDataset` grows a per-subscription registry
+  + a shared `write_guard: Arc<tokio::sync::Mutex<()>>` so the
+  per-sub poll loop AND the top-level apply fan-out serialize their
+  snapshot / (mutate) / diff / update / send cycle — preserving the
+  D-018 invariant that deltas emitted by writes are indistinguishable
+  from deltas discovered by polling (subscribers see one code path).
+  SQL builders per verb: `INSERT INTO {t} VALUES (?, ...), ...` for
+  insert; the same VALUES clause plus
+  `ON CONFLICT ({key}) DO UPDATE SET col_a = EXCLUDED.col_a, ...`
+  for upsert (degenerates to `DO NOTHING` when every column is a
+  key column); `UPDATE {t} SET col = ? [WHERE ...]` for update
+  (positional binds prepend SET values to WHERE ordinals; named
+  binds emit synthetic `$__set_<i>` placeholders); `DELETE FROM
+  {t} [WHERE ...]` for delete. Empty WHERE = touches every row (per
+  the WIT docstring). All four route through a shared `execute_write`
+  that reuses the existing `rewrite_list_placeholders` machinery so
+  list / blob / decimal binds round-trip identically to reads.
+  Error mapping via `map_write_error`: `Constraint Error` +
+  unique / duplicate / primary key / violates → `WriteConflict`;
+  `Catalog Error … does not exist` → `UnknownTable`; everything
+  else → `ExecutionError`. `table_columns` fetches the target's
+  column names via `information_schema.columns` (empty = missing
+  table). Tests grow from 21 to 45 — new coverage: insert (happy,
+  PK conflict, atomic rollback on partial conflict, shape mismatch,
+  unknown table); upsert (fresh insert, existing-row overwrite,
+  idempotent repeat, shape mismatch, bogus key column);
+  update (positional WHERE, named WHERE, empty WHERE, empty SET);
+  delete (matching, no-match not-an-error, empty WHERE);
+  delta fan-out (single sub, multiple subs, filter-WHERE sub sees
+  only matching deltas, no-match delete fans nothing, closed sub is
+  pruned before fan-out); rich-cell insert round-trip.
+- **`@wasmos/dataset` JS write surface.** `Dataset.apply(spec)` on
+  the low-level interface plus ergonomic wrappers
+  `insert(dataset, table, rows)`,
+  `upsert(dataset, table, rows, keyColumns)`,
+  `update(dataset, table, set, where)`,
+  `deleteRows(dataset, table, where)` — the last renamed because
+  `delete` is an ES-module reserved word importers cannot bind
+  (WIT / Rust verb stays `delete`). `toError` extends to lift the
+  new `write-conflict` / `write-forbidden` / `unknown-table` arms
+  into distinctly-named JS `Error`s so callers `switch` on `.name`
+  without message-matching. Mock provider (`createMockDataset({
+  tableName?: string })`) implements the same four verbs in-memory
+  and fans deltas through the same subscribe channel; existing
+  `mutate.push/pop/replace/reset` helpers are unchanged. Tests grow
+  from 22 to 41 — new coverage: raw `apply(spec)` for the four
+  verbs (happy + error paths), ergonomic wrappers, delta fan-out
+  through `subscribe` + `subscribeWithCallbacks`, `toError` for the
+  new variants.
+- **Docs sweep.** D-018 §Consequences gains a write-side sub-note
+  above the Phase-4 candidate; the dashboard-plan landing sequence
+  row 1 strikes through with the "shipped 2026-08-08" annotation.
+
+**Deferred beyond the write-side landing:**
+
+- Multi-statement transactions (grouping N `apply` calls into one
+  atomic unit).
+- Schema-declared authorization gate at the dataset layer (the
+  route boundary above continues to own it via D-016 / D-017).
+- DBSP-native delta subscription (Phase-3 candidate's DBSP half
+  remains upstream-blocked).
+
+**Cross-links.** D-018 §"Follows-from" write-side sub-candidate —
+the analytics-dashboard rewrite's first enabler landing. D-018
+§"Consequences for what's already built" gains the write-side note
+above the Phase-4 candidate. Dashboard plan's Landing sequence row
+1 struck through.
+
 **Phase-3 visualization IR shipped 2026-08-08; DBSP half deferred.**
 The D-018 §"Follows-from" Phase-3 candidate is a two-halved beast:
 the declarative source / marks / interactions / style shape (idea

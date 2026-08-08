@@ -177,7 +177,7 @@ Ordered by dependency. Each row is one PR-shape landing (may be one commit or a 
 
 | # | Landing | Depends on | Rough size |
 |---|---|---|---|
-| 1 | `wasmos:dataset` write-side (`apply` / `insert` / `upsert` / `delete` verbs; DuckDB reference; JS side) | shipped D-018 Phases 1-3 | large — WIT + duckdb + JS + tests |
+| 1 | ~~`wasmos:dataset` write-side (`apply` / `insert` / `upsert` / `update` / `delete` verbs; DuckDB reference; JS side)~~ **shipped 2026-08-08** — see D-018 §Consequences for the write-side landing details | shipped D-018 Phases 1-3 | large — WIT + duckdb + JS + tests |
 | 2 | `@vela/router` package (URL ↔ view mapping, navigation, guards) — **shipped 2026-08-08** ([`packages/router/README.md`](../packages/router/README.md)) | shipped D-014 + D-015 | medium — new package + tests |
 | 3 | `dashboard { ... }` container in `wasmos-viz-ir` — **shipped 2026-08-08** ([`docs/viz-ir/dashboards.md`](./viz-ir/dashboards.md)) | shipped D-018 viz IR | small — grammar extension + compile |
 | 4 | `@vela/dashboard` runtime package | 1 + 2 + 3 | medium — runtime + tests |
