@@ -248,10 +248,103 @@ class GpuDevice {
     }
   }
 
+  // ---- v0.7 additions --------------------------------------------------
+
+  createComputePipeline(desc) {
+    if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
+    try {
+      const layout = desc.layout.tag === 'auto' ? 'auto' : desc.layout.val._layout
+      const p = this._device.createComputePipeline({
+        layout,
+        compute: {
+          module: desc.compute.module._module,
+          entryPoint: desc.compute.entryPoint,
+        },
+      })
+      return { tag: 'ok', val: new GpuComputePipeline(p) }
+    } catch (e) {
+      return { tag: 'err', val: gpuErrorFromException(e) }
+    }
+  }
+
+  createRenderBundleEncoder(desc) {
+    if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
+    try {
+      const jsDesc = {
+        colorFormats: desc.colorFormats,
+        sampleCount: desc.sampleCount,
+        depthReadOnly: desc.depthReadOnly,
+        stencilReadOnly: desc.stencilReadOnly,
+      }
+      if (desc.depthStencilFormat !== undefined) jsDesc.depthStencilFormat = desc.depthStencilFormat
+      return { tag: 'ok', val: new GpuRenderBundleEncoder(this._device.createRenderBundleEncoder(jsDesc)) }
+    } catch (e) {
+      return { tag: 'err', val: gpuErrorFromException(e) }
+    }
+  }
+
   [Symbol.dispose]() {
     this._device?.destroy?.()
     this._device = null
   }
+}
+
+// ---- v0.7 wrappers -------------------------------------------------------
+
+class GpuComputePipeline {
+  constructor(pipeline) { this._pipeline = pipeline }
+  [Symbol.dispose]() { this._pipeline = null }
+}
+
+class GpuComputePassEncoder {
+  constructor(pass) { this._pass = pass }
+  setPipeline(pipeline) { this._pass.setPipeline(pipeline._pipeline) }
+  setBindGroup(index, group, dynamicOffsets) {
+    this._pass.setBindGroup(index, group._group, dynamicOffsets)
+  }
+  dispatchWorkgroups(x, y, z) { this._pass.dispatchWorkgroups(x, y, z) }
+  dispatchWorkgroupsIndirect(indirectBuffer, indirectOffset) {
+    this._pass.dispatchWorkgroupsIndirect(indirectBuffer._buffer, Number(indirectOffset))
+  }
+  end() { this._pass.end() }
+  [Symbol.dispose]() { this._pass = null }
+}
+
+class GpuRenderBundle {
+  constructor(bundle) { this._bundle = bundle }
+  [Symbol.dispose]() { this._bundle = null }
+}
+
+class GpuRenderBundleEncoder {
+  constructor(encoder) { this._encoder = encoder }
+  setPipeline(pipeline) { this._encoder.setPipeline(pipeline._pipeline) }
+  setBindGroup(index, group, dynamicOffsets) {
+    this._encoder.setBindGroup(index, group._group, dynamicOffsets)
+  }
+  setVertexBuffer(slot, buf, offset, size) {
+    this._encoder.setVertexBuffer(
+      slot,
+      buf._buffer,
+      offset === undefined ? undefined : Number(offset),
+      size === undefined ? undefined : Number(size),
+    )
+  }
+  setIndexBuffer(buf, format, offset, size) {
+    this._encoder.setIndexBuffer(
+      buf._buffer,
+      format,
+      offset === undefined ? undefined : Number(offset),
+      size === undefined ? undefined : Number(size),
+    )
+  }
+  draw(vertexCount, instanceCount, firstVertex, firstInstance) {
+    this._encoder.draw(vertexCount, instanceCount, firstVertex, firstInstance)
+  }
+  drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance) {
+    this._encoder.drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance)
+  }
+  finish() { return new GpuRenderBundle(this._encoder.finish()) }
+  [Symbol.dispose]() { this._encoder = null }
 }
 
 // ---- v0.3 wrappers -------------------------------------------------------
@@ -502,6 +595,12 @@ class GpuCommandEncoder {
     )
   }
 
+  // v0.7: begin a compute pass. Spec's descriptor (label +
+  // timestamp-writes) is elided; wit-bindgen call is nullary.
+  beginComputePass() {
+    return new GpuComputePassEncoder(this._encoder.beginComputePass())
+  }
+
   [Symbol.dispose]() { this._encoder = null }
 }
 
@@ -556,6 +655,10 @@ class GpuRenderPassEncoder {
   }
   drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance) {
     this._pass.drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance)
+  }
+  // v0.7 addition
+  executeBundles(bundles) {
+    this._pass.executeBundles(bundles.map((b) => b._bundle))
   }
   end() { this._pass.end() }
   [Symbol.dispose]() { this._pass = null }
@@ -765,8 +868,8 @@ export function makeWebgpuImpls({ document, navigator }) {
   GpuDevice.prototype._document = document
 
   return {
-    'browser:webgpu/types@0.6.0': {},
-    'browser:webgpu/gpu@0.6.0': {
+    'browser:webgpu/types@0.7.0': {},
+    'browser:webgpu/gpu@0.7.0': {
       // Resource constructors — wit-js-bindgen tables these when the
       // guest imports the resource type. We never new them ourselves.
       Adapter: GpuAdapter,
@@ -787,6 +890,11 @@ export function makeWebgpuImpls({ document, navigator }) {
       BindGroup: GpuBindGroup,
       PipelineLayout: GpuPipelineLayout,
       Sampler: GpuSampler,
+      // v0.7 additions
+      ComputePipeline: GpuComputePipeline,
+      ComputePassEncoder: GpuComputePassEncoder,
+      RenderBundle: GpuRenderBundle,
+      RenderBundleEncoder: GpuRenderBundleEncoder,
 
       // Interface-level functions.
       requestAdapter: async (options) => {

@@ -1,11 +1,13 @@
-package browser:webgpu@0.6.0;
+package browser:webgpu@0.7.0;
 
 /// The minimum WebGPU surface needed to render a WGSL-shaded triangle
 /// to a canvas (v0.1), buffers to stage GPU data (v0.2),
 /// bind groups + explicit pipeline layouts (v0.3),
 /// vertex/index buffers wired into pipelines (v0.4),
-/// textures beyond the swapchain + samplers (v0.5), and
-/// **depth/stencil + blend + cull/front-face pipeline state** (v0.6).
+/// textures beyond the swapchain + samplers (v0.5),
+/// depth/stencil + blend + cull/front-face pipeline state (v0.6), and
+/// **compute pipelines + render bundles** (v0.7). At v0.7, every
+/// major shape in VTK's `Rendering/WebGPU` has a WIT counterpart.
 /// Intentionally *not* a translation of the full spec — grows only as
 /// implementations hit real requirements, matching the growth
 /// discipline of `browser:fetch` and `browser:crypto`.
@@ -104,13 +106,31 @@ package browser:webgpu@0.6.0;
 ///   `render-pipeline-descriptor.multisample: option<multisample-state>`
 ///   for MSAA count wiring.
 ///
-/// Out of scope for v0.6.0 (each is its own follow-up interface or set):
-///   compute pipelines + `set-bind-group` on compute-pass encoders,
-///   render-bundle encoders, timestamp queries, error scopes,
-///   feature/limit negotiation beyond adapter defaults, WGSL
-///   reflection, compressed texture formats. Adding any of these
-///   requires a version bump *unless* the addition is purely additive
-///   to a `variant` or new top-level fn.
+/// What v0.7.0 adds (the "compute + render bundles" layer — purely
+/// additive over v0.6, since every new type + method sits alongside
+/// existing shapes):
+///   `resource compute-pipeline` + `record compute-pipeline-descriptor`;
+///   `resource compute-pass-encoder` with `set-pipeline` /
+///   `set-bind-group` / `dispatch-workgroups(x, y, z)` /
+///   `dispatch-workgroups-indirect` / `end`;
+///   `command-encoder.begin-compute-pass`;
+///   `device.create-compute-pipeline`;
+///   `resource render-bundle`;
+///   `resource render-bundle-encoder` mirroring `render-pass-encoder`
+///   minus depth-stencil attachment and plus `finish() -> render-bundle`;
+///   `record render-bundle-encoder-descriptor` with the color formats /
+///   optional depth-stencil format / sample-count / depth-read-only /
+///   stencil-read-only preconditions;
+///   `device.create-render-bundle-encoder`;
+///   `render-pass-encoder.execute-bundles`.
+///
+/// Out of scope for v0.7.0 (each is its own follow-up interface or set):
+///   compressed texture formats (BC / ETC2 / ASTC — additive to
+///   `texture-format`), timestamp queries, error scopes, feature/limit
+///   negotiation beyond adapter defaults, WGSL reflection, GPU-driven
+///   indirect draws beyond the compute-dispatch case above. Adding any
+///   of these requires a version bump *unless* the addition is purely
+///   additive to a `variant` or new top-level fn.
 ///
 /// Async model: matches `browser:fetch@0.2.0` — every entrypoint that
 /// wraps a JS `Promise` is declared synchronous here; the JS glue in
@@ -369,6 +389,23 @@ interface gpu {
         /// this call), but we return `result<>` for symmetry and so
         /// hosts that add validation can surface it.
         create-sampler: func(desc: sampler-descriptor) -> result<sampler, gpu-error>;
+
+        // -- v0.7 additions: compute + render bundles ------------------
+
+        /// `device.createComputePipeline(desc)`. Same layout semantics
+        /// as `create-render-pipeline` (auto | explicit(pipeline-layout));
+        /// the compute stage is a WGSL entry point.
+        create-compute-pipeline: func(
+            desc: compute-pipeline-descriptor,
+        ) -> result<compute-pipeline, gpu-error>;
+
+        /// `device.createRenderBundleEncoder(desc)`. The descriptor
+        /// pre-declares which formats + sample-count + depth/stencil
+        /// read-only flags the recorded bundle can be replayed against —
+        /// the render pass that calls `execute-bundles` must match.
+        create-render-bundle-encoder: func(
+            desc: render-bundle-encoder-descriptor,
+        ) -> result<render-bundle-encoder, gpu-error>;
     }
 
     // ---- Shader / pipeline --------------------------------------------
@@ -544,6 +581,14 @@ interface gpu {
             dst: texel-copy-buffer-info,
             copy-size: extent3d,
         );
+
+        // -- v0.7 additions: compute passes ----------------------------
+
+        /// `commandEncoder.beginComputePass({})`. The spec's descriptor
+        /// carries only `label` and `timestamp-writes` (both elided
+        /// in v0.7 — WIT can't have empty records; these land as
+        /// optional fields when there's a consumer).
+        begin-compute-pass: func() -> compute-pass-encoder;
     }
 
     // ---- v0.2: Buffers -------------------------------------------------
@@ -790,6 +835,14 @@ interface gpu {
             base-vertex: s32,
             first-instance: u32,
         );
+
+        /// v0.7 addition. `pass.executeBundles(list<GPURenderBundle>)`.
+        /// Replays the given pre-recorded bundles in order as if their
+        /// draw calls had been issued inline. Each bundle's recording-
+        /// time descriptor (color-formats, sample-count, depth/stencil
+        /// format + read-only flags) must match the current pass —
+        /// mismatches raise `validation` at execute time.
+        execute-bundles: func(bundles: list<borrow<render-bundle>>);
 
         /// `pass.end()`. Consumes the pass — after this call the
         /// resource must be dropped.
@@ -1210,6 +1263,103 @@ interface gpu {
         uint16,
         uint32,
     }
+
+    // ---- v0.7: Compute pipelines ----------------------------------------
+
+    /// One programmable stage — used by compute pipelines here.
+    /// vertex-state / fragment-state stay separate so the compute
+    /// shape stays symmetric.
+    record compute-state {
+        module: borrow<shader-module>,
+        entry-point: string,
+    }
+
+    record compute-pipeline-descriptor {
+        compute: compute-state,
+        layout: pipeline-layout-option,
+    }
+
+    resource compute-pipeline {}
+
+    resource compute-pass-encoder {
+        set-pipeline: func(pipeline: borrow<compute-pipeline>);
+        set-bind-group: func(
+            index: u32,
+            group: borrow<bind-group>,
+            dynamic-offsets: list<u32>,
+        );
+
+        /// `pass.dispatchWorkgroups(x, y, z)`. Each of x/y/z must be
+        /// <= the adapter's `maxComputeWorkgroupsPerDimension` limit.
+        dispatch-workgroups: func(x: u32, y: u32, z: u32);
+
+        /// `pass.dispatchWorkgroupsIndirect(buffer, offset)`. Reads
+        /// three u32s from the buffer at `offset` as the (x, y, z)
+        /// counts; buffer must have `buffer-usage::indirect`.
+        dispatch-workgroups-indirect: func(
+            indirect-buffer: borrow<buffer>,
+            indirect-offset: u64,
+        );
+
+        /// `pass.end()`. Consumes the pass — drop after this call.
+        %end: func();
+    }
+
+    // ---- v0.7: Render bundles -------------------------------------------
+
+    /// Pre-declares what render passes can replay this bundle. Every
+    /// field must match the executing pass exactly (spec's
+    /// compatibility rules); `depth-stencil-format: none` = bundle
+    /// records no depth-stencil-attaching draws.
+    record render-bundle-encoder-descriptor {
+        color-formats: list<texture-format>,
+        depth-stencil-format: option<texture-format>,
+        sample-count: u32,
+        depth-read-only: bool,
+        stencil-read-only: bool,
+    }
+
+    /// Records a sequence of draws that can be replayed cheaply via
+    /// `render-pass-encoder.execute-bundles`. Same recording surface
+    /// as a `render-pass-encoder` minus depth-stencil controls (those
+    /// live on the executing pass) plus `finish()`.
+    resource render-bundle-encoder {
+        set-pipeline: func(pipeline: borrow<render-pipeline>);
+        set-bind-group: func(
+            index: u32,
+            group: borrow<bind-group>,
+            dynamic-offsets: list<u32>,
+        );
+        set-vertex-buffer: func(
+            slot: u32,
+            buf: borrow<buffer>,
+            offset: option<u64>,
+            size: option<u64>,
+        );
+        set-index-buffer: func(
+            buf: borrow<buffer>,
+            format: index-format,
+            offset: option<u64>,
+            size: option<u64>,
+        );
+        draw: func(
+            vertex-count: u32,
+            instance-count: u32,
+            first-vertex: u32,
+            first-instance: u32,
+        );
+        draw-indexed: func(
+            index-count: u32,
+            instance-count: u32,
+            first-index: u32,
+            base-vertex: s32,
+            first-instance: u32,
+        );
+        /// `finish()`. Consumes the encoder — drop after this call.
+        finish: func() -> render-bundle;
+    }
+
+    resource render-bundle {}
 }
 
 /// Guest-side default: the guest imports the full `gpu` interface and

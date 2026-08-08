@@ -4,16 +4,17 @@ Reference JavaScript implementer for [`browser:webgpu@0.4.0`](https://github.com
 
 ## Status
 
-**v0.6.0** — matches `browser:webgpu@0.4.0`.
+**v0.7.0** — matches `browser:webgpu@0.4.0`.
 
 - **v0.1 triangle path** (implemented since v0.1.0): `request-adapter`, `request-device`, `create-shader-module`, `create-render-pipeline`, canvas configure + `get-current-texture`, command encoder + render pass, submit.
 - **v0.2 buffers layer**: `device.create-buffer`, `device.queue-write-buffer`, `buffer.map-async` / `get-mapped-range` / `unmap` / `destroy` / `size` / `usage`, a `mapped-range` resource with `read` / `write` for staging, `command-encoder.copy-buffer-to-buffer` / `copy-buffer-to-texture` / `copy-texture-to-buffer` with the `texel-copy-buffer-info` and `texel-copy-texture-info` records.
 - **v0.3 bind groups + layouts**: `device.create-bind-group-layout`, `device.create-bind-group`, `device.create-pipeline-layout`, `render-pass-encoder.set-bind-group`. Full type shapes for all four binding kinds (buffer / sampler / texture / storage-texture); sampler creation still lands in v0.5 (preview-stub resource today).
 - **v0.4 vertex + index buffers** (breaking bump because `vertex-state.buffers` is required): `vertex-buffer-layout` / `vertex-attribute` records; full `vertex-format` enum (~34 arms including `rgb10a2-unorm` — see `vertexFormatToJs` for the WIT→spec name remap on the packed format); `vertex-step-mode`; `index-format`; `render-pass-encoder.set-vertex-buffer` / `set-index-buffer` / `draw-indexed`.
 - **v0.5 textures + samplers** (mildly breaking — `texture.create-view()` now takes `option<texture-view-descriptor>` instead of no args): `device.create-texture(texture-descriptor)` + `device.create-sampler(sampler-descriptor)`; expanded `texture-format` enum (~40 arms); `flags texture-usage`; `enum texture-dimension`; enriched `texture-view-descriptor`; `sampler` resource with `filter-mode` / `mipmap-filter-mode` / `address-mode` / `compare-function` enums.
-- **v0.6 depth/stencil + blend + rasterizer** (new — breaking: `primitive-state` and `color-target-state` each grow required fields; existing v0.5 callers add `strip_index_format: None`, `front_face: Ccw`, `cull_mode: None`, `blend: None`, `write_mask: <all four channels>` respectively): `depth-stencil-state` on `render-pipeline-descriptor`; `depth-stencil-attachment` on `render-pass-descriptor`; `blend-state` + `write-mask` on `color-target-state`; widened `primitive-state`; `multisample-state`; `stencil-face-state`; `blend-component`; `flags color-write-mask`; enums `blend-factor` (~17 arms), `blend-operation`, `stencil-operation`, `cull-mode`, `front-face`.
+- **v0.6 depth/stencil + blend + rasterizer** (breaking — `primitive-state` and `color-target-state` each grow required fields; existing v0.5 callers add `strip_index_format: None`, `front_face: Ccw`, `cull_mode: None`, `blend: None`, `write_mask: <all four channels>` respectively): `depth-stencil-state`; `depth-stencil-attachment`; `blend-state` + `write-mask`; widened `primitive-state`; `multisample-state`; `stencil-face-state`; `blend-component`; `flags color-write-mask`; enums `blend-factor` (~17 arms), `blend-operation`, `stencil-operation`, `cull-mode`, `front-face`.
+- **v0.7 compute + render bundles** (new — additive over v0.6): `device.create-compute-pipeline`; `command-encoder.begin-compute-pass`; `compute-pass-encoder` with `set-pipeline` / `set-bind-group` / `dispatch-workgroups` / `dispatch-workgroups-indirect` / `end`; `device.create-render-bundle-encoder`; `render-bundle-encoder` mirroring the render-pass recording surface minus depth-stencil, plus `finish() -> render-bundle`; `render-pass-encoder.execute-bundles`. **At v0.7 every major shape in VTK's `Rendering/WebGPU` has a WIT counterpart.**
 
-Everything the WIT does not model (compute pipelines, compressed texture formats, render bundles) is likewise absent here and will be added in lockstep with WIT bumps.
+The only remaining spec gap for VTK is compressed texture formats (BC / ETC2 / ASTC — additive to `texture-format`, deferred until a consumer needs them).
 
 ## Use
 
@@ -59,8 +60,9 @@ Strings are the JS error `message` verbatim — host-formatted, not part of the 
 
 Growth beats spec-order — features land when a real workload needs them. The upcoming milestones (mirroring the WIT roadmap):
 
-1. **v0.7** Compute pipelines + render bundles.
-2. **v0.8+** Compressed texture formats (BC / ETC2 / ASTC — purely additive to the `texture-format` enum).
+1. **v0.8+** Compressed texture formats (BC / ETC2 / ASTC — purely additive to the `texture-format` enum). Any consumer that hits a use case for compressed formats gets these; nothing on the roadmap needs them today.
+
+Beyond v0.7 the WIT is feature-complete against VTK's needs. Further work is on the *consumer* side: turning on `RenderingWebGPU` in the wasi-p2 VTK build, and rewriting ~187 Dawn call sites to hit these WIT imports. See `browser-wit/docs/vtk-webgpu-delta.md` for the cost estimate.
 
 See `browser-wit/docs/vtk-webgpu-delta.md` for the full 6-milestone roadmap grounded in VTK's `Rendering/WebGPU` usage.
 
