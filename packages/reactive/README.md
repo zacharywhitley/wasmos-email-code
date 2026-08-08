@@ -63,18 +63,21 @@ derive("#total", ["#qty", "#price"], ({ "#qty": q, "#price": p }) => Number(q) *
 ```
 
 A page that only uses `derive` never pays for `effect` + `compute`.
-Bundle sizes measured 2026-08-06:
+Bundle sizes measured 2026-08-08 (after Phase-2 additions):
 
 | entry | raw (min) | gzip (level 9) |
 | --- | ---: | ---: |
-| whole triad | 4 143 B | **1 689 B** |
-| just derive | 3 335 B | 1 446 B |
-| just effect | 2 807 B | 1 280 B |
-| just compute | 3 092 B | 1 391 B |
+| whole triad | 4 307 B | **1 755 B** |
+| just derive | 3 499 B | 1 512 B |
+| just effect | 2 971 B | 1 343 B |
+| just compute | 3 256 B | 1 451 B |
 
-Budget: ≤25 KB gzipped for the triad (D-014). Actual: 1.7 KB. The
-"cost scales with the feature" constraint still applies at 2 KB —
-this is comfortably below the noise floor of a single vendor asset.
+Budget: ≤25 KB gzipped for the triad (D-014). Actual: 1.8 KB. The
+Phase-2 subpaths (`vela-reactive-element`, `computed-selector`,
+`cross-doc`, `event-input`) are each imported only if used — a page
+consuming only `derive` pays nothing for them. The "cost scales with
+the feature" constraint still applies at 2 KB — this is comfortably
+below the noise floor of a single vendor asset.
 
 ### 3. Full JS API — pull the whole triad.
 
@@ -140,19 +143,129 @@ value level — a `computeFn` that returns the same result as last
 time never notifies downstream. Chainable: a `compute` can depend on
 another `compute`.
 
-## What breaks progressive-reactivity's constraints (and doesn't ship)
+## Phase-2 features (shipped 2026-08-08)
+
+D-014 §Follows-from's four deferred extensions all land as
+sibling subpaths of the triad — each opt-in, tree-shakable, and
+imported only when a page uses it.
+
+### `<vela-reactive>` reactive-region custom element
+
+```html
+<script type="module" src="/vela-reactive.js"></script>
+<script type="module">
+  import "@vela/reactive/vela-reactive-element";
+  window.vela.derivers.multiply = ({ "#qty": q, "#price": p }) =>
+    Number(q) * Number(p);
+</script>
+
+<input id="qty" value="1">
+<input id="price" value="0">
+Total: <vela-reactive dep="#qty,#price" as="multiply"></vela-reactive>
+```
+
+The element behaves as a `derive` whose target is the element's own
+`textContent`. `dep` is a comma-separated selector list; `as` names a
+deriver on `window.vela.derivers` (same registry the `data-derive`
+DSL uses). Omitting `as` uses the "join values with a space" default.
+Attribute mutation rewires without a page reload; disconnection
+disposes the underlying graph node.
+
+Importing the subpath has a side effect (`customElements.define`);
+tree-shakers preserve it via the `sideEffects` entry in
+`package.json`. NOT re-exported from the barrel — a page that doesn't
+use the element doesn't ship it.
+
+### Computed selectors — live-retargeting deps
+
+```js
+import { compute, computeSelector, derive } from "@vela/reactive";
+
+const currentSection = compute(["#picker"],
+  ({ "#picker": p }) => `[data-section="${p}"] .title`);
+
+const liveTitle = computeSelector(currentSection);
+derive("#active", [liveTitle], (values) => Object.values(values)[0]);
+```
+
+Or via the DSL, where `computed(NAME)` looks up
+`window.vela.cells[NAME]`:
+
+```html
+<div data-compute="currentSection from #picker as pickSelector"></div>
+<output id="active" data-derive="#active from computed(currentSection) as passthrough"></output>
+```
+
+`scanDeclarative` processes `data-compute` before `data-derive` /
+`data-effect` in a two-pass scan, so `computed(...)` references
+resolve regardless of DOM order.
+
+Invalid selectors and no-match results warn to console and retain
+the previous value — a transient stale selector during a re-render
+doesn't crash the page.
+
+### Cross-document cell sync
+
+```js
+import { syncAcrossDocuments } from "@vela/reactive";
+
+// Cell registered elsewhere on window.vela.cells.cartTotal.
+const handle = syncAcrossDocuments("cartTotal");
+
+// Later — stop broadcasting and listening.
+handle.dispose();
+```
+
+Two tabs (or same-origin frames, or a page and a service worker)
+that both call `syncAcrossDocuments("cartTotal")` observe each
+other's writes. Transport priority:
+
+1. Caller-provided `options.channel` (used by tests to inject paired
+   mocks — see `packages/reactive/src/cross-doc.test.ts`).
+2. Global `BroadcastChannel` — namespaced as
+   `vela:reactive:sync:<cellKey>`.
+3. `localStorage` `storage` events — namespaced under the same key.
+4. Silent no-op fallback for hosts without either.
+
+Loop guard: every broadcast carries a per-handle `originId`;
+incoming messages whose originId matches are dropped. Applying a
+remote update sets a suppression flag so the local subscribe
+callback does not re-broadcast the value we just accepted. Values
+are round-tripped through JSON — cells carrying functions, DOM
+nodes, or cycles are out of scope.
+
+### Event delegation as reactive input
+
+```js
+import { eventCell, derive } from "@vela/reactive";
+
+const query = eventCell("#search", "input");
+derive("#hits", [query], ({ ...v }) => runSearch(Object.values(v)[0]));
+```
+
+`eventCell(selector, event, extract?)` returns a `Cell<T>` driven by
+delegated events matching a selector. ONE document-level listener
+per event type keys the full set of handles for that type — ten
+`eventCell(_, "click", _)` calls share one native listener. Extractor
+defaults to `.value` for `input` / `change`, the Event itself for
+anything else. The returned cell composes with the graph like any
+other dep.
+
+## What still breaks progressive-reactivity's constraints (and doesn't ship)
 
 - **Auto-tracking.** No property-access proxies. If you didn't name
   a dep, it isn't a dep. D-014 constraint 2: "reactivity describes
   dependencies, not runtime."
-- **Component boundaries.** No `<vela-reactive>` element wrapping a
-  subtree. That's mid-tier (D-014 §"Positioning against the rest of
-  the Vela stack") and lands separately if it lands at all.
 - **Cycles.** A cell that transitively depends on itself throws at
   registration. Failure is synchronous at authoring time, not a
   runtime infinite-loop.
 - **Automatic cleanup.** Every primitive returns a `Disposable`; SPA
   route swaps that tear down a subtree call `.dispose()` themselves.
+- **Multi-user coordination / server-driven reactivity.** Cross-tab
+  sync is same-origin only and does not involve a server. If a
+  document needs live-collaborative editing or server-pushed cell
+  updates, that's the mid-tier (custom elements with local reactive
+  scopes) or full-component tier — not this package.
 
 ## Where this sits in the Vela tier ladder
 
@@ -194,7 +307,7 @@ around.
 ## Verification
 
 ```sh
-pnpm -F @vela/reactive test          # 42 tests, includes bundle-size guardrails
+pnpm -F @vela/reactive test          # 79 tests (42 Phase-1 + 37 Phase-2), includes bundle-size guardrails
 pnpm -F @vela/reactive build
 pnpm -F @vela/reactive typecheck
 ```

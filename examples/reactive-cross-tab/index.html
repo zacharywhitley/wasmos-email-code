@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>@vela/reactive — Cross-tab sync demo</title>
+        <style>
+            :root {
+                color-scheme: light dark;
+                font-family: system-ui, -apple-system, sans-serif;
+            }
+            body {
+                max-width: 44rem;
+                margin: 2rem auto;
+                padding: 0 1rem 4rem;
+                line-height: 1.5;
+            }
+            h1 {
+                margin-bottom: 0.25rem;
+            }
+            .subtitle {
+                color: gray;
+                margin-top: 0;
+            }
+            fieldset {
+                border: 1px solid currentColor;
+                border-radius: 0.375rem;
+                padding: 1rem 1.25rem;
+                margin-bottom: 1.5rem;
+            }
+            legend {
+                font-weight: 700;
+                padding: 0 0.5rem;
+            }
+            label {
+                display: flex;
+                flex-direction: column;
+                gap: 0.375rem;
+                margin-bottom: 0.75rem;
+            }
+            input[type="text"] {
+                font: inherit;
+                padding: 0.5rem 0.625rem;
+                width: 100%;
+                box-sizing: border-box;
+            }
+            output {
+                display: inline-block;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 1.05rem;
+                padding: 0.25rem 0.5rem;
+                border: 1px dashed currentColor;
+                border-radius: 0.25rem;
+                min-width: 8rem;
+            }
+            #history {
+                margin: 0;
+                padding: 0.5rem 0.75rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.85rem;
+                background: rgba(128, 128, 128, 0.08);
+                border-radius: 0.25rem;
+                max-height: 12rem;
+                overflow-y: auto;
+                white-space: pre-wrap;
+            }
+            code {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.9em;
+                background: rgba(128, 128, 128, 0.15);
+                padding: 0.1em 0.35em;
+                border-radius: 0.2em;
+            }
+        </style>
+    </head>
+    <body>
+        <h1>Cross-tab sync</h1>
+        <p class="subtitle">
+            A live demo of <code>syncAcrossDocuments</code> from
+            <code>@vela/reactive</code> — D-014 Phase-2.
+        </p>
+
+        <fieldset>
+            <legend>Shared cell: <code>sharedNote</code></legend>
+            <label>
+                Type here — the value round-trips through a
+                <code>BroadcastChannel</code> to every other tab
+                on this origin.
+                <input id="note" type="text" placeholder="hello, other tab" />
+            </label>
+            <p>
+                Current value:
+                <output id="echo"></output>
+            </p>
+        </fieldset>
+
+        <fieldset>
+            <legend>Sync history</legend>
+            <p style="margin-top: 0">
+                Every value seen by this tab (local or remote),
+                newest first:
+            </p>
+            <pre id="history"></pre>
+        </fieldset>
+
+        <fieldset>
+            <legend>Two-tab manual test</legend>
+            <ol>
+                <li>
+                    Open this URL
+                    (<code>http://localhost:5311/</code>) in a second
+                    browser tab.
+                </li>
+                <li>
+                    Type into the input in EITHER tab.
+                </li>
+                <li>
+                    The other tab's <code>#echo</code> output and
+                    history list update within a few milliseconds
+                    — the local
+                    <code>sharedNote</code> cell in each tab is
+                    kept in sync via a
+                    <code>BroadcastChannel</code> named
+                    <code>vela:reactive:sync:sharedNote</code>.
+                </li>
+                <li>
+                    Close either tab: the other keeps working; the
+                    survivor stops broadcasting into a dead channel
+                    naturally when its own tab closes.
+                </li>
+            </ol>
+        </fieldset>
+
+        <script type="module" src="./src/main.mjs"></script>
+    </body>
+</html>

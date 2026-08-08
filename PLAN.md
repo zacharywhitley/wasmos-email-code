@@ -796,6 +796,78 @@ Design calls resolved during landing:
   reactivity is infrastructure the auth accessors CAN consume, not the
   other way around.
 
+**A. Progressive reactivity — Phase-2 extensions shipped
+(2026-08-08).** The four items D-014 §Follows-from deferred out of
+Phase-1 all land in a single follow-up sweep on `@vela/reactive`. No
+new decision was required — each extension fits inside D-014's
+existing constraints (HTML remains primary, cost scales with the
+feature, reactive boundaries explicit). Bundle guardrail still holds:
+full triad grew 1 689 B → 1 755 B gzipped, comfortably under the
+25 KB D-014 budget.
+
+Features shipped:
+
+- **`<vela-reactive>` reactive-region custom element.** Ships as
+  subpath `@vela/reactive/vela-reactive-element` (side-effectful —
+  importing the module calls `customElements.define`). Attributes
+  `dep="selector[, selector, ...]"` + optional `as="fn-name"`;
+  behavior is a `derive` binding whose target is the element itself.
+  Attribute mutation rewires without a page reload; disconnection
+  disposes the graph node. **9 vitest cases.**
+
+- **Computed selectors.** `computeSelector(source: ReadonlyCell<string>)`
+  returns a `ComputedSelector` dep-wrapper whose current-element
+  target follows a reactive selector string. Under the hood: a
+  memoized cell with `source` as its static dep, plus dynamic add /
+  remove of the currently-matched element's DOM cell so propagation
+  reaches downstream in the same tick. DSL surface:
+  `data-derive="#out from computed(currentSection) as passthrough"`
+  looks up `window.vela.cells.currentSection`. `scanDeclarative` now
+  processes `data-compute` in a first pass so `computed(NAME)` deps
+  in later `data-derive`/`data-effect` attributes resolve regardless
+  of DOM order. Ships as subpath `@vela/reactive/computed-selector`.
+  Invalid selectors + no-match: warn + retain previous value.
+  **9 vitest cases.**
+
+- **Cross-document cell sync.** `syncAcrossDocuments(cellKey, options?)`
+  wires a cell registered on `window.vela.cells` to broadcast local
+  updates to other same-origin documents and receive updates back.
+  Transport priority: caller-provided `options.channel` →
+  `BroadcastChannel` → `localStorage` `storage` events → silent
+  no-op fallback. Loop guard: per-handle `originId` filters our own
+  echoes; a suppression flag around remote apply prevents the local
+  subscribe callback from re-broadcasting the accepted value.
+  Authoring failures throw at setup (missing cell, read-only compute
+  cell). Ships as subpath `@vela/reactive/cross-doc`.
+  **10 vitest cases** using paired BroadcastChannel-like mocks
+  supplied via a test-only `__pairedChannelsForTests()` helper.
+
+- **Event delegation as reactive input.** `eventCell(selector, event,
+  extract?)` returns a cell driven by delegated DOM events matching
+  a selector — one document-level listener per event-type keys the
+  full set of `eventCell` handles for that type. Extractor defaults
+  to `.value` for `input`/`change`, the Event object otherwise.
+  Composes with the graph via a plain `Cell<T>` — downstream
+  `derive`/`effect`/`compute` need no per-dep-type awareness. Ships
+  as subpath `@vela/reactive/event-input`. **9 vitest cases** —
+  default extractor per event type, `closest()` match filtering,
+  reactive-graph integration, delegation sharing, dispose cleanup.
+
+Test totals: 42 (Phase-1) + 37 new (Phase-2) = **79 vitest cases**
+across 10 files, all under happy-dom. Bundle-size guardrail still
+green.
+
+Example: `examples/reactive-cross-tab/` — a two-tab manual test for
+`syncAcrossDocuments` (static HTML + minimal JS + README describing
+the two-tab open flow). `examples/reactive-counter/` unchanged for
+this phase; the four new features have their own examples in the
+`packages/reactive/README.md` "Phase-2 features" section.
+
+Docs updates: `docs/decisions.md#d-014` Follows-from strikes through
+the deferred items with a "shipped 2026-08-08 (Phase-2)" pointer to
+this checkpoint. `packages/reactive/README.md` gains a Phase-2
+features section documenting each helper's API and DSL surface.
+
 **B. Auth Phase-1 — four providers ship together.**
 
 Per D-015. Landing scope:
