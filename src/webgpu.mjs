@@ -212,6 +212,27 @@ class GpuDevice {
     this._device.queue.writeBuffer(buf._buffer, Number(bufferOffset), data)
   }
 
+  queueWriteTexture(destination, data, dataLayoutOffset,
+                    dataLayoutBytesPerRow, dataLayoutRowsPerImage, writeSize) {
+    // WebIDL GPUImageCopyTexture / GPUImageDataLayout / GPUExtent3DStrict —
+    // straight remap from the WIT record shapes.
+    const dest = {
+      texture: destination.texture._texture,
+      mipLevel: destination.mipLevel,
+      origin: { x: destination.origin.x, y: destination.origin.y, z: destination.origin.z },
+      aspect: destination.aspect,
+    }
+    const layout = { offset: Number(dataLayoutOffset) }
+    if (dataLayoutBytesPerRow !== undefined) layout.bytesPerRow = dataLayoutBytesPerRow
+    if (dataLayoutRowsPerImage !== undefined) layout.rowsPerImage = dataLayoutRowsPerImage
+    const size = {
+      width: writeSize.width,
+      height: writeSize.height,
+      depthOrArrayLayers: writeSize.depthOrArrayLayers,
+    }
+    this._device.queue.writeTexture(dest, data, layout, size)
+  }
+
   // ---- v0.3 additions --------------------------------------------------
 
   createBindGroupLayout(desc) {

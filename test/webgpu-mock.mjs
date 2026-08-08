@@ -138,6 +138,12 @@ export function makeMock() {
       writeBuffer(buf, offset, data) {
         record('queueWriteBuffer', offset, data.length)
       },
+      writeTexture(destination, data, layout, size) {
+        record('queueWriteTexture',
+          destination.mipLevel, data.length, layout.offset,
+          layout.bytesPerRow, layout.rowsPerImage,
+          size.width, size.height, size.depthOrArrayLayers)
+      },
     },
     destroy() { record('deviceDestroy') },
   }

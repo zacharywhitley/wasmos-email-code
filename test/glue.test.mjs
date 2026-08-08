@@ -651,6 +651,55 @@ test('v0.9 set-label propagates onto the JS object label field', async () => {
   assert.equal(pass._pass.label, 'the-pass')
 })
 
+test('v0.9 queue-write-texture threads layout options through', async () => {
+  const { mock, gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice(EMPTY_DEV_DESC)).val
+  const tex = dev.createTexture({
+    size: { width: 64, height: 32, depthOrArrayLayers: 1 },
+    mipLevelCount: 1, sampleCount: 1, dimension: 'd2',
+    format: 'rgba8unorm',
+    usage: { copyDst: true, textureBinding: true },
+    viewFormats: [],
+  }).val
+  const payload = new Uint8Array(64 * 32 * 4)
+  dev.queueWriteTexture(
+    { texture: tex, mipLevel: 0, origin: { x: 0, y: 0, z: 0 }, aspect: 'all' },
+    payload,
+    0n,
+    256, // bytesPerRow
+    32,  // rowsPerImage
+    { width: 64, height: 32, depthOrArrayLayers: 1 })
+  const call = mock.log.find((e) => e.op === 'queueWriteTexture')
+  assert.ok(call, 'queueWriteTexture reached the mock')
+  const [mipLevel, payloadLen, offset, bpr, rpi, w, h, d] = call.args
+  assert.equal(mipLevel, 0)
+  assert.equal(payloadLen, 64 * 32 * 4)
+  assert.equal(offset, 0)
+  assert.equal(bpr, 256)
+  assert.equal(rpi, 32)
+  assert.equal(w, 64); assert.equal(h, 32); assert.equal(d, 1)
+})
+
+test('v0.9 queue-write-texture omits optional layout fields when undefined', async () => {
+  const { mock, gpu } = setup()
+  const dev = (await (await gpu.requestAdapter({ forceFallbackAdapter: false })).requestDevice(EMPTY_DEV_DESC)).val
+  const tex = dev.createTexture({
+    size: { width: 4, height: 1, depthOrArrayLayers: 1 },
+    mipLevelCount: 1, sampleCount: 1, dimension: 'd2',
+    format: 'rgba8unorm',
+    usage: { copyDst: true },
+    viewFormats: [],
+  }).val
+  dev.queueWriteTexture(
+    { texture: tex, mipLevel: 0, origin: { x: 0, y: 0, z: 0 }, aspect: 'all' },
+    new Uint8Array(16),
+    0n, undefined, undefined,
+    { width: 4, height: 1, depthOrArrayLayers: 1 })
+  const call = mock.log.find((e) => e.op === 'queueWriteTexture')
+  assert.strictEqual(call.args[3], undefined, 'bytesPerRow omitted')
+  assert.strictEqual(call.args[4], undefined, 'rowsPerImage omitted')
+})
+
 // ---- Error mapping ---------------------------------------------------
 
 test('gpu-error catches thrown GPUValidationError', async () => {
