@@ -39,6 +39,17 @@
 //!   IdP returns to a prior SP-initiated `LogoutRequest`; the two
 //!   halves are disambiguated by the presence of `SAMLResponse` vs
 //!   `SAMLRequest` on the form (POST) or query string (Redirect).
+//!
+//! - `POST /identity/saml/{provider}/slo/init` — installed only when
+//!   `SamlConfig::sp_slo_url` is set. Kicks off SP-initiated SLO:
+//!   reads the current session cookie, revokes the local session
+//!   IMMEDIATELY (the user experiences "logged out" instantly; the
+//!   IdP round-trip is confirmation, not gating), mints a signed
+//!   `LogoutRequest` via `SamlProvider::sp.start_slo`, records the
+//!   outstanding request in the outstanding-SLO store, expires the
+//!   `vela.sid` cookie, and returns a JSON envelope carrying the
+//!   binding + action URL + form fields the browser needs to POST/
+//!   redirect the request to the IdP. Landed 2026-08-08.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -53,15 +64,16 @@ use axum::routing::{get, post};
 use axum::Router;
 
 use saml_rs::{
-    BrowserInput, ClockSkew, FormField, LogoutRequest, PendingAuthnRequest, PendingSnapshot,
-    ReplayCache, ReplayKey, ReplayPolicy, RespondSlo, SamlInstant, SamlValidationContext,
-    SsoResponse,
+    BrowserInput, ClockSkew, FormField, LogoutRequest, LogoutResponse, LogoutSubject, NameId,
+    PendingAuthnRequest, PendingLogoutRequest, PendingSnapshot, ReplayCache, ReplayKey,
+    ReplayPolicy, RespondSlo, SamlInstant, SamlValidationContext, SsoResponse, StartSlo,
 };
 
 use tokio::sync::RwLock;
 
 use crate::error::SamlAdapterError;
 use crate::jwt_bridge::JwtBridge;
+use crate::outstanding_slo::{InMemoryOutstandingSloIndex, OutstandingSloIndex};
 use crate::principal::principal_from_sso_session;
 use crate::provider::SharedSamlProvider;
 use crate::slo_index::{InMemorySamlSessionIndex, SamlSessionIndex, SamlSessionKey};
@@ -75,6 +87,13 @@ pub(crate) const PENDING_COOKIE_NAME: &str = "vela.saml.pending";
 /// TTL applied to pending entries + their cookie. Same value on both
 /// so the browser and the server-side store expire in lockstep.
 const PENDING_TTL: Duration = Duration::from_secs(5 * 60);
+/// TTL applied to an outstanding SP-initiated LogoutRequest — how
+/// long we hold the correlation entry (`InResponseTo` → snapshot)
+/// waiting for the IdP's `LogoutResponse` to come back. A SAML SLO
+/// round-trip should arrive within seconds; 5 minutes matches the
+/// pending-AuthnRequest TTL and gives generous headroom for a slow
+/// IdP without leaking correlation entries forever.
+const OUTSTANDING_SLO_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// The state the SAML routes read. Carries the (per-provider)
 /// [`SharedSamlProvider`] handles keyed by provider name, plus the
@@ -105,6 +124,11 @@ pub struct SamlAppState {
     /// cannot collide inside one store (their key strings share the
     /// `id` shape; segregating the caches removes any ambiguity).
     pub slo_replay: Arc<RwLock<InMemoryReplayCache>>,
+    /// Outstanding SP-initiated LogoutRequests keyed by their
+    /// `InResponseTo` id. The `/slo/init` handler inserts on request;
+    /// the `/slo` finish handler removes on matching response.
+    /// See [`OutstandingSloIndex`].
+    pub outstanding_slo: Arc<dyn OutstandingSloIndex>,
 }
 
 /// Pluggable store for the per-flow pending snapshot. The in-memory
@@ -191,6 +215,7 @@ impl SamlAppState {
             replay: Arc::new(RwLock::new(InMemoryReplayCache::default())),
             slo_index: Arc::new(InMemorySamlSessionIndex::default()),
             slo_replay: Arc::new(RwLock::new(InMemoryReplayCache::default())),
+            outstanding_slo: Arc::new(InMemoryOutstandingSloIndex::default()),
         }
     }
 
@@ -219,6 +244,16 @@ impl SamlAppState {
     #[must_use]
     pub fn with_slo_index(mut self, index: Arc<dyn SamlSessionIndex>) -> Self {
         self.slo_index = index;
+        self
+    }
+
+    /// Swap out the default in-memory outstanding-SLO index —
+    /// chaining-style. Multi-node deployments pass a shared backing
+    /// (Redis / durable KV) so an SP-initiated LogoutRequest issued
+    /// by node A can be finished by node B.
+    #[must_use]
+    pub fn with_outstanding_slo(mut self, index: Arc<dyn OutstandingSloIndex>) -> Self {
+        self.outstanding_slo = index;
         self
     }
 
@@ -257,6 +292,18 @@ where
             .route(
                 "/identity/saml/{provider}/slo",
                 post(slo_post_handler).get(slo_redirect_handler),
+            )
+            // SP-initiated SLO init — kick-off endpoint the JS side
+            // POSTs to when the user clicks "sign out globally". The
+            // handler returns a JSON envelope carrying the binding +
+            // action URL + form fields the browser needs to POST /
+            // redirect the LogoutRequest to the IdP. Only accepts
+            // POST — SP-initiated init is a state-changing action
+            // (immediate local session teardown) so a GET binding
+            // isn't offered.
+            .route(
+                "/identity/saml/{provider}/slo/init",
+                post(slo_init_handler),
             )
             .route("/identity/saml/logout", post(logout_handler))
             .with_state(state),
@@ -524,18 +571,7 @@ async fn slo_post_handler(
     match (has_request, has_response) {
         (true, false) => handle_idp_initiated_logout_post(&state, &prov, &headers, fields).await,
         (false, true) => {
-            // SP-initiated finish path — the IdP is responding to a
-            // LogoutRequest WE issued. Reject with 501 for now: this
-            // half wires when SP-initiated SLO lands (the SP-side
-            // `start_slo` helper on the provider is public — a caller
-            // that wants SP-initiated today drives it directly). See
-            // the crate README's "Two SLO directions" section.
-            (
-                StatusCode::NOT_IMPLEMENTED,
-                "SP-initiated LogoutResponse finish is not yet wired; \
-                 use SamlProvider.sp.finish_slo directly when driving SP-initiated SLO",
-            )
-                .into_response()
+            handle_sp_initiated_logout_finish_post(&state, &prov, fields).await
         }
         (true, true) => {
             // Both fields present is malformed — SAML core specifies
@@ -589,11 +625,7 @@ async fn slo_redirect_handler(
         return handle_idp_initiated_logout_redirect(&state, &prov, &headers, query).await;
     }
     if has_response && !has_request {
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            "SP-initiated LogoutResponse finish is not yet wired via Redirect binding",
-        )
-            .into_response();
+        return handle_sp_initiated_logout_finish_redirect(&state, &prov, query).await;
     }
     SamlAdapterError::SloEndpointAmbiguous.into_response_with(StatusCode::BAD_REQUEST)
 }
@@ -799,6 +831,337 @@ fn expired_session_cookie(state: &SamlAppState) -> HeaderValue {
         },
     );
     HeaderValue::from_str(&cookie).expect("cookie characters are ASCII-safe")
+}
+
+// ---------------------------------------------------------------------
+// POST /identity/saml/{provider}/slo/init  (SP-initiated SLO kick-off)
+// ---------------------------------------------------------------------
+
+/// JSON response envelope for the SP-initiated SLO init endpoint.
+/// Callers (the browser-side `@vela/identity-enterprise-sso` package)
+/// read this and either POST an auto-submit form (`binding = "post"`)
+/// or navigate to `redirect_url` (`binding = "redirect"`).
+///
+/// The `auto_submit_html` field is a convenience: when present the
+/// JS side can `document.write()` it and let the browser take over,
+/// avoiding the need to hand-build the POST form. The raw fields are
+/// also included so a bespoke UI can render its own form.
+#[derive(Debug, serde::Serialize)]
+struct SloInitResponseBody {
+    /// Either `"post"` or `"redirect"`.
+    binding: &'static str,
+    /// The IdP's SLO endpoint URL — POST target (POST binding) or
+    /// browser navigation target with query string (Redirect binding).
+    action_url: String,
+    /// The `LogoutRequest`'s `MessageId` — the `InResponseTo` value
+    /// the IdP will echo on its LogoutResponse. Exposed so the caller
+    /// can log / correlate on its own.
+    request_id: String,
+    /// The form fields (POST binding) — `SAMLRequest`, optionally
+    /// `RelayState`, and `SigAlg` / `Signature` when saml-rs adds them.
+    /// Empty for the Redirect binding (everything is in `action_url`'s
+    /// query string).
+    form_fields: Vec<SloInitFormField>,
+    /// Auto-submit HTML page — present only for the POST binding.
+    /// `None` for Redirect (the caller just navigates to `action_url`).
+    auto_submit_html: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct SloInitFormField {
+    name: String,
+    value: String,
+}
+
+async fn slo_init_handler(
+    State(state): State<SamlAppState>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let Some(prov) = state.provider(&provider).await else {
+        return (StatusCode::NOT_FOUND, "unknown provider").into_response();
+    };
+    if !prov.slo_enabled() {
+        return SamlAdapterError::SloNotEnabled(provider)
+            .into_response_with(StatusCode::NOT_FOUND);
+    }
+
+    // Read + verify the session cookie. SP-initiated SLO requires an
+    // authenticated caller — otherwise there's nothing to log out.
+    let raw = match cookie_value_from_headers(&headers, wasmos_auth::session::SESSION_COOKIE_NAME)
+    {
+        Some(v) => v,
+        None => {
+            return SamlAdapterError::SloInitNoSession
+                .into_response_with(StatusCode::UNAUTHORIZED)
+        }
+    };
+    let sid = match wasmos_auth::session::SessionCookie::verify(&raw, &state.session_layer.key) {
+        Ok(sid) => sid,
+        Err(_) => {
+            return SamlAdapterError::SloInitNoSession
+                .into_response_with(StatusCode::UNAUTHORIZED)
+        }
+    };
+    let session = match state
+        .session_layer
+        .store
+        .get(&sid, wasmos_auth::session::now_ms())
+        .await
+    {
+        Some(s) => s,
+        None => {
+            return SamlAdapterError::SloInitNoSession
+                .into_response_with(StatusCode::UNAUTHORIZED)
+        }
+    };
+
+    // Build the LogoutSubject from the principal on the session. The
+    // principal.id is the SAML NameID value stamped into the assertion
+    // (see `principal::principal_from_sso_session`).
+    let subject = LogoutSubject::from_name_id(NameId::new(session.principal.id.as_ref(), None));
+
+    // Mint the LogoutRequest — POST binding is preferred (the IdP
+    // metadata advertises both, saml-rs picks the matching one).
+    let started = match prov.sp.start_slo(&prov.idp, subject, StartSlo::post()) {
+        Ok(s) => s,
+        Err(e) => {
+            return SamlAdapterError::SloInitRequestBuild(e.to_string())
+                .into_response_with(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    };
+
+    // Extract the fields BEFORE we move `outbound` / `pending`.
+    let post_form = match started.outbound.post_form() {
+        Ok(f) => f,
+        Err(e) => {
+            return SamlAdapterError::SloInitRequestBuild(e.to_string())
+                .into_response_with(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    };
+    let action_url = post_form.action().as_str().to_string();
+    let raw_fields = post_form.fields().to_vec();
+    let form_fields: Vec<SloInitFormField> = raw_fields
+        .iter()
+        .map(|f| SloInitFormField {
+            name: f.name().to_string(),
+            value: f.value().to_string(),
+        })
+        .collect();
+    let auto_submit_html = Some(render_auto_submit_html(&action_url, &raw_fields));
+    let request_id = started.pending.id().as_str().to_string();
+
+    // Record the outstanding LogoutRequest keyed by its message id.
+    // The finish handler pulls it out via `LogoutResponse.InResponseTo`.
+    state
+        .outstanding_slo
+        .insert(
+            request_id.clone(),
+            started.pending.snapshot(),
+            SystemTime::now() + OUTSTANDING_SLO_TTL,
+        )
+        .await;
+
+    // Tear down the local session IMMEDIATELY. The IdP round-trip is
+    // confirmation, not gating — the user experiences "logged out"
+    // instantly. If the IdP is unreachable, the local session is
+    // still gone; the JS side falls back to a local-only teardown
+    // shape and reports a warning.
+    state.session_layer.store.revoke(&sid).await;
+
+    let body = SloInitResponseBody {
+        binding: "post",
+        action_url,
+        request_id,
+        form_fields,
+        auto_submit_html,
+    };
+    let json = match serde_json::to_vec(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            return SamlAdapterError::SloInitRequestBuild(format!("json encode: {e}"))
+                .into_response_with(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    };
+    let mut resp = Response::new(Body::from(json));
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    resp.headers_mut()
+        .append(SET_COOKIE, expired_session_cookie(&state));
+    resp
+}
+
+// ---------------------------------------------------------------------
+// SP-initiated SLO finish — the IdP's response to our LogoutRequest
+// ---------------------------------------------------------------------
+
+async fn handle_sp_initiated_logout_finish_post(
+    state: &SamlAppState,
+    prov: &SharedSamlProvider,
+    fields: Vec<FormField>,
+) -> Response<Body> {
+    // Extract the SAMLResponse value + decode → XML → InResponseTo.
+    let raw_response = fields
+        .iter()
+        .find(|f| f.name() == "SAMLResponse")
+        .map(|f| f.value().to_string());
+    let xml = raw_response.and_then(|v| decode_saml_response_xml_post(&v));
+    let in_response_to = xml.as_deref().and_then(extract_in_response_to);
+    finish_sp_initiated_slo(
+        state,
+        prov,
+        in_response_to,
+        BrowserInput::<LogoutResponse>::post(fields),
+    )
+    .await
+}
+
+async fn handle_sp_initiated_logout_finish_redirect(
+    state: &SamlAppState,
+    prov: &SharedSamlProvider,
+    query: String,
+) -> Response<Body> {
+    // Extract the SAMLResponse query param → base64 → DEFLATE → XML
+    // → InResponseTo. Redirect binding always compresses.
+    let raw_response = query
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .find(|(k, _)| *k == "SAMLResponse")
+        .map(|(_, v)| percent_decode(v));
+    let xml = raw_response.and_then(|v| decode_saml_response_xml_redirect(&v));
+    let in_response_to = xml.as_deref().and_then(extract_in_response_to);
+    finish_sp_initiated_slo(
+        state,
+        prov,
+        in_response_to,
+        BrowserInput::<LogoutResponse>::redirect(query),
+    )
+    .await
+}
+
+/// Shared SP-initiated finish path. Consults the outstanding-SLO
+/// store to find the correlation entry the IdP's `InResponseTo`
+/// names, runs `finish_slo` (which does XML-DSIG verify + status +
+/// `InResponseTo` check), and returns a JSON status envelope.
+///
+/// # Security posture
+///
+/// - **Signature verification is mandatory.** `finish_slo` uses the
+///   provider's `strict()` policy → an unsigned or wrong-cert
+///   LogoutResponse is rejected.
+/// - **InResponseTo correlation is mandatory.** A response whose
+///   `InResponseTo` doesn't match any outstanding entry is rejected
+///   with 401 — either the request expired or the IdP fabricated a
+///   response.
+/// - **Session already torn down.** SP-initiated init revokes the
+///   session immediately; the finish handler doesn't touch sessions.
+///   This handler's job is to close the correlation loop + return a
+///   status envelope.
+async fn finish_sp_initiated_slo(
+    state: &SamlAppState,
+    prov: &SharedSamlProvider,
+    in_response_to: Option<String>,
+    input: BrowserInput<LogoutResponse>,
+) -> Response<Body> {
+    let in_response_to = match in_response_to {
+        Some(id) => id,
+        None => {
+            return SamlAdapterError::SloOutstandingNotFound
+                .into_response_with(StatusCode::UNAUTHORIZED)
+        }
+    };
+    // Look up + remove the outstanding entry.
+    let snapshot = match state.outstanding_slo.take(&in_response_to).await {
+        Some(s) => s,
+        None => {
+            return SamlAdapterError::SloOutstandingNotFound
+                .into_response_with(StatusCode::UNAUTHORIZED)
+        }
+    };
+    let pending = match PendingLogoutRequest::from_snapshot(snapshot) {
+        Ok(p) => p,
+        Err(e) => {
+            return SamlAdapterError::SloResponseRejected(format!("pending rehydrate: {e}"))
+                .into_response_with(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    };
+
+    // Run finish_slo with strict validation.
+    let now = SystemTime::now();
+    let clock_skew_ms = i64::try_from(prov.config.clock_skew.as_millis()).unwrap_or(i64::MAX);
+    let mut replay_guard = state.slo_replay.write().await;
+    let validation = SamlValidationContext::new(
+        now,
+        ReplayPolicy::RequireCache(&mut *replay_guard),
+    )
+    .with_clock_skew(ClockSkew::from_millis(clock_skew_ms, clock_skew_ms))
+    .with_replay_retention(prov.config.clock_skew + Duration::from_secs(300));
+
+    match prov.sp.finish_slo(&prov.idp, &pending, input, validation) {
+        Ok(_completed) => {
+            // Success — the loop is closed. Return a JSON status
+            // envelope + expire the session cookie for good measure
+            // (already expired at init time, but idempotent).
+            let body = br#"{"status":"ok","binding":"sp-initiated"}"#.to_vec();
+            let mut resp = Response::new(Body::from(body));
+            resp.headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            resp.headers_mut()
+                .append(SET_COOKIE, expired_session_cookie(state));
+            resp
+        }
+        Err(e) => SamlAdapterError::SloResponseRejected(e.to_string())
+            .into_response_with(StatusCode::UNAUTHORIZED),
+    }
+}
+
+/// POST-binding decode: base64 → UTF-8 XML.
+fn decode_saml_response_xml_post(raw: &str) -> Option<String> {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    let decoded = STANDARD.decode(raw.as_bytes()).ok()?;
+    std::str::from_utf8(&decoded).ok().map(|s| s.to_string())
+}
+
+/// Redirect-binding decode: base64 → (optionally DEFLATE →) UTF-8
+/// XML. saml-rs's own redirect binding always DEFLATE-compresses, so
+/// the peek here only recovers the InResponseTo when the payload
+/// happens to be uncompressed (rare). When it can't peek, the finish
+/// path surfaces `SloOutstandingNotFound` — the caller is expected
+/// to drive SP-initiated SLO over the POST binding (the shape the
+/// `/slo/init` route advertises). A future landing that adds DEFLATE
+/// support here also unlocks Redirect-binding SP-initiated finish.
+fn decode_saml_response_xml_redirect(raw: &str) -> Option<String> {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    let decoded = STANDARD.decode(raw.as_bytes()).ok()?;
+    let s = std::str::from_utf8(&decoded).ok()?;
+    if s.contains('<') {
+        Some(s.to_string())
+    } else {
+        None
+    }
+}
+
+/// URL-percent-decode helper. Redirect binding values ride the query
+/// string; the browser has already percent-encoded them.
+fn percent_decode(s: &str) -> String {
+    url::form_urlencoded::parse(format!("v={s}").as_bytes())
+        .next()
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default()
+}
+
+/// Extract `InResponseTo="…"` from a LogoutResponse XML string. Best-
+/// effort — a real XML parser would be overkill for this one
+/// attribute (we're extracting a UUID from an XML attribute, not
+/// running a validator).
+fn extract_in_response_to(xml: &str) -> Option<String> {
+    let needle = "InResponseTo=\"";
+    let start = xml.find(needle)? + needle.len();
+    let rest = &xml[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
 }
 
 // ---------------------------------------------------------------------

@@ -1324,3 +1324,366 @@ async fn logout_clears_session_cookie() {
         "logout must expire vela.sid; got {cookies:?}"
     );
 }
+
+// ---------------------------------------------------------------------
+// SP-initiated SLO tests — the D-015 2026-08-08 JS-init landing.
+//
+// Each test drives the SP-initiated flow end-to-end:
+//   1. Seed a live wasmos-auth session (via the same helper the
+//      IdP-initiated tests use) + get a signed session cookie.
+//   2. POST /slo/init with the cookie — assert the JSON envelope +
+//      immediate session teardown + outstanding-SLO entry recorded.
+//   3. Optionally: mint a signed LogoutResponse (via the mock IdP)
+//      whose InResponseTo matches the request id, POST it back to
+//      /slo, assert 200.
+// ---------------------------------------------------------------------
+
+use identity_enterprise_sso::{
+    InMemoryOutstandingSloIndex, OutstandingSloIndex,
+};
+
+/// Mint a session cookie for `subject_email` on `state`, returning the
+/// (sid, cookie header value) pair. Peer of `seed_slo_session` — this
+/// one also returns the browser-visible cookie so the caller can
+/// attach it to a `/slo/init` POST.
+async fn seed_session_with_cookie(
+    state: &SamlAppState,
+    subject_email: &str,
+) -> (wasmos_auth::SessionId, String) {
+    use std::sync::Arc as StdArc;
+    use wasmos_auth::{PrincipalKind, PrincipalRecord};
+    let principal = PrincipalRecord {
+        id: StdArc::from(subject_email),
+        kind: PrincipalKind::HumanUser,
+        issuer: StdArc::from(format!("saml:{IDP_ENTITY_ID}").as_str()),
+        claims: Some(vec![]),
+    };
+    let (sid, cookie_hv) = state
+        .session_layer
+        .mint_session(principal, StdArc::from("assertion-fixture"))
+        .await
+        .unwrap();
+    // The cookie header we got back includes attributes (`Path=...;
+    // HttpOnly; ...`). For the browser round-trip, we just need the
+    // `name=value` prefix.
+    let cookie_str = cookie_hv.to_str().unwrap().to_string();
+    let name_value = cookie_str.split(';').next().unwrap().to_string();
+    (sid, name_value)
+}
+
+async fn build_slo_state_router() -> (SamlAppState, Router, Arc<SamlProvider>) {
+    let provider = build_slo_provider();
+    let (state, router) = build_state(provider.clone()).await;
+    (state, router, provider)
+}
+
+#[tokio::test]
+async fn slo_init_returns_401_without_session_cookie() {
+    let (_state, router, _prov) = build_slo_state_router().await;
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo/init")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let body = to_bytes(resp.into_body(), 1024 * 4).await.unwrap();
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(
+        text.contains("session"),
+        "error body must describe missing session: {text}"
+    );
+}
+
+#[tokio::test]
+async fn slo_init_returns_404_when_provider_did_not_opt_in() {
+    // A provider without with_slo_url can't drive SP-initiated SLO.
+    let (state, router) = build_state(build_provider()).await;
+    let (_sid, cookie) = seed_session_with_cookie(&state, "alice@example.com").await;
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo/init")
+                .header("cookie", cookie)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn slo_init_returns_404_for_unknown_provider() {
+    let (state, router, _prov) = build_slo_state_router().await;
+    let (_sid, cookie) = seed_session_with_cookie(&state, "alice@example.com").await;
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/nope/slo/init")
+                .header("cookie", cookie)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn slo_init_happy_path_returns_envelope_and_tears_down_session() {
+    let (state, router, _prov) = build_slo_state_router().await;
+    let (sid, cookie) = seed_session_with_cookie(&state, "alice@example.com").await;
+
+    // Precondition — session live.
+    assert!(
+        state
+            .session_layer
+            .store
+            .get(&sid, wasmos_auth::session::now_ms())
+            .await
+            .is_some(),
+        "session must be live before /slo/init"
+    );
+
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo/init")
+                .header("cookie", &cookie)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get("content-type").unwrap(),
+        "application/json"
+    );
+    // Set-Cookie must expire the vela.sid cookie.
+    let expired = resp
+        .headers()
+        .get_all("set-cookie")
+        .into_iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|c| c.contains("vela.sid=") && c.contains("Max-Age=0"));
+    assert!(expired, "slo/init must expire vela.sid on the way out");
+
+    let body_bytes = to_bytes(resp.into_body(), 1024 * 32).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(json["binding"], "post");
+    assert!(json["action_url"].as_str().unwrap().starts_with(IDP_SLO_URL));
+    assert!(json["request_id"].as_str().unwrap().starts_with('_'));
+    let fields = json["form_fields"].as_array().unwrap();
+    assert!(
+        fields
+            .iter()
+            .any(|f| f["name"] == "SAMLRequest" && f["value"].is_string()),
+        "form_fields must carry SAMLRequest: {json:?}"
+    );
+    assert!(
+        json["auto_submit_html"]
+            .as_str()
+            .unwrap()
+            .contains(r#"name="SAMLRequest""#),
+        "auto_submit_html must embed SAMLRequest: {json:?}"
+    );
+
+    // Postcondition — session immediately torn down.
+    assert!(
+        state
+            .session_layer
+            .store
+            .get(&sid, wasmos_auth::session::now_ms())
+            .await
+            .is_none(),
+        "SP-initiated SLO init must revoke session immediately"
+    );
+}
+
+#[tokio::test]
+async fn slo_init_records_outstanding_correlation_entry() {
+    // The outstanding-SLO store must contain a fresh entry keyed by
+    // the request_id we just returned.
+    let (state, router, _prov) = build_slo_state_router().await;
+    let (_sid, cookie) = seed_session_with_cookie(&state, "alice@example.com").await;
+
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo/init")
+                .header("cookie", &cookie)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body_bytes = to_bytes(resp.into_body(), 1024 * 32).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    let request_id = json["request_id"].as_str().unwrap().to_string();
+
+    // The outstanding store MUST have the entry — take it and confirm.
+    let taken = state.outstanding_slo.take(&request_id).await;
+    assert!(
+        taken.is_some(),
+        "outstanding_slo must carry an entry keyed by request_id after /slo/init"
+    );
+}
+
+#[tokio::test]
+async fn slo_finish_returns_401_when_no_outstanding_entry_matches() {
+    // A LogoutResponse arriving without a matching outstanding entry
+    // is rejected — either the entry expired or the IdP fabricated it.
+    let (_state, router, _prov) = build_slo_state_router().await;
+
+    // Craft a well-shaped SAMLResponse body whose InResponseTo names
+    // a UUID the outstanding store has never seen.
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    let xml = r#"<samlp:LogoutResponse xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol"
+        InResponseTo="_nonexistent-uuid-1234">
+        <samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>
+    </samlp:LogoutResponse>"#;
+    let payload = STANDARD.encode(xml);
+    let body = format!("SAMLResponse={}", urlencoding_encode(&payload));
+
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let body_bytes = to_bytes(resp.into_body(), 1024 * 4).await.unwrap();
+    let text = std::str::from_utf8(&body_bytes).unwrap();
+    assert!(
+        text.contains("outstanding") || text.contains("SP-initiated"),
+        "error must describe no outstanding SLO match: {text}"
+    );
+}
+
+#[tokio::test]
+async fn slo_finish_returns_401_when_saml_response_missing_in_response_to() {
+    // A SAMLResponse whose XML doesn't carry an InResponseTo attribute
+    // has nothing to correlate against — we treat that as
+    // outstanding-not-found and reject with 401.
+    let (_state, router, _prov) = build_slo_state_router().await;
+
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    let xml = r#"<samlp:LogoutResponse xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol">
+        <samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>
+    </samlp:LogoutResponse>"#;
+    let payload = STANDARD.encode(xml);
+    let body = format!("SAMLResponse={}", urlencoding_encode(&payload));
+
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn slo_finish_rejects_response_signed_by_wrong_key() {
+    // Wire a live outstanding entry, then have a rogue IdP mint a
+    // LogoutResponse that echoes the InResponseTo. finish_slo must
+    // reject on the issuer/signature mismatch.
+    let (state, router, _prov) = build_slo_state_router().await;
+    let (_sid, cookie) = seed_session_with_cookie(&state, "alice@example.com").await;
+
+    // Drive /slo/init to seed the outstanding entry.
+    let init_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo/init")
+                .header("cookie", &cookie)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body_bytes = to_bytes(init_resp.into_body(), 1024 * 32).await.unwrap();
+    let init_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    let request_id = init_json["request_id"].as_str().unwrap().to_string();
+
+    // Craft an unsigned LogoutResponse whose InResponseTo matches — the
+    // outstanding entry is found, but finish_slo's strict policy
+    // rejects the unsigned envelope.
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    let xml = format!(
+        r#"<samlp:LogoutResponse xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol"
+    ID="_bogus-response" IssueInstant="2026-08-08T12:00:00Z" Version="2.0"
+    InResponseTo="{request_id}">
+    <saml:Issuer xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">{IDP_ENTITY_ID}</saml:Issuer>
+    <samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>
+</samlp:LogoutResponse>"#,
+    );
+    let payload = STANDARD.encode(xml);
+    let body = format!("SAMLResponse={}", urlencoding_encode(&payload));
+
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    // Unsigned / wrong-cert LogoutResponse is rejected — signature
+    // enforcement is mandatory (per the security posture docs).
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn outstanding_slo_ttl_expires_stale_entries() {
+    // The outstanding_slo store defaults to a 5-minute TTL. An entry
+    // whose `expires_at` is in the past MUST NOT be returned by
+    // `take`. This test skips the router (the TTL is enforced by the
+    // store itself, not the handler).
+    use std::time::{Duration, SystemTime};
+    let idx = InMemoryOutstandingSloIndex::default();
+    let snapshot = saml_rs::PendingSnapshot::<saml_rs::LogoutRequest>::logout_request(
+        "_stale-req",
+        saml_rs::RelayStateParam::absent(),
+        IDP_ENTITY_ID,
+        saml_rs::LogoutBinding::Post,
+    );
+    idx.insert(
+        "_stale-req".into(),
+        snapshot,
+        SystemTime::now() - Duration::from_secs(1),
+    )
+    .await;
+    assert!(
+        idx.take("_stale-req").await.is_none(),
+        "stale entry must not be returned — TTL enforcement is what times out an IdP that never responds"
+    );
+}

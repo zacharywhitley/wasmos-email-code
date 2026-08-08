@@ -85,6 +85,31 @@ pub enum SamlAdapterError {
     /// we can't decide which SLO half to run.
     #[error("SLO POST body carried neither SAMLRequest nor SAMLResponse")]
     SloEndpointAmbiguous,
+
+    /// SP-initiated SLO init hit `/slo/init` but the caller doesn't
+    /// have a live session cookie — nothing to log out.
+    #[error("SP-initiated SLO requires an authenticated session")]
+    SloInitNoSession,
+
+    /// `SamlProvider::sp.start_slo` failed — signature, binding, or
+    /// endpoint mismatch. Surfaces as `AuthError::Internal` at the
+    /// boundary.
+    #[error("failed to mint SP-initiated LogoutRequest: {0}")]
+    SloInitRequestBuild(String),
+
+    /// The SP-initiated finish path received a `LogoutResponse` whose
+    /// `InResponseTo` doesn't match any outstanding SP-initiated
+    /// LogoutRequest. Either the request expired (past the outstanding
+    /// TTL — default 5 minutes) or the IdP fabricated a response.
+    /// Either way, the response is rejected.
+    #[error("no outstanding SP-initiated SLO request matches the LogoutResponse")]
+    SloOutstandingNotFound,
+
+    /// `SamlProvider::sp.finish_slo` rejected the LogoutResponse —
+    /// signature, status, or InResponseTo correlation failure. The
+    /// diagnostic string is the mapped `SamlError` message.
+    #[error("SAML LogoutResponse rejected: {0}")]
+    SloResponseRejected(String),
 }
 
 impl From<SamlAdapterError> for AuthError {
@@ -113,6 +138,16 @@ impl From<SamlAdapterError> for AuthError {
             SamlAdapterError::SloEndpointAmbiguous => AuthError::InvalidCredentials(
                 "SLO POST body carried neither SAMLRequest nor SAMLResponse".into(),
             ),
+            SamlAdapterError::SloInitNoSession => AuthError::InvalidCredentials(
+                "SP-initiated SLO requires an authenticated session".into(),
+            ),
+            SamlAdapterError::SloInitRequestBuild(m) => {
+                AuthError::Internal(format!("SLO init request build: {m}"))
+            }
+            SamlAdapterError::SloOutstandingNotFound => AuthError::InvalidCredentials(
+                "no outstanding SP-initiated SLO request matches the LogoutResponse".into(),
+            ),
+            SamlAdapterError::SloResponseRejected(m) => AuthError::InvalidCredentials(m),
         }
     }
 }
