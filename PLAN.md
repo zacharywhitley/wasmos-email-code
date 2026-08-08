@@ -1015,6 +1015,131 @@ adapter clarifier (React `useSyncExternalStore`, Vue `ref`, etc.
 still belong downstream) stays live in both places — only the
 framework-neutral wrapper shipped in this landing.
 
+**A. Progressive reactivity — Phase-4: Router — `@vela/router`
+shipped (2026-08-08).** The second enabler landing for the Phase-3
+analytics-dashboard rewrite ([`docs/vela-phase-3-analytics-dashboard.md`](./docs/vela-phase-3-analytics-dashboard.md)
+§Landing sequence row 2). Composes on top of the reactive-cell
+substrate — the Router exposes the current route as a
+`ReadonlyCell<RouteMatch | null>` so a `derive` / `effect` /
+`compute` names it as an explicit dependency the same way it
+names a `principalCell` or `roleCell`. No new D-014 clause
+required; the router is a consumer of the existing surface.
+
+Pieces:
+
+- `packages/router/` — `@vela/router` TypeScript package. Private,
+  zero runtime deps, `sideEffects: false`. Peer dep on
+  `@vela/reactive`; OPTIONAL peer dep on `@vela/auth-reactive` for
+  the guards subpath. Barrel + five subpath exports (`/parse`,
+  `/router`, `/browser-history`, `/memory-history`, `/guards`) so
+  a page importing only `Router` doesn't pull the whole surface.
+
+- **Pattern grammar.** Pure string, no regex-of-regex. Supported
+  segment forms: `:name` (param — one segment), `*name` (catch-all
+  — zero-or-more segments, last position only), `\:foo` (escape
+  for literal `:foo` static segment). Structural errors
+  (missing leading slash, duplicate param names, catch-all not last,
+  malformed names, empty segments) throw at parse time so the
+  failure mode is synchronous at authoring time. `matchPath`
+  URI-decodes captures and normalizes trailing slashes so `/foo`
+  and `/foo/` behave identically. `buildUrl` is the inverse of
+  `matchPath` and round-trips a `(pattern, params)` pair through
+  to a URL.
+
+- **History drivers.** Two shipped implementations of the same
+  `History` interface: `createMemoryHistory({initial})` for SSR +
+  tests + Node scripts, `installBrowserHistory({window?})` for
+  browser pages (returns `{history, unbind}`; opt-in so a
+  server-render bundle never touches `window`). Callers who need
+  something else (iframe, chrome-extension messaging, native shell)
+  implement the same shape directly.
+
+- **`Router` class.** `register(def)` (rejects duplicates),
+  `match(url)` (side-effect-free pattern lookup),
+  `navigate(url, {replace?})` (guard → resolve → commit pipeline,
+  with a monotonic epoch counter so a slow resolve on URL A cannot
+  clobber the cell after B has committed), `back()` / `forward()`,
+  `currentRoute()` (ref-counted handle over one shared cell — same
+  design pattern as `principalCell`, so N readers pay for one
+  history listener), `subscribe(handler)` (RouterEvent stream:
+  navigation-started / navigation-completed / guard-denied /
+  guard-redirected / resolve-failed / no-match). Squelches its own
+  push/replace echoes with a `squelchUrl` field so the history
+  listener does not re-enter the pipeline; browser-driven
+  back/forward still reaches the pipeline because `popstate` fires
+  asynchronously (by which point the squelch is cleared).
+
+- **Guards subpath.** `@vela/router/guards` ships
+  `requireAuthenticated(runtime, redirectTo?)` and
+  `requireRole(runtime, role, redirectTo?)` over the `AuthRuntime`
+  contract `@vela/auth-reactive` exposes. Redirect URLs carry the
+  original URL as `?next=<encoded>` so a login screen can bounce
+  the user back after a successful sign-in. The subpath is
+  OPT-IN: the package barrel deliberately does NOT re-export
+  guards, and `@vela/auth-reactive` is an OPTIONAL peer dep —
+  installing `@vela/router` alone doesn't require it, and a
+  routing-only page never pulls it into the bundle graph.
+
+- **SSR-safety.** The Router core has no `window` / `document`
+  reads. On the server, the caller injects
+  `createMemoryHistory({initial: requestUrl})` and drives the
+  first navigation with `router.navigate(url, {replace: true})`.
+  In the browser, `installBrowserHistory()` binds
+  `window.history` + `popstate`. Identical Router code path both
+  sides — deterministic on the input URL so server-render and
+  client-hydrate produce the same match.
+
+- **Framework-neutral by design.** No React / Vue / Svelte /
+  Angular imports. Framework adapters wrap the router primitives
+  (React `useSyncExternalStore` over `currentRoute()`, Vue `ref`,
+  Svelte readable store, Angular signal) — two-line adapters,
+  kept downstream so a page consuming this package doesn't pay
+  for a framework it doesn't use.
+
+- **Zero coupling to `@wasmos/sdk`.** Tier-1 primitive per D-014's
+  constraint pattern — the router loads on a page that has no
+  capsule.
+
+- **Test coverage.** 92 vitest cases across five files:
+  `parse.test.ts` (35 — pattern grammar happy paths + every
+  structural error, catch-all zero-match, URI-decoded captures,
+  trailing-slash normalization, buildUrl round-trip, encodeQuery
+  determinism), `memory-history.test.ts` (9 — push, replace,
+  back/forward + endpoint no-ops, forward-stack truncation on
+  push-after-back, unsubscribe), `browser-history.test.ts` (6 —
+  window.history integration via happy-dom, popstate dispatch,
+  unbind cleanup, SSR-safety guard when no `window` exists),
+  `router.test.ts` (32 — register + duplicate-pattern rejection,
+  match ordering, push/replace behavior, resolve await + error
+  propagation via `resolve-failed`, `no-match` emission, guard
+  allow/deny/redirect + boolean shorthands + throws-as-deny +
+  infinite-redirect cap, `derive` over `currentRoute` writes into
+  the DOM on navigation, shared history listener across N handles
+  + ref-counted disposal + idempotent dispose, `.node` graph
+  handle passthrough, history-driven back/forward commit),
+  `guards.test.ts` (10 — `requireAuthenticated` allow / redirect
+  paths with default and custom `redirectTo`; `?next=` merging
+  into an existing query string; `requireRole` allow / deny /
+  redirect; no-claims-list deny; end-to-end Router integration
+  for both).
+
+- **Example.** `examples/vela-router-demo/` — a static HTML page
+  with three routes (`/`, `/repo/:owner/:name`, `/admin`) and one
+  guarded route (`/admin` requires `admin` role via
+  `requireRole`). A fake in-page auth runtime backs the guard (no
+  real IdP); login-as-viewer leaves `/admin` denied,
+  login-as-admin unlocks it. An in-page event log surface makes
+  each `RouterEvent` visible for demonstration. Bundle: 13.97 KB
+  raw / 5.05 KB gzipped for the app bundle (vite production
+  build).
+
+Docs updates: `docs/vela-phase-3-analytics-dashboard.md` gets a
+"shipped 2026-08-08" annotation on the Landing sequence table row 2
++ a pointer to this checkpoint from the "Missing infrastructure"
+narrative bullet. No new decision was required — the router is a
+consumer of D-014's cell surface + D-015's auth surface, both
+already shipped.
+
 **B. Auth Phase-1 — four providers ship together.**
 
 Per D-015. Landing scope:
