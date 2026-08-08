@@ -242,6 +242,18 @@ const SPECS: Record<string, WebServerEntry[]> = {
     // packages/{dataset,router,reactive,auth-reactive,auth,identity-local}
     // being built.
     "vela-kanban": [server("vela-kanban", 5314)],
+    // Phase-3 chat end-to-end demo (third Phase-3 rewrite per
+    // docs/vela-phase-3-chat.md). Vite-only — no backend, no wasm
+    // blob. The frontend on 5315 mounts a small chat surface with a
+    // mock @wasmos/dataset provider that persists message inserts +
+    // presence + typing upserts through the shipped write-side apply
+    // verbs; a BroadcastChannel on `wasmos-chat-sync` fans deltas
+    // across tabs; the compose textarea's `input` events feed
+    // @vela/reactive/event-input's eventCell for the typing
+    // indicator. Depends on
+    // packages/{dataset,router,reactive,auth-reactive,auth,identity-local}
+    // being built.
+    "vela-chat": [server("vela-chat", 5315)],
     // NB. Port 5200 (host-component-jspi-probe) sits above the
     // 5178–5199 contiguous block above; `global-setup.ts` extends
     // its port-sweep range to include 5200.

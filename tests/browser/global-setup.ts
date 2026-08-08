@@ -60,7 +60,9 @@ const PORT_RANGE_END = 5200;
 //                  playwright.config.ts's SPECS; not covered here
 //                  since no spec targets it yet — its dev server
 //                  is only started on demand).
-const NON_STANDARD_PORTS = [5301, 5302, 5303, 5304, 5310, 5312, 5314];
+//   • 5315       — vela-chat (Phase-3 chat end-to-end demo). Pure
+//                  static Vite, no backend.
+const NON_STANDARD_PORTS = [5301, 5302, 5303, 5304, 5310, 5312, 5314, 5315];
 
 function pidsOnPort(port: number): number[] {
     try {

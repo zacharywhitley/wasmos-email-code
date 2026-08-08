@@ -469,7 +469,10 @@ function newestTsInChannel(channelId) {
 // channels, ~20 messages — incremental DOM diffing isn't worth the
 // machinery here).
 // ---------------------------------------------------------------------------
-let pendingScrollToBottom = false;
+// `var` on pendingScrollToBottom — load-bearing, same TDZ rationale
+// as renderQueued above. The subscribe callbacks call scheduleRender
+// during module init, before the file's textual bottom is reached.
+var pendingScrollToBottom = false;
 function scheduleRender({ scrollToBottom = false } = {}) {
     if (scrollToBottom) pendingScrollToBottom = true;
     if (renderQueued) return;
