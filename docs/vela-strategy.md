@@ -307,7 +307,7 @@ Chat stays as small on the outside as kanban does; the internal reactive density
 Probably the strongest final demonstration, but blocked by rich-text editor + real-time collaborative editing infrastructure that has not shipped. Deferred until:
 
 - A rich-text / block-based editor component lands (probably CRDT-backed for the collaborative half).
-- A blob-store WIT interface lands (attachments, embedded images).
+- ~~A blob-store WIT interface lands (attachments, embedded images).~~ **Shipped 2026-08-08** — see [`wit/deps/wasmos-blob-store/blob-store.wit`](../wit/deps/wasmos-blob-store/blob-store.wit) + `crates/wasmos-blob-store/` in-memory reference + `@wasmos/blob-store` JS package. This Phase-3 rewrite still needs the rich-text editor to unblock.
 
 Once those land, the composition is:
 
@@ -329,7 +329,7 @@ Read-only viewer is achievable with current infrastructure; the full experience 
 
 - Diff-rendering component (adaptable from OSS libraries; not blocking).
 - Syntax-highlighting component (adaptable).
-- Blob / attachment upload for PR comments.
+- ~~Blob / attachment upload for PR comments.~~ **Blob-store WIT + in-memory reference shipped 2026-08-08** — see [`wit/deps/wasmos-blob-store/blob-store.wit`](../wit/deps/wasmos-blob-store/blob-store.wit). A production PR-attachment path would layer a filesystem-backed or S3-shaped provider (follow-up crates) with a D-016 / D-017 policy-wrapping provider gating writes; the six-verb WIT + JS + Rust references are the seams that unblock.
 
 The composition once shipped:
 
@@ -346,7 +346,7 @@ directly composes repository metadata, file tree, issues, commits, permissions �
 Blocked by:
 
 - Rich-text editor (shared with Notion).
-- Blob / file upload interface.
+- ~~Blob / file upload interface.~~ **Blob-store WIT + in-memory reference shipped 2026-08-08** — see [`wit/deps/wasmos-blob-store/blob-store.wit`](../wit/deps/wasmos-blob-store/blob-store.wit). Media + file uploads for a CMS would consume the six-verb interface (put / put-strict / get / head / delete / list) behind a filesystem or S3-shaped provider; a preview-mode workflow layers a `preview/` key-prefix convention on top.
 - Preview / publish workflow modeling.
 
 Naturally the last Phase-3 landing, since it needs everything Notion needs plus a publishing state machine.

@@ -3465,3 +3465,128 @@ application already runs; third-party extensions default to worker
 isolation, where the boundary is enforced.
 
 [D-019]: ./docs/decisions.md#d-019
+
+### 14.9 wasmos:blob-store WIT + in-memory reference — ✅ Shipped 2026-08-08
+
+Shared infrastructure landing enabling the later Phase-3 rewrites
+called out in [`docs/vela-strategy.md §3` Examples 3-5](./docs/vela-strategy.md)
+(Notion / CMS / GitHub-viewer), each of which needs somewhere to
+put binary payloads (embedded images + PDFs, uploaded files +
+media, PR attachments) that the dataset ABI's row-shape semantics
+were not designed for. Not itself a Phase-3 rewrite — infrastructure
+that unblocks them.
+
+**Shape.** One WIT interface, six verbs, all synchronous, no runtime
+dependency beyond a key-addressable byte store:
+
+- `put` — create-or-overwrite; preserves `created-at-ms`, bumps
+  `updated-at-ms`.
+- `put-strict` — fails with `key-conflict` if the key exists.
+- `get` — returns metadata + bytes in one round-trip.
+- `head` — metadata only (cheap existence + size probe).
+- `delete` — removes; `not-found` if missing (deleting a missing
+  key is an error, not a no-op).
+- `list-blobs` (surfaced as `list` in JS + Rust; the WIT name
+  sidesteps the `list` keyword) — enumerate metadata sorted by
+  key ASCII byte order, optional prefix filter.
+
+**Landing.**
+
+- `wit/deps/wasmos-blob-store/blob-store.wit` — new
+  `wasmos:blob-store@0.1.0` package with the six-verb `blob-store`
+  interface + companion `blob-store-consumer` + `blob-store-
+  implementer` worlds. Records: `blob-metadata` (key, content-type?,
+  byte-length, created-at-ms, updated-at-ms), `put-request` (key,
+  bytes, content-type?). Error variant: `not-found`, `key-conflict`,
+  `storage-full`, `permission-denied` (for wrapping providers
+  integrated with D-016 / D-017 policy — reference impl does NOT
+  itself emit), `invalid-key`, `internal`.
+- `wit/blob-store.wit` — top-level consumer world in
+  `elena-wasm:worlds@0.1.0` (sibling of `browser-ui`, `auth`,
+  `viz`, `dataset`, `log`).
+- `just gen-protocol` extended with the blob-store world;
+  `packages/protocol/src/generated/blob-store.{mjs,d.mts,client.*,
+  impl.*}` regenerated; `@wasmos/protocol` package.json gains
+  `./blob-store`, `./blob-store/implementer`, `./blob-store/client`
+  subpath exports.
+- `crates/wasmos-blob-store/` — new Rust crate with the in-memory
+  reference (`InMemoryBlobStore` — `Arc<Mutex<HashMap<String,
+  StoredBlob>>>`). Trait `BlobStore` with six methods matching
+  the WIT verb shape. Key validation (non-empty, ≤1024 UTF-8
+  bytes, no NUL). Per-blob byte cap via `with_max_blob_size`
+  builder. Fixed-clock builder for deterministic test timestamps.
+  Fully synchronous — no tokio, no async, no serde. Picked up by
+  the workspace's `members = ["crates/*"]` wildcard; no top-level
+  Cargo.toml edit needed.
+- `packages/blob-store/` — new `@wasmos/blob-store` package (JS
+  runtime). Six async verbs mirroring the WIT. `createInMemoryBlob
+  Store(options?)` returns a `BlobStore` implementation mirroring
+  the Rust reference (same key validation, same size-cap
+  semantics, same overwrite / put-strict / delete behaviour, same
+  list-sorted ordering, copy-on-write + copy-on-read against
+  caller-supplied buffers). `toError` lifts every WIT variant to a
+  distinctly-named JS `Error`. `sideEffects: false`; peer-deps
+  `@wasmos/protocol`; no new runtime deps.
+
+**Follow-up hooks (not shipped here).**
+
+- **Filesystem-backed provider** — a sibling crate
+  `wasmos-blob-store-fs` reading + writing files under a
+  caller-supplied root. Will likely need async (tokio + `fs`) to
+  avoid blocking the runtime thread — the sync trait defined here
+  either wraps `spawn_blocking` at the boundary or a parallel
+  async trait ships.
+- **S3-shaped provider** — a sibling crate for `s3` / `r2` / `gcs`.
+  Async native; caller supplies bucket + credentials + region.
+- **Per-key policy DSL integration** — a wrapping provider that
+  consults a D-016 / D-017 policy record before delegating to the
+  underlying store. Emits `permission-denied` on refusal (the
+  variant already exists in the WIT enum for exactly this).
+- **Streaming payloads** — Phase-4 revision when a use case
+  demands it (the current shape materialises the full payload
+  on both sides). Six-verb wire stays portable across the
+  addition — the streaming surface adds sibling verbs
+  (`put-stream` / `get-stream`), doesn't replace the existing.
+- **Object versioning** — one key = one blob today. Phase-4
+  concern; a separate `wasmos:blob-store-versioning@0.1.0`
+  package layers on top rather than complicating the base six
+  verbs.
+- **Pagination on `list-blobs`** — v0.1.0 returns every match.
+  Phase-4 revision (cursor / offset+limit / key-after) once a
+  real backend surfaces a preference.
+
+**Test counts.** `wasmos-blob-store` — 29 integration tests
+(covering put + get round-trip, put + no content-type, empty
+payload, number[] wire shape, copy-on-write, overwrite preserves
+created + bumps updated + refreshes content-type, put-strict
+happy path + conflict + post-delete, get/head/delete NotFound,
+double-delete NotFound, head-only shape, list empty / no-prefix /
+prefix / no-match / empty-prefix-matches-all, key validation
+(empty / too long / at-limit / NUL), size cap (put + put-strict +
+at-limit accepted), Clone shares storage, system-clock invariant).
+`@wasmos/blob-store` — 29 vitest cases mirroring the Rust shapes,
+plus a `toError` variant-naming test and multi-byte UTF-8 key-
+length validation (byte length not code-unit length).
+
+**Design constraints held.**
+
+- In-memory reference only in this landing.
+- No authz at the blob-store layer — reference impl trusts its
+  caller; a wrapping policy provider handles authorization.
+- No streaming — `bytes` is materialised.
+- No versioning — one key = one blob.
+- No pagination on `list-blobs`.
+- Keys are opaque non-empty UTF-8 strings ≤1024 bytes; slashes
+  allowed but not interpreted.
+- Bundle discipline — JS package has no runtime deps beyond the
+  `@wasmos/protocol` peer.
+- Rust crate has no async runtime dep.
+
+**Not a companion spec.** No `docs/vela-blob-store.md` — the WIT
+file's docstrings capture the design commitments and the
+`crates/wasmos-blob-store/src/lib.rs` module doc covers the
+Rust-side contract. A future filesystem or S3 landing may pick
+up a companion spec once cross-backend nuance justifies it.
+
+[D-016]: ./docs/decisions.md#d-016
+[D-017]: ./docs/decisions.md#d-017
