@@ -1,0 +1,116 @@
+# Isolated workspace root — the ADR-0025 §Rollout S8 landing of a
+# WireGuard-over-iroh composition provider under the identity-
+# addressed `wasmos:host/network` Layer-1 cap. Stacks the same
+# boringtun state machine `wasmos-transport-wireguard` runs on top
+# of iroh QUIC 0-RTT unreliable datagrams instead of raw UDP —
+# giving guests one composed provider that layers:
+#
+# - **iroh's `EndpointId`** (Ed25519) as the outer identity that
+#   gates *who* the guest can reach; iroh handles NAT traversal via
+#   DERP and its own Noise handshake at the QUIC transport layer.
+# - **WireGuard's cryptokey routing** (peer pubkey → allowed IPs)
+#   as the inner authorization gate — *what* IP ranges each peer is
+#   permitted to carry. Two orthogonal enforcement layers under one
+#   `wasmos:host/network.connect` grant surface.
+#
+# See docs/adr/0025-identity-addressed-transport.md §Rollout §S8 for
+# the URI grammar (`wg-over-iroh://<endpoint-id>[/<allowed-ip-cidr>]`),
+# registry ordering rule, substrate rationale (datagrams, not
+# streams — WG's counter already handles reorder/replay), and the
+# double-Noise cost writeup.
+#
+# Isolation rationale — same discipline `wasmos-chronos-openraft-store`
+# / `wasmos-transport-iroh` / `wasmos-transport-wireguard` use: the
+# composed dep graph is the *union* of iroh's (quinn + rustls +
+# hickory + noq + ~200 crates) and boringtun's (x25519-dalek +
+# chacha20poly1305 + blake2 + ring), which is worst-case for
+# `cargo check --workspace` walkers. Downstream embedders that DO
+# want a WG-over-iroh provider link this crate as a normal path dep
+# + register the provider on their `TransportRegistry` at bootstrap.
+#
+# Deliberately per-substrate crate, not a substrate-parameter on
+# `wasmos-transport-wireguard`. See ADR-0025 §Rejected alternatives
+# (S8 alternative) for the rationale: refactoring the vanilla WG
+# provider to take a Datagram trait would drag iroh's transitive
+# closure into a crate that today has none of it. Distinct URI
+# schemes + first-match-wins registry ordering gives operators the
+# same power without the coupling.
+#
+# Cargo.lock is kept in-tree per the sibling isolated-workspace
+# pattern — the top-level workspace's Cargo.lock does NOT cover
+# this crate.
+
+[workspace]
+
+[package]
+name = "wasmos-transport-wireguard-iroh"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "ADR-0025 §Rollout S8 — WireGuard-over-iroh composition provider for `wasmos:host/network`. Stacks the boringtun state machine on top of iroh QUIC 0-RTT unreliable datagrams so a single grant surface layers iroh's identity gate (who) with WG's cryptokey routing (what IP ranges). Peer URIs are `wg-over-iroh://<endpoint-id>[/<allowed-ip-cidr>]`; the outer endpoint-id is what iroh dials against, the inner CIDR is WG's cryptokey-routing filter. Isolated workspace so the composed iroh+boringtun graph doesn't pay tax on `cargo check --workspace`."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# The runtime-side trait we implement (`TransportProvider`) + the
+# shared `NetworkError` enum bindgen re-exports out of
+# `wasmos:host/network`. Path back into the outer workspace root
+# (wasmos-runtime is the root crate, at `../..` relative to this
+# isolated Cargo.toml) — matches the ADR-0025 §Consequences call
+# for provider crates to depend on this module only for the trait.
+wasmos-runtime = { path = "../.." }
+
+# Cloudflare's userspace WireGuard — `boringtun::noise::Tunn` is
+# the raw Noise state machine (encapsulate / decapsulate + Noise-IK
+# handshake) and `boringtun::x25519` re-exports the x25519-dalek
+# types the tunnel constructor takes. Exactly the same dep pin as
+# `wasmos-transport-wireguard` uses — the two crates SHOULD stay
+# on the same boringtun minor so peers on different sides interop.
+boringtun = "0.7"
+
+# iroh client surface — `Endpoint::connect(addr, alpn)` returns a
+# `Connection` whose datagram half is the substrate this crate runs
+# WG frames over. iroh 1.x re-exports quinn/noq's datagram API
+# (`send_datagram(Bytes)` / `read_datagram() -> ReadDatagram<'_>`).
+# Default features enable tls-ring + n0-metrics + portmapper; kept
+# on so `presets::N0` works out of the box for embedders that want
+# DERP-based address lookup. Same pin as `wasmos-transport-iroh`.
+iroh = "1"
+
+# `bytes::Bytes` is what iroh's `send_datagram` accepts. Small
+# leaf dep; already transitively brought by boringtun + iroh, but
+# named here so the send-path constructs `Bytes` cleanly.
+bytes = "1"
+
+# Tokio: `sync::Mutex` guards each iroh Connection so the
+# `Connection` trait's `&self` methods can serialize concurrent
+# guest-side calls without moving the wrapped noq handles.
+# Boringtun's `Tunn` is also wrapped in a mutex because its
+# encap/decap take `&mut self`. `time` powers the handshake
+# timeout; the outer embedder brings its own multi-thread runtime.
+tokio = { version = "1", features = ["sync", "time", "rt"] }
+
+# Diagnostic error carriers for constructor / config surface.
+# `NetworkError::Transport(String)` stays the on-the-wire error
+# shape flowing back to guests.
+anyhow = "1"
+
+[dev-dependencies]
+# `#[tokio::test(flavor = "multi_thread")]` for the loopback smoke
+# test that spins two iroh endpoints and round-trips WG-framed
+# bytes between them. Same feature union as the sibling
+# `wasmos-transport-iroh` roundtrip test.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+# Deterministic key material for the smoke test — both peers' WG
+# static privates need to be reproducible so the test surface does
+# not depend on OS random state.
+rand = "0.8"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Docstrings use ADR-0025 / WasmOS / WireGuard / boringtun / iroh
+# as brand nouns and every public type repeats the crate prefix by
+# design.
+module_name_repetitions = "allow"
+doc_markdown = "allow"

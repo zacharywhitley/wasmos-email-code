@@ -189,6 +189,16 @@ exclude = [
     # openraft-wasm sibling graph. Deliberately does NOT depend on
     # `wasmos-runtime`.
     "crates/wasmos-transport-iroh-relay",
+    # Isolated workspace root — `wasmos-transport-wireguard-iroh` closes
+    # the composition thesis for ADR-0025 by stacking the boringtun
+    # state machine on top of iroh QUIC datagrams. Dep graph is the
+    # union of iroh's quinn/rustls/hickory/noq closure + boringtun's
+    # x25519-dalek/chacha20poly1305/blake2/ring closure — worst-case
+    # for a workspace walker. Same isolation rationale as the sibling
+    # transport crates. Deliberately does NOT depend on `wasmos-runtime`
+    # via `[workspace]`; only via a per-crate path dep from its own
+    # isolated Cargo.toml.
+    "crates/wasmos-transport-wireguard-iroh",
     # Isolated workspace root — `wasmos-secure-log-admin` is the
     # ADR-0020 wasm-component satisfying
     # `wasmos:secure-log@0.1.0/admin-provider`. Its own `[workspace]`
