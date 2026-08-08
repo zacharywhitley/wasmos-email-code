@@ -634,11 +634,25 @@ interface gpu {
         /// when the device was requested with a narrower
         /// `required-limits` at creation time.
         get-limits: func() -> limits;
+
+        /// v0.9: `GPUDevice.label = ...`. Purely diagnostic; the label
+        /// surfaces in devtools + validation-error messages. Host may
+        /// coalesce redundant writes.
+        set-label: func(label: string);
+
+        /// v0.9: `GPUQueue.label = ...`. browser:webgpu has no distinct
+        /// `queue` resource — the device carries the queue methods —
+        /// so this labels the device's owned queue. Host maps to
+        /// `GPUDevice.queue.label` on the JS side.
+        set-queue-label: func(label: string);
     }
 
     // ---- Shader / pipeline --------------------------------------------
 
-    resource shader-module {}
+    resource shader-module {
+        /// v0.9: `shaderModule.label = ...`.
+        set-label: func(label: string);
+    }
 
     /// The vertex stage of a render pipeline. `entry-point` names the
     /// WGSL function; `buffers` (v0.4 addition) declares one layout per
@@ -731,8 +745,14 @@ interface gpu {
         explicit(borrow<pipeline-layout>),
     }
 
-    resource render-pipeline {}
-    resource pipeline-layout {}
+    resource render-pipeline {
+        /// v0.9: `renderPipeline.label = ...`.
+        set-label: func(label: string);
+    }
+    resource pipeline-layout {
+        /// v0.9: `pipelineLayout.label = ...`.
+        set-label: func(label: string);
+    }
 
     // ---- Canvas + swapchain -------------------------------------------
 
@@ -832,6 +852,16 @@ interface gpu {
         /// in v0.7 — WIT can't have empty records; these land as
         /// optional fields when there's a consumer).
         begin-compute-pass: func() -> compute-pass-encoder;
+
+        // -- v0.9 additions: debug-group + label -----------------------
+
+        /// v0.9: `commandEncoder.pushDebugGroup(label)` / `popDebugGroup()`.
+        /// Bracketed named scope for capture tools.
+        push-debug-group: func(label: string);
+        pop-debug-group: func();
+
+        /// v0.9: `commandEncoder.label = ...`.
+        set-label: func(label: string);
     }
 
     // ---- v0.2: Buffers -------------------------------------------------
@@ -922,6 +952,9 @@ interface gpu {
 
         size: func() -> u64;
         usage: func() -> buffer-usage;
+
+        /// v0.9: `buffer.label = ...`.
+        set-label: func(label: string);
     }
 
     /// A view into a currently-mapped buffer. Read and write both take
@@ -1090,6 +1123,34 @@ interface gpu {
         /// `pass.end()`. Consumes the pass — after this call the
         /// resource must be dropped.
         %end: func();
+
+        // -- v0.9 additions: viewport / scissor / blend / debug ---------
+
+        /// v0.9: `renderPassEncoder.setViewport(x, y, w, h, min-depth,
+        /// max-depth)`. Rectangle is in pixels; depth range is
+        /// [min-depth, max-depth] in [0, 1].
+        set-viewport: func(
+            x: f32, y: f32, width: f32, height: f32,
+            min-depth: f32, max-depth: f32,
+        );
+
+        /// v0.9: `renderPassEncoder.setScissorRect(x, y, w, h)` — pixel
+        /// rectangle that clips fragment output.
+        set-scissor-rect: func(x: u32, y: u32, width: u32, height: u32);
+
+        /// v0.9: `renderPassEncoder.setBlendConstant({r, g, b, a})` —
+        /// the constant used by `blend-factor::constant` /
+        /// `one-minus-constant`.
+        set-blend-constant: func(color: color);
+
+        /// v0.9: `renderPassEncoder.pushDebugGroup(label)` / `popDebugGroup()`
+        /// — records a named scope for capture tools; no observable
+        /// effect on rendering.
+        push-debug-group: func(label: string);
+        pop-debug-group: func();
+
+        /// v0.9: `renderPassEncoder.label = ...`.
+        set-label: func(label: string);
     }
 
     resource command-buffer {}
@@ -1114,9 +1175,15 @@ interface gpu {
         size: func() -> extent3d;
 
         format: func() -> texture-format;
+
+        /// v0.9: `texture.label = ...`.
+        set-label: func(label: string);
     }
 
-    resource texture-view {}
+    resource texture-view {
+        /// v0.9: `textureView.label = ...`.
+        set-label: func(label: string);
+    }
 
     // ---- v0.3: Bind groups, layouts, and shader stages ------------------
 
@@ -1219,7 +1286,10 @@ interface gpu {
         entries: list<bind-group-layout-entry>,
     }
 
-    resource bind-group-layout {}
+    resource bind-group-layout {
+        /// v0.9: `bindGroupLayout.label = ...`.
+        set-label: func(label: string);
+    }
 
     /// Concrete resource populating a slot on a bind group.
     variant binding-resource {
@@ -1253,7 +1323,10 @@ interface gpu {
         entries: list<bind-group-entry>,
     }
 
-    resource bind-group {}
+    resource bind-group {
+        /// v0.9: `bindGroup.label = ...`.
+        set-label: func(label: string);
+    }
 
     // ---- v0.5: Textures beyond the swapchain + samplers ---------------
 
@@ -1305,7 +1378,10 @@ interface gpu {
 
     // ---- Sampler --------------------------------------------------------
 
-    resource sampler {}
+    resource sampler {
+        /// v0.9: `sampler.label = ...`.
+        set-label: func(label: string);
+    }
 
     record sampler-descriptor {
         address-mode-u: address-mode,
@@ -1522,7 +1598,10 @@ interface gpu {
         layout: pipeline-layout-option,
     }
 
-    resource compute-pipeline {}
+    resource compute-pipeline {
+        /// v0.9: `computePipeline.label = ...`.
+        set-label: func(label: string);
+    }
 
     resource compute-pass-encoder {
         set-pipeline: func(pipeline: borrow<compute-pipeline>);
@@ -1600,6 +1679,17 @@ interface gpu {
         );
         /// `finish()`. Consumes the encoder — drop after this call.
         finish: func() -> render-bundle;
+
+        // -- v0.9 additions: debug-group + label -----------------------
+
+        /// v0.9: `renderBundleEncoder.pushDebugGroup(label)` /
+        /// `popDebugGroup()`. Recorded into the bundle so replays
+        /// carry the scope for capture tools.
+        push-debug-group: func(label: string);
+        pop-debug-group: func();
+
+        /// v0.9: `renderBundleEncoder.label = ...`.
+        set-label: func(label: string);
     }
 
     resource render-bundle {}
