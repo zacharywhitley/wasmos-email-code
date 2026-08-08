@@ -1195,14 +1195,39 @@ consumer:
   keypair from `tests/fixtures/key/` (samlify-origin, MIT-licensed,
   test-only keys — see `tests/fixtures/PROVENANCE`).
 
-- **Deferred to a follow-up:** IdP-side Single Logout (SLO) — the JS
+- **Deferred to a follow-up:** ~~IdP-side Single Logout (SLO) — the JS
   package exposes an inert `enableSlo: true` option shaped for it;
   the Rust `POST /identity/saml/logout` handler currently does a
-  plain server-side session clear. IdP-initiated SSO
-  (`saml_rs::Sp::accept_unsolicited_sso` — deliberately out of
-  Phase-1 scope; SP-initiated is the CVE-safer default and
-  IdP-initiated has known response-replay classes that need
-  additional protections). Extended attribute allowlist beyond
+  plain server-side session clear.~~ **IdP-side SLO shipped 2026-08-08**
+  — `SamlConfig::with_slo_url(url)` opts a provider into SLO; the
+  router installs `POST/GET /identity/saml/{provider}/slo`
+  (HTTP-POST + HTTP-Redirect bindings) on top of the existing three
+  routes; a new [`SamlSessionIndex`](../crates/identity-enterprise-sso/src/slo_index.rs)
+  reverse map keyed on `(IdP entity id, NameID, SessionIndex)`
+  correlates the IdP's `LogoutRequest` back to the wasmos-auth
+  session ACS minted; `saml-rs::Sp::receive_slo` runs XML-DSIG
+  signature verification against the IdP metadata's `KeyDescriptor`;
+  session teardown fires via `SessionStore::revoke`; the SP replies
+  with a signed `LogoutResponse` on the same binding the request
+  came in on (auto-submit HTML form for POST, 302 for Redirect); the
+  local `vela.sid` cookie is expired on the way out. Security posture:
+  signature verification is mandatory (unsigned + wrong-cert
+  LogoutRequests fail closed with 401); session-not-found is
+  fail-open (idempotence); repeated LogoutRequests succeed
+  identically. JS side gains an opt-in `enableSlo: true` behavior that
+  reacts to a `?slo-initiated=1` marker on the post-logout redirect
+  target and clears the browser-side principal cache before a stale
+  `<script id="__vela_principal__">` tag can re-seed it. Test counts
+  after landing: `cargo test -p identity-enterprise-sso` — 42 tests
+  (18 unit + 24 integration; +20 from the 22 shipped 2026-08-06);
+  `pnpm -F @vela/identity-enterprise-sso test` — 22 tests (+6 from
+  the 16 shipped 2026-08-06). SP-initiated SLO (`saml_rs::Sp::start_slo`)
+  remains a follow-up — the public `SamlProvider::sp` handle exposes
+  it for callers who want to drive SP-initiated SLO today.
+  IdP-initiated SSO (`saml_rs::Sp::accept_unsolicited_sso` —
+  deliberately out of Phase-1 scope; SP-initiated is the CVE-safer
+  default and IdP-initiated has known response-replay classes that
+  need additional protections). Extended attribute allowlist beyond
   {email, display_name, groups}. Pinned-cert IdP metadata trust
   (currently `MetadataTrustPolicy::UnsignedForCompatibility` —
   callers rely on HTTPS TLS chain-of-trust to bootstrap the IdP
