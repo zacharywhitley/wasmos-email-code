@@ -224,8 +224,7 @@ fn walk_policy_files<F: FnMut(&Path)>(dir: &Path, depth: usize, visit: &mut F) {
                 }
             }
             walk_policy_files(&path, depth + 1, visit);
-        } else if file_type.is_file()
-            && path.extension().and_then(|e| e.to_str()) == Some("policy")
+        } else if file_type.is_file() && path.extension().and_then(|e| e.to_str()) == Some("policy")
         {
             visit(&path);
         }
