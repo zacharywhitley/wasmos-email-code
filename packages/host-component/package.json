@@ -2,7 +2,7 @@
   "name": "@wasmos/host-component",
   "version": "0.1.0",
   "private": true,
-  "description": "D-019 Phase-1+2 JavaScript host-component runtime. Ships parseManifest() for the wasmos-extension.json schema, createHostAdapter() for WIT-shape validation over a plain ES module, loadHostComponent() for manifest-driven dynamic-import wiring, HostComponentRegistry for polymorphic ComponentImplementation lookup (Wasm | Host trusted-realm | Host worker | Remote), and a worker-isolation harness (envelope + dispatcher + proxy + bootstrap) that runs marketplace-shaped extensions inside a Worker with every WIT call crossing postMessage. Trusted-realm + worker isolation supported; portable-wasm (Phase-3) still throws UnsupportedIsolationError.",
+  "description": "D-019 Phase-1+2+3+4 JavaScript host-component runtime. Ships parseManifest() for the wasmos-extension.json schema, createHostAdapter() for WIT-shape validation over a plain ES module, loadHostComponent() for manifest-driven dynamic-import wiring, HostComponentRegistry for polymorphic ComponentImplementation lookup (Wasm | Host trusted-realm | Host worker | Remote), a worker-isolation harness (envelope + dispatcher + proxy + bootstrap) that runs marketplace-shaped extensions inside a Worker with every WIT call crossing postMessage, a portable-wasm loader that falls back to trusted-realm / worker in the browser realm and surfaces the componentize-js sidecar URL for downstream deployment, and a JSPI adapter (`./jspi`) that wraps a trusted-realm or worker HostAdapter in `WebAssembly.Suspending`-shaped import values so a synchronous-shaped Wasm caller can invoke an async JS host method without explicit future/pollable plumbing when the browser exposes JSPI.",
   "license": "(MIT OR Apache-2.0)",
   "type": "module",
   "sideEffects": false,
@@ -40,6 +40,10 @@
     "./worker/context": {
       "types": "./dist/worker/context.d.ts",
       "default": "./dist/worker/context.js"
+    },
+    "./jspi": {
+      "types": "./dist/jspi/index.d.ts",
+      "default": "./dist/jspi/index.js"
     },
     "./scripts/pack-portable": {
       "default": "./scripts/pack-portable.mjs"

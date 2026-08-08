@@ -42,6 +42,14 @@ export {
 } from "./registry.js";
 
 export {
+  createJspiAdapter,
+  isJspiAdapter,
+  jspiAvailable,
+  JspiUnavailableError,
+  type JspiAdapter,
+} from "./jspi/index.js";
+
+export {
   BOOTSTRAP_KIND,
   ERROR_KIND,
   ERROR_PARENT_KIND,
