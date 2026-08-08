@@ -1276,9 +1276,31 @@ consumer:
   after landing: `cargo test -p identity-enterprise-sso` — 42 tests
   (18 unit + 24 integration; +20 from the 22 shipped 2026-08-06);
   `pnpm -F @vela/identity-enterprise-sso test` — 22 tests (+6 from
-  the 16 shipped 2026-08-06). SP-initiated SLO (`saml_rs::Sp::start_slo`)
-  remains a follow-up — the public `SamlProvider::sp` handle exposes
-  it for callers who want to drive SP-initiated SLO today.
+  the 16 shipped 2026-08-06). **SP-initiated SLO shipped the same
+  day (2026-08-08).** New `POST /identity/saml/{provider}/slo/init`
+  route reads the current session cookie, revokes the local session
+  IMMEDIATELY (the user experiences "logged out" instantly; the IdP
+  round-trip is confirmation, not gating), mints a signed
+  LogoutRequest via `saml_rs::Sp::start_slo`, records the outstanding
+  correlation entry in a new `OutstandingSloIndex` store (bounded;
+  default 5-minute TTL; pluggable trait matching `SamlSessionIndex`),
+  expires `vela.sid`, and returns a JSON envelope carrying the
+  binding + action URL + form fields + auto-submit HTML. The
+  existing `/slo` route's previously-501 SP-initiated finish half
+  now runs a real implementation: peeks the SAMLResponse XML to
+  extract `InResponseTo`, looks up the outstanding entry, and runs
+  `saml_rs::Sp::finish_slo` with the same strict validation policy
+  the IdP-initiated flow uses. JS `logout()` gains an opt-in
+  `{ global: true }` argument that POSTs `/slo/init`, reads the
+  envelope, and hands the browser off to the auto-submit form; on
+  any failure (missing wiring, non-2xx, network hop, malformed
+  envelope) falls back to the local-only `/logout` path so the
+  local session ends regardless. Concurrent `logout({ global: true })`
+  calls collapse to one in-flight round-trip. Test counts after
+  the SP-initiated landing: `cargo test -p identity-enterprise-sso`
+  — 54 tests (21 unit + 33 integration; +12 from the earlier same-day
+  landing); `pnpm -F @vela/identity-enterprise-sso test` — 30 tests
+  (+8). No new Rust deps.
   IdP-initiated SSO (`saml_rs::Sp::accept_unsolicited_sso` —
   deliberately out of Phase-1 scope; SP-initiated is the CVE-safer
   default and IdP-initiated has known response-replay classes that
