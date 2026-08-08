@@ -317,15 +317,62 @@ consumers don't hit surprises:
   peer must mirror. `Connection::close` is a no-op because the
   underlying zenoh session is shared across every connection the
   provider handed out.
-- **`wasmos-transport-wireguard`** — boringtun's mandatory IPv4/
-  IPv6 packet validation means the byte-stream `Connection` verbs
-  wrap each payload in a minimal 20-byte IPv4 header (protocol=99,
-  IANA private-use). This is **wasmos-internal only** at S6: a
-  stock `wg-quick` peer would drop the datagrams at the allowed-IPs
-  check. Follow-up decision: real IP-packet routing via a
-  `wasmos:host/tun` cap, or mint a distinct `wg-internal://` URI
-  scheme to signal the incompat loudly. Kernel-free by design (no
-  `wg` netlink) so the browser lane works unchanged.
+- **`wasmos-transport-wireguard`** — the S6 landing wraps every
+  payload in a minimal 20-byte IPv4 header (protocol=99, IANA
+  private-use) so boringtun's mandatory packet validation passes.
+  This is **wasmos-internal only** — a stock `wg-quick` peer drops
+  the datagrams at the allowed-IPs check. The provider now offers
+  two coexisting URI schemes so operators can pick the semantics
+  they want per-peer:
+
+  1. **`wireguard://<base64-pubkey>`** — the S6 internal shim.
+     Byte-stream in, byte-stream out; framing is opaque; peer
+     identity is the pubkey. Kept for wasmos-to-wasmos meshes where
+     both ends run this provider and no external WG peer is in the
+     path. No routing table lookup — the pubkey names the peer
+     directly.
+  2. **`wg-udp://<ipv4>:<port>`** — real IP-packet routing over
+     UDP. The URI IS a real reachable address on the WG tunnel's
+     inner network; the provider (a) resolves target IP → peer via
+     cryptokey routing (`WireguardPeer.allowed_ips` CIDR match,
+     longest-prefix-wins), (b) frames each `send(bytes)` as a real
+     IPv4+UDP packet with `src=local_ip`, `dst=target_ip`,
+     `dport=target_port`, and an ephemeral source port claimed
+     once per connection, (c) computes real IPv4 + UDP checksums.
+     A stock `wg-quick` peer on the other end sees a normal UDP
+     datagram and delivers it to whatever userspace listener bound
+     `<target_ip>:<port>` on the peer's TUN device.
+
+  The two schemes register on the same
+  `WireguardTransportProvider`; the URI parser dispatches by
+  scheme prefix, and the `Connection` implementation is
+  `enum WireguardConnection { Internal(...), UdpFlow(...) }` under
+  one boringtun tunnel per peer. `WireguardTransportProvider::new`
+  grows a required `local_ip: Ipv4Addr` field naming the
+  provider's own address on the tunnel network (what stock WG
+  calls the interface's IP); a wasmos-internal-only deployment
+  can pass `Ipv4Addr::UNSPECIFIED` and never use `wg-udp://`, so
+  the migration to a `local_ip`-carrying config is opt-in.
+
+  Kernel-free by design (no `wg` netlink) so the browser lane
+  works unchanged; on the browser lane `wg-udp://` is available
+  provided the embedder supplies a `local_ip` (browser lanes
+  typically bootstrap `local_ip` from the same config JSON that
+  registers peers).
+
+  **What `wg-udp://` does NOT do today.** No TCP support — a
+  `wg-tcp://` sibling would need a userspace TCP stack (smoltcp
+  is the natural pick) to synthesise the SYN/ACK/retransmit
+  choreography inside the WG tunnel. Deferred to a follow-up
+  slice; nothing in `wg-udp://`'s framing precludes the addition,
+  and the cryptokey-routing peer-lookup logic is shared. No path
+  MTU discovery — a payload > 1400 bytes returns
+  `NetworkError::Transport("wireguard: payload N bytes exceeds
+  single-datagram cap")` and guests are expected to shard. No
+  ICMP forwarding — the provider only recognises UDP payloads on
+  the recv side; a WG peer that responds with an ICMP
+  unreachable is dropped silently. All three are deliberately
+  scoped out to keep the framing slice small.
 - **`wasmos-transport-http-tunnel`** — the identity is the direct
   `wss://<host>/wasmos-tunnel/<cap-string>` URL. No cap-string ↔
   URL translation table lives on the provider; the URL IS the cap-
