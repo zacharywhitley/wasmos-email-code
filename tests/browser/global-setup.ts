@@ -54,7 +54,13 @@ const PORT_RANGE_END = 5200;
 //                  backend.
 //   • 5312       — vela-dashboard (Phase-3 analytics-dashboard
 //                  end-to-end demo). Pure static Vite, no backend.
-const NON_STANDARD_PORTS = [5301, 5302, 5303, 5304, 5310, 5312];
+//   • 5314       — vela-kanban (Phase-3 kanban end-to-end demo).
+//                  Pure static Vite, no backend. Port 5313 is the
+//                  router-demo (registered via its own entry in
+//                  playwright.config.ts's SPECS; not covered here
+//                  since no spec targets it yet — its dev server
+//                  is only started on demand).
+const NON_STANDARD_PORTS = [5301, 5302, 5303, 5304, 5310, 5312, 5314];
 
 function pidsOnPort(port: number): number[] {
     try {

@@ -233,6 +233,15 @@ const SPECS: Record<string, WebServerEntry[]> = {
     // packages/{dashboard,visualization,visualization-ir,dataset,
     // reactive,router} being built.
     "vela-dashboard": [server("vela-dashboard", 5312)],
+    // Phase-3 kanban end-to-end demo (second Phase-3 rewrite per
+    // docs/vela-phase-3-kanban.md). Vite-only — no backend, no wasm
+    // blob. The frontend on 5314 mounts a small board with a mock
+    // @wasmos/dataset provider that persists card moves through the
+    // shipped write-side apply verbs; a BroadcastChannel on
+    // `wasmos-kanban-sync` fans deltas across tabs. Depends on
+    // packages/{dataset,router,reactive,auth-reactive,auth,identity-local}
+    // being built.
+    "vela-kanban": [server("vela-kanban", 5314)],
     // NB. Port 5200 (host-component-jspi-probe) sits above the
     // 5178–5199 contiguous block above; `global-setup.ts` extends
     // its port-sweep range to include 5200.
