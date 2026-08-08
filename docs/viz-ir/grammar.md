@@ -20,10 +20,10 @@ Whitespace is insignificant between tokens; block boundaries are `{` and `}`; li
 
 ## Top-level structure
 
-A viz-IR source file contains exactly one `visualization` block. Multiple visualizations per file would require an import shape that Phase-3 defers.
+A viz-IR source file contains exactly one top-level block — either a `visualization` block (the shipped shape) or a `dashboard` block (added 2026-08-08; see [`dashboards.md`](./dashboards.md) for the container's semantics). Multiple top-level blocks per file would require an import shape that Phase-3 defers.
 
 ```
-<file>            ::= <visualization>
+<file>            ::= <visualization> | <dashboard>
 <visualization>   ::= "visualization" <string-literal> "{" <viz-body> "}"
 <viz-body>        ::= <source-block>+ [ <marks-block> ] [ <interactions-block> ] [ <style-block> ]
 ```
@@ -102,6 +102,34 @@ Non-colour scaffolding: padding, axes. Colours travel with marks via chart-palet
 The `axes { ... }` block lists the chart-palette roles that render the axis + gridlines. The renderer looks each name up in its bound palette and colours the axis stroke / tick / gridline accordingly. Unknown role names are validate-time errors.
 
 Extension escape hatches (per-backend `extension web { ... }` blocks the Styling IR ships) are DEFERRED — no Phase-3 consumer needed one. When the first canvas / WebGL / static PNG renderer needs a backend-specific tweak, an `extension <backend> { ... }` block lands here mirroring the Styling IR shape verbatim.
+
+## Dashboard block
+
+The dashboard container composes multiple visualizations under one shell with shared filter cells + selection linking. Shipped 2026-08-08 as an extension to the shipped visualization IR. Full semantics live in [`dashboards.md`](./dashboards.md); the grammar is:
+
+```
+<dashboard>       ::= "dashboard" <string-literal> [ "version" <string-literal> ] "{" <dashboard-body> "}"
+<dashboard-body>  ::= ( <require-role> | <dashboard-import> | <filter> | <panel> )*
+<require-role>    ::= "require" "role" "in" "(" <string-literal> [ "," <string-literal> ]* ")"
+<dashboard-import> ::= "import" <string-literal> "as" <identifier>
+<filter>          ::= "filter" <identifier> "{" <filter-body> "}"
+<filter-body>     ::= <filter-field>*
+<filter-field>    ::= "default" ":" <string-literal>
+                   |  "options" ":" "[" <string-literal> [ "," <string-literal> ]* "]"
+<panel>           ::= "panel" <string-literal> "{" <panel-body> "}"
+<panel-body>      ::= ( <require-role> | <panel-viz-ref> | <selection-link> )*
+<panel-viz-ref>   ::= "visualization" <identifier>
+<selection-link>  ::= "link" "selection" "to" <string-literal>
+```
+
+Semantic rules:
+
+- Panels are declared in source order — a renderer picks the layout policy.
+- Every `visualization <name>` reference resolves against a compiler-supplied resolver merged with the dashboard's own `import` aliases.
+- Filter `default` must appear in the filter's `options` list.
+- Panel titles are unique inside a dashboard (they double as `link selection to` identities).
+- A `link selection to` target must be another panel's title in the same dashboard (self-links are rejected).
+- `require role in (...)` clauses compile to policy-shape authorization records that mirror the [D-017](../decisions.md#d-017) policy DSL's `AuthorizationRequest` predicate — no new authz mechanism.
 
 ## Terminals
 

@@ -2495,6 +2495,25 @@ wasm-continuity + DBSP integration and stays deferred.
   `serde` + `serde_json`. Stylistically parallel to
   `wasmos-styling-ir` — same span-tagged errors, same
   parser+compiler+validate split, same public-surface shape.
+  **Gains a `dashboard { ... }` container 2026-08-08** — the
+  third of three enabler landings for the Phase-3 analytics-dashboard
+  rewrite (see [`docs/vela-phase-3-analytics-dashboard.md`](./docs/vela-phase-3-analytics-dashboard.md)
+  landing sequence row 3, and the container's own docs at
+  [`docs/viz-ir/dashboards.md`](./docs/viz-ir/dashboards.md)). New
+  AST nodes `Dashboard` / `Panel` / `Filter` / `RequireRole` /
+  `SelectionLink` / `DashboardImport`; new `parse_top_level` entry
+  point (the legacy `parse` still returns `Visualization` and
+  errors on dashboard files, preserving byte-identical compile
+  behaviour for existing `.viz` files); new `compile_dashboard`
+  consuming a `DashboardResolver` trait (with `MapDashboardResolver`
+  reference impl) that maps `visualization <name>` panel refs to
+  compiled visualization shapes; new `CompiledDashboard` manifest a
+  runtime consumes — carrying dashboard-scope + panel-scope
+  `CompiledAuthorization` records (policy-shape, mirroring D-017's
+  wire format: `(in principal.role (role-set ...))`), shared
+  `CompiledFilter` cells, per-panel compiled visualization configs,
+  and a flattened `CompiledSelectionEdge` graph. Suite grows from
+  56 to 101 tests (88 unit + 12 integration + 1 doc-test).
 - **`packages/visualization-ir/`** — new package. Pure-JS mirror
   of the Rust crate's parser + validator + compiler; consumers use
   it directly from a browser or a Vite plugin. `compileSource(src)`
@@ -2505,6 +2524,21 @@ wasm-continuity + DBSP integration and stays deferred.
   + negative cases, compile shape assertions, camelCase field
   validation, `CompiledVisualizationLike` structural round-trip
   against `@wasmos/visualization`'s consumer surface.
+  **Gains dashboard-container consumption 2026-08-08.** New
+  `CompiledDashboard` / `CompiledPanel` / `CompiledFilter` /
+  `CompiledAuthorization` / `CompiledSelectionEdge` TypeScript
+  types mirroring the Rust manifest byte-for-byte on the JSON
+  emit; new `parseTopLevel` entry that returns either a
+  visualization or a dashboard AST; new `compileDashboard` /
+  `compileDashboardSource` compilers consuming a
+  `DashboardResolver` (`MapDashboardResolver` reference impl);
+  new `loadDashboard(json)` runtime hydrator with a minimal
+  structural check. The CLI accepts a `.dashboard.viz` (or any
+  `.viz` whose body is a dashboard block) and auto-populates the
+  resolver by discovering sibling `.viz` files in the input's
+  directory — explicit `import "..." as name` clauses take
+  precedence and are the only mechanism when reading stdin.
+  Suite grows 36 → 67 vitest tests.
 - **`packages/visualization/`** — the shipped `<vela-chart>`
   reference renderer gains a `setVisualization(compiled |
   null)` method + a `getVisualization()` inspector. The compiled
@@ -2521,7 +2555,14 @@ wasm-continuity + DBSP integration and stays deferred.
   "how to add a mark type" process; `roles.md` is a pointer at the
   chart-palette entries in `docs/styling-ir/roles.md` — the viz IR
   consumes the D-011-owned catalog verbatim, no new roles land
-  here.
+  here. **Extended 2026-08-08 with
+  [`dashboards.md`](./docs/viz-ir/dashboards.md)** — the container
+  spec covering the shape, the filter/selection-linking
+  semantics, the D-017 policy-DSL alignment for `require role
+  in (...)` clauses, and the compiled manifest layout the
+  `@vela/dashboard` runtime consumes. `grammar.md` extended with
+  the `dashboard` production alongside the existing
+  `visualization` production.
 - **`examples/vela-viz-ir/`** — new Vite-only demo on port 5202.
   A `.viz` file (`viz/quarterly-revenue.viz`) is imported via
   Vite's `?raw` loader, compiled at page load by

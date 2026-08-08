@@ -83,7 +83,7 @@ The dashboard demo will not compile end-to-end until three enabling landings shi
 
 1. **Write-side dataset** — `wasmos:dataset` today is read-only (`query` + `subscribe`). The dashboard doesn't need writes for the demo (dashboards are consume-side), BUT the shared filter + selection state is durable across page loads; a small "save this view as a named preset" feature exercises writes. Also the kanban second rewrite needs writes on the critical path.
 2. **Routing package** — `@vela/router` (or equivalent). URL parsing (`/engineering-metrics?range=last-7d&sel=err_rate:2026-08-01..2026-08-08`), navigation state, back/forward, guarded routes composing with D-015 auth (redirect to `/login` if unauthenticated, then back to the intended target). Without this, dashboards can't share URLs and the SSR story is incomplete. **Shipped 2026-08-08** — see [`packages/router/README.md`](../packages/router/README.md) + PLAN.md §14.4.A "Router — @vela/router shipped".
-3. **Dashboard container in the visualization IR** — small extension to `wasmos-viz-ir` adding the `dashboard { ... }` block that composes visualizations + filter blocks + selection links.
+3. **Dashboard container in the visualization IR** — small extension to `wasmos-viz-ir` adding the `dashboard { ... }` block that composes visualizations + filter blocks + selection links. *(shipped 2026-08-08 — see [`docs/viz-ir/dashboards.md`](./viz-ir/dashboards.md) for the container's semantics and D-018 §Consequences for the landing details.)*
 
 Full-text search is NOT on the critical path for a dashboard rewrite; deferred to whenever a search-shaped demo needs it.
 
@@ -179,7 +179,7 @@ Ordered by dependency. Each row is one PR-shape landing (may be one commit or a 
 |---|---|---|---|
 | 1 | `wasmos:dataset` write-side (`apply` / `insert` / `upsert` / `delete` verbs; DuckDB reference; JS side) | shipped D-018 Phases 1-3 | large — WIT + duckdb + JS + tests |
 | 2 | `@vela/router` package (URL ↔ view mapping, navigation, guards) — **shipped 2026-08-08** ([`packages/router/README.md`](../packages/router/README.md)) | shipped D-014 + D-015 | medium — new package + tests |
-| 3 | `dashboard { ... }` container in `wasmos-viz-ir` | shipped D-018 viz IR | small — grammar extension + compile |
+| 3 | `dashboard { ... }` container in `wasmos-viz-ir` — **shipped 2026-08-08** ([`docs/viz-ir/dashboards.md`](./viz-ir/dashboards.md)) | shipped D-018 viz IR | small — grammar extension + compile |
 | 4 | `@vela/dashboard` runtime package | 1 + 2 + 3 | medium — runtime + tests |
 | 5 | `examples/vela-dashboard/` end-to-end demo | 4 | medium — demo app + fixture + Playwright |
 
