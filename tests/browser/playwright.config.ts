@@ -222,6 +222,17 @@ const SPECS: Record<string, WebServerEntry[]> = {
     // built (its dist/vela-chart.js is what the example imports);
     // `pnpm -r build` covers that.
     "vela-chart": [server("vela-chart", 5199)],
+    // Phase-3 analytics-dashboard end-to-end demo (landing sequence
+    // row 5 of docs/vela-phase-3-analytics-dashboard.md). Vite-only
+    // — no backend, no wasm blob. The frontend on 5312 mounts
+    // @vela/dashboard over four compiled panels + a mock @wasmos/
+    // dataset provider that runs the aggregations in JS over the
+    // committed seed rows. `start` runs the dashboard-compile step
+    // (scripts/build-dashboard.mjs) before booting Vite so the
+    // compiled JSON manifest is always fresh. Depends on
+    // packages/{dashboard,visualization,visualization-ir,dataset,
+    // reactive,router} being built.
+    "vela-dashboard": [server("vela-dashboard", 5312)],
     // NB. Port 5200 (host-component-jspi-probe) sits above the
     // 5178–5199 contiguous block above; `global-setup.ts` extends
     // its port-sweep range to include 5200.

@@ -52,7 +52,9 @@ const PORT_RANGE_END = 5200;
 //   • 5310       — reactive-counter (@vela/reactive Reactivity-101
 //                  showcase, PLAN §14.4.A). Pure static Vite, no
 //                  backend.
-const NON_STANDARD_PORTS = [5301, 5302, 5303, 5304, 5310];
+//   • 5312       — vela-dashboard (Phase-3 analytics-dashboard
+//                  end-to-end demo). Pure static Vite, no backend.
+const NON_STANDARD_PORTS = [5301, 5302, 5303, 5304, 5310, 5312];
 
 function pidsOnPort(port: number): number[] {
     try {
