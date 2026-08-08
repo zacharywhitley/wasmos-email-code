@@ -794,7 +794,17 @@ Design calls resolved during landing:
   whichever framework adapter needs it (React `useSyncExternalStore`,
   Vue `ref`, etc.) rather than in the primitive runtime — progressive
   reactivity is infrastructure the auth accessors CAN consume, not the
-  other way around.
+  other way around. **Framework-neutral bridge shipped 2026-08-08 as
+  `@vela/auth-reactive`** — `principalCell(runtime)` /
+  `claimCell(runtime, uri)` / `roleCell(runtime)` return read-only
+  `ReadonlyCell<T>` handles a `derive` / `effect` / `compute` binds
+  against directly, with ref-counted `runtime.subscribe` sharing so N
+  readers pay for one auth-runtime listener. Framework-specific
+  adapters (React `useSyncExternalStore`, Vue `ref`, Svelte
+  `writable`, Angular `signal`) still belong downstream and consume
+  this bridge rather than reimplementing it. See
+  `packages/auth-reactive/README.md` + §14.4.A Phase-3 checkpoint
+  below for the landing summary.
 
 **A. Progressive reactivity — Phase-2 extensions shipped
 (2026-08-08).** The four items D-014 §Follows-from deferred out of
@@ -867,6 +877,88 @@ Docs updates: `docs/decisions.md#d-014` Follows-from strikes through
 the deferred items with a "shipped 2026-08-08 (Phase-2)" pointer to
 this checkpoint. `packages/reactive/README.md` gains a Phase-2
 features section documenting each helper's API and DSL surface.
+
+**A. Progressive reactivity — Phase-3: auth-reactive bridge shipped
+(2026-08-08).** The last deferred item from §Consequences above
+lands as a small standalone package. Pieces:
+
+- `packages/auth-reactive/` — `@vela/auth-reactive` TypeScript
+  package. Private (workspace-only), zero runtime deps, peer deps
+  on `@vela/reactive` + `@wasmos/auth`. Three modules:
+  `principal-cell.ts` (the ref-counted `principalCell(runtime)`),
+  `claim-cell.ts` (memoized per-claim value derived via `compute`),
+  `role-cell.ts` (convenience over `claimCell` pinned to the
+  canonical `https://schemas.vela.dev/role` claim URI). Barrel +
+  three subpath exports (`/principal-cell`, `/claim-cell`,
+  `/role-cell`) so a page importing only `roleCell` doesn't pull
+  the whole barrel.
+
+- **AuthRuntime contract.** Deliberately narrower than the full
+  `@wasmos/auth` surface: `getPrincipal() + subscribe(fn: () =>
+  void)`. Matches what the process-global `@wasmos/auth` module
+  exports at the top level; framework wrappers that manufacture a
+  per-instance runtime for test isolation implement this shape
+  directly.
+
+- **Ref-counted subscription sharing.** N calls to
+  `principalCell(sameRuntime)` share ONE `runtime.subscribe(...)`
+  call and one underlying cell. Each returned handle has a
+  `dispose()` that decrements the shared ref-count; the last
+  dispose releases the runtime listener and drops the cache entry.
+  `claimCell` and `roleCell` inherit the sharing (they own a
+  principal-cell handle internally). Cache is `WeakMap`-keyed so a
+  per-instance runtime GCs alongside its owning framework
+  component.
+
+- **Read-only.** No `.set()` on the returned cells — the auth flow
+  (login / logout / session refresh) is the source of truth. A
+  `Cell` you can set would let a caller silently forge a principal,
+  the opposite of what the auth surface guarantees. Cells expose
+  `.get()`, `.subscribe(fn)`, and the internal `.node` handle the
+  reactive graph duck-types on (attached non-enumerable so the
+  public shape stays `ReadonlyCell + dispose`).
+
+- **Zero coupling to `@vela/reactive` internals.** Uses only the
+  `./graph` subpath's public `makeValueCell` + `ReadonlyCell` / `Cell`
+  types, and the top-level `compute` primitive. No patching, no
+  reaching into scheduler internals.
+
+- **Test coverage.** 25 vitest cases across four files:
+  `principal-cell.test.ts` (10 — initial-value read, null
+  unauthenticated, subscribe propagation, Object.is memo, shared
+  runtime subscription across N readers, ref-counted release, re-
+  subscribe after full release, idempotent dispose, `.node`
+  passthrough, cache-reset helper), `claim-cell.test.ts` (7 —
+  happy path, missing claims list, missing URI, unauthenticated,
+  re-emit on principal change, sibling claim-cells share the
+  principal subscription, first-wins for duplicate URIs),
+  `role-cell.test.ts` (5 — canonical URI constant, happy path, no
+  role claim, unauthenticated, role change on new principal), and
+  `graph-integration.test.ts` (3 — `derive` over `principalCell`
+  writes principal id into the DOM on runtime changes, `derive`
+  over `claimCell` updates on principal change, listener-boundary
+  memoization proof for the compute cell inside `claimCell`).
+
+- **Framework-neutral by design.** No React / Vue / Svelte /
+  Angular imports. Framework adapters wrap this bridge in their
+  own idiom (React `useSyncExternalStore`, Vue `ref`, Svelte
+  `writable`, Angular `signal`) — two-line adapters, kept
+  downstream so a page consuming this package doesn't pay for a
+  framework it doesn't use.
+
+- **Example.** `examples/auth-reactive-badge/` — a static HTML
+  page + inline JS that mounts a fake auth runtime (no real IdP)
+  and renders the principal's id + role into a `<span>` via
+  `derive`. Sign-in / sign-out buttons flip the mocked runtime;
+  the DOM updates reactively without a component tree.
+
+Docs updates: `docs/decisions.md#d-014` §Consequences and PLAN.md
+§14.4 §"Auth ↔ reactive bridge deferred" bullet both gain a
+"framework-neutral bridge shipped 2026-08-08 as `@vela/auth-reactive`"
+annotation pointing at this checkpoint. The framework-specific
+adapter clarifier (React `useSyncExternalStore`, Vue `ref`, etc.
+still belong downstream) stays live in both places — only the
+framework-neutral wrapper shipped in this landing.
 
 **B. Auth Phase-1 — four providers ship together.**
 
