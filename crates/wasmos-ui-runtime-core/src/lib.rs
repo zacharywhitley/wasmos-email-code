@@ -25,11 +25,17 @@
 //!   The `browser-ui` world declares no imports today, so the linker
 //!   is empty; the builder is preserved as the seam where Phase-3
 //!   host-provided imports will register.
-//! - `ComponentCache` — a `moka::future::Cache` over compiled
-//!   components, keyed by ident string. Miss coalescing lets
-//!   concurrent renders on the same component share one compile.
+//! - `ComponentCache` — a `moka::future::Cache` over
+//!   [`ComponentImplementation`] values, keyed by ident string. Miss
+//!   coalescing lets concurrent renders on the same component share
+//!   one compile.
+//! - `ComponentImplementation` — the D-019 polymorphic registry union.
+//!   `Wasm` (portable component-model artefact), `Host` (Rust struct
+//!   implementing [`HostComponent`], dispatched in-process), `Remote`
+//!   (placeholder for a transport-backed variant). Mirrors the JS-side
+//!   union in `packages/host-component/src/types.ts`.
 //! - `ComponentResolver` / `FilesystemResolver` — resolve an ident to
-//!   `.wasm` bytes.
+//!   `.wasm` bytes. Feeds the `Wasm` variant.
 //! - `CapabilityChecker` / `AllowAll` / `CapabilityGrant` — mount-time
 //!   authority gate.
 //! - Error types shared across both crates: `BuildError`,
@@ -76,6 +82,7 @@ pub mod bindings {
 
 mod capability;
 mod component_cache;
+mod component_impl;
 mod engine;
 mod error;
 mod host_state;
@@ -85,6 +92,9 @@ pub use capability::{
     AllowAll, CapabilityChecker, CapabilityGrant, ParameterSchemaChecker, SharedChecker,
 };
 pub use component_cache::ComponentCache;
+pub use component_impl::{
+    ComponentError, ComponentImplementation, HostComponent, HostValue, RemoteComponent,
+};
 pub use engine::{EngineBuilder, LinkerBuilder};
 pub use error::{BuildError, DenialReason, ResolveError, RuntimeError, ShutdownError};
 pub use host_state::HostState;
@@ -94,11 +104,11 @@ pub use resolver::{ComponentResolver, FilesystemResolver, SharedResolver};
 // module. These are the wire shapes for the reactive view protocol.
 pub use bindings::exports::wasmos::ui::reactive_view::{
     AppendChildOp, Attribute, CommandAcceptedResult, CommandRejectedResult, CommandResult,
-    ElementNode, InsertBeforeOp, LeafValue, MountRequest, MoveNodeOp, PatchGapInfo,
-    PatchOperation, PatchSet, PayloadField, PropertyValue, RemoveAttributeOp,
-    RemoveClassTokenOp, RemoveNodeOp, ReplaceNodeOp, SetAttributeOp, SetClassTokenOp,
-    SetPropertyOp, SetStateMarkerOp, SetTextOp, Subtree, TextNode, UiCommand, Version,
-    ViewError, ViewId, ViewMetadata, ViewNode, ViewParameter, ViewSnapshot,
+    ElementNode, InsertBeforeOp, LeafValue, MountRequest, MoveNodeOp, PatchGapInfo, PatchOperation,
+    PatchSet, PayloadField, PropertyValue, RemoveAttributeOp, RemoveClassTokenOp, RemoveNodeOp,
+    ReplaceNodeOp, SetAttributeOp, SetClassTokenOp, SetPropertyOp, SetStateMarkerOp, SetTextOp,
+    Subtree, TextNode, UiCommand, Version, ViewError, ViewId, ViewMetadata, ViewNode,
+    ViewParameter, ViewSnapshot,
 };
 
 // Re-export the generated bindings entry-point so downstream crates
