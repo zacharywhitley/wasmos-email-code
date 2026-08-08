@@ -5762,11 +5762,15 @@ dependencies = [
  "anyhow",
  "getrandom 0.3.4",
  "iroh",
+ "serde_json",
  "thiserror 2.0.19",
  "tokio",
+ "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
+ "wasmos-audit",
+ "wasmos-capability-authority",
  "wasmos-runtime",
 ]
 
