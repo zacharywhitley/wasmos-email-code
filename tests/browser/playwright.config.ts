@@ -129,6 +129,13 @@ const SPECS: Record<string, WebServerEntry[]> = {
     "continuity-browser": [server("continuity-browser", 5185)],
     "form-recovery-b": [server("form-recovery-b", 5194)],
     "jspi-in-shared-worker": [server("jspi-sw-probe", 5195)],
+    // D-019 Phase-4 host-component JSPI adapter cross-engine spec
+    // (shipped 2026-08-08). The probe wraps a HostAdapter with
+    // `createJspiAdapter`, drives it through JS + through a
+    // 66-byte hand-crafted core-Wasm module whose promising-
+    // wrapped export invokes the suspending import. Runs on
+    // chromium / firefox / webkit per the project matrix below.
+    "host-component-jspi": [server("host-component-jspi-probe", 5200)],
     // form-workspace is shared by four specs; running them under a
     // single TEST_SPECS invocation reuses the one Vite via
     // reuseExistingServer.
@@ -215,6 +222,9 @@ const SPECS: Record<string, WebServerEntry[]> = {
     // built (its dist/vela-chart.js is what the example imports);
     // `pnpm -r build` covers that.
     "vela-chart": [server("vela-chart", 5199)],
+    // NB. Port 5200 (host-component-jspi-probe) sits above the
+    // 5178–5199 contiguous block above; `global-setup.ts` extends
+    // its port-sweep range to include 5200.
 };
 
 // Comma-separated list of spec basenames (matches keys in SPECS).

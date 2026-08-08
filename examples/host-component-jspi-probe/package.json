@@ -1,0 +1,20 @@
+{
+  "name": "@wasmos-examples/host-component-jspi-probe",
+  "version": "0.1.0",
+  "private": true,
+  "description": "D-019 Phase-4 cross-engine probe — mounts a wasmos:log/log-implementer extension in trusted-realm mode with jspi: true, wraps its methods in WebAssembly.Suspending via @wasmos/host-component/jspi, and drives them BOTH through a synthetic JS caller AND through a hand-crafted 66-byte core-Wasm module whose promising-wrapped export invokes the suspending import. Playwright reads the probe's DOM report per-engine (chromium / firefox / webkit) — the D-012 cross-engine landing confirmed JSPI ships on all three Playwright-bundled browsers, so this probe should return `ok` uniformly.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "echo 'host-component-jspi-probe is a dev-only probe (Playwright gate check); no production build'",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@wasmos/host-component": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

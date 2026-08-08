@@ -31,7 +31,12 @@ import { execSync } from "node:child_process";
 // The top of the range (5199) is the vela-chart example — no need
 // to widen when adding the D-018 spec; the sweep already covers it.
 const PORT_RANGE_START = 5178;
-const PORT_RANGE_END = 5199;
+// D-019 Phase-4 host-component JSPI probe raised the top of the
+// contiguous example range from 5199 to 5200 (shipped 2026-08-08).
+// Keep this in sync with `examples/*/vite.config.mjs` — a probe
+// that squats on a port outside this sweep will race a sibling
+// worktree's Vite on cold start.
+const PORT_RANGE_END = 5200;
 // Examples whose Vite lives OUTSIDE the contiguous 5178–5199 block
 // each need an explicit sweep entry — otherwise a stale sibling
 // worktree can squat on their strictPort:true port and the whole
