@@ -205,6 +205,20 @@ top-level `Cargo.toml`, linked as a path dep by opt-in embedders.
   revoke/expire filters) and returns a `Decision`. Called from the
   host impl, NOT from the registry — the registry stays a pure I/O
   seam with no `InvocationScope` or authority handle.
+- **S3 extension.** Two sibling capability ids
+  `wasmos:host-network/send` and `wasmos:host-network/recv` gate
+  the per-op verbs on the `connection` resource. Same
+  `identity-pattern` + `protocol` constraint keys — a well-formed
+  grant on any of the three carries the same pair — so grant
+  authors write the same scope they already wrote for connect,
+  under a distinct capability id. Distinct ids let operators
+  grant "may open" independently from "may write" or "may read"
+  (a chatty write-only telemetry stream, an audit-log reader that
+  never sends, etc.). Consumers call the specialised
+  `check_network_send` / `check_network_recv` methods on the
+  authority; the underlying walker is shared with
+  `check_network_connect` so pattern matching, revoke / expire
+  filtering, and deny-reason shape stay identical.
 
 **Check-site (S3 as landed).**
 - `network_wit::Host::connect` on `HostState` reads the ambient
@@ -216,11 +230,38 @@ top-level `Cargo.toml`, linked as a path dep by opt-in embedders.
   `TransportRegistry::dial`; the registry has no access to the
   ambient scope, so the check moved up one layer to the host impl,
   which already borrows `&mut self`.
-- Per-op checks on `send` / `recv` are deferred to a follow-up
-  sub-slice with a `TODO(ADR-0025 §Rollout S3)` in
-  `HostConnection`. The connect check authorises the session; a
-  re-check per byte-stream verb would multiply authority round-trips
-  into the hot path.
+- **Per-op checks on `send` / `recv` landed as the S3 extension.**
+  The `HostConnection` impl in `src/host_network.rs` snapshots
+  `peer` + `protocol` + `principal` + the authority + the audit
+  sink onto the `HostNetworkConnection` resource at connect time.
+  The first `send` (or `recv`) on that resource consults the
+  authority via `check_network_send` (or `check_network_recv`);
+  the decision — permit OR deny — is cached on the resource under
+  a per-verb `Mutex<Option<Result<(), String>>>` and reused for
+  every subsequent verb on the same connection. That keeps the
+  authority round-trip off the hot path on a chatty exchange.
+
+  The caching contract is deliberate on both axes:
+
+  - **Revocation is not observed mid-connection.** A revoke
+    landing on the send or recv grant while a connection is live
+    is not seen until the connection is torn down + re-opened.
+    This matches how most networking stacks treat capability
+    revocation on a byte-stream API (TLS session tickets, SSH
+    channels, etc.); re-authorising per byte-stream verb would
+    turn every send/recv into an authority RPC. Operators that
+    need immediate revocation drive it through the connection
+    lifecycle (close the connection; the next `connect` will
+    hit the revoked grant on the connect gate).
+  - **Audit frequency splits by outcome.** The first check that
+    seeds the cache emits one `wasmos.host.network.send` /
+    `wasmos.host.network.recv` `Success` audit; subsequent cache
+    hits emit nothing (a chatty session would otherwise flood the
+    log). Denied outcomes emit on every attempt — a denied recv
+    against a live connection means an attacker is probing, and
+    the log wants the trail. This asymmetry is the same policy
+    ADR-0016 §Emission cadence recommends for high-frequency
+    verbs elsewhere in the stack.
 
 **Continuity.**
 - Continuity-migrated actors keep their cap-string identity. Clients
@@ -239,6 +280,14 @@ top-level `Cargo.toml`, linked as a path dep by opt-in embedders.
   provider info), or `Outcome::Failure` (post-permit transport error
   — stamped with the ADR-0025 `NetworkError` variant bucket, never
   the provider-internal diagnostic string).
+- **S3 extension.** `send` and `recv` emit `wasmos.host.network.send`
+  / `.recv` audit events with `Outcome::Success` on the first check
+  that seeds the per-connection cache (fields: `peer`, `protocol`,
+  `bytes`) and `Outcome::Denied` on every attempt against a missing
+  or wrong-shaped grant (adds a `reason` field). The one-success-
+  per-connection cadence is deliberate — a chatty exchange would
+  otherwise flood the log; denied attempts stay unbatched because
+  they are attacker signal. See "Check-site" for the reasoning.
 
 **Browser lane.**
 - `wasmos-transport-iroh` builds for `wasm32-unknown-unknown` (iroh
@@ -302,7 +351,10 @@ choices under the uniform `wasmos:host/network` seam.
 - **S3 — grant scope + audit.** Extend capability authority with the
   `network.connect(identity-pattern, protocol)` scope. Every
   connect + send/recv passes through the authority; audit emits
-  match ADR-0016.
+  match ADR-0016. **Landed** — connect gate first, per-op send/recv
+  gate + per-connection decision cache in the S3 extension. See
+  §Consequences "Check-site" for the cache semantics + audit-
+  frequency policy the extension carries.
 - **S4 — Continuity uplift.** Continuity docs (out of tree today)
   reference `wasmos:host/network` as the migration-safe transport.
   A migrated actor's cap-string identity survives the move; clients

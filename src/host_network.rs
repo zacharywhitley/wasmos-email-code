@@ -26,15 +26,35 @@
 //!   `network.connect.failed` per outcome, stamped with peer,
 //!   protocol, provider name, and (for accepted) the matched grant id.
 //!
+//! # Landed in the S3 extension
+//!
+//! - Per-op grant checks on `send` and `recv` against
+//!   `wasmos:host-network/send` /
+//!   `wasmos:host-network/recv`
+//!   ([`wasmos_capability_authority::CapabilityAuthority::check_network_send`]
+//!   / `check_network_recv`). Missing grant returns
+//!   [`NetworkError::Unauthorized`] and emits a
+//!   `wasmos.host.network.send`/`.recv` Denied audit record.
+//! - Per-connection decision cache. Once a send (or recv) has been
+//!   authority-checked on a given connection, the decision is
+//!   cached on the [`HostNetworkConnection`] resource and reused for
+//!   every subsequent verb on that connection. Denied decisions are
+//!   also cached — a denied connection stays denied for the rest of
+//!   its lifetime — so an attacker cannot burn round-trips hoping
+//!   the authority stall or race.
+//!   - **Revocation semantics.** A revoke landing on the send/recv
+//!     grant mid-connection is NOT observed until the connection is
+//!     torn down + re-opened. This matches how most networking
+//!     stacks treat capability revocation on a byte-stream API, and
+//!     it is the right tradeoff for the hot path — a per-verb
+//!     authority call would swamp the connection.
+//!   - **Audit-frequency policy.** Success audits emit exactly once
+//!     per (connection, verb) — the first call that seeds the cache.
+//!     Denied audits emit on every attempt so an attacker probing a
+//!     revoked or missing grant leaves a full trail.
+//!
 //! # Not yet wired
 //!
-//! - Per-op `send` / `recv` grant checks — ADR-0025 §Rollout S3
-//!   phrasing "every connect + send/recv passes through the
-//!   authority" is intentionally deferred to a follow-up sub-slice:
-//!   the connect check authorises the whole session, and re-checking
-//!   on every byte-stream verb would multiply authority round-trips
-//!   into the hot path. See the TODO in
-//!   [`network_wit::HostConnection::send`] / `recv`.
 //! - `GuestStoreState` (nested wasmtime-store lane) impl. The current
 //!   surface targets the outer store only. A nested-store consumer
 //!   surfaces the mirror impl in a follow-up, matching the pattern
@@ -46,7 +66,7 @@ use std::{
     fmt,
     future::Future,
     pin::Pin,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
 };
 
 use wasmos_audit::{AuditEvent, AuditSink, Outcome};
@@ -253,16 +273,93 @@ impl HostNetworkCtx {
     }
 }
 
+/// Cached per-op authority decision on a live connection. `Ok(())`
+/// means a check has completed and permitted the verb; `Err(reason)`
+/// means the check denied the verb and the same denial applies to
+/// every subsequent attempt until the connection is torn down. See
+/// the ADR-0025 §Consequences (S3 extension) revocation note on
+/// [`HostNetworkConnection`] for why we don't re-check.
+type OpDecision = Result<(), String>;
+
 /// Resource-table entry backing the `wasmos:host/network.connection`
 /// resource. Wraps a [`BoxConnection`] the provider returned; the
-/// runtime never inspects it.
+/// runtime never inspects the transport handle itself.
+///
+/// ADR-0025 §Consequences (S3 extension) additions:
+///
+/// - `peer` + `protocol` are remembered from the `connect` call so
+///   the send/recv authority checks reuse the exact same
+///   (identity, protocol) key the connect gate authorised the
+///   session against.
+/// - `principal` is snapshotted at connect time. The connect gate
+///   authorises the whole session; deriving a fresh principal on
+///   each send/recv from the ambient invocation scope would let a
+///   different upstream reuse the connection under an escalated
+///   identity, which is not the intent.
+/// - `authority` / `audit` are snapshotted for the same reason —
+///   the session's gate is stable for the connection's lifetime.
+/// - `send_cache` / `recv_cache` memoise the per-op check so a
+///   chatty exchange does not multiply authority round-trips. Both
+///   permit and deny decisions are cached. See the module doc for
+///   the revocation + audit-frequency policies that fall out.
 pub struct HostNetworkConnection {
     inner: BoxConnection,
+    peer: String,
+    protocol: String,
+    principal: Principal,
+    authority: Option<Arc<CapabilityAuthority>>,
+    audit: Option<Arc<dyn AuditSink>>,
+    send_cache: Mutex<Option<OpDecision>>,
+    recv_cache: Mutex<Option<OpDecision>>,
 }
 
 impl HostNetworkConnection {
+    /// Legacy constructor kept for callers that build a connection
+    /// outside the `connect()` gate (test doubles, provider-crate
+    /// examples that only exercise the transport half of the
+    /// stack). Populates the S3-extension bookkeeping with empty
+    /// strings + [`Principal::service("wasmos-runtime")`] + no
+    /// authority + no audit, which yields the permissive-shape
+    /// send/recv path — no authority means no check.
+    #[must_use]
     pub fn new(inner: BoxConnection) -> Self {
-        Self { inner }
+        Self::with_session(
+            inner,
+            String::new(),
+            String::new(),
+            Principal::service(
+                wasmos_capability_authority::BOOTSTRAP_SERVICE_ID,
+            ),
+            None,
+            None,
+        )
+    }
+
+    /// Build a connection wired for the S3-extension send/recv gate.
+    /// Called by [`network_wit::Host::connect`] after the connect
+    /// gate has authorised the session; the four snapshot params
+    /// are the ones the send/recv checks must reuse verbatim so the
+    /// (identity, protocol) key stays consistent across the
+    /// connection's lifetime.
+    #[must_use]
+    pub fn with_session(
+        inner: BoxConnection,
+        peer: String,
+        protocol: String,
+        principal: Principal,
+        authority: Option<Arc<CapabilityAuthority>>,
+        audit: Option<Arc<dyn AuditSink>>,
+    ) -> Self {
+        Self {
+            inner,
+            peer,
+            protocol,
+            principal,
+            authority,
+            audit,
+            send_cache: Mutex::new(None),
+            recv_cache: Mutex::new(None),
+        }
     }
 }
 
@@ -331,8 +428,19 @@ impl network_wit::Host for HostState {
                     &providers,
                     grant_id.as_deref(),
                 );
+                // Snapshot peer/protocol/principal + the authority +
+                // audit handles onto the connection so the per-op
+                // send/recv gate (ADR-0025 §Consequences S3 extension)
+                // reuses the same key that authorised the session.
                 self.table
-                    .push(HostNetworkConnection::new(conn))
+                    .push(HostNetworkConnection::with_session(
+                        conn,
+                        peer.clone(),
+                        protocol.clone(),
+                        principal.clone(),
+                        authority.clone(),
+                        audit.clone(),
+                    ))
                     .map_err(|e| table_err("push", e))
             }
             Err(err) => {
@@ -464,19 +572,23 @@ fn error_variant(err: &NetworkError) -> String {
 }
 
 impl network_wit::HostConnection for HostState {
-    // TODO(ADR-0025 §Rollout S3) — "every connect + send/recv passes
-    // through the authority". The connect check authorises the whole
-    // session; re-checking on every byte-stream verb would multiply
-    // authority round-trips into the hot path. Deferred to a
-    // follow-up sub-slice; the connect gate is sufficient for the S3
-    // contract's grant-scope surface.
+    // ADR-0025 §Consequences (S3 extension) — every send/recv passes
+    // through the authority the first time it runs on a given
+    // connection resource. The decision is cached on the resource so
+    // subsequent verbs skip the round-trip; a permit stays permit and
+    // a deny stays deny for the connection's lifetime. See the module
+    // doc for the revocation + audit-frequency policy the cache
+    // implies.
     async fn send(
         &mut self,
         self_: Resource<HostNetworkConnection>,
         data: Vec<u8>,
     ) -> std::result::Result<(), NetworkError> {
         let conn = self.table.get(&self_).map_err(|e| table_err("get", e))?;
-        conn.inner.send(&data).await
+        match check_and_cache_send(conn, data.len()) {
+            Ok(()) => conn.inner.send(&data).await,
+            Err(err) => Err(err),
+        }
     }
 
     async fn recv(
@@ -484,7 +596,29 @@ impl network_wit::HostConnection for HostState {
         self_: Resource<HostNetworkConnection>,
     ) -> std::result::Result<Vec<u8>, NetworkError> {
         let conn = self.table.get(&self_).map_err(|e| table_err("get", e))?;
-        conn.inner.recv().await
+        // Gate BEFORE reading — a denied recv must not have side
+        // effects on the transport (no bytes drained). We cannot
+        // stamp the audit's `bytes` field with the actual read
+        // length in the denied path since no read happened; the
+        // Denied record therefore reports `bytes=0`. On the
+        // permitted path we stamp `bytes` with the returned chunk
+        // length after the read, but only on the first-check
+        // Success emission — see check_and_cache_recv.
+        match check_and_cache_recv(conn) {
+            Ok(FirstCheckOutcome::EmittedSuccess) => {
+                // First-check success: caller-visible audit already
+                // emitted with the placeholder bytes=0. The read
+                // itself follows below; we stamp a second field via
+                // a follow-up emission is intentionally avoided —
+                // one audit per (connection, verb) is the whole
+                // point of the caching contract. Operators that want
+                // per-chunk telemetry attach a byte-stream metrics
+                // sink on the transport, not the audit log.
+                conn.inner.recv().await
+            }
+            Ok(FirstCheckOutcome::CacheHitPermit) => conn.inner.recv().await,
+            Err(err) => Err(err),
+        }
     }
 
     async fn close(&mut self, self_: Resource<HostNetworkConnection>) {
@@ -501,6 +635,234 @@ impl network_wit::HostConnection for HostState {
             .delete(rep)
             .map(|_| ())
             .map_err(wasmtime::Error::from)
+    }
+}
+
+/// Outcome of a first-touch cache lookup for send / recv. The
+/// distinction between "just seeded" and "cache hit" is what drives
+/// the ADR-0025 §Consequences (S3 extension) audit-frequency policy —
+/// success audits emit once, on the seeding pass.
+#[derive(Debug)]
+enum FirstCheckOutcome {
+    /// The cache was empty; we ran the authority check, it permitted,
+    /// we seeded the cache with `Ok(())`, and we emitted the
+    /// one-and-only `Success` audit for this (connection, verb) pair.
+    EmittedSuccess,
+    /// The cache already held `Ok(())`. No authority round-trip, no
+    /// audit emission — the verb is permitted.
+    CacheHitPermit,
+}
+
+/// Run the send-side authority gate for `conn`, seeding the per-
+/// connection cache on the first call and emitting audits per the
+/// ADR-0025 §Consequences (S3 extension) policy:
+///
+/// - **Success**: emitted once per (connection, verb) — on the
+///   check that seeds the cache. Subsequent cache hits skip the
+///   audit to keep chatty exchanges from swamping the log.
+/// - **Denied**: emitted on every call (both the seeding call and
+///   every subsequent cache-hit call) — a denied byte-stream verb
+///   is an attacker signal and operators want the full trail.
+fn check_and_cache_send(conn: &HostNetworkConnection, bytes: usize) -> Result<(), NetworkError> {
+    let (decision, is_first_check) = {
+        let mut cache = conn.send_cache.lock().expect("send_cache poisoned");
+        match cache.as_ref() {
+            Some(d) => (d.clone(), false),
+            None => {
+                let d = run_authority_check(
+                    conn.authority.as_ref(),
+                    NetworkOp::Send,
+                    &conn.principal,
+                    &conn.peer,
+                    &conn.protocol,
+                );
+                *cache = Some(d.clone());
+                (d, true)
+            }
+        }
+    };
+    match &decision {
+        Ok(()) => {
+            if is_first_check {
+                emit_send_or_recv_accepted(
+                    conn.audit.as_ref(),
+                    NetworkOp::Send,
+                    &conn.principal,
+                    &conn.peer,
+                    &conn.protocol,
+                    bytes,
+                );
+            }
+            Ok(())
+        }
+        Err(reason) => {
+            // Denied audits emit every call.
+            emit_send_or_recv_denied(
+                conn.audit.as_ref(),
+                NetworkOp::Send,
+                &conn.principal,
+                &conn.peer,
+                &conn.protocol,
+                reason,
+                bytes,
+            );
+            Err(NetworkError::Unauthorized)
+        }
+    }
+}
+
+/// Sibling of [`check_and_cache_send`] for the recv verb. Returns a
+/// [`FirstCheckOutcome`] so the caller can distinguish the seeding
+/// pass from the cache-hit pass — the recv site does not stamp
+/// `bytes` on the Success audit (see the callsite comment for why),
+/// but keeping the shape symmetrical with send is what makes the
+/// audit-frequency invariant testable.
+fn check_and_cache_recv(conn: &HostNetworkConnection) -> Result<FirstCheckOutcome, NetworkError> {
+    let (decision, is_first_check) = {
+        let mut cache = conn.recv_cache.lock().expect("recv_cache poisoned");
+        match cache.as_ref() {
+            Some(d) => (d.clone(), false),
+            None => {
+                let d = run_authority_check(
+                    conn.authority.as_ref(),
+                    NetworkOp::Recv,
+                    &conn.principal,
+                    &conn.peer,
+                    &conn.protocol,
+                );
+                *cache = Some(d.clone());
+                (d, true)
+            }
+        }
+    };
+    match &decision {
+        Ok(()) => {
+            if is_first_check {
+                // `bytes = 0` on the Success audit — the read has
+                // not happened yet at emit time, and we deliberately
+                // do NOT emit a second audit after the read (see the
+                // audit-frequency policy on the caller). Operators
+                // wanting per-chunk telemetry attach a metrics sink
+                // to the transport, not the audit sink.
+                emit_send_or_recv_accepted(
+                    conn.audit.as_ref(),
+                    NetworkOp::Recv,
+                    &conn.principal,
+                    &conn.peer,
+                    &conn.protocol,
+                    0,
+                );
+                Ok(FirstCheckOutcome::EmittedSuccess)
+            } else {
+                Ok(FirstCheckOutcome::CacheHitPermit)
+            }
+        }
+        Err(reason) => {
+            emit_send_or_recv_denied(
+                conn.audit.as_ref(),
+                NetworkOp::Recv,
+                &conn.principal,
+                &conn.peer,
+                &conn.protocol,
+                reason,
+                0,
+            );
+            Err(NetworkError::Unauthorized)
+        }
+    }
+}
+
+/// Which verb is being gated — drives the capability id, the audit
+/// `kind` string, and the operator-facing labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NetworkOp {
+    Send,
+    Recv,
+}
+
+impl NetworkOp {
+    fn audit_kind(self) -> &'static str {
+        match self {
+            NetworkOp::Send => "wasmos.host.network.send",
+            NetworkOp::Recv => "wasmos.host.network.recv",
+        }
+    }
+
+    fn audit_action(self) -> &'static str {
+        match self {
+            NetworkOp::Send => "network-send",
+            NetworkOp::Recv => "network-recv",
+        }
+    }
+}
+
+/// Call the authority for the given per-op verb, translating a
+/// [`Decision::Permit`] into `Ok(())` and a [`Decision::Deny`] into
+/// `Err(reason)`. `None` authority is the permissive shape (matches
+/// connect's semantics when no authority is attached to the ctx).
+fn run_authority_check(
+    authority: Option<&Arc<CapabilityAuthority>>,
+    op: NetworkOp,
+    principal: &Principal,
+    peer: &str,
+    protocol: &str,
+) -> OpDecision {
+    let Some(auth) = authority else {
+        return Ok(());
+    };
+    let decision = match op {
+        NetworkOp::Send => auth.check_network_send(principal, peer, protocol),
+        NetworkOp::Recv => auth.check_network_recv(principal, peer, protocol),
+    };
+    match decision {
+        Decision::Permit { .. } => Ok(()),
+        Decision::Deny(reason) => {
+            log::info!(
+                target: "wasmos::host_network",
+                "{op:?}({peer}, {protocol}) denied: {reason}"
+            );
+            Err(reason)
+        }
+    }
+}
+
+fn emit_send_or_recv_accepted(
+    audit: Option<&Arc<dyn AuditSink>>,
+    op: NetworkOp,
+    principal: &Principal,
+    peer: &str,
+    protocol: &str,
+    bytes: usize,
+) {
+    if let Some(sink) = audit {
+        let event = AuditEvent::new(op.audit_kind(), op.audit_action(), Outcome::Success)
+            .with_subject(subject_of(principal))
+            .with_resource(format!("network:{peer}"))
+            .with_field("peer", peer.to_string())
+            .with_field("protocol", protocol.to_string())
+            .with_field("bytes", bytes.to_string());
+        sink.record(event);
+    }
+}
+
+fn emit_send_or_recv_denied(
+    audit: Option<&Arc<dyn AuditSink>>,
+    op: NetworkOp,
+    principal: &Principal,
+    peer: &str,
+    protocol: &str,
+    reason: &str,
+    bytes: usize,
+) {
+    if let Some(sink) = audit {
+        let event = AuditEvent::new(op.audit_kind(), op.audit_action(), Outcome::Denied)
+            .with_subject(subject_of(principal))
+            .with_resource(format!("network:{peer}"))
+            .with_field("peer", peer.to_string())
+            .with_field("protocol", protocol.to_string())
+            .with_field("bytes", bytes.to_string())
+            .with_field("reason", reason.to_string());
+        sink.record(event);
     }
 }
 
@@ -587,4 +949,283 @@ mod tests {
         registry.register(Arc::new(AlwaysFail));
         assert_eq!(registry.provider_names(), vec!["null", "always-fail"]);
     }
+
+    // ---- ADR-0025 §Consequences (S3 extension) — send/recv gate ----
+
+    use std::sync::Mutex as StdMutex;
+    use wasmos_audit::{AuditEvent, AuditId, AuditSink};
+    use wasmos_capability_authority::{
+        CapabilityAuthority, CapabilityId, Constraint, GenesisPolicy, Grant, GrantStore,
+        Principal, SqliteGrantStore, CAP_NETWORK_RECV, CAP_NETWORK_SEND,
+        NETWORK_CONNECT_IDENTITY_KEY, NETWORK_CONNECT_PROTOCOL_KEY,
+    };
+
+    /// Test-only sink that records everything into an
+    /// `Arc<StdMutex<Vec<_>>>` so tests can assert on kind + outcome
+    /// counts without pulling in the real secure-log backend.
+    #[derive(Clone, Debug, Default)]
+    struct RecordingSink {
+        events: Arc<StdMutex<Vec<AuditEvent>>>,
+    }
+    impl RecordingSink {
+        fn events(&self) -> Vec<AuditEvent> {
+            self.events.lock().unwrap().clone()
+        }
+        fn count(&self, kind: &str, outcome: wasmos_audit::Outcome) -> usize {
+            self.events()
+                .into_iter()
+                .filter(|e| e.kind == kind && e.outcome == outcome)
+                .count()
+        }
+    }
+    impl AuditSink for RecordingSink {
+        fn record(&self, event: AuditEvent) -> AuditId {
+            self.events.lock().unwrap().push(event);
+            vec![0u8; 32]
+        }
+    }
+
+    /// Test transport that never errors: `send` records bytes into a
+    /// shared buffer, `recv` yields a fixed reply once then `Closed`.
+    struct EchoConn {
+        sent: Arc<StdMutex<Vec<Vec<u8>>>>,
+        replies: Arc<StdMutex<Vec<Vec<u8>>>>,
+    }
+    impl Connection for EchoConn {
+        fn send<'a>(
+            &'a self,
+            data: &'a [u8],
+        ) -> Pin<Box<dyn Future<Output = Result<(), NetworkError>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                self.sent.lock().unwrap().push(data.to_vec());
+                Ok(())
+            })
+        }
+        fn recv<'a>(
+            &'a self,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, NetworkError>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                match self.replies.lock().unwrap().pop() {
+                    Some(r) => Ok(r),
+                    None => Err(NetworkError::Closed),
+                }
+            })
+        }
+        fn close<'a>(&'a self) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+            Box::pin(async {})
+        }
+    }
+
+    /// Build an authority + store pair with the given send/recv
+    /// grants pre-seeded. Returns the authority for authority calls
+    /// and the store so tests can seed additional grants dynamically.
+    fn authority_with_grants(
+        principal: &Principal,
+        peer: &str,
+        protocol: &str,
+        with_send: bool,
+        with_recv: bool,
+    ) -> (Arc<CapabilityAuthority>, Arc<dyn GrantStore>) {
+        let store: Arc<dyn GrantStore> =
+            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        if with_send {
+            let g = Grant {
+                grant_id: uuid::Uuid::now_v7(),
+                principal: principal.clone(),
+                capability: CapabilityId::new(CAP_NETWORK_SEND).unwrap(),
+                constraints: vec![
+                    Constraint::new(NETWORK_CONNECT_IDENTITY_KEY, serde_json::json!(peer)),
+                    Constraint::new(NETWORK_CONNECT_PROTOCOL_KEY, serde_json::json!(protocol)),
+                ],
+                expires_at: None,
+                granted_by: Principal::service("wasmos-runtime"),
+                granted_at: 1,
+                revoked_at: None,
+                provenance: None,
+            };
+            store.put(&g).unwrap();
+        }
+        if with_recv {
+            let g = Grant {
+                grant_id: uuid::Uuid::now_v7(),
+                principal: principal.clone(),
+                capability: CapabilityId::new(CAP_NETWORK_RECV).unwrap(),
+                constraints: vec![
+                    Constraint::new(NETWORK_CONNECT_IDENTITY_KEY, serde_json::json!(peer)),
+                    Constraint::new(NETWORK_CONNECT_PROTOCOL_KEY, serde_json::json!(protocol)),
+                ],
+                expires_at: None,
+                granted_by: Principal::service("wasmos-runtime"),
+                granted_at: 1,
+                revoked_at: None,
+                provenance: None,
+            };
+            store.put(&g).unwrap();
+        }
+        let auth =
+            Arc::new(CapabilityAuthority::open(store.clone(), GenesisPolicy::None).unwrap());
+        (auth, store)
+    }
+
+    /// Build a connection resource for direct-driver tests. Bypasses
+    /// the wasmtime resource table so we can drive
+    /// `check_and_cache_{send,recv}` in isolation from the linker.
+    fn conn_for_tests(
+        peer: &str,
+        protocol: &str,
+        principal: Principal,
+        authority: Option<Arc<CapabilityAuthority>>,
+        audit: Option<Arc<dyn AuditSink>>,
+    ) -> HostNetworkConnection {
+        let inner: BoxConnection = Box::new(EchoConn {
+            sent: Arc::new(StdMutex::new(Vec::new())),
+            replies: Arc::new(StdMutex::new(vec![b"world".to_vec(), b"hello".to_vec()])),
+        });
+        HostNetworkConnection::with_session(
+            inner,
+            peer.to_string(),
+            protocol.to_string(),
+            principal,
+            authority,
+            audit,
+        )
+    }
+
+    #[test]
+    fn send_permit_emits_success_once_across_many_calls() {
+        let principal = Principal::component("comp-1");
+        let (auth, _store) =
+            authority_with_grants(&principal, "iroh://peer", "echo/1", true, true);
+        let audit = Arc::new(RecordingSink::default());
+        let conn = conn_for_tests(
+            "iroh://peer",
+            "echo/1",
+            principal.clone(),
+            Some(auth.clone()),
+            Some(audit.clone() as Arc<dyn AuditSink>),
+        );
+        // Ten sends → one Success audit (cache-seeding call).
+        for i in 0..10 {
+            let bytes = 4 + i;
+            assert!(
+                check_and_cache_send(&conn, bytes).is_ok(),
+                "send #{i} should be permitted"
+            );
+        }
+        assert_eq!(
+            audit.count("wasmos.host.network.send", Outcome::Success),
+            1,
+            "success must emit exactly once per (connection, verb)"
+        );
+        assert_eq!(
+            audit.count("wasmos.host.network.send", Outcome::Denied),
+            0,
+        );
+    }
+
+    #[test]
+    fn recv_permit_emits_success_once_across_many_calls() {
+        let principal = Principal::component("comp-1");
+        let (auth, _store) =
+            authority_with_grants(&principal, "iroh://peer", "echo/1", true, true);
+        let audit = Arc::new(RecordingSink::default());
+        let conn = conn_for_tests(
+            "iroh://peer",
+            "echo/1",
+            principal.clone(),
+            Some(auth.clone()),
+            Some(audit.clone() as Arc<dyn AuditSink>),
+        );
+        for _ in 0..10 {
+            let _ = check_and_cache_recv(&conn);
+        }
+        assert_eq!(
+            audit.count("wasmos.host.network.recv", Outcome::Success),
+            1,
+        );
+    }
+
+    #[test]
+    fn send_deny_returns_unauthorized_and_emits_denied_every_call() {
+        let principal = Principal::component("comp-1");
+        // recv grant present, send grant absent — send must deny.
+        let (auth, _store) =
+            authority_with_grants(&principal, "iroh://peer", "echo/1", false, true);
+        let audit = Arc::new(RecordingSink::default());
+        let conn = conn_for_tests(
+            "iroh://peer",
+            "echo/1",
+            principal.clone(),
+            Some(auth.clone()),
+            Some(audit.clone() as Arc<dyn AuditSink>),
+        );
+        for _ in 0..3 {
+            match check_and_cache_send(&conn, 8) {
+                Err(NetworkError::Unauthorized) => {}
+                other => panic!("expected Unauthorized, got {other:?}"),
+            }
+        }
+        assert_eq!(
+            audit.count("wasmos.host.network.send", Outcome::Denied),
+            3,
+            "denied audits emit every call — attacker-probe signal"
+        );
+        assert_eq!(
+            audit.count("wasmos.host.network.send", Outcome::Success),
+            0,
+        );
+    }
+
+    #[test]
+    fn recv_deny_returns_unauthorized_and_emits_denied_every_call() {
+        let principal = Principal::component("comp-1");
+        let (auth, _store) =
+            authority_with_grants(&principal, "iroh://peer", "echo/1", true, false);
+        let audit = Arc::new(RecordingSink::default());
+        let conn = conn_for_tests(
+            "iroh://peer",
+            "echo/1",
+            principal.clone(),
+            Some(auth.clone()),
+            Some(audit.clone() as Arc<dyn AuditSink>),
+        );
+        for _ in 0..3 {
+            match check_and_cache_recv(&conn) {
+                Err(NetworkError::Unauthorized) => {}
+                other => panic!("expected Unauthorized, got {other:?}"),
+            }
+        }
+        assert_eq!(
+            audit.count("wasmos.host.network.recv", Outcome::Denied),
+            3,
+        );
+    }
+
+    #[test]
+    fn permissive_shape_skips_authority_check_and_still_emits_success_once() {
+        // No authority attached — permissive path (matches connect's
+        // shape when the ctx has no authority set).
+        let principal = Principal::component("comp-1");
+        let audit = Arc::new(RecordingSink::default());
+        let conn = conn_for_tests(
+            "iroh://peer",
+            "echo/1",
+            principal,
+            None,
+            Some(audit.clone() as Arc<dyn AuditSink>),
+        );
+        for _ in 0..5 {
+            assert!(check_and_cache_send(&conn, 1).is_ok());
+        }
+        // Even the permissive path emits the seeding Success audit —
+        // operators still want to see the first byte-stream verb on
+        // a session.
+        assert_eq!(
+            audit.count("wasmos.host.network.send", Outcome::Success),
+            1,
+        );
+    }
+
 }

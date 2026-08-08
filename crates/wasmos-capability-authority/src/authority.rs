@@ -93,17 +93,41 @@ pub const CAP_AUTHORITY_PREFIX: &str = "wasmos:capability-authority/";
 /// exact-equality matcher deliberately does not.
 pub const CAP_NETWORK_CONNECT: &str = "wasmos:host-network/connect";
 
+/// ADR-0025 §Consequences (S3 extension) — capability id gating per-
+/// op `wasmos:host/network.connection.send` calls. Same constraint
+/// shape as [`CAP_NETWORK_CONNECT`] (identity-pattern + protocol) so
+/// grant authors write a familiar scope; the distinct capability id
+/// lets operators grant "may open" without "may write". Consumers
+/// call [`CapabilityAuthority::check_network_send`] rather than
+/// [`CapabilityAuthority::check`] for the same pattern-matching
+/// reasons documented on `check_network_connect`.
+pub const CAP_NETWORK_SEND: &str = "wasmos:host-network/send";
+
+/// ADR-0025 §Consequences (S3 extension) — capability id gating per-
+/// op `wasmos:host/network.connection.recv` calls. See
+/// [`CAP_NETWORK_SEND`] for the shape rationale; separating send
+/// from recv lets operators grant read-only or write-only halves of
+/// a byte stream, matching the way the WIT surface splits the two.
+pub const CAP_NETWORK_RECV: &str = "wasmos:host-network/recv";
+
 /// Constraint key on a `network.connect` grant naming the ADR-0012
 /// cap-string pattern the requested `peer` must match. Supports
 /// segment-wise glob (`*` matches one `/`-delimited segment) and a
 /// bare `*` wildcard that matches any identity — per ADR-0025
 /// §Consequences (Capability authority) `wasmos:actor/*/cart`
 /// example.
+///
+/// Reused verbatim by [`CAP_NETWORK_SEND`] / [`CAP_NETWORK_RECV`]
+/// grants (ADR-0025 §Consequences S3 extension). A well-formed
+/// grant on any of the three capabilities carries this key.
 pub const NETWORK_CONNECT_IDENTITY_KEY: &str = "identity-pattern";
 
 /// Constraint key on a `network.connect` grant naming the
 /// protocol label the request must match. Literal string OR the
 /// bare wildcard `"*"` (matches any protocol) per ADR-0025 §Decision.
+///
+/// Reused verbatim by [`CAP_NETWORK_SEND`] / [`CAP_NETWORK_RECV`]
+/// grants (ADR-0025 §Consequences S3 extension).
 pub const NETWORK_CONNECT_PROTOCOL_KEY: &str = "protocol";
 
 /// Well-known service name for the wasmos-runtime process. The
@@ -950,15 +974,67 @@ impl CapabilityAuthority {
         peer: &str,
         protocol: &str,
     ) -> Decision {
-        let capability = match CapabilityId::new(CAP_NETWORK_CONNECT) {
+        self.check_network_op(CAP_NETWORK_CONNECT, "connect", principal, peer, protocol)
+    }
+
+    /// ADR-0025 §Consequences (S3 extension) — per-op grant check for
+    /// `wasmos:host/network.connection.send`. Shares the pattern-glob
+    /// matcher, filter arms, and deny-reason shape with
+    /// [`Self::check_network_connect`]; the only axis that differs is
+    /// the capability id ([`CAP_NETWORK_SEND`]).
+    ///
+    /// Callers should short-circuit repeated checks on the same
+    /// connection resource — the host wiring in
+    /// `wasmos-runtime::host_network` caches the decision per
+    /// connection so a chatty exchange does not multiply authority
+    /// round-trips into the hot path. See ADR-0025 §Consequences
+    /// (S3 extension) for the mid-connection revocation semantics
+    /// that fall out of that cache.
+    pub fn check_network_send(
+        &self,
+        principal: &Principal,
+        peer: &str,
+        protocol: &str,
+    ) -> Decision {
+        self.check_network_op(CAP_NETWORK_SEND, "send", principal, peer, protocol)
+    }
+
+    /// ADR-0025 §Consequences (S3 extension) — per-op grant check for
+    /// `wasmos:host/network.connection.recv`. See
+    /// [`Self::check_network_send`] for the shape and caching
+    /// contract; the two mirror each other over a distinct
+    /// capability id ([`CAP_NETWORK_RECV`]).
+    pub fn check_network_recv(
+        &self,
+        principal: &Principal,
+        peer: &str,
+        protocol: &str,
+    ) -> Decision {
+        self.check_network_op(CAP_NETWORK_RECV, "recv", principal, peer, protocol)
+    }
+
+    /// Shared inner walker used by
+    /// [`Self::check_network_connect`] / `_send` / `_recv`. Keeps the
+    /// deny-reason strings pointed at the op the caller asked about
+    /// (`op_label` — `"connect"` / `"send"` / `"recv"`) so operator
+    /// debugging still names the right verb.
+    fn check_network_op(
+        &self,
+        cap: &str,
+        op_label: &str,
+        principal: &Principal,
+        peer: &str,
+        protocol: &str,
+    ) -> Decision {
+        let capability = match CapabilityId::new(cap) {
             Ok(c) => c,
             Err(_) => {
                 // Unreachable in practice — the const is grammar-
                 // compliant. Deny defensively rather than panic in a
                 // hot path.
-                return Decision::Deny(
-                    "network.connect: internal capability id malformed".into(),
-                );
+                return Decision::Deny(format!(
+                    "network.{op_label}: internal capability id malformed"
+                ));
             }
         };
         let index = match self.index.lock() {
@@ -972,7 +1048,7 @@ impl CapabilityAuthority {
         let ids = index.ids_for(principal, &capability);
         if ids.is_empty() {
             return Decision::Deny(format!(
-                "no network.connect grants for principal {p}",
+                "no network.{op_label} grants for principal {p}",
                 p = display_principal(principal)
             ));
         }
@@ -1005,12 +1081,12 @@ impl CapabilityAuthority {
             };
         }
         let reason = if total > 0 && revoked == total {
-            "all network.connect grants revoked".to_string()
+            format!("all network.{op_label} grants revoked")
         } else if total > 0 && expired == total {
-            "all network.connect grants expired".to_string()
+            format!("all network.{op_label} grants expired")
         } else {
             format!(
-                "no network.connect grant matches peer={peer} protocol={protocol} \
+                "no network.{op_label} grant matches peer={peer} protocol={protocol} \
                  (candidates={total}, revoked={revoked}, expired={expired}, \
                  pattern-miss={pattern_miss})"
             )
@@ -2368,6 +2444,140 @@ mod tests {
         assert!(
             matches!(d, Decision::Deny(_)),
             "bootstrap service must NOT be seeded onto network.connect, got {d:?}"
+        );
+    }
+
+    // ---- ADR-0025 §Consequences S3 extension — send/recv gates -----
+
+    #[test]
+    fn check_network_send_permits_when_send_grant_matches() {
+        let auth = open_empty();
+        let g = seed_grant(
+            &auth,
+            Principal::component("comp-1"),
+            CAP_NETWORK_SEND,
+            vec![
+                Constraint::new(
+                    NETWORK_CONNECT_IDENTITY_KEY,
+                    serde_json::json!("wasmos:actor/customer-123/cart"),
+                ),
+                Constraint::new(
+                    NETWORK_CONNECT_PROTOCOL_KEY,
+                    serde_json::json!("echo/1"),
+                ),
+            ],
+            None,
+        );
+        let d = auth.check_network_send(
+            &Principal::component("comp-1"),
+            "wasmos:actor/customer-123/cart",
+            "echo/1",
+        );
+        assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+        assert_eq!(d.grant_id(), Some(g.grant_id));
+    }
+
+    #[test]
+    fn check_network_send_denies_when_only_connect_grant_present() {
+        // Distinct capability id — connect and send are separately
+        // grantable per ADR-0025 §Consequences (S3 extension).
+        let auth = open_empty();
+        seed_network_grant(
+            &auth,
+            Principal::component("comp-1"),
+            "wasmos:actor/customer-123/cart",
+            "echo/1",
+        );
+        let d = auth.check_network_send(
+            &Principal::component("comp-1"),
+            "wasmos:actor/customer-123/cart",
+            "echo/1",
+        );
+        let Decision::Deny(reason) = d else {
+            panic!("expected Deny (no send grant), got {d:?}");
+        };
+        assert!(
+            reason.contains("network.send"),
+            "reason should name the send verb, got: {reason}"
+        );
+    }
+
+    #[test]
+    fn check_network_recv_permits_when_recv_grant_matches() {
+        let auth = open_empty();
+        seed_grant(
+            &auth,
+            Principal::component("comp-1"),
+            CAP_NETWORK_RECV,
+            vec![
+                Constraint::new(
+                    NETWORK_CONNECT_IDENTITY_KEY,
+                    serde_json::json!("wasmos:actor/*/cart"),
+                ),
+                Constraint::new(
+                    NETWORK_CONNECT_PROTOCOL_KEY,
+                    serde_json::json!("*"),
+                ),
+            ],
+            None,
+        );
+        let d = auth.check_network_recv(
+            &Principal::component("comp-1"),
+            "wasmos:actor/customer-999/cart",
+            "any/proto",
+        );
+        assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+    }
+
+    #[test]
+    fn check_network_recv_denies_when_no_grant_exists() {
+        let auth = open_empty();
+        let d = auth.check_network_recv(
+            &Principal::component("comp-1"),
+            "wasmos:actor/customer-123/cart",
+            "echo/1",
+        );
+        let Decision::Deny(reason) = d else {
+            panic!("expected Deny (no recv grant), got {d:?}");
+        };
+        assert!(
+            reason.contains("network.recv"),
+            "reason should name the recv verb, got: {reason}"
+        );
+    }
+
+    #[test]
+    fn check_network_send_deny_names_send_op_in_reason() {
+        // Verifies the op_label plumbing on the shared walker names
+        // the caller's op in operator-facing deny reasons.
+        let auth = open_empty();
+        seed_grant(
+            &auth,
+            Principal::component("comp-1"),
+            CAP_NETWORK_SEND,
+            vec![
+                Constraint::new(
+                    NETWORK_CONNECT_IDENTITY_KEY,
+                    serde_json::json!("wasmos:actor/other/cart"),
+                ),
+                Constraint::new(
+                    NETWORK_CONNECT_PROTOCOL_KEY,
+                    serde_json::json!("echo/1"),
+                ),
+            ],
+            None,
+        );
+        let d = auth.check_network_send(
+            &Principal::component("comp-1"),
+            "wasmos:actor/mine/cart",
+            "echo/1",
+        );
+        let Decision::Deny(reason) = d else {
+            panic!("expected Deny (pattern miss), got {d:?}");
+        };
+        assert!(
+            reason.contains("network.send"),
+            "reason must name send, got: {reason}"
         );
     }
 

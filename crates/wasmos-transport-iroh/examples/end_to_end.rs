@@ -6,21 +6,29 @@
 //! - [`IrohTransportProvider`] registered on a
 //!   [`TransportRegistry`].
 //! - [`CapabilityAuthority`] pre-seeded with a
-//!   `wasmos:host-network/connect` grant matching one specific
-//!   caller principal + peer + protocol.
+//!   `wasmos:host-network/connect` grant + a matching
+//!   `wasmos:host-network/send` grant so the S3-extension send
+//!   gate authorises the first byte-stream verb. (No recv grant
+//!   is seeded — the responder never sends a reply on this
+//!   example, so no `recv` is ever called; adding the grant would
+//!   just be noise.)
 //! - [`AuditSink`] that records every emission into an
 //!   `Arc<Mutex<Vec<AuditEvent>>>` so we can print them at the end.
 //! - [`HostState`] with all three attached via
 //!   [`HostState::with_host_network`], plus an ambient
 //!   [`InvocationScope`] derived from the caller principal.
 //!
-//! Then calls [`network_wit::Host::connect`] on the `HostState`
-//! twice:
+//! Then drives the guest-visible surface:
 //!
-//! 1. First with `(peer, "echo/1")` — matches the seeded grant →
-//!    audit records `wasmos.host.network.connect Success`.
-//! 2. Second with `(peer, "wrong-protocol/1")` — grant match fails
-//!    → returns [`NetworkError::Unauthorized`] and audit records
+//! 1. `connect((peer, "echo/1"))` — matches the seeded connect
+//!    grant → audit records `wasmos.host.network.connect Success`.
+//! 2. Two consecutive `send` calls on the connection — the first
+//!    seeds the send-cache and emits `wasmos.host.network.send
+//!    Success` exactly once; the second is a cache-hit and emits
+//!    nothing (per ADR-0025 §Consequences S3 extension audit-
+//!    frequency policy).
+//! 3. `connect((peer, "wrong-protocol/1"))` — grant match fails →
+//!    returns [`NetworkError::Unauthorized`] and audit records
 //!    `wasmos.host.network.connect Denied` (before the transport
 //!    registry is even consulted).
 //!
@@ -54,13 +62,14 @@ use iroh::{address_lookup::MemoryLookup, endpoint::presets, Endpoint};
 use wasmos_audit::{AuditEvent, AuditId, AuditSink};
 use wasmos_capability_authority::{
     CapabilityAuthority, CapabilityId, Constraint, GenesisPolicy, Grant, GrantStore, Principal,
-    PrincipalKind, SqliteGrantStore, CAP_NETWORK_CONNECT, NETWORK_CONNECT_IDENTITY_KEY,
-    NETWORK_CONNECT_PROTOCOL_KEY,
+    PrincipalKind, SqliteGrantStore, CAP_NETWORK_CONNECT, CAP_NETWORK_SEND,
+    NETWORK_CONNECT_IDENTITY_KEY, NETWORK_CONNECT_PROTOCOL_KEY,
 };
 use wasmos_runtime::host_invocation::InvocationScope;
 use wasmos_runtime::host_network::{network_wit, HostNetworkCtx, NetworkError, TransportRegistry};
 use wasmos_runtime::HostState;
 use wasmos_transport_iroh::IrohTransportProvider;
+use wasmtime::component::Resource;
 
 // The iroh provider uses the `protocol` arg on `connect` verbatim
 // as the ALPN. The responder registers exactly this ALPN so the
@@ -90,9 +99,14 @@ impl AuditSink for RecordingSink {
     }
 }
 
-/// Seed a `CapabilityAuthority` (sqlite-in-memory) with exactly one
-/// grant: `principal` may connect to `identity` on `protocol`.
-fn authority_with_grant(
+/// Seed a `CapabilityAuthority` (sqlite-in-memory) with a connect
+/// grant AND a matching send grant so the S3-extension send gate on
+/// the first byte-stream verb passes for the permitted-connect call
+/// site downstream. Both grants scope to the same `(identity,
+/// protocol)` pair — the reuse of `NETWORK_CONNECT_IDENTITY_KEY` /
+/// `NETWORK_CONNECT_PROTOCOL_KEY` under a distinct capability id is
+/// exactly the shape ADR-0025 §Consequences (S3 extension) documents.
+fn authority_with_grants(
     principal: Principal,
     identity: &str,
     protocol: &str,
@@ -100,10 +114,10 @@ fn authority_with_grant(
     let store: Arc<dyn GrantStore> = Arc::new(
         SqliteGrantStore::open_in_memory().expect("open sqlite in-mem grant store"),
     );
-    let grant = Grant {
+    let make = |cap: &str| Grant {
         grant_id: uuid::Uuid::now_v7(),
-        principal,
-        capability: CapabilityId::new(CAP_NETWORK_CONNECT).expect("valid capability id"),
+        principal: principal.clone(),
+        capability: CapabilityId::new(cap).expect("valid capability id"),
         constraints: vec![
             Constraint::new(NETWORK_CONNECT_IDENTITY_KEY, serde_json::json!(identity)),
             Constraint::new(NETWORK_CONNECT_PROTOCOL_KEY, serde_json::json!(protocol)),
@@ -114,7 +128,8 @@ fn authority_with_grant(
         revoked_at: None,
         provenance: None,
     };
-    store.put(&grant).expect("seed grant");
+    store.put(&make(CAP_NETWORK_CONNECT)).expect("seed connect grant");
+    store.put(&make(CAP_NETWORK_SEND)).expect("seed send grant");
     Arc::new(
         CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"),
     )
@@ -182,7 +197,7 @@ async fn main() {
 
     let caller_principal =
         Principal::new(PrincipalKind::Component, CALLER_COMPONENT_ID.to_string());
-    let authority = authority_with_grant(caller_principal.clone(), &identity, "echo/1");
+    let authority = authority_with_grants(caller_principal.clone(), &identity, "echo/1");
 
     let audit = Arc::new(RecordingSink::default());
 
@@ -209,9 +224,44 @@ async fn main() {
     )
     .await
     .expect("connect timed out");
-    match &permitted {
-        Ok(_resource) => println!("  ✓ connect returned Ok (resource handle held)"),
-        Err(e) => println!("  ✗ connect failed unexpectedly: {e:?}"),
+    let permitted_conn = match permitted {
+        Ok(resource) => {
+            println!("  ✓ connect returned Ok (resource handle held)");
+            Some(resource)
+        }
+        Err(e) => {
+            println!("  ✗ connect failed unexpectedly: {e:?}");
+            None
+        }
+    };
+
+    // ── S3-extension send-gate roundtrip ──
+    // Two consecutive sends on the permitted connection. The first
+    // seeds the send-cache and emits one `wasmos.host.network.send
+    // Success` audit; the second is a cache-hit and emits nothing
+    // (ADR-0025 §Consequences S3 extension audit-frequency policy).
+    if let Some(conn) = permitted_conn {
+        for (i, payload) in [b"ping-1".as_slice(), b"ping-2".as_slice()].iter().enumerate() {
+            println!("→ send #{i} ({} bytes)", payload.len());
+            // The `connection` resource is not `Copy` — clone the
+            // handle across the two calls so both borrows stay
+            // live; wasmtime's Resource is a numeric handle, cheap
+            // to clone.
+            let handle = Resource::new_own(conn.rep());
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(15),
+                <HostState as network_wit::HostConnection>::send(&mut state, handle, payload.to_vec()),
+            )
+            .await
+            .expect("send timed out");
+            match outcome {
+                Ok(()) => println!("  ✓ send #{i} returned Ok"),
+                Err(e) => println!("  ✗ send #{i} unexpectedly failed: {e:?}"),
+            }
+        }
+        // Tear down the permitted connection so the responder task
+        // sees a clean close and exits its accept-drain-drop loop.
+        <HostState as network_wit::HostConnection>::close(&mut state, conn).await;
     }
 
     // ── Call 2: wrong protocol → Unauthorized + audit denied ──
