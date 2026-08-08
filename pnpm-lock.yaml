@@ -661,6 +661,19 @@ importers:
         specifier: ^6.4.3
         version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
 
+  examples/vela-viz-ir:
+    dependencies:
+      '@wasmos/visualization':
+        specifier: workspace:*
+        version: link:../../packages/visualization
+      '@wasmos/visualization-ir':
+        specifier: workspace:*
+        version: link:../../packages/visualization-ir
+    devDependencies:
+      vite:
+        specifier: ^6.4.3
+        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
+
   packages/angular:
     dependencies:
       '@angular/core':
@@ -1047,6 +1060,16 @@ importers:
       happy-dom:
         specifier: ^20.11.1
         version: 20.11.1
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11))
+
+  packages/visualization-ir:
+    dependencies:
+      '@wasmos/visualization':
+        specifier: workspace:*
+        version: link:../visualization
+    devDependencies:
       vitest:
         specifier: ^4.1.10
         version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11))
