@@ -86,7 +86,7 @@ use wasmos_chronos::store_sqlite::SqliteStore as ChronosSqliteStore;
 use wasmos_sql_types::dispatcher::ProcedureDispatcher;
 use wasmos_sql_types::procedures::{
     InvocationContext as ProcInvocationContext, ProcedureDefinition, ProcedureError,
-    ProcedureResult,
+    ProcedureProvider, ProcedureResult,
 };
 use wasmos_sql_types::Value as ProcValue;
 
@@ -1539,6 +1539,33 @@ fn build_service_graph(
     // ships its catalog through CALLs today; SELECT-side projections
     // are a separate slice.
     sql.register_procedure_provider(install_scheduler(scheduler));
+
+    // ADR-0014 §S1.d — register the workflow substrate as a
+    // ProcedureProvider (`wasmos.workflow.status/describe/cancel/
+    // list/firings-history`) + ProjectionProvider
+    // (`wasmos.workflows.workflows`). The null provider is registered
+    // ONCE at bootstrap so both surfaces return zero rows against a
+    // bare install rather than "no providers registered" errors —
+    // this is the §S1 acceptance criterion. Subsystem providers
+    // (scheduler `sched:`, component-manager `cm:`, capability-
+    // authority `auth:`) register alongside in the follow-up slices
+    // (ADR-0014 §S2/S3/S4). The substrate itself does NOT depend on
+    // `wasmos-runtime` (mirrors the wasmos-audit / wasmos-metrics
+    // topology) so this arrow closes without a workspace cycle.
+    let workflow_substrate =
+        Arc::new(wasmos_workflow::WorkflowSubstrate::new());
+    workflow_substrate
+        .install_workflow(Arc::new(
+            wasmos_workflow::NullWorkflowProvider::new(),
+        ))
+        .expect("null workflow provider registers");
+    sql.register_procedure_provider(
+        workflow_substrate.clone() as Arc<dyn ProcedureProvider>,
+    );
+    let workflows_projection: Arc<dyn ProjectionProvider> = Arc::new(
+        wasmos_workflow::WorkflowsProjection::new(workflow_substrate.clone()),
+    );
+    sql.register_provider(workflows_projection.clone());
 
     // Task #21 — register the discovered-providers projection so
     // `SELECT * FROM "wasmos.providers.discovered"` reaches the

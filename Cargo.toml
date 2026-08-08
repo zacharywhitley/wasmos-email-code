@@ -423,6 +423,15 @@ wasmos-audit = { path = "crates/wasmos-audit" }
 # Same cycle-free discipline as `wasmos-audit` — the metrics crate
 # does NOT depend on `wasmos-runtime`.
 wasmos-metrics = { path = "crates/wasmos-metrics" }
+# ADR-0014 workflow substrate — federating router for long-running
+# operations across subsystems. Bootstrap registers it as a
+# ProcedureProvider (wasmos.workflow.*) + ProjectionProvider
+# (wasmos.workflows.workflows) alongside the null provider so a
+# bare install's CALL wasmos.workflow.list() + SELECT * FROM
+# "wasmos.workflows.workflows" both return zero rows. Downstream
+# subsystems (scheduler, cm, authority) will register their own
+# providers via install_workflow in later slices.
+wasmos-workflow = { path = "crates/wasmos-workflow" }
 # ADR-0016 Phase 3 (adapter landing) — the concrete SecureLog backend
 # that `SecureLogSink` composes over. `secure-log` is the native Rust
 # `SecureLog` trait + `NativeSecureLog` composition; `secure-log-sqlite`
