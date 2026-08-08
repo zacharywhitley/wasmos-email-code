@@ -34,5 +34,9 @@ export type {
 // tree-shakeable, but the type shapes are re-exported at the barrel
 // for hosts that want to synthesise a palette without importing the
 // custom element itself (a Wasm-side renderer, an SSR wrapper).
-export type { ChartPalette, ChartThemeLike } from "./vela-chart.js";
+export type {
+  ChartPalette,
+  ChartThemeLike,
+  CompiledVisualizationLike,
+} from "./vela-chart.js";
 export { paletteFromTheme } from "./vela-chart.js";

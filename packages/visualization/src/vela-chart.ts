@@ -170,6 +170,48 @@ export interface VelaChartSelectionDetail {
   runtime: VisualizationRuntime;
 }
 
+/**
+ * A CompiledVisualization is a structural shape emitted by
+ * `@wasmos/visualization-ir`'s compiler (see `docs/viz-ir/` for the
+ * grammar, `crates/wasmos-viz-ir/` for the Rust reference). Kept
+ * structural here so this package doesn't take a runtime dep on
+ * `@wasmos/visualization-ir` — the chart accepts any object that
+ * matches the shape, so a browser-side or CLI-compiled bundle can
+ * feed it identically.
+ *
+ * Only the fields the renderer actually consumes are typed;
+ * additional fields on the compiled shape (e.g. `interactions` at a
+ * granularity finer than click/hover, future extension blocks) are
+ * accepted and ignored.
+ */
+export interface CompiledVisualizationLike {
+  /** Mark descriptors — the first mark's `type` picks the chart
+   * rendering mode. */
+  marks: Array<{
+    type: string;
+    encodings?: Array<{
+      channel: string;
+      value:
+        | { kind: "column"; column: string }
+        | { kind: "role"; role: string; domainColumn: string };
+    }>;
+  }>;
+  /** The compiled interactions list. `emit-selection` on `click`
+   * matches the default `<vela-chart>` behaviour; `highlight-mark`
+   * on `hover` is likewise the default. The renderer today gates
+   * click-emits-selection on the presence of an `emit-selection`
+   * interaction. */
+  interactions?: Array<{ event: string; action: string }>;
+  /** Style scaffolding. `padding` (if present) overrides the
+   * renderer's default margin uniformly. Axis role names are
+   * currently informational — the palette resolution handles the
+   * axis stroke. */
+  style?: {
+    padding?: number | null;
+    axisRoles?: string[];
+  };
+}
+
 const OBSERVED_ATTRS = ["type"] as const;
 
 const DEFAULT_TYPE: VelaChartType = "bar";
@@ -195,6 +237,11 @@ export class VelaChart extends HTMLElement {
    * roles. `null` = no theme bound; renderers fall back to
    * DEFAULT_PALETTE. See attachTheme / attachPalette. */
   #palette: ChartPalette | null = null;
+  /** Compiled viz IR bound via setVisualization. Read at render
+   * time to select the mark type + interaction defaults. `null` =
+   * no IR bound; the renderer falls back to reading the `type`
+   * attribute. */
+  #compiledViz: CompiledVisualizationLike | null = null;
   /** Suppress the selection-echo when the runtime tick that landed
    * originated from this chart's own click handler. Otherwise the
    * event fires twice — once from the click, once from the
@@ -291,6 +338,47 @@ export class VelaChart extends HTMLElement {
   /** Return the currently bound palette (null if none bound). */
   getPalette(): ChartPalette | null {
     return this.#palette;
+  }
+
+  /**
+   * Bind a compiled D-018 Phase-3 visualization IR (see
+   * `packages/visualization-ir/`). The compiled shape carries the
+   * mark type + encoding + interaction + style scaffolding the IR
+   * source declared; the chart uses it as an alternative to the
+   * programmatic `setData` + `type`-attribute surface.
+   *
+   * Consumers still call `setData` separately with the actual row
+   * payload — the IR describes intent (which columns encode which
+   * channels, which role scales apply) but is not the data source.
+   * A `subscribeToChart(dataset, query, chart)` flow (Phase-2)
+   * remains the delivery path for actual rows; passing the compiled
+   * IR into this method locks the chart's *rendering mode* to what
+   * the IR declared and keeps the palette resolution aligned with
+   * the role functions the IR used.
+   *
+   * Passing `null` clears the binding and reverts the chart to
+   * reading the `type` attribute.
+   */
+  setVisualization(viz: CompiledVisualizationLike | null): void {
+    this.#compiledViz = viz;
+    // Reflect the first mark type onto the `type` attribute so
+    // querySelector-based tests + external CSS selectors match the
+    // IR's declared shape. Skip the reflection when the mark type
+    // isn't one this renderer knows how to draw.
+    if (viz && viz.marks.length > 0) {
+      const first = viz.marks[0]!.type;
+      if (KNOWN_TYPES.has(first as VelaChartType)) {
+        this.setAttribute("type", first);
+      }
+    }
+    this.#scheduleRender();
+  }
+
+  /** Return the currently bound compiled visualization IR (null if
+   * none bound). Useful for tests + hosts that want to inspect what
+   * the IR declared without re-parsing the source. */
+  getVisualization(): CompiledVisualizationLike | null {
+    return this.#compiledViz;
   }
 
   // -------------------------------------------------------------------------

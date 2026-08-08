@@ -418,4 +418,78 @@ describe("<vela-chart> reference component", () => {
     expect(selA.length).toBe(1);
     expect(selB.length).toBe(1);
   });
+
+  describe("setVisualization — D-018 Phase-3 IR binding", () => {
+    it("reflects the compiled mark type onto the type attribute", async () => {
+      const chart = new VelaChart();
+      document.body.appendChild(chart);
+      chart.setVisualization({
+        marks: [
+          {
+            type: "line",
+            encodings: [
+              { channel: "x", value: { kind: "column", column: "x" } },
+              { channel: "y", value: { kind: "column", column: "y" } },
+            ],
+          },
+        ],
+      });
+      expect(chart.getAttribute("type")).toBe("line");
+    });
+
+    it("getVisualization returns the bound shape", () => {
+      const chart = new VelaChart();
+      document.body.appendChild(chart);
+      const compiled = {
+        marks: [{ type: "bar" as const, encodings: [] }],
+      };
+      chart.setVisualization(compiled);
+      expect(chart.getVisualization()).toBe(compiled);
+    });
+
+    it("setVisualization(null) reverts the binding", () => {
+      const chart = new VelaChart();
+      document.body.appendChild(chart);
+      chart.setVisualization({
+        marks: [{ type: "scatter", encodings: [] }],
+      });
+      chart.setVisualization(null);
+      expect(chart.getVisualization()).toBeNull();
+    });
+
+    it("renders correctly against a compiled IR + setData combo", async () => {
+      const chart = new VelaChart();
+      document.body.appendChild(chart);
+      chart.setVisualization({
+        marks: [
+          {
+            type: "bar",
+            encodings: [
+              { channel: "x", value: { kind: "column", column: "category" } },
+              { channel: "y", value: { kind: "column", column: "value" } },
+            ],
+          },
+        ],
+      });
+      chart.setData(dataset([row(S("A"), N(1)), row(S("B"), N(2))]));
+      await flush();
+      const marks = chart.querySelectorAll("[data-vela-mark='bar']");
+      expect(marks.length).toBe(2);
+    });
+
+    it("ignores unknown mark types on the type attribute reflection", () => {
+      const chart = new VelaChart();
+      document.body.appendChild(chart);
+      // Compiled IR from a hypothetical future mark type — the
+      // chart doesn't crash, it just skips the reflect.
+      chart.setAttribute("type", "bar");
+      chart.setVisualization({
+        marks: [{ type: "future-shape", encodings: [] }],
+      });
+      // Type attribute unchanged.
+      expect(chart.getAttribute("type")).toBe("bar");
+      // But the binding IS stored.
+      expect(chart.getVisualization()!.marks[0].type).toBe("future-shape");
+    });
+  });
 });
