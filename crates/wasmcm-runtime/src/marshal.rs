@@ -1241,9 +1241,67 @@ fn resolve_resource_id_local(
             }
         }
     }
-    // Final fallback: treat `target` as an outer TypeIdx directly.
-    // Historical behaviour when there's no interface-local context.
-    resources.resource_id(target)
+    // Try the outer's `type_idx_to_id` as-is — the historical fallback
+    // for callers that walk outer TypeIdxes directly (no interface-local
+    // context).
+    if let Ok(id) = resources.resource_id(target) {
+        return Ok(id);
+    }
+    // M15.7f: last-resort synthetic imported-scope pass-through.
+    //
+    // A canon-lower / lift walker for a HostCallback trampoline can
+    // reach an Own/Borrow arm whose `target` names an interface-local
+    // slot for an abstract resource that:
+    //   1. has no materialised local body (SubResource export → slot
+    //      populated as `None` by `resolve_interface_func_slot`), AND
+    //   2. has no outer preimage in `local_to_outer_res` (the
+    //      named-export scan in `resolve_interface_func_slot` layers
+    //      preimages only for resources the enclosing component's
+    //      `types_by_idx` transitively aliases via
+    //      `Alias::InstanceExport { sort: Type, instance: <import>,
+    //      name }`), AND
+    //   3. does not resolve via the outer's `type_idx_to_id` either.
+    //
+    // Concrete surface (M15.7f): the wac-composed
+    // `tvm-runtime-component-vits-webgpu` shim imports
+    // `browser:webgpu/gpu@0.8.0`. Its interface-type body declares
+    // ~24 exported resources; the shim's Rust body directly touches
+    // only a subset. wit-bindgen / cargo-component only emit outer
+    // aliases for the resources the Rust body actually references —
+    // e.g. `buffer`, `command-encoder`, but NOT `command-buffer` (the
+    // shim never calls `[method]command-encoder.finish` from Rust,
+    // yet the interface's type body still declares that method,
+    // whose signature returns `own<command-buffer>`).
+    //
+    // When the runtime synthesises the trampoline for the shim's
+    // imported `command-encoder.finish`, the callback closure captures
+    // the interface's local type space (`local_types.len == 139`,
+    // with slot 12 == `command-buffer` SubResource → None) and its
+    // preimage table (slot 12 → None because no outer alias).
+    // Lowering the callback's `own<command-buffer>` result reaches
+    // this fallback.
+    //
+    // Correct behaviour for this shape is byte-identical wire
+    // pass-through: the shim is a conduit, not the resource's
+    // authoritative registry. Synthesize a stable, deterministic
+    // imported-scope ResourceId (`component_scope == u32::MAX`) so
+    // `ResourceCtx::adopt_wire_handle` / `wire_of_by_id` take their
+    // `is_imported_resource` early-out branches and pass the raw
+    // handle bits through unmodified. The synthetic slot is derived
+    // from the local TypeIdx so subsequent calls into the same
+    // callback re-use the same id (registry deduplication holds
+    // whenever a shared table happens to also be present).
+    //
+    // This is safe under the invariant that a HostCallback trampoline
+    // is always a conduit for its own<T>/borrow<T> results — the JS
+    // side (or another shim on the far side of the conduit) owns the
+    // authoritative table. If a future consumer wires an interface
+    // whose local body genuinely NEEDS an outer-space resource id
+    // here (defined-resource conduit), the walker will still hit
+    // whichever authoritative id its wire counterpart uses via
+    // step 1 or 2 above; only slots with no local body AND no
+    // preimage AND no outer entry fall to the pass-through.
+    Ok(ResourceId::new(u32::MAX, target.0))
 }
 
 /// Look up a variant case's position by label and return the index +
@@ -5803,6 +5861,91 @@ mod wall_12_layout_tests {
             id, outer_res_id,
             "resolve_resource_id_local must return the outer's ResourceId \
              for the abstract local slot mapped via the preimage vec"
+        );
+    }
+
+    #[test]
+    fn m15_7f_resolve_resource_id_local_synthesizes_pass_through_id_for_unaliased_abstract_slot() {
+        // M15.7f: when a HostCallback trampoline walks the result of an
+        // interface func whose declared type transits an `own<T>` /
+        // `borrow<T>` for an abstract resource that the enclosing
+        // composition never aliased into the outer's `types_by_idx`
+        // (wac-plug shim declares more of an imported interface than
+        // its Rust body directly uses), the resolver must NOT surface
+        // `UnknownResourceType` — the shim is a conduit, not the
+        // resource's authoritative registry, and the correct wire
+        // behaviour is byte-identical pass-through.
+        //
+        // Concrete surface: browser:webgpu/gpu@0.8.0's
+        // `command-encoder.finish` returns `own<command-buffer>`. The
+        // TVM shim never touches `command-buffer` from Rust, so the
+        // outer aliases table has no entry for it, the preimage
+        // fallback is None, and the outer `type_idx_to_id` fallback
+        // fails. Pre-fix this crashed the pipeline mid-inference.
+        // Post-fix the resolver returns a synthetic imported-scope
+        // id (`component_scope == u32::MAX`) which routes
+        // `adopt_wire_handle` / `wire_of_by_id` through their
+        // `is_imported_resource` pass-through branches.
+        let comp = Component::empty(0);
+        // Local slot 12 is present-but-None — matches the shape
+        // `resolve_interface_func_slot` produces for a SubResource
+        // export whose named-export scan did not find a matching
+        // outer alias.
+        let mut local_types: Vec<Option<TypeDef>> = Vec::with_capacity(13);
+        for _ in 0..13 {
+            local_types.push(None);
+        }
+        // Preimage present for the interface but empty at slot 12
+        // (no outer alias projected `command-buffer` here).
+        let mut local_to_outer: Vec<Option<TypeIdx>> = Vec::with_capacity(13);
+        for _ in 0..13 {
+            local_to_outer.push(None);
+        }
+        // Empty outer resource-id map — `resources.resource_id(*)`
+        // returns UnknownResourceType.
+        let registry: SharedResourceRegistry =
+            alloc::sync::Arc::new(crate::nospin::Mutex::new(CanonResourceRegistry {
+                tables: alloc::collections::BTreeMap::new(),
+                owner: wasmcm_resources::InstanceOwner::new(0),
+                error_contexts: crate::ErrorContextTable::new(),
+                futures: crate::FutureTable::default(),
+                waitable_sets: crate::WaitableSetTable::default(),
+                streams: crate::StreamTable::default(),
+            }));
+        let resources = crate::InstanceResources {
+            registry,
+            type_idx_to_id: alloc::sync::Arc::new(alloc::collections::BTreeMap::new()),
+        };
+        let ctx = ResourceCtx {
+            resources: &resources,
+            local_to_outer_res: Some(&local_to_outer),
+        };
+        let id = resolve_resource_id_local(&comp, Some(&local_types), TypeIdx(12), &ctx)
+            .expect(
+                "M15.7f: unaliased abstract resource slot must resolve to \
+                 a synthetic imported-scope id (pass-through), not surface \
+                 UnknownResourceType",
+            );
+        assert_eq!(
+            id.component_scope, u32::MAX,
+            "M15.7f: synthesized id must be imported-scope \
+             (component_scope == u32::MAX) so the wire pass-through branches fire"
+        );
+        assert_eq!(
+            id.slot, 12,
+            "M15.7f: synthesized id's slot must derive from the local \
+             TypeIdx so repeated calls into the same callback see a \
+             stable id"
+        );
+        // Repeat with a different local TypeIdx — should produce a
+        // different (still imported-scope) id.
+        let id2 = resolve_resource_id_local(&comp, Some(&local_types), TypeIdx(9), &ctx)
+            .expect("M15.7f: second unaliased slot must also resolve");
+        assert_eq!(id2.component_scope, u32::MAX);
+        assert_eq!(id2.slot, 9);
+        assert_ne!(
+            id, id2,
+            "M15.7f: distinct local TypeIdxes must synthesize distinct ids"
         );
     }
 }
