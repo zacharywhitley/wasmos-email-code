@@ -1,8 +1,8 @@
 {
   "name": "vscode-wasmos-policy",
   "displayName": "Vela wasmos-policy",
-  "description": "Syntax highlighting + LSP client for the Vela wasmos-policy DSL (D-017 Phase-4 — indexed facet access with facet-key wildcards, predicate references with arguments, LSP diagnostics + autocomplete + hover + goto-def + code actions + alias rename + format-on-save + semantic tokens).",
-  "version": "0.4.0",
+  "description": "Syntax highlighting + LSP client for the Vela wasmos-policy DSL (D-017 Phase-5 — indexed facet access with facet-key wildcards, predicate references with arguments, LSP diagnostics + autocomplete + hover + goto-def + code actions + workspace-wide alias rename + format-on-save + range formatting + configurable formatter + semantic tokens).",
+  "version": "0.5.0",
   "publisher": "vela",
   "license": "(MIT OR Apache-2.0)",
   "engines": {
@@ -83,6 +83,46 @@
             "trace"
           ],
           "description": "Log verbosity for the language server — passed through as the `WASMOS_POLICY_LSP_LOG` environment variable."
+        },
+        "wasmos-policy.formatter.blankLinesBetweenRules": {
+          "type": "number",
+          "default": 1,
+          "minimum": 0,
+          "maximum": 8,
+          "description": "How many blank lines the formatter inserts between successive rules inside a policy body (D-017 Phase-5). Clamped to 0..=8 server-side."
+        },
+        "wasmos-policy.formatter.operatorSpacing": {
+          "type": "string",
+          "default": "standard",
+          "enum": [
+            "standard",
+            "compact"
+          ],
+          "enumDescriptions": [
+            "One space on each side of `==` / `!=` (default).",
+            "No spaces around `==` / `!=` — matches a compact house style."
+          ],
+          "description": "Whitespace the formatter places around comparison operators (D-017 Phase-5). `and` / `or` / `not` always keep one space around them regardless."
+        },
+        "wasmos-policy.formatter.importAlignment": {
+          "type": "string",
+          "default": "left",
+          "enum": [
+            "none",
+            "left",
+            "aligned"
+          ],
+          "enumDescriptions": [
+            "Never drop the default alias, no column padding.",
+            "Drop the default alias when it matches the path's trailing segment (Phase-4 shape).",
+            "Never drop the default alias, and pad path strings so every `as <alias>` clause lines up in the same column."
+          ],
+          "description": "How the formatter renders `import` lines (D-017 Phase-5)."
+        },
+        "wasmos-policy.formatter.trailingNewline": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether the formatted output ends with a `\\n` (D-017 Phase-5). Default true (POSIX convention)."
         }
       }
     }
