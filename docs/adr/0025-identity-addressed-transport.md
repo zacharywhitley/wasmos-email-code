@@ -370,6 +370,96 @@ choices under the uniform `wasmos:host/network` seam.
   choices each surfaced (zenoh ignores `protocol`; wireguard uses
   a wasmos-internal IPv4 shim over boringtun; http-tunnel maps
   cap-string directly to a `wss://` URL).
+- **S8 — WireGuard-over-iroh composition provider.** New isolated
+  crate `wasmos-transport-wireguard-iroh` that stacks the existing
+  boringtun state machine on top of an iroh datagram substrate
+  (not a QUIC stream — see below). Delivers three composable wins
+  no single provider carries alone:
+
+  1. **Layered enforcement.** iroh's `EndpointId` gates *who you
+     can reach*; WireGuard's cryptokey routing (peer pubkey →
+     allowed IPs) gates *what IP ranges each peer may carry*.
+     Two orthogonal enforcement layers with a single grant surface
+     (`wasmos:host-network/connect` + `send` + `recv`, same as
+     every other provider).
+  2. **NAT traversal for WireGuard.** Vanilla WG has no
+     hole-punching beyond keepalive; iroh has DERP. A WG peer
+     behind CGNAT is reachable through the DERP fallback for free.
+  3. **Composition-thesis demonstrator.** The whole point of the
+     registry seam in ADR-0025 is that providers *compose*. S8 is
+     the smallest layering exercise that produces a genuinely new
+     capability (identity-addressed WG endpoints) — everything
+     else so far has been "one provider does one substrate".
+
+  **URI grammar.**
+  `wg-over-iroh://<iroh-endpoint-id>[/<allowed-ip-cidr>]`. The
+  iroh endpoint id (Ed25519 pubkey) is the *outer* address the
+  registry matches on and iroh dials against; the optional
+  `allowed-ip-cidr` is the *inner* address a downstream WG peer
+  will filter on via cryptokey routing. Grant matching on
+  `identity-pattern` matches the whole URI as one cap-string per
+  ADR-0012 grammar (segment-wise glob), so a policy like
+  `wg-over-iroh://*/10.0.0.0/8` reads naturally.
+
+  **Registry ordering rule.** First-match-wins by URI scheme
+  prefix: `iroh://` → iroh, `wg://` → vanilla wireguard,
+  `wg-over-iroh://` → this composition provider. Bootstrap
+  registers them in whatever order the embedder cares about;
+  distinct scheme prefixes mean the ordering only matters when
+  two providers *both* claim a scheme, which is not the case
+  here. This preserves the S1 "first match wins" contract without
+  a scoring/negotiation layer (ADR-0025 §Open questions punts
+  scoring until two providers claim the same scheme).
+
+  **Substrate choice — datagram, not stream.** WireGuard expects
+  an unreliable/reorderable substrate: its 64-bit counter in the
+  data-frame header does its own anti-replay + reorder handling,
+  and its cookie / handshake exchange assumes packets can drop.
+  Layering WG frames on top of iroh's QUIC *stream* would double-
+  pay for reliability — QUIC retransmits, then WG's counter
+  rejects late arrivals as anti-replay. Iroh exposes 0-RTT
+  unreliable datagrams (`Connection::send_datagram` /
+  `read_datagram` on QUIC transport parameters
+  `max_datagram_frame_size > 0`); those match UDP semantics
+  exactly and are what S8 uses. Datagram MTU is bounded by the
+  QUIC path MTU minus framing; the S8 provider surfaces MTU
+  discovery back to the boringtun state machine so a
+  guest-visible `NetworkError::PacketTooLarge` variant can fall
+  out when the encapsulated payload overshoots.
+
+  **Double-Noise cost.** iroh's transport does its own Noise
+  handshake (X25519 ephemeral + long-term key), and WG does its
+  own Noise handshake (Noise IK). Stacking them means both fire
+  on each new session — a real ~1 RTT + crypto cost each. This
+  is acceptable because (a) WG's Noise IK is the *authorization*
+  layer S8 is buying, not redundant with iroh's transport auth,
+  and (b) both handshakes amortise across a session's lifetime.
+  Documented here so it does not surprise a benchmarker; not a
+  reason to skip S8.
+
+  **MTU stacking.** IP-over-WG-over-iroh-datagram-over-UDP shaves
+  ~50 bytes off effective payload compared to bare UDP:
+  - WG data frame: 32 bytes overhead.
+  - iroh QUIC datagram: 3-9 bytes (short-header + connection id
+    if the peer advertised one).
+  - UDP+IP: ~28 bytes (v4) / ~48 bytes (v6).
+
+  With a path MTU of 1500, the guest sees ~1420 bytes of useful
+  payload per datagram. This is worse than vanilla WG-over-UDP
+  (~1440) but not dramatically so; workloads that push near the
+  MTU should be aware.
+
+  **Interaction with the wg-internal:// framing decision.** The
+  vanilla WG provider's open framing question (real IP routing
+  vs the `wg-internal://` URI shim) is orthogonal — that's about
+  how the WG provider surfaces its *own* addressing to guests.
+  S8 sidesteps it for the wg-over-iroh composition: the outer
+  URI is identity-addressed, and WG's cryptokey routing does its
+  usual job on the inner address without needing a wasmos-facing
+  IP-namespace decision. If real-IP routing lands later, S8
+  gains a natural sibling URI (`wg-over-iroh://<ep>/<real-ip>`)
+  without a schema change.
+
 - **S7 — wasm-hosted iroh relay.** Ship a wasm component
   (`wasmos-transport-iroh-relay`) that implements the iroh DERP
   relay protocol as a guest workload. Runs on any wasmos instance
@@ -458,6 +548,17 @@ specifically — they are workloads that happen to speak DERP.
   rustls + DERP would inflate every `cargo check --workspace`.
   Isolated crate + explicit embedder opt-in per the
   `wasmos-chronos-openraft-store` model.
+- **S8 alternative — refactor `wasmos-transport-wireguard` to take
+  a `Datagram` substrate parameter.** Would let the existing WG
+  provider carry either UDP or iroh datagrams by config, instead
+  of a distinct `wasmos-transport-wireguard-iroh` crate. Rejected
+  for the same reason S6 chose per-substrate crates over a mega-
+  provider: the composed dep graphs are different (WG-over-iroh
+  drags iroh's ~200-crate transitive closure into the WG crate;
+  vanilla WG stays UDP-only), and the isolated-workspace pattern
+  the ADR mandates for opt-in transports would erode. First-match
+  routing on distinct URI schemes gives operators the same power
+  without the coupling.
 
 ## Open questions
 
@@ -487,3 +588,14 @@ specifically — they are workloads that happen to speak DERP.
   Task-22 providers array or keep separate? Recommend separate —
   `providers` today is platform-capability providers; `network`
   providers are a different axis.
+- **S8 datagram MTU discovery surface.** Guest-visible signalling
+  when the encapsulated WG payload overshoots the iroh-datagram
+  path MTU. Options: (a) new `NetworkError::PacketTooLarge(usize)`
+  variant carrying the observed MTU so the guest can shard;
+  (b) silent drop matching UDP's traditional don't-fragment
+  behaviour, relying on the guest's own MSS clamping;
+  (c) auto-fragment inside the S8 provider with a reassembly
+  buffer on the peer side. Recommendation: (a) — surface the
+  hard-limit to the guest and let WG-native workloads set their
+  MSS accordingly. Punt to S8 implementation, not blocking on
+  the ADR.
