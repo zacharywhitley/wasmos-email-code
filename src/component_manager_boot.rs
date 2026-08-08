@@ -120,6 +120,91 @@ impl LinkerBuilder<HostState> for RuntimeLinkerBuilder {
     }
 }
 
+// -----------------------------------------------------------------
+// ADR-0010 §Slice D.3 — RuntimeLaneDispatcher stub
+//
+// Runtime-side [`LaneDispatcher<HostState>`] impl. Native +
+// Unresolved arms delegate to
+// [`wasmos_component_manager::instantiate_component`] (matches the
+// pre-D.2 native path). WasmCm arm errors with a clear
+// "D.4 pending" diagnostic — the seam is in place; the actual
+// dispatch through `wasmcm_cm_host::component_runtime::RuntimeGuest`
+// lands with D.4.
+//
+// Why land the stub now: bootstrap can start wiring the dispatcher
+// this session (see `bootstrap.rs` follow-up), and any embedder
+// pointing at this crate observes the D.4-pending error rather than
+// the null dispatcher's generic "not attached" message. The two
+// messages differ so operators debugging can tell "runtime is
+// installed" from "runtime is not installed".
+// -----------------------------------------------------------------
+
+use wasmos_component_manager::{
+    instantiate_component, InstantiateResult, LaneDispatcher, LaneHint,
+    LinkerBuilder as CmLinkerBuilder,
+};
+use wasmtime::component::Component;
+use wasmtime::Engine;
+
+/// [`LaneDispatcher<HostState>`] impl the bootstrap wires into
+/// [`wasmos_component_manager::ComponentManager::new_with_lane_dispatcher`].
+/// D.3 first landing: Native + Unresolved delegate; WasmCm errors
+/// with a "D.4 pending" diagnostic (distinct from the null
+/// dispatcher's "not attached"). D.4 replaces the WasmCm arm with a
+/// real call through `wasmcm_cm_host::component_runtime::
+/// RuntimeGuest::parse_component` / `instantiate_component`.
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeLaneDispatcher {
+    // Intentionally empty at D.3. D.4 will grow this into a real bag
+    // holding the shared `Arc<Mutex<RuntimeGuest>>` (or equivalent)
+    // the WasmCm arm forwards through.
+    _reserved: (),
+}
+
+impl RuntimeLaneDispatcher {
+    /// Fresh dispatcher. No allocation.
+    #[must_use]
+    pub fn new() -> Self {
+        Self { _reserved: () }
+    }
+
+    /// Convenience — wrap in `Arc` for handing to
+    /// [`wasmos_component_manager::ComponentManager::new_with_lane_dispatcher`].
+    #[must_use]
+    pub fn shared() -> std::sync::Arc<dyn LaneDispatcher<HostState>> {
+        std::sync::Arc::new(Self::new())
+    }
+}
+
+impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
+    fn instantiate(
+        &self,
+        lane: LaneHint,
+        engine: &Engine,
+        compiled: &Component,
+        builder: &dyn CmLinkerBuilder<HostState>,
+    ) -> Result<InstantiateResult<HostState>, wasmos_component_manager::loader::LoaderError>
+    {
+        match lane {
+            LaneHint::Native | LaneHint::Unresolved => {
+                instantiate_component(engine, compiled, builder)
+            }
+            LaneHint::WasmCm => Err(
+                wasmos_component_manager::loader::LoaderError::Instantiate(
+                    "ADR-0010 §Slice D.4 — wasm-cm parse/instantiate wiring \
+                     not yet landed. Runtime-side RuntimeLaneDispatcher \
+                     recognizes LaneHint::WasmCm but the dispatch through \
+                     wasmcm_cm_host::component_runtime::RuntimeGuest is \
+                     pending. Drop the {\"engine\":\"wasmcm\"} override from \
+                     the load's policy-json to route this component through \
+                     the native lane instead."
+                        .into(),
+                ),
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,5 +248,88 @@ mod tests {
         let e = engine();
         let mut linker: Linker<HostState> = Linker::new(&e);
         b.add_to_linker(&mut linker).expect("dyn add_to_linker");
+    }
+
+    // ---- ADR-0010 §Slice D.3 — RuntimeLaneDispatcher stub tests ----
+
+    #[test]
+    fn runtime_lane_dispatcher_native_arm_delegates_to_wasmtime() {
+        // Native arm must produce a live InstantiateResult without
+        // requiring wasm-cm wiring. Uses the same RuntimeLinkerBuilder
+        // the bootstrap wires; the compiled component is the trivial
+        // (component) fixture that has zero imports.
+        let e = engine();
+        let bytes =
+            wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
+            .expect("component compiles");
+        let dispatcher = RuntimeLaneDispatcher::new();
+        let builder = RuntimeLinkerBuilder::new();
+        let result = dispatcher
+            .instantiate(LaneHint::Native, &e, &compiled, &builder)
+            .expect("native arm must succeed on import-free fixture");
+        // Live pair — store + instance both present. Drop closes cleanly.
+        let _ = result;
+    }
+
+    #[test]
+    fn runtime_lane_dispatcher_unresolved_arm_delegates_to_wasmtime() {
+        // Unresolved is treated the same as Native — the fabricating
+        // Slice-A load path today produces LaneHint::Unresolved and
+        // must not error at instantiate.
+        let e = engine();
+        let bytes =
+            wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
+            .expect("component compiles");
+        let dispatcher = RuntimeLaneDispatcher::new();
+        let builder = RuntimeLinkerBuilder::new();
+        let _ = dispatcher
+            .instantiate(LaneHint::Unresolved, &e, &compiled, &builder)
+            .expect("unresolved arm delegates to native");
+    }
+
+    #[test]
+    fn runtime_lane_dispatcher_wasm_cm_arm_errors_with_d4_pending() {
+        // WasmCm arm errors with the D.4-pending diagnostic. Distinct
+        // from the null dispatcher's "not attached" message — operators
+        // reading the error can tell "runtime is installed but wasm-cm
+        // wiring is not yet landed" from "no runtime installed".
+        let e = engine();
+        let bytes =
+            wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
+            .expect("component compiles");
+        let dispatcher = RuntimeLaneDispatcher::new();
+        let builder = RuntimeLinkerBuilder::new();
+        let err = dispatcher
+            .instantiate(LaneHint::WasmCm, &e, &compiled, &builder)
+            .expect_err("wasm-cm arm must error at D.3");
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("D.4"),
+            "error must name the D.4-pending condition; got: {msg}"
+        );
+        assert!(
+            msg.contains("wasmcm_cm_host"),
+            "error should point operators at the pending wire-up; got: {msg}"
+        );
+    }
+
+    #[test]
+    fn runtime_lane_dispatcher_shared_yields_arc_dyn() {
+        let b: Arc<dyn LaneDispatcher<HostState>> =
+            RuntimeLaneDispatcher::shared();
+        // Trait-object dispatch: the bootstrap-side call site hands
+        // this to ComponentManager::new_with_linker_lane_and_audit.
+        let e = engine();
+        let bytes =
+            wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
+            .expect("component compiles");
+        let builder = RuntimeLinkerBuilder::new();
+        let _ = b
+            .instantiate(LaneHint::Native, &e, &compiled, &builder)
+            .expect("dyn dispatch on native arm");
     }
 }

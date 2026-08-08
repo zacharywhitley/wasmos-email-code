@@ -66,7 +66,7 @@ use wasmos_component_manager::{
     install_projections as install_component_manager_projections, ComponentManager,
     Config as ComponentManagerConfig,
 };
-use crate::component_manager_boot::RuntimeLinkerBuilder;
+use crate::component_manager_boot::{RuntimeLaneDispatcher, RuntimeLinkerBuilder};
 #[allow(deprecated)]
 use crate::HostState;
 use wasmos_scheduler::{
@@ -1275,22 +1275,28 @@ fn build_component_manager_with_metrics_and_audit(
     metrics: Option<(Arc<dyn DenialCounter>, String)>,
     audit: Option<Arc<dyn wasmos_audit::AuditSink>>,
 ) -> Result<Arc<ComponentManager<HostState>>, InitError> {
-    // ADR-0021 §Rollout §C.2b — the CM's fresh linker per instantiate
-    // is populated by `RuntimeLinkerBuilder`, which registers
-    // `wasmos:host/timers` (only). C.2c will fold in the rest of the
-    // Layer-1 surface via the same builder handle.
+    // ADR-0021 §Rollout §C.2b/C.2c — the CM's fresh linker per
+    // instantiate is populated by `RuntimeLinkerBuilder`, which now
+    // registers the full Layer-1 surface (see the boot module docs).
+    // ADR-0010 §Slice D.3 — the CM's per-lane instantiation dispatch
+    // is populated by `RuntimeLaneDispatcher`. Native + Unresolved
+    // arms delegate to the wasmtime path (unchanged from before);
+    // WasmCm arm currently errors with a "D.4 pending" diagnostic
+    // that D.4 replaces with the wasmcm-cm-host wire-up. Wiring the
+    // dispatcher through the bootstrap now (before D.4) means any
+    // embedder loading a component with `{"engine":"wasmcm"}` in its
+    // policy-json sees the runtime-side diagnostic rather than the
+    // null-dispatcher generic — clearer for operators.
     let builder = RuntimeLinkerBuilder::shared();
-    let mut cm = match audit {
-        Some(sink) => ComponentManager::<HostState>::new_with_linker_and_audit(
-            ComponentManagerConfig::default(),
-            builder,
-            sink,
-        )?,
-        None => ComponentManager::<HostState>::new_with_linker(
-            ComponentManagerConfig::default(),
-            builder,
-        )?,
-    };
+    let lane_dispatcher = RuntimeLaneDispatcher::shared();
+    let sink: Arc<dyn wasmos_audit::AuditSink> = audit
+        .unwrap_or_else(|| Arc::new(wasmos_audit::NullAuditSink::new()));
+    let mut cm = ComponentManager::<HostState>::new_with_linker_lane_and_audit(
+        ComponentManagerConfig::default(),
+        builder,
+        lane_dispatcher,
+        sink,
+    )?;
     if let Some((counter, tenant)) = metrics {
         cm = cm.with_metrics(counter, tenant);
     }
