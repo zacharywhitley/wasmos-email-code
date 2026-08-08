@@ -671,6 +671,22 @@ importers:
         specifier: ^6.4.3
         version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
 
+  examples/vela-router-demo:
+    dependencies:
+      '@vela/auth-reactive':
+        specifier: workspace:*
+        version: link:../../packages/auth-reactive
+      '@vela/reactive':
+        specifier: workspace:*
+        version: link:../../packages/reactive
+      '@vela/router':
+        specifier: workspace:*
+        version: link:../../packages/router
+    devDependencies:
+      vite:
+        specifier: ^6.4.3
+        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
+
   examples/vela-viz-ir:
     dependencies:
       '@wasmos/visualization':

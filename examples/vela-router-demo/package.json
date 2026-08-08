@@ -1,0 +1,23 @@
+{
+  "name": "@vela-examples/router-demo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Router showcase for @vela/router. Three routes (/, /repo/:owner/:name, /admin) with one guarded route requiring 'admin' role. A `derive` over router.currentRoute() writes the current match into the page. Login / logout buttons flip a fake in-page auth runtime the same way examples/auth-reactive-badge does — no real IdP.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "start": "vite --host --port 5313 --strictPort",
+    "dev": "vite --host --port 5313 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 5313 --strictPort",
+    "typecheck": "echo 'router-demo example has no typescript sources'"
+  },
+  "dependencies": {
+    "@vela/auth-reactive": "workspace:*",
+    "@vela/reactive": "workspace:*",
+    "@vela/router": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}
