@@ -1079,19 +1079,49 @@ The passkey WebAuthn adapter — Rust `identity-passkeys` crate +
   AFTER the backend has removed the session, so downstream observers
   (audit sinks, WebSocket bridges, in-memory caches) see a consistent
   state per D-015 §"Five separate concerns" revocation semantic.
-- **pkcs11-webauthn-adapter status: deferred to a follow-up flag.**
+- **pkcs11-webauthn-adapter status: shipped 2026-08-08 as an
+  opt-in feature.**
   [`pkcs11-webauthn-adapter`](../pkcs11-webauthn-adapter/README.md) is
   a Rust wasm component (compiles to `wasm32-wasip2`, exports the
   `pkcs11:host` WIT surface backed by `navigator.credentials.{create,
   get}`) — it is NOT consumed as a JS package. Its browser-side glue
   lives in the `@tegmentum/wasi-polyfill webauthn-bridge` plugin
-  (external to this repo). Wiring that plugin into
-  `@vela/identity-passkeys` is a Phase-1-adjacent follow-up:
-  meaningful only for wasm components that already depend on the
-  openssl-wasm stack, and gated on the plugin's canonical composition
-  path landing. Deferring keeps PR 4 focused on the passkey ceremony
-  itself; the follow-up will surface a `packages/identity-passkeys/src/pkcs11-bridge.ts`
-  shim behind a build flag once the plugin is a first-class dep.
+  (external to this repo). The wiring landed as an opt-in feature
+  rather than a Phase-1 mainline default because it's meaningful only
+  for wasm components that already depend on the openssl-wasm stack.
+  See `crates/identity-passkeys/README.md` §"PKCS#11-mode (opt-in)"
+  for the recipe.
+  - **Rust side.** `identity-passkeys` gains a `pkcs11-webauthn`
+    Cargo feature (OFF by default). Enabling it unlocks the
+    `crate::pkcs11_adapter` module — typed `Pkcs11ModeConfig` /
+    `Pkcs11WiringPlan` records that describe the browser-tier `wac`
+    composition path, plus a `validate_sibling_wit()` runtime check
+    for sibling-version drift. The feature does NOT add a
+    `[dependencies]` entry on the sibling crate (which is a
+    `cdylib` wasm component, not a host-consumable Rust library);
+    it uses `include_str!` on the sibling's `wit/world.wit` as a
+    compile-time sibling-checkout probe (clear "no such file" error
+    naming the sibling path if absent). Nine new gated tests
+    (`cargo test -p identity-passkeys --features pkcs11-webauthn`
+    → 26 tests; baseline unchanged at 17).
+  - **JS side.** `@vela/identity-passkeys/pkcs11-mode` subpath
+    export. Surfaces `assertPkcs11Enabled()` (throws
+    `Pkcs11ModeNotEnabledError` with a readable diagnostic when the
+    polyfill's `webauthn-bridge` plugin is not wired) plus
+    `isPkcs11ModeEnabled()` and `pkcs11WiringDescriptor(cfg)` —
+    peer to the Rust-side `Pkcs11WiringPlan`. Seven new tests
+    (`pnpm -F @vela/identity-passkeys test` → 23 tests; baseline
+    unchanged at 16).
+  - **Docs.** Two-modes-side-by-side matrix in both
+    `crates/identity-passkeys/README.md` and
+    `packages/identity-passkeys/README.md`. D-015 Consequences
+    extended to note the opt-in landing.
+  - **Not shipped in the flag.** The polyfill plugin itself
+    (external to this repo, in `@tegmentum/wasi-polyfill`) and the
+    `wac`-composed browser artefact are outside the identity-
+    passkeys landing surface. The plan records the composition
+    edges; the plugin canonicalization is a
+    `@tegmentum/wasi-polyfill` concern.
 **PR 6 checkpoint (2026-08-06):** `@vela/identity-enterprise-sso`
 (the SAML 2.0 SP adapter) is landed and green (`cargo test -p
 identity-enterprise-sso` — 22 tests; `pnpm -F
