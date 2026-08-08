@@ -46,6 +46,10 @@
 #![allow(clippy::module_name_repetitions)]
 #![allow(clippy::doc_markdown)]
 
+pub mod projections;
+
+pub use projections::{WorkflowsProjection, RELATION_WORKFLOWS, SCHEMA_WORKFLOWS};
+
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -517,8 +521,9 @@ impl WorkflowSubstrate {
     }
 
     /// Look up a provider by prefix. Returns `None` if the prefix
-    /// is not registered.
-    fn provider_for(&self, prefix: &str) -> Option<Arc<dyn WorkflowProvider>> {
+    /// is not registered. `pub(crate)` because the projection module
+    /// re-uses the lookup path.
+    pub(crate) fn provider_for(&self, prefix: &str) -> Option<Arc<dyn WorkflowProvider>> {
         let lock = self.providers.lock().ok()?;
         lock.iter()
             .find(|p| p.provider_prefix() == prefix)
