@@ -452,6 +452,20 @@ impl ResourceCtx<'_> {
             // Wall 17: byte-identical pass-through, no table touch.
             return Ok(handle.as_u32());
         }
+        // §16.9.1: dialect-2 (wit-bindgen 0.44+ handle-on-wire)
+        // pass-through — the defining component's guest stored the
+        // handle verbatim and re-hands it to `resource.rep` to reach
+        // the rep. Emitting the packed handle here so the round-trip
+        // through a peer wac-plug component (which sees it as an
+        // imported-scope wire and passes through) hands the exact
+        // same u32 back to the defining component's `resource.rep`
+        // trampoline. Under the dialect-1 rep-on-wire convention
+        // below, the round-trip breaks — the peer stores REP, hands
+        // REP back, and the defining component's `resource.rep`
+        // unpacks REP as a handle-index that has no live slot.
+        if self.resources.is_handle_on_wire_dialect(id) {
+            return Ok(handle.as_u32());
+        }
         self.with_registry(|reg| {
             // Wall 17: same conduit-only escape as
             // [`Self::adopt_wire_handle`]. When the id belongs to a
@@ -490,6 +504,15 @@ impl ResourceCtx<'_> {
         // Session-14: resolve outside the guard — the per-instance
         // map is immutable-after-build.
         let id = self.resource_id(ty)?;
+        // §16.9.1: same dialect switch as
+        // [`Self::wire_of_by_id`] — see the fuller docstring there.
+        // Consulted BEFORE taking the registry lock so the pass-
+        // through path never contends the mutex.
+        if !Self::is_imported_resource(id)
+            && self.resources.is_handle_on_wire_dialect(id)
+        {
+            return Ok(handle.as_u32());
+        }
         self.with_registry(|reg| {
             if Self::is_imported_resource(id) {
                 // §15.9 session-11 diag: report n_tables in this
@@ -524,6 +547,11 @@ impl ResourceCtx<'_> {
             // guest maintains its own handle→rep table internally
             // via wit-bindgen; wasm-cm's wire must carry the rep so
             // the guest can materialize the actual object.
+            //
+            // §16.9.1 caveat: this arm now only fires for the
+            // wit-bindgen 0.36 dialect-1 rep-on-wire shape. Dialect-2
+            // (wit-bindgen 0.44+ handle-on-wire) short-circuits above
+            // before touching the registry.
             let rep = Self::rep_of_by_id_locked(reg, id, handle)?;
             // §15.9 diag op 23: wire_of returning — task=ty.0,
             // slot=input handle, value=rep we're returning.
@@ -5878,7 +5906,11 @@ mod wall_12_layout_tests {
             }));
         let resources = crate::InstanceResources {
             registry,
+            owner: wasmcm_resources::InstanceOwner::new(0),
             type_idx_to_id: alloc::sync::Arc::new(type_idx_to_id_map),
+            types_with_rep_import: alloc::sync::Arc::new(
+                alloc::collections::BTreeSet::new(),
+            ),
         };
         let ctx = ResourceCtx {
             resources: &resources,
@@ -5948,7 +5980,11 @@ mod wall_12_layout_tests {
             }));
         let resources = crate::InstanceResources {
             registry,
+            owner: wasmcm_resources::InstanceOwner::new(0),
             type_idx_to_id: alloc::sync::Arc::new(alloc::collections::BTreeMap::new()),
+            types_with_rep_import: alloc::sync::Arc::new(
+                alloc::collections::BTreeSet::new(),
+            ),
         };
         let ctx = ResourceCtx {
             resources: &resources,

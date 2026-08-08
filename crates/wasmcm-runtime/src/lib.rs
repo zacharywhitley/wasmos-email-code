@@ -2518,6 +2518,23 @@ impl<E: HostEngine> Runtime<E> {
         // merge below when parent-sharing is active.
         let type_idx_to_id: Arc<BTreeMap<u32, ResourceId>> =
             Arc::new(initial_type_idx_to_id);
+        // §16.9.1: enumerate the resource types this component imports
+        // `[resource-rep]T` for — the wit-bindgen 0.44+ dialect where
+        // the wire is the opaque handle-index the guest re-hands to
+        // `resource.rep` to reach the rep pointer. Used by
+        // `synthesize_resource_new_trampoline` and by `wire_of` to
+        // pick the wire convention. See
+        // [`InstanceResources::types_with_rep_import`] for the two-
+        // dialect story.
+        let mut types_with_rep_import: BTreeSet<ResourceId> = BTreeSet::new();
+        for canon in &component.canon {
+            if let Canon::ResourceRep(target) = canon {
+                if let Some(id) = type_idx_to_id.get(&target.0).copied() {
+                    types_with_rep_import.insert(id);
+                }
+            }
+        }
+        let types_with_rep_import = Arc::new(types_with_rep_import);
         let registry: SharedResourceRegistry = if let Some(parent) = parent_ctx {
             // Session-13 fix (path #1, still load-bearing): share
             // the outer's registry with this nested instance so a
@@ -2552,7 +2569,9 @@ impl<E: HostEngine> Runtime<E> {
         };
         let resources = InstanceResources {
             registry,
+            owner,
             type_idx_to_id,
+            types_with_rep_import,
         };
 
         let mut core_instances: Vec<RuntimeCoreInstance> =
@@ -6904,6 +6923,24 @@ impl<E: HostEngine> Runtime<E> {
     /// the wire is the rep, and `adopt_wire_handle` / `wire_of_by_id`
     /// on the LIFT/LOWER side of the wac boundary already pass raw
     /// values through for imported-resource conduits.
+    ///
+    /// §16.9.1 (M16 wasi:nn wac-plug crossing fix): the a55c9e4
+    /// rep-on-wire convention above is the wit-bindgen 0.36
+    /// dialect. wit-bindgen 0.44+ generates a symmetric
+    /// `T::_resource_new(rep)` / `T::_resource_rep(handle)` pair
+    /// where the guest STORES the trampoline's return value as an
+    /// opaque handle-index and re-hands it to
+    /// `[resource-rep]` on later methods to reach the rep. If the
+    /// component imports `[resource-rep]T` (detected via
+    /// [`InstanceResources::is_handle_on_wire_dialect`], populated at
+    /// instance build from `component.canon`), return the
+    /// handle-index instead so the guest's stored value round-trips
+    /// through `resource.rep` correctly. Without this switch, a
+    /// wac-plug crossing where the smoke consumer passes a tensor
+    /// back to the satisfier's `compute` traps at
+    /// `[resource-rep]tensor(handle=rep)` — rep unpacks as
+    /// `(slot=rep&0xFFFF, gen=rep>>16)` and the satisfier's tensor
+    /// table (2 entries) has no such slot.
     fn synthesize_resource_new_trampoline(
         &mut self,
         component: &Component,
@@ -6922,6 +6959,10 @@ impl<E: HostEngine> Runtime<E> {
         // outer's shared table without ever going through a
         // registry-scoped TypeIdx map.
         let id = resources.resource_id(target)?;
+        // §16.9.1: capture the dialect flag at synth time; the
+        // component's canon list is immutable-after-parse, so this
+        // decision is stable for the lifetime of the trampoline.
+        let handle_on_wire = resources.is_handle_on_wire_dialect(id);
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
@@ -6946,8 +6987,19 @@ impl<E: HostEngine> Runtime<E> {
                 // §15.9 trace op 19: resource.new result (task=target,
                 // slot=minted_handle, value=rep_u64 stored).
                 trace_record(19, target.0, handle.as_u32(), rep_u64);
-                #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
-                Ok(alloc::vec![Value::I32(rep_u64 as u32 as i32)])
+                if handle_on_wire {
+                    // §16.9.1: dialect 2 (wit-bindgen 0.44+). Return the
+                    // handle-index; the guest stores it and re-hands
+                    // it to `[resource-rep]` on later methods.
+                    #[allow(clippy::cast_possible_wrap)]
+                    Ok(alloc::vec![Value::I32(handle.as_u32() as i32)])
+                } else {
+                    // §15.9 a55c9e4: dialect 1 (wit-bindgen 0.36). The
+                    // guest treats the wire as the rep pointer and
+                    // never calls `[resource-rep]`.
+                    #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+                    Ok(alloc::vec![Value::I32(rep_u64 as u32 as i32)])
+                }
             },
         );
         self.engine
@@ -6987,6 +7039,12 @@ impl<E: HostEngine> Runtime<E> {
         // registry composition. See the synth-time resolution note
         // on `synthesize_resource_new_trampoline`.
         let id = resources.resource_id(target)?;
+        // §16.9.1: capture THIS instance's owner (not the shared
+        // registry's) so the drop's ownership check names the
+        // satisfier when a satisfier's guest drops a self-minted
+        // resource under wac-plug composition. See
+        // [`InstanceResources::owner`].
+        let caller = resources.owner;
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
@@ -7002,7 +7060,7 @@ impl<E: HostEngine> Runtime<E> {
                         ),
                     ))
                 })?;
-                match reg.drop_own(id, handle) {
+                match reg.drop_own_by(id, handle, caller) {
                     Ok(_) => {}
                     // Wall 15: `SlotOutOfBounds` on canon.resource.drop
                     // is the wac-composed shim stack's borrow-cleanup
@@ -12468,6 +12526,29 @@ impl CanonResourceRegistry {
         Ok(table.drop_own_by(handle, caller)?)
     }
 
+    /// §16.9.1 companion to [`Self::drop_own`] for the canon-resource
+    /// drop trampoline path: use an explicit `caller`
+    /// ([`InstanceOwner`]) instead of `self.owner`. Under wac-plug
+    /// composition the shared registry's `self.owner` names the OUTER
+    /// (whichever instance first populated the registry), while a
+    /// satisfier's guest-side `[resource-drop]T` runs in the
+    /// satisfier's instance and must be attributed as such —
+    /// otherwise every self-minted drop trips the ownership check.
+    /// Kept as a distinct entry point so the M6/M7 direct-drop path
+    /// keeps its `self.owner` semantics without a plumbing change.
+    fn drop_own_by(
+        &mut self,
+        id: ResourceId,
+        handle: ResourceHandle,
+        caller: wasmcm_resources::InstanceOwner,
+    ) -> Result<u64, RuntimeError> {
+        let table = self
+            .tables
+            .get_mut(&id)
+            .ok_or(RuntimeError::UnknownResourceId { id })?;
+        Ok(table.drop_own_by(handle, caller)?)
+    }
+
     /// Ownership-checked borrow start.
     fn begin_borrow(
         &mut self,
@@ -13094,11 +13175,53 @@ pub(crate) struct InstanceResources {
     /// streams, waitable-sets, owner. See [`CanonResourceRegistry`]
     /// for the lock discipline.
     pub(crate) registry: SharedResourceRegistry,
+    /// §16.9.1: this instance's own [`InstanceOwner`] — the ordinal
+    /// minted by [`Runtime::mint_instance_owner`] at build time.
+    /// Distinct from the shared registry's `owner` field, which
+    /// tracks whichever instance FIRST populated the registry (the
+    /// outer, under wac-plug composition).
+    ///
+    /// The canon-resource drop trampoline
+    /// ([`Self::synthesize_resource_drop_trampoline`]) captures this
+    /// owner and passes it as the drop's `caller` argument so a
+    /// satisfier's guest-side `[resource-drop]T` on a resource it
+    /// itself minted resolves against the correct owner even when
+    /// the shared registry's own `owner` names the outer. Without
+    /// this the wac-plug crossing hit
+    /// [`ResourceError::WrongOwner`] on every guest-side drop of a
+    /// self-minted resource — the M16.9.1 second-order trap once the
+    /// handle-on-wire dialect switch closed the resource.rep gap.
+    pub(crate) owner: wasmcm_resources::InstanceOwner,
     /// This instance's own `TypeIdx` → [`ResourceId`] map. Built once
     /// at [`Runtime::instantiate_with_ref_imports`] time by
     /// [`build_resource_id_index`], immutable thereafter. `Arc`-shared
     /// so closures can capture without cloning the map contents.
     pub(crate) type_idx_to_id: Arc<BTreeMap<u32, ResourceId>>,
+    /// §16.9.1 (M16 wasi:nn wac-plug crossing fix): the set of
+    /// [`ResourceId`]s whose defining component imports
+    /// `[resource-rep]T` — i.e. the wit-bindgen 0.44+ "standard
+    /// Canonical-ABI" dialect where the wire is the opaque handle-
+    /// index the guest re-hands to `canon.resource.rep` to reach the
+    /// rep pointer. The complement (types with `[resource-new]` but
+    /// no `[resource-rep]`) is the wit-bindgen 0.36 "rep-on-wire"
+    /// dialect wasi-p2-filesystem uses.
+    ///
+    /// Populated at instance build time by iterating `component.canon`
+    /// for `Canon::ResourceRep(t)` entries and resolving each `t` to
+    /// its `ResourceId` via the fresh `type_idx_to_id` map.
+    ///
+    /// Consumed by [`crate::marshal::ResourceCtx::wire_of`] /
+    /// [`crate::marshal::ResourceCtx::wire_of_by_id`] and by
+    /// [`Self::synthesize_resource_new_trampoline`] to pick the wire
+    /// convention. Dialect 1 (rep-on-wire) is the a55c9e4 default;
+    /// dialect 2 (handle-on-wire) is the wac-plug crossing case where
+    /// a sibling nested component's `[resource-rep]T` closes the
+    /// round-trip on the same wire the smoke consumer re-emits. Under
+    /// dialect 1 with a wit-bindgen 0.44 consumer the consumer's
+    /// `_resource_rep(handle=rep)` trampoline call unpacks the rep
+    /// value as a handle-index and reads a nonexistent slot — that is
+    /// the M16.9 trap ("resource slot 45872 out of bounds").
+    pub(crate) types_with_rep_import: Arc<BTreeSet<ResourceId>>,
 }
 
 impl InstanceResources {
@@ -13114,6 +13237,19 @@ impl InstanceResources {
             .get(&type_idx.0)
             .copied()
             .ok_or(RuntimeError::UnknownResourceType { type_idx })
+    }
+
+    /// §16.9.1: does the resource with this [`ResourceId`] use the
+    /// wit-bindgen 0.44+ "handle-on-wire" dialect? See
+    /// [`Self::types_with_rep_import`] for the two-dialect story.
+    ///
+    /// Returns `false` for imported resources (they're conduit-only
+    /// and their dialect is determined by whichever component defines
+    /// the type — this instance's `types_with_rep_import` only
+    /// enumerates resources whose defining component IS this
+    /// instance's component).
+    pub(crate) fn is_handle_on_wire_dialect(&self, id: ResourceId) -> bool {
+        self.types_with_rep_import.contains(&id)
     }
 }
 
