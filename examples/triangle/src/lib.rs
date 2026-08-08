@@ -13,9 +13,9 @@ mod bindings;
 
 use crate::bindings::browser::webgpu::gpu::{
     AdapterOptions, CanvasAlphaMode, CanvasConfiguration, CanvasContext, ColorAttachment,
-    ColorTargetState, ColorWriteMask, CullMode, Device, FragmentState, FrontFace, LoadOp,
-    PipelineLayoutOption, PrimitiveState, PrimitiveTopology, RenderPassDescriptor,
-    RenderPipeline, RenderPipelineDescriptor, StoreOp, VertexState,
+    ColorTargetState, ColorWriteMask, CullMode, Device, DeviceDescriptor, FragmentState,
+    FrontFace, LoadOp, PipelineLayoutOption, PrimitiveState, PrimitiveTopology,
+    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, StoreOp, VertexState,
     preferred_canvas_format, request_adapter,
 };
 use crate::bindings::browser::webgpu::types::Color;
@@ -62,7 +62,10 @@ impl Guest for Component {
         }) else {
             return false;
         };
-        let Ok(device) = adapter.request_device() else {
+        let Ok(device) = adapter.request_device(&DeviceDescriptor {
+            required_features: vec![],
+            required_limits: None,
+        }) else {
             return false;
         };
         let Ok(shader) = device.create_shader_module(WGSL) else {
@@ -113,6 +116,8 @@ impl Guest for Component {
             device: &device,
             format,
             alpha_mode: CanvasAlphaMode::Opaque,
+            // v0.8: host default present-mode.
+            present_mode: None,
         });
 
         STATE

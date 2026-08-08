@@ -4,7 +4,7 @@ Reference JavaScript implementer for [`browser:webgpu@0.4.0`](https://github.com
 
 ## Status
 
-**v0.7.0** — matches `browser:webgpu@0.4.0`.
+**v0.8.0** — matches `browser:webgpu@0.4.0`.
 
 - **v0.1 triangle path** (implemented since v0.1.0): `request-adapter`, `request-device`, `create-shader-module`, `create-render-pipeline`, canvas configure + `get-current-texture`, command encoder + render pass, submit.
 - **v0.2 buffers layer**: `device.create-buffer`, `device.queue-write-buffer`, `buffer.map-async` / `get-mapped-range` / `unmap` / `destroy` / `size` / `usage`, a `mapped-range` resource with `read` / `write` for staging, `command-encoder.copy-buffer-to-buffer` / `copy-buffer-to-texture` / `copy-texture-to-buffer` with the `texel-copy-buffer-info` and `texel-copy-texture-info` records.

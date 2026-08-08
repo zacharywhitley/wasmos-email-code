@@ -41,12 +41,49 @@ class GpuAdapter {
   constructor(adapter) {
     this._adapter = adapter
   }
-  async requestDevice() {
+  async requestDevice(desc) {
+    // v0.8: desc.requiredFeatures + desc.requiredLimits are optional-shaped
+    // in the WIT (desc.requiredLimits is option<limits>; requiredFeatures
+    // is list<string> — pass empty to reproduce the v0.1-v0.7 default).
     try {
-      const device = await this._adapter.requestDevice()
+      const jsDesc = {}
+      if (desc?.requiredFeatures?.length) jsDesc.requiredFeatures = desc.requiredFeatures
+      if (desc?.requiredLimits) {
+        // WIT limits use snake_case fields; WebGPU spec expects camelCase.
+        // wit-js-bindgen already lowerCamels field names, so pass through.
+        // u64 fields arrive as BigInt — GPUSupportedLimits wants Number.
+        const l = desc.requiredLimits
+        jsDesc.requiredLimits = {
+          maxTextureDimension1D: l.maxTextureDimensionD1,
+          maxTextureDimension2D: l.maxTextureDimensionD2,
+          maxTextureDimension3D: l.maxTextureDimensionD3,
+          maxTextureArrayLayers: l.maxTextureArrayLayers,
+          maxBindGroups: l.maxBindGroups,
+          maxUniformBufferBindingSize: Number(l.maxUniformBufferBindingSize),
+          maxStorageBufferBindingSize: Number(l.maxStorageBufferBindingSize),
+          maxVertexBuffers: l.maxVertexBuffers,
+          maxVertexAttributes: l.maxVertexAttributes,
+          maxComputeWorkgroupSizeX: l.maxComputeWorkgroupSizeX,
+          maxComputeWorkgroupSizeY: l.maxComputeWorkgroupSizeY,
+          maxComputeWorkgroupSizeZ: l.maxComputeWorkgroupSizeZ,
+          maxComputeWorkgroupsPerDimension: l.maxComputeWorkgroupsPerDimension,
+        }
+      }
+      const device = await this._adapter.requestDevice(jsDesc)
       return { tag: 'ok', val: new GpuDevice(device) }
     } catch (e) {
       return { tag: 'err', val: gpuErrorFromException(e) }
+    }
+  }
+  info() {
+    // v0.8: GPUAdapterInfo — every field is a string in the spec; hosts
+    // that don't populate them return "".
+    const i = this._adapter.info ?? {}
+    return {
+      vendor: i.vendor ?? '',
+      architecture: i.architecture ?? '',
+      device: i.device ?? '',
+      description: i.description ?? '',
     }
   }
   [Symbol.dispose]() { this._adapter = null }
@@ -148,6 +185,16 @@ class GpuDevice {
     this._device.queue.submit(buffers.map((b) => b._buffer))
   }
 
+  // v0.8 addition
+  async onSubmittedWorkDone() {
+    try {
+      await this._device.queue.onSubmittedWorkDone()
+      return 'success'
+    } catch (e) {
+      return e?.reason === 'destroyed' ? 'error' : 'unknown'
+    }
+  }
+
   // ---- v0.2 additions --------------------------------------------------
 
   createBuffer(desc) {
@@ -216,9 +263,9 @@ class GpuDevice {
         mipLevelCount: desc.mipLevelCount,
         sampleCount: desc.sampleCount,
         dimension: viewDimensionToJs(desc.dimension),
-        format: desc.format,
+        format: textureFormatToJs(desc.format),
         usage: textureUsageFlagsToBits(desc.usage),
-        viewFormats: desc.viewFormats,
+        viewFormats: desc.viewFormats.map(textureFormatToJs),
       })
       return { tag: 'ok', val: new GpuTexture(t) }
     } catch (e) {
@@ -271,12 +318,12 @@ class GpuDevice {
     if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
     try {
       const jsDesc = {
-        colorFormats: desc.colorFormats,
+        colorFormats: desc.colorFormats.map(textureFormatToJs),
         sampleCount: desc.sampleCount,
         depthReadOnly: desc.depthReadOnly,
         stencilReadOnly: desc.stencilReadOnly,
       }
-      if (desc.depthStencilFormat !== undefined) jsDesc.depthStencilFormat = desc.depthStencilFormat
+      if (desc.depthStencilFormat !== undefined) jsDesc.depthStencilFormat = textureFormatToJs(desc.depthStencilFormat)
       return { tag: 'ok', val: new GpuRenderBundleEncoder(this._device.createRenderBundleEncoder(jsDesc)) }
     } catch (e) {
       return { tag: 'err', val: gpuErrorFromException(e) }
@@ -404,7 +451,7 @@ function bindGroupLayoutEntryToJs(e) {
     case 'storage-texture':
       out.storageTexture = {
         access: t.val.access,
-        format: t.val.format,
+        format: textureFormatToJs(t.val.format),
         viewDimension: viewDimensionToJs(t.val.viewDimension),
       }
       break
@@ -452,6 +499,14 @@ function viewDimensionToJs(d) {
 function vertexFormatToJs(f) {
   if (f === 'rgb10a2-unorm') return 'unorm10-10-10-2'
   return f
+}
+
+// v0.8: WIT `astcNxM-unorm[-srgb]` → spec `astc-NxM-unorm[-srgb]`.
+// Same WIT identifier constraint as vertex format — bare-digit hyphen
+// segments aren't allowed, so `4x4` collapses into `astc4x4`. Regex
+// undoes the collapse: `astc(\d+x\d+)-` → `astc-$1-`.
+function textureFormatToJs(f) {
+  return typeof f === 'string' ? f.replace(/^astc(\d+x\d+)-/, 'astc-$1-') : f
 }
 
 // ---- v0.2 buffer wrappers -------------------------------------------------
@@ -525,11 +580,17 @@ class GpuCanvasContext {
     this._device = device
   }
   configure(config) {
-    this._ctx.configure({
+    const jsCfg = {
       device: config.device._device,
-      format: config.format,
+      format: textureFormatToJs(config.format),
       alphaMode: config.alphaMode,
-    })
+    }
+    // v0.8: optional present-mode. WebGPU's spec calls the option
+    // `toneMapping` etc.; the correct spec field for present pacing
+    // isn't stable yet across browsers, so this is best-effort — if
+    // the host ignores it that's spec-conformant.
+    if (config.presentMode !== undefined) jsCfg.presentMode = config.presentMode
+    this._ctx.configure(jsCfg)
   }
   getCurrentTexture() {
     return new GpuTexture(this._ctx.getCurrentTexture())
@@ -678,7 +739,7 @@ class GpuTexture {
       return new GpuTextureView(this._texture.createView())
     }
     const jsDesc = {}
-    if (desc.format !== undefined) jsDesc.format = desc.format
+    if (desc.format !== undefined) jsDesc.format = textureFormatToJs(desc.format)
     if (desc.dimension !== undefined) jsDesc.dimension = viewDimensionToJs(desc.dimension)
     jsDesc.aspect = desc.aspect
     jsDesc.baseMipLevel = desc.baseMipLevel
@@ -761,7 +822,7 @@ function colorWriteMaskFlagsToBits(flags) {
 // v0.7 will reuse `colorTargetStateToJs` for their emulated pipelines).
 
 function colorTargetStateToJs(t) {
-  const out = { format: t.format, writeMask: colorWriteMaskFlagsToBits(t.writeMask) }
+  const out = { format: textureFormatToJs(t.format), writeMask: colorWriteMaskFlagsToBits(t.writeMask) }
   if (t.blend !== undefined) {
     out.blend = {
       color: blendComponentToJs(t.blend.color),
@@ -787,7 +848,7 @@ function primitiveStateToJs(p) {
 
 function depthStencilStateToJs(ds) {
   return {
-    format: ds.format,
+    format: textureFormatToJs(ds.format),
     depthWriteEnabled: ds.depthWriteEnabled,
     depthCompare: ds.depthCompare,
     stencilFront: stencilFaceStateToJs(ds.stencilFront),
@@ -868,8 +929,8 @@ export function makeWebgpuImpls({ document, navigator }) {
   GpuDevice.prototype._document = document
 
   return {
-    'browser:webgpu/types@0.7.0': {},
-    'browser:webgpu/gpu@0.7.0': {
+    'browser:webgpu/types@0.8.0': {},
+    'browser:webgpu/gpu@0.8.0': {
       // Resource constructors — wit-js-bindgen tables these when the
       // guest imports the resource type. We never new them ourselves.
       Adapter: GpuAdapter,
