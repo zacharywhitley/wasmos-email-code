@@ -40,8 +40,9 @@ use tokio::task::JoinHandle;
 
 use crate::dataset::{Dataset, Subscription};
 use crate::types::{
-    Cell, Column, ColumnType, DatasetError, DatasetPayload, DecimalPayload, Delta, NamedParameter,
-    ParameterValue, Query, QueryParams, Row, ScalarCell, ScalarParameter, SubscriptionUpdate,
+    ApplyOp, ApplyResult, ApplySpec, Cell, Column, ColumnType, ColumnValue, DatasetError,
+    DatasetPayload, DecimalPayload, Delta, NamedParameter, ParameterValue, Query, QueryParams, Row,
+    ScalarCell, ScalarParameter, SubscriptionUpdate,
 };
 
 /// Default polling cadence for [`DuckDbDataset::subscribe`]. Chosen
@@ -59,9 +60,41 @@ pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// A DuckDB-backed [`Dataset`] implementation. Constructed from an
 /// in-memory or file path; every method dispatches DB work to
 /// `spawn_blocking` so the async trait stays honest.
+///
+/// # Write-side fan-out (Phase-3, 2026-08-08)
+///
+/// Every live subscription registers a [`SubEntry`] in [`subs`]; the
+/// write path ([`Dataset::apply`]) walks the registry, snapshots each
+/// subscription's query BEFORE the mutation, executes the mutation,
+/// snapshots each subscription's query AFTER, diffs, and fans a delta
+/// through the existing per-subscription `mpsc` channel. The
+/// [`write_guard`] serializes the entire cycle against the per-sub
+/// poll loops so a snapshot / mutation cannot race a background poll
+/// tick and produce a duplicated or lost delta.
 pub struct DuckDbDataset {
     conn: Arc<Mutex<Connection>>,
     poll_interval: Duration,
+    /// Every live subscription's per-sub state. Entries with
+    /// `closed = true` are pruned at the top of the next `apply` /
+    /// `subscribe` call.
+    subs: Arc<Mutex<Vec<Arc<Mutex<SubEntry>>>>>,
+    /// Serializes the snapshot / (optionally mutate) / diff / update
+    /// / send cycle across the poll loops and `apply`. Held for the
+    /// duration of one cycle so a poll tick cannot observe post-
+    /// mutation state before `apply` has updated the sub's cached
+    /// `previous` — which would double-emit the same delta.
+    write_guard: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// Per-subscription mutable state shared between the sub's poll
+/// loop and the top-level `apply` fan-out. The `previous` snapshot
+/// is the payload the sub most recently observed; every diff cycle
+/// (poll OR apply) refreshes it in-place.
+struct SubEntry {
+    query: Query,
+    previous: DatasetPayload,
+    tx: mpsc::Sender<SubscriptionUpdate>,
+    closed: bool,
 }
 
 impl DuckDbDataset {
@@ -69,10 +102,7 @@ impl DuckDbDataset {
     pub fn in_memory() -> Result<Self, DatasetError> {
         let conn = Connection::open_in_memory()
             .map_err(|e| DatasetError::ExecutionError(e.to_string()))?;
-        Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
-            poll_interval: DEFAULT_POLL_INTERVAL,
-        })
+        Ok(Self::from_connection(conn))
     }
 
     /// Open a file-backed DuckDB instance at `path`. Creates the
@@ -80,10 +110,16 @@ impl DuckDbDataset {
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, DatasetError> {
         let conn =
             Connection::open(path).map_err(|e| DatasetError::ExecutionError(e.to_string()))?;
-        Ok(Self {
+        Ok(Self::from_connection(conn))
+    }
+
+    fn from_connection(conn: Connection) -> Self {
+        Self {
             conn: Arc::new(Mutex::new(conn)),
             poll_interval: DEFAULT_POLL_INTERVAL,
-        })
+            subs: Arc::new(Mutex::new(Vec::new())),
+            write_guard: Arc::new(tokio::sync::Mutex::new(())),
+        }
     }
 
     /// Override the poll cadence for subscriptions. Chaining-style.
@@ -116,6 +152,12 @@ impl Dataset for DuckDbDataset {
     }
 
     async fn subscribe(&self, q: Query) -> Result<Box<dyn Subscription>, DatasetError> {
+        // Serialize under `write_guard` so a concurrent `apply` (or
+        // another `subscribe`) doesn't observe a half-registered
+        // subscription — subscribe registers the SubEntry into the
+        // shared registry, and apply walks that registry.
+        let _g = self.write_guard.lock().await;
+
         // Snapshot once synchronously so `subscribe` fails at the
         // Result boundary if the query is malformed. The initial
         // payload is emitted from the background task.
@@ -131,20 +173,132 @@ impl Dataset for DuckDbDataset {
         };
 
         let (tx, rx) = mpsc::channel(16);
-        let conn = Arc::clone(&self.conn);
-        let interval = self.poll_interval;
 
         // The initial update is enqueued eagerly so a caller who
         // awaits `next()` immediately sees it without waiting for
         // the first tick.
         let _ = tx.try_send(SubscriptionUpdate::Initial(initial.clone()));
 
-        let handle = tokio::spawn(poll_loop(conn, q, interval, initial, tx));
+        let entry = Arc::new(Mutex::new(SubEntry {
+            query: q,
+            previous: initial,
+            tx,
+            closed: false,
+        }));
+
+        // Register in the shared registry so the apply-time fan-out
+        // routine sees this subscription.
+        {
+            let mut subs = self.subs.lock().expect("subs mutex poisoned");
+            // Prune closed entries opportunistically.
+            subs.retain(|e| !e.lock().expect("sub mutex poisoned").closed);
+            subs.push(Arc::clone(&entry));
+        }
+
+        let conn = Arc::clone(&self.conn);
+        let interval = self.poll_interval;
+        let write_guard = Arc::clone(&self.write_guard);
+        let entry_task = Arc::clone(&entry);
+        let handle = tokio::spawn(poll_loop(conn, interval, entry_task, write_guard));
 
         Ok(Box::new(DuckDbSubscription {
             rx,
             join: Some(handle),
+            entry,
         }))
+    }
+
+    async fn apply(&self, spec: ApplySpec) -> Result<ApplyResult, DatasetError> {
+        // Hold `write_guard` for the entire snapshot-mutate-resnapshot-
+        // dispatch cycle so poll loops cannot observe post-mutation
+        // state before the sub's cached `previous` is updated —
+        // otherwise the poll would diff pre-mutation vs post-mutation
+        // and re-emit the same delta this apply will emit below.
+        let _g = self.write_guard.lock().await;
+
+        // Snapshot the active subscription list. Prune closed entries
+        // in the same pass so a subscription that was `close()`d never
+        // receives a fan-out delta.
+        let active_subs: Vec<Arc<Mutex<SubEntry>>> = {
+            let mut subs = self.subs.lock().expect("subs mutex poisoned");
+            subs.retain(|e| !e.lock().expect("sub mutex poisoned").closed);
+            subs.clone()
+        };
+        let queries: Vec<Query> = active_subs
+            .iter()
+            .map(|e| e.lock().expect("sub mutex poisoned").query.clone())
+            .collect();
+
+        // Also snapshot `SELECT * FROM {table}` before + after so the
+        // returned `ApplyResult.delta` reflects what a subscriber
+        // against the whole table would observe from this mutation.
+        let table_query = Query::new(format!("SELECT * FROM {}", quote_ident(&spec.table)));
+
+        let conn = Arc::clone(&self.conn);
+        let spec_owned = spec.clone();
+        let table_query_owned = table_query.clone();
+        let queries_owned = queries.clone();
+
+        let (affected_rows, before_table, after_table, before_subs, after_subs) =
+            tokio::task::spawn_blocking(move || {
+                let guard = conn.lock().expect("DuckDB mutex poisoned");
+                // Verify the target table exists before touching it —
+                // maps a missing table to `UnknownTable` uniformly.
+                let cols = table_columns(&guard, &spec_owned.table)?;
+                // Snapshots BEFORE mutation.
+                let before_table = execute_snapshot(&guard, &table_query_owned)?;
+                let before_subs: Vec<DatasetPayload> = queries_owned
+                    .iter()
+                    .map(|q| execute_snapshot(&guard, q))
+                    .collect::<Result<_, _>>()?;
+                // Execute the mutation.
+                let affected = execute_apply_op(&guard, &spec_owned.table, &cols, &spec_owned.op)?;
+                // Snapshots AFTER mutation.
+                let after_table = execute_snapshot(&guard, &table_query_owned)?;
+                let after_subs: Vec<DatasetPayload> = queries_owned
+                    .iter()
+                    .map(|q| execute_snapshot(&guard, q))
+                    .collect::<Result<_, _>>()?;
+                Ok::<_, DatasetError>((
+                    affected,
+                    before_table,
+                    after_table,
+                    before_subs,
+                    after_subs,
+                ))
+            })
+            .await
+            .map_err(|e| DatasetError::ExecutionError(format!("join: {e}")))??;
+
+        let delta_table = diff_snapshots(&before_table, &after_table);
+
+        // Dispatch deltas + update each sub's cached `previous`.
+        for (i, entry) in active_subs.iter().enumerate() {
+            let delta = diff_snapshots(&before_subs[i], &after_subs[i]);
+            // Update cache regardless of delta emptiness; keeping the
+            // sub's `previous` in sync with the DB minimizes redundant
+            // work on the next poll tick.
+            let tx = {
+                let mut e = entry.lock().expect("sub mutex poisoned");
+                if e.closed {
+                    continue;
+                }
+                e.previous = after_subs[i].clone();
+                e.tx.clone()
+            };
+            if delta.is_empty() {
+                continue;
+            }
+            if tx.send(SubscriptionUpdate::Delta(delta)).await.is_err() {
+                let mut e = entry.lock().expect("sub mutex poisoned");
+                e.closed = true;
+            }
+        }
+
+        Ok(ApplyResult {
+            affected_rows,
+            delta: delta_table,
+        })
     }
 }
 
@@ -153,10 +307,14 @@ impl Dataset for DuckDbDataset {
 // ---------------------------------------------------------------------
 
 /// A live-query subscription against a [`DuckDbDataset`]. Backed by
-/// a `tokio::sync::mpsc` channel fed by a background poller.
+/// a `tokio::sync::mpsc` channel fed by a background poller. Holds
+/// an `Arc` on the shared [`SubEntry`] so `close` can flip the shared
+/// `closed` flag — the next `apply` fan-out prunes the entry from the
+/// dataset's subscription registry.
 pub struct DuckDbSubscription {
     rx: mpsc::Receiver<SubscriptionUpdate>,
     join: Option<JoinHandle<()>>,
+    entry: Arc<Mutex<SubEntry>>,
 }
 
 #[async_trait]
@@ -173,6 +331,11 @@ impl Subscription for DuckDbSubscription {
         // in-flight poll task; `abort` guarantees the task's next
         // await point exits.
         self.rx.close();
+        // Flip the shared `closed` flag so a concurrent `apply`
+        // fan-out skips this entry and prunes it from the registry.
+        if let Ok(mut e) = self.entry.lock() {
+            e.closed = true;
+        }
     }
 }
 
@@ -187,28 +350,44 @@ impl Drop for DuckDbSubscription {
 // ---------------------------------------------------------------------
 
 /// The subscription poller. Snapshots the query on a fixed cadence,
-/// diffs against `previous`, and enqueues deltas onto `tx`. Exits
-/// when the receiver is dropped (send fails) or the task is
-/// aborted.
+/// diffs against the sub's cached `previous`, and enqueues deltas
+/// onto the sub's `tx`. Exits when the receiver is dropped (send
+/// fails), the sub is closed, or the task is aborted.
+///
+/// # Serialization
+///
+/// Every tick's snapshot-diff-update-send cycle acquires
+/// `write_guard` first so an in-flight `apply` cannot race the poll
+/// — `apply` holds the same guard for its snapshot-mutate-resnapshot-
+/// dispatch cycle. Without this coupling a poll tick observing post-
+/// mutation state would diff pre-mutation vs post-mutation and re-
+/// emit the same delta the `apply` fan-out already emitted.
 async fn poll_loop(
     conn: Arc<Mutex<Connection>>,
-    query: Query,
     interval: Duration,
-    initial: DatasetPayload,
-    tx: mpsc::Sender<SubscriptionUpdate>,
+    entry: Arc<Mutex<SubEntry>>,
+    write_guard: Arc<tokio::sync::Mutex<()>>,
 ) {
-    let mut previous = initial;
     let mut ticker = tokio::time::interval(interval);
     // Skip the first tick — it fires immediately by default, and
     // the initial payload was already enqueued from `subscribe`.
     ticker.tick().await;
     loop {
         ticker.tick().await;
-        let conn = Arc::clone(&conn);
-        let q_clone = query.clone();
+        let _g = write_guard.lock().await;
+        // Read the sub's current state under the shared mutex.
+        let (query, previous, closed) = {
+            let e = entry.lock().expect("sub mutex poisoned");
+            (e.query.clone(), e.previous.clone(), e.closed)
+        };
+        if closed {
+            break;
+        }
+        let conn_c = Arc::clone(&conn);
+        let q_c = query.clone();
         let snapshot = match tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().expect("DuckDB mutex poisoned");
-            execute_snapshot(&guard, &q_clone)
+            let guard = conn_c.lock().expect("DuckDB mutex poisoned");
+            execute_snapshot(&guard, &q_c)
         })
         .await
         {
@@ -223,11 +402,23 @@ async fn poll_loop(
             }
         };
         let delta = diff_snapshots(&previous, &snapshot);
-        previous = snapshot;
+        // Update cache regardless — the write path may have already
+        // brought `previous` up to date, in which case the diff is
+        // empty and this assignment is a no-op.
+        let tx = {
+            let mut e = entry.lock().expect("sub mutex poisoned");
+            if e.closed {
+                break;
+            }
+            e.previous = snapshot;
+            e.tx.clone()
+        };
         if delta.is_empty() {
             continue;
         }
         if tx.send(SubscriptionUpdate::Delta(delta)).await.is_err() {
+            let mut e = entry.lock().expect("sub mutex poisoned");
+            e.closed = true;
             break;
         }
     }
@@ -914,4 +1105,388 @@ fn cells_equal(a: &Cell, b: &Cell) -> bool {
     // legible next to the diff routine. Cell::List / Cell::Blob /
     // Cell::Decimal round-trip via the same derive.
     a == b
+}
+
+// ---------------------------------------------------------------------
+// Phase-3 write side — SQL builders for `Dataset::apply`
+// Landed 2026-08-08 per D-018 §Follows-from write-side candidate.
+// ---------------------------------------------------------------------
+
+/// Quote a SQL identifier with DuckDB's double-quote convention.
+/// Embedded double-quotes are escaped by doubling per the SQL
+/// standard.
+fn quote_ident(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+/// Fetch the ordered list of column names for a table. Reads
+/// `information_schema.columns` — DuckDB populates this catalog for
+/// every user-defined table (main + explicit schemas). An empty
+/// result means the table does not exist; the caller should treat
+/// this as `UnknownTable`.
+///
+/// Schema-qualified table names (`schema.table`) are supported: the
+/// input is split on the last `.` and matched against
+/// `table_schema` + `table_name` respectively.
+fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, DatasetError> {
+    let (schema, name) = if let Some(idx) = table.rfind('.') {
+        (Some(&table[..idx]), &table[idx + 1..])
+    } else {
+        (None, table)
+    };
+    let sql = match schema {
+        Some(_) => {
+            "SELECT column_name FROM information_schema.columns \
+             WHERE table_schema = ? AND table_name = ? \
+             ORDER BY ordinal_position"
+        }
+        None => {
+            "SELECT column_name FROM information_schema.columns \
+             WHERE table_name = ? \
+             ORDER BY ordinal_position"
+        }
+    };
+    let mut stmt = conn.prepare(sql).map_err(map_execute_error)?;
+    let mut rows = match schema {
+        Some(s) => stmt
+            .query(params_from_iter(&[s, name] as &[&str]))
+            .map_err(map_execute_error)?,
+        None => stmt
+            .query(params_from_iter(&[name] as &[&str]))
+            .map_err(map_execute_error)?,
+    };
+    let mut names = Vec::new();
+    while let Some(r) = rows.next().map_err(map_execute_error)? {
+        let n: String = r.get(0).map_err(map_execute_error)?;
+        names.push(n);
+    }
+    if names.is_empty() {
+        return Err(DatasetError::UnknownTable(table.to_owned()));
+    }
+    Ok(names)
+}
+
+/// Map a driver error against a write path — distinguishes unique /
+/// primary-key constraint violations (`DatasetError::WriteConflict`)
+/// from ordinary execution failures (`DatasetError::ExecutionError`).
+/// A missing-table diagnostic falls through to `UnknownTable` since
+/// `table_columns` should have caught it earlier; the safety net
+/// exists so a race between introspection and the mutation surfaces
+/// the right variant.
+fn map_write_error(err: duckdb::Error) -> DatasetError {
+    let s = err.to_string();
+    // DuckDB unique-constraint / primary-key violation messages carry
+    // the "Constraint Error" prefix along with a "Duplicate" /
+    // "unique" / "primary key" keyword. Match on those explicitly so
+    // a non-constraint execution error (e.g. type mismatch) doesn't
+    // slip into WriteConflict.
+    let low = s.to_lowercase();
+    if s.contains("Constraint Error")
+        && (low.contains("duplicate")
+            || low.contains("unique")
+            || low.contains("primary key")
+            || low.contains("violates"))
+    {
+        return DatasetError::WriteConflict(s);
+    }
+    if s.contains("Catalog Error") && s.contains("does not exist") {
+        return DatasetError::UnknownTable(s);
+    }
+    DatasetError::ExecutionError(s)
+}
+
+/// Execute a write-shape query (INSERT / UPDATE / DELETE) and
+/// return the driver-reported affected-row count. Uses the same
+/// parameter-binding + list-placeholder rewrite machinery as
+/// `execute_snapshot` so list / blob / decimal binds round-trip
+/// through writes identically to reads.
+fn execute_write(conn: &Connection, q: &Query) -> Result<u64, DatasetError> {
+    let (sql, params) = rewrite_list_placeholders(q)?;
+    let mut stmt = conn.prepare(&sql).map_err(map_prepare_error)?;
+    let affected = match &params {
+        QueryParams::Positional(ps) => {
+            let values: Vec<Value> = ps
+                .iter()
+                .map(parameter_to_value)
+                .collect::<Result<_, _>>()?;
+            let param_refs: Vec<&dyn ToSql> = values.iter().map(|v| v as &dyn ToSql).collect();
+            stmt.execute(params_from_iter(param_refs.iter().copied()))
+                .map_err(map_write_error)?
+        }
+        QueryParams::Named(named) => {
+            bind_named(&mut stmt, named)?;
+            stmt.raw_execute().map_err(map_write_error)?
+        }
+    };
+    Ok(affected as u64)
+}
+
+/// Lift a `Cell` (viz shape) into a `ParameterValue` (dataset bind
+/// shape) so the existing bind-parameter machinery marshals it into
+/// DuckDB. The two enums line up variant-for-variant with the same
+/// scalar / list / blob / decimal vocabulary.
+fn cell_to_parameter(c: &Cell) -> ParameterValue {
+    match c {
+        Cell::String(s) => ParameterValue::String(s.clone()),
+        Cell::Number(n) => ParameterValue::Number(*n),
+        Cell::Boolean(b) => ParameterValue::Boolean(*b),
+        Cell::Temporal(t) => ParameterValue::Temporal(*t),
+        Cell::Null => ParameterValue::Null,
+        Cell::List(items) => {
+            ParameterValue::List(items.iter().map(scalar_cell_to_scalar_parameter).collect())
+        }
+        Cell::Blob(b) => ParameterValue::Blob(b.clone()),
+        Cell::Decimal(p) => ParameterValue::Decimal(p.clone()),
+    }
+}
+
+fn scalar_cell_to_scalar_parameter(c: &ScalarCell) -> ScalarParameter {
+    match c {
+        ScalarCell::String(s) => ScalarParameter::String(s.clone()),
+        ScalarCell::Number(n) => ScalarParameter::Number(*n),
+        ScalarCell::Boolean(b) => ScalarParameter::Boolean(*b),
+        ScalarCell::Temporal(t) => ScalarParameter::Temporal(*t),
+        ScalarCell::Null => ScalarParameter::Null,
+        ScalarCell::Blob(b) => ScalarParameter::Blob(b.clone()),
+        ScalarCell::Decimal(p) => ScalarParameter::Decimal(p.clone()),
+    }
+}
+
+/// Dispatch an [`ApplyOp`] to its per-variant SQL builder. The
+/// `cols` argument is the target table's column list (fetched by
+/// [`table_columns`] before this call) so `insert` / `upsert` can
+/// validate row shape and enumerate SET clauses respectively.
+fn execute_apply_op(
+    conn: &Connection,
+    table: &str,
+    cols: &[String],
+    op: &ApplyOp,
+) -> Result<u64, DatasetError> {
+    match op {
+        ApplyOp::Insert(spec) => execute_insert(conn, table, cols, &spec.rows),
+        ApplyOp::Upsert(spec) => execute_upsert(conn, table, cols, &spec.rows, &spec.key_columns),
+        ApplyOp::Update(spec) => execute_update(conn, table, &spec.set, &spec.where_),
+        ApplyOp::Delete(spec) => execute_delete(conn, table, &spec.where_),
+    }
+}
+
+/// Build + execute `INSERT INTO {table} VALUES (?, ...), (?, ...)...`.
+/// Positional bind: one `?` per cell, one row tuple per input row.
+/// The bind ordinal maps 1:1 to the table's column ordinal — callers
+/// authoring inserts must line up their row cells with the table's
+/// column definition order (schema introspection isn't a Phase-3
+/// concern; a named-column form lands later if a use case demands).
+fn execute_insert(
+    conn: &Connection,
+    table: &str,
+    cols: &[String],
+    rows: &[Row],
+) -> Result<u64, DatasetError> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let n = cols.len();
+    for r in rows {
+        if r.cells.len() != n {
+            return Err(DatasetError::ExecutionError(format!(
+                "insert row has {} cells but table {} has {} columns",
+                r.cells.len(),
+                table,
+                n
+            )));
+        }
+    }
+    let per_row = format!("({})", vec!["?"; n].join(", "));
+    let values_clause: String = (0..rows.len())
+        .map(|_| per_row.clone())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "INSERT INTO {} VALUES {}",
+        quote_ident(table),
+        values_clause
+    );
+    let params: Vec<ParameterValue> = rows
+        .iter()
+        .flat_map(|r| r.cells.iter().map(cell_to_parameter))
+        .collect();
+    let q = Query {
+        sql,
+        parameters: QueryParams::Positional(params),
+    };
+    execute_write(conn, &q)
+}
+
+/// Build + execute a DuckDB upsert:
+/// `INSERT INTO {table} VALUES ... ON CONFLICT ({key_cols}) DO UPDATE
+///  SET col_a = EXCLUDED.col_a, ...` — enumerating non-key columns
+/// in the SET clause. When every column is a key column, the ON
+/// CONFLICT clause is `DO NOTHING` (no non-key column left to
+/// overwrite; the upsert degenerates to insert-or-ignore).
+///
+/// `key_columns` MUST match a declared UNIQUE / PRIMARY KEY index on
+/// the target table — DuckDB rejects an `ON CONFLICT` clause whose
+/// key set doesn't match a unique constraint, which surfaces as
+/// `DatasetError::ExecutionError` (not `WriteConflict` — the SQL
+/// itself is malformed, not the data).
+fn execute_upsert(
+    conn: &Connection,
+    table: &str,
+    cols: &[String],
+    rows: &[Row],
+    key_cols: &[String],
+) -> Result<u64, DatasetError> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let n = cols.len();
+    for r in rows {
+        if r.cells.len() != n {
+            return Err(DatasetError::ExecutionError(format!(
+                "upsert row has {} cells but table {} has {} columns",
+                r.cells.len(),
+                table,
+                n
+            )));
+        }
+    }
+    for kc in key_cols {
+        if !cols.iter().any(|c| c == kc) {
+            return Err(DatasetError::ExecutionError(format!(
+                "upsert key column {kc:?} not present in table {table:?}"
+            )));
+        }
+    }
+    let per_row = format!("({})", vec!["?"; n].join(", "));
+    let values_clause: String = (0..rows.len())
+        .map(|_| per_row.clone())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let key_list: Vec<String> = key_cols.iter().map(|c| quote_ident(c)).collect();
+    let non_key: Vec<&String> = cols
+        .iter()
+        .filter(|c| !key_cols.iter().any(|kc| kc == *c))
+        .collect();
+    let conflict_clause = if non_key.is_empty() {
+        format!(" ON CONFLICT ({}) DO NOTHING", key_list.join(", "))
+    } else {
+        let set_assigns: Vec<String> = non_key
+            .iter()
+            .map(|c| format!("{col} = EXCLUDED.{col}", col = quote_ident(c)))
+            .collect();
+        format!(
+            " ON CONFLICT ({}) DO UPDATE SET {}",
+            key_list.join(", "),
+            set_assigns.join(", ")
+        )
+    };
+    let sql = format!(
+        "INSERT INTO {} VALUES {}{}",
+        quote_ident(table),
+        values_clause,
+        conflict_clause
+    );
+    let params: Vec<ParameterValue> = rows
+        .iter()
+        .flat_map(|r| r.cells.iter().map(cell_to_parameter))
+        .collect();
+    let q = Query {
+        sql,
+        parameters: QueryParams::Positional(params),
+    };
+    execute_write(conn, &q)
+}
+
+/// Build + execute `UPDATE {table} SET col_a = ?, ... [WHERE ...]`.
+/// The `where_.parameters` shape decides the bind mode: positional
+/// prepends the SET values ahead of the WHERE ordinals; named uses
+/// synthetic `$__set_<i>` placeholders for the SET values and merges
+/// them with the caller's named list.
+///
+/// An empty `where_.sql` updates every row in the target table
+/// (matching the WIT `update-spec` docstring — a caller who wants a
+/// guard passes an explicit predicate).
+fn execute_update(
+    conn: &Connection,
+    table: &str,
+    set: &[ColumnValue],
+    where_: &Query,
+) -> Result<u64, DatasetError> {
+    if set.is_empty() {
+        return Err(DatasetError::ExecutionError(
+            "update with empty SET is not allowed".to_owned(),
+        ));
+    }
+    let where_sql = where_.sql.trim();
+    let where_part = if where_sql.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {where_sql}")
+    };
+    match &where_.parameters {
+        QueryParams::Positional(where_params) => {
+            let set_clauses: Vec<String> = set
+                .iter()
+                .map(|cv| format!("{} = ?", quote_ident(&cv.name)))
+                .collect();
+            let sql = format!(
+                "UPDATE {} SET {}{}",
+                quote_ident(table),
+                set_clauses.join(", "),
+                where_part
+            );
+            let mut params: Vec<ParameterValue> = set.iter().map(|cv| cv.value.clone()).collect();
+            params.extend(where_params.iter().cloned());
+            let q = Query {
+                sql,
+                parameters: QueryParams::Positional(params),
+            };
+            execute_write(conn, &q)
+        }
+        QueryParams::Named(where_named) => {
+            let mut named: Vec<NamedParameter> = Vec::with_capacity(set.len() + where_named.len());
+            let set_clauses: Vec<String> = set
+                .iter()
+                .enumerate()
+                .map(|(i, cv)| {
+                    let synth = format!("__set_{i}");
+                    let out = format!("{} = ${}", quote_ident(&cv.name), synth);
+                    named.push(NamedParameter::new(synth, cv.value.clone()));
+                    out
+                })
+                .collect();
+            named.extend(where_named.iter().cloned());
+            let sql = format!(
+                "UPDATE {} SET {}{}",
+                quote_ident(table),
+                set_clauses.join(", "),
+                where_part
+            );
+            let q = Query {
+                sql,
+                parameters: QueryParams::Named(named),
+            };
+            execute_write(conn, &q)
+        }
+    }
+}
+
+/// Build + execute `DELETE FROM {table} [WHERE ...]`. An empty
+/// `where_.sql` deletes every row in the target table. Zero-match
+/// deletes are NOT an error — the caller sees
+/// `ApplyResult::affected_rows = 0` and an empty
+/// `ApplyResult::delta`.
+fn execute_delete(conn: &Connection, table: &str, where_: &Query) -> Result<u64, DatasetError> {
+    let where_sql = where_.sql.trim();
+    let where_part = if where_sql.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {where_sql}")
+    };
+    let sql = format!("DELETE FROM {}{}", quote_ident(table), where_part);
+    let q = Query {
+        sql,
+        parameters: where_.parameters.clone(),
+    };
+    execute_write(conn, &q)
 }

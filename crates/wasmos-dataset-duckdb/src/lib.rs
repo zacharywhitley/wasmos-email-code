@@ -69,6 +69,29 @@
 //!   Blob / Decimal`) and receive (lifts `ValueRef::List / Blob /
 //!   Decimal` into the viz-shaped `Cell`).
 //!
+//! # Phase-3 write-side landing (2026-08-08)
+//!
+//! - **`Dataset::apply(spec)`** — the write side per D-018 §Follows-from
+//!   Phase-3 write-side candidate. One verb, four ops: `Insert`,
+//!   `Upsert { key_columns }`, `Update { set, where_ }`,
+//!   `Delete { where_ }`. Return shape [`ApplyResult`] carries the
+//!   affected-row count + the DBSP-shaped delta a subscriber against
+//!   the target table would observe from the mutation — the DuckDB
+//!   reference computes it by snapshotting each subscription's query
+//!   before + after the mutation and diffing, then fans the delta
+//!   through the existing subscribe channel. Subscribers see one code
+//!   path: mutations are indistinguishable from poll-observed changes.
+//! - **New error arms.** [`DatasetError`] gains `WriteConflict`
+//!   (unique-constraint refusal), `WriteForbidden` (for a wrapping
+//!   policy provider to propagate D-016/D-017 denials verbatim; the
+//!   reference does not itself emit), and `UnknownTable` (only from
+//!   `apply` — reads land in `ParseError`/`ExecutionError`).
+//! - **No transactions.** One `apply` call is one atomic mutation;
+//!   multi-call batching lands later if a use case demands it.
+//! - **No authorization at this layer.** D-016 / D-017 policy DSL owns
+//!   write authorization at the route boundary above. The dataset
+//!   trusts its caller.
+//!
 //! [D-018 §"Follows-from"]: ../../../docs/decisions.md#d-018
 
 #![deny(rust_2018_idioms)]
@@ -80,6 +103,8 @@ pub mod types;
 pub use dataset::{Dataset, Subscription};
 pub use duckdb::{DuckDbDataset, DuckDbSubscription, DEFAULT_POLL_INTERVAL};
 pub use types::{
-    Cell, Column, ColumnType, DatasetError, DatasetPayload, DecimalPayload, Delta, NamedParameter,
-    ParameterValue, Query, QueryParams, Row, ScalarCell, ScalarParameter, SubscriptionUpdate,
+    ApplyOp, ApplyResult, ApplySpec, Cell, Column, ColumnType, ColumnValue, DatasetError,
+    DatasetPayload, DecimalPayload, DeleteSpec, Delta, InsertSpec, NamedParameter, ParameterValue,
+    Query, QueryParams, Row, ScalarCell, ScalarParameter, SubscriptionUpdate, UpdateSpec,
+    UpsertSpec,
 };

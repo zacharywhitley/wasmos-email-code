@@ -30,8 +30,8 @@ use std::time::Duration;
 use tokio::time::timeout;
 
 use wasmos_dataset_duckdb::{
-    Cell, ColumnType, Dataset, DatasetError, DecimalPayload, DuckDbDataset, ParameterValue, Query,
-    Row, ScalarCell, ScalarParameter, SubscriptionUpdate,
+    ApplySpec, Cell, ColumnType, ColumnValue, Dataset, DatasetError, DecimalPayload, DuckDbDataset,
+    ParameterValue, Query, Row, ScalarCell, ScalarParameter, SubscriptionUpdate,
 };
 
 fn seed(db: &DuckDbDataset) {
@@ -615,4 +615,653 @@ fn query_builder_forbids_mixing_positional_and_named() {
     let base = Query::new("SELECT $x").with_named("x", ParameterValue::Number(1.0));
     let result = std::panic::catch_unwind(|| base.with_param(ParameterValue::Number(2.0)));
     assert!(result.is_err(), "mixing named then positional must panic");
+}
+
+// ---------------------------------------------------------------------
+// Phase-3 write side — `apply` + delta fan-out
+// Landed 2026-08-08 per D-018 §Follows-from write-side candidate.
+// ---------------------------------------------------------------------
+
+/// Seed a table with a primary-key so upsert conflict tests have a
+/// well-defined key. Columns are `id INTEGER PRIMARY KEY, label TEXT,
+/// score DOUBLE`.
+fn seed_keyed(db: &DuckDbDataset) {
+    db.execute_batch(
+        r"
+        CREATE TABLE items (
+            id    INTEGER PRIMARY KEY,
+            label TEXT NOT NULL,
+            score DOUBLE NOT NULL
+        );
+        INSERT INTO items VALUES (1, 'alpha', 10), (2, 'bravo', 20);
+        ",
+    )
+    .expect("seed items");
+}
+
+fn cell_i(n: i64) -> Cell {
+    Cell::Number(n as f64)
+}
+fn cell_s(s: &str) -> Cell {
+    Cell::String(s.to_owned())
+}
+fn cell_f(n: f64) -> Cell {
+    Cell::Number(n)
+}
+fn row(cells: Vec<Cell>) -> Row {
+    Row { cells }
+}
+
+#[tokio::test]
+async fn apply_insert_appends_rows_and_returns_delta() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed(&db);
+
+    let result = db
+        .apply(ApplySpec::insert(
+            "sales",
+            vec![row(vec![cell_s("delta"), cell_f(41.0)])],
+        ))
+        .await
+        .expect("insert ok");
+
+    assert_eq!(result.affected_rows, 1);
+    // The returned delta is the DBSP-shaped delta a subscriber
+    // against `sales` would observe — one positive row, no negatives.
+    assert_eq!(result.delta.positive.len(), 1);
+    assert!(result.delta.negative.is_empty());
+    assert!(matches!(&result.delta.positive[0].cells[0], Cell::String(s) if s == "delta"));
+
+    // The row is really persisted — re-query to confirm.
+    let payload = db
+        .query(Query::new(
+            "SELECT category FROM sales WHERE category = 'delta'",
+        ))
+        .await
+        .expect("query ok");
+    assert_eq!(payload.rows.len(), 1);
+}
+
+#[tokio::test]
+async fn apply_insert_conflict_maps_to_write_conflict() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed_keyed(&db);
+
+    let err = db
+        .apply(ApplySpec::insert(
+            "items",
+            // id = 1 already exists — PK conflict.
+            vec![row(vec![cell_i(1), cell_s("dup"), cell_f(99.0)])],
+        ))
+        .await
+        .expect_err("PK conflict");
+    match err {
+        DatasetError::WriteConflict(_) => {}
+        other => panic!("expected WriteConflict, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn apply_insert_multiple_rows_atomic_rollback_on_conflict() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed_keyed(&db);
+
+    // Second row conflicts with id = 1. DuckDB rolls the whole
+    // multi-VALUES statement back — neither row lands.
+    let err = db
+        .apply(ApplySpec::insert(
+            "items",
+            vec![
+                row(vec![cell_i(99), cell_s("new"), cell_f(50.0)]),
+                row(vec![cell_i(1), cell_s("dup"), cell_f(50.0)]),
+            ],
+        ))
+        .await
+        .expect_err("PK conflict on second row");
+    assert!(matches!(err, DatasetError::WriteConflict(_)));
+
+    // Verify id=99 is NOT in the table (whole statement rolled back).
+    let payload = db
+        .query(Query::new("SELECT id FROM items WHERE id = 99"))
+        .await
+        .expect("query ok");
+    assert!(payload.rows.is_empty(), "atomic insert should roll back");
+}
+
+#[tokio::test]
+async fn apply_upsert_inserts_fresh_row_and_returns_positive_delta() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed_keyed(&db);
+
+    let result = db
+        .apply(ApplySpec::upsert(
+            "items",
+            vec![row(vec![cell_i(3), cell_s("charlie"), cell_f(30.0)])],
+            vec!["id".to_owned()],
+        ))
+        .await
+        .expect("upsert ok");
+    assert_eq!(result.affected_rows, 1);
+    assert_eq!(result.delta.positive.len(), 1);
+    assert!(result.delta.negative.is_empty());
+}
+
+#[tokio::test]
+async fn apply_upsert_overwrites_existing_row_and_returns_paired_delta() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed_keyed(&db);
+
+    // id=1 already exists as ('alpha', 10). Upsert overrides its
+    // label + score.
+    let result = db
+        .apply(ApplySpec::upsert(
+            "items",
+            vec![row(vec![cell_i(1), cell_s("alpha-2"), cell_f(11.5)])],
+            vec!["id".to_owned()],
+        ))
+        .await
+        .expect("upsert ok");
+    // The DBSP delta drops the old row and adds the new.
+    assert_eq!(result.delta.positive.len(), 1);
+    assert_eq!(result.delta.negative.len(), 1);
+    assert!(matches!(&result.delta.positive[0].cells[1], Cell::String(s) if s == "alpha-2"));
+    assert!(matches!(&result.delta.negative[0].cells[1], Cell::String(s) if s == "alpha"));
+}
+
+#[tokio::test]
+async fn apply_upsert_is_idempotent() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed_keyed(&db);
+
+    let spec = ApplySpec::upsert(
+        "items",
+        vec![row(vec![cell_i(5), cell_s("echo"), cell_f(50.0)])],
+        vec!["id".to_owned()],
+    );
+    // First upsert — fresh insert.
+    db.apply(spec.clone()).await.expect("first ok");
+    // Second upsert — matches key, overwrites with identical values.
+    let second = db.apply(spec).await.expect("second ok");
+    // Second call is a no-op from the table's POV — no observable
+    // row change, so the delta is empty.
+    assert!(second.delta.is_empty());
+
+    // Table state: exactly one row with id=5.
+    let payload = db
+        .query(Query::new("SELECT id FROM items WHERE id = 5"))
+        .await
+        .expect("query ok");
+    assert_eq!(payload.rows.len(), 1);
+}
+
+#[tokio::test]
+async fn apply_update_sets_and_returns_paired_delta() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed(&db);
+
+    // Set every row with value > 20 to value = 100.
+    let result = db
+        .apply(ApplySpec::update(
+            "sales",
+            vec![ColumnValue::new("value", ParameterValue::Number(100.0))],
+            Query::new("value > ?").with_param(ParameterValue::Number(20.0)),
+        ))
+        .await
+        .expect("update ok");
+    // 'bravo' (28) matches; 'alpha' (12) and 'charlie' (19) don't.
+    assert_eq!(result.affected_rows, 1);
+    // Delta: the old bravo row drops, the new bravo row lands.
+    assert_eq!(result.delta.positive.len(), 1);
+    assert_eq!(result.delta.negative.len(), 1);
+    assert!(matches!(&result.delta.positive[0].cells[0], Cell::String(s) if s == "bravo"));
+    assert!(
+        matches!(&result.delta.positive[0].cells[1], Cell::Number(n) if (n - 100.0).abs() < f64::EPSILON)
+    );
+}
+
+#[tokio::test]
+async fn apply_update_with_named_where_binds() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed(&db);
+
+    let result = db
+        .apply(ApplySpec::update(
+            "sales",
+            vec![ColumnValue::new("value", ParameterValue::Number(0.0))],
+            Query::new("category = $target")
+                .with_named("target", ParameterValue::String("alpha".into())),
+        ))
+        .await
+        .expect("update ok");
+    assert_eq!(result.affected_rows, 1);
+    assert_eq!(result.delta.positive.len(), 1);
+    assert!(matches!(&result.delta.positive[0].cells[0], Cell::String(s) if s == "alpha"));
+    assert!(matches!(&result.delta.positive[0].cells[1], Cell::Number(n) if *n == 0.0));
+}
+
+#[tokio::test]
+async fn apply_update_with_empty_where_touches_every_row() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed(&db);
+
+    let result = db
+        .apply(ApplySpec::update(
+            "sales",
+            vec![ColumnValue::new("value", ParameterValue::Number(7.0))],
+            Query::new(""),
+        ))
+        .await
+        .expect("update ok");
+    // All three original rows touched.
+    assert_eq!(result.affected_rows, 3);
+    assert_eq!(result.delta.positive.len(), 3);
+    assert_eq!(result.delta.negative.len(), 3);
+}
+
+#[tokio::test]
+async fn apply_delete_removes_matching_row_and_returns_negative_delta() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed(&db);
+
+    let result = db
+        .apply(ApplySpec::delete(
+            "sales",
+            Query::new("category = ?").with_param(ParameterValue::String("bravo".into())),
+        ))
+        .await
+        .expect("delete ok");
+    assert_eq!(result.affected_rows, 1);
+    assert!(result.delta.positive.is_empty());
+    assert_eq!(result.delta.negative.len(), 1);
+    assert!(matches!(&result.delta.negative[0].cells[0], Cell::String(s) if s == "bravo"));
+}
+
+#[tokio::test]
+async fn apply_delete_no_match_is_not_an_error() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed(&db);
+
+    let result = db
+        .apply(ApplySpec::delete(
+            "sales",
+            Query::new("category = ?").with_param(ParameterValue::String("nonexistent".into())),
+        ))
+        .await
+        .expect("delete no-match ok");
+    // Zero-match delete: affected = 0, delta is empty.
+    assert_eq!(result.affected_rows, 0);
+    assert!(result.delta.is_empty());
+}
+
+#[tokio::test]
+async fn apply_delete_with_empty_where_drops_every_row() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed(&db);
+
+    let result = db
+        .apply(ApplySpec::delete("sales", Query::new("")))
+        .await
+        .expect("delete ok");
+    assert_eq!(result.affected_rows, 3);
+    assert!(result.delta.positive.is_empty());
+    assert_eq!(result.delta.negative.len(), 3);
+}
+
+#[tokio::test]
+async fn apply_unknown_table_maps_to_unknown_table_error() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    let err = db
+        .apply(ApplySpec::insert(
+            "nonexistent_table",
+            vec![row(vec![cell_i(1)])],
+        ))
+        .await
+        .expect_err("unknown table");
+    match err {
+        DatasetError::UnknownTable(msg) => {
+            assert!(msg.contains("nonexistent_table"));
+        }
+        other => panic!("expected UnknownTable, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn apply_insert_shape_mismatch_maps_to_execution_error() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed(&db); // sales has 2 columns
+    let err = db
+        .apply(ApplySpec::insert(
+            "sales",
+            vec![row(vec![cell_s("only-one-cell")])],
+        ))
+        .await
+        .expect_err("shape mismatch");
+    assert!(matches!(err, DatasetError::ExecutionError(_)));
+}
+
+#[tokio::test]
+async fn apply_insert_fans_delta_to_matching_subscription() {
+    let db = DuckDbDataset::in_memory()
+        .expect("open")
+        // Use a longer poll cadence so the fan-out delta from apply
+        // reaches the subscriber BEFORE the poll_loop ticks and might
+        // observe the same change independently — the write-side
+        // guard should still prevent duplication either way, but this
+        // makes the test signal clean.
+        .with_poll_interval(Duration::from_millis(500));
+    seed(&db);
+
+    let mut sub = db
+        .subscribe(Query::new(
+            "SELECT category, value FROM sales ORDER BY category",
+        ))
+        .await
+        .expect("subscribe ok");
+    // Drain the initial.
+    let _ = timeout(Duration::from_millis(500), sub.next())
+        .await
+        .unwrap();
+
+    // Apply an insert.
+    db.apply(ApplySpec::insert(
+        "sales",
+        vec![row(vec![cell_s("delta"), cell_f(41.0)])],
+    ))
+    .await
+    .expect("insert ok");
+
+    // Subscriber sees the delta as an ordinary Delta update —
+    // indistinguishable from a poll-observed change.
+    let upd = timeout(Duration::from_millis(500), sub.next())
+        .await
+        .expect("delta did not arrive")
+        .expect("channel not drained");
+    match upd {
+        SubscriptionUpdate::Delta(d) => {
+            assert_eq!(d.positive.len(), 1);
+            assert!(d.negative.is_empty());
+            assert!(matches!(&d.positive[0].cells[0], Cell::String(s) if s == "delta"));
+        }
+        other => panic!("expected Delta, got {other:?}"),
+    }
+    sub.close();
+}
+
+#[tokio::test]
+async fn apply_update_fans_paired_delta_to_subscription() {
+    let db = DuckDbDataset::in_memory()
+        .expect("open")
+        .with_poll_interval(Duration::from_millis(500));
+    seed(&db);
+
+    let mut sub = db
+        .subscribe(Query::new(
+            "SELECT category, value FROM sales ORDER BY category",
+        ))
+        .await
+        .expect("subscribe ok");
+    let _ = timeout(Duration::from_millis(500), sub.next())
+        .await
+        .unwrap();
+
+    db.apply(ApplySpec::update(
+        "sales",
+        vec![ColumnValue::new("value", ParameterValue::Number(999.0))],
+        Query::new("category = ?").with_param(ParameterValue::String("alpha".into())),
+    ))
+    .await
+    .expect("update ok");
+
+    let upd = timeout(Duration::from_millis(500), sub.next())
+        .await
+        .expect("delta did not arrive")
+        .expect("channel not drained");
+    match upd {
+        SubscriptionUpdate::Delta(d) => {
+            // Paired: old ('alpha', 12) → new ('alpha', 999).
+            assert_eq!(d.positive.len(), 1);
+            assert_eq!(d.negative.len(), 1);
+            assert!(
+                matches!(&d.positive[0].cells[1], Cell::Number(n) if (n - 999.0).abs() < f64::EPSILON)
+            );
+            assert!(
+                matches!(&d.negative[0].cells[1], Cell::Number(n) if (n - 12.0).abs() < f64::EPSILON)
+            );
+        }
+        other => panic!("expected Delta, got {other:?}"),
+    }
+    sub.close();
+}
+
+#[tokio::test]
+async fn apply_fans_delta_to_multiple_subscriptions() {
+    let db = DuckDbDataset::in_memory()
+        .expect("open")
+        .with_poll_interval(Duration::from_millis(500));
+    seed(&db);
+
+    let mut sub_a = db
+        .subscribe(Query::new("SELECT category, value FROM sales"))
+        .await
+        .expect("sub A ok");
+    let mut sub_b = db
+        .subscribe(Query::new("SELECT category, value FROM sales"))
+        .await
+        .expect("sub B ok");
+    let _ = timeout(Duration::from_millis(500), sub_a.next())
+        .await
+        .unwrap();
+    let _ = timeout(Duration::from_millis(500), sub_b.next())
+        .await
+        .unwrap();
+
+    db.apply(ApplySpec::insert(
+        "sales",
+        vec![row(vec![cell_s("delta"), cell_f(50.0)])],
+    ))
+    .await
+    .expect("insert ok");
+
+    for (name, sub) in [("A", &mut sub_a), ("B", &mut sub_b)] {
+        let upd = timeout(Duration::from_millis(500), sub.next())
+            .await
+            .unwrap_or_else(|_| panic!("sub {name} did not receive delta"))
+            .unwrap_or_else(|| panic!("sub {name} channel drained"));
+        assert!(matches!(upd, SubscriptionUpdate::Delta(_)));
+    }
+    sub_a.close();
+    sub_b.close();
+}
+
+#[tokio::test]
+async fn apply_delete_no_match_does_not_fan_delta() {
+    let db = DuckDbDataset::in_memory()
+        .expect("open")
+        .with_poll_interval(Duration::from_millis(500));
+    seed(&db);
+
+    let mut sub = db
+        .subscribe(Query::new("SELECT category FROM sales"))
+        .await
+        .expect("subscribe ok");
+    let _ = timeout(Duration::from_millis(500), sub.next())
+        .await
+        .unwrap();
+
+    // Delete matches nothing.
+    db.apply(ApplySpec::delete(
+        "sales",
+        Query::new("category = ?").with_param(ParameterValue::String("nope".into())),
+    ))
+    .await
+    .expect("no-match delete ok");
+
+    // Subscriber sees no delta within the short window — nothing to fan.
+    let after = timeout(Duration::from_millis(200), sub.next()).await;
+    assert!(after.is_err(), "no delta expected; got {after:?}");
+    sub.close();
+}
+
+#[tokio::test]
+async fn apply_delta_shape_matches_subscription_filter() {
+    // A subscription that filters WHERE value > 15 sees only rows
+    // matching that predicate. When apply inserts a row that DOES
+    // match, the subscriber sees exactly that row; when apply inserts
+    // one that DOESN'T match, the subscriber sees no delta.
+    let db = DuckDbDataset::in_memory()
+        .expect("open")
+        .with_poll_interval(Duration::from_millis(500));
+    seed(&db);
+
+    let mut sub = db
+        .subscribe(Query::new(
+            "SELECT category, value FROM sales WHERE value > 15",
+        ))
+        .await
+        .expect("subscribe ok");
+    let _ = timeout(Duration::from_millis(500), sub.next())
+        .await
+        .unwrap();
+
+    // Insert a row that DOES match the WHERE — sub sees it.
+    db.apply(ApplySpec::insert(
+        "sales",
+        vec![row(vec![cell_s("delta"), cell_f(41.0)])],
+    ))
+    .await
+    .expect("insert ok");
+    let upd = timeout(Duration::from_millis(500), sub.next())
+        .await
+        .expect("delta did not arrive")
+        .expect("channel not drained");
+    assert!(matches!(upd, SubscriptionUpdate::Delta(d) if d.positive.len() == 1));
+
+    // Insert a row that does NOT match the WHERE — sub sees nothing.
+    db.apply(ApplySpec::insert(
+        "sales",
+        vec![row(vec![cell_s("epsilon"), cell_f(5.0)])],
+    ))
+    .await
+    .expect("insert ok");
+    let after = timeout(Duration::from_millis(200), sub.next()).await;
+    assert!(after.is_err(), "filtered subscriber should see no delta");
+    sub.close();
+}
+
+#[tokio::test]
+async fn apply_upsert_row_shape_mismatch_maps_to_execution_error() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed_keyed(&db); // 3 cols
+    let err = db
+        .apply(ApplySpec::upsert(
+            "items",
+            vec![row(vec![cell_i(1), cell_s("only-two-cells")])], // 2 cells
+            vec!["id".to_owned()],
+        ))
+        .await
+        .expect_err("shape mismatch");
+    assert!(matches!(err, DatasetError::ExecutionError(_)));
+}
+
+#[tokio::test]
+async fn apply_upsert_rejects_key_column_not_in_table() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed_keyed(&db);
+    let err = db
+        .apply(ApplySpec::upsert(
+            "items",
+            vec![row(vec![cell_i(9), cell_s("nope"), cell_f(9.0)])],
+            vec!["ghost_column".to_owned()],
+        ))
+        .await
+        .expect_err("bogus key col");
+    // The helper rejects with ExecutionError before DuckDB even sees it.
+    assert!(matches!(err, DatasetError::ExecutionError(_)));
+}
+
+#[tokio::test]
+async fn apply_update_with_empty_set_is_execution_error() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    seed(&db);
+    let err = db
+        .apply(ApplySpec::update("sales", Vec::new(), Query::new("")))
+        .await
+        .expect_err("empty SET");
+    assert!(matches!(err, DatasetError::ExecutionError(_)));
+}
+
+#[tokio::test]
+async fn apply_round_trips_rich_cell_types_through_insert() {
+    let db = DuckDbDataset::in_memory().expect("open");
+    db.execute_batch(
+        "CREATE TABLE mixed (
+             id INTEGER PRIMARY KEY,
+             payload BLOB,
+             amount DECIMAL(9,2),
+             tags INTEGER[]
+         );",
+    )
+    .expect("seed mixed");
+
+    let result = db
+        .apply(ApplySpec::insert(
+            "mixed",
+            vec![row(vec![
+                cell_i(1),
+                Cell::Blob(vec![0xAA, 0xBB, 0xCC]),
+                Cell::Decimal(DecimalPayload::new(9, 2, "42.50")),
+                Cell::List(vec![
+                    ScalarCell::Number(1.0),
+                    ScalarCell::Number(2.0),
+                    ScalarCell::Number(3.0),
+                ]),
+            ])],
+        ))
+        .await
+        .expect("insert ok");
+    assert_eq!(result.affected_rows, 1);
+
+    let payload = db
+        .query(Query::new(
+            "SELECT id, payload, amount, tags FROM mixed WHERE id = 1",
+        ))
+        .await
+        .expect("read back");
+    assert_eq!(payload.rows.len(), 1);
+    let cells = &payload.rows[0].cells;
+    assert!(matches!(&cells[1], Cell::Blob(b) if b == &[0xAA, 0xBB, 0xCC]));
+    assert!(matches!(&cells[2], Cell::Decimal(d) if d.value == "42.50" && d.scale == 2));
+    match &cells[3] {
+        Cell::List(items) => assert_eq!(items.len(), 3),
+        other => panic!("expected List, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn apply_closed_subscription_does_not_receive_delta() {
+    // A closed sub should be pruned; a subsequent apply must not
+    // attempt to send onto its (dropped) channel.
+    let db = DuckDbDataset::in_memory()
+        .expect("open")
+        .with_poll_interval(Duration::from_millis(500));
+    seed(&db);
+
+    let mut sub = db
+        .subscribe(Query::new("SELECT category FROM sales"))
+        .await
+        .expect("subscribe ok");
+    let _ = timeout(Duration::from_millis(500), sub.next())
+        .await
+        .unwrap();
+    sub.close();
+    drop(sub);
+
+    // Apply should complete cleanly with no panic even though the
+    // sub is gone.
+    db.apply(ApplySpec::insert(
+        "sales",
+        vec![row(vec![cell_s("delta"), cell_f(50.0)])],
+    ))
+    .await
+    .expect("insert ok");
 }

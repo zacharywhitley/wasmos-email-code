@@ -296,13 +296,20 @@ impl Query {
     }
 }
 
-/// Why a `query` or `subscribe` call failed. Matches
+/// Why a `query`, `subscribe`, or `apply` call failed. Matches
 /// `wasmos:dataset/dataset#dataset-error`.
 ///
 /// `derive(thiserror::Error)` so the enum plugs into standard
 /// Rust error chains; `From<duckdb::Error>` lives in the
 /// [`crate::duckdb`] module so this file stays dependency-free
 /// on the DuckDB crate.
+///
+/// # Phase-3 write-side extensions (2026-08-08)
+///
+/// `WriteConflict` / `WriteForbidden` / `UnknownTable` are only
+/// surfaced by the write path (`apply`). Reads pass the table
+/// name through the SQL and land in `ParseError` / `ExecutionError`
+/// instead.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum DatasetError {
     #[error("parse error: {0}")]
@@ -311,6 +318,22 @@ pub enum DatasetError {
     ExecutionError(String),
     #[error("unsupported: {0}")]
     Unsupported(String),
+    /// An `apply` mutation was refused by a unique / primary-key
+    /// constraint. The string carries the driver's diagnostic.
+    #[error("write conflict: {0}")]
+    WriteConflict(String),
+    /// An `apply` mutation was denied by a policy layer wrapping
+    /// this provider (D-016 / D-017). The DuckDB reference does
+    /// NOT itself emit this; a policy-aware wrapping provider
+    /// propagates its denial through the ABI without collapsing
+    /// into `ExecutionError`.
+    #[error("write forbidden: {0}")]
+    WriteForbidden(String),
+    /// The `apply-spec.table` names a table the provider does not
+    /// know. Only surfaced by `apply` — reads pass the table name
+    /// through the SQL.
+    #[error("unknown table: {0}")]
+    UnknownTable(String),
 }
 
 /// One update yielded from a `Subscription`. Matches
@@ -322,4 +345,139 @@ pub enum SubscriptionUpdate {
     Initial(DatasetPayload),
     /// An incremental delta on top of the last-seen dataset.
     Delta(Delta),
+}
+
+// ---------------------------------------------------------------------
+// Phase-3 write side — mirror of `wasmos:dataset#apply-*` records
+// Landed 2026-08-08 per D-018 §Follows-from write-side candidate. Every
+// shape here maps 1:1 onto its WIT sibling; the DuckDB reference builds
+// parameterized SQL from these shapes and fans the resulting delta
+// through the subscribe channel.
+// ---------------------------------------------------------------------
+
+/// One `SET <col> = <value>` pair for an `ApplyOp::Update`. Matches
+/// `wasmos:dataset/dataset#column-value`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColumnValue {
+    pub name: String,
+    pub value: ParameterValue,
+}
+
+impl ColumnValue {
+    #[must_use]
+    pub fn new(name: impl Into<String>, value: ParameterValue) -> Self {
+        Self {
+            name: name.into(),
+            value,
+        }
+    }
+}
+
+/// Body of an `insert` mutation — the rows to append. Matches
+/// `wasmos:dataset/dataset#insert-spec`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InsertSpec {
+    pub rows: Vec<Row>,
+}
+
+/// Body of an `upsert` mutation. Matches
+/// `wasmos:dataset/dataset#upsert-spec`.
+///
+/// `key_columns` MUST match a declared UNIQUE / PRIMARY KEY index on
+/// the target table. Idempotent: two identical upserts converge on the
+/// same table state (one row per key).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpsertSpec {
+    pub rows: Vec<Row>,
+    pub key_columns: Vec<String>,
+}
+
+/// Body of an `update` mutation. Matches
+/// `wasmos:dataset/dataset#update-spec`. The `r#where` field reuses
+/// [`Query`] so the WHERE clause carries the same bind-parameter
+/// vocabulary as reads (positional / named; list / blob / decimal).
+/// Empty `where_.sql` updates every row in the target table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdateSpec {
+    pub set: Vec<ColumnValue>,
+    pub where_: Query,
+}
+
+/// Body of a `delete` mutation. Matches
+/// `wasmos:dataset/dataset#delete-spec`. Empty `where_.sql` deletes
+/// every row in the target table. A zero-match delete is NOT an
+/// error — `ApplyResult::affected_rows` is `0` and `delta` is empty.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeleteSpec {
+    pub where_: Query,
+}
+
+/// Which mutation an [`ApplySpec`] performs. Matches
+/// `wasmos:dataset/dataset#apply-op`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ApplyOp {
+    Insert(InsertSpec),
+    Upsert(UpsertSpec),
+    Update(UpdateSpec),
+    Delete(DeleteSpec),
+}
+
+/// A mutation descriptor. Matches `wasmos:dataset/dataset#apply-spec`.
+///
+/// `table` is the target's unquoted name; `op` carries the mutation
+/// body. Writes always target one table — multi-table mutations
+/// decompose into multiple `apply` calls (the Phase-3 landing does
+/// not include transactions).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplySpec {
+    pub table: String,
+    pub op: ApplyOp,
+}
+
+impl ApplySpec {
+    #[must_use]
+    pub fn insert(table: impl Into<String>, rows: Vec<Row>) -> Self {
+        Self {
+            table: table.into(),
+            op: ApplyOp::Insert(InsertSpec { rows }),
+        }
+    }
+
+    #[must_use]
+    pub fn upsert(table: impl Into<String>, rows: Vec<Row>, key_columns: Vec<String>) -> Self {
+        Self {
+            table: table.into(),
+            op: ApplyOp::Upsert(UpsertSpec { rows, key_columns }),
+        }
+    }
+
+    #[must_use]
+    pub fn update(table: impl Into<String>, set: Vec<ColumnValue>, where_: Query) -> Self {
+        Self {
+            table: table.into(),
+            op: ApplyOp::Update(UpdateSpec { set, where_ }),
+        }
+    }
+
+    #[must_use]
+    pub fn delete(table: impl Into<String>, where_: Query) -> Self {
+        Self {
+            table: table.into(),
+            op: ApplyOp::Delete(DeleteSpec { where_ }),
+        }
+    }
+}
+
+/// The result of a successful `apply`. Matches
+/// `wasmos:dataset/dataset#apply-result`.
+///
+/// `affected_rows` is the count the driver reports (inserts touched,
+/// updates touched, deletes matched). `delta` is the DBSP-shaped delta
+/// a subscriber against the target table would observe from this
+/// mutation — the same wire shape [`SubscriptionUpdate::Delta`]
+/// carries.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplyResult {
+    pub affected_rows: u64,
+    pub delta: Delta,
 }
