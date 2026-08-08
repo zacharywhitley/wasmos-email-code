@@ -1,0 +1,31 @@
+# Quarterly revenue by product line — D-018 Phase-3 IR example.
+#
+# The IR is INTENT: source, marks, interactions, style. The renderer
+# picks the concrete implementation (D3 for <vela-chart>, canvas /
+# WebGL / terminal for peer backends). No hex codes here — colours
+# flow through the chart-palette roles per docs/viz-ir/roles.md.
+
+visualization "quarterly-revenue" {
+    source revenue {
+        query: "SELECT quarter, line, amount FROM revenue"
+        columns: [quarter: string, line: string, amount: number]
+    }
+
+    marks {
+        bar {
+            x: quarter
+            y: amount
+            fill: chart-categorical(line)
+        }
+    }
+
+    interactions {
+        hover: highlight-mark
+        click: emit-selection
+    }
+
+    style {
+        padding: 24
+        axes { chart-axis-line, chart-grid }
+    }
+}
