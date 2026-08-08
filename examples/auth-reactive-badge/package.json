@@ -1,0 +1,22 @@
+{
+  "name": "@vela-examples/auth-reactive-badge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Progressive-reactivity + auth-bridge showcase for @vela/auth-reactive per PLAN.md §14.4.A Phase-3. A static HTML page renders the current principal's id + primary role into a badge via `derive` over `principalCell` + `roleCell`. Login / logout buttons flip a fake in-page auth runtime (no real IdP); the badge and derived affordances update reactively without a component tree.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "start": "vite --host --port 5311 --strictPort",
+    "dev": "vite --host --port 5311 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 5311 --strictPort",
+    "typecheck": "echo 'auth-reactive-badge example has no typescript sources'"
+  },
+  "dependencies": {
+    "@vela/auth-reactive": "workspace:*",
+    "@vela/reactive": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}
