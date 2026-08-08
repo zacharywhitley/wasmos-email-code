@@ -39,10 +39,17 @@
 //! - `CapabilityChecker` / `AllowAll` / `CapabilityGrant` — mount-time
 //!   authority gate.
 //! - `RevocationChannel` / `RevocationSignal` / `RevocationReason` /
-//!   `SessionId` — the D-013 §Follows-from revocation channel. Session
-//!   actors subscribe to one shared channel per runtime and race the
-//!   subscriber in the same `select!` as `fault_notify` and inbound
-//!   commands.
+//!   `SessionId` / `NodeId` — the D-013 §Follows-from revocation
+//!   channel. Session actors subscribe to one shared channel per
+//!   runtime and race the subscriber in the same `select!` as
+//!   `fault_notify` and inbound commands. Signals carry an
+//!   `origin: Option<NodeId>` so a cross-node overlay can distinguish
+//!   locally-minted signals from peer-relayed ones.
+//! - `transport::RevocationTransport` — the transport-agnostic seam a
+//!   future WasmOS-side broadcast overlay implements to relay
+//!   revocations across nodes; `transport::InProcessRevocationTransport`
+//!   is the in-process reference impl (tests + template). See
+//!   D-013 §Follows-from "Revocation channel".
 //! - Error types shared across both crates: `BuildError`,
 //!   `ResolveError`, `DenialReason`, `RuntimeError`, `ShutdownError`.
 //!
@@ -93,6 +100,7 @@ mod error;
 mod host_state;
 mod resolver;
 mod revocation;
+pub mod transport;
 
 pub use capability::{
     AllowAll, CapabilityChecker, CapabilityGrant, ParameterSchemaChecker, SharedChecker,
@@ -106,7 +114,11 @@ pub use error::{BuildError, DenialReason, ResolveError, RuntimeError, ShutdownEr
 pub use host_state::HostState;
 pub use resolver::{ComponentResolver, FilesystemResolver, SharedResolver};
 pub use revocation::{
-    RevocationChannel, RevocationReason, RevocationSignal, RevocationSubscriber, SessionId,
+    NodeId, RevocationChannel, RevocationReason, RevocationSignal, RevocationSubscriber, SessionId,
+};
+pub use transport::{
+    InProcessRevocationTransport, RevocationTransport, TransportError, TransportErrorKind,
+    TransportFuture,
 };
 
 // Re-export WIT types so consumers don't reach into the `bindings`

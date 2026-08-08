@@ -340,7 +340,7 @@ async fn run_session_actor(
             // value before entering the select loop so a revocation
             // for us doesn't sit dormant until the next `changed()`.
             let mut preloop_revoked = false;
-            if let RevocationSignal::Revoked { session_id, reason, at } =
+            if let RevocationSignal::Revoked { session_id, reason, at, .. } =
                 revocation_sub.borrow_current()
             {
                 if session_id == self_session_id {
@@ -386,7 +386,7 @@ async fn run_session_actor(
                                 // "reset to Idle after tear-down"
                                 // policy has somewhere to land.
                             }
-                            RevocationSignal::Revoked { session_id, reason, at } => {
+                            RevocationSignal::Revoked { session_id, reason, at, .. } => {
                                 if session_id != self_session_id {
                                     // Signal was for a different actor.
                                     // Every actor sees every event;

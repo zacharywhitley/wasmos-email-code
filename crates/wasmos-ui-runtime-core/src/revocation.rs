@@ -41,12 +41,29 @@
 //! every actor's inbound handle — the whole point of the broadcast is
 //! that the publisher only knows the session-id.
 //!
-//! ## Not cross-node
+//! ## Cross-node: the seam, not the network
 //!
-//! `watch` is single-process. Multi-node revocation is a Phase-5+
+//! `watch` is single-process. Cross-node revocation is a Phase-5+
 //! story that composes on top of this via a WasmOS-side broadcast
 //! overlay (a distributed sink that fans out into every node's local
 //! [`RevocationChannel`]).
+//!
+//! What DOES live in this crate today is the transport-agnostic seam a
+//! future overlay implements — [`crate::transport::RevocationTransport`]
+//! plus an in-process reference implementation
+//! ([`crate::transport::InProcessRevocationTransport`]) for tests and
+//! as a template. No `zenoh`, no `tokio::net`, no `hyper` dep is
+//! introduced by the seam; a real broadcast overlay is cross-repo. See
+//! that module's docs and D-013 §Follows-from for the wiring.
+//!
+//! Every [`RevocationSignal::Revoked`] carries an
+//! [`origin: Option<NodeId>`](RevocationSignal::Revoked::origin) that
+//! records whether the signal was minted locally (`None`) or arrived
+//! from a peer via a transport (`Some(peer_node_id)`). That field is
+//! the loop-detection guard the runtime uses to avoid re-publishing a
+//! peer-originated signal back onto the network — the local bus stays
+//! authoritative, and every session actor filters by [`SessionId`]
+//! regardless of `origin`.
 
 use std::fmt;
 use std::sync::Arc;
@@ -101,6 +118,60 @@ impl From<&str> for SessionId {
 }
 
 impl AsRef<str> for SessionId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Identity of a node participating in a cross-node revocation
+/// overlay.
+///
+/// Interned into an `Arc<str>` for the same reason [`SessionId`] is:
+/// clones are cheap, and the value is stamped onto every
+/// peer-originated [`RevocationSignal::Revoked`] to power the loop-
+/// detection guard described in the module docs.
+///
+/// The value is otherwise opaque — the runtime treats it as an equality
+/// token, not a routable address. A production transport picks a
+/// stable per-node identifier (hostname, k8s pod name, a random UUID
+/// minted at process start) and hands it to the runtime through
+/// [`crate::transport::RevocationTransport::local_node_id`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NodeId(Arc<str>);
+
+impl NodeId {
+    /// Construct from any string-like source.
+    #[must_use]
+    pub fn new(id: impl Into<Arc<str>>) -> Self {
+        Self(id.into())
+    }
+
+    /// Borrow as a `&str`.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<String> for NodeId {
+    fn from(s: String) -> Self {
+        Self(Arc::from(s))
+    }
+}
+
+impl From<&str> for NodeId {
+    fn from(s: &str) -> Self {
+        Self(Arc::from(s))
+    }
+}
+
+impl AsRef<str> for NodeId {
     fn as_ref(&self) -> &str {
         &self.0
     }
@@ -196,6 +267,16 @@ pub enum RevocationSignal {
         /// the eventual `RevocationExecuted` audit event so the
         /// publish → observe latency is inspectable after the fact.
         at: Instant,
+        /// Where the signal came from — `None` when the signal was
+        /// minted locally (a call to
+        /// [`RevocationChannel::revoke`]/[`crate::RevocationChannel::revoke`]);
+        /// `Some(peer_node_id)` when it arrived from a peer via a
+        /// [`crate::transport::RevocationTransport`]. The runtime's
+        /// transport plumbing consults this field to decide whether
+        /// to re-publish the signal to peers — a peer-originated
+        /// signal is NOT re-published, otherwise two nodes would echo
+        /// each other forever on a shared bus. See the module docs.
+        origin: Option<NodeId>,
     },
 }
 
@@ -280,10 +361,33 @@ impl RevocationChannel {
     /// tear-down" semantics are needed a future landing can add a
     /// `revoke_and_await()` variant, but no consumer needs that today.
     pub fn revoke(&self, session_id: SessionId, reason: RevocationReason) {
+        self.revoke_with_origin(session_id, reason, None);
+    }
+
+    /// Publish a revocation with an explicit `origin`.
+    ///
+    /// Used by [`crate::transport::RevocationTransport`] implementations
+    /// to inject a peer-originated signal onto the local bus while
+    /// preserving the peer's [`NodeId`] as the origin — the runtime's
+    /// transport plumbing then consults `origin` to decide whether to
+    /// re-publish the signal (peer-originated: never; locally-originated:
+    /// once, to every configured transport).
+    ///
+    /// Callers that publish LOCAL revocations should prefer
+    /// [`Self::revoke`] (which stamps `origin: None`); this method is
+    /// the seam for transports to reach into the local bus with a
+    /// preserved provenance tag.
+    pub fn revoke_with_origin(
+        &self,
+        session_id: SessionId,
+        reason: RevocationReason,
+        origin: Option<NodeId>,
+    ) {
         let signal = RevocationSignal::Revoked {
             session_id,
             reason,
             at: Instant::now(),
+            origin,
         };
         // `send_replace` always stores the latest value, regardless of
         // whether any subscriber is alive right now. That preserves
@@ -348,10 +452,17 @@ mod tests {
         let sub2 = ch.subscribe();
         match sub2.borrow_current() {
             RevocationSignal::Revoked {
-                session_id, reason, ..
+                session_id,
+                reason,
+                origin,
+                ..
             } => {
                 assert_eq!(session_id.as_str(), "s-1");
                 assert!(matches!(reason, RevocationReason::CheckerRequested));
+                assert!(
+                    origin.is_none(),
+                    "revoke() stamps origin=None for local publications",
+                );
             }
             RevocationSignal::Idle => panic!("expected Revoked, got Idle"),
         }
@@ -432,5 +543,58 @@ mod tests {
         assert_eq!(b, c);
         assert_eq!(a.as_str(), "v-1");
         assert_eq!(format!("{a}"), "v-1");
+    }
+
+    #[test]
+    fn node_id_roundtrips_str_and_string() {
+        let a = NodeId::new("node-a");
+        let b = NodeId::from("node-a".to_string());
+        let c: NodeId = "node-a".into();
+        assert_eq!(a, b);
+        assert_eq!(b, c);
+        assert_eq!(a.as_str(), "node-a");
+        assert_eq!(format!("{a}"), "node-a");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn revoke_stamps_origin_none_for_local_publications() {
+        let (ch, sub) = RevocationChannel::new();
+        ch.revoke(
+            SessionId::new("s-local"),
+            RevocationReason::CheckerRequested,
+        );
+        match sub.borrow_current() {
+            RevocationSignal::Revoked { origin, .. } => {
+                assert!(
+                    origin.is_none(),
+                    "the convenience wrapper must record LOCAL as None",
+                );
+            }
+            RevocationSignal::Idle => panic!("expected Revoked"),
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn revoke_with_origin_preserves_peer_node_id() {
+        let (ch, sub) = RevocationChannel::new();
+        let peer = NodeId::new("peer-42");
+        ch.revoke_with_origin(
+            SessionId::new("s-peer"),
+            RevocationReason::PolicyChanged,
+            Some(peer.clone()),
+        );
+        match sub.borrow_current() {
+            RevocationSignal::Revoked {
+                session_id, origin, ..
+            } => {
+                assert_eq!(session_id.as_str(), "s-peer");
+                assert_eq!(
+                    origin,
+                    Some(peer),
+                    "peer node-id must survive the round-trip verbatim",
+                );
+            }
+            RevocationSignal::Idle => panic!("expected Revoked"),
+        }
     }
 }
