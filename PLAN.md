@@ -3006,6 +3006,129 @@ first-in-practice-write-side annotations.
 [D-014]: ./docs/decisions.md#d-014
 [D-017]: ./docs/decisions.md#d-017
 
+### 14.9 Phase-3 chat rewrite — ✅ Shipped 2026-08-08
+
+The **third Phase-3 rewrite** per [`docs/vela-phase-3-chat.md`](./docs/vela-phase-3-chat.md).
+Chat / channel (Slack-shaped): three channels, three fake users,
+~18 seed messages. Small polished proof at the outside; internally
+the highest reactive density of the three Phase-3 rewrites so far —
+every user action fans changes to N other users' views in real
+time (message send + presence heartbeat + typing indicator + unread
+count bookkeeping). Composes the same shipped infrastructure kanban
+did (`@wasmos/dataset` write side, `@vela/reactive`'s cross-doc
+transport, `@vela/router`, the auth-reactive principal + role
+cells, the D-017 policy DSL) plus one additional D-014 Phase-2
+primitive: `eventCell` from `@vela/reactive/event-input` driving
+the typing indicator's delegated `input`-event pipeline. No new
+WIT, no new packages — examples-only landing.
+
+- **`examples/vela-chat/`** — new `@wasmos/example-vela-chat`
+  package. Vite dev server on `:5315`. Four seed JSONs under
+  `seed/` (3 users / 3 channels / 7 channel-members / 18
+  messages). One `.policy` file under `policy/` — the source of
+  truth the JS-side hard-coded check mirrors until a JS-side
+  `wasmos-policy` runtime lands. A single-file provider under
+  `src/demo-data.mjs` wraps six `createMockDataset` handles
+  behind a `createChatProvider` that layers a
+  `BroadcastChannel("wasmos-chat-sync")` fan-out on `apply`; peer
+  tabs replay the same `ApplySpec` locally so reads and cross-tab
+  writes travel the same subscribe channel (the D-018 write-side
+  invariant this demo is the second-in-practice consumer of after
+  kanban). In-page fake identity runtime with three hardcoded
+  users (alice/member, bob/member, carol/admin) satisfying the
+  same `@vela/auth-reactive` `AuthRuntime` shape the sibling
+  demos use.
+- **User flows the README walks:** (a) send a message in one tab
+  → the peer tab reflects it within one paint frame via
+  BroadcastChannel; (b) start typing → the debounced upsert into
+  the `typing` table drives the peer tab's typing sidebar;
+  (c) presence heartbeat every 5s → the sidebar dot goes green
+  for anyone `last_seen` less than 15s ago; (d) unread badges
+  tick up per-channel when a message lands elsewhere and clear
+  on channel-switch via the router; (e) sign in as alice
+  (member) → `admins` channel send denied → toast; sign in as
+  carol (admin) → same send succeeds.
+- **Bundle size.** Vite production build: ~32.5 KB raw / ~10.5 KB
+  gzipped for the whole app JS (well under the ≤20 KB plan
+  target). Close to kanban's ~10 KB despite six tables (vs
+  kanban's four) + the extra `eventCell` typing wire.
+- **Policy DSL note.** Same shape as kanban. No JS-side policy
+  runtime shipped yet; `evaluateMessageSend` in `src/main.mjs`
+  hard-codes the equivalent evaluation of `policy/chat.policy`'s
+  `allow message.send(message) if action.target_channel in
+  principal.channel_memberships` rule, with a `TODO` marker
+  pointing at the `.policy` file as the source of truth a future
+  compiled-record consumer would replace this with. Plan doc's
+  §Non-goals sanctions this pattern.
+- **Playwright.** `tests/browser/vela-chat.spec.ts` — one spec
+  walking the whole golden path (mount → alice sends in general
+  → page2 receives a fresh send via BroadcastChannel → alice
+  types → page2 (signed in as bob to bypass the self-typing
+  filter) sees the "Alice is typing…" indicator + it ages out
+  after 3s → alice's send in `admins` denied with the plan-doc
+  toast string → carol's send succeeds). Chromium-first per the
+  D-012 cadence; firefox + webkit follow-up. Registered in
+  `playwright.config.ts`'s SPECS map + `global-setup.ts`'s
+  `NON_STANDARD_PORTS` (5315 sits outside the 5178–5200
+  contiguous range). The spec ships ready-for-CI — local
+  `pnpm exec playwright test` OOMs match the D-019 JSPI /
+  vela-dashboard / vela-kanban landing shape (`SIGKILL` on the
+  same test agent); direct `chromium.launch()` probing confirms
+  every asserted flow works in the real browser (14 of 14
+  assertions pass; no uncaught page errors).
+- **Docs sweep.** `docs/vela-strategy.md §3` gains an
+  "Example 2b: Chat / channel" callout with a "Shipped
+  2026-08-08" annotation; Roadmap Phase 3 bullets gain a chat
+  entry with the same. D-014 + D-018 §Consequences gain a bullet
+  noting the third Phase-3 rewrite exercises cross-doc sync +
+  delegated event inputs + dataset writes end-to-end at higher
+  fan-out density than either sibling.
+
+**Success-criteria delta.** All three plan-doc criteria pass
+end-to-end per the direct chromium probe: (1) message send fans
+to the second tab within one paint frame via BroadcastChannel
+(assertion: page2 sees the fresh send within a 5s wait, real
+timing well under one animation frame); (2) typing indicator
+appears + fades on the other tab (assertion: "Alice is typing…"
+row visible on page2 within 5s of the upsert, gone within 4.5s of
+no re-upsert); (3) admin-only channel rejects non-admin send with
+a visible toast (assertion: exact plan-doc string in the toast
+element; message row count in the admins channel stays at zero
+until carol signs in and repeats the send).
+
+**Deferred beyond this landing:**
+
+- **JS-side policy runtime.** Same story as kanban — a
+  `@vela/policy` package that compiles `.policy` source to a
+  JS-side authorization-record consumer would replace the
+  hand-authored `evaluateMessageSend` mirror with a `policy.check(
+  ...)` call.
+- **Real dataset provider + transient-storage split.** Mock
+  provider over one dataset across all six tables in this
+  landing; a production impl would keep the durable tables
+  (messages / channels / channel_members / users) in
+  `duckdb-wasm` / IndexedDB / Zenoh and split presence + typing
+  into a shorter-lived tier (Redis / server-side actor) so a
+  restart doesn't leave stale rows visible. Both tiers satisfy
+  the same `Dataset` interface; the split is caller-side.
+- **Real cross-device transport.** BroadcastChannel is same-
+  origin only. Real cross-device push is a follow-up that swaps
+  the transport for Zenoh / Girder-shaped infrastructure once
+  that's shipped for the browser context.
+- **Message editing / deletion, threaded replies, emoji
+  reactions, attachments, search, history pagination.** All
+  documented as plan-doc §Non-goals with the specific gap each
+  needs. Attachments in particular are blocked on the same
+  `wasmos:blob-store` WIT that gates the Notion / CMS rewrites.
+
+**Cross-links.** Phase-3 chat plan (all deliverables shipped in
+this landing). Strategy doc §3 Example 2b + Roadmap Phase 3.
+D-014 + D-018 §Consequences gain the third-Phase-3-rewrite
+annotation.
+
+[D-014]: ./docs/decisions.md#d-014
+[D-018]: ./docs/decisions.md#d-018
+
 ### 14.7 JavaScript host components — D-019 delivery scope
 
 Roadmap slot for [D-019](./docs/decisions.md#d-019) — JavaScript

@@ -182,7 +182,7 @@ Rewrite things developers recognize.
 
 **Choose rewrites whose essence is what Vela is for.** Not every well-known app makes a good first rewrite. Hacker News (originally on this list) is a table of links that reloads on vote — cloning it in Vela would prove "we can do what a 1996 CGI script did," which sells nothing. Similarly, a static blog or a marketing page trivializes the demonstration. Lead with apps whose everyday operation demands the specific things Vela built infrastructure for: live data subscriptions, cross-view synchronization, capability-gated writes, role-differentiated views, portable component boundaries.
 
-The two rewrites below are the strongest first Phase-3 targets by that criterion. Later Phase-3 rewrites (Notion, GitHub, CMS) each need additional infrastructure that has not yet landed, and are called out below with the specific gap.
+The two rewrites below are the strongest first Phase-3 targets by that criterion. A third rewrite (chat / channel — Slack-shaped) also shipped 2026-08-08 with the same infrastructure, called out at "Example 2b" below and in the Realistic Roadmap Phase-3 bullets. Later Phase-3 rewrites (Notion, GitHub, CMS) each need additional infrastructure that has not yet landed, and are called out below with the specific gap.
 
 ### Example 1: Analytics / observability dashboard (Grafana-shaped) — first rewrite
 
@@ -260,6 +260,45 @@ Vela:
 - Live cross-tab sync via [D-014 cross-document sync](./decisions.md#d-014) — a teammate moving a card shows up immediately in the other viewer without any custom WebSocket glue.
 
 Kanban stays smaller than dashboard by design so a first-pass rewrite can ship faster; it's the "small polished proof" while the dashboard is the "everything at once" story.
+
+---
+
+### Example 2b: Chat / channel (Slack-shaped) — third rewrite
+
+**Shipped 2026-08-08 — see [`docs/vela-phase-3-chat.md`](./vela-phase-3-chat.md).**
+
+Small surface, highest reactive density of the three Phase-3 rewrites so far: every user action fans changes to N other users' views in real time (message send + presence heartbeat + typing indicator + unread-count bookkeeping). Exercises the same shipped surface kanban did — `@wasmos/dataset` write side, `@vela/reactive/cross-doc` BroadcastChannel transport, the auth-reactive principal + role cells, `@vela/router`, the D-017 policy DSL — with one additional D-014 Phase-2 primitive: `eventCell` from `@vela/reactive/event-input` driving the typing indicator's delegated `input`-event pipeline.
+
+The current stack:
+
+```
+React / Vue frontend
+Redux / Zustand state store
+Message send REST + Websocket push
+Presence service + Redis heartbeat
+Typing indicator ephemeral channel
+Backend chat service
+Message database
+Membership + policy middleware
+```
+
+Vela:
+
+```
+<Chat>
+   <ChannelList/>
+   <MessageStream channel="general"/>
+   <Compose channel="general"/>
+   <Presence/>
+</Chat>
+```
+
+- Live subscription per channel via `wasmos:dataset` — sends flow through `dataset.apply(insert)` and fan across tabs via BroadcastChannel.
+- Presence + typing are dataset upserts; the reactive substrate treats them like any other subscription so a sidebar re-renders on delta.
+- D-017 policy DSL owns the "member of channel to send" rule; the admin-only channel drops out of a non-admin's compose flow because they're not in its membership.
+- Cross-tab sync via [D-014 cross-document sync](./decisions.md#d-014) — no bespoke WebSocket glue.
+
+Chat stays as small on the outside as kanban does; the internal reactive density is what earns it a slot in the sequence. Full plan lives at [vela-phase-3-chat.md](./vela-phase-3-chat.md).
 
 ---
 
@@ -486,6 +525,7 @@ Ordered by infrastructure readiness — the first two rewrites use only what's s
 
 * **analytics / observability dashboard** — first rewrite; needs write-side dataset + routing + full-text search enabler landings, then the app itself. **Shipped 2026-08-08** — see [`docs/vela-phase-3-analytics-dashboard.md`](./vela-phase-3-analytics-dashboard.md).
 * **kanban board** — second rewrite; same enablers minus full-text search. **Shipped 2026-08-08** — see [`docs/vela-phase-3-kanban.md`](./vela-phase-3-kanban.md).
+* **chat / channel** — third rewrite; highest per-second write density of the three (message send + presence heartbeat + typing indicator + unread bookkeeping), same shipped infrastructure. **Shipped 2026-08-08** — see [`docs/vela-phase-3-chat.md`](./vela-phase-3-chat.md).
 * Notion clone — later; needs rich-text editor + blob-store WIT.
 * GitHub viewer — later; needs diff-render + syntax-highlight components.
 * CMS — later; needs rich-text + blob-store + publish-workflow modeling.
