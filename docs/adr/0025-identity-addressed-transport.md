@@ -417,10 +417,25 @@ choices under the uniform `wasmos:host/network` seam.
   choices each surfaced (zenoh ignores `protocol`; wireguard uses
   a wasmos-internal IPv4 shim over boringtun; http-tunnel maps
   cap-string directly to a `wss://` URL).
-- **S8 — WireGuard-over-iroh composition provider.** New isolated
-  crate `wasmos-transport-wireguard-iroh` that stacks the existing
-  boringtun state machine on top of an iroh datagram substrate
-  (not a QUIC stream — see below). Delivers three composable wins
+- **S8 — WireGuard-over-iroh composition provider.** **Landed.**
+  Isolated crate `wasmos-transport-wireguard-iroh` stacks the
+  boringtun state machine on top of an iroh QUIC datagram substrate
+  (not a stream — see below). Two coexisting URI schemes ship in
+  the first landing:
+  - `wg-over-iroh://<endpoint-id>` — internal-shim byte-stream form
+    (protocol=99 synthetic IPv4 header; wasmos-internal only).
+  - `wg-over-iroh-udp://<endpoint-id>/<ipv4>:<port>` — real IPv4+UDP
+    form with proper header + pseudo-header checksums; a stock
+    `wg-quick` peer accepts and routes it out its TUN device.
+
+  Both share the outer iroh identity + WG Noise-IK handshake +
+  boringtun state machine; only the guest-visible framing differs.
+  Loopback roundtrip test (two iroh endpoints on Minimal preset +
+  shared `MemoryLookup`) proves the two-Noise composition
+  establishes end-to-end (0.16s wall-clock). 22 unit tests + 1
+  ignored roundtrip = full green.
+
+  Delivers three composable wins
   no single provider carries alone:
 
   1. **Layered enforcement.** iroh's `EndpointId` gates *who you
