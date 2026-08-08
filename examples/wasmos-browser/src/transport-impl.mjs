@@ -180,6 +180,19 @@ let guestDispatchHostFunc = null;
  * @param {(oldPtr:number, oldLen:number, align:number, newLen:number)=>number} realloc
  * @param {((cbId: bigint, argsPtr:number, argsLen:number, outPtr:number, outLen:number, outErr:number)=>number)|null} dispatchHostFunc
  */
+// JSPI-mode flag toggled by the loader via `setJspiMode(true/false)`.
+// Defaults to false so consumers that never opt into JSPI don't pay
+// the promising-wrapper cost — and, more importantly, don't hit the
+// sync-caller-vs-promise-callable mismatch documented on
+// `hostInstanceExportFunc` below. When jspi is on, wasm exports get
+// wrapped in `WebAssembly.promising` so any nested
+// `WebAssembly.Suspending` host-call can suspend the guest stack.
+let _jspiMode = false;
+
+export function setJspiMode(enabled) {
+  _jspiMode = !!enabled;
+}
+
 export function setGuestMemory(memory, realloc, dispatchHostFunc = null) {
   guestMemory = memory;
   guestRealloc = realloc;
@@ -650,11 +663,22 @@ export function hostInstanceExportFunc(instanceHandle, name) {
   // can only walk back to the nearest WebAssembly.promising boundary,
   // and if the intermediate JS frame isn't one, suspend fails.
   //
-  // Callers already handle Promise returns from `rec.callable(...)`
-  // (see Module.hostCall's `if (result && typeof result.then === ...)`
-  // branch), so wrapping in promising is transparent to consumers.
+  // But: `WebAssembly.promising(fn)` returns a JS function whose CALL
+  // yields a Promise regardless of whether the wrapped body actually
+  // suspends. In SYNC mode the caller (`Module.hostCall`) awaits the
+  // Promise inline and re-emits its `encodeResult(result)` on the
+  // `.then` branch — that returns a Promise too. The sync host-call
+  // extern binding in the loader (`writeResultListU8OrString`) then
+  // gets a Promise from `t.hostCall(...)` where it expected a
+  // Uint8Array, coerces it to a 0-length array via
+  // `new Uint8Array(Promise ?? 0)`, and the guest sees an empty
+  // result — which surfaces upstream as e.g. "cabi_realloc returned
+  // [], expected one i32" from wasm-cm's canon-lower memfull path.
+  //
+  // Gate the wrap on JSPI mode. In sync mode we keep the raw fn so
+  // its native i32 return survives `Module.hostCall` intact.
   let callable = fn;
-  if (typeof WebAssembly.promising === "function") {
+  if (_jspiMode && typeof WebAssembly.promising === "function") {
     try {
       callable = WebAssembly.promising(fn);
     } catch (_) {

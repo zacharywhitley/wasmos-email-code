@@ -647,6 +647,12 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
   } else {
     jspi = false;
   }
+  // Broadcast mode to transport-impl so `hostInstanceExportFunc`
+  // knows whether to wrap raw wasm exports in `WebAssembly.promising`.
+  // In sync mode, promising-wrapping breaks the sync host-call path
+  // because it returns a Promise the sync writer can't await —
+  // manifesting as e.g. "cabi_realloc returned []" downstream.
+  t.setJspiMode(jspi);
 
   // Fail fast — and helpfully — if the caller handed us a Component
   // Model component instead of the runtime-guest core module. Without
