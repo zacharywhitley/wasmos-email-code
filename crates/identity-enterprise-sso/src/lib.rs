@@ -77,6 +77,7 @@ pub mod jwt_bridge;
 pub mod principal;
 pub mod provider;
 pub mod routes;
+pub mod slo_index;
 
 pub use config::{NameIdFormatSpec, PrivateKey, Certificate, SamlConfig};
 pub use error::SamlAdapterError;
@@ -84,3 +85,4 @@ pub use jwt_bridge::{JwtBridge, JwtBridgeKey, SessionClaims};
 pub use principal::principal_from_sso_session;
 pub use provider::{SamlProvider, SharedSamlProvider};
 pub use routes::{install_saml, SamlAppState};
+pub use slo_index::{InMemorySamlSessionIndex, SamlSessionIndex, SamlSessionKey};

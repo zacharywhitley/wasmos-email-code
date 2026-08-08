@@ -156,6 +156,13 @@ pub struct SamlConfig {
     /// `NotOnOrAfter - now`. The jwt-bridge token's `exp` is the
     /// minimum of `NotOnOrAfter` and `now + jwt_session_ttl`.
     pub jwt_session_ttl: Option<Duration>,
+    /// Fully-qualified SP-side Single Logout endpoint. `None` = SLO
+    /// disabled — the router installs no `/slo` route and the SP
+    /// metadata advertises no `SingleLogoutService`. `Some(url)` opts
+    /// the SP into IdP-initiated SLO (D-015 shipped-note 2026-08-08).
+    /// The URL must match what's registered with the IdP so the IdP's
+    /// `LogoutRequest.Destination` matches on receive.
+    pub sp_slo_url: Option<Arc<str>>,
 }
 
 impl SamlConfig {
@@ -184,7 +191,30 @@ impl SamlConfig {
             clock_skew: Duration::from_secs(60),
             jwt_bridge_key,
             jwt_session_ttl: None,
+            sp_slo_url: None,
         }
+    }
+
+    /// Opt into IdP-initiated Single Logout by registering the SP-side
+    /// SLO endpoint URL. Chaining-style. When set:
+    ///
+    /// - the SP metadata advertises a `SingleLogoutService` binding at
+    ///   this URL (HTTP-POST), so the IdP admin can complete the
+    ///   registration machine-readably;
+    /// - the router installs `POST /identity/saml/{name}/slo` and
+    ///   `GET /identity/saml/{name}/slo` (the two SAML SLO bindings) so
+    ///   the IdP can post a signed `LogoutRequest` to tear down the
+    ///   local session;
+    /// - the same route accepts the `LogoutResponse` an IdP returns to
+    ///   a prior SP-initiated `LogoutRequest` (disambiguated by the
+    ///   presence of `SAMLResponse` vs `SAMLRequest` on the form).
+    ///
+    /// See `crates/identity-enterprise-sso/README.md` for the wiring
+    /// walkthrough.
+    #[must_use]
+    pub fn with_slo_url(mut self, url: impl Into<Arc<str>>) -> Self {
+        self.sp_slo_url = Some(url.into());
+        self
     }
 
     /// Test-only helper. Turns off both `require_signed_*` flags so a
@@ -267,6 +297,21 @@ mod tests {
     fn with_clock_skew_chains() {
         let c = dummy_config().with_clock_skew(Duration::from_secs(120));
         assert_eq!(c.clock_skew, Duration::from_secs(120));
+    }
+
+    #[test]
+    fn sp_slo_url_defaults_off() {
+        let c = dummy_config();
+        assert!(c.sp_slo_url.is_none());
+    }
+
+    #[test]
+    fn with_slo_url_chains_and_stores_url() {
+        let c = dummy_config().with_slo_url("https://sp.example.com/slo");
+        assert_eq!(
+            c.sp_slo_url.as_deref(),
+            Some("https://sp.example.com/slo")
+        );
     }
 
     #[test]

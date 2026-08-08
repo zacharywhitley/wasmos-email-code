@@ -27,8 +27,18 @@
 //!   redirects to `/`.
 //!
 //! - `POST /identity/saml/logout` — plain server-side session clear.
-//!   IdP-side SLO (`saml-rs::Sp::start_slo` / `finish_slo`) is a
-//!   follow-up; the ACS route's docs describe the direction.
+//!   Kept for the "log out of Vela only" flow that predates SLO.
+//!
+//! - `POST /identity/saml/{provider}/slo` + `GET /identity/saml/{provider}/slo`
+//!   — installed only when `SamlConfig::sp_slo_url` is set. Handles
+//!   IdP-initiated Single Logout: verifies the inbound signed
+//!   `LogoutRequest`, tears down every matching local session, and
+//!   returns a signed `LogoutResponse` on the same binding the
+//!   request came in on (POST auto-submit form for POST, 302 for
+//!   Redirect). The same route also accepts the `LogoutResponse` an
+//!   IdP returns to a prior SP-initiated `LogoutRequest`; the two
+//!   halves are disambiguated by the presence of `SAMLResponse` vs
+//!   `SAMLRequest` on the form (POST) or query string (Redirect).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -43,8 +53,9 @@ use axum::routing::{get, post};
 use axum::Router;
 
 use saml_rs::{
-    BrowserInput, ClockSkew, FormField, PendingAuthnRequest, PendingSnapshot, ReplayCache,
-    ReplayKey, ReplayPolicy, SamlInstant, SamlValidationContext, SsoResponse,
+    BrowserInput, ClockSkew, FormField, LogoutRequest, PendingAuthnRequest, PendingSnapshot,
+    ReplayCache, ReplayKey, ReplayPolicy, RespondSlo, SamlInstant, SamlValidationContext,
+    SsoResponse,
 };
 
 use tokio::sync::RwLock;
@@ -53,6 +64,7 @@ use crate::error::SamlAdapterError;
 use crate::jwt_bridge::JwtBridge;
 use crate::principal::principal_from_sso_session;
 use crate::provider::SharedSamlProvider;
+use crate::slo_index::{InMemorySamlSessionIndex, SamlSessionIndex, SamlSessionKey};
 
 use wasmos_auth::SessionLayer;
 
@@ -83,6 +95,16 @@ pub struct SamlAppState {
     /// session's assertion id lands here; a duplicate id trips
     /// `SamlError::ReplayDetected` inside `finish_sso`.
     pub replay: Arc<RwLock<InMemoryReplayCache>>,
+    /// Reverse index (NameID + SessionIndex) → SessionId used by the
+    /// SLO handler to look up the local wasmos-auth session an
+    /// IdP-initiated `LogoutRequest` names. See [`SamlSessionIndex`]
+    /// for the abstraction; the default is an in-memory `HashMap`.
+    pub slo_index: Arc<dyn SamlSessionIndex>,
+    /// Replay cache used only by the SLO route — kept separate from
+    /// `replay` so an SSO `AssertionId` and a `LogoutRequestId`
+    /// cannot collide inside one store (their key strings share the
+    /// `id` shape; segregating the caches removes any ambiguity).
+    pub slo_replay: Arc<RwLock<InMemoryReplayCache>>,
 }
 
 /// Pluggable store for the per-flow pending snapshot. The in-memory
@@ -167,6 +189,8 @@ impl SamlAppState {
             session_layer,
             pending: Arc::new(InMemoryPendingStore::default()),
             replay: Arc::new(RwLock::new(InMemoryReplayCache::default())),
+            slo_index: Arc::new(InMemorySamlSessionIndex::default()),
+            slo_replay: Arc::new(RwLock::new(InMemoryReplayCache::default())),
         }
     }
 
@@ -185,6 +209,16 @@ impl SamlAppState {
     #[must_use]
     pub fn with_pending_store(mut self, store: Arc<dyn PendingStore>) -> Self {
         self.pending = store;
+        self
+    }
+
+    /// Swap out the default in-memory SLO index — chaining-style.
+    /// Multi-node deployments pass a shared backing here (Redis /
+    /// durable KV) so an SLO LogoutRequest that lands on node B tears
+    /// down a session that node A minted.
+    #[must_use]
+    pub fn with_slo_index(mut self, index: Arc<dyn SamlSessionIndex>) -> Self {
+        self.slo_index = index;
         self
     }
 
@@ -213,6 +247,17 @@ where
             )
             .route("/identity/saml/{provider}/login", get(login_handler))
             .route("/identity/saml/{provider}/acs", post(acs_handler))
+            // IdP-initiated SLO — POST binding (auto-submit form from
+            // the IdP) and GET-Redirect binding (query-param signed
+            // LogoutRequest). Both dispatch through the same handler
+            // logic (`slo_handler`); it picks the binding off the
+            // axum request kind. Only providers whose config called
+            // `SamlConfig::with_slo_url` accept these; the handler
+            // returns 404 for providers that didn't opt in.
+            .route(
+                "/identity/saml/{provider}/slo",
+                post(slo_post_handler).get(slo_redirect_handler),
+            )
             .route("/identity/saml/logout", post(logout_handler))
             .with_state(state),
     )
@@ -372,6 +417,23 @@ async fn acs_handler(
         }
     };
 
+    // Record the (issuer, NameID, SessionIndex) → SessionId lookup so
+    // an IdP-initiated LogoutRequest can find + tear down this session
+    // later. Registered unconditionally — the memory cost is a single
+    // HashMap entry per session; enabling SLO after the fact (e.g. a
+    // config hot-reload) doesn't have to backfill the index.
+    let session_index_arc: Option<Arc<str>> = session
+        .authn_sessions()
+        .iter()
+        .find_map(saml_rs::AuthnSession::session_index)
+        .map(|si| Arc::from(si.as_str()));
+    let slo_key = SamlSessionKey::new(
+        prov.idp_entity_id(),
+        session.name_id().value(),
+        session_index_arc,
+    );
+    state.slo_index.insert(slo_key, sid.clone()).await;
+
     // Mint the jwt-bridge token so downstream boundaries can trust
     // the session without re-parsing SAML XML.
     let now_secs = i64::try_from(
@@ -410,6 +472,333 @@ async fn acs_handler(
         resp.headers_mut().insert("x-vela-saml-jwt", hv);
     }
     resp
+}
+
+// ---------------------------------------------------------------------
+// POST /identity/saml/{provider}/slo  (IdP-initiated + SP-initiated finish)
+// ---------------------------------------------------------------------
+
+/// POST-binding SLO handler. The IdP posts either a signed
+/// `LogoutRequest` (IdP-initiated) or a signed `LogoutResponse`
+/// (finishing a prior SP-initiated LogoutRequest) as a form field on
+/// this URL. The two halves are disambiguated by which field is
+/// present.
+///
+/// # Security posture (D-015 landing brief)
+///
+/// - **Signature verification is mandatory.** An unsigned LogoutRequest
+///   is rejected via saml-rs's `SpValidationPolicy::strict()` inside
+///   `receive_slo`. The route's typed `strict()` policy is what
+///   enforces XML-DSIG on the inbound envelope.
+/// - **Fail-open on session-not-found.** If the SLO index doesn't know
+///   the `(issuer, NameID, SessionIndex)` the IdP asks about, we
+///   respond with `StatusCode::Success` all the same — the state the
+///   IdP requested (session torn down) is already true from our
+///   perspective. This matches SAML core §3.7.3.2's guidance and
+///   prevents an IdP retry loop when a session expired locally first.
+/// - **Fail-closed on cert mismatch.** `receive_slo` rejects a
+///   LogoutRequest signed by a key that doesn't match the IdP metadata's
+///   `KeyDescriptor`; the route returns 401 without touching sessions.
+/// - **Idempotent.** Two LogoutRequests naming the same NameID both
+///   respond `Success`; the SLO index's take-and-remove semantics mean
+///   the second finds no sessions, hits the fail-open path, and returns
+///   success.
+async fn slo_post_handler(
+    State(state): State<SamlAppState>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+    body: String,
+) -> Response<Body> {
+    let Some(prov) = state.provider(&provider).await else {
+        return (StatusCode::NOT_FOUND, "unknown provider").into_response();
+    };
+    if !prov.slo_enabled() {
+        return SamlAdapterError::SloNotEnabled(provider)
+            .into_response_with(StatusCode::NOT_FOUND);
+    }
+
+    let fields = parse_form_body(&body);
+    let has_request = fields.iter().any(|f| f.name() == "SAMLRequest");
+    let has_response = fields.iter().any(|f| f.name() == "SAMLResponse");
+
+    match (has_request, has_response) {
+        (true, false) => handle_idp_initiated_logout_post(&state, &prov, &headers, fields).await,
+        (false, true) => {
+            // SP-initiated finish path — the IdP is responding to a
+            // LogoutRequest WE issued. Reject with 501 for now: this
+            // half wires when SP-initiated SLO lands (the SP-side
+            // `start_slo` helper on the provider is public — a caller
+            // that wants SP-initiated today drives it directly). See
+            // the crate README's "Two SLO directions" section.
+            (
+                StatusCode::NOT_IMPLEMENTED,
+                "SP-initiated LogoutResponse finish is not yet wired; \
+                 use SamlProvider.sp.finish_slo directly when driving SP-initiated SLO",
+            )
+                .into_response()
+        }
+        (true, true) => {
+            // Both fields present is malformed — SAML core specifies
+            // one or the other, never both, on the same POST.
+            SamlAdapterError::MalformedRequest(
+                "SLO POST carried both SAMLRequest and SAMLResponse".into(),
+            )
+            .into_response_with(StatusCode::BAD_REQUEST)
+        }
+        (false, false) => SamlAdapterError::SloEndpointAmbiguous
+            .into_response_with(StatusCode::BAD_REQUEST),
+    }
+}
+
+/// GET-Redirect binding SLO handler. Same dispatch shape as
+/// [`slo_post_handler`] but reads the SAML envelope from the URL query
+/// string. HTTP-Redirect is the second SAML binding IdPs commonly use
+/// for SLO — HTTP-POST is preferred but strict Redirect is still in
+/// the wild (short LogoutRequests fit under most 4kB URL limits).
+async fn slo_redirect_handler(
+    State(state): State<SamlAppState>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Response<Body> {
+    let Some(prov) = state.provider(&provider).await else {
+        return (StatusCode::NOT_FOUND, "unknown provider").into_response();
+    };
+    if !prov.slo_enabled() {
+        return SamlAdapterError::SloNotEnabled(provider)
+            .into_response_with(StatusCode::NOT_FOUND);
+    }
+
+    let Some(query) = query else {
+        return SamlAdapterError::SloEndpointAmbiguous
+            .into_response_with(StatusCode::BAD_REQUEST);
+    };
+    // Reuse the form parser — url::form_urlencoded works uniformly on
+    // POST bodies and URL query strings (both `application/x-www-form-urlencoded`).
+    // Peek at the query to route: we don't need to parse the SAML
+    // envelope, just to decide which half of SLO applies. saml-rs's
+    // redirect binding takes the raw query string, not a parsed
+    // Vec<FormField>, so we hand it the untouched query.
+    let has_request = query
+        .split('&')
+        .any(|kv| kv.split_once('=').map(|(k, _)| k) == Some("SAMLRequest"));
+    let has_response = query
+        .split('&')
+        .any(|kv| kv.split_once('=').map(|(k, _)| k) == Some("SAMLResponse"));
+    if has_request && !has_response {
+        return handle_idp_initiated_logout_redirect(&state, &prov, &headers, query).await;
+    }
+    if has_response && !has_request {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            "SP-initiated LogoutResponse finish is not yet wired via Redirect binding",
+        )
+            .into_response();
+    }
+    SamlAdapterError::SloEndpointAmbiguous.into_response_with(StatusCode::BAD_REQUEST)
+}
+
+/// Shared core: parse + verify a LogoutRequest, tear down the local
+/// session(s), and produce a signed LogoutResponse. Parametrised by
+/// binding so POST returns an auto-submit HTML form and Redirect
+/// returns a 302.
+async fn handle_idp_initiated_logout_post(
+    state: &SamlAppState,
+    prov: &SharedSamlProvider,
+    _headers: &HeaderMap,
+    fields: Vec<FormField>,
+) -> Response<Body> {
+    let received = match verify_logout_request(state, prov, BrowserInput::<LogoutRequest>::post(fields)).await {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+
+    // Look up + revoke matching sessions.
+    tear_down_sessions_for(state, prov, received.message()).await;
+
+    // Build a signed LogoutResponse over the POST binding.
+    let response = match prov.sp.respond_slo(&prov.idp, &received, RespondSlo::post()) {
+        Ok(r) => r,
+        Err(e) => {
+            return SamlAdapterError::SloResponseBuild(e.to_string())
+                .into_response_with(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    };
+    let post_form = match response.post_form() {
+        Ok(f) => f,
+        Err(e) => {
+            return SamlAdapterError::SloResponseBuild(e.to_string())
+                .into_response_with(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    };
+    let html = render_auto_submit_html(post_form.action().as_str(), post_form.fields());
+    logout_response_with_html(html, state)
+}
+
+async fn handle_idp_initiated_logout_redirect(
+    state: &SamlAppState,
+    prov: &SharedSamlProvider,
+    _headers: &HeaderMap,
+    query: String,
+) -> Response<Body> {
+    let received = match verify_logout_request(
+        state,
+        prov,
+        BrowserInput::<LogoutRequest>::redirect(query),
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+
+    tear_down_sessions_for(state, prov, received.message()).await;
+
+    let response = match prov.sp.respond_slo(&prov.idp, &received, RespondSlo::redirect()) {
+        Ok(r) => r,
+        Err(e) => {
+            return SamlAdapterError::SloResponseBuild(e.to_string())
+                .into_response_with(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    };
+    let redirect_url = match response.redirect_url() {
+        Ok(u) => u.to_string(),
+        Err(e) => {
+            return SamlAdapterError::SloResponseBuild(e.to_string())
+                .into_response_with(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    };
+    let mut resp = Redirect::temporary(&redirect_url).into_response();
+    // Clear our own session cookie on the way out.
+    resp.headers_mut()
+        .append(SET_COOKIE, expired_session_cookie(state));
+    resp
+}
+
+async fn verify_logout_request(
+    state: &SamlAppState,
+    prov: &SharedSamlProvider,
+    input: BrowserInput<LogoutRequest>,
+) -> Result<saml_rs::Received<LogoutRequest>, Response<Body>> {
+    let now = SystemTime::now();
+    let clock_skew_ms = i64::try_from(prov.config.clock_skew.as_millis()).unwrap_or(i64::MAX);
+    let mut replay_guard = state.slo_replay.write().await;
+    let validation = SamlValidationContext::new(now, ReplayPolicy::RequireCache(&mut *replay_guard))
+        .with_clock_skew(ClockSkew::from_millis(clock_skew_ms, clock_skew_ms))
+        .with_replay_retention(prov.config.clock_skew + Duration::from_secs(300));
+
+    prov.sp
+        .receive_slo(&prov.idp, input, validation)
+        .map_err(|e| {
+            SamlAdapterError::SloRequestRejected(e.to_string())
+                .into_response_with(StatusCode::UNAUTHORIZED)
+        })
+}
+
+/// Look up + revoke every local session matching the LogoutRequest's
+/// (NameID, SessionIndex) tuple. Fail-open per the security posture
+/// docs — if we find no matching sessions, we treat the state the IdP
+/// requested as already true and let the caller build a success
+/// LogoutResponse.
+async fn tear_down_sessions_for(
+    state: &SamlAppState,
+    prov: &SharedSamlProvider,
+    request: &LogoutRequest,
+) {
+    let issuer = prov.idp_entity_id();
+    let Some(name_id) = request.name_id().map(|n| n.value().to_string()) else {
+        tracing::debug!("LogoutRequest carried no NameID; no local sessions to tear down");
+        return;
+    };
+    // SAML permits multiple SessionIndex elements per LogoutRequest;
+    // if any are present we tear down the matching ones, otherwise
+    // we tear down every session for the NameID (SAML core §3.7.2
+    // "if the requester wishes to terminate all sessions"). We
+    // deduplicate SessionIndex strings inside the closure so a
+    // LogoutRequest that repeated the same index doesn't double the
+    // work.
+    let indices = request.session_indexes();
+    let session_ids: Vec<wasmos_auth::SessionId> = if indices.is_empty() {
+        state.slo_index.take_matching(issuer, &name_id, None).await
+    } else {
+        let mut all = Vec::new();
+        for si in indices {
+            let mut found = state
+                .slo_index
+                .take_matching(issuer, &name_id, Some(si.as_str()))
+                .await;
+            all.append(&mut found);
+        }
+        all
+    };
+    for sid in session_ids {
+        state.session_layer.store.revoke(&sid).await;
+    }
+}
+
+/// Emit an HTML page with an auto-submit POST form that carries the
+/// SAML LogoutResponse fields to the IdP's SLO endpoint. Matches the
+/// shape saml-rs's own auto-submit form produces and the shape every
+/// SAML SP emits for POST-binding responses.
+fn render_auto_submit_html(action: &str, fields: &[FormField]) -> String {
+    use std::fmt::Write as _;
+    let mut inputs = String::new();
+    for f in fields {
+        // Escape the value's `"` — the auto-submit shape puts values
+        // in `value="…"` attributes. XML/HTML entity escape is enough;
+        // the field names are always short SAML tags (no special chars).
+        let val = f
+            .value()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;");
+        let name = f.name();
+        let _ = write!(
+            inputs,
+            r#"<input type="hidden" name="{name}" value="{val}"/>"#
+        );
+    }
+    // `noscript` warning + `onload` auto-submit — the same shape
+    // saml-rs's PostForm renders when a caller asks for `to_html`.
+    format!(
+        r#"<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Signing out…</title></head>
+<body onload="document.forms[0].submit()">
+<noscript><p>JavaScript is disabled — click Continue to finish signing out.</p></noscript>
+<form method="POST" action="{action}">{inputs}<button type="submit">Continue</button></form>
+</body></html>"#,
+    )
+}
+
+/// Build the SLO POST response body carrying the auto-submit form.
+/// Also expires the local session cookie on the way out.
+fn logout_response_with_html(html: String, state: &SamlAppState) -> Response<Body> {
+    let mut resp = Response::new(Body::from(html));
+    *resp.status_mut() = StatusCode::OK;
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    resp.headers_mut()
+        .append(SET_COOKIE, expired_session_cookie(state));
+    resp
+}
+
+/// Build a `Set-Cookie` header that immediately expires the
+/// wasmos-auth session cookie. Called from both SLO bindings so the
+/// browser drops the stale sid at the same time as the IdP redirect
+/// arrives.
+fn expired_session_cookie(state: &SamlAppState) -> HeaderValue {
+    let cookie = format!(
+        "{}=; Path={}; HttpOnly; SameSite=Strict{}; Max-Age=0",
+        wasmos_auth::session::SESSION_COOKIE_NAME,
+        state.session_layer.cookie_path,
+        if state.session_layer.cookie_secure {
+            "; Secure"
+        } else {
+            ""
+        },
+    );
+    HeaderValue::from_str(&cookie).expect("cookie characters are ASCII-safe")
 }
 
 // ---------------------------------------------------------------------

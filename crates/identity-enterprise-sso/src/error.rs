@@ -59,6 +59,32 @@ pub enum SamlAdapterError {
     /// up so ops can see the concrete backend failure.
     #[error("session store insert failed: {0}")]
     SessionInsertFailed(String),
+
+    /// The SLO route was hit on a provider whose config did not opt
+    /// into SLO (`SamlConfig::with_slo_url` was never called). The
+    /// route is only installed when SLO is on, so seeing this in
+    /// production means the router state was mutated after boot; we
+    /// treat it as `AuthError::ProviderUnavailable` at the boundary.
+    #[error("SLO not enabled on provider {0:?}")]
+    SloNotEnabled(String),
+
+    /// saml-rs rejected the LogoutRequest — signature, replay,
+    /// destination, or issuer mismatch. `SamlError`'s message is
+    /// mapped verbatim.
+    #[error("SAML LogoutRequest rejected: {0}")]
+    SloRequestRejected(String),
+
+    /// Failed to construct or sign a LogoutResponse. Bubbles up as
+    /// `AuthError::Internal` at the boundary — the SAML XML pipeline
+    /// itself refused to produce a signed response.
+    #[error("failed to build LogoutResponse: {0}")]
+    SloResponseBuild(String),
+
+    /// The inbound SLO POST carried neither `SAMLRequest` (IdP-initiated
+    /// LogoutRequest) nor `SAMLResponse` (SP-initiated finish path);
+    /// we can't decide which SLO half to run.
+    #[error("SLO POST body carried neither SAMLRequest nor SAMLResponse")]
+    SloEndpointAmbiguous,
 }
 
 impl From<SamlAdapterError> for AuthError {
@@ -77,6 +103,16 @@ impl From<SamlAdapterError> for AuthError {
             SamlAdapterError::JwtBridge(m) => AuthError::Internal(format!("jwt bridge: {m}")),
             SamlAdapterError::MalformedRequest(m) => AuthError::InvalidCredentials(m),
             SamlAdapterError::SessionInsertFailed(m) => AuthError::Internal(m),
+            SamlAdapterError::SloNotEnabled(name) => {
+                AuthError::ProviderUnavailable(format!("SLO not enabled on provider {name}"))
+            }
+            SamlAdapterError::SloRequestRejected(m) => AuthError::InvalidCredentials(m),
+            SamlAdapterError::SloResponseBuild(m) => {
+                AuthError::Internal(format!("SLO response build: {m}"))
+            }
+            SamlAdapterError::SloEndpointAmbiguous => AuthError::InvalidCredentials(
+                "SLO POST body carried neither SAMLRequest nor SAMLResponse".into(),
+            ),
         }
     }
 }

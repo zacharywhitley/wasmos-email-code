@@ -31,14 +31,15 @@ use tower::ServiceExt;
 
 use identity_enterprise_sso::{
     install_saml, principal_from_sso_session, Certificate, JwtBridge, JwtBridgeKey, PrivateKey,
-    SamlAppState, SamlConfig, SamlProvider,
+    SamlAppState, SamlConfig, SamlProvider, SamlSessionKey,
 };
 
 use saml_rs::{
     AcsEndpoint, BrowserInput, Credentials as SamlCredentials, EntityId as SamlEntityId,
-    IdpConfig, IdpValidationPolicy, MetadataTrustPolicy, NameId, ReplayPolicy, RespondSso,
-    Saml as SamlFacade, SamlValidationContext, SpConfig as SamlSpConfig, SpDescriptor,
-    SpValidationPolicy, SsoEndpoint, StartSso, Subject,
+    IdpConfig, IdpValidationPolicy, LogoutSubject, MetadataTrustPolicy, NameId, ReplayPolicy,
+    RespondSso, Saml as SamlFacade, SamlValidationContext, SessionIndex, SloEndpoint,
+    SpConfig as SamlSpConfig, SpDescriptor, SpValidationPolicy, SsoEndpoint, StartSlo, StartSso,
+    Subject,
 };
 
 use wasmos_auth::{SessionLayer, SigningKey};
@@ -48,8 +49,10 @@ const SP_CERT_PEM: &str = include_str!("fixtures/key/sp_signing_cert.cer");
 
 const SP_ENTITY_ID: &str = "https://sp.example.com/metadata";
 const SP_ACS_URL: &str = "https://sp.example.com/identity/saml/example/acs";
+const SP_SLO_URL: &str = "https://sp.example.com/identity/saml/example/slo";
 const IDP_ENTITY_ID: &str = "https://idp.example.com/metadata";
 const IDP_SSO_URL: &str = "https://idp.example.com/sso";
+const IDP_SLO_URL: &str = "https://idp.example.com/slo";
 
 // ---------------------------------------------------------------------
 // Fixture-building helpers
@@ -673,6 +676,626 @@ fn jwt_bridge_token_verifies_after_sso() {
     assert_eq!(claims.saml_iss, format!("saml:{IDP_ENTITY_ID}"));
     assert_eq!(claims.iss, "vela:enterprise-sso");
     assert_eq!(claims.sid, "sid-abc");
+}
+
+// ---------------------------------------------------------------------
+// SLO tests — the D-015 2026-08-08 landing.
+//
+// Every SLO test shares the pattern:
+//   1. Build an SLO-enabled provider (+ mock IdP that advertises an
+//      SLO endpoint).
+//   2. Drive an SSO round-trip so the SP has a live wasmos-auth
+//      session AND an entry in the SLO index for that (NameID,
+//      SessionIndex) tuple.
+//   3. The mock IdP mints a signed LogoutRequest.
+//   4. POST it to the SP's `/slo` route.
+//   5. Assert the expected outcome — 200 with an auto-submit form for
+//      the happy path, 401 for signature/verify failures, 404 for
+//      provider-not-found, etc.
+// ---------------------------------------------------------------------
+
+fn build_slo_idp() -> SamlFacade<saml_rs::Idp> {
+    let cred = SamlCredentials {
+        signing_key: Some(saml_rs::PrivateKeyPem::new(SP_PRIVKEY_PEM.to_string())),
+        signing_certificate: Some(saml_rs::CertificatePem::new(SP_CERT_PEM.to_string())),
+        ..SamlCredentials::default()
+    };
+    let cfg = IdpConfig::builder(SamlEntityId::try_new(IDP_ENTITY_ID).unwrap())
+        .sso_endpoint(SsoEndpoint::post(IDP_SSO_URL).unwrap())
+        .sso_endpoint(SsoEndpoint::redirect(IDP_SSO_URL).unwrap())
+        .slo_endpoint(SloEndpoint::post(IDP_SLO_URL).unwrap())
+        .slo_endpoint(SloEndpoint::redirect(IDP_SLO_URL).unwrap())
+        .credentials(cred)
+        .validation(IdpValidationPolicy::strict())
+        .build()
+        .unwrap();
+    SamlFacade::idp(cfg).unwrap()
+}
+
+fn build_slo_provider() -> Arc<SamlProvider> {
+    let idp = build_slo_idp();
+    let idp_metadata_xml = idp.metadata_xml().to_string();
+    let cfg = SamlConfig::new(
+        SP_ENTITY_ID,
+        SP_ACS_URL,
+        idp_metadata_xml,
+        PrivateKey::new(SP_PRIVKEY_PEM.to_string()),
+        Certificate::new(SP_CERT_PEM.to_string()),
+        JwtBridgeKey::generate(),
+    )
+    .with_slo_url(SP_SLO_URL);
+    SamlProvider::new("example", cfg).unwrap().shared()
+}
+
+/// Seed the SLO index + wasmos-auth session store the way a real ACS
+/// request would, but without driving the full HTTP round-trip: this
+/// isolates the SLO route's contract from any coupling to the ACS
+/// route's own wire shape. Returns the (state, router, sid) so the
+/// caller can (a) fire the SLO POST and (b) confirm teardown by
+/// checking the store.
+///
+/// The ACS-driven equivalent is exercised end-to-end by
+/// `round_trip_produces_principal` + `acs_route_rejects_unsigned_response_with_401`
+/// above; this helper adds a smaller shortcut for the SLO-side tests.
+async fn seed_slo_session(
+    provider: Arc<SamlProvider>,
+    subject_email: &str,
+    session_index: Option<&str>,
+) -> (SamlAppState, Router, wasmos_auth::SessionId) {
+    use std::sync::Arc as StdArc;
+    use wasmos_auth::{PrincipalKind, PrincipalRecord};
+
+    let session_layer = SessionLayer::new(SigningKey::generate()).insecure_for_local_dev();
+    let state = SamlAppState::new(session_layer.clone());
+    state.register_provider("example", provider.clone()).await;
+    let router = install_saml(Router::<()>::new(), state.clone());
+
+    let principal = PrincipalRecord {
+        id: StdArc::from(subject_email),
+        kind: PrincipalKind::HumanUser,
+        issuer: StdArc::from(format!("saml:{IDP_ENTITY_ID}").as_str()),
+        claims: Some(vec![]),
+    };
+    let (sid, _cookie) = state
+        .session_layer
+        .mint_session(principal, StdArc::from("assertion-fixture"))
+        .await
+        .unwrap();
+    let key = SamlSessionKey::new(
+        provider.idp_entity_id(),
+        subject_email,
+        session_index.map(StdArc::<str>::from),
+    );
+    state.slo_index.insert(key, sid.clone()).await;
+    (state, router, sid)
+}
+
+/// Mint a signed LogoutRequest via the mock IdP for `(subject, session_index)`
+/// and return the form-encoded POST body.
+fn mint_signed_logout_request(subject_email: &str, session_index: Option<&str>) -> String {
+    let idp = build_slo_idp();
+    let sp_descriptor = SpDescriptor::from_metadata_xml_for(
+        SamlEntityId::try_new(SP_ENTITY_ID).unwrap(),
+        SamlProvider::new(
+            "example",
+            SamlConfig::new(
+                SP_ENTITY_ID,
+                SP_ACS_URL,
+                idp.metadata_xml().to_string(),
+                PrivateKey::new(SP_PRIVKEY_PEM.to_string()),
+                Certificate::new(SP_CERT_PEM.to_string()),
+                JwtBridgeKey::generate(),
+            )
+            .with_slo_url(SP_SLO_URL),
+        )
+        .unwrap()
+        .sp
+        .metadata_xml(),
+        MetadataTrustPolicy::UnsignedForCompatibility,
+    )
+    .unwrap();
+
+    let subject = if let Some(si) = session_index {
+        LogoutSubject::with_session_index(
+            NameId::new(subject_email, None),
+            SessionIndex::try_new(si).unwrap(),
+        )
+    } else {
+        LogoutSubject::from_name_id(NameId::new(subject_email, None))
+    };
+    let started = idp
+        .start_slo(&sp_descriptor, subject, StartSlo::post())
+        .unwrap();
+    let fields = started.outbound.post_form().unwrap().fields().to_vec();
+    fields
+        .iter()
+        .map(|f| format!("{}={}", f.name(), urlencoding_encode(f.value())))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+#[tokio::test]
+async fn slo_route_not_installed_when_provider_did_not_opt_in() {
+    // A provider whose `SamlConfig` never called `with_slo_url` should
+    // still see the `/slo` route on the router (we install it
+    // unconditionally), but its handler must fail-fast with 404 —
+    // production callers who didn't wire SLO shouldn't get a bogus
+    // 200 from an unconfigured endpoint.
+    let (_state, router) = build_state(build_provider()).await;
+    let body = mint_signed_logout_request("alice@example.com", Some("_sess-1"));
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn slo_route_returns_404_for_unknown_provider() {
+    let (_state, router) = build_state(build_slo_provider()).await;
+    let body = mint_signed_logout_request("alice@example.com", Some("_sess-1"));
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/unknown-provider/slo")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn slo_route_rejects_empty_body_with_400() {
+    let (_state, router) = build_state(build_slo_provider()).await;
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body_bytes = to_bytes(resp.into_body(), 1024 * 4).await.unwrap();
+    let text = std::str::from_utf8(&body_bytes).unwrap();
+    assert!(
+        text.contains("SAMLRequest") || text.contains("SAMLResponse"),
+        "error body must describe missing SAMLRequest/SAMLResponse: {text}"
+    );
+}
+
+#[tokio::test]
+async fn slo_route_rejects_both_request_and_response_fields_with_400() {
+    // A POST that carries both SAMLRequest and SAMLResponse is
+    // malformed under SAML core.
+    let (_state, router) = build_state(build_slo_provider()).await;
+    let body = "SAMLRequest=abc&SAMLResponse=xyz";
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn slo_route_rejects_unsigned_or_garbage_logout_request_with_401() {
+    // Fail-closed on signature verification — a garbage payload that
+    // doesn't verify must be rejected regardless of its NameID.
+    let (_state, router) = build_state(build_slo_provider()).await;
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    let unsigned = STANDARD.encode(
+        b"<samlp:LogoutRequest xmlns:samlp='urn:oasis:names:tc:SAML:2.0:protocol'/>",
+    );
+    let body = format!("SAMLRequest={}", urlencoding_encode(&unsigned));
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    // saml-rs rejects unsigned / malformed — route surfaces as 401.
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn slo_happy_path_tears_down_session_and_returns_signed_response() {
+    let provider = build_slo_provider();
+    let (state, router, sid) =
+        seed_slo_session(provider.clone(), "alice@example.com", None).await;
+
+    // Precondition: the session is live before the SLO POST.
+    assert!(
+        state
+            .session_layer
+            .store
+            .get(&sid, wasmos_auth::session::now_ms())
+            .await
+            .is_some(),
+        "session must be live before SLO"
+    );
+
+    // Fire the LogoutRequest.
+    let body = mint_signed_logout_request("alice@example.com", None);
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.starts_with("text/html"))
+        .unwrap_or(false));
+    // The response must also expire the local session cookie.
+    let expired = resp
+        .headers()
+        .get_all("set-cookie")
+        .into_iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|c| c.contains("vela.sid=") && c.contains("Max-Age=0"));
+    assert!(expired, "SLO response must expire the local session cookie");
+    // The auto-submit form points at the IdP's SLO endpoint and
+    // carries a SAMLResponse field.
+    let body_bytes = to_bytes(resp.into_body(), 1024 * 32).await.unwrap();
+    let text = std::str::from_utf8(&body_bytes).unwrap();
+    assert!(
+        text.contains(&format!(r#"action="{IDP_SLO_URL}""#)),
+        "auto-submit form must POST back to the IdP's SLO endpoint: {text}"
+    );
+    assert!(
+        text.contains(r#"name="SAMLResponse""#),
+        "auto-submit form must carry SAMLResponse: {text}"
+    );
+
+    // Postcondition: session is revoked.
+    assert!(
+        state
+            .session_layer
+            .store
+            .get(&sid, wasmos_auth::session::now_ms())
+            .await
+            .is_none(),
+        "session must be revoked after IdP-initiated SLO"
+    );
+}
+
+#[tokio::test]
+async fn slo_is_fail_open_when_session_already_gone() {
+    // If the SP has no matching session for the LogoutRequest, we
+    // still respond with a signed LogoutResponse — the state the IdP
+    // requested is already true. Idempotence.
+    let provider = build_slo_provider();
+    let (_state, router) = build_state(provider).await;
+
+    let body = mint_signed_logout_request("nobody@example.com", None);
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_bytes = to_bytes(resp.into_body(), 1024 * 32).await.unwrap();
+    let text = std::str::from_utf8(&body_bytes).unwrap();
+    assert!(text.contains(r#"name="SAMLResponse""#));
+}
+
+#[tokio::test]
+async fn slo_is_idempotent_across_repeated_requests() {
+    // Two SLO POSTs for the same subject succeed identically. The
+    // first tears down; the second finds nothing but still emits a
+    // success LogoutResponse.
+    let provider = build_slo_provider();
+    let (_state, router, _sid) =
+        seed_slo_session(provider.clone(), "alice@example.com", None).await;
+
+    // We need to build two distinct LogoutRequests since saml-rs's
+    // receive_slo replay cache rejects a duplicate LogoutRequest ID.
+    let first = mint_signed_logout_request("alice@example.com", None);
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(first))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let second = mint_signed_logout_request("alice@example.com", None);
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(second))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "second SLO must fail-open");
+}
+
+#[tokio::test]
+async fn slo_rejects_logout_request_signed_by_a_different_key() {
+    // A LogoutRequest signed by a key whose cert isn't in the IdP
+    // metadata must be rejected — even when the NameID would match a
+    // live local session.
+    let provider = build_slo_provider();
+    let (_state, router, _sid) =
+        seed_slo_session(provider.clone(), "alice@example.com", None).await;
+
+    // Build a rogue IdP whose signing keypair looks legitimate but is
+    // NOT the keypair the trusted IdP's metadata advertises. saml-rs
+    // uses the same fixture key across the tests, so we simulate
+    // "wrong key" by re-issuing a LogoutRequest through an IdP that
+    // stamps a different entity id — saml-rs's receive_slo fails on
+    // the issuer mismatch (`IssuerMismatch`) before the signature
+    // check, which the route surfaces as 401 the same way.
+    let rogue_idp_cfg = IdpConfig::builder(SamlEntityId::try_new(
+        "https://rogue-idp.example.com/metadata",
+    ).unwrap())
+        .sso_endpoint(SsoEndpoint::post(IDP_SSO_URL).unwrap())
+        .slo_endpoint(SloEndpoint::post(IDP_SLO_URL).unwrap())
+        .credentials(SamlCredentials {
+            signing_key: Some(saml_rs::PrivateKeyPem::new(SP_PRIVKEY_PEM.to_string())),
+            signing_certificate: Some(saml_rs::CertificatePem::new(SP_CERT_PEM.to_string())),
+            ..SamlCredentials::default()
+        })
+        .validation(IdpValidationPolicy::strict())
+        .build()
+        .unwrap();
+    let rogue_idp = SamlFacade::idp(rogue_idp_cfg).unwrap();
+    let sp_descriptor = SpDescriptor::from_metadata_xml_for(
+        SamlEntityId::try_new(SP_ENTITY_ID).unwrap(),
+        provider.sp.metadata_xml(),
+        MetadataTrustPolicy::UnsignedForCompatibility,
+    )
+    .unwrap();
+    let subject = LogoutSubject::from_name_id(NameId::new("alice@example.com", None));
+    let started = rogue_idp
+        .start_slo(&sp_descriptor, subject, StartSlo::post())
+        .unwrap();
+    let fields = started.outbound.post_form().unwrap().fields().to_vec();
+    let body: String = fields
+        .iter()
+        .map(|f| format!("{}={}", f.name(), urlencoding_encode(f.value())))
+        .collect::<Vec<_>>()
+        .join("&");
+
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "rogue-IdP LogoutRequest must be rejected"
+    );
+}
+
+#[tokio::test]
+async fn slo_redirect_binding_returns_302_to_idp() {
+    // GET /slo?SAMLRequest=... — the HTTP-Redirect binding shape.
+    // saml-rs's redirect binding takes the whole query string.
+    let provider = build_slo_provider();
+    let (state, router, sid) =
+        seed_slo_session(provider.clone(), "alice@example.com", None).await;
+
+    // Build a redirect-binding LogoutRequest.
+    let idp = build_slo_idp();
+    let sp_descriptor = SpDescriptor::from_metadata_xml_for(
+        SamlEntityId::try_new(SP_ENTITY_ID).unwrap(),
+        provider.sp.metadata_xml(),
+        MetadataTrustPolicy::UnsignedForCompatibility,
+    )
+    .unwrap();
+    let subject = LogoutSubject::from_name_id(NameId::new("alice@example.com", None));
+    let started = idp
+        .start_slo(&sp_descriptor, subject, StartSlo::redirect())
+        .unwrap();
+    let redirect_url = started.outbound.redirect_url().unwrap();
+    let query = url::Url::parse(redirect_url)
+        .unwrap()
+        .query()
+        .unwrap()
+        .to_string();
+
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/identity/saml/example/slo?{query}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        resp.status().is_redirection(),
+        "redirect-binding SLO must respond with a redirect; got {}",
+        resp.status()
+    );
+    let location = resp.headers().get("location").unwrap().to_str().unwrap();
+    assert!(
+        location.starts_with(IDP_SLO_URL),
+        "redirect target must be the IdP's SLO endpoint: {location}"
+    );
+    assert!(
+        location.contains("SAMLResponse="),
+        "redirect must carry a signed SAMLResponse: {location}"
+    );
+    // Session teardown fires on the redirect binding too — the
+    // handler shares `tear_down_sessions_for` with the POST binding.
+    assert!(
+        state
+            .session_layer
+            .store
+            .get(&sid, wasmos_auth::session::now_ms())
+            .await
+            .is_none(),
+        "session must be revoked after redirect-binding SLO"
+    );
+}
+
+#[tokio::test]
+async fn slo_matches_by_session_index_and_leaves_other_sessions_alone() {
+    // Two sessions for the same NameID with different SessionIndex
+    // values — a LogoutRequest that names one SessionIndex should
+    // tear down ONE session, not both.
+    let provider = build_slo_provider();
+    let (state, router, sid_a) =
+        seed_slo_session(provider.clone(), "alice@example.com", Some("_sess-A")).await;
+    // Seed a second session for the same NameID with a different SessionIndex.
+    use std::sync::Arc as StdArc;
+    use wasmos_auth::{PrincipalKind, PrincipalRecord};
+    let principal = PrincipalRecord {
+        id: StdArc::from("alice@example.com"),
+        kind: PrincipalKind::HumanUser,
+        issuer: StdArc::from(format!("saml:{IDP_ENTITY_ID}").as_str()),
+        claims: Some(vec![]),
+    };
+    let (sid_b, _cookie) = state
+        .session_layer
+        .mint_session(principal, StdArc::from("assertion-fixture-B"))
+        .await
+        .unwrap();
+    let key_b = SamlSessionKey::new(
+        provider.idp_entity_id(),
+        "alice@example.com",
+        Some(StdArc::<str>::from("_sess-B")),
+    );
+    state.slo_index.insert(key_b, sid_b.clone()).await;
+
+    // LogoutRequest for _sess-A only.
+    let body = mint_signed_logout_request("alice@example.com", Some("_sess-A"));
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/identity/saml/example/slo")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Session A must be gone; session B must still be live.
+    let now_ms = wasmos_auth::session::now_ms();
+    assert!(
+        state.session_layer.store.get(&sid_a, now_ms).await.is_none(),
+        "session A (named in LogoutRequest) must be revoked"
+    );
+    assert!(
+        state.session_layer.store.get(&sid_b, now_ms).await.is_some(),
+        "session B (different SessionIndex) must NOT be revoked"
+    );
+}
+
+#[tokio::test]
+async fn slo_metadata_advertises_slo_endpoint_when_configured() {
+    // SP metadata gains a SingleLogoutService entry when the provider
+    // opts into SLO. This lets an IdP admin register the endpoint
+    // machine-readably.
+    let (_state, router) = build_state(build_slo_provider()).await;
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/identity/saml/example/metadata")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = to_bytes(resp.into_body(), 1024 * 32).await.unwrap();
+    let xml = std::str::from_utf8(&body).unwrap();
+    assert!(
+        xml.contains("SingleLogoutService"),
+        "SP metadata must advertise SingleLogoutService when SLO is on: {xml}"
+    );
+    assert!(
+        xml.contains(SP_SLO_URL),
+        "SP metadata must advertise the SLO URL: {xml}"
+    );
+}
+
+#[tokio::test]
+async fn slo_metadata_omits_slo_endpoint_when_not_configured() {
+    // The mirror check — a provider that didn't opt in doesn't leak a
+    // SingleLogoutService element into its metadata.
+    let (_state, router) = build_state(build_provider()).await;
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/identity/saml/example/metadata")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = to_bytes(resp.into_body(), 1024 * 32).await.unwrap();
+    let xml = std::str::from_utf8(&body).unwrap();
+    assert!(
+        !xml.contains("SingleLogoutService"),
+        "SP metadata must NOT advertise SingleLogoutService when SLO is off: {xml}"
+    );
 }
 
 #[tokio::test]

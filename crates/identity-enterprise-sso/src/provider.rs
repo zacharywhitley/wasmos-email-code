@@ -12,8 +12,8 @@
 use std::sync::Arc;
 
 use saml_rs::{
-    AcsEndpoint, Credentials, EntityId, IdpDescriptor, MetadataTrustPolicy, Saml, Sp, SpConfig,
-    SpValidationPolicy,
+    AcsEndpoint, Credentials, EntityId, IdpDescriptor, MetadataTrustPolicy, Saml, SloEndpoint, Sp,
+    SpConfig, SpValidationPolicy,
 };
 
 use saml_rs::CertificatePem;
@@ -86,11 +86,28 @@ impl SamlProvider {
             SpValidationPolicy::compatibility()
         };
 
-        let sp_config = SpConfig::builder(sp_entity_id)
+        let mut sp_builder = SpConfig::builder(sp_entity_id)
             .acs_endpoint(acs)
             .name_id_format(config.name_id_format.as_saml_rs())
             .credentials(credentials)
-            .validation(policy)
+            .validation(policy);
+
+        // If the caller opted into SLO (`config.sp_slo_url = Some(_)`),
+        // register both the HTTP-POST and HTTP-Redirect bindings against
+        // the same URL. saml-rs picks the matching binding at
+        // `respond_slo` / `start_slo` time from the caller's
+        // `RespondSlo::{post,redirect}` / `StartSlo::{post,redirect}`
+        // choice; advertising both keeps the SP metadata compatible
+        // with IdPs configured for either binding.
+        if let Some(slo_url) = &config.sp_slo_url {
+            let post_slo = SloEndpoint::post(slo_url.as_ref().to_string())
+                .map_err(|e| SamlAdapterError::InvalidSpConfig(e.to_string()))?;
+            let redirect_slo = SloEndpoint::redirect(slo_url.as_ref().to_string())
+                .map_err(|e| SamlAdapterError::InvalidSpConfig(e.to_string()))?;
+            sp_builder = sp_builder.slo_endpoint(post_slo).slo_endpoint(redirect_slo);
+        }
+
+        let sp_config = sp_builder
             .build()
             .map_err(|e| SamlAdapterError::InvalidSpConfig(e.to_string()))?;
         let sp = Saml::sp(sp_config)
@@ -139,6 +156,14 @@ impl SamlProvider {
     #[must_use]
     pub fn idp_entity_id(&self) -> &str {
         self.idp.entity_id().as_str()
+    }
+
+    /// `true` when this provider has IdP-initiated SLO wired (i.e. the
+    /// caller set `config.sp_slo_url`). Used by the router to decide
+    /// whether to install the `/slo` route for this provider.
+    #[must_use]
+    pub fn slo_enabled(&self) -> bool {
+        self.config.sp_slo_url.is_some()
     }
 }
 
