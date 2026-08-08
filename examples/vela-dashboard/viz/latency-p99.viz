@@ -1,0 +1,31 @@
+# Latency p99 — line chart of the hourly p99 of `metrics.value_ms`
+# for `kind='latency'` rows, one series per service.
+#
+# The stroke channel picks up chart-categorical(service) so every
+# service reads its own hue from the theme's chart-palette without a
+# hex literal touching this file.
+
+visualization "latency-p99" {
+    source latency {
+        query: "SELECT date_trunc('hour', ts) AS ts, service, quantile_cont(value_ms, 0.99) AS p99 FROM metrics WHERE kind='latency' AND ts BETWEEN $start AND $end GROUP BY 1, 2 ORDER BY 1"
+        columns: [ts: temporal, service: string, p99: number]
+    }
+
+    marks {
+        line {
+            x: ts
+            y: p99
+            stroke: chart-categorical(service)
+        }
+    }
+
+    interactions {
+        hover: highlight-mark
+        click: emit-selection
+    }
+
+    style {
+        padding: 24
+        axes { chart-axis-line, chart-grid }
+    }
+}

@@ -1,0 +1,32 @@
+# Error rate — line chart of the hourly average of `metrics.value_bool`
+# for `kind='error'` rows (i.e. the fraction of error samples that
+# actually recorded an error) per service.
+#
+# Users brush a range on this chart to drive the "Top errors" panel
+# (see the dashboard's `link selection to "Error rate"` clause).
+
+visualization "error-rate" {
+    source errors {
+        query: "SELECT date_trunc('hour', ts) AS ts, service, avg(CAST(value_bool AS INT)) AS error_rate FROM metrics WHERE kind='error' AND ts BETWEEN $start AND $end GROUP BY 1, 2 ORDER BY 1"
+        columns: [ts: temporal, service: string, error_rate: number]
+    }
+
+    marks {
+        line {
+            x: ts
+            y: error_rate
+            stroke: chart-categorical(service)
+        }
+    }
+
+    interactions {
+        hover: highlight-mark
+        click: emit-selection
+        brush: emit-selection
+    }
+
+    style {
+        padding: 24
+        axes { chart-axis-line, chart-grid }
+    }
+}

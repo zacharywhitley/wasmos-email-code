@@ -1,0 +1,3502 @@
+[
+  {
+    "ts": "2026-08-01T12:08:00.493Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 351,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T12:17:35.188Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 488,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T12:33:17.650Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 11,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T12:55:51.116Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 56,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T13:24:45.405Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 299,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T13:47:26.359Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-01T13:57:54.575Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 16,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T14:21:37.240Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-01T14:46:32.133Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 10,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T14:54:33.942Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 65,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T15:29:52.267Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 16,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T15:43:50.389Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 24,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T16:04:16.355Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 18,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T16:23:25.333Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 67,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T16:49:25.360Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 31,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T16:55:07.827Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 10,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T17:30:31.070Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 134,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T17:48:00.833Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 791,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T18:03:44.473Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-01T18:16:48.536Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 610,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T18:36:05.169Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 290,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T19:02:02.636Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 81,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T19:31:49.121Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 982,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T19:43:02.381Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 8,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T20:07:47.330Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 22,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T20:22:51.047Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 197,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T20:46:43.998Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-01T21:11:48.851Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 146,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T21:28:56.232Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 200,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T21:48:27.487Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 497,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T22:04:07.719Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 17,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T22:18:27.134Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-01T22:42:07.182Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 84,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T23:06:40.013Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-01T23:30:39.416Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 10,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-01T23:47:38.192Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 279,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T00:03:28.015Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 28,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T00:26:00.577Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 719,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T00:52:52.593Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-02T01:01:46.473Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-02T01:31:56.341Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 115,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T01:42:01.975Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 377,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T02:07:48.008Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 20,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T02:25:33.834Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 158,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T02:56:04.537Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 9,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T03:14:23.128Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-02T03:21:34.059Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 90,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T03:56:00.932Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 8,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T04:05:17.051Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 22,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T04:24:12.736Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 320,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T04:39:01.191Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 429,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T05:08:44.467Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 431,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T05:31:02.461Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 761,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T05:51:06.103Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 8,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T06:09:59.632Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 423,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T06:21:19.103Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 1040,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T06:54:40.205Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 725,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T07:04:27.800Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 763,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T07:26:16.296Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 436,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T07:45:01.458Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 785,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T08:10:39.643Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 34,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T08:27:44.014Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-02T08:56:34.866Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-02T09:12:47.060Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 776,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T09:25:14.108Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 126,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T09:49:56.624Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 8,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T10:09:40.626Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 129,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T10:29:18.191Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 48,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T10:59:21.151Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 154,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T11:17:03.013Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 20,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T11:36:54.976Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 880,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T11:52:27.255Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 9,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T12:06:54.592Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 16,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T12:32:04.501Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 10,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T12:53:57.706Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 283,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T13:20:07.401Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 50,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T13:29:08.357Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 9,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T13:52:51.713Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 14,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T14:11:30.857Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 50,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T14:38:27.497Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 156,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T14:54:21.282Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 10,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T15:06:02.101Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-02T15:34:51.525Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-02T16:01:57.886Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 7,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T16:09:29.248Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 79,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T16:38:21.831Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 309,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T16:55:20.519Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 74,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T17:11:14.729Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 35,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T17:42:28.025Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 36,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T17:50:58.141Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 873,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T18:11:52.178Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 27,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T18:34:55.174Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 19,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T19:02:32.344Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 34,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T19:23:04.305Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 752,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T19:38:59.561Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 15,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T20:01:18.539Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 23,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T20:16:16.034Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 516,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T20:43:43.301Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 15,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T20:50:20.109Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 136,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T21:07:20.089Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-02T21:29:09.962Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-02T21:49:17.856Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 97,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T22:11:20.325Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 9,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T22:38:58.584Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-02T23:04:11.502Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 324,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T23:17:41.970Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 214,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T23:35:51.029Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 114,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-02T23:57:29.834Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 110,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T00:12:34.248Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": true
+  },
+  {
+    "ts": "2026-08-03T00:44:28.189Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 496,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T00:59:31.073Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 9,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T01:22:42.399Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 355,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T01:42:30.974Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 174,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T02:02:13.724Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 124,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T02:23:59.059Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 10,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T02:33:45.123Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 698,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T02:54:11.957Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 15,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T03:14:43.161Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 778,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T03:37:35.850Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 686,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T03:50:11.765Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 51,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T04:24:18.769Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 25,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T04:30:21.043Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-03T04:51:07.843Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 35,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T05:21:54.395Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 99,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T05:35:58.809Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 139,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T05:57:43.214Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 8,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T06:11:36.568Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 21,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T06:45:21.009Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 352,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T06:52:39.041Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 8,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T07:25:41.137Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 266,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T07:33:51.276Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-03T08:01:41.374Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 104,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T08:21:17.351Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 13,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T08:41:53.964Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 816,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T09:00:19.942Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-03T09:20:06.011Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 79,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T09:36:25.877Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 375,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T10:02:38.033Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 1019,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T10:30:03.012Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 35,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T10:47:36.254Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 8,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T11:11:17.603Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 54,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T11:18:04.532Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 34,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T11:43:04.054Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 550,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T11:57:34.983Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-03T12:31:30.236Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 326,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T12:41:58.990Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-03T13:02:39.275Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 35,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T13:22:08.604Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 30,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T13:50:24.047Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 436,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T13:57:00.999Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-03T14:21:49.238Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 347,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T14:45:48.622Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-03T15:06:10.160Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 26,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T15:33:21.579Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 48,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T15:43:59.836Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 34,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T16:03:31.658Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": true
+  },
+  {
+    "ts": "2026-08-03T16:26:57.334Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 38,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T16:49:10.210Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-03T17:04:49.594Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 614,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T17:16:46.220Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 35,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T17:48:48.347Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-03T18:07:23.706Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 44,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T18:29:02.573Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 60,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T18:46:01.378Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 308,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T18:58:08.397Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 426,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T19:21:03.099Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 49,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T19:44:40.296Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 43,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T20:06:56.467Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 124,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T20:21:27.114Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 640,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T20:40:51.756Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 18,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T20:58:10.560Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 617,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T21:28:15.312Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 12,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T21:41:01.991Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 29,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T22:15:40.374Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-03T22:28:27.659Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 31,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T22:45:15.252Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 243,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T23:09:49.404Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 18,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-03T23:35:04.803Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-03T23:50:02.934Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 58,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T00:07:25.948Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 289,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T00:30:10.765Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 80,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T00:54:41.287Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 8,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T01:10:16.309Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 40,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T01:36:50.101Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 67,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T01:52:48.409Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-04T02:02:09.216Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 16,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T02:31:32.871Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-04T02:53:26.540Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 322,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T03:01:54.133Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 998,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T03:33:16.607Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 205,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T03:51:23.736Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 89,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T04:17:55.538Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 41,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T04:39:17.333Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 74,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T04:46:28.229Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-04T05:08:46.276Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 882,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T05:33:16.764Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 51,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T05:49:25.041Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-04T06:06:43.386Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 17,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T06:27:35.539Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-04T06:52:39.186Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-04T07:19:02.581Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-04T07:30:40.794Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-04T07:57:54.562Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 9,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T08:12:59.990Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 31,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T08:29:24.802Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 202,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T08:46:34.790Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 9,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T09:17:35.803Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 310,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T09:35:20.905Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 942,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T09:59:14.639Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 248,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T10:16:42.376Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-04T10:41:34.959Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 202,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T10:52:50.886Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 203,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T11:20:53.938Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 14,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T11:38:39.106Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 111,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T12:00:38.238Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 22,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T12:11:18.325Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-04T12:31:14.488Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-04T12:52:48.839Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 10,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T13:11:11.477Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 213,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T13:37:52.566Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 606,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T13:57:44.626Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 271,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T14:17:29.863Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 279,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T14:29:47.690Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-04T14:51:57.796Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 49,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T15:07:52.627Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 12,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T15:43:05.986Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 509,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T15:59:30.360Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 118,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T16:16:22.523Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-04T16:30:46.710Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 78,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T16:50:32.994Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 59,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T17:08:01.266Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 38,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T17:36:28.003Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 25,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T17:48:20.816Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 12,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T18:16:16.281Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 435,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T18:44:38.149Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 35,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T18:55:44.588Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 228,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T19:12:44.308Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 56,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T19:34:17.066Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-04T19:51:00.512Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 40,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T20:22:21.888Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-04T20:41:28.154Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 78,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T21:03:43.809Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 156,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T21:16:52.411Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 8,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T21:39:56.391Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 155,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T21:58:00.057Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 37,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T22:21:16.655Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 77,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T22:46:33.161Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 34,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T23:05:11.322Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 665,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T23:12:32.096Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 439,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T23:45:09.993Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 115,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-04T23:55:15.477Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": true
+  },
+  {
+    "ts": "2026-08-05T00:27:54.492Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 268,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T00:33:12.027Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 9,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T01:01:06.477Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 26,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T01:15:46.650Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 10,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T01:38:11.600Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 85,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T02:05:40.350Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T02:27:05.905Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 86,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T02:48:22.961Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 16,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T02:58:06.754Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T03:26:12.458Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T03:36:09.627Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 38,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T04:07:45.624Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 248,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T04:29:39.055Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 530,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T04:38:35.675Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 16,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T05:06:38.816Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 259,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T05:27:44.628Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 91,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T05:43:34.469Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 33,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T06:08:48.265Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 15,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T06:17:25.242Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 236,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T06:49:56.557Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T07:10:21.976Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 207,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T07:30:49.315Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 8,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T07:45:17.525Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 12,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T08:00:50.009Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 1008,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T08:15:33.958Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 81,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T08:47:58.133Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 10,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T09:03:17.406Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 47,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T09:31:07.080Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": true
+  },
+  {
+    "ts": "2026-08-05T09:50:41.013Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 189,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T10:05:29.129Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 11,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T10:20:11.432Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T10:51:31.389Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 173,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T11:07:00.842Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 12,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T11:20:14.414Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 291,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T11:41:17.166Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 14,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T12:04:57.822Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T12:24:24.891Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 13,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T12:42:19.220Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 11,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T13:10:16.313Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 439,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T13:21:35.396Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 14,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T13:39:52.951Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 90,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T14:01:26.000Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 54,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T14:19:45.705Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T14:50:40.371Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 11,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T14:59:40.333Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T15:19:21.588Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T15:38:54.462Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": true
+  },
+  {
+    "ts": "2026-08-05T16:14:21.936Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 17,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T16:32:06.365Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 323,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T16:46:07.065Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T17:05:43.973Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 32,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T17:35:53.491Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 34,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T17:45:05.651Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 306,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T18:10:27.986Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T18:22:01.683Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 291,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T18:55:06.142Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 925,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T19:02:45.447Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T19:31:46.926Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T19:43:32.341Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 28,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T20:12:33.366Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 35,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T20:35:34.778Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 193,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T20:57:14.635Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 278,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T21:17:05.518Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T21:34:34.662Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 15,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T21:54:47.571Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 442,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T22:19:26.184Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T22:23:04.215Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 10,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T22:50:51.443Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 120,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T23:03:03.109Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-05T23:27:01.842Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 62,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-05T23:52:54.661Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 33,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T00:13:37.979Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 219,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T00:31:58.933Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 373,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T00:42:57.607Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-06T01:21:03.204Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-06T01:34:13.241Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 92,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T01:45:06.850Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 112,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T02:09:12.632Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-06T02:24:45.644Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 73,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T02:48:36.721Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 30,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T03:19:29.963Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 10,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T03:27:40.320Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": true
+  },
+  {
+    "ts": "2026-08-06T03:59:37.327Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 51,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T04:11:25.050Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 18,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T04:41:34.867Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 148,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T04:49:14.037Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 77,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T05:09:00.593Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 649,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T05:29:02.069Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 177,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T05:47:21.283Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 12,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T06:20:45.350Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-06T06:35:42.750Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 11,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T07:01:35.126Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 121,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T07:09:28.646Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 55,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T07:29:57.343Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-06T07:48:02.655Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-06T08:20:45.341Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 13,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T08:28:31.602Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 12,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T08:59:21.382Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 145,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T09:23:46.695Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 349,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T09:33:12.522Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 905,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T09:49:32.580Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 806,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T10:21:36.646Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 21,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T10:32:54.185Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-06T10:57:11.326Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 693,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T11:17:44.617Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-06T11:37:14.278Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-06T12:04:02.743Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 14,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T12:19:52.324Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 310,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T12:29:08.847Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 157,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T12:57:55.318Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": true
+  },
+  {
+    "ts": "2026-08-06T13:15:26.876Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 18,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T13:46:20.837Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 117,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T14:05:53.276Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 442,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T14:27:05.732Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 12,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T14:34:33.518Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-06T14:50:15.235Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 382,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T15:15:41.688Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 30,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T15:34:01.222Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 379,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T16:06:09.255Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-06T16:21:58.394Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 213,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T16:47:29.682Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 21,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T16:52:26.772Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 11,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T17:18:58.836Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 10,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T17:47:59.757Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-06T17:59:41.419Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 70,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T18:21:44.817Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 25,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T18:33:56.724Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 70,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T19:04:29.360Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 10,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T19:16:45.743Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-06T19:41:02.248Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 300,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T20:02:52.831Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 405,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T20:13:24.186Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 243,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T20:46:52.062Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 714,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T21:07:49.173Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 227,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T21:19:07.245Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 24,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T21:46:48.841Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 601,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T22:00:57.588Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 131,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T22:30:18.509Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 416,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T22:49:22.124Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 599,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T23:05:19.227Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 133,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T23:24:22.299Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 10,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-06T23:35:51.324Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 99,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T00:11:16.466Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 36,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T00:28:35.231Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 40,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T00:45:26.692Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 277,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T00:58:50.938Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 815,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T01:23:33.038Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 219,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T01:48:42.307Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-07T02:09:07.776Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 8,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T02:18:54.335Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 16,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T02:45:30.562Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 205,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T02:59:25.264Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 197,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T03:27:12.965Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 197,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T03:39:24.585Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 1004,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T04:03:21.765Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 693,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T04:22:06.570Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 309,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T04:48:11.574Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 145,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T05:09:48.616Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 43,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T05:30:16.350Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 10,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T05:37:57.656Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-07T05:59:14.843Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-07T06:34:32.731Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 18,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T06:43:33.892Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 30,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T07:03:51.260Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 40,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T07:18:31.853Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 1074,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T07:40:56.653Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 50,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T08:08:23.336Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-07T08:35:53.366Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 567,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T08:46:52.506Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 639,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T09:15:31.378Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 20,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T09:31:56.259Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 13,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T09:51:33.648Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 819,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T10:14:35.422Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 656,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T10:19:31.824Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-07T10:46:07.981Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 36,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T10:59:47.684Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 31,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T11:30:30.263Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 17,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T11:49:11.734Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-07T12:07:08.065Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 130,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T12:33:19.186Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 28,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T12:43:33.216Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 160,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T13:10:22.433Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 139,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T13:25:14.332Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 612,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T13:45:47.436Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-07T14:18:37.929Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 310,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T14:26:08.706Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 509,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T14:56:46.070Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-07T15:17:56.392Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 75,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T15:25:15.589Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 12,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T15:58:38.820Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 7,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T16:12:45.897Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-07T16:29:48.429Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-07T16:43:52.301Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 12,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T17:03:20.793Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-07T17:32:19.296Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 48,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T17:43:27.530Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 24,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T18:08:44.647Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-07T18:39:53.369Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 59,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T18:43:40.946Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 86,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T19:19:57.461Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 9,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T19:39:07.265Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 29,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T19:57:43.308Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 92,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T20:18:26.860Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 162,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T20:35:37.081Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 13,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T21:01:38.708Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 232,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T21:06:16.558Z",
+    "kind": "error",
+    "service": "api-gateway",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-07T21:30:29.981Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-07T21:54:45.393Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 107,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T22:21:24.589Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-07T22:36:47.661Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 171,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T22:57:07.768Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 443,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T23:21:21.026Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 16,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T23:40:28.516Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 130,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-07T23:54:29.615Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 123,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T00:21:31.117Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 754,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T00:36:48.777Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 12,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T00:46:32.218Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-08T01:13:17.058Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 566,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T01:28:34.875Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-08T01:50:14.925Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 32,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T02:06:20.812Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-08T02:38:43.950Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 29,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T02:49:14.528Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 13,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T03:12:37.964Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 955,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T03:32:21.076Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 834,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T03:52:46.057Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 108,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T04:09:39.409Z",
+    "kind": "error",
+    "service": "auth",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-08T04:30:02.951Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 231,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T04:57:38.069Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 58,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T05:24:51.368Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 611,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T05:42:04.186Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 81,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T05:58:59.706Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 9,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T06:11:43.382Z",
+    "kind": "error",
+    "service": "viz",
+    "value_ms": null,
+    "value_bool": true
+  },
+  {
+    "ts": "2026-08-08T06:36:23.526Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 19,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T07:05:16.078Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 73,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T07:21:20.559Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 40,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T07:45:56.547Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 1054,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T08:06:34.927Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 1041,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T08:15:18.636Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 12,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T08:40:36.788Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 688,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T08:55:53.674Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 446,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T09:16:36.421Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 208,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T09:38:11.533Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 20,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T10:01:04.475Z",
+    "kind": "latency",
+    "service": "dataset",
+    "value_ms": 118,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T10:26:04.259Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 1082,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T10:39:29.446Z",
+    "kind": "latency",
+    "service": "api-gateway",
+    "value_ms": 185,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T10:52:02.065Z",
+    "kind": "latency",
+    "service": "auth",
+    "value_ms": 28,
+    "value_bool": null
+  },
+  {
+    "ts": "2026-08-08T11:25:07.030Z",
+    "kind": "error",
+    "service": "dataset",
+    "value_ms": null,
+    "value_bool": false
+  },
+  {
+    "ts": "2026-08-08T11:36:45.317Z",
+    "kind": "latency",
+    "service": "viz",
+    "value_ms": 327,
+    "value_bool": null
+  }
+]

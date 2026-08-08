@@ -1,0 +1,1002 @@
+[
+  {
+    "ts": "2026-08-01T12:08:47.410Z",
+    "region": "us-west",
+    "amount": 1614
+  },
+  {
+    "ts": "2026-08-01T12:58:07.773Z",
+    "region": "us-east",
+    "amount": 6394
+  },
+  {
+    "ts": "2026-08-01T13:57:13.418Z",
+    "region": "eu-central",
+    "amount": 2197
+  },
+  {
+    "ts": "2026-08-01T14:24:09.126Z",
+    "region": "apac",
+    "amount": 7225
+  },
+  {
+    "ts": "2026-08-01T15:37:58.047Z",
+    "region": "us-west",
+    "amount": 8853
+  },
+  {
+    "ts": "2026-08-01T16:34:20.001Z",
+    "region": "us-east",
+    "amount": 451
+  },
+  {
+    "ts": "2026-08-01T16:51:45.077Z",
+    "region": "eu-central",
+    "amount": 741
+  },
+  {
+    "ts": "2026-08-01T17:59:06.867Z",
+    "region": "apac",
+    "amount": 1552
+  },
+  {
+    "ts": "2026-08-01T18:21:50.418Z",
+    "region": "us-west",
+    "amount": 9959
+  },
+  {
+    "ts": "2026-08-01T19:53:43.784Z",
+    "region": "us-east",
+    "amount": 3837
+  },
+  {
+    "ts": "2026-08-01T20:26:21.307Z",
+    "region": "eu-central",
+    "amount": 4715
+  },
+  {
+    "ts": "2026-08-01T21:07:32.166Z",
+    "region": "apac",
+    "amount": 9601
+  },
+  {
+    "ts": "2026-08-01T22:25:28.488Z",
+    "region": "us-west",
+    "amount": 773
+  },
+  {
+    "ts": "2026-08-01T22:40:08.334Z",
+    "region": "us-east",
+    "amount": 9402
+  },
+  {
+    "ts": "2026-08-01T23:48:18.082Z",
+    "region": "eu-central",
+    "amount": 512
+  },
+  {
+    "ts": "2026-08-02T00:15:51.951Z",
+    "region": "apac",
+    "amount": 6171
+  },
+  {
+    "ts": "2026-08-02T01:36:12.070Z",
+    "region": "us-west",
+    "amount": 1901
+  },
+  {
+    "ts": "2026-08-02T02:04:35.425Z",
+    "region": "us-east",
+    "amount": 3552
+  },
+  {
+    "ts": "2026-08-02T03:12:00.155Z",
+    "region": "eu-central",
+    "amount": 2909
+  },
+  {
+    "ts": "2026-08-02T03:45:21.006Z",
+    "region": "apac",
+    "amount": 1588
+  },
+  {
+    "ts": "2026-08-02T04:57:40.398Z",
+    "region": "us-west",
+    "amount": 7923
+  },
+  {
+    "ts": "2026-08-02T05:46:33.812Z",
+    "region": "us-east",
+    "amount": 570
+  },
+  {
+    "ts": "2026-08-02T06:25:59.217Z",
+    "region": "eu-central",
+    "amount": 291
+  },
+  {
+    "ts": "2026-08-02T07:10:35.004Z",
+    "region": "apac",
+    "amount": 3826
+  },
+  {
+    "ts": "2026-08-02T08:22:47.192Z",
+    "region": "us-west",
+    "amount": 4815
+  },
+  {
+    "ts": "2026-08-02T08:47:35.707Z",
+    "region": "us-east",
+    "amount": 5860
+  },
+  {
+    "ts": "2026-08-02T09:29:42.731Z",
+    "region": "eu-central",
+    "amount": 8877
+  },
+  {
+    "ts": "2026-08-02T10:31:54.628Z",
+    "region": "apac",
+    "amount": 8472
+  },
+  {
+    "ts": "2026-08-02T11:27:46.837Z",
+    "region": "us-west",
+    "amount": 8142
+  },
+  {
+    "ts": "2026-08-02T12:20:28.566Z",
+    "region": "us-east",
+    "amount": 2605
+  },
+  {
+    "ts": "2026-08-02T13:00:11.988Z",
+    "region": "eu-central",
+    "amount": 5307
+  },
+  {
+    "ts": "2026-08-02T13:40:21.621Z",
+    "region": "apac",
+    "amount": 5875
+  },
+  {
+    "ts": "2026-08-02T15:12:10.553Z",
+    "region": "us-west",
+    "amount": 3995
+  },
+  {
+    "ts": "2026-08-02T16:01:33.967Z",
+    "region": "us-east",
+    "amount": 2490
+  },
+  {
+    "ts": "2026-08-02T16:31:26.292Z",
+    "region": "eu-central",
+    "amount": 8897
+  },
+  {
+    "ts": "2026-08-02T17:22:03.044Z",
+    "region": "apac",
+    "amount": 1400
+  },
+  {
+    "ts": "2026-08-02T18:35:51.536Z",
+    "region": "us-west",
+    "amount": 2867
+  },
+  {
+    "ts": "2026-08-02T19:09:54.854Z",
+    "region": "us-east",
+    "amount": 9053
+  },
+  {
+    "ts": "2026-08-02T20:08:33.961Z",
+    "region": "eu-central",
+    "amount": 5942
+  },
+  {
+    "ts": "2026-08-02T20:52:11.541Z",
+    "region": "apac",
+    "amount": 8649
+  },
+  {
+    "ts": "2026-08-02T21:28:35.778Z",
+    "region": "us-west",
+    "amount": 7034
+  },
+  {
+    "ts": "2026-08-02T22:35:53.360Z",
+    "region": "us-east",
+    "amount": 3427
+  },
+  {
+    "ts": "2026-08-02T23:18:14.349Z",
+    "region": "eu-central",
+    "amount": 1600
+  },
+  {
+    "ts": "2026-08-02T23:50:07.311Z",
+    "region": "apac",
+    "amount": 9275
+  },
+  {
+    "ts": "2026-08-03T00:53:26.673Z",
+    "region": "us-west",
+    "amount": 8604
+  },
+  {
+    "ts": "2026-08-03T01:38:12.551Z",
+    "region": "us-east",
+    "amount": 1414
+  },
+  {
+    "ts": "2026-08-03T02:34:20.407Z",
+    "region": "eu-central",
+    "amount": 5168
+  },
+  {
+    "ts": "2026-08-03T03:33:20.076Z",
+    "region": "apac",
+    "amount": 3778
+  },
+  {
+    "ts": "2026-08-03T04:08:31.187Z",
+    "region": "us-west",
+    "amount": 9462
+  },
+  {
+    "ts": "2026-08-03T05:26:29.900Z",
+    "region": "us-east",
+    "amount": 9406
+  },
+  {
+    "ts": "2026-08-03T06:10:49.489Z",
+    "region": "eu-central",
+    "amount": 1284
+  },
+  {
+    "ts": "2026-08-03T06:27:48.524Z",
+    "region": "apac",
+    "amount": 7120
+  },
+  {
+    "ts": "2026-08-03T07:38:02.575Z",
+    "region": "us-west",
+    "amount": 4388
+  },
+  {
+    "ts": "2026-08-03T08:22:46.934Z",
+    "region": "us-east",
+    "amount": 3181
+  },
+  {
+    "ts": "2026-08-03T09:11:08.472Z",
+    "region": "eu-central",
+    "amount": 8895
+  },
+  {
+    "ts": "2026-08-03T10:25:29.179Z",
+    "region": "apac",
+    "amount": 2516
+  },
+  {
+    "ts": "2026-08-03T10:45:39.324Z",
+    "region": "us-west",
+    "amount": 9759
+  },
+  {
+    "ts": "2026-08-03T11:31:05.999Z",
+    "region": "us-east",
+    "amount": 1972
+  },
+  {
+    "ts": "2026-08-03T12:35:16.886Z",
+    "region": "eu-central",
+    "amount": 9786
+  },
+  {
+    "ts": "2026-08-03T13:24:07.987Z",
+    "region": "apac",
+    "amount": 7780
+  },
+  {
+    "ts": "2026-08-03T14:03:12.235Z",
+    "region": "us-west",
+    "amount": 7274
+  },
+  {
+    "ts": "2026-08-03T15:07:44.114Z",
+    "region": "us-east",
+    "amount": 6899
+  },
+  {
+    "ts": "2026-08-03T15:44:27.179Z",
+    "region": "eu-central",
+    "amount": 3672
+  },
+  {
+    "ts": "2026-08-03T16:58:33.893Z",
+    "region": "apac",
+    "amount": 914
+  },
+  {
+    "ts": "2026-08-03T17:39:46.961Z",
+    "region": "us-west",
+    "amount": 4468
+  },
+  {
+    "ts": "2026-08-03T18:27:39.194Z",
+    "region": "us-east",
+    "amount": 6335
+  },
+  {
+    "ts": "2026-08-03T19:05:36.408Z",
+    "region": "eu-central",
+    "amount": 9741
+  },
+  {
+    "ts": "2026-08-03T20:15:11.907Z",
+    "region": "apac",
+    "amount": 2306
+  },
+  {
+    "ts": "2026-08-03T20:47:58.310Z",
+    "region": "us-west",
+    "amount": 1351
+  },
+  {
+    "ts": "2026-08-03T22:06:25.771Z",
+    "region": "us-east",
+    "amount": 2716
+  },
+  {
+    "ts": "2026-08-03T22:36:26.863Z",
+    "region": "eu-central",
+    "amount": 8473
+  },
+  {
+    "ts": "2026-08-03T23:38:07.316Z",
+    "region": "apac",
+    "amount": 8653
+  },
+  {
+    "ts": "2026-08-04T00:13:15.452Z",
+    "region": "us-west",
+    "amount": 3204
+  },
+  {
+    "ts": "2026-08-04T01:35:40.365Z",
+    "region": "us-east",
+    "amount": 5582
+  },
+  {
+    "ts": "2026-08-04T02:01:46.441Z",
+    "region": "eu-central",
+    "amount": 8433
+  },
+  {
+    "ts": "2026-08-04T03:17:24.059Z",
+    "region": "apac",
+    "amount": 222
+  },
+  {
+    "ts": "2026-08-04T03:43:52.417Z",
+    "region": "us-west",
+    "amount": 1916
+  },
+  {
+    "ts": "2026-08-04T04:23:51.284Z",
+    "region": "us-east",
+    "amount": 7372
+  },
+  {
+    "ts": "2026-08-04T05:09:02.580Z",
+    "region": "eu-central",
+    "amount": 4639
+  },
+  {
+    "ts": "2026-08-04T06:38:41.760Z",
+    "region": "apac",
+    "amount": 7100
+  },
+  {
+    "ts": "2026-08-04T07:31:39.897Z",
+    "region": "us-west",
+    "amount": 2965
+  },
+  {
+    "ts": "2026-08-04T08:17:27.622Z",
+    "region": "us-east",
+    "amount": 2435
+  },
+  {
+    "ts": "2026-08-04T08:55:26.465Z",
+    "region": "eu-central",
+    "amount": 6646
+  },
+  {
+    "ts": "2026-08-04T09:38:40.871Z",
+    "region": "apac",
+    "amount": 4023
+  },
+  {
+    "ts": "2026-08-04T10:51:46.580Z",
+    "region": "us-west",
+    "amount": 2225
+  },
+  {
+    "ts": "2026-08-04T11:38:24.845Z",
+    "region": "us-east",
+    "amount": 3064
+  },
+  {
+    "ts": "2026-08-04T12:29:22.136Z",
+    "region": "eu-central",
+    "amount": 1952
+  },
+  {
+    "ts": "2026-08-04T13:14:03.875Z",
+    "region": "apac",
+    "amount": 7944
+  },
+  {
+    "ts": "2026-08-04T14:01:48.836Z",
+    "region": "us-west",
+    "amount": 8544
+  },
+  {
+    "ts": "2026-08-04T14:26:41.889Z",
+    "region": "us-east",
+    "amount": 1689
+  },
+  {
+    "ts": "2026-08-04T15:15:58.620Z",
+    "region": "eu-central",
+    "amount": 2734
+  },
+  {
+    "ts": "2026-08-04T16:26:02.550Z",
+    "region": "apac",
+    "amount": 3020
+  },
+  {
+    "ts": "2026-08-04T17:00:27.503Z",
+    "region": "us-west",
+    "amount": 5154
+  },
+  {
+    "ts": "2026-08-04T18:22:05.176Z",
+    "region": "us-east",
+    "amount": 3638
+  },
+  {
+    "ts": "2026-08-04T18:40:30.392Z",
+    "region": "eu-central",
+    "amount": 5968
+  },
+  {
+    "ts": "2026-08-04T19:31:01.858Z",
+    "region": "apac",
+    "amount": 2459
+  },
+  {
+    "ts": "2026-08-04T20:28:39.081Z",
+    "region": "us-west",
+    "amount": 8702
+  },
+  {
+    "ts": "2026-08-04T21:12:44.577Z",
+    "region": "us-east",
+    "amount": 7985
+  },
+  {
+    "ts": "2026-08-04T22:31:04.527Z",
+    "region": "eu-central",
+    "amount": 7867
+  },
+  {
+    "ts": "2026-08-04T23:17:04.873Z",
+    "region": "apac",
+    "amount": 8327
+  },
+  {
+    "ts": "2026-08-04T23:46:40.091Z",
+    "region": "us-west",
+    "amount": 8934
+  },
+  {
+    "ts": "2026-08-05T01:05:46.040Z",
+    "region": "us-east",
+    "amount": 1753
+  },
+  {
+    "ts": "2026-08-05T01:26:59.006Z",
+    "region": "eu-central",
+    "amount": 6258
+  },
+  {
+    "ts": "2026-08-05T02:38:43.008Z",
+    "region": "apac",
+    "amount": 1071
+  },
+  {
+    "ts": "2026-08-05T03:29:11.420Z",
+    "region": "us-west",
+    "amount": 7645
+  },
+  {
+    "ts": "2026-08-05T04:00:55.593Z",
+    "region": "us-east",
+    "amount": 1647
+  },
+  {
+    "ts": "2026-08-05T05:21:57.974Z",
+    "region": "eu-central",
+    "amount": 1392
+  },
+  {
+    "ts": "2026-08-05T06:04:53.822Z",
+    "region": "apac",
+    "amount": 1721
+  },
+  {
+    "ts": "2026-08-05T06:24:55.988Z",
+    "region": "us-west",
+    "amount": 7540
+  },
+  {
+    "ts": "2026-08-05T07:34:43.712Z",
+    "region": "us-east",
+    "amount": 4847
+  },
+  {
+    "ts": "2026-08-05T08:35:29.488Z",
+    "region": "eu-central",
+    "amount": 7482
+  },
+  {
+    "ts": "2026-08-05T09:01:13.906Z",
+    "region": "apac",
+    "amount": 5110
+  },
+  {
+    "ts": "2026-08-05T09:42:25.840Z",
+    "region": "us-west",
+    "amount": 8339
+  },
+  {
+    "ts": "2026-08-05T10:33:32.386Z",
+    "region": "us-east",
+    "amount": 3755
+  },
+  {
+    "ts": "2026-08-05T11:34:05.258Z",
+    "region": "eu-central",
+    "amount": 9371
+  },
+  {
+    "ts": "2026-08-05T12:35:06.094Z",
+    "region": "apac",
+    "amount": 7157
+  },
+  {
+    "ts": "2026-08-05T13:33:50.766Z",
+    "region": "us-west",
+    "amount": 8237
+  },
+  {
+    "ts": "2026-08-05T14:02:09.370Z",
+    "region": "us-east",
+    "amount": 5570
+  },
+  {
+    "ts": "2026-08-05T15:02:05.766Z",
+    "region": "eu-central",
+    "amount": 9782
+  },
+  {
+    "ts": "2026-08-05T15:51:22.334Z",
+    "region": "apac",
+    "amount": 3261
+  },
+  {
+    "ts": "2026-08-05T16:44:51.418Z",
+    "region": "us-west",
+    "amount": 2707
+  },
+  {
+    "ts": "2026-08-05T17:37:40.322Z",
+    "region": "us-east",
+    "amount": 9976
+  },
+  {
+    "ts": "2026-08-05T18:36:12.700Z",
+    "region": "eu-central",
+    "amount": 7324
+  },
+  {
+    "ts": "2026-08-05T19:23:59.568Z",
+    "region": "apac",
+    "amount": 5005
+  },
+  {
+    "ts": "2026-08-05T20:09:50.045Z",
+    "region": "us-west",
+    "amount": 5510
+  },
+  {
+    "ts": "2026-08-05T20:51:43.288Z",
+    "region": "us-east",
+    "amount": 3714
+  },
+  {
+    "ts": "2026-08-05T21:56:20.008Z",
+    "region": "eu-central",
+    "amount": 236
+  },
+  {
+    "ts": "2026-08-05T22:48:03.497Z",
+    "region": "apac",
+    "amount": 2959
+  },
+  {
+    "ts": "2026-08-05T23:41:46.697Z",
+    "region": "us-west",
+    "amount": 6714
+  },
+  {
+    "ts": "2026-08-06T00:03:16.816Z",
+    "region": "us-east",
+    "amount": 4517
+  },
+  {
+    "ts": "2026-08-06T01:29:03.220Z",
+    "region": "eu-central",
+    "amount": 8849
+  },
+  {
+    "ts": "2026-08-06T02:05:33.746Z",
+    "region": "apac",
+    "amount": 617
+  },
+  {
+    "ts": "2026-08-06T02:59:44.453Z",
+    "region": "us-west",
+    "amount": 8518
+  },
+  {
+    "ts": "2026-08-06T03:27:13.425Z",
+    "region": "us-east",
+    "amount": 6772
+  },
+  {
+    "ts": "2026-08-06T04:16:38.101Z",
+    "region": "eu-central",
+    "amount": 8920
+  },
+  {
+    "ts": "2026-08-06T05:44:53.489Z",
+    "region": "apac",
+    "amount": 9912
+  },
+  {
+    "ts": "2026-08-06T06:24:47.663Z",
+    "region": "us-west",
+    "amount": 2158
+  },
+  {
+    "ts": "2026-08-06T07:01:19.455Z",
+    "region": "us-east",
+    "amount": 941
+  },
+  {
+    "ts": "2026-08-06T07:48:21.597Z",
+    "region": "eu-central",
+    "amount": 9305
+  },
+  {
+    "ts": "2026-08-06T09:08:08.386Z",
+    "region": "apac",
+    "amount": 8756
+  },
+  {
+    "ts": "2026-08-06T09:26:02.546Z",
+    "region": "us-west",
+    "amount": 4806
+  },
+  {
+    "ts": "2026-08-06T10:41:10.291Z",
+    "region": "us-east",
+    "amount": 4635
+  },
+  {
+    "ts": "2026-08-06T10:58:15.797Z",
+    "region": "eu-central",
+    "amount": 6895
+  },
+  {
+    "ts": "2026-08-06T12:06:38.573Z",
+    "region": "apac",
+    "amount": 8169
+  },
+  {
+    "ts": "2026-08-06T12:46:56.443Z",
+    "region": "us-west",
+    "amount": 3262
+  },
+  {
+    "ts": "2026-08-06T14:04:01.252Z",
+    "region": "us-east",
+    "amount": 7575
+  },
+  {
+    "ts": "2026-08-06T14:54:09.033Z",
+    "region": "eu-central",
+    "amount": 9343
+  },
+  {
+    "ts": "2026-08-06T15:45:50.421Z",
+    "region": "apac",
+    "amount": 7592
+  },
+  {
+    "ts": "2026-08-06T16:13:31.602Z",
+    "region": "us-west",
+    "amount": 2622
+  },
+  {
+    "ts": "2026-08-06T17:06:49.575Z",
+    "region": "us-east",
+    "amount": 7391
+  },
+  {
+    "ts": "2026-08-06T18:14:04.515Z",
+    "region": "eu-central",
+    "amount": 1406
+  },
+  {
+    "ts": "2026-08-06T18:58:10.514Z",
+    "region": "apac",
+    "amount": 2506
+  },
+  {
+    "ts": "2026-08-06T19:36:31.469Z",
+    "region": "us-west",
+    "amount": 4194
+  },
+  {
+    "ts": "2026-08-06T20:24:07.706Z",
+    "region": "us-east",
+    "amount": 1172
+  },
+  {
+    "ts": "2026-08-06T21:09:59.851Z",
+    "region": "eu-central",
+    "amount": 5220
+  },
+  {
+    "ts": "2026-08-06T22:03:22.441Z",
+    "region": "apac",
+    "amount": 7176
+  },
+  {
+    "ts": "2026-08-06T23:14:00.692Z",
+    "region": "us-west",
+    "amount": 1605
+  },
+  {
+    "ts": "2026-08-06T23:50:43.958Z",
+    "region": "us-east",
+    "amount": 963
+  },
+  {
+    "ts": "2026-08-07T00:51:24.808Z",
+    "region": "eu-central",
+    "amount": 5102
+  },
+  {
+    "ts": "2026-08-07T01:34:49.042Z",
+    "region": "apac",
+    "amount": 8801
+  },
+  {
+    "ts": "2026-08-07T02:01:21.720Z",
+    "region": "us-west",
+    "amount": 6588
+  },
+  {
+    "ts": "2026-08-07T03:35:00.870Z",
+    "region": "us-east",
+    "amount": 445
+  },
+  {
+    "ts": "2026-08-07T04:09:54.390Z",
+    "region": "eu-central",
+    "amount": 6543
+  },
+  {
+    "ts": "2026-08-07T04:48:32.105Z",
+    "region": "apac",
+    "amount": 5271
+  },
+  {
+    "ts": "2026-08-07T05:52:53.126Z",
+    "region": "us-west",
+    "amount": 9585
+  },
+  {
+    "ts": "2026-08-07T06:43:00.188Z",
+    "region": "us-east",
+    "amount": 2703
+  },
+  {
+    "ts": "2026-08-07T07:46:13.035Z",
+    "region": "eu-central",
+    "amount": 4894
+  },
+  {
+    "ts": "2026-08-07T08:01:41.774Z",
+    "region": "apac",
+    "amount": 8479
+  },
+  {
+    "ts": "2026-08-07T09:14:33.040Z",
+    "region": "us-west",
+    "amount": 7503
+  },
+  {
+    "ts": "2026-08-07T09:41:21.445Z",
+    "region": "us-east",
+    "amount": 873
+  },
+  {
+    "ts": "2026-08-07T10:50:46.385Z",
+    "region": "eu-central",
+    "amount": 2551
+  },
+  {
+    "ts": "2026-08-07T11:26:03.639Z",
+    "region": "apac",
+    "amount": 4821
+  },
+  {
+    "ts": "2026-08-07T12:39:37.874Z",
+    "region": "us-west",
+    "amount": 4448
+  },
+  {
+    "ts": "2026-08-07T13:25:46.952Z",
+    "region": "us-east",
+    "amount": 8951
+  },
+  {
+    "ts": "2026-08-07T14:12:02.798Z",
+    "region": "eu-central",
+    "amount": 3430
+  },
+  {
+    "ts": "2026-08-07T15:17:10.064Z",
+    "region": "apac",
+    "amount": 9869
+  },
+  {
+    "ts": "2026-08-07T16:06:11.295Z",
+    "region": "us-west",
+    "amount": 9298
+  },
+  {
+    "ts": "2026-08-07T16:26:07.988Z",
+    "region": "us-east",
+    "amount": 1826
+  },
+  {
+    "ts": "2026-08-07T17:35:43.811Z",
+    "region": "eu-central",
+    "amount": 9217
+  },
+  {
+    "ts": "2026-08-07T18:12:53.484Z",
+    "region": "apac",
+    "amount": 6410
+  },
+  {
+    "ts": "2026-08-07T19:23:35.385Z",
+    "region": "us-west",
+    "amount": 7912
+  },
+  {
+    "ts": "2026-08-07T19:41:12.421Z",
+    "region": "us-east",
+    "amount": 8048
+  },
+  {
+    "ts": "2026-08-07T21:09:44.768Z",
+    "region": "eu-central",
+    "amount": 9892
+  },
+  {
+    "ts": "2026-08-07T21:56:14.219Z",
+    "region": "apac",
+    "amount": 6626
+  },
+  {
+    "ts": "2026-08-07T22:27:06.027Z",
+    "region": "us-west",
+    "amount": 9962
+  },
+  {
+    "ts": "2026-08-07T23:19:03.867Z",
+    "region": "us-east",
+    "amount": 9598
+  },
+  {
+    "ts": "2026-08-08T00:33:55.136Z",
+    "region": "eu-central",
+    "amount": 2727
+  },
+  {
+    "ts": "2026-08-08T00:48:10.253Z",
+    "region": "apac",
+    "amount": 9895
+  },
+  {
+    "ts": "2026-08-08T01:52:12.444Z",
+    "region": "us-west",
+    "amount": 2367
+  },
+  {
+    "ts": "2026-08-08T02:40:54.926Z",
+    "region": "us-east",
+    "amount": 9234
+  },
+  {
+    "ts": "2026-08-08T03:34:42.190Z",
+    "region": "eu-central",
+    "amount": 6214
+  },
+  {
+    "ts": "2026-08-08T04:10:30.300Z",
+    "region": "apac",
+    "amount": 7950
+  },
+  {
+    "ts": "2026-08-08T05:12:07.993Z",
+    "region": "us-west",
+    "amount": 8137
+  },
+  {
+    "ts": "2026-08-08T06:01:39.118Z",
+    "region": "us-east",
+    "amount": 6748
+  },
+  {
+    "ts": "2026-08-08T06:37:37.751Z",
+    "region": "eu-central",
+    "amount": 6595
+  },
+  {
+    "ts": "2026-08-08T07:59:05.832Z",
+    "region": "apac",
+    "amount": 1015
+  },
+  {
+    "ts": "2026-08-08T08:23:49.571Z",
+    "region": "us-west",
+    "amount": 2033
+  },
+  {
+    "ts": "2026-08-08T09:23:43.814Z",
+    "region": "us-east",
+    "amount": 9685
+  },
+  {
+    "ts": "2026-08-08T10:03:17.587Z",
+    "region": "eu-central",
+    "amount": 2894
+  },
+  {
+    "ts": "2026-08-08T11:24:07.073Z",
+    "region": "apac",
+    "amount": 1692
+  }
+]
