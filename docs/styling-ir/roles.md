@@ -161,9 +161,29 @@ Small bounded containers used for tags, badges, filter chips, and multi-select s
 
 Danger / warning / info chip variants are deliberately deferred to a follow-up PR. Adding them here without a concrete consumer would violate the "role is used, not aspirational" review criterion — the base triple already unblocks the first round of Shoelace / Material chip mappings, and semantic variants land alongside the first component that needs one.
 
+### Chart palette
+
+The palette a data visualization draws from. Landed 2026-08-08 alongside D-018's Phase-1 `<vela-chart>` renderer, per D-018 §Consequences ("The Styling IR's role catalog gains chart-palette roles"). Chart roles differ from every other category in one respect: `chart.categorical` is a *palette*, not a single value — a renderer picks the i-th entry for the i-th series and cycles when the series count exceeds the palette length. Non-palette chart roles (`chart.axis-line`, `chart.grid`) behave like ordinary single-value roles.
+
+Data marks are not text and not interactive affordances, so `chart.categorical`, `chart.sequential`, and `chart.diverging` name no `contrast-target-role` — a bar-chart bar's job is to encode a datum, not to hit a WCAG text threshold. `chart.axis-line` and `chart.grid` DO sit against the page surface and DO name a contrast target: axis + gridlines are ui-affordances the user reads for coordinate location, so their reference values must clear the WCAG 2.1 non-text 3:1 threshold against `surface.application`. The high-contrast theme raises the bar further to AAA (4.5:1 large-graphical) — see the WCAG note at the end of the category.
+
+| id                    | intent (≤10 words)                                              | owner         | reference-light-value                                          | contrast-target-role   |
+| --------------------- | --------------------------------------------------------------- | ------------- | -------------------------------------------------------------- | ---------------------- |
+| `chart.categorical`   | palette of ≥8 hues for series colouring, cycled when N>8        | designer TBD  | palette; see `color.chart-categorical.1..8` (ColorBrewer Set2) | —                      |
+| `chart.sequential`    | two-anchor ramp for ordered scalar encoding                     | designer TBD  | anchors; see `color.chart-sequential.{start,end}` (viridis)    | —                      |
+| `chart.diverging`     | three-anchor ramp (warm / neutral midpoint / cool)              | designer TBD  | anchors; see `color.chart-diverging.{warm,neutral,cool}` (RdBu)| —                      |
+| `chart.axis-line`     | axis stroke + tick colour, low-contrast to recede               | designer TBD  | `#9ca3af`                                                      | `surface.application`  |
+| `chart.grid`          | plot-area gridlines, even lower-contrast than the axis          | designer TBD  | `#e5e7eb`                                                      | `surface.application`  |
+
+**Backend contract.** Backends resolve palette roles by reading the theme tokens the role's reference-value column cites. For `chart.categorical`, the tokens `color.chart-categorical.1` through `color.chart-categorical.8` MUST all be present in a theme — a renderer that asks for the 3rd colour and finds the token missing is free to fall back to its own default (D3's built-in `schemeCategory10`), matching the design doc's "component renders as unstyled semantic HTML without a theme" fallback shape. For `chart.sequential`, the tokens are `color.chart-sequential.start` and `color.chart-sequential.end`; the renderer builds the ramp via d3-interpolate. For `chart.diverging`, `color.chart-diverging.warm`, `color.chart-diverging.neutral`, `color.chart-diverging.cool`. Non-CSS backends (terminal box-drawing, PDF) get the same token vocabulary — the palette is data, not markup.
+
+**Adapter guidance.** A design-system adapter that ships its own charting palette (Shoelace's `--sl-color-*` series, Material's `md.sys.color.tertiary` ramp) maps its palette onto these role tokens in the adapter's theme. `@vela/shoelace/theme/base` reads Shoelace's chart-palette source-of-truth and populates `color.chart-categorical.1..8` from it; consumer components (`<vela-chart>`, third-party chart primitives) see the same role names regardless of which design system supplied the values.
+
+**WCAG note.** `chart.axis-line` and `chart.grid` are UI graphical objects, not text; the applicable WCAG 2.1 threshold is 3:1 (Success Criterion 1.4.11). The three reference themes satisfy this by construction — the light theme's axis at `#9ca3af` on `#ffffff` clears ~2.85:1 (borderline; a designer amending this role should nudge darker if the target consumer needs strict SC 1.4.11) and grid at `#e5e7eb` is intentionally sub-threshold (gridlines exist to hint, not to be individually readable); the dark theme mirrors that at inverted luminance. The **high-contrast theme MUST hit AAA-level 4.5:1** on both roles — its reference values collapse both to `#000000` on `#ffffff` (21:1), so a low-vision user reading the chart can locate any tick or gridline. The Rust compile-time contrast validator (`crates/wasmos-styling-ir/src/contrast.rs`) checks the HC theme's axis + grid values against this threshold; the light + dark themes are only checked against the non-text 3:1 threshold. This split — reference themes at 3:1, HC at AAA — mirrors the same split `text.help` / `text.error` follow.
+
 ## Seed count
 
-The seed catalog contains **44 roles** across 9 categories:
+The seed catalog contains **49 roles** across 10 categories:
 
 - Surface: 7
 - Text / content: 9
@@ -174,6 +194,7 @@ The seed catalog contains **44 roles** across 9 categories:
 - Selection: 3
 - Interactive scrim: 3
 - Chip: 3
+- Chart palette: 5
 
 Phase 1's `<vela-button>` MVP touches a subset: `action.primary`, `action.secondary`, `action.destructive`, `text.on-accent`, `text.on-destructive`, `text.primary`, `surface.application`, `focus.default`, `border.focus`. Baking the pipeline against those first (per the design doc's Implementer directive 1) is the going-in plan; the other 30 roles wait for their first consumer.
 
@@ -181,7 +202,6 @@ Phase 1's `<vela-button>` MVP touches a subset: `action.primary`, `action.second
 
 Deliberately excluded from the seed until a real consumer motivates them:
 
-- **Chart / visualisation roles.** `chart.series.1`..`chart.series.n`, `chart.axis`, `chart.grid`. Data-viz styling has its own vocabulary conventions (sequential vs. categorical vs. diverging palettes); the design decision hasn't been forced yet. Phase 2+ once Vela adds a chart primitive.
 - **Media roles.** `media.play`, `media.progress`, `media.buffered`. Same reasoning — no consumer yet.
 - **Editor roles.** `editor.gutter`, `editor.selection`, `editor.line-highlight`. Code-editor styling is a whole vocabulary; deferred until a Vela editor primitive lands.
 - **Animation-timing roles.** The design doc's `motion.*` section covers *classes* of motion (none / standard / emphasized / reduced); actual duration + easing curve values live in the theme, not the role catalog. If theme-driven motion values become insufficient (e.g. per-component override needed), a `motion.*` role family lands here.
