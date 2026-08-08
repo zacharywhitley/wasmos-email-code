@@ -54,6 +54,20 @@ struct Cli {
     /// `LiveInstance`. See `elena-wasm/docs/generator-design.md`.
     #[arg(long = "typed-client")]
     typed_client: bool,
+
+    /// Emit `_wasmImports` aliases for older wasi `0.2.<N>` versions.
+    ///
+    /// For every declared `wasi:*@0.2.<D>` interface in the world, the
+    /// generated `instantiate()` (or implementer `createImportBag()`)
+    /// also assigns `_wasmImports["wasi:<pkg>/<iface>@0.2.<N>"]` for
+    /// each `N` in `0..D` to the same stub object as the `0.2.<D>`
+    /// entry. Lets a core module produced by
+    /// `wasm-tools component unbundle` — which may import the same
+    /// wasi interface at multiple `0.2.<N>` tags — link against one
+    /// set of stubs. Safe because the wasi 0.2 ABI is stable across
+    /// the `0.2.x` track for the interfaces this covers.
+    #[arg(long = "auto-alias-wasi")]
+    auto_alias_wasi: bool,
 }
 
 fn main() -> Result<()> {
@@ -72,7 +86,10 @@ fn main() -> Result<()> {
 
     let async_imports = AsyncImports::from_specs(cli.async_imports.iter())
         .context("failed to parse --async-imports")?;
-    let options = EmitOptions { async_imports };
+    let options = EmitOptions {
+        async_imports,
+        auto_alias_wasi: cli.auto_alias_wasi,
+    };
 
     let (resolve, worlds) = load_wit(&cli.wit_path)?;
     let world = select_world(&resolve, &worlds, cli.world.as_deref())?;

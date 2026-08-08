@@ -167,6 +167,8 @@ function _lower_prim_string(m, r, p, v) {
 const _size_handle = 4;
 const _align_handle = 4;
 
+const _ht_local_demo_logger__session = _makeHandleTable();
+
 export function createImportBag(impls = {}, memoryProvider) {
     if (!memoryProvider || typeof memoryProvider.memory !== "function" || typeof memoryProvider.realloc !== "function") {
         throw new Error("createImportBag: memoryProvider must have .memory() and .realloc()");

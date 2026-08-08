@@ -36,6 +36,7 @@ fn emit(role: Role, opts: EmitOptions) -> String {
 fn async_imports_wraps_named_import_in_suspending() {
     let opts = EmitOptions {
         async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
+        ..EmitOptions::default()
     };
     let js = emit(Role::Consumer, opts);
 
@@ -74,6 +75,7 @@ fn async_imports_leaves_unnamed_imports_sync() {
 fn async_imports_applies_to_implementer_role_too() {
     let opts = EmitOptions {
         async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
+        ..EmitOptions::default()
     };
     let js = emit(Role::Implementer, opts);
     assert!(
@@ -123,6 +125,7 @@ fn jspi_round_trip_on_real_node() {
     // Emit consumer bindings with the JSPI wrap.
     let opts = EmitOptions {
         async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
+        ..EmitOptions::default()
     };
     let out = emit(Role::Consumer, opts);
     let tmp = std::env::temp_dir().join("wit-js-bindgen-jspi-test");

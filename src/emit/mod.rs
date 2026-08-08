@@ -29,6 +29,14 @@ pub struct EmitOptions {
     /// Imports the emitted module should wrap in
     /// `WebAssembly.Suspending` — see `emit::async_imports`.
     pub async_imports: AsyncImports,
+    /// Emit version-alias entries in `_wasmImports` for every declared
+    /// `wasi:*@0.2.<D>` interface — one alias per older `0.2.<N>` (0 ≤
+    /// N < D) that points at the `0.2.<D>` bag. Lets a core module
+    /// produced by `wasm-tools component unbundle` (whose imports may
+    /// reference multiple `0.2.<N>` tags of the same wasi interface)
+    /// link against a single set of stubs. Safe because the wasi 0.2
+    /// ABI is stable across the 0.2.0..0.2.<D> track.
+    pub auto_alias_wasi: bool,
 }
 
 /// Which side of the wasm/JS boundary the emitted code sits on.

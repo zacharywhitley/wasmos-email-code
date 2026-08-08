@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::fmt::Write;
 
 use anyhow::Result;
+use indexmap::IndexSet;
 use wit_parser::{
     Enum, Field, Flags, FlagsRepr, Function, Handle, Record, Resolve, Result_, Tuple, Type,
     TypeDefKind, TypeId, Variant, WorldId,
@@ -71,7 +72,22 @@ fn emit_type_helpers(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     let mut emitted: HashSet<String> = HashSet::new();
     emit_prim_string_helpers(out)?;
     emit_handle_layout_const(out)?;
-    for id in &ctx.type_closure {
+    // Resource handle tables live at module scope so that top-level
+    // `_lift_*` / `_lower_*` helpers can reach them — they can appear
+    // inside nested types (`result<own<T>, E>`, `list<own<T>>`, etc.)
+    // whose helpers are emitted here, not inside `instantiate()`.
+    // Convention: one instance per module (same as _futureTable /
+    // _streamTable in the runtime); reinstantiating shares tables.
+    emit_resource_handle_tables_module_scope(ctx, out)?;
+    // `Ctx::build_with` walks freestanding functions on each interface
+    // into the type closure but not resource constructors/methods/statics.
+    // Those signatures reference anonymous types (`option<T>`,
+    // `result<own<X>, E>`, …) whose `_lift_*` / `_lower_*` helpers we
+    // still need to emit — call sites for those methods live in the
+    // consumer-role emission below. This is a local supplement to
+    // `ctx.type_closure` and does not affect other users of `Ctx`.
+    let closure = extended_type_closure_with_resource_methods(ctx);
+    for id in &closure {
         let td = ctx.typedef(*id);
         let name = type_slug(ctx, *id);
         if matches!(td.kind, TypeDefKind::Type(_)) {
@@ -102,6 +118,114 @@ fn emit_handle_layout_const(out: &mut String) -> Result<()> {
     writeln!(out, "const _align_handle = 4;")?;
     writeln!(out)?;
     Ok(())
+}
+
+fn emit_resource_handle_tables_module_scope(
+    ctx: &Ctx<'_>,
+    out: &mut String,
+) -> Result<()> {
+    for r in &ctx.resources {
+        if !r.exported {
+            writeln!(out, "const _ht_{} = _makeHandleTable();", r.slug)?;
+        }
+    }
+    writeln!(out)?;
+    Ok(())
+}
+
+/// Return `ctx.type_closure` extended with every TypeId reachable
+/// through resource constructor / method / static signatures. Result is
+/// sorted by TypeId index for stable emission order.
+///
+/// The default `Ctx::build_with` walk covers only *freestanding*
+/// functions on each interface, so resource-method-only anonymous
+/// types (`option<scheme>`, `result<own<X>, err>`, `list<u8>` on a
+/// method param, …) never landed in the closure and their
+/// `_lift_*`/`_lower_*` helpers never got emitted — every call site
+/// referring to them then traps with a `ReferenceError` at runtime.
+/// Keeping this walk local to js.rs avoids changing the shared `Ctx`
+/// contract for other emitters that operate under a narrower scope.
+fn extended_type_closure_with_resource_methods(ctx: &Ctx<'_>) -> Vec<TypeId> {
+    let mut visited: IndexSet<TypeId> = ctx.type_closure.iter().copied().collect();
+    for r in &ctx.resources {
+        for f in r
+            .methods
+            .iter()
+            .copied()
+            .chain(r.statics.iter().copied())
+            .chain(r.constructor.iter().copied())
+        {
+            walk_func_local(ctx.resolve, f, &mut visited);
+        }
+    }
+    let mut ordered: Vec<TypeId> = visited.into_iter().collect();
+    ordered.sort_by_key(|id| id.index());
+    ordered
+}
+
+fn walk_func_local(resolve: &Resolve, f: &Function, out: &mut IndexSet<TypeId>) {
+    for p in &f.params {
+        walk_type_local(resolve, &p.ty, out);
+    }
+    if let Some(r) = &f.result {
+        walk_type_local(resolve, r, out);
+    }
+}
+
+fn walk_type_local(resolve: &Resolve, ty: &Type, out: &mut IndexSet<TypeId>) {
+    if let Type::Id(id) = ty {
+        walk_typedef_local(resolve, *id, out);
+    }
+}
+
+fn walk_typedef_local(resolve: &Resolve, id: TypeId, out: &mut IndexSet<TypeId>) {
+    if !out.insert(id) {
+        return;
+    }
+    let td = &resolve.types[id];
+    match &td.kind {
+        TypeDefKind::Record(r) => {
+            for f in &r.fields {
+                walk_type_local(resolve, &f.ty, out);
+            }
+        }
+        TypeDefKind::Tuple(t) => {
+            for ty in &t.types {
+                walk_type_local(resolve, ty, out);
+            }
+        }
+        TypeDefKind::Variant(v) => {
+            for c in &v.cases {
+                if let Some(ty) = &c.ty {
+                    walk_type_local(resolve, ty, out);
+                }
+            }
+        }
+        TypeDefKind::Option(ty) => walk_type_local(resolve, ty, out),
+        TypeDefKind::Result(r) => {
+            if let Some(ty) = &r.ok {
+                walk_type_local(resolve, ty, out);
+            }
+            if let Some(ty) = &r.err {
+                walk_type_local(resolve, ty, out);
+            }
+        }
+        TypeDefKind::List(ty) => walk_type_local(resolve, ty, out),
+        TypeDefKind::Type(ty) => walk_type_local(resolve, ty, out),
+        TypeDefKind::Handle(h) => {
+            let inner = match h {
+                Handle::Own(id) | Handle::Borrow(id) => *id,
+            };
+            walk_typedef_local(resolve, inner, out);
+        }
+        TypeDefKind::Future(inner) | TypeDefKind::Stream(inner) => {
+            if let Some(ty) = inner {
+                walk_type_local(resolve, ty, out);
+            }
+        }
+        TypeDefKind::Resource | TypeDefKind::Enum(_) | TypeDefKind::Flags(_) => {}
+        TypeDefKind::Map(_, _) | TypeDefKind::FixedLengthList(_, _) | TypeDefKind::Unknown => {}
+    }
 }
 
 fn emit_prim_string_helpers(out: &mut String) -> Result<()> {
@@ -441,16 +565,14 @@ fn emit_list_helpers(ctx: &Ctx<'_>, name: &str, inner: &Type, out: &mut String) 
 }
 
 fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
-    writeln!(out, "export async function instantiate(module, imports = {{}}) {{")?;
+    writeln!(out, "export async function instantiate(module, imports = {{}}, extraImports = {{}}) {{")?;
     writeln!(out, "    module = _resolveModule(module);")?;
     writeln!(out, "    if (module && typeof module.then === \"function\") module = await module;")?;
     writeln!(out, "    let _memory, _realloc, _instance;")?;
 
-    for r in &ctx.resources {
-        if !r.exported {
-            writeln!(out, "    const _ht_{} = _makeHandleTable();", r.slug)?;
-        }
-    }
+    // Resource handle tables are now emitted at module scope
+    // (see emit_resource_handle_tables_module_scope) so that top-level
+    // `_lift_*` / `_lower_*` helpers can reference them.
 
     writeln!(out, "    const _wasmImports = {{}};")?;
 
@@ -495,6 +617,19 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         }
     }
 
+    // Merge caller-supplied `extraImports` into `_wasmImports` right before
+    // instantiation. This is the escape hatch for imports that the WIT world
+    // doesn't declare — e.g. `wasi_snapshot_preview1` linkage that Rust's
+    // cargo-component modules require for stdlib symbols even when unused.
+    writeln!(out, "    for (const _mod in extraImports) {{")?;
+    writeln!(out, "        _wasmImports[_mod] = Object.assign({{}}, _wasmImports[_mod] ?? {{}}, extraImports[_mod]);")?;
+    writeln!(out, "    }}")?;
+    // Emit `wasi:*@0.2.<N>` aliases for every declared `wasi:*@0.2.<D>`
+    // interface, when `--auto-alias-wasi` is on. Runs AFTER the
+    // extraImports merge so aliases reference the (possibly merged)
+    // base bag; uses `??=` so a user-supplied override for an alias key
+    // still wins.
+    emit_wasi_version_aliases(ctx, ctx.import_ifaces.iter(), out)?;
     writeln!(out, "    const _instance_ = await WebAssembly.instantiate(module, _wasmImports);")?;
     writeln!(out, "    _instance = _instance_;")?;
     writeln!(out, "    _memory = _instance.exports.memory;")?;
@@ -566,6 +701,35 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         out,
         "    Object.defineProperty(_exports, \"_instance\", {{ value: _instance, enumerable: false }});"
     )?;
+    // `_hostResources` exposes insert-into-handle-table helpers for
+    // imported resources that have no `[constructor]` in the WIT. Those
+    // resources are conceptually "host-created" — e.g. `wasi:http/types`
+    // `incoming-request` and `response-outparam` are minted by the
+    // runtime, not by the guest — so the host needs a way to hand a
+    // JS instance to the guest as a resource handle. Without this,
+    // the guest would receive garbage handles that trap on first use.
+    let host_created: Vec<&crate::emit::ResourceInfo> = ctx
+        .resources
+        .iter()
+        .filter(|r| !r.exported && r.constructor.is_none())
+        .collect();
+    if !host_created.is_empty() {
+        writeln!(
+            out,
+            "    Object.defineProperty(_exports, \"_hostResources\", {{"
+        )?;
+        writeln!(out, "        value: {{")?;
+        for r in &host_created {
+            writeln!(
+                out,
+                "            insert{}(inst) {{ return _ht_{}.insert(inst); }},",
+                r.ts_class, r.slug
+            )?;
+        }
+        writeln!(out, "        }},")?;
+        writeln!(out, "        enumerable: false,")?;
+        writeln!(out, "    }});")?;
+    }
     writeln!(out, "    return _exports;")?;
     writeln!(out, "}}")?;
     Ok(())
@@ -657,6 +821,11 @@ fn emit_create_import_bag(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         }
     }
 
+    // Same wasi-version aliasing as the consumer path (see
+    // `emit_wasi_version_aliases`). Implementer mode has no
+    // `extraImports` merge, so order relative to nothing — we still
+    // use `??=` in the emitted assignments to stay symmetric.
+    emit_wasi_version_aliases(ctx, impl_ifaces.iter().copied(), out)?;
     writeln!(out, "    return _wasmImports;")?;
     writeln!(out, "}}")?;
     Ok(())
@@ -1270,6 +1439,68 @@ fn suspending_wrap(jspi: bool) -> (&'static str, &'static str) {
     }
 }
 
+/// Emit `_wasmImports[<alias-ns>] ??= _wasmImports[<base-ns>];` for
+/// every declared `wasi:*@0.2.<D>` interface — one line per older
+/// `0.2.<N>` (0 ≤ N < D). No-op unless `--auto-alias-wasi` is on.
+///
+/// The wasi 0.2 ABI is stable across the `0.2.x` track for the
+/// interfaces this generator emits stubs for (wasi:io/{poll,streams,
+/// error}, wasi:cli/*, wasi:clocks/monotonic-clock, wasi:random/*),
+/// so pointing an older-version bag at the declared version's bag is
+/// safe. Motivating case: `wasm-tools component unbundle` produces a
+/// core module whose imports reference the same wasi interface at
+/// multiple `0.2.<N>` tags; without aliases, `WebAssembly.instantiate`
+/// traps with a LinkError on every unaliased tag.
+///
+/// Emitted assignments use `??=` so a user-supplied `extraImports`
+/// entry for an alias key wins over the auto-alias.
+fn emit_wasi_version_aliases<'a, I>(
+    ctx: &Ctx<'_>,
+    ifaces: I,
+    out: &mut String,
+) -> Result<()>
+where
+    I: IntoIterator<Item = &'a crate::emit::IfaceGroup<'a>>,
+{
+    if !ctx.options.auto_alias_wasi {
+        return Ok(());
+    }
+    for g in ifaces {
+        let iface = &ctx.resolve.interfaces[g.iface_id];
+        let Some(iface_name) = iface.name.as_ref() else {
+            continue;
+        };
+        let Some(pkg_id) = iface.package else { continue };
+        let pkg = &ctx.resolve.packages[pkg_id];
+        if pkg.name.namespace != "wasi" {
+            continue;
+        }
+        let Some(v) = pkg.name.version.as_ref() else {
+            continue;
+        };
+        // Only alias inside the 0.2.x compat track. Guard against
+        // pre-release / build metadata since those are not
+        // ABI-equivalent to the plain release.
+        if v.major != 0 || v.minor != 2 || !v.pre.is_empty() || !v.build.is_empty() {
+            continue;
+        }
+        let base_key = &g.ns;
+        for n in 0..v.patch {
+            let alias_key = format!(
+                "{}:{}/{}@{}.{}.{}",
+                pkg.name.namespace, pkg.name.name, iface_name, v.major, v.minor, n
+            );
+            writeln!(
+                out,
+                "    _wasmImports[{}] ??= _wasmImports[{}];",
+                js_string(&alias_key),
+                js_string(base_key)
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn js_string(s: &str) -> String {
     let escaped: String = s
         .chars()
@@ -1433,6 +1664,71 @@ fn lift_flat_expr(ctx: &Ctx<'_>, ty: &Type, arr: &str, cursor: usize) -> (String
                     )
                 }
                 TypeDefKind::Type(inner) => lift_flat_expr(ctx, inner, arr, cursor),
+                TypeDefKind::Option(inner) => {
+                    // slot 0: disc (0=none, 1=some); slots 1..: payload
+                    let inner_slots = flat_slots(ctx, inner);
+                    let (some_expr, _) = lift_flat_expr(ctx, inner, arr, cursor + 1);
+                    let expr = format!(
+                        "(({arr}[{cursor}]) === 0 ? undefined : ({some_expr}))"
+                    );
+                    (expr, 1 + inner_slots)
+                }
+                TypeDefKind::Result(r) => {
+                    // slot 0: disc (0=ok, 1=err); slots 1..: payload (widest arm)
+                    let ok_slots = r.ok.as_ref().map(|t| flat_slots(ctx, t)).unwrap_or(0);
+                    let err_slots = r.err.as_ref().map(|t| flat_slots(ctx, t)).unwrap_or(0);
+                    let payload_slots = ok_slots.max(err_slots);
+                    let ok_expr = match &r.ok {
+                        Some(t) => {
+                            let (e, _) = lift_flat_expr(ctx, t, arr, cursor + 1);
+                            format!("{{ tag: \"ok\", val: {e} }}")
+                        }
+                        None => "{ tag: \"ok\" }".to_string(),
+                    };
+                    let err_expr = match &r.err {
+                        Some(t) => {
+                            let (e, _) = lift_flat_expr(ctx, t, arr, cursor + 1);
+                            format!("{{ tag: \"err\", val: {e} }}")
+                        }
+                        None => "{ tag: \"err\" }".to_string(),
+                    };
+                    let expr = format!(
+                        "(({arr}[{cursor}]) === 0 ? ({ok_expr}) : ({err_expr}))"
+                    );
+                    (expr, 1 + payload_slots)
+                }
+                TypeDefKind::Variant(v) => {
+                    // slot 0: disc; slots 1..: payload (widest arm)
+                    let payload_slots = v
+                        .cases
+                        .iter()
+                        .filter_map(|c| c.ty.as_ref())
+                        .map(|t| flat_slots(ctx, t))
+                        .max()
+                        .unwrap_or(0);
+                    // Build a JS array-of-cases; index by disc to reify.
+                    // Each case reifies to either `{ tag: name }` or
+                    // `{ tag: name, val: <lifted-payload> }`.
+                    let arms: Vec<String> = v
+                        .cases
+                        .iter()
+                        .map(|c| {
+                            let tag = js_string(&c.name);
+                            match &c.ty {
+                                Some(t) => {
+                                    let (e, _) = lift_flat_expr(ctx, t, arr, cursor + 1);
+                                    format!("() => ({{ tag: {tag}, val: {e} }})")
+                                }
+                                None => format!("() => ({{ tag: {tag} }})"),
+                            }
+                        })
+                        .collect();
+                    let expr = format!(
+                        "([{}][{arr}[{cursor}]]())",
+                        arms.join(", ")
+                    );
+                    (expr, 1 + payload_slots)
+                }
                 _ => (
                     format!("/* flat-lift unhandled: {} */ null", td.kind.as_str()),
                     1,
@@ -1563,9 +1859,17 @@ fn handle_resource_id(ctx: &Ctx<'_>, ty: &Type) -> Option<TypeId> {
     if let Type::Id(id) = ty {
         let td = ctx.typedef(*id);
         match &td.kind {
-            TypeDefKind::Handle(h) => Some(match h {
-                Handle::Own(id) | Handle::Borrow(id) => *id,
-            }),
+            TypeDefKind::Handle(h) => {
+                let inner_id = match h {
+                    Handle::Own(id) | Handle::Borrow(id) => *id,
+                };
+                // `own<T>` / `borrow<T>` can point at an aliased type
+                // (`use wasi:io/streams.{output-stream}` in wasi:http/types
+                // makes a fresh TypeDefKind::Type alias in wasi:http/types).
+                // `ctx.resources` keys off the underlying resource's own
+                // TypeId — resolve aliases so lookups don't miss.
+                Some(resolve_type_alias(ctx, inner_id))
+            }
             TypeDefKind::Resource => Some(*id),
             TypeDefKind::Type(inner) => handle_resource_id(ctx, inner),
             _ => None,
@@ -1573,6 +1877,14 @@ fn handle_resource_id(ctx: &Ctx<'_>, ty: &Type) -> Option<TypeId> {
     } else {
         None
     }
+}
+
+fn resolve_type_alias(ctx: &Ctx<'_>, id: TypeId) -> TypeId {
+    let td = ctx.typedef(id);
+    if let TypeDefKind::Type(Type::Id(inner)) = &td.kind {
+        return resolve_type_alias(ctx, *inner);
+    }
+    id
 }
 
 fn handle_lift_expr(ctx: &Ctx<'_>, ty: &Type, handle_expr: &str) -> String {

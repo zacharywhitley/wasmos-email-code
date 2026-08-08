@@ -166,11 +166,12 @@ function _lower_prim_string(m, r, p, v) {
 const _size_handle = 4;
 const _align_handle = 4;
 
-export async function instantiate(module, imports = {}) {
+const _ht_local_demo_logger__session = _makeHandleTable();
+
+export async function instantiate(module, imports = {}, extraImports = {}) {
     module = _resolveModule(module);
     if (module && typeof module.then === "function") module = await module;
     let _memory, _realloc, _instance;
-    const _ht_local_demo_logger__session = _makeHandleTable();
     const _wasmImports = {};
     _wasmImports["$root"] = {};
     _wasmImports["local:demo/logger"] = {};
@@ -192,6 +193,9 @@ export async function instantiate(module, imports = {}) {
         const _inst = _ht_local_demo_logger__session.remove(handle);
         _dropHandle(_inst);
     };
+    for (const _mod in extraImports) {
+        _wasmImports[_mod] = Object.assign({}, _wasmImports[_mod] ?? {}, extraImports[_mod]);
+    }
     const _instance_ = await WebAssembly.instantiate(module, _wasmImports);
     _instance = _instance_;
     _memory = _instance.exports.memory;

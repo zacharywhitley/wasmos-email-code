@@ -166,6 +166,7 @@ function _lower_prim_string(m, r, p, v) {
 const _size_handle = 4;
 const _align_handle = 4;
 
+
 const _size_Event = 16;
 const _align_Event = 8;
 function _lift_Event(m, p) {
@@ -179,12 +180,15 @@ function _lower_Event(m, r, p, v) {
     { const _s = _writeString(m, r, v.payload); _writeU32(m, p + 8, _s[0]); _writeU32(m, (p + 8) + 4, _s[1]); };
 }
 
-export async function instantiate(module, imports = {}) {
+export async function instantiate(module, imports = {}, extraImports = {}) {
     module = _resolveModule(module);
     if (module && typeof module.then === "function") module = await module;
     let _memory, _realloc, _instance;
     const _wasmImports = {};
     _wasmImports["$root"] = {};
+    for (const _mod in extraImports) {
+        _wasmImports[_mod] = Object.assign({}, _wasmImports[_mod] ?? {}, extraImports[_mod]);
+    }
     const _instance_ = await WebAssembly.instantiate(module, _wasmImports);
     _instance = _instance_;
     _memory = _instance.exports.memory;
