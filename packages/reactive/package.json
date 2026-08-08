@@ -23,6 +23,10 @@
       "types": "./dist/compute.d.ts",
       "default": "./dist/compute.js"
     },
+    "./computed-selector": {
+      "types": "./dist/computed-selector.d.ts",
+      "default": "./dist/computed-selector.js"
+    },
     "./graph": {
       "types": "./dist/graph.d.ts",
       "default": "./dist/graph.js"

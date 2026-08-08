@@ -41,6 +41,9 @@ import { effect } from "./effect.js";
 import { compute } from "./compute.js";
 import type { ReadonlyCell } from "./graph.js";
 import { flushSync } from "./scheduler.js";
+import type { Dep } from "./deps.js";
+import { computeSelector } from "./computed-selector.js";
+import type { ComputedSelector } from "./computed-selector.js";
 
 interface VelaGlobal {
   derivers: Record<string, (values: Record<string, unknown>) => unknown>;
@@ -90,14 +93,24 @@ export function scanDeclarative(root: ParentNode = document): void {
   const nodes = root.querySelectorAll(
     "[data-derive],[data-effect],[data-compute]",
   );
-  for (const node of Array.from(nodes)) {
-    const el = node as HTMLElement;
-    const dd = el.dataset["derive"];
-    const de = el.dataset["effect"];
-    const dc = el.dataset["compute"];
-    if (dd) wireDerive(dd, g);
-    if (de) wireEffect(de, g);
-    if (dc) wireCompute(dc, g);
+  // Two-pass: `data-compute` first so `computed(NAME)` deps referenced
+  // by later `data-derive` / `data-effect` attributes have their
+  // producing cell already registered on `window.vela.cells`. Without
+  // this a page authored top-to-bottom (compute below derive) would
+  // fail to resolve the cell lookup. Introduced 2026-08-08 as part of
+  // D-014 Phase-2 to make computed selectors work regardless of
+  // authoring order.
+  const passes: Array<[string, (attr: string, g: VelaGlobal) => void]> = [
+    ["compute", wireCompute],
+    ["derive", wireDerive],
+    ["effect", wireEffect],
+  ];
+  for (const [kind, wire] of passes) {
+    for (const node of Array.from(nodes)) {
+      const el = node as HTMLElement;
+      const attr = el.dataset[kind];
+      if (attr) wire(attr, g);
+    }
   }
 }
 
@@ -137,6 +150,42 @@ export function parseDsl(input: string): Parsed {
   return { target, deps, fn };
 }
 
+/**
+ * Resolve DSL dep strings to `Dep`-shaped runtime values. The default
+ * case (any plain string that isn't a recognized function-form) is
+ * treated as a CSS selector and passed through — `derive`/`effect`/
+ * `compute` handle the selector-to-cell adaptation.
+ *
+ * Recognized function-forms:
+ *
+ *   computed(NAME)  — looks up `window.vela.cells[NAME]` (must be a
+ *                     `ReadonlyCell<string>` holding a selector) and
+ *                     wraps it with `computeSelector` so the graph
+ *                     dep re-targets when the selector cell changes.
+ *                     Introduced 2026-08-08 as part of D-014 Phase-2.
+ *
+ * @internal
+ */
+export function resolveDslDep(raw: string, g: VelaGlobal): Dep | ComputedSelector {
+  const m = /^computed\(\s*([A-Za-z_$][\w$]*)\s*\)$/.exec(raw);
+  if (m) {
+    const cellName = m[1]!;
+    const cell = g.cells[cellName];
+    if (!cell) {
+      throw new Error(
+        `@vela/reactive: computed(${cellName}) — no cell registered under 'window.vela.cells.${cellName}'`,
+      );
+    }
+    return computeSelector(cell as ReadonlyCell<string>);
+  }
+  // Plain selector string.
+  return raw;
+}
+
+function resolveDslDeps(rawDeps: ReadonlyArray<string>, g: VelaGlobal): Dep[] {
+  return rawDeps.map((r) => resolveDslDep(r, g) as Dep);
+}
+
 function wireDerive(attr: string, g: VelaGlobal): void {
   const { target, deps, fn } = parseDsl(attr);
   const registryFn = fn
@@ -147,7 +196,7 @@ function wireDerive(attr: string, g: VelaGlobal): void {
       `@vela/reactive: derive function '${fn}' not found on window.vela.derivers`,
     );
   }
-  derive(target, deps, registryFn);
+  derive(target, resolveDslDeps(deps, g), registryFn);
 }
 
 function wireEffect(attr: string, g: VelaGlobal): void {
@@ -163,7 +212,7 @@ function wireEffect(attr: string, g: VelaGlobal): void {
       `@vela/reactive: effect function '${fn}' not found on window.vela.effects`,
     );
   }
-  effect(deps, registryFn);
+  effect(resolveDslDeps(deps, g), registryFn);
 }
 
 function wireCompute(attr: string, g: VelaGlobal): void {
@@ -181,7 +230,7 @@ function wireCompute(attr: string, g: VelaGlobal): void {
       `@vela/reactive: compute function '${fn}' not found on window.vela.computers`,
     );
   }
-  const cell = compute(deps, registryFn);
+  const cell = compute(resolveDslDeps(deps, g), registryFn);
   g.cells[target] = cell;
 }
 

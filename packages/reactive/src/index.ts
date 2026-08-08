@@ -18,6 +18,8 @@
 export { derive } from "./derive.js";
 export { effect } from "./effect.js";
 export { compute } from "./compute.js";
+export { computeSelector } from "./computed-selector.js";
+export type { ComputedSelector } from "./computed-selector.js";
 export type { Dep } from "./deps.js";
 export type { Target, Disposable } from "./derive.js";
 export type { ReadonlyCell } from "./graph.js";

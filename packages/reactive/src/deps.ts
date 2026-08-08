@@ -15,13 +15,17 @@
 
 import type { Cell, ReadonlyCell } from "./graph.js";
 import { selectorToCell, elementToCell } from "./dom-cell.js";
+import { isComputedSelector } from "./computed-selector.js";
+import type { ComputedSelector } from "./computed-selector.js";
 
 /**
  * The public dependency shape. A selector string, a resolved
- * Element, or a reactive cell. Duck-typed cells (anything with a
- * `.node` on it) are treated as pre-registered internal cells.
+ * Element, a reactive cell, or a `ComputedSelector` — the last is a
+ * live-retargeting wrapper produced by `computeSelector(...)` (D-014
+ * Phase-2). Duck-typed cells (anything with a `.node` on it) are
+ * treated as pre-registered internal cells.
  */
-export type Dep = string | Element | ReadonlyCell<unknown>;
+export type Dep = string | Element | ReadonlyCell<unknown> | ComputedSelector;
 
 export interface ResolvedDep {
   /** The cell to subscribe to. */
@@ -46,6 +50,16 @@ function resolveOne(dep: Dep, index: number): ResolvedDep {
     return {
       cell: elementToCell(dep),
       key: dep.id ? `#${dep.id}` : `element:${index}`,
+    };
+  }
+  if (isComputedSelector(dep)) {
+    // Live-retargeting selector. `dep.cell` is a plain Cell<string>
+    // the ComputedSelector keeps in sync with whichever element its
+    // source selector currently matches — the graph treats it as an
+    // ordinary cell so no per-dep-type branching downstream.
+    return {
+      cell: dep.cell as unknown as Cell<unknown>,
+      key: dep.cell.node.label,
     };
   }
   // Reactive cell — must carry the internal `node` handle. External
