@@ -10,5 +10,7 @@ export {
 } from "./provider.js";
 export type {
   SamlAuthPayload,
+  SamlLogoutOptions,
   SamlProviderOptions,
+  SamlSloInitResponse,
 } from "./provider.js";

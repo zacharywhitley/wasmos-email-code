@@ -24,8 +24,25 @@
 // isn't authenticated). That's the same seeding contract the OIDC and
 // passkeys providers use.
 //
-// `logout()` POSTs to `/identity/saml/logout` — server-side session
-// clear.
+// `logout()` supports two modes side by side:
+//   - `logout()` / `logout({ global: false })` — the local-only path.
+//     POSTs `/identity/saml/logout`; the Rust router clears the local
+//     wasmos-auth session and expires `vela.sid`. The IdP session
+//     survives — the user is still signed in at the IdP dashboard.
+//     Default behavior; existing callers keep their existing shape.
+//   - `logout({ global: true })` — the SP-initiated SLO path (D-015
+//     landing 2026-08-08). POSTs `/identity/saml/{provider}/slo/init`
+//     to the Rust router; the router immediately revokes the local
+//     session (the user experiences "logged out" instantly), mints a
+//     signed `LogoutRequest`, records the outstanding correlation
+//     entry, and returns a JSON envelope carrying an auto-submit
+//     HTML form + form fields + action URL. The JS side navigates
+//     the browser to that form, the IdP finishes SLO, and the IdP
+//     posts a signed `LogoutResponse` back to the SP's `/slo` route
+//     (which correlates via `InResponseTo`). If the SP-init POST
+//     fails (network / non-2xx / no provider configured), we FALL
+//     BACK to the local-only path — the user's intent was "sign out",
+//     so the local session is torn down regardless.
 //
 // **IdP-initiated SLO** shipped 2026-08-08 on the Rust side (D-015
 // follow-up). When the IdP posts a signed `LogoutRequest` to the SP's
@@ -75,10 +92,10 @@ export interface SamlProviderOptions {
    *   [`checkForIdpInitiatedLogout`] runs on every
    *   [`currentPrincipal`] / [`refresh`] call, clearing the cached
    *   principal when the URL carries the SLO-initiated marker.
-   * - `logout()` still POSTs `/identity/saml/logout` (the plain
-   *   session-clear path) — SP-initiated SLO isn't wired here yet;
-   *   callers driving SP-initiated SLO POST `/identity/saml/{provider}/slo/init`
-   *   from a form on their app instead.
+   * - `logout({ global: true })` becomes a supported call — it POSTs
+   *   `/identity/saml/{samlProvider}/slo/init` (server-side landed
+   *   2026-08-08) and navigates the browser to the auto-submit form
+   *   the router returns.
    *
    * Default `false` — callers who haven't turned on the Rust-side
    * `SamlConfig::with_slo_url` should leave this off so the query
@@ -91,6 +108,62 @@ export interface SamlProviderOptions {
    * — matches the string the crate README documents.
    */
   sloInitiatedQueryParam?: string;
+  /**
+   * Short provider tag (peer of `SamlProviderOptions.baseUrl`) —
+   * used ONLY by `logout({ global: true })` to target the SP-side
+   * SLO init route, `/identity/saml/{samlProvider}/slo/init`.
+   *
+   * Global logout is a fixed-target flow: at the moment the user
+   * clicks "sign out globally" we already know which IdP their
+   * session is against (there's exactly one). Requiring the caller
+   * to name it once at provider construction keeps `logout()`
+   * argument-free at call time — no need to thread the provider name
+   * through every button handler.
+   *
+   * `undefined` = SP-initiated global logout is not wired; a
+   * `logout({ global: true })` call falls back to the local-only
+   * path (with a warning) so the caller's UX still ends the user's
+   * local session cleanly. Set this whenever `enableSlo` is `true`.
+   */
+  samlProvider?: string;
+}
+
+/**
+ * Options passed to [`IdentityProvider.logout`]. The interface
+ * shape in `@wasmos/auth` types `logout` as zero-argument, but TS
+ * accepts an implementation that adds optional parameters — callers
+ * that pass an options bag get the new behavior, callers that don't
+ * keep the existing shape.
+ */
+export interface SamlLogoutOptions {
+  /**
+   * `false` (default) = local-only session teardown. POSTs to
+   * `/identity/saml/logout`; the IdP session survives. Existing
+   * behavior; existing callers keep it.
+   *
+   * `true` = SP-initiated Single Logout. POSTs to
+   * `/identity/saml/{samlProvider}/slo/init` and navigates the
+   * browser to the auto-submit form the Rust router returns. Requires
+   * `enableSlo: true` + `samlProvider` set at provider construction.
+   * If either is missing (or the network hop fails), falls back to
+   * local-only and returns `{ tag: "err", val: { tag: "internal",
+   * val: "SLO fallback: ..." } }` — the local session is still torn
+   * down but the caller learns SLO didn't finish.
+   */
+  global?: boolean;
+}
+
+/**
+ * Return shape from the Rust `/slo/init` route. Mirrors the
+ * `SloInitResponseBody` on the Rust side (see `crates/identity-
+ * enterprise-sso/src/routes.rs`).
+ */
+export interface SamlSloInitResponse {
+  binding: "post" | "redirect";
+  action_url: string;
+  request_id: string;
+  form_fields: Array<{ name: string; value: string }>;
+  auto_submit_html: string | null;
 }
 
 /**
@@ -136,6 +209,14 @@ export function createSamlProvider(
   const tagId = options.principalTagId ?? "__vela_principal__";
   const enableSlo = options.enableSlo ?? false;
   const sloQueryParam = options.sloInitiatedQueryParam ?? "slo-initiated";
+  const samlProvider = options.samlProvider;
+  // Collapses concurrent `logout` calls into one — the first click
+  // starts the SP-init POST, subsequent clicks await the same
+  // promise. Resets to null on completion so a retry after a failure
+  // is still possible.
+  let logoutInFlight: Promise<
+    { tag: "ok" } | { tag: "err"; val: AuthError }
+  > | null = null;
   // When the SLO round-trip lands us back on the app, we set this
   // flag on the module state so `currentPrincipal()` returns
   // undefined even if a stale `<script id="__vela_principal__">` tag
@@ -242,33 +323,157 @@ export function createSamlProvider(
       };
     },
 
-    async logout() {
+    async logout(logoutOptions?: SamlLogoutOptions) {
+      // Concurrent-call collapse — a double-click on "sign out"
+      // fires two calls; both await the same in-flight promise.
+      if (logoutInFlight) return logoutInFlight;
+      const promise = performLogout(logoutOptions);
+      logoutInFlight = promise;
       try {
-        const resp = await fetch(`${baseUrl}/logout`, {
-          method: "POST",
-          credentials: "include",
-        });
-        if (!resp.ok && resp.status !== 204) {
-          return {
-            tag: "err" as const,
-            val: {
-              tag: "internal" as const,
-              val: `logout POST failed: HTTP ${resp.status}`,
-            } as AuthError,
-          };
-        }
-        return { tag: "ok" as const };
-      } catch (e) {
-        return {
-          tag: "err" as const,
-          val: {
-            tag: "provider-unavailable" as const,
-            val: `logout POST failed: ${asMessage(e)}`,
-          } as AuthError,
-        };
+        return await promise;
+      } finally {
+        logoutInFlight = null;
       }
     },
   };
+
+  // -------------------------------------------------------------------
+  // Logout implementation — extracted so the provider closure can
+  // wrap it in the in-flight guard above.
+  // -------------------------------------------------------------------
+
+  async function performLogout(
+    logoutOptions?: SamlLogoutOptions,
+  ): Promise<{ tag: "ok" } | { tag: "err"; val: AuthError }> {
+    const global = logoutOptions?.global === true;
+    if (!global) {
+      return performLocalLogout();
+    }
+
+    // Global (SP-initiated) SLO. Requires wiring at construction —
+    // fall back to local-only with a warning if either is missing.
+    if (!enableSlo || !samlProvider) {
+      const local = await performLocalLogout();
+      if (local.tag === "err") return local;
+      return {
+        tag: "err" as const,
+        val: {
+          tag: "internal" as const,
+          val:
+            "SLO fallback: global logout requires enableSlo: true + samlProvider set; falling back to local-only",
+        } as AuthError,
+      };
+    }
+
+    // Fire the SP-init POST.
+    let init: SamlSloInitResponse;
+    try {
+      const resp = await fetch(
+        `${baseUrl}/${encodeURIComponent(samlProvider)}/slo/init`,
+        {
+          method: "POST",
+          credentials: "include",
+        },
+      );
+      if (!resp.ok) {
+        // Server rejected — no session, provider not configured,
+        // etc. Fall back to local-only so the user's local session
+        // still clears; surface the SLO failure to the caller.
+        const local = await performLocalLogout();
+        if (local.tag === "err") return local;
+        return {
+          tag: "err" as const,
+          val: {
+            tag: "internal" as const,
+            val: `SLO fallback: /slo/init returned HTTP ${resp.status}`,
+          } as AuthError,
+        };
+      }
+      init = (await resp.json()) as SamlSloInitResponse;
+    } catch (e) {
+      // Network failure — local session must still be torn down.
+      // The Rust /slo/init handler tears down IMMEDIATELY on receive,
+      // but we can't tell whether the request reached the server, so
+      // we fire the local logout defensively.
+      const local = await performLocalLogout();
+      if (local.tag === "err") return local;
+      return {
+        tag: "err" as const,
+        val: {
+          tag: "provider-unavailable" as const,
+          val: `SLO fallback: /slo/init network failure: ${asMessage(e)}`,
+        } as AuthError,
+      };
+    }
+
+    // Bail out if the shape is malformed — same fail-open pattern.
+    if (
+      typeof init.action_url !== "string" ||
+      init.action_url.length === 0
+    ) {
+      return {
+        tag: "err" as const,
+        val: {
+          tag: "internal" as const,
+          val: "SLO fallback: /slo/init returned malformed envelope",
+        } as AuthError,
+      };
+    }
+
+    // Navigate the browser to the IdP's SLO endpoint. Prefer the
+    // auto-submit HTML (POST binding) — the Rust router already
+    // rendered a form the browser can submit inline. When it's
+    // present we `document.open() + document.write()` it into the
+    // current window, which triggers the auto-submit and hands the
+    // browser off to the IdP.
+    if (init.binding === "post" && init.auto_submit_html) {
+      writeAutoSubmitHtml(init.auto_submit_html);
+      return { tag: "ok" as const };
+    }
+    // Redirect binding — action_url already carries the SAMLRequest
+    // query string; just navigate.
+    if (init.binding === "redirect") {
+      navigate(init.action_url);
+      return { tag: "ok" as const };
+    }
+    // Unknown binding — fall through to local-only with a warning.
+    return {
+      tag: "err" as const,
+      val: {
+        tag: "internal" as const,
+        val: `SLO fallback: /slo/init returned unsupported binding ${JSON.stringify(init.binding)}`,
+      } as AuthError,
+    };
+  }
+
+  async function performLocalLogout(): Promise<
+    { tag: "ok" } | { tag: "err"; val: AuthError }
+  > {
+    try {
+      const resp = await fetch(`${baseUrl}/logout`, {
+        method: "POST",
+        credentials: "include",
+      });
+      if (!resp.ok && resp.status !== 204) {
+        return {
+          tag: "err" as const,
+          val: {
+            tag: "internal" as const,
+            val: `logout POST failed: HTTP ${resp.status}`,
+          } as AuthError,
+        };
+      }
+      return { tag: "ok" as const };
+    } catch (e) {
+      return {
+        tag: "err" as const,
+        val: {
+          tag: "provider-unavailable" as const,
+          val: `logout POST failed: ${asMessage(e)}`,
+        } as AuthError,
+      };
+    }
+  }
 }
 
 // ---------------------------------------------------------------------
@@ -336,6 +541,31 @@ function navigate(url: string): void {
     return;
   }
   loc.href = url;
+}
+
+/**
+ * Write an auto-submit HTML page into the current window. The Rust
+ * `/slo/init` route already rendered a `<form>` + `onload` submit
+ * script; loading it into the browser lets the browser take over —
+ * one navigation to the IdP's SLO endpoint via POST, no JS mediation
+ * of the SAML payload.
+ *
+ * Extracted so tests can stub the DOM write.
+ */
+function writeAutoSubmitHtml(html: string): void {
+  if (typeof document === "undefined") return;
+  // Prefer `document.open() + write() + close()` — the classic
+  // "replace the current page" idiom that fires the form's onload.
+  try {
+    document.open();
+    document.write(html);
+    document.close();
+  } catch {
+    // fall through — the failure mode is that the browser stays on
+    // the current page. The caller's local session is already gone
+    // (revoked at /slo/init receive on the server side), so the UX
+    // is graceful even if the IdP hop can't be triggered.
+  }
 }
 
 function asMessage(e: unknown): string {
