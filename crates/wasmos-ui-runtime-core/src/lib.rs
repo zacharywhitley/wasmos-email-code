@@ -38,6 +38,11 @@
 //!   `.wasm` bytes. Feeds the `Wasm` variant.
 //! - `CapabilityChecker` / `AllowAll` / `CapabilityGrant` — mount-time
 //!   authority gate.
+//! - `RevocationChannel` / `RevocationSignal` / `RevocationReason` /
+//!   `SessionId` — the D-013 §Follows-from revocation channel. Session
+//!   actors subscribe to one shared channel per runtime and race the
+//!   subscriber in the same `select!` as `fault_notify` and inbound
+//!   commands.
 //! - Error types shared across both crates: `BuildError`,
 //!   `ResolveError`, `DenialReason`, `RuntimeError`, `ShutdownError`.
 //!
@@ -87,6 +92,7 @@ mod engine;
 mod error;
 mod host_state;
 mod resolver;
+mod revocation;
 
 pub use capability::{
     AllowAll, CapabilityChecker, CapabilityGrant, ParameterSchemaChecker, SharedChecker,
@@ -99,6 +105,9 @@ pub use engine::{EngineBuilder, LinkerBuilder};
 pub use error::{BuildError, DenialReason, ResolveError, RuntimeError, ShutdownError};
 pub use host_state::HostState;
 pub use resolver::{ComponentResolver, FilesystemResolver, SharedResolver};
+pub use revocation::{
+    RevocationChannel, RevocationReason, RevocationSignal, RevocationSubscriber, SessionId,
+};
 
 // Re-export WIT types so consumers don't reach into the `bindings`
 // module. These are the wire shapes for the reactive view protocol.
