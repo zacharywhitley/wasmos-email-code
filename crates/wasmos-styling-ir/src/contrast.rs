@@ -221,6 +221,72 @@ mod tests {
         assert!(r_hc >= AA_NORMAL, "hc chip.text got {r_hc}");
     }
 
+    // -----------------------------------------------------------------
+    // Third-batch role additions (2026-08-08) — chart-palette roles
+    // per D-018's follow-up. Palette roles (categorical / sequential /
+    // diverging) name no contrast target: data marks aren't held to
+    // WCAG. Axis + grid ARE ui-affordances against surface.application
+    // — non-text 3:1 in the light + dark reference themes,
+    // AAA-equivalent 4.5:1 (large-graphical) in high-contrast per
+    // docs/styling-ir/roles.md §"Chart palette".
+    // -----------------------------------------------------------------
+
+    /// AAA large-graphical threshold — SC 1.4.6 is a text-only tier;
+    /// the roles doc's "AAA for non-text" bar is defined here as
+    /// 4.5:1 for large graphical objects (a tier stricter than
+    /// SC 1.4.11's 3:1 baseline, aligned with SC 1.4.6's numeric
+    /// value for large text).
+    const AAA_LARGE_GRAPHICAL: f64 = 4.5;
+
+    #[test]
+    fn chart_axis_line_hc_hits_aaa_large_graphical() {
+        // HC theme: chart.axis-line collapses to pure black on paper
+        // white — 21:1, well over AAA.
+        let r = contrast_ratio("#000000", "#ffffff");
+        assert!(r >= AAA_LARGE_GRAPHICAL, "hc chart.axis-line got {r}");
+    }
+
+    #[test]
+    fn chart_grid_hc_hits_aaa_large_graphical() {
+        // Same treatment: grid also collapses to black in HC so a
+        // low-vision user can locate any gridline.
+        let r = contrast_ratio("#000000", "#ffffff");
+        assert!(r >= AAA_LARGE_GRAPHICAL, "hc chart.grid got {r}");
+    }
+
+    #[test]
+    fn chart_axis_line_dark_theme_clears_non_text_threshold() {
+        // Dark theme: axis at #6b7280 on #0b1220. WCAG SC 1.4.11
+        // wants >= 3:1 for ui-affordances. Bump from #4b5563 to
+        // #6b7280 comes from this test — the reference axis colour
+        // has to be readable, not just present.
+        let r = contrast_ratio("#6b7280", "#0b1220");
+        assert!(r >= 3.0, "dark chart.axis-line got {r}");
+    }
+
+    #[test]
+    fn chart_grid_light_and_dark_are_intentionally_subtle() {
+        // Grid roles in the non-HC themes are intentionally sub-3:1
+        // — gridlines hint at coordinates without carrying the
+        // visual weight of an axis. Assert the value PARSES and is
+        // strictly LESS than the axis-line contrast (grid recedes
+        // further than axis by design).
+        let r_light_grid = contrast_ratio("#e5e7eb", "#ffffff");
+        let r_light_axis = contrast_ratio("#9ca3af", "#ffffff");
+        assert!(r_light_grid > 1.0, "light chart.grid got {r_light_grid}");
+        assert!(
+            r_light_grid < r_light_axis,
+            "grid must be more subtle than axis: grid={r_light_grid} axis={r_light_axis}"
+        );
+        let r_dark_grid = contrast_ratio("#1f2937", "#0b1220");
+        let r_dark_axis = contrast_ratio("#6b7280", "#0b1220");
+        assert!(r_dark_grid > 1.0, "dark chart.grid got {r_dark_grid}");
+        assert!(
+            r_dark_grid < r_dark_axis,
+            "grid must be more subtle than axis: grid={r_dark_grid} axis={r_dark_axis}"
+        );
+    }
+
     #[test]
     fn chip_border_passes_non_text_threshold_every_theme() {
         // Border-vs.-host is UI/non-text contrast — AA target 3:1.

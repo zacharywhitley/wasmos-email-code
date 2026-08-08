@@ -21,6 +21,14 @@ pub enum RoleFamily {
     Selection,
     Scrim,
     Chip,
+    /// Chart palette roles: categorical / sequential / diverging
+    /// data-mark palettes plus axis-line / grid scaffolding roles.
+    /// Landed 2026-08-08 per D-018's chart-palette follow-up. Data
+    /// marks aren't text, so the family reads the non-text contrast
+    /// threshold; the palette roles themselves (categorical, sequential,
+    /// diverging) have no contrast target — they're data encodings, not
+    /// UI affordances — and their compile-time contrast check is a no-op.
+    ChartPalette,
 }
 
 impl RoleFamily {
@@ -36,6 +44,7 @@ impl RoleFamily {
             "selection" => Self::Selection,
             "scrim" => Self::Scrim,
             "chip" => Self::Chip,
+            "chart" => Self::ChartPalette,
             _ => return None,
         })
     }
@@ -133,6 +142,20 @@ impl RoleCatalog {
             ("chip.background", RoleFamily::Chip, "tag / badge / filter-chip surface", "#e5e7eb", Some("chip.text")),
             ("chip.text", RoleFamily::Chip, "label text on a chip surface", "#111827", Some("chip.background")),
             ("chip.border", RoleFamily::Chip, "chip edge against host surface", "#d1d5db", Some("chip.background")),
+            // Chart palette — landed 2026-08-08 per D-018 §Consequences
+            // and docs/styling-ir/roles.md §"Chart palette". Palette
+            // roles (categorical, sequential, diverging) name no
+            // contrast target — data marks aren't held to WCAG. Axis
+            // and grid ARE ui-affordances and target
+            // surface.application at non-text contrast (compiler
+            // handles this through the family's is_text_role() = false
+            // branch); the high-contrast theme is separately validated
+            // at AAA 4.5:1 large-graphical in contrast.rs.
+            ("chart.categorical", RoleFamily::ChartPalette, "categorical series palette (>=8 hues, cycled)", "palette", None),
+            ("chart.sequential", RoleFamily::ChartPalette, "sequential two-anchor ramp", "anchors", None),
+            ("chart.diverging", RoleFamily::ChartPalette, "diverging warm/neutral/cool ramp", "anchors", None),
+            ("chart.axis-line", RoleFamily::ChartPalette, "axis stroke + tick colour", "#9ca3af", Some("surface.application")),
+            ("chart.grid", RoleFamily::ChartPalette, "plot-area gridlines", "#e5e7eb", Some("surface.application")),
         ];
         let mut roles = HashMap::with_capacity(entries.len());
         for (id, family, intent, ref_v, target) in entries {
@@ -176,9 +199,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn seed_catalog_has_forty_four_roles() {
-        // Matches roles.md's "Seed count: 44 roles across 9 categories".
-        assert_eq!(RoleCatalog::seed().len(), 44);
+    fn seed_catalog_has_forty_nine_roles() {
+        // Matches roles.md's "Seed count: 49 roles across 10
+        // categories" post-2026-08-08 (chart-palette landing).
+        assert_eq!(RoleCatalog::seed().len(), 49);
+    }
+
+    #[test]
+    fn seed_catalog_contains_chart_palette_roles() {
+        // Third-batch additions (docs-PR against the seed catalog,
+        // 2026-08-08): chart.categorical / .sequential / .diverging /
+        // .axis-line / .grid land per D-018's chart-palette follow-up.
+        let cat = RoleCatalog::seed();
+        for id in [
+            "chart.categorical",
+            "chart.sequential",
+            "chart.diverging",
+            "chart.axis-line",
+            "chart.grid",
+        ] {
+            assert!(cat.contains(id), "missing seed role {id}");
+        }
+        assert_eq!(
+            RoleFamily::from_id("chart.categorical"),
+            Some(RoleFamily::ChartPalette)
+        );
+        // Palette roles carry no contrast target — data marks aren't
+        // held to WCAG. Axis + grid DO name a contrast target.
+        assert_eq!(cat.get("chart.categorical").unwrap().contrast_target_role, None);
+        assert_eq!(cat.get("chart.sequential").unwrap().contrast_target_role, None);
+        assert_eq!(cat.get("chart.diverging").unwrap().contrast_target_role, None);
+        assert_eq!(
+            cat.get("chart.axis-line").unwrap().contrast_target_role,
+            Some("surface.application")
+        );
+        assert_eq!(
+            cat.get("chart.grid").unwrap().contrast_target_role,
+            Some("surface.application")
+        );
     }
 
     #[test]

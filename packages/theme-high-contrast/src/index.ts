@@ -68,6 +68,45 @@ export const highContrastTheme: Theme = {
     "color.chip-text": "#000000",
     "color.chip-border": "#000000",
 
+    // Chart palette (seed roles chart.*). Landed 2026-08-08 per
+    // D-018's chart-palette follow-up. HC swaps out the pastel
+    // ColorBrewer Set2 (light + dark themes) for the
+    // Okabe-Ito colourblind-safe palette (Masataka Okabe & Kei
+    // Ito, "Color Universal Design", 2008) — every hue is a strong
+    // saturated primary chosen for maximum discriminability under
+    // colour-vision deficiency AND for luminance separation against
+    // paper white. Black is excluded from the categorical set to
+    // avoid collision with the axis / grid roles below.
+    //
+    // Sequential and diverging on HC collapse to two-tone binary
+    // ramps (paper-white → black; deep-red / paper-white / deep-blue
+    // ) — a low-vision user reads a ramp as a step function, not
+    // as continuous shading, so blending anchors that already differ
+    // by 20:1 gives every position on the ramp maximum saliency.
+    "color.chart-categorical.1": "#0072b2",
+    "color.chart-categorical.2": "#d55e00",
+    "color.chart-categorical.3": "#009e73",
+    "color.chart-categorical.4": "#cc79a7",
+    "color.chart-categorical.5": "#f0e442",
+    "color.chart-categorical.6": "#56b4e9",
+    "color.chart-categorical.7": "#e69f00",
+    "color.chart-categorical.8": "#999999",
+    "color.chart-sequential.start": "#ffffff",
+    "color.chart-sequential.end": "#000000",
+    "color.chart-diverging.warm": "#c00000",
+    "color.chart-diverging.neutral": "#ffffff",
+    "color.chart-diverging.cool": "#0000ff",
+    // Axis + grid MUST hit WCAG AAA large-graphical 4.5:1 against
+    // surface.application per docs/styling-ir/roles.md §"Chart palette".
+    // Pure black on paper white lands at 21:1 — well over the bar. In
+    // HC there's no meaningful distinction between "recede" and
+    // "read": a low-vision user's utility comes from BOTH the axis
+    // AND the grid being locatable, so both collapse to the same
+    // pure-black tone. Chart mark differentiation still comes from
+    // hue (the Okabe-Ito palette), not from the scaffolding.
+    "color.chart-axis-line": "#000000",
+    "color.chart-grid": "#000000",
+
     // Shape / spacing / typography
     "radius.control": "6px",
     "radius.container": "12px",

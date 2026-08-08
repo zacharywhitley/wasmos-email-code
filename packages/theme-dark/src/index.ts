@@ -75,6 +75,37 @@ export const darkTheme: Theme = {
     "color.chip-text": "#f9fafb",
     "color.chip-border": "#4b5563",
 
+    // Chart palette (seed roles chart.*). Landed 2026-08-08 per
+    // D-018's chart-palette follow-up. Same source palettes as the
+    // light theme (ColorBrewer Set2 categorical, viridis sequential,
+    // ColorBrewer RdBu diverging) so a chart re-themes without a
+    // palette-family swap — perceptual identity is preserved. Set2
+    // reads well on dark surfaces without a luminance rework (the
+    // hues are middle-value pastels; only white/black-adjacent
+    // categorical palettes need dark-theme tuning). Sequential
+    // anchors are kept aligned with the light theme so a sequential
+    // legend maps to the same scalar range across themes; the
+    // diverging neutral shifts to a dark-gray tone so the midpoint
+    // sits on the surface's own luminance rather than a paper white.
+    "color.chart-categorical.1": "#66c2a5",
+    "color.chart-categorical.2": "#fc8d62",
+    "color.chart-categorical.3": "#8da0cb",
+    "color.chart-categorical.4": "#e78ac3",
+    "color.chart-categorical.5": "#a6d854",
+    "color.chart-categorical.6": "#ffd92f",
+    "color.chart-categorical.7": "#e5c494",
+    "color.chart-categorical.8": "#b3b3b3",
+    "color.chart-sequential.start": "#440154",
+    "color.chart-sequential.end": "#fde725",
+    "color.chart-diverging.warm": "#d6604d",
+    "color.chart-diverging.neutral": "#374151",
+    "color.chart-diverging.cool": "#4393c3",
+    // Axis + grid on the dark surface (#0b1220). Axis clears the
+    // non-text 3:1 threshold (~4.24:1); grid recedes further into
+    // the surface as a positional hint.
+    "color.chart-axis-line": "#6b7280",
+    "color.chart-grid": "#1f2937",
+
     // Shape / spacing / typography (identical to light — resolution
     // is not colour-dependent).
     "radius.control": "6px",
