@@ -38,6 +38,34 @@
 //! descriptor is unknown, which surfaces to callers as
 //! [`ViewError::InvalidContinuation`]). Phase 4 will add wasmos-continuity
 //! integration to sign descriptors before they cross the wire.
+//!
+//! ## Revocation channel (D-013 §Follows-from, shipped 2026-08-08)
+//!
+//! Every `UiRuntime` owns one [`RevocationChannel`] — a
+//! `tokio::sync::watch`-backed broadcast. Every mounted session actor
+//! subscribes to it at spawn time and races the subscriber in the
+//! same `select!` as the existing `fault_notify` and inbound command
+//! channel:
+//!
+//! - Publishers call [`UiRuntime::revoke_grant`] (or hold a channel
+//!   clone via [`UiRuntime::revocation_channel`]) with a
+//!   [`SessionId`] and a structured [`RevocationReason`].
+//! - The actor whose id matches drains its inflight-command map to
+//!   synthetic `Rejected { code: "authority-revoked" }` results,
+//!   audits [`AuditEvent::RevocationExecuted`], and detaches with
+//!   [`DetachReason::Revoked`]. Every other actor sees the same
+//!   event, filters on the id mismatch, and keeps looping.
+//! - A revocation published between `subscribe` and the actor's
+//!   first `select!` tick is caught by a pre-loop snapshot check.
+//! - Repeated revocations of the same id are idempotent — the audit
+//!   event fires exactly once per actor.
+//!
+//! Not in scope in this landing: cross-node revocation (a Phase-5+
+//! WasmOS-side broadcast overlay composes on top), synchronous
+//! `revoke_and_await()` semantics (add when a consumer needs it),
+//! and any WIT wire change — the wire's existing
+//! `command-result::rejected(code, message)` variant already
+//! round-trips the new code.
 
 #![warn(clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]

@@ -508,6 +508,31 @@ Not in scope for this entry: FeatureCreature-driven capability rebinding
 (Phase 4/5) and FortuneCookie signing (Phase 4 continuation-descriptor
 security). Those get their own entries when their preconditions land.
 
+**Revocation channel shipped 2026-08-08.** D-013 §Follows-from's
+"Revocation channel is deferred" bullet is closed — the `tokio::sync::watch`
+broadcast the sketch called for now lives in
+[`crates/wasmos-ui-runtime-core/src/revocation.rs`](./crates/wasmos-ui-runtime-core/src/revocation.rs).
+Public shape: `RevocationChannel` (Sender-holder, one per `UiRuntime`),
+`RevocationSubscriber` (per-actor `Receiver` newtype), `RevocationSignal`
+(`Idle` initial + `Revoked { session_id, reason, at }`), `RevocationReason`
+(`CheckerRequested / OperatorRequested / PrincipalRevoked / PolicyChanged /
+Other(String)` with a stable `tag()` string), and `SessionId` (an
+`Arc<str>` newtype so the API can't accept arbitrary strings as actor
+identities). Publish through `UiRuntime::revoke_grant(session_id, reason)`
+(convenience) or `UiRuntime::revocation_channel().revoke(...)` (when the
+caller wants to hold the publisher independently). The session actor
+races the subscriber in the same `select!` as `fault_notify` and inbound
+commands; on a matching `SessionId` it drains its inflight map to
+synthetic `Rejected { code: "authority-revoked" }` results, emits
+`AuditEvent::RevocationExecuted`, and detaches with
+`DetachReason::Revoked`. 14 new integration tests at
+[`crates/wasmos-ui-runtime/tests/revocation.rs`](./crates/wasmos-ui-runtime/tests/revocation.rs)
+plus 7 core unit tests in the primitive itself. Not in scope: cross-node
+revocation (Phase-5+ WasmOS broadcast overlay), synchronous
+`revoke_and_await()` semantics (add when a consumer needs it), and any
+WIT wire change — the wire's existing `rejected(code, message)` variant
+already round-trips the new code.
+
 ### 14.3 Styling IR Phase-3 scope
 
 Phase 1 of the Styling IR shipped `<vela-button>` + three reference
