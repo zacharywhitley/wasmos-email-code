@@ -1,4 +1,4 @@
-package browser:webgpu@0.8.0;
+package browser:webgpu@0.9.0;
 
 /// The minimum WebGPU surface needed to render a WGSL-shaded triangle
 /// to a canvas (v0.1), buffers to stage GPU data (v0.2),
@@ -6,12 +6,19 @@ package browser:webgpu@0.8.0;
 /// vertex/index buffers wired into pipelines (v0.4),
 /// textures beyond the swapchain + samplers (v0.5),
 /// depth/stencil + blend + cull/front-face pipeline state (v0.6),
-/// compute pipelines + render bundles (v0.7), and the **polish
+/// compute pipelines + render bundles (v0.7), the **polish
 /// batch** (v0.8) — features/limits at device creation,
 /// adapter.info(), queue.on-submitted-work-done, present-mode on
-/// canvas configuration, and compressed texture formats. At v0.8,
-/// every major shape in VTK's `Rendering/WebGPU` (and every polish
-/// item flagged in `docs/vtk-webgpu-delta.md`) has a WIT counterpart.
+/// canvas configuration, and compressed texture formats — and the
+/// **introspection batch** (v0.9) — adapter.get-info() returning the
+/// full backend-type / adapter-type / vendor-id / device-id record,
+/// adapter.get-features() enumerating supported feature-name arms,
+/// and adapter.get-limits() / device.get-limits() returning the
+/// full 32-field limits record (a superset of the v0.8 required-
+/// limits shape — see the field-rename note on `record limits`).
+/// At v0.9, every major shape in VTK's `Rendering/WebGPU` (and every
+/// polish item flagged in `docs/vtk-webgpu-delta.md`) has a WIT
+/// counterpart.
 /// Intentionally *not* a translation of the full spec — grows only as
 /// implementations hit real requirements, matching the growth
 /// discipline of `browser:fetch` and `browser:crypto`.
@@ -341,7 +348,29 @@ interface gpu {
         /// v0.8: `adapter.info` — vendor / architecture / device /
         /// description strings the host advertises. All arms are
         /// spec-defined; hosts that don't populate them return "".
+        /// v0.9 note: the record grew four fields (backend-type,
+        /// adapter-type, vendor-id, device-id); pre-0.9 callers
+        /// simply ignore them. Prefer `get-info` in new code — the
+        /// `info` name collides with the field selector convention
+        /// on the JS side.
         info: func() -> adapter-info;
+
+        /// v0.9: `GPUAdapter.info` — same as `info` but exposed under
+        /// the get-* naming for callers that prefer the getter form
+        /// used by the other v0.9 introspection methods.
+        get-info: func() -> adapter-info;
+
+        /// v0.9: `GPUAdapter.features` — the set of GPUFeatureName
+        /// arms the host advertises support for. Order is not
+        /// guaranteed; duplicates never appear.
+        get-features: func() -> list<feature-name>;
+
+        /// v0.9: `GPUAdapter.limits` — the adapter's full limits
+        /// object as a 32-field record. Any field not populated by
+        /// the host (e.g. Firefox has historically omitted
+        /// `max-immediate-size`) surfaces as the WebGPU spec-default
+        /// value the JS glue substitutes.
+        get-limits: func() -> limits;
     }
 
     /// v0.8 additions.
@@ -354,34 +383,129 @@ interface gpu {
         required-limits: option<limits>,
     }
 
-    /// Subset of GPUSupportedLimits — the ones VTK actually reads /
-    /// requests. Full spec has ~30 entries; adding more here is
-    /// additive whenever a consumer needs one.
+    /// v0.9: full GPUSupportedLimits — every field the spec defines.
     /// Field names use the WIT-compatible spelling: spec's
-    /// `maxTextureDimension1D` becomes `max-texture-dimension-d1`
-    /// (bare-digit words aren't legal WIT identifiers). JS glue
-    /// remaps at the record boundary.
+    /// `maxTextureDimension1D` becomes `max-texture-dimension1d`
+    /// (bare-digit words aren't legal WIT identifiers, but a segment
+    /// like `dimension1d` starting with an alpha char is fine). JS
+    /// glue remaps at the record boundary from WIT snake-case-plus-
+    /// digit-suffix to spec camelCase (e.g. `dimension1d` →
+    /// `Dimension1D`). u64-typed fields are the binding-size /
+    /// buffer-size / offset-alignment set the spec calls out as
+    /// >2^32 in practice.
+    ///
+    /// Semantics for `required-limits: option<limits>` — pass 0 for
+    /// fields you don't want to constrain; the host treats a 0 as
+    /// "spec default" per the WebGPU spec.
     record limits {
-        max-texture-dimension-d1: u32,
-        max-texture-dimension-d2: u32,
-        max-texture-dimension-d3: u32,
+        max-texture-dimension1d: u32,
+        max-texture-dimension2d: u32,
+        max-texture-dimension3d: u32,
         max-texture-array-layers: u32,
         max-bind-groups: u32,
+        max-bind-groups-plus-vertex-buffers: u32,
+        max-bindings-per-bind-group: u32,
+        max-dynamic-uniform-buffers-per-pipeline-layout: u32,
+        max-dynamic-storage-buffers-per-pipeline-layout: u32,
+        max-sampled-textures-per-shader-stage: u32,
+        max-samplers-per-shader-stage: u32,
+        max-storage-buffers-per-shader-stage: u32,
+        max-storage-textures-per-shader-stage: u32,
+        max-uniform-buffers-per-shader-stage: u32,
         max-uniform-buffer-binding-size: u64,
         max-storage-buffer-binding-size: u64,
+        min-uniform-buffer-offset-alignment: u32,
+        min-storage-buffer-offset-alignment: u32,
         max-vertex-buffers: u32,
+        max-buffer-size: u64,
         max-vertex-attributes: u32,
+        max-vertex-buffer-array-stride: u32,
+        max-inter-stage-shader-variables: u32,
+        max-color-attachments: u32,
+        max-color-attachment-bytes-per-sample: u32,
+        max-compute-workgroup-storage-size: u32,
+        max-compute-invocations-per-workgroup: u32,
         max-compute-workgroup-size-x: u32,
         max-compute-workgroup-size-y: u32,
         max-compute-workgroup-size-z: u32,
         max-compute-workgroups-per-dimension: u32,
+        max-immediate-size: u32,
     }
 
+    /// v0.9: extended `adapter-info` with backend/adapter-type plus
+    /// numeric vendor/device IDs. The first four (vendor / architecture
+    /// / device / description strings) match v0.8's `adapter-info`
+    /// shape; hosts that don't populate a string return "".
     record adapter-info {
         vendor: string,
         architecture: string,
         device: string,
         description: string,
+        backend-type: backend-type,
+        adapter-type: adapter-type,
+        vendor-id: u32,
+        device-id: u32,
+    }
+
+    /// v0.9: Dawn-native `WGPUBackendType`. `null` is a WIT reserved
+    /// word so the "no backend" arm is spelled `null-backend`; JS glue
+    /// maps to spec `'null'`. Browsers running via a wit-js-bindgen
+    /// polyfill should return `webgpu` for a browser-native adapter.
+    enum backend-type {
+        undefined,
+        null-backend,
+        webgpu,
+        d3d11,
+        d3d12,
+        metal,
+        vulkan,
+        opengl,
+        opengles,
+    }
+
+    /// v0.9: Dawn-native `WGPUAdapterType`. `discrete-gpu` /
+    /// `integrated-gpu` come straight from the driver classification;
+    /// `cpu` = software rasterizer; `unknown` = host declined to
+    /// categorise.
+    enum adapter-type {
+        discrete-gpu,
+        integrated-gpu,
+        cpu,
+        unknown,
+    }
+
+    /// v0.9: `GPUFeatureName` — full Dawn enumeration. Names match
+    /// Dawn's `WGPUFeatureName` in kebab-case where possible. Two
+    /// spec arms (`texture-compression-bc-sliced-3d`,
+    /// `texture-compression-astc-sliced-3d`) end in a bare-digit
+    /// segment (`3d`) which WIT rejects as an identifier; those arms
+    /// collapse to `texture-compression-bc-sliced3d` and
+    /// `texture-compression-astc-sliced3d` respectively. JS glue
+    /// remaps at the enum boundary (`sliced3d` → `sliced-3d`).
+    enum feature-name {
+        core-features-and-limits,
+        depth-clip-control,
+        depth32-float-stencil8,
+        texture-compression-bc,
+        texture-compression-bc-sliced3d,
+        texture-compression-etc2,
+        texture-compression-astc,
+        texture-compression-astc-sliced3d,
+        timestamp-query,
+        indirect-first-instance,
+        shader-f16,
+        rg11b10-ufloat-renderable,
+        bgra8-unorm-storage,
+        float32-filterable,
+        float32-blendable,
+        clip-distances,
+        dual-source-blending,
+        subgroups,
+        texture-formats-tier1,
+        texture-formats-tier2,
+        primitive-index,
+        texture-component-swizzle,
+        subgroup-size-control,
     }
 
     // ---- Device -------------------------------------------------------
@@ -502,6 +626,14 @@ interface gpu {
         create-render-bundle-encoder: func(
             desc: render-bundle-encoder-descriptor,
         ) -> result<render-bundle-encoder, gpu-error>;
+
+        // -- v0.9 additions: device-side introspection -----------------
+
+        /// v0.9: `GPUDevice.limits` — the device's full limits object
+        /// as a 32-field record. May differ from the adapter's limits
+        /// when the device was requested with a narrower
+        /// `required-limits` at creation time.
+        get-limits: func() -> limits;
     }
 
     // ---- Shader / pipeline --------------------------------------------
