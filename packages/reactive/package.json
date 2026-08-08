@@ -27,6 +27,10 @@
       "types": "./dist/computed-selector.d.ts",
       "default": "./dist/computed-selector.js"
     },
+    "./cross-doc": {
+      "types": "./dist/cross-doc.d.ts",
+      "default": "./dist/cross-doc.js"
+    },
     "./graph": {
       "types": "./dist/graph.d.ts",
       "default": "./dist/graph.js"
