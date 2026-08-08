@@ -1752,11 +1752,68 @@ Design constraints held: formatter is opinionated + non-configurable;
 semantic tokens are additive to textmate; refactorings are
 cursor-local (buffer-only, no workspace-symbol machinery).
 
-Still deferred (Phase-5+):
+**PR checkpoint 2026-08-08: D-017 Phase-5 LSP QoL shipped.**
 
-- Workspace-wide rename (across multiple `.policy` files).
-- Range formatting.
-- LSP formatter configuration knobs.
+The three Phase-4 "Still deferred (Phase-5+)" items landed together
+on the `d017-p5-lsp-qol` branch:
+
+1. **Workspace-wide rename.** `textDocument/rename` on an alias now
+   rewrites the alias in every peer `.policy` file that binds the
+   SAME library. New [`WorkspaceIndex`](./crates/wasmos-policy-lsp/src/workspace.rs)
+   maintains a bounded, extension-scoped, depth-limited cache of
+   `.policy` files under the roots (workspace-folders per LSP
+   standard, else the parent directory of the first opened file).
+   `didOpen` / `didChange` / `didClose` / `didChangeWatchedFiles`
+   events keep the cache fresh between full walks (walked on
+   `initialize` and on `didChangeWorkspaceFolders`). Isolation:
+   files that bind the alias to a different library are left alone;
+   parse-error peers and peers using the alias without importing it
+   are skipped with a `LogMessage` note.
+2. **Range formatting.** New
+   [`wasmos_policy::format_range`](./crates/wasmos-policy/src/format.rs)
+   reformats only the top-level construct(s) covered by a byte range
+   — `policy "…" {` header, individual `import` lines, and individual
+   `allow` / `deny` rules. Empty range at a cursor position formats
+   the containing construct; range spanning multiple constructs
+   emits one edit per construct. Content outside the returned edits
+   is left verbatim. LSP `range_formatting` handler now calls the
+   new function instead of returning `Ok(None)`.
+3. **Formatter configuration knobs.** New
+   [`wasmos_policy::FormatOptions`](./crates/wasmos-policy/src/format.rs)
+   with five knobs — `indent` (Spaces(2)/Spaces(4)/Tabs, default
+   Spaces(2)), `blank_lines_between_rules` (u8, default 1),
+   `operator_spacing` (Compact/Standard, default Standard),
+   `import_alignment` (None/Left/Aligned, default Left),
+   `trailing_newline` (bool, default true). LSP `formatting` handler
+   consumes the client's LSP-standard `FormattingOptions` (`tabSize`,
+   `insertSpaces`, plus `wasmos-policy.formatter.*` extension
+   fields). Idempotence held per-options: `format(format(x, opts),
+   opts) == format(x, opts)` for every legal combination — verified
+   by a property-shaped test that iterates every knob combination.
+
+Test count: LSP crate grows 71 → ~93 tests (34 unit — includes 3 new
+workspace-index tests — + ~58 integration — includes 5 workspace-
+rename, 6 range-formatting, 7 config-knob), all green under
+`cargo test -p wasmos-policy-lsp`. `wasmos-policy` crate grows
+156 → ~170 tests (the `format` module contributes 15 new format-
+options + range-formatting tests, up from 8 Phase-4 baseline).
+
+VSCode extension bumped 0.4.0 → 0.5.0. Adds the four
+`wasmos-policy.formatter.*` config entries under
+`contributes.configuration`. The existing
+`synchronize.fileEvents: createFileSystemWatcher("**/*.policy")`
+registration already wires `didChangeWatchedFiles` — no source
+changes needed on the extension side; `vscode-languageclient` picks
+up the new server capabilities automatically.
+
+Design constraints held: workspace scope stays bounded to `.policy`
+files under registered roots (no full-filesystem walk); cross-file
+rename does NOT rewrite the imported library path — only local
+aliases; range formatting preserves out-of-range content verbatim
+even when the surrounding text is malformed; config knobs are
+additive (default `format_source(src)` continues to work
+byte-identically to the Phase-4 output); the formatter stays
+opinionated on non-cosmetic choices.
 
 ### 14.5 wit-js-bindgen push coordination
 

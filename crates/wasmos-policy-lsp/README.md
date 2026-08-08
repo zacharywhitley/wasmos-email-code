@@ -1,7 +1,7 @@
 # wasmos-policy-lsp
 
 Language Server Protocol shim for the Vela [wasmos-policy](../wasmos-policy/)
-DSL. Ships D-017 Phase-3 + Phase-4 (see
+DSL. Ships D-017 Phase-3 + Phase-4 + Phase-5 (see
 [`docs/decisions.md#d-017`](../../docs/decisions.md#d-017)):
 
 ## Phase-3 features
@@ -191,22 +191,63 @@ cargo test -p wasmos-policy-lsp
 Fixtures for the cross-file goto-def test live in
 `tests/fixtures/`.
 
-## What ships in D-017 Phase-3 + Phase-4
+## Phase-5 features
+
+- **Workspace-wide rename.** `textDocument/rename` on an alias now
+  rewrites the alias in every peer `.policy` file that binds the SAME
+  library. Files that bind the alias to a different library are left
+  alone (isolation); parse-error peers and peers that use the alias
+  without importing it are skipped with a `LogMessage` note. Roots
+  come from `workspaceFolders` (LSP standard), with a fall-back to
+  the parent directory of the request-origin file. `.policy` files
+  under the roots participate through the workspace index cache;
+  `didOpen` / `didChange` / `didClose` / `didChangeWatchedFiles`
+  events keep the cache fresh between full walks.
+- **Range formatting.** `textDocument/rangeFormatting` reformats only
+  the top-level construct(s) covered by a range — `policy "…" {`
+  header, individual `import` lines, and individual `allow` / `deny`
+  rules. An empty range at a cursor position formats the containing
+  construct. Content outside the returned edits is left verbatim, so
+  ill-formed neighbouring text stays untouched.
+- **Configurable formatter.** Client-supplied `FormattingOptions`
+  (LSP standard `tabSize` + `insertSpaces`, plus the extension fields
+  `wasmos-policy.formatter.blankLinesBetweenRules` /
+  `.operatorSpacing` / `.importAlignment` / `.trailingNewline`) drive
+  the pretty-printer. The formatter is idempotent per-options —
+  `format(format(x, opts), opts) == format(x, opts)` for every legal
+  combination. Zero-config callers still get the opinionated Phase-4
+  defaults.
+
+## What ships in D-017 Phase-3 + Phase-4 + Phase-5
 
 - Phase-3 core: diagnostics + autocomplete + hover + go-to-definition.
 - Phase-4 QoL: code actions + rename + format-on-save + semantic tokens.
+- Phase-5 QoL: workspace-wide rename + range formatting + configurable
+  formatter.
 - Full-document sync — the parser + compiler re-run on every change;
   the DSL is small so this is well under an interactive frame.
 - Stdio transport only.
 
-## What's deferred to Phase-5
+## Configuration knobs (D-017 Phase-5)
 
-- Range formatting (`textDocument/rangeFormatting`) — reformatting a
-  subrange risks producing invalid intermediate states.
-- Workspace-symbol rename (cross-file alias rewrite) — needs symbol
-  index machinery Phase-4 doesn't ship.
-- User-configurable formatting knobs (indent width, spacing options).
-  Phase-4 is opinionated + non-configurable.
+| Setting | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `wasmos-policy.formatter.blankLinesBetweenRules` | number | `1` | Server clamps to `0..=8`. |
+| `wasmos-policy.formatter.operatorSpacing` | `"standard"` \| `"compact"` | `"standard"` | Affects `==` / `!=` only; `and` / `or` / `not` keep their spacing. |
+| `wasmos-policy.formatter.importAlignment` | `"none"` \| `"left"` \| `"aligned"` | `"left"` | `"aligned"` pads path strings so `as <alias>` clauses share a column. |
+| `wasmos-policy.formatter.trailingNewline` | boolean | `true` | POSIX convention. |
+
+LSP-standard `tabSize` + `insertSpaces` map to indent width (`{2, 4}`)
+or tabs.
+
+## Verification checklist
+
+- `cargo fmt -p wasmos-policy -p wasmos-policy-lsp` — no diff.
+- `cargo clippy -p wasmos-policy -p wasmos-policy-lsp -- -D warnings`
+  on new code (pre-existing warnings in sibling crates out of scope).
+- `cargo test -p wasmos-policy-lsp` — 92+ tests green.
+- `cargo test -p wasmos-policy` — 170+ tests green.
+- `cargo build --workspace` — no regressions.
 
 ## License
 
