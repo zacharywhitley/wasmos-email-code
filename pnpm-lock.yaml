@@ -671,6 +671,28 @@ importers:
         specifier: ^6.4.3
         version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
 
+  examples/vela-dashboard:
+    dependencies:
+      '@vela/dashboard':
+        specifier: workspace:*
+        version: link:../../packages/dashboard
+      '@vela/router':
+        specifier: workspace:*
+        version: link:../../packages/router
+      '@wasmos/dataset':
+        specifier: workspace:*
+        version: link:../../packages/dataset
+      '@wasmos/visualization':
+        specifier: workspace:*
+        version: link:../../packages/visualization
+      '@wasmos/visualization-ir':
+        specifier: workspace:*
+        version: link:../../packages/visualization-ir
+    devDependencies:
+      vite:
+        specifier: ^6.4.3
+        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
+
   examples/vela-router-demo:
     dependencies:
       '@vela/auth-reactive':

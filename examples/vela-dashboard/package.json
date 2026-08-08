@@ -1,0 +1,27 @@
+{
+  "name": "@wasmos/example-vela-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Phase-3 analytics-dashboard end-to-end demo — landing sequence row 5 for docs/vela-phase-3-analytics-dashboard.md. Four .viz panel files + one .dashboard.viz composed via @vela/dashboard, mounted on a Vite dev server (5312) with a fake in-page identity provider and a mock @wasmos/dataset provider that runs the aggregations in JS over hand-authored seed rows. No WasmOS runtime, no DuckDB, no real IdP.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build:dashboard": "node scripts/build-dashboard.mjs",
+    "build": "node scripts/build-dashboard.mjs && vite build",
+    "start": "node scripts/build-dashboard.mjs && vite --host --port 5312 --strictPort",
+    "dev": "node scripts/build-dashboard.mjs && vite --host --port 5312 --strictPort",
+    "preview": "vite preview --port 5312 --strictPort",
+    "typecheck": "echo 'vela-dashboard example has no typescript sources'",
+    "regenerate-seed": "node scripts/generate-seed.mjs"
+  },
+  "dependencies": {
+    "@vela/dashboard": "workspace:*",
+    "@vela/router": "workspace:*",
+    "@wasmos/dataset": "workspace:*",
+    "@wasmos/visualization": "workspace:*",
+    "@wasmos/visualization-ir": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}
