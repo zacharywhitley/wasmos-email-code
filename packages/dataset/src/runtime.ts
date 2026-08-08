@@ -26,8 +26,11 @@
 //       component: pipes `initial` → `chart.setData` and `delta` →
 //       `chart.applyDelta`.
 
-import type { Dataset as VizDataset, Delta } from "@wasmos/protocol/viz";
+import type { Dataset as VizDataset, Delta, Row } from "@wasmos/protocol/viz";
 import type {
+  ApplyResult,
+  ApplySpec,
+  ColumnValue,
   DatasetError,
   QuerySpec,
   SubscriptionUpdate,
@@ -35,15 +38,33 @@ import type {
 
 /**
  * JS-side counterpart to `wasmos:dataset/dataset`. `query` is
- * one-shot; `subscribe` returns a live handle.
+ * one-shot; `subscribe` returns a live handle; `apply` is the
+ * Phase-3 write side.
  *
- * `Promise<T>` on both methods because real providers drive I/O
+ * `Promise<T>` on all methods because real providers drive I/O
  * (network round-trip to DuckDB / DBSP / a remote WasmOS instance).
  * A pure in-memory provider trivially satisfies the async signature.
  */
 export interface Dataset {
   query(q: QuerySpec): Promise<VizDataset>;
   subscribe(q: QuerySpec): Promise<Subscription>;
+  /**
+   * Apply a mutation. The mutation is atomic per call (D-018
+   * Phase-3 write-side landing does not include multi-call
+   * transactions). Returns [`ApplyResult`] carrying the
+   * affected-row count + the DBSP-shaped delta a subscriber against
+   * the target table would observe from this mutation — the same
+   * shape a `subscribe` delta-update carries, so a caller can
+   * compose the result with `visualization.applyDelta` verbatim.
+   *
+   * Errors surface as [`DatasetError`] variants — `write-conflict`
+   * for a unique-constraint refusal, `unknown-table` for a missing
+   * target, `execution-error` for everything else, and
+   * `write-forbidden` for a wrapping policy layer's denial
+   * (providers may propagate D-016 / D-017 denials through this
+   * variant; the DuckDB reference does not itself emit it).
+   */
+  apply(spec: ApplySpec): Promise<ApplyResult>;
 }
 
 /**
@@ -166,9 +187,14 @@ export function subscribeWithCallbacks(
 /**
  * Turn a WIT-shape `DatasetError` variant into a JS `Error` whose
  * `.name` reflects the variant tag. Providers that surface
- * `query`/`subscribe` failures through the JS interface use
+ * `query`/`subscribe`/`apply` failures through the JS interface use
  * standard `throw` semantics; this helper is the recommended lift
  * for provider authors.
+ *
+ * Phase-3 write-side landing adds three variants — `write-conflict`,
+ * `write-forbidden`, `unknown-table` — surfaced by `apply`. Each
+ * lifts to a distinctly-named `Error` so callers can `switch` on
+ * `.name` without string-matching the message.
  */
 export function toError(err: DatasetError): Error {
   const e = new Error(err.val);
@@ -182,6 +208,103 @@ export function toError(err: DatasetError): Error {
     case "unsupported":
       e.name = "DatasetUnsupportedError";
       break;
+    case "write-conflict":
+      e.name = "DatasetWriteConflictError";
+      break;
+    case "write-forbidden":
+      e.name = "DatasetWriteForbiddenError";
+      break;
+    case "unknown-table":
+      e.name = "DatasetUnknownTableError";
+      break;
   }
   return e;
+}
+
+// ---------------------------------------------------------------------------
+// Phase-3 write side — ergonomic wrappers around `Dataset.apply`
+// Landed 2026-08-08 per D-018 §Follows-from write-side candidate. The
+// four verbs `insert` / `upsert` / `update` / `delete` compose a
+// well-formed `ApplySpec` for their respective op and delegate to
+// `dataset.apply`. Every wrapper accepts + returns the same wire
+// shapes the raw `apply` uses so a caller can drop down to `apply`
+// for anything richer without a re-marshalling step.
+// ---------------------------------------------------------------------------
+
+/**
+ * Insert `rows` into `table`. Positional cell → column mapping.
+ * PK / unique-constraint conflict on any row surfaces as
+ * `dataset-error::write-conflict` (rolled back atomically per call).
+ */
+export function insert(
+  dataset: Dataset,
+  table: string,
+  rows: Row[],
+): Promise<ApplyResult> {
+  return dataset.apply({
+    table,
+    op: { tag: "insert", val: { rows } },
+  });
+}
+
+/**
+ * Upsert `rows` into `table`, keyed by `keyColumns` — insert-or-
+ * update, atomic per call. `keyColumns` MUST match a declared
+ * UNIQUE / PRIMARY KEY index on the target. Idempotent: two
+ * identical upserts converge on the same table state (one row per
+ * key).
+ */
+export function upsert(
+  dataset: Dataset,
+  table: string,
+  rows: Row[],
+  keyColumns: string[],
+): Promise<ApplyResult> {
+  return dataset.apply({
+    table,
+    op: {
+      tag: "upsert",
+      val: { rows, keyColumns },
+    },
+  });
+}
+
+/**
+ * Update `set` column values in `table` under an optional `where`
+ * clause. `where.sql` empty = update every row (matches the WIT
+ * `update-spec` docstring — callers who want a guard pass an
+ * explicit predicate).
+ */
+export function update(
+  dataset: Dataset,
+  table: string,
+  set: ColumnValue[],
+  where: QuerySpec,
+): Promise<ApplyResult> {
+  return dataset.apply({
+    table,
+    op: { tag: "update", val: { set, where } },
+  });
+}
+
+/**
+ * Delete rows from `table` under an optional `where` clause. Empty
+ * `where.sql` deletes every row. A zero-match delete is NOT an
+ * error — the returned `ApplyResult.affectedRows` is `0` and
+ * `.delta` is empty.
+ *
+ * Exported as `deleteRows` (not `delete`) because `delete` is a
+ * reserved word in ES modules — importers cannot bind it. The verb
+ * on the WIT / Rust side stays `delete`; only the JS surface renames
+ * to sidestep the keyword collision.
+ */
+export function deleteRows(
+  dataset: Dataset,
+  table: string,
+  where: QuerySpec,
+): Promise<ApplyResult> {
+  return dataset.apply({
+    table,
+    op: { tag: "delete", val: { where } },
+  });
 }

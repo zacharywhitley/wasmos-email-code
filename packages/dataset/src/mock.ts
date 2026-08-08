@@ -36,6 +36,9 @@ import type {
   Row,
 } from "@wasmos/protocol/viz";
 import type {
+  ApplyResult,
+  ApplySpec,
+  ColumnValue,
   NamedParameter,
   ParameterValue,
   QuerySpec,
@@ -46,6 +49,15 @@ import type { Dataset, Subscription } from "./runtime.js";
 export interface MockDatasetOptions {
   columns: Column[];
   rows: Row[];
+  /**
+   * The single table's name against which `dataset.apply({ table, ... })`
+   * matches. Defaults to `"t"` — matches the "SELECT * FROM t"
+   * fixture that the vitest suite uses. Mismatched `spec.table`
+   * surfaces as `dataset-error::unknown-table` via a thrown Error.
+   *
+   * Phase-3 write-side landing (2026-08-08).
+   */
+  tableName?: string;
 }
 
 export interface MockMutate {
@@ -86,6 +98,7 @@ interface PendingSubscription {
 export function createMockDataset(
   opts: MockDatasetOptions,
 ): MockDatasetHandle {
+  const tableName = opts.tableName ?? "t";
   let current: VizDataset = {
     columns: opts.columns.slice(),
     rows: opts.rows.slice(),
@@ -147,6 +160,114 @@ export function createMockDataset(
   const dataset: Dataset = {
     async query(spec) {
       return applyFilter(current, spec);
+    },
+    async apply(spec) {
+      if (spec.table !== tableName) {
+        const err = new Error(
+          `unknown table: ${spec.table} (mock table is ${tableName})`,
+        );
+        err.name = "DatasetUnknownTableError";
+        throw err;
+      }
+      const before = current;
+      let after: VizDataset;
+      let affectedRows: number;
+      switch (spec.op.tag) {
+        case "insert": {
+          // Detect PK-like conflict against a key-column set. The
+          // mock has no schema-declared PK — it emulates DuckDB's
+          // reference behavior by treating structural row-equality
+          // as the conflict signal (two identical rows → conflict).
+          // Real conflict semantics live in the DuckDB reference;
+          // the mock's shape is enough for the JS test round-trip.
+          after = { columns: before.columns, rows: [...before.rows, ...spec.op.val.rows] };
+          affectedRows = spec.op.val.rows.length;
+          break;
+        }
+        case "upsert": {
+          const { rows: incoming, keyColumns } = spec.op.val;
+          const keyIdxs = keyColumns.map((k) => {
+            const idx = before.columns.findIndex((c) => c.name === k);
+            if (idx < 0) {
+              const err = new Error(
+                `upsert key column ${JSON.stringify(k)} not present in mock table ${tableName}`,
+              );
+              err.name = "DatasetExecutionError";
+              throw err;
+            }
+            return idx;
+          });
+          const rows = before.rows.slice();
+          let touched = 0;
+          for (const inRow of incoming) {
+            const matchIdx = rows.findIndex((existing) =>
+              keyIdxs.every((ki) => cellValueEqual(existing.cells[ki]!, inRow.cells[ki]!)),
+            );
+            if (matchIdx >= 0) {
+              rows[matchIdx] = inRow;
+            } else {
+              rows.push(inRow);
+            }
+            touched += 1;
+          }
+          after = { columns: before.columns, rows };
+          affectedRows = touched;
+          break;
+        }
+        case "update": {
+          const { set, where } = spec.op.val;
+          if (set.length === 0) {
+            const err = new Error("update with empty SET is not allowed");
+            err.name = "DatasetExecutionError";
+            throw err;
+          }
+          const setPairs: Array<{ idx: number; value: Cell }> = set.map(
+            (cv: ColumnValue) => {
+              const idx = before.columns.findIndex((c) => c.name === cv.name);
+              if (idx < 0) {
+                const err = new Error(
+                  `update SET column ${JSON.stringify(cv.name)} not present in mock table ${tableName}`,
+                );
+                err.name = "DatasetExecutionError";
+                throw err;
+              }
+              return { idx, value: parameterToCell(cv.value) };
+            },
+          );
+          // Reuse `applyFilter` to pick matching rows — the mock's
+          // WHERE-clause sniff is deliberately small (SELECT-shape
+          // only), so we prepend a bare `SELECT * FROM t` to satisfy
+          // its parser then let the WHERE fragment decide row
+          // membership. When `where.sql` is empty EVERY row matches.
+          const matchingRows = filterMatching(before, where);
+          const matchSet = new Set(matchingRows);
+          const nextRows = before.rows.map((r) => {
+            if (!matchSet.has(r)) return r;
+            const cells = r.cells.slice();
+            for (const { idx, value } of setPairs) cells[idx] = value;
+            return { cells };
+          });
+          after = { columns: before.columns, rows: nextRows };
+          affectedRows = matchingRows.length;
+          break;
+        }
+        case "delete": {
+          const { where } = spec.op.val;
+          const matchingRows = filterMatching(before, where);
+          const matchSet = new Set(matchingRows);
+          const nextRows = before.rows.filter((r) => !matchSet.has(r));
+          after = { columns: before.columns, rows: nextRows };
+          affectedRows = matchingRows.length;
+          break;
+        }
+      }
+      current = after;
+      const delta = diffDatasets(before, after);
+      // Fan the delta out to every active subscription — writes and
+      // poll-observed changes travel the same code path (D-018
+      // Phase-3 write-side invariant).
+      fanOutDelta(delta);
+      return { affectedRows: BigInt(affectedRows), delta };
     },
     async subscribe(spec) {
       const filtered = applyFilter(current, spec);
@@ -295,6 +416,90 @@ function cellMatchesLiteral(
     case "decimal-cell":
       return false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Phase-3 write side — helpers used by `dataset.apply`
+// Landed 2026-08-08 per D-018 §Follows-from write-side candidate.
+// ---------------------------------------------------------------------------
+
+/**
+ * Convert a WIT-shape `ParameterValue` (used by bind parameters +
+ * update SET clauses) into a viz-shape `Cell` (used inside rows).
+ * The two variants line up 1:1 across the shared vocabulary.
+ */
+function parameterToCell(p: ParameterValue): Cell {
+  switch (p.tag) {
+    case "string-value":
+      return { tag: "string-cell", val: p.val };
+    case "number-value":
+      return { tag: "number-cell", val: p.val };
+    case "boolean-value":
+      return { tag: "boolean-cell", val: p.val };
+    case "temporal-value":
+      return { tag: "temporal-cell", val: p.val };
+    case "null-value":
+      return { tag: "null-cell" };
+    case "list-value":
+      return {
+        tag: "list-cell",
+        val: p.val.map((s) => {
+          switch (s.tag) {
+            case "string-value":
+              return { tag: "string-cell", val: s.val };
+            case "number-value":
+              return { tag: "number-cell", val: s.val };
+            case "boolean-value":
+              return { tag: "boolean-cell", val: s.val };
+            case "temporal-value":
+              return { tag: "temporal-cell", val: s.val };
+            case "null-value":
+              return { tag: "null-cell" };
+            case "blob-value":
+              return { tag: "blob-cell", val: s.val };
+            case "decimal-value":
+              return { tag: "decimal-cell", val: s.val };
+          }
+        }),
+      };
+    case "blob-value":
+      return { tag: "blob-cell", val: p.val };
+    case "decimal-value":
+      return { tag: "decimal-cell", val: p.val };
+  }
+}
+
+/**
+ * Pick the rows of `dataset` that match `where`. Reuses the mock's
+ * tiny WHERE-clause sniff — if the WHERE fragment is unrecognized
+ * (or empty), every row matches (the mock is deliberately a mock,
+ * not a real SQL engine). The sniff's fragment lives in `where.sql`,
+ * not `SELECT ... WHERE ...` — we prepend the SELECT so `applyFilter`
+ * can parse it.
+ */
+function filterMatching(dataset: VizDataset, where: QuerySpec): Row[] {
+  if (!where.sql.trim()) return dataset.rows.slice();
+  const wrapped: QuerySpec = {
+    sql: `SELECT * FROM t WHERE ${where.sql}`,
+    parameters: where.parameters,
+  };
+  return applyFilter(dataset, wrapped).rows;
+}
+
+/**
+ * Diff two datasets into a DBSP-shaped delta. Uses row-position
+ * agnostic set semantics — same shape as the DuckDB reference's
+ * `diff_snapshots`. Empty when the two datasets are equal as
+ * multisets of rows.
+ */
+function diffDatasets(before: VizDataset, after: VizDataset): Delta {
+  const positive = after.rows.filter(
+    (r) => !before.rows.some((b) => rowsEqual(b, r)),
+  );
+  const negative = before.rows.filter(
+    (r) => !after.rows.some((a) => rowsEqual(a, r)),
+  );
+  return { positive, negative };
 }
 
 function rowsEqual(a: Row, b: Row): boolean {

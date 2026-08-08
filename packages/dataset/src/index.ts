@@ -10,8 +10,12 @@
 // glue.
 
 export {
+  deleteRows,
+  insert,
   subscribeWithCallbacks,
   toError,
+  update,
+  upsert,
 } from "./runtime.js";
 export type {
   Dataset,
@@ -19,13 +23,19 @@ export type {
   Subscription,
 } from "./runtime.js";
 export type {
+  ApplyOp,
+  ApplyResult,
+  ApplySpec,
   Cell,
   Column,
   ColumnType,
+  ColumnValue,
   Dataset as VizDataset,
   DatasetError,
   DecimalPayload,
+  DeleteSpec,
   Delta,
+  InsertSpec,
   NamedParameter,
   ParameterValue,
   QueryParams,
@@ -35,5 +45,7 @@ export type {
   ScalarParameter,
   SubscriptionInstance,
   SubscriptionUpdate,
+  UpdateSpec,
+  UpsertSpec,
   WasmosDatasetDataset,
 } from "./types.js";

@@ -7,7 +7,13 @@
 // portability commitment this shape encodes.
 
 export type {
+  ApplyOp,
+  ApplyResult,
+  ApplySpec,
+  ColumnValue,
   DatasetError,
+  DeleteSpec,
+  InsertSpec,
   NamedParameter,
   ParameterValue,
   QueryParams,
@@ -15,6 +21,8 @@ export type {
   ScalarParameter,
   SubscriptionInstance,
   SubscriptionUpdate,
+  UpdateSpec,
+  UpsertSpec,
   VizDataset,
   WasmosDatasetDataset,
 } from "@wasmos/protocol/dataset";
