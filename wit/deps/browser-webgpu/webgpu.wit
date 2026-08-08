@@ -571,6 +571,24 @@ interface gpu {
             data: list<u8>,
         );
 
+        /// v0.9: `device.queue.writeTexture(destination, data, layout,
+        /// size)` — bulk texture upload without the map/unmap or
+        /// staging-buffer ceremony. `data` is copied into a
+        /// driver-owned staging buffer during the call; safe to mutate
+        /// `data` after return. The destination texture must have been
+        /// created with `texture-usage::copy-dst`. `bytes-per-row` and
+        /// `rows-per-image` in the layout are `option<u32>` — omit for
+        /// tightly-packed 1D/single-row uploads and let the driver
+        /// infer from `write-size`.
+        queue-write-texture: func(
+            destination: texel-copy-texture-info,
+            data: list<u8>,
+            data-layout-offset: u64,
+            data-layout-bytes-per-row: option<u32>,
+            data-layout-rows-per-image: option<u32>,
+            write-size: extent3d,
+        );
+
         // -- v0.3 additions: bind groups + explicit layouts -----------
 
         /// `device.createBindGroupLayout({ entries })`. Describes which
