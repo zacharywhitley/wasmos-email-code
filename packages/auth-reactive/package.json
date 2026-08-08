@@ -1,0 +1,50 @@
+{
+  "name": "@vela/auth-reactive",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Framework-neutral bridge between @wasmos/auth's subscription surface and @vela/reactive cells. Ships principalCell / claimCell / roleCell — read-only ReadonlyCell<T> wrappers a `derive` / `effect` / `compute` can bind against. Fills the follow-up gap D-014 §Consequences and D-015 flagged. Framework-specific adapters (React useSyncExternalStore, Vue ref, Svelte writable, Angular signal) still belong downstream and consume this bridge rather than reimplementing it.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./principal-cell": {
+      "types": "./dist/principal-cell.d.ts",
+      "default": "./dist/principal-cell.js"
+    },
+    "./claim-cell": {
+      "types": "./dist/claim-cell.d.ts",
+      "default": "./dist/claim-cell.js"
+    },
+    "./role-cell": {
+      "types": "./dist/role-cell.d.ts",
+      "default": "./dist/role-cell.js"
+    }
+  },
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json && vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "peerDependencies": {
+    "@vela/reactive": "workspace:*",
+    "@wasmos/auth": "workspace:*"
+  },
+  "devDependencies": {
+    "@vela/reactive": "workspace:*",
+    "@wasmos/auth": "workspace:*",
+    "@wasmos/protocol": "workspace:*",
+    "happy-dom": "^20.11.1",
+    "vitest": "^4.1.10"
+  }
+}

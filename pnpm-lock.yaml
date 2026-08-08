@@ -79,6 +79,19 @@ importers:
         specifier: ^6.4.3
         version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
 
+  examples/auth-reactive-badge:
+    dependencies:
+      '@vela/auth-reactive':
+        specifier: workspace:*
+        version: link:../../packages/auth-reactive
+      '@vela/reactive':
+        specifier: workspace:*
+        version: link:../../packages/reactive
+    devDependencies:
+      vite:
+        specifier: ^6.4.3
+        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
+
   examples/cancel-test:
     dependencies:
       '@tegmentum/wasmos-browser':
@@ -672,6 +685,24 @@ importers:
         specifier: workspace:*
         version: link:../protocol
     devDependencies:
+      happy-dom:
+        specifier: ^20.11.1
+        version: 20.11.1
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11))
+
+  packages/auth-reactive:
+    devDependencies:
+      '@vela/reactive':
+        specifier: workspace:*
+        version: link:../reactive
+      '@wasmos/auth':
+        specifier: workspace:*
+        version: link:../auth
+      '@wasmos/protocol':
+        specifier: workspace:*
+        version: link:../protocol
       happy-dom:
         specifier: ^20.11.1
         version: 20.11.1
