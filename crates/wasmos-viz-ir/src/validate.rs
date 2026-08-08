@@ -26,7 +26,7 @@
 //!   caller-supplied catalog.
 
 use crate::ast::{
-    InteractionAction, InteractionEvent, MarkType, MarkValue, Span, Visualization,
+    Dashboard, InteractionAction, InteractionEvent, MarkType, MarkValue, Span, Visualization,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -90,6 +90,13 @@ pub enum ValidateErrorKind {
     DuplicateSource,
     NoMarks,
     NoSource,
+    // Dashboard-scope validate errors.
+    UndefinedVisualizationRef,
+    UndefinedSelectionTarget,
+    DuplicatePanelTitle,
+    EmptyFilterOptions,
+    FilterDefaultNotInOptions,
+    NoPanels,
 }
 
 impl ValidateError {
@@ -137,10 +144,7 @@ fn span_to_line_col(source: &str, offset: usize) -> (usize, usize) {
 ///
 /// Returns a non-empty `Vec<ValidateError>` when any semantic rule
 /// fails. The `Ok(())` return means every rule passed.
-pub fn validate(
-    viz: &Visualization,
-    roles: &ChartPaletteRoles,
-) -> Result<(), Vec<ValidateError>> {
+pub fn validate(viz: &Visualization, roles: &ChartPaletteRoles) -> Result<(), Vec<ValidateError>> {
     let mut errors = Vec::new();
 
     // Structural minima — a visualization with no sources or no marks
@@ -180,10 +184,7 @@ pub fn validate(
             if cols.insert(&col.name, col.name_span).is_some() {
                 errors.push(ValidateError {
                     kind: ValidateErrorKind::DuplicateColumn,
-                    message: format!(
-                        "duplicate column '{}' in source '{}'",
-                        col.name, src.name
-                    ),
+                    message: format!("duplicate column '{}' in source '{}'", col.name, src.name),
                     span: col.name_span,
                 });
             }
@@ -214,9 +215,7 @@ pub fn validate(
                         if !all_columns.contains(name.as_str()) {
                             errors.push(ValidateError {
                                 kind: ValidateErrorKind::UndefinedColumn,
-                                message: format!(
-                                    "mark references undefined column '{name}'"
-                                ),
+                                message: format!("mark references undefined column '{name}'"),
                                 span: *span,
                             });
                         }
@@ -277,9 +276,7 @@ pub fn validate(
     // Phase-3 grammar remains tight.
     if let Some(inters) = &viz.interactions {
         for i in &inters.interactions {
-            if i.event == InteractionEvent::Brush
-                && i.action != InteractionAction::EmitSelection
-            {
+            if i.event == InteractionEvent::Brush && i.action != InteractionAction::EmitSelection {
                 errors.push(ValidateError {
                     kind: ValidateErrorKind::UnknownChannel,
                     message: format!(
@@ -297,6 +294,133 @@ pub fn validate(
     // each other, so no cycle is possible; the check returns without
     // adding an error but keeps the enum variant reserved.
     check_cyclic_sources(viz, &mut errors);
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+/// Validate a parsed dashboard against a set of known visualization
+/// reference names. Returns every failure in one pass — same shape as
+/// [`validate`] for visualizations.
+///
+/// `known_viz_refs` is the caller-supplied resolver's known-names
+/// set: every panel's `visualization <name>` clause is checked
+/// against this set (unresolved references are rejected as
+/// [`ValidateErrorKind::UndefinedVisualizationRef`]).
+///
+/// The dashboard's own `import "..." as name` clauses are folded
+/// into the known-names set BEFORE reference-resolution: an import
+/// under alias `latency` implicitly makes `latency` a valid ref
+/// even if the caller did not include it. The compiler is
+/// responsible for supplying the actual compiled shape at manifest
+/// build time.
+///
+/// # Errors
+///
+/// Returns a non-empty `Vec<ValidateError>` when any semantic rule
+/// fails.
+pub fn validate_dashboard<S: std::hash::BuildHasher>(
+    dashboard: &Dashboard,
+    known_viz_refs: &HashSet<String, S>,
+) -> Result<(), Vec<ValidateError>> {
+    let mut errors = Vec::new();
+
+    // Structural minimum — a dashboard with no panels is inert.
+    if dashboard.panels.is_empty() {
+        errors.push(ValidateError {
+            kind: ValidateErrorKind::NoPanels,
+            message: "dashboard has no panels".into(),
+            span: dashboard.span,
+        });
+    }
+
+    // Merge caller-supplied names with the dashboard's own import
+    // aliases. Imports win nothing — the alias just adds a valid
+    // ref name; there is no shadowing check because the caller's
+    // set is the authoritative registry.
+    let mut effective_refs: HashSet<&str> = HashSet::new();
+    for r in known_viz_refs {
+        effective_refs.insert(r.as_str());
+    }
+    for imp in &dashboard.imports {
+        effective_refs.insert(imp.alias.as_str());
+    }
+
+    // Filters — options must be non-empty AND the default must be in
+    // the options list.
+    for f in &dashboard.filters {
+        if f.options.is_empty() {
+            errors.push(ValidateError {
+                kind: ValidateErrorKind::EmptyFilterOptions,
+                message: format!("filter '{}' has no options", f.name),
+                span: f.options_span,
+            });
+        } else if !f.options.iter().any(|o| o == &f.default) {
+            errors.push(ValidateError {
+                kind: ValidateErrorKind::FilterDefaultNotInOptions,
+                message: format!(
+                    "filter '{}' default '{}' is not in options list",
+                    f.name, f.default
+                ),
+                span: f.default_span,
+            });
+        }
+    }
+
+    // Panels — walk twice. First pass: build the title→span map for
+    // duplicate detection + selection-link target resolution. Second
+    // pass: validate each panel.
+    let mut titles: HashMap<&str, Span> = HashMap::new();
+    for p in &dashboard.panels {
+        if let Some(&prev) = titles.get(p.title.as_str()) {
+            errors.push(ValidateError {
+                kind: ValidateErrorKind::DuplicatePanelTitle,
+                message: format!("duplicate panel title '{}'", p.title),
+                span: p.title_span,
+            });
+            let _ = prev;
+        } else {
+            titles.insert(p.title.as_str(), p.title_span);
+        }
+    }
+
+    for p in &dashboard.panels {
+        if !effective_refs.contains(p.visualization_ref.as_str()) {
+            errors.push(ValidateError {
+                kind: ValidateErrorKind::UndefinedVisualizationRef,
+                message: format!(
+                    "panel '{}' references undefined visualization '{}' (add an `import \"...\" as {}` clause or register the name with the compiler resolver)",
+                    p.title, p.visualization_ref, p.visualization_ref
+                ),
+                span: p.visualization_ref_span,
+            });
+        }
+        for link in &p.selection_links {
+            if !titles.contains_key(link.target.as_str()) {
+                errors.push(ValidateError {
+                    kind: ValidateErrorKind::UndefinedSelectionTarget,
+                    message: format!(
+                        "selection-link target '{}' does not match any panel title in dashboard '{}'",
+                        link.target, dashboard.name
+                    ),
+                    span: link.target_span,
+                });
+            }
+            if link.target == p.title {
+                errors.push(ValidateError {
+                    kind: ValidateErrorKind::UndefinedSelectionTarget,
+                    message: format!(
+                        "selection-link target '{}' is the same panel — self-links are not permitted",
+                        link.target
+                    ),
+                    span: link.target_span,
+                });
+            }
+        }
+    }
 
     if errors.is_empty() {
         Ok(())
@@ -343,8 +467,7 @@ mod tests {
 
     #[test]
     fn accepts_the_headline_example() {
-        let v = viz(
-            r#"visualization "r" {
+        let v = viz(r#"visualization "r" {
                 source d {
                     query: "s"
                     columns: [bucket: temporal, service: string, latency: number]
@@ -354,46 +477,41 @@ mod tests {
                 }
                 interactions { hover: highlight-mark, click: emit-selection }
                 style { padding: 24, axes { chart-axis-line, chart-grid } }
-            }"#,
-        );
+            }"#);
         validate(&v, &ChartPaletteRoles::seed()).expect("ok");
     }
 
     #[test]
     fn accepts_multiple_marks() {
-        let v = viz(
-            r#"visualization "m" {
+        let v = viz(r#"visualization "m" {
                 source d { query: "s" columns: [x: number, y: number, s: string] }
                 marks {
                     bar { x: x, y: y, fill: chart-categorical(s) }
                     line { x: x, y: y, stroke: chart-categorical(s) }
                     scatter { x: x, y: y }
                 }
-            }"#,
-        );
+            }"#);
         validate(&v, &ChartPaletteRoles::seed()).expect("ok");
     }
 
     #[test]
     fn rejects_undefined_column_in_binding() {
-        let v = viz(
-            r#"visualization "u" {
+        let v = viz(r#"visualization "u" {
                 source d { query: "s" columns: [a: number] }
                 marks { point { x: not_a_column } }
-            }"#,
-        );
+            }"#);
         let errs = expect_err(&v);
-        assert!(errs.iter().any(|e| e.kind == ValidateErrorKind::UndefinedColumn));
+        assert!(errs
+            .iter()
+            .any(|e| e.kind == ValidateErrorKind::UndefinedColumn));
     }
 
     #[test]
     fn rejects_undefined_column_in_role_fn() {
-        let v = viz(
-            r#"visualization "u" {
+        let v = viz(r#"visualization "u" {
                 source d { query: "s" columns: [a: number] }
                 marks { bar { x: a, fill: chart-categorical(missing) } }
-            }"#,
-        );
+            }"#);
         let errs = expect_err(&v);
         assert!(errs
             .iter()
@@ -402,64 +520,64 @@ mod tests {
 
     #[test]
     fn rejects_unknown_role_in_role_fn() {
-        let v = viz(
-            r#"visualization "u" {
+        let v = viz(r#"visualization "u" {
                 source d { query: "s" columns: [a: number] }
                 marks { bar { x: a, fill: chart-nonsense(a) } }
-            }"#,
-        );
+            }"#);
         let errs = expect_err(&v);
-        assert!(errs.iter().any(|e| e.kind == ValidateErrorKind::UnknownRole));
+        assert!(errs
+            .iter()
+            .any(|e| e.kind == ValidateErrorKind::UnknownRole));
     }
 
     #[test]
     fn rejects_unknown_role_in_style_axes() {
-        let v = viz(
-            r#"visualization "u" {
+        let v = viz(r#"visualization "u" {
                 source d { query: "s" columns: [a: number] }
                 marks { point { x: a } }
                 style { axes { chart-not-a-role } }
-            }"#,
-        );
+            }"#);
         let errs = expect_err(&v);
-        assert!(errs.iter().any(|e| e.kind == ValidateErrorKind::UnknownRole));
+        assert!(errs
+            .iter()
+            .any(|e| e.kind == ValidateErrorKind::UnknownRole));
     }
 
     #[test]
     fn rejects_unknown_channel_for_mark() {
-        let v = viz(
-            r#"visualization "u" {
+        let v = viz(r#"visualization "u" {
                 source d { query: "s" columns: [a: number] }
                 marks { bar { angle: a } }
-            }"#,
-        );
+            }"#);
         let errs = expect_err(&v);
-        assert!(errs.iter().any(|e| e.kind == ValidateErrorKind::UnknownChannel));
+        assert!(errs
+            .iter()
+            .any(|e| e.kind == ValidateErrorKind::UnknownChannel));
     }
 
     #[test]
     fn rejects_duplicate_source_names() {
-        let v = viz(
-            r#"visualization "d" {
+        let v = viz(r#"visualization "d" {
                 source a { query: "1" columns: [x: number] }
                 source a { query: "2" columns: [y: number] }
                 marks { point { x: x } }
-            }"#,
-        );
+            }"#);
         let errs = expect_err(&v);
-        assert!(errs.iter().any(|e| e.kind == ValidateErrorKind::DuplicateSource));
+        assert!(errs
+            .iter()
+            .any(|e| e.kind == ValidateErrorKind::DuplicateSource));
     }
 
     #[test]
     fn rejects_duplicate_columns_in_a_source() {
-        let v = viz(
-            r#"visualization "d" {
+        let v = viz(r#"visualization "d" {
                 source a { query: "1" columns: [x: number, x: string] }
                 marks { point { x: x } }
-            }"#,
-        );
+            }"#);
         let errs = expect_err(&v);
-        assert!(errs.iter().any(|e| e.kind == ValidateErrorKind::DuplicateColumn));
+        assert!(errs
+            .iter()
+            .any(|e| e.kind == ValidateErrorKind::DuplicateColumn));
     }
 
     #[test]
@@ -471,24 +589,20 @@ mod tests {
 
     #[test]
     fn rejects_visualization_with_no_marks() {
-        let v = viz(
-            r#"visualization "e" {
+        let v = viz(r#"visualization "e" {
                 source d { query: "s" columns: [x: number] }
-            }"#,
-        );
+            }"#);
         let errs = expect_err(&v);
         assert!(errs.iter().any(|e| e.kind == ValidateErrorKind::NoMarks));
     }
 
     #[test]
     fn rejects_brush_with_wrong_action() {
-        let v = viz(
-            r#"visualization "b" {
+        let v = viz(r#"visualization "b" {
                 source d { query: "s" columns: [x: number] }
                 marks { point { x: x } }
                 interactions { brush: highlight-mark }
-            }"#,
-        );
+            }"#);
         let errs = expect_err(&v);
         assert!(!errs.is_empty());
     }
@@ -506,5 +620,200 @@ mod tests {
             assert!(seed.contains(r), "seed missing {r}");
         }
         assert!(!seed.contains("chart-imaginary"));
+    }
+
+    // ---------------------------------------------------------------
+    // Dashboard validation tests.
+    // ---------------------------------------------------------------
+
+    use crate::ast::Dashboard;
+    use crate::ast::TopLevel;
+    use crate::parser::parse_top_level;
+
+    fn dashboard(src: &str) -> Dashboard {
+        match parse_top_level(src).expect("parse") {
+            TopLevel::Dashboard(d) => d,
+            TopLevel::Visualization(_) => panic!("expected dashboard"),
+        }
+    }
+
+    fn refs(names: &[&str]) -> HashSet<String> {
+        names.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn accepts_headline_dashboard() {
+        let d = dashboard(
+            r#"dashboard "engineering-metrics" version "1.0.0" {
+                require role in ("engineer", "manager", "admin")
+                filter time-range {
+                    default: "last-24h"
+                    options: ["last-1h", "last-24h", "last-7d", "last-30d"]
+                }
+                panel "Revenue" {
+                    require role in ("manager", "admin")
+                    visualization revenue-by-region
+                }
+                panel "Latency p99" { visualization latency-p99 }
+                panel "Error rate" { visualization error-rate }
+                panel "Top errors" {
+                    visualization top-errors-table
+                    link selection to "Error rate"
+                }
+            }"#,
+        );
+        validate_dashboard(
+            &d,
+            &refs(&[
+                "revenue-by-region",
+                "latency-p99",
+                "error-rate",
+                "top-errors-table",
+            ]),
+        )
+        .expect("ok");
+    }
+
+    #[test]
+    fn rejects_undefined_visualization_ref() {
+        let d = dashboard(
+            r#"dashboard "d" {
+                panel "p" { visualization missing-viz }
+            }"#,
+        );
+        let errs = validate_dashboard(&d, &refs(&[])).expect_err("should fail");
+        assert!(errs
+            .iter()
+            .any(|e| e.kind == ValidateErrorKind::UndefinedVisualizationRef));
+    }
+
+    #[test]
+    fn imports_add_to_known_refs() {
+        // A panel that references an import-alias name resolves
+        // without the caller registering the alias explicitly.
+        let d = dashboard(
+            r#"dashboard "d" {
+                import "panels/latency.viz" as latency
+                panel "L" { visualization latency }
+            }"#,
+        );
+        validate_dashboard(&d, &refs(&[])).expect("ok");
+    }
+
+    #[test]
+    fn rejects_selection_link_to_nonexistent_panel() {
+        let d = dashboard(
+            r#"dashboard "d" {
+                panel "p" {
+                    visualization v
+                    link selection to "nowhere"
+                }
+            }"#,
+        );
+        let errs = validate_dashboard(&d, &refs(&["v"])).expect_err("should fail");
+        assert!(errs
+            .iter()
+            .any(|e| e.kind == ValidateErrorKind::UndefinedSelectionTarget));
+    }
+
+    #[test]
+    fn rejects_self_selection_link() {
+        let d = dashboard(
+            r#"dashboard "d" {
+                panel "P" {
+                    visualization v
+                    link selection to "P"
+                }
+            }"#,
+        );
+        let errs = validate_dashboard(&d, &refs(&["v"])).expect_err("should fail");
+        assert!(errs
+            .iter()
+            .any(|e| e.kind == ValidateErrorKind::UndefinedSelectionTarget));
+    }
+
+    #[test]
+    fn rejects_duplicate_panel_titles() {
+        let d = dashboard(
+            r#"dashboard "d" {
+                panel "same" { visualization v }
+                panel "same" { visualization v }
+            }"#,
+        );
+        let errs = validate_dashboard(&d, &refs(&["v"])).expect_err("should fail");
+        assert!(errs
+            .iter()
+            .any(|e| e.kind == ValidateErrorKind::DuplicatePanelTitle));
+    }
+
+    #[test]
+    fn rejects_filter_with_empty_options() {
+        let d = dashboard(
+            r#"dashboard "d" {
+                filter f { default: "a", options: [] }
+                panel "p" { visualization v }
+            }"#,
+        );
+        let errs = validate_dashboard(&d, &refs(&["v"])).expect_err("should fail");
+        assert!(errs
+            .iter()
+            .any(|e| e.kind == ValidateErrorKind::EmptyFilterOptions));
+    }
+
+    #[test]
+    fn rejects_filter_default_not_in_options() {
+        let d = dashboard(
+            r#"dashboard "d" {
+                filter f { default: "z", options: ["a", "b"] }
+                panel "p" { visualization v }
+            }"#,
+        );
+        let errs = validate_dashboard(&d, &refs(&["v"])).expect_err("should fail");
+        assert!(errs
+            .iter()
+            .any(|e| e.kind == ValidateErrorKind::FilterDefaultNotInOptions));
+    }
+
+    #[test]
+    fn rejects_dashboard_with_no_panels() {
+        let d = dashboard(
+            r#"dashboard "d" {
+                filter f { default: "a", options: ["a"] }
+            }"#,
+        );
+        let errs = validate_dashboard(&d, &refs(&[])).expect_err("should fail");
+        assert!(errs.iter().any(|e| e.kind == ValidateErrorKind::NoPanels));
+    }
+
+    #[test]
+    fn accepts_selection_link_to_valid_panel() {
+        let d = dashboard(
+            r#"dashboard "d" {
+                panel "A" { visualization v }
+                panel "B" {
+                    visualization v
+                    link selection to "A"
+                }
+            }"#,
+        );
+        validate_dashboard(&d, &refs(&["v"])).expect("ok");
+    }
+
+    #[test]
+    fn dashboard_validate_reports_all_errors_in_one_pass() {
+        let d = dashboard(
+            r#"dashboard "d" {
+                filter f { default: "z", options: ["a"] }
+                panel "same" { visualization missing-a }
+                panel "same" {
+                    visualization missing-b
+                    link selection to "nowhere"
+                }
+            }"#,
+        );
+        let errs = validate_dashboard(&d, &refs(&[])).expect_err("should fail");
+        // At least: duplicate title + 2 undefined refs + selection
+        // target + default not in options = 5 distinct errors.
+        assert!(errs.len() >= 5, "got only {} errors: {errs:?}", errs.len());
     }
 }

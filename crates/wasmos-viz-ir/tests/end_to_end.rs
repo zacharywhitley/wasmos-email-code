@@ -4,7 +4,8 @@
 //! setVisualization) would exercise.
 
 use wasmos_viz_ir::{
-    compile_source, ChartPaletteRoles, CompileSourceError, CompiledEncodingValue,
+    compile_dashboard, compile_source, parse_top_level, ChartPaletteRoles, CompileSourceError,
+    CompiledEncodingValue, MapDashboardResolver, TopLevel,
 };
 
 fn seed() -> ChartPaletteRoles {
@@ -199,9 +200,7 @@ visualization "sql-verbatim" {
 }
 "#;
     let cv = compile_source(src, &seed()).expect("compile");
-    assert!(cv.sources[0]
-        .query
-        .contains("INTERVAL '1 hour'"));
+    assert!(cv.sources[0].query.contains("INTERVAL '1 hour'"));
 }
 
 #[test]
@@ -234,4 +233,119 @@ visualization "shape" {
     // Style is camelCased.
     assert!(json["style"].get("padding").is_some());
     assert!(json["style"].get("axisRoles").is_some());
+}
+
+// ---------------------------------------------------------------------
+// Dashboard container — end-to-end scenarios covering the full
+// parse → validate → compile → JSON round-trip pipeline for the
+// dashboard IR shipped 2026-08-08.
+// ---------------------------------------------------------------------
+
+fn inner_viz(name: &str) -> wasmos_viz_ir::CompiledVisualization {
+    let src = format!(
+        r#"visualization "{name}" {{
+            source d {{ query: "SELECT x FROM t" columns: [x: number] }}
+            marks {{ point {{ x: x }} }}
+        }}"#
+    );
+    compile_source(&src, &seed()).expect("compile inner")
+}
+
+#[test]
+fn dashboard_end_to_end_headline_example() {
+    let src = r#"
+dashboard "engineering-metrics" version "1.0.0" {
+    require role in ("engineer", "manager", "admin")
+
+    filter time-range {
+        default: "last-24h"
+        options: ["last-1h", "last-24h", "last-7d", "last-30d"]
+    }
+
+    panel "Revenue" {
+        require role in ("manager", "admin")
+        visualization revenue-by-region
+    }
+
+    panel "Latency p99" { visualization latency-p99 }
+    panel "Error rate"  { visualization error-rate }
+
+    panel "Top errors" {
+        visualization top-errors-table
+        link selection to "Error rate"
+    }
+}
+"#;
+    let TopLevel::Dashboard(d) = parse_top_level(src).expect("parse") else {
+        panic!("expected dashboard");
+    };
+    let mut resolver = MapDashboardResolver::new();
+    for n in [
+        "revenue-by-region",
+        "latency-p99",
+        "error-rate",
+        "top-errors-table",
+    ] {
+        resolver.insert(n, inner_viz(n));
+    }
+    let cd = compile_dashboard(&d, &resolver).expect("compile");
+    // JSON round-trip is byte-stable.
+    let json = serde_json::to_string_pretty(&cd).expect("serialize");
+    let decoded: wasmos_viz_ir::CompiledDashboard = serde_json::from_str(&json).expect("decode");
+    assert_eq!(decoded, cd);
+    // Dashboard-scope wire shape.
+    assert_eq!(cd.name, "engineering-metrics");
+    assert_eq!(cd.version.as_deref(), Some("1.0.0"));
+    assert_eq!(cd.dashboard_authorization.len(), 1);
+    assert_eq!(cd.filters.len(), 1);
+    assert_eq!(cd.panels.len(), 4);
+    assert_eq!(cd.selection_graph.len(), 1);
+    // camelCase field names in the JSON emit.
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert!(v.get("dashboardAuthorization").is_some());
+    assert!(v.get("selectionGraph").is_some());
+    assert!(v.get("referencedVisualizations").is_some());
+    assert_eq!(v["panels"][0].get("visualizationRef").is_some(), true);
+}
+
+#[test]
+fn dashboard_end_to_end_imports_and_selection_graph() {
+    let src = r#"
+dashboard "d" {
+    import "panels/latency.viz" as latency
+    import "panels/errors.viz" as errors
+    panel "L" { visualization latency }
+    panel "E" {
+        visualization errors
+        link selection to "L"
+    }
+}
+"#;
+    let TopLevel::Dashboard(d) = parse_top_level(src).expect("parse") else {
+        panic!("expected dashboard");
+    };
+    let mut resolver = MapDashboardResolver::new();
+    // The imported aliases must resolve — the CLI builds this map
+    // by compiling the sibling .viz files ahead of time.
+    resolver.insert("latency", inner_viz("latency"));
+    resolver.insert("errors", inner_viz("errors"));
+    let cd = compile_dashboard(&d, &resolver).expect("compile");
+    assert_eq!(cd.panels.len(), 2);
+    assert_eq!(cd.selection_graph.len(), 1);
+    assert_eq!(cd.selection_graph[0].from, "E");
+    assert_eq!(cd.selection_graph[0].to, "L");
+}
+
+#[test]
+fn dashboard_end_to_end_backwards_compatible_visualization_files() {
+    // A .viz file that ONLY declares a visualization must still parse
+    // through the legacy `parse()` entry AND through `parse_top_level`.
+    let viz_src = r#"visualization "v" {
+        source d { query: "SELECT x FROM t" columns: [x: number] }
+        marks { point { x: x } }
+    }"#;
+    let cv = compile_source(viz_src, &seed()).expect("compile");
+    assert_eq!(cv.name, "v");
+    let top = parse_top_level(viz_src).expect("parse_top_level");
+    assert!(matches!(top, TopLevel::Visualization(_)));
 }

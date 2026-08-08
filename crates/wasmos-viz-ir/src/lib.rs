@@ -43,8 +43,27 @@
 //! }
 //! ```
 //!
+//! The dashboard container (shipped 2026-08-08) composes multiple
+//! visualizations under one shell with shared filter cells + selection
+//! linking. Grammar sketch:
+//!
+//! ```text
+//! dashboard "name" version "x.y.z" {
+//!     require role in ("engineer", "manager", ...)
+//!     import "path/to/panel.viz" as name
+//!     filter <name> { default: "..." options: ["...", ...] }
+//!     panel "Title" {
+//!         require role in ("...")
+//!         visualization <ref>
+//!         link selection to "Other Panel"
+//!     }
+//! }
+//! ```
+//!
 //! The full authoritative spec lives at
-//! [`docs/viz-ir/grammar.md`](../../../docs/viz-ir/grammar.md).
+//! [`docs/viz-ir/grammar.md`](../../../docs/viz-ir/grammar.md); the
+//! dashboard-specific semantics live at
+//! [`docs/viz-ir/dashboards.md`](../../../docs/viz-ir/dashboards.md).
 //!
 //! # Example
 //!
@@ -74,14 +93,18 @@ pub mod parser;
 pub mod validate;
 
 pub use ast::{
-    ColumnSpec, ColumnType, InteractionAction, InteractionDecl, InteractionEvent,
-    InteractionsBlock, MarkBinding, MarkDecl, MarkType, MarkValue, MarksBlock, SourceBlock, Span,
-    StyleAxes, StyleAxisRole, StyleBlock, StylePadding, Visualization,
+    ColumnSpec, ColumnType, Dashboard, DashboardImport, Filter, InteractionAction, InteractionDecl,
+    InteractionEvent, InteractionsBlock, MarkBinding, MarkDecl, MarkType, MarkValue, MarksBlock,
+    Panel, RequireRole, SelectionLink, SourceBlock, Span, StyleAxes, StyleAxisRole, StyleBlock,
+    StylePadding, TopLevel, Visualization,
 };
 pub use compile::{
-    compile, compile_source, CompileError, CompileResult, CompileSourceError,
-    CompiledEncoding, CompiledEncodingValue, CompiledInteraction, CompiledMark,
-    CompiledSource, CompiledStyle, CompiledVisualization,
+    compile, compile_dashboard, compile_source, CompileError, CompileResult, CompileSourceError,
+    CompiledAuthorization, CompiledDashboard, CompiledEncoding, CompiledEncodingValue,
+    CompiledFilter, CompiledInteraction, CompiledMark, CompiledPanel, CompiledSelectionEdge,
+    CompiledSource, CompiledStyle, CompiledVisualization, DashboardResolver, MapDashboardResolver,
 };
-pub use parser::{parse, ParseError};
-pub use validate::{validate, ChartPaletteRoles, ValidateError, ValidateErrorKind};
+pub use parser::{parse, parse_top_level, ParseError};
+pub use validate::{
+    validate, validate_dashboard, ChartPaletteRoles, ValidateError, ValidateErrorKind,
+};

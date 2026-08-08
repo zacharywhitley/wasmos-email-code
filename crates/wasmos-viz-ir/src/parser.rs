@@ -16,9 +16,10 @@
 //! Vela DSL).
 
 use crate::ast::{
-    ColumnSpec, ColumnType, InteractionAction, InteractionDecl, InteractionEvent,
-    InteractionsBlock, MarkBinding, MarkDecl, MarkType, MarkValue, MarksBlock, SourceBlock, Span,
-    StyleAxes, StyleAxisRole, StyleBlock, StylePadding, Visualization,
+    ColumnSpec, ColumnType, Dashboard, DashboardImport, Filter, InteractionAction, InteractionDecl,
+    InteractionEvent, InteractionsBlock, MarkBinding, MarkDecl, MarkType, MarkValue, MarksBlock,
+    Panel, RequireRole, SelectionLink, SourceBlock, Span, StyleAxes, StyleAxisRole, StyleBlock,
+    StylePadding, TopLevel, Visualization,
 };
 
 /// A parse error carrying the offending span. Rendered via
@@ -34,10 +35,7 @@ impl ParseError {
     #[must_use]
     pub fn display(&self, source: &str) -> String {
         let (line, col) = span_to_line_col(source, self.span.start);
-        format!(
-            "parse error at line {line}, column {col}: {}",
-            self.message
-        )
+        format!("parse error at line {line}, column {col}: {}", self.message)
     }
 }
 
@@ -71,19 +69,44 @@ fn span_to_line_col(source: &str, offset: usize) -> (usize, usize) {
 /// "..." { ... }` block — the Phase-3 grammar accepts exactly one
 /// visualization per file for simple consumer wiring.
 ///
+/// A file whose top-level construct is a `dashboard { ... }` block
+/// is rejected here — dashboard-aware consumers should call
+/// [`parse_top_level`] instead. This keeps the shipped `parse` shape
+/// byte-identical for callers that expect a visualization.
+///
 /// # Errors
 ///
 /// Returns [`ParseError`] with an offending span for any syntax
 /// deviation from `docs/viz-ir/grammar.md`.
 pub fn parse(source: &str) -> Result<Visualization, ParseError> {
+    match parse_top_level(source)? {
+        TopLevel::Visualization(v) => Ok(v),
+        TopLevel::Dashboard(d) => Err(ParseError {
+            message: "expected top-level 'visualization' block; found 'dashboard' (use parse_top_level for dashboard files)".into(),
+            span: d.span,
+        }),
+    }
+}
+
+/// Parse a viz-IR source into a [`TopLevel`] — either a
+/// `visualization` block (the shipped shape) or a `dashboard` block
+/// (the Phase-3 analytics-dashboard extension). The parser peeks the
+/// first keyword to select the production; anything else is a syntax
+/// error naming both valid alternatives.
+///
+/// # Errors
+///
+/// Returns [`ParseError`] with an offending span for any syntax
+/// deviation from `docs/viz-ir/grammar.md`.
+pub fn parse_top_level(source: &str) -> Result<TopLevel, ParseError> {
     let mut p = Parser::new(source);
     p.skip_ws_and_comments();
-    let viz = p.parse_visualization()?;
+    let top = p.parse_top_level_construct()?;
     p.skip_ws_and_comments();
     if !p.eof() {
-        return Err(p.err("unexpected trailing content after visualization block"));
+        return Err(p.err("unexpected trailing content after top-level block"));
     }
-    Ok(viz)
+    Ok(top)
 }
 
 struct Parser<'a> {
@@ -267,12 +290,49 @@ impl<'a> Parser<'a> {
     }
 
     // ---------------------------------------------------------------
-    // Top-level: visualization "name" { ... }
+    // Top-level: visualization "name" { ... } OR dashboard "name" ...
     // ---------------------------------------------------------------
 
-    fn parse_visualization(&mut self) -> Result<Visualization, ParseError> {
+    fn parse_top_level_construct(&mut self) -> Result<TopLevel, ParseError> {
+        self.skip_ws_and_comments();
+        // Peek the leading keyword WITHOUT consuming (so we can
+        // dispatch to the right production and report a good error
+        // for anything else).
         let start = self.pos;
-        self.parse_keyword("visualization")?;
+        let first = self.peek().ok_or_else(|| {
+            self.err("expected top-level 'visualization' or 'dashboard' block, got end of file")
+        })?;
+        if !first.is_ascii_alphabetic() {
+            return Err(self.err(format!(
+                "expected top-level 'visualization' or 'dashboard' block, got '{first}'"
+            )));
+        }
+        let (kw, kw_span) = self.parse_identifier()?;
+        match kw.as_str() {
+            "visualization" => {
+                // Rewind not required — parse_visualization expects
+                // the keyword already consumed AND a starting span.
+                let viz = self.finish_parse_visualization(start)?;
+                Ok(TopLevel::Visualization(viz))
+            }
+            "dashboard" => {
+                let dashboard = self.finish_parse_dashboard(start)?;
+                Ok(TopLevel::Dashboard(dashboard))
+            }
+            other => Err(ParseError {
+                message: format!(
+                    "expected top-level 'visualization' or 'dashboard' block, got '{other}'"
+                ),
+                span: kw_span,
+            }),
+        }
+    }
+
+    /// Complete parsing a `visualization "name" { ... }` block whose
+    /// leading `visualization` keyword has already been consumed.
+    /// `start` is the byte offset of the keyword, so the resulting
+    /// span covers the full construct.
+    fn finish_parse_visualization(&mut self, start: usize) -> Result<Visualization, ParseError> {
         let (name, name_span) = self.parse_string_literal()?;
         self.expect_char('{', "opening visualization block")?;
 
@@ -536,17 +596,11 @@ impl<'a> Parser<'a> {
                 arg_span,
             })
         } else {
-            Ok(MarkValue::Column {
-                span,
-                name: first,
-            })
+            Ok(MarkValue::Column { span, name: first })
         }
     }
 
-    fn parse_interactions_block(
-        &mut self,
-        kw_span: Span,
-    ) -> Result<InteractionsBlock, ParseError> {
+    fn parse_interactions_block(&mut self, kw_span: Span) -> Result<InteractionsBlock, ParseError> {
         self.expect_char('{', "opening interactions block")?;
         let mut interactions = Vec::new();
         loop {
@@ -664,6 +718,313 @@ impl<'a> Parser<'a> {
             span: Span::new(kw_span.start, self.pos),
             padding,
             axes,
+        })
+    }
+
+    // ---------------------------------------------------------------
+    // Dashboard: dashboard "name" version "x.y.z" { import? requires?
+    //            filter? panel+ }
+    // ---------------------------------------------------------------
+
+    /// Complete parsing a `dashboard "name" { ... }` block whose
+    /// leading `dashboard` keyword has already been consumed.
+    fn finish_parse_dashboard(&mut self, start: usize) -> Result<Dashboard, ParseError> {
+        let (name, name_span) = self.parse_string_literal()?;
+        // Optional `version "x.y.z"` header — parallel to D-017's
+        // `policy "..." version "..."` shape.
+        let (version, version_span) = self.parse_optional_version()?;
+        self.expect_char('{', "opening dashboard block")?;
+
+        let mut requires: Vec<RequireRole> = Vec::new();
+        let mut imports: Vec<DashboardImport> = Vec::new();
+        let mut filters: Vec<Filter> = Vec::new();
+        let mut panels: Vec<Panel> = Vec::new();
+
+        loop {
+            self.skip_ws_and_comments();
+            match self.peek() {
+                Some('}') => break,
+                None => {
+                    return Err(self.err("unexpected end of file inside dashboard block"));
+                }
+                _ => {}
+            }
+            let (kw, kw_span) = self.parse_identifier()?;
+            match kw.as_str() {
+                "require" => {
+                    requires.push(self.parse_require_role(kw_span)?);
+                }
+                "import" => {
+                    imports.push(self.parse_dashboard_import(kw_span)?);
+                }
+                "filter" => {
+                    filters.push(self.parse_filter(kw_span)?);
+                }
+                "panel" => {
+                    panels.push(self.parse_panel(kw_span)?);
+                }
+                other => {
+                    return Err(ParseError {
+                        message: format!(
+                            "unknown dashboard clause '{other}'; expected one of require / import / filter / panel"
+                        ),
+                        span: kw_span,
+                    });
+                }
+            }
+        }
+        self.expect_char('}', "closing dashboard block")?;
+        let end = self.pos;
+        Ok(Dashboard {
+            span: Span::new(start, end),
+            name,
+            name_span,
+            version,
+            version_span,
+            requires,
+            imports,
+            filters,
+            panels,
+        })
+    }
+
+    /// Optional `version "x.y.z"` clause. Returns `(None, None)` if
+    /// the next token is not `version`.
+    fn parse_optional_version(&mut self) -> Result<(Option<String>, Option<Span>), ParseError> {
+        self.skip_ws_and_comments();
+        // Peek without consuming — the keyword is optional.
+        let start = self.pos;
+        let Some(first) = self.peek() else {
+            return Ok((None, None));
+        };
+        if !first.is_ascii_alphabetic() {
+            return Ok((None, None));
+        }
+        // Speculative identifier read — rewind if it isn't `version`.
+        let saved = self.pos;
+        let (kw, _) = self.parse_identifier()?;
+        if kw != "version" {
+            // Not our keyword — rewind and let the caller handle it.
+            self.pos = saved;
+            return Ok((None, None));
+        }
+        let (val, span) = self.parse_string_literal()?;
+        let _ = start;
+        Ok((Some(val), Some(span)))
+    }
+
+    /// `require role in ("a", "b", ...)`. The `require` keyword has
+    /// already been consumed (span carried in `kw_span`).
+    fn parse_require_role(&mut self, kw_span: Span) -> Result<RequireRole, ParseError> {
+        self.parse_keyword("role")?;
+        self.parse_keyword("in")?;
+        self.expect_char('(', "opening role list")?;
+        let mut roles = Vec::new();
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some(')') {
+                break;
+            }
+            let (val, _span) = self.parse_string_literal()?;
+            roles.push(val);
+            self.skip_ws_and_comments();
+            match self.peek() {
+                Some(',') => {
+                    self.bump();
+                }
+                Some(')') => break,
+                _ => {
+                    return Err(self.err("expected ',' or ')' in role list"));
+                }
+            }
+        }
+        self.expect_char(')', "closing role list")?;
+        let end = self.pos;
+        Ok(RequireRole {
+            span: Span::new(kw_span.start, end),
+            roles,
+        })
+    }
+
+    /// `import "path/to/panel.viz" as name`. The `import` keyword has
+    /// already been consumed.
+    fn parse_dashboard_import(&mut self, kw_span: Span) -> Result<DashboardImport, ParseError> {
+        let (path, path_span) = self.parse_string_literal()?;
+        self.parse_keyword("as")?;
+        let (alias, alias_span) = self.parse_identifier()?;
+        let end = self.pos;
+        Ok(DashboardImport {
+            span: Span::new(kw_span.start, end),
+            path,
+            path_span,
+            alias,
+            alias_span,
+        })
+    }
+
+    /// `filter <name> { default: "...", options: [...] }`. The
+    /// `filter` keyword has already been consumed.
+    fn parse_filter(&mut self, kw_span: Span) -> Result<Filter, ParseError> {
+        let (name, name_span) = self.parse_identifier()?;
+        self.expect_char('{', "opening filter block")?;
+        let mut default: Option<(String, Span)> = None;
+        let mut options: Option<(Vec<String>, Span)> = None;
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some('}') {
+                break;
+            }
+            let (field, field_span) = self.parse_identifier()?;
+            self.expect_char(':', "':' after filter-block field")?;
+            match field.as_str() {
+                "default" => {
+                    if default.is_some() {
+                        return Err(ParseError {
+                            message: "duplicate 'default' field in filter block".into(),
+                            span: field_span,
+                        });
+                    }
+                    let (val, span) = self.parse_string_literal()?;
+                    default = Some((val, span));
+                }
+                "options" => {
+                    if options.is_some() {
+                        return Err(ParseError {
+                            message: "duplicate 'options' field in filter block".into(),
+                            span: field_span,
+                        });
+                    }
+                    let opt_start = self.pos;
+                    self.expect_char('[', "opening filter options list")?;
+                    let mut opts: Vec<String> = Vec::new();
+                    loop {
+                        self.skip_ws_and_comments();
+                        if self.peek() == Some(']') {
+                            break;
+                        }
+                        let (val, _span) = self.parse_string_literal()?;
+                        opts.push(val);
+                        self.skip_ws_and_comments();
+                        match self.peek() {
+                            Some(',') => {
+                                self.bump();
+                            }
+                            Some(']') => break,
+                            _ => {
+                                return Err(self.err("expected ',' or ']' in filter options list"));
+                            }
+                        }
+                    }
+                    self.expect_char(']', "closing filter options list")?;
+                    options = Some((opts, Span::new(opt_start, self.pos)));
+                }
+                other => {
+                    return Err(ParseError {
+                        message: format!(
+                            "unknown filter field '{other}'; expected 'default' or 'options'"
+                        ),
+                        span: field_span,
+                    });
+                }
+            }
+            self.eat_field_separator();
+        }
+        self.expect_char('}', "closing filter block")?;
+        let Some((default, default_span)) = default else {
+            return Err(ParseError {
+                message: format!("filter '{name}' requires a 'default' field"),
+                span: kw_span,
+            });
+        };
+        let Some((options, options_span)) = options else {
+            return Err(ParseError {
+                message: format!("filter '{name}' requires an 'options' field"),
+                span: kw_span,
+            });
+        };
+        Ok(Filter {
+            span: Span::new(kw_span.start, self.pos),
+            name,
+            name_span,
+            default,
+            default_span,
+            options,
+            options_span,
+        })
+    }
+
+    /// `panel "Title" { [require ...] visualization <name>
+    ///                  [link selection to "..."]* }`. The `panel`
+    /// keyword has already been consumed.
+    fn parse_panel(&mut self, kw_span: Span) -> Result<Panel, ParseError> {
+        let (title, title_span) = self.parse_string_literal()?;
+        self.expect_char('{', "opening panel block")?;
+        let mut requires: Vec<RequireRole> = Vec::new();
+        let mut visualization_ref: Option<(String, Span)> = None;
+        let mut selection_links: Vec<SelectionLink> = Vec::new();
+
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some('}') {
+                break;
+            }
+            let (kw, kw_span) = self.parse_identifier()?;
+            match kw.as_str() {
+                "require" => {
+                    requires.push(self.parse_require_role(kw_span)?);
+                }
+                "visualization" => {
+                    if visualization_ref.is_some() {
+                        return Err(ParseError {
+                            message: "duplicate 'visualization' clause in panel".into(),
+                            span: kw_span,
+                        });
+                    }
+                    let (name, name_span) = self.parse_identifier()?;
+                    visualization_ref = Some((name, name_span));
+                }
+                "link" => {
+                    selection_links.push(self.parse_selection_link(kw_span)?);
+                }
+                other => {
+                    return Err(ParseError {
+                        message: format!(
+                            "unknown panel clause '{other}'; expected one of require / visualization / link"
+                        ),
+                        span: kw_span,
+                    });
+                }
+            }
+        }
+        self.expect_char('}', "closing panel block")?;
+        let Some((visualization_ref, visualization_ref_span)) = visualization_ref else {
+            return Err(ParseError {
+                message: format!("panel '{title}' requires a 'visualization <name>' clause"),
+                span: kw_span,
+            });
+        };
+        Ok(Panel {
+            span: Span::new(kw_span.start, self.pos),
+            title,
+            title_span,
+            requires,
+            visualization_ref,
+            visualization_ref_span,
+            selection_links,
+        })
+    }
+
+    /// `link selection to "Target"` — the `link` keyword has already
+    /// been consumed.
+    fn parse_selection_link(&mut self, kw_span: Span) -> Result<SelectionLink, ParseError> {
+        self.parse_keyword("selection")?;
+        self.parse_keyword("to")?;
+        let (target, target_span) = self.parse_string_literal()?;
+        let end = self.pos;
+        Ok(SelectionLink {
+            span: Span::new(kw_span.start, end),
+            target,
+            target_span,
         })
     }
 
@@ -1044,6 +1405,320 @@ visualization "n" {
         let err = parse(src).expect_err("should fail");
         let msg = err.display(src);
         assert!(msg.contains("line 2"), "{msg}");
+    }
+
+    // ---------- Dashboard: happy-path parses ----------
+
+    #[test]
+    fn parses_headline_dashboard_example() {
+        let src = r#"
+dashboard "engineering-metrics" version "1.0.0" {
+    require role in ("engineer", "manager", "admin")
+
+    filter time-range {
+        default: "last-24h"
+        options: ["last-1h", "last-24h", "last-7d", "last-30d"]
+    }
+
+    panel "Revenue" {
+        require role in ("manager", "admin")
+        visualization revenue-by-region
+    }
+
+    panel "Latency p99" {
+        visualization latency-p99
+    }
+
+    panel "Error rate" {
+        visualization error-rate
+    }
+
+    panel "Top errors" {
+        visualization top-errors-table
+        link selection to "Error rate"
+    }
+}
+"#;
+        let top = parse_top_level(src).expect("parse");
+        let TopLevel::Dashboard(d) = top else {
+            panic!("expected dashboard, got visualization");
+        };
+        assert_eq!(d.name, "engineering-metrics");
+        assert_eq!(d.version.as_deref(), Some("1.0.0"));
+        assert_eq!(d.requires.len(), 1);
+        assert_eq!(
+            d.requires[0].roles,
+            vec![
+                "engineer".to_string(),
+                "manager".to_string(),
+                "admin".to_string()
+            ]
+        );
+        assert_eq!(d.filters.len(), 1);
+        assert_eq!(d.filters[0].name, "time-range");
+        assert_eq!(d.filters[0].default, "last-24h");
+        assert_eq!(d.filters[0].options.len(), 4);
+        assert_eq!(d.panels.len(), 4);
+        assert_eq!(d.panels[0].title, "Revenue");
+        assert_eq!(d.panels[0].requires.len(), 1);
+        assert_eq!(d.panels[0].visualization_ref, "revenue-by-region");
+        assert_eq!(d.panels[3].title, "Top errors");
+        assert_eq!(d.panels[3].selection_links.len(), 1);
+        assert_eq!(d.panels[3].selection_links[0].target, "Error rate");
+    }
+
+    #[test]
+    fn parses_minimal_dashboard() {
+        let src = r#"
+dashboard "mini" {
+    panel "one" { visualization only-viz }
+}
+"#;
+        let TopLevel::Dashboard(d) = parse_top_level(src).expect("parse") else {
+            panic!("expected dashboard");
+        };
+        assert_eq!(d.name, "mini");
+        assert!(d.version.is_none());
+        assert!(d.requires.is_empty());
+        assert!(d.filters.is_empty());
+        assert!(d.imports.is_empty());
+        assert_eq!(d.panels.len(), 1);
+        assert_eq!(d.panels[0].visualization_ref, "only-viz");
+    }
+
+    #[test]
+    fn parses_dashboard_with_imports() {
+        let src = r#"
+dashboard "d" {
+    import "panels/latency.viz" as latency
+    import "panels/errors.viz" as errors
+    panel "L" { visualization latency }
+    panel "E" { visualization errors link selection to "L" }
+}
+"#;
+        let TopLevel::Dashboard(d) = parse_top_level(src).expect("parse") else {
+            panic!("expected dashboard");
+        };
+        assert_eq!(d.imports.len(), 2);
+        assert_eq!(d.imports[0].path, "panels/latency.viz");
+        assert_eq!(d.imports[0].alias, "latency");
+        assert_eq!(d.imports[1].alias, "errors");
+    }
+
+    #[test]
+    fn parses_dashboard_with_multiple_requires_and_options() {
+        // Multiple `require role in (...)` at both dashboard and
+        // panel scope, plus an options-list with a single element.
+        let src = r#"
+dashboard "d" {
+    require role in ("admin")
+    require role in ("workspace-owner")
+    filter region { default: "us-east", options: ["us-east"] }
+    panel "p" {
+        require role in ("admin")
+        require role in ("manager")
+        visualization only
+    }
+}
+"#;
+        let TopLevel::Dashboard(d) = parse_top_level(src).expect("parse") else {
+            panic!("expected dashboard");
+        };
+        assert_eq!(d.requires.len(), 2);
+        assert_eq!(d.panels[0].requires.len(), 2);
+        assert_eq!(d.filters[0].options, vec!["us-east".to_string()]);
+    }
+
+    #[test]
+    fn parses_dashboard_with_comments_and_whitespace() {
+        let src = r#"
+# leading dashboard comment
+dashboard "d" { # trailing header comment
+    # comment inside body
+    filter f {
+        default: "a" # inline
+        options: ["a", "b"]
+    }
+    panel "p" { visualization v } # trailing panel comment
+}
+"#;
+        let TopLevel::Dashboard(d) = parse_top_level(src).expect("parse") else {
+            panic!("expected dashboard");
+        };
+        assert_eq!(d.name, "d");
+        assert_eq!(d.filters.len(), 1);
+        assert_eq!(d.panels.len(), 1);
+    }
+
+    #[test]
+    fn parse_still_returns_visualization_for_viz_files() {
+        // Backwards-compat: existing consumers calling parse() on a
+        // .viz file with a `visualization` block continue to work.
+        let src = r#"visualization "v" {
+            source d { query: "s" columns: [x: number] }
+            marks { point { x: x } }
+        }"#;
+        let viz = parse(src).expect("parse");
+        assert_eq!(viz.name, "v");
+    }
+
+    #[test]
+    fn parse_rejects_dashboard_files() {
+        // parse() (the legacy entry point) errors on a dashboard —
+        // dashboard-aware callers must use parse_top_level.
+        let src = r#"dashboard "d" { panel "p" { visualization v } }"#;
+        let err = parse(src).expect_err("should reject");
+        assert!(err.message.contains("dashboard"), "{}", err.message);
+    }
+
+    #[test]
+    fn parse_top_level_handles_visualization_too() {
+        // parse_top_level accepts EITHER top-level construct.
+        let src = r#"visualization "v" {
+            source d { query: "s" columns: [x: number] }
+            marks { point { x: x } }
+        }"#;
+        let top = parse_top_level(src).expect("parse");
+        assert!(matches!(top, TopLevel::Visualization(_)));
+    }
+
+    // ---------- Dashboard: negative parses ----------
+
+    #[test]
+    fn rejects_unknown_dashboard_clause() {
+        let err = parse_top_level(
+            r#"dashboard "d" {
+                widgets { }
+                panel "p" { visualization v }
+            }"#,
+        )
+        .expect_err("should fail");
+        assert!(err.message.contains("unknown dashboard"), "{}", err.message);
+    }
+
+    #[test]
+    fn rejects_unknown_panel_clause() {
+        let err = parse_top_level(
+            r#"dashboard "d" {
+                panel "p" { widget foo }
+            }"#,
+        )
+        .expect_err("should fail");
+        assert!(err.message.contains("unknown panel"), "{}", err.message);
+    }
+
+    #[test]
+    fn rejects_panel_missing_visualization() {
+        let err = parse_top_level(
+            r#"dashboard "d" {
+                panel "p" { }
+            }"#,
+        )
+        .expect_err("should fail");
+        assert!(err.message.contains("'visualization"), "{}", err.message);
+    }
+
+    #[test]
+    fn rejects_filter_missing_default() {
+        let err = parse_top_level(
+            r#"dashboard "d" {
+                filter f { options: ["a"] }
+                panel "p" { visualization v }
+            }"#,
+        )
+        .expect_err("should fail");
+        assert!(err.message.contains("'default'"), "{}", err.message);
+    }
+
+    #[test]
+    fn rejects_filter_missing_options() {
+        let err = parse_top_level(
+            r#"dashboard "d" {
+                filter f { default: "a" }
+                panel "p" { visualization v }
+            }"#,
+        )
+        .expect_err("should fail");
+        assert!(err.message.contains("'options'"), "{}", err.message);
+    }
+
+    #[test]
+    fn rejects_require_without_role_in_keywords() {
+        let err = parse_top_level(
+            r#"dashboard "d" {
+                require capability("read")
+                panel "p" { visualization v }
+            }"#,
+        )
+        .expect_err("should fail");
+        // Expect a keyword mismatch on `role` — the require clause is
+        // strictly `require role in (...)`.
+        assert!(err.message.contains("role"), "{}", err.message);
+    }
+
+    #[test]
+    fn rejects_duplicate_visualization_clause_in_panel() {
+        let err = parse_top_level(
+            r#"dashboard "d" {
+                panel "p" {
+                    visualization a
+                    visualization b
+                }
+            }"#,
+        )
+        .expect_err("should fail");
+        assert!(
+            err.message.contains("duplicate 'visualization'"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn rejects_top_level_that_is_neither_viz_nor_dashboard() {
+        let err = parse_top_level(r#"widget "x" { }"#).expect_err("should fail");
+        assert!(
+            err.message.contains("visualization") && err.message.contains("dashboard"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn rejects_dashboard_with_trailing_content() {
+        let err = parse_top_level(
+            r#"dashboard "d" {
+                panel "p" { visualization v }
+            } trailing"#,
+        )
+        .expect_err("should fail");
+        assert!(err.message.contains("trailing"), "{}", err.message);
+    }
+
+    #[test]
+    fn rejects_import_missing_as_keyword() {
+        let err = parse_top_level(
+            r#"dashboard "d" {
+                import "panels/p.viz" alias
+                panel "p" { visualization p }
+            }"#,
+        )
+        .expect_err("should fail");
+        assert!(err.message.contains("'as'"), "{}", err.message);
+    }
+
+    #[test]
+    fn rejects_link_missing_selection_keyword() {
+        let err = parse_top_level(
+            r#"dashboard "d" {
+                panel "p" {
+                    visualization v
+                    link foo to "X"
+                }
+            }"#,
+        )
+        .expect_err("should fail");
+        assert!(err.message.contains("selection"), "{}", err.message);
     }
 
     #[test]

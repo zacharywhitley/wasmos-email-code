@@ -22,12 +22,13 @@
 //! named palette slot against its bound theme.
 
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    ColumnType, InteractionAction, InteractionDecl, InteractionEvent, MarkBinding, MarkDecl,
-    MarkType, MarkValue, SourceBlock, StyleBlock, Visualization,
+    ColumnType, Dashboard, InteractionAction, InteractionDecl, InteractionEvent, MarkBinding,
+    MarkDecl, MarkType, MarkValue, SourceBlock, StyleBlock, Visualization,
 };
-use crate::validate::{validate, ChartPaletteRoles, ValidateError};
+use crate::validate::{validate, validate_dashboard, ChartPaletteRoles, ValidateError};
 
 /// A compile error — union of parser, validation, and lower-time
 /// diagnostics. The compiler runs validation first and short-circuits
@@ -126,10 +127,7 @@ pub enum CompiledEncodingValue {
     /// role names; `domainColumn` is the column that supplies the
     /// scale's domain.
     #[serde(rename = "role")]
-    Role {
-        role: String,
-        domain_column: String,
-    },
+    Role { role: String, domain_column: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -156,10 +154,7 @@ pub struct CompiledStyle {
 ///
 /// Returns [`CompileError::Semantic`] wrapping the full
 /// [`validate`] harvest on any validation failure.
-pub fn compile(
-    viz: &Visualization,
-    roles: &ChartPaletteRoles,
-) -> CompileResult {
+pub fn compile(viz: &Visualization, roles: &ChartPaletteRoles) -> CompileResult {
     validate(viz, roles).map_err(CompileError::Semantic)?;
 
     let sources: Vec<CompiledSource> = viz.sources.iter().map(lower_source).collect();
@@ -266,6 +261,288 @@ fn interaction_event_str(e: InteractionEvent) -> &'static str {
 
 fn interaction_action_str(a: InteractionAction) -> &'static str {
     a.as_str()
+}
+
+// ---------------------------------------------------------------------
+// Dashboard compilation — Phase-3 analytics-dashboard rewrite enabler.
+//
+// A `CompiledDashboard` is a MANIFEST — the coordination structure a
+// runtime consumes. It carries:
+//   - Each panel's compiled visualization config verbatim (the same
+//     `wasmos:viz/visualization`-shape the standalone
+//     `CompiledVisualization` emits — no extra layer).
+//   - The shared filter cells' shapes (name / default / options).
+//   - The selection-linking edges (source panel → target panel).
+//   - Policy-shape `require role in (...)` authorization records —
+//     both dashboard-scope and per-panel. Cross-references D-017;
+//     the runtime evaluator consumes these against an
+//     AuthorizationRequest's principal facet.
+// ---------------------------------------------------------------------
+
+/// The compiled dashboard manifest. Serializable → the CLI writes it
+/// as `.dashboard.compiled.json` a JS-side runtime consumes.
+///
+/// The panels' `visualization` field carries the fully compiled
+/// visualization config (identical shape to a standalone
+/// `CompiledVisualization`) — no separate "just a name" indirection.
+/// A runtime that pumps a dashboard iterates panels and instantiates
+/// each panel's visualization directly.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompiledDashboard {
+    pub name: String,
+    /// Optional `version "x.y.z"` header — metadata only in this
+    /// landing, mirrors D-017 Phase-2 policy versions.
+    pub version: Option<String>,
+    /// Dashboard-scope `require role in (...)` clauses compiled to
+    /// policy-shape authorization records. Gates the whole shell.
+    pub dashboard_authorization: Vec<CompiledAuthorization>,
+    /// Shared filter cells the runtime binds panels to.
+    pub filters: Vec<CompiledFilter>,
+    /// Panels — one entry per source-order panel.
+    pub panels: Vec<CompiledPanel>,
+    /// The selection graph — one edge per `link selection to "..."`
+    /// clause. Panels are identified by title.
+    pub selection_graph: Vec<CompiledSelectionEdge>,
+    /// The set of all visualization-ref names referenced by any
+    /// panel — the runtime uses this to precompute which sibling
+    /// visualization configs it needs to load. Deterministic +
+    /// deduplicated + sorted.
+    pub referenced_visualizations: Vec<String>,
+}
+
+/// One compiled filter cell — name + default + options.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompiledFilter {
+    pub name: String,
+    pub default: String,
+    pub options: Vec<String>,
+}
+
+/// One compiled panel. Carries the compiled visualization inline
+/// PLUS the panel-scope authorization gate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompiledPanel {
+    /// The panel title — also its identity for selection linking.
+    pub title: String,
+    /// The bound visualization-ref name (post-resolution). Same
+    /// spelling the source's `visualization <name>` clause uses.
+    pub visualization_ref: String,
+    /// The compiled visualization the panel renders. Identical
+    /// shape to a standalone `CompiledVisualization`.
+    pub visualization: CompiledVisualization,
+    /// Panel-scope `require role in (...)` clauses compiled to
+    /// policy-shape authorization records.
+    pub authorization: Vec<CompiledAuthorization>,
+}
+
+/// A directed edge in the selection graph.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompiledSelectionEdge {
+    /// The source panel title — the panel whose `link selection to`
+    /// clause emitted this edge.
+    pub from: String,
+    /// The target panel title — the panel whose selection state is
+    /// downstream of the source.
+    pub to: String,
+}
+
+/// A compiled `require role in (...)` clause. The shape mirrors the
+/// D-017 policy DSL's `AuthorizationRequest` predicate — a role-set
+/// membership check against `principal.role`. A runtime evaluator
+/// consumes this directly against a principal supplied by
+/// `wasmos:auth/identity`.
+///
+/// The `predicate` field carries a stable prefix-form s-expression
+/// (matching D-017's caveat wire format): `(in principal.role
+/// (role-set "engineer" "manager" "admin"))`. A downstream verifier
+/// that doesn't want the parsed structure can re-evaluate the
+/// caveat string; the parsed `roles` field is the hot-path
+/// representation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompiledAuthorization {
+    /// The originating DSL clause — `"require role in (...)"`.
+    /// Fixed; other authorization shapes in future landings would
+    /// use different tags.
+    pub kind: String,
+    /// The role-set. Preserved in source order.
+    pub roles: Vec<String>,
+    /// Stable prefix-form s-expression a downstream FortuneCookie
+    /// verifier re-evaluates without the compiler in scope.
+    pub predicate: String,
+}
+
+/// Resolves a panel's `visualization <name>` reference to a compiled
+/// visualization. The caller (typically the CLI) supplies the map;
+/// it may combine sibling `.viz` files' compiled shapes with any
+/// aliases established via the dashboard's `import` clauses.
+///
+/// The dashboard IR does NOT open the filesystem — that's the
+/// caller's job. This trait is the seam.
+pub trait DashboardResolver {
+    /// Resolve a name (as it appears in a `visualization <name>`
+    /// clause) to a compiled visualization. `None` → validate-time
+    /// error surfaces as `UndefinedVisualizationRef`.
+    fn resolve(&self, name: &str) -> Option<&CompiledVisualization>;
+
+    /// Return every name this resolver knows. Validate uses this to
+    /// build the effective known-names set (merged with the
+    /// dashboard's own import aliases).
+    fn known_names(&self) -> HashSet<String>;
+}
+
+/// Simple `HashMap`-backed resolver — the common case. The CLI
+/// builds this by compiling every sibling `.viz` file it discovers.
+#[derive(Debug, Default, Clone)]
+pub struct MapDashboardResolver {
+    map: HashMap<String, CompiledVisualization>,
+}
+
+impl MapDashboardResolver {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn with_entry(mut self, name: impl Into<String>, viz: CompiledVisualization) -> Self {
+        self.map.insert(name.into(), viz);
+        self
+    }
+
+    pub fn insert(&mut self, name: impl Into<String>, viz: CompiledVisualization) {
+        self.map.insert(name.into(), viz);
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
+impl DashboardResolver for MapDashboardResolver {
+    fn resolve(&self, name: &str) -> Option<&CompiledVisualization> {
+        self.map.get(name)
+    }
+
+    fn known_names(&self) -> HashSet<String> {
+        self.map.keys().cloned().collect()
+    }
+}
+
+/// Compile a parsed dashboard. Runs validation first (using
+/// `resolver.known_names()` merged with the dashboard's own import
+/// aliases as the reference-resolution set) and returns every
+/// failure at once; a successful compile produces a deterministic
+/// [`CompiledDashboard`] manifest.
+///
+/// # Errors
+///
+/// Returns [`CompileError::Semantic`] wrapping the full
+/// [`validate_dashboard`] harvest on any validation failure. Also
+/// wraps a synthesised `UndefinedVisualizationRef` error if the
+/// resolver has an alias in its known-names set but returns `None`
+/// on `resolve` — indicating a caller bug (the resolver's map and
+/// its `known_names` are out of sync).
+pub fn compile_dashboard(
+    dashboard: &Dashboard,
+    resolver: &dyn DashboardResolver,
+) -> Result<CompiledDashboard, CompileError> {
+    let known_names = resolver.known_names();
+    validate_dashboard(dashboard, &known_names).map_err(CompileError::Semantic)?;
+
+    let dashboard_authorization: Vec<CompiledAuthorization> = dashboard
+        .requires
+        .iter()
+        .map(|r| lower_require(r.roles.iter()))
+        .collect();
+
+    let filters: Vec<CompiledFilter> = dashboard
+        .filters
+        .iter()
+        .map(|f| CompiledFilter {
+            name: f.name.clone(),
+            default: f.default.clone(),
+            options: f.options.clone(),
+        })
+        .collect();
+
+    let mut panels: Vec<CompiledPanel> = Vec::with_capacity(dashboard.panels.len());
+    let mut referenced_visualizations: Vec<String> = Vec::new();
+    for panel in &dashboard.panels {
+        let compiled_viz = resolver.resolve(&panel.visualization_ref).ok_or_else(|| {
+            CompileError::Semantic(vec![ValidateError {
+                kind: crate::validate::ValidateErrorKind::UndefinedVisualizationRef,
+                message: format!(
+                    "resolver reported '{}' as known but resolve returned None (resolver map / known_names out of sync)",
+                    panel.visualization_ref
+                ),
+                span: panel.visualization_ref_span,
+            }])
+        })?;
+        referenced_visualizations.push(panel.visualization_ref.clone());
+        panels.push(CompiledPanel {
+            title: panel.title.clone(),
+            visualization_ref: panel.visualization_ref.clone(),
+            visualization: compiled_viz.clone(),
+            authorization: panel
+                .requires
+                .iter()
+                .map(|r| lower_require(r.roles.iter()))
+                .collect(),
+        });
+    }
+
+    let selection_graph: Vec<CompiledSelectionEdge> = dashboard
+        .panels
+        .iter()
+        .flat_map(|p| {
+            p.selection_links.iter().map(|link| CompiledSelectionEdge {
+                from: p.title.clone(),
+                to: link.target.clone(),
+            })
+        })
+        .collect();
+
+    referenced_visualizations.sort();
+    referenced_visualizations.dedup();
+
+    Ok(CompiledDashboard {
+        name: dashboard.name.clone(),
+        version: dashboard.version.clone(),
+        dashboard_authorization,
+        filters,
+        panels,
+        selection_graph,
+        referenced_visualizations,
+    })
+}
+
+fn lower_require<'a>(roles: impl IntoIterator<Item = &'a String>) -> CompiledAuthorization {
+    let roles: Vec<String> = roles.into_iter().cloned().collect();
+    // The predicate string uses the same s-expression shape as
+    // D-017's caveat wire. `(in principal.role (role-set "a" "b"))`
+    // reads as: the principal's role facet is a member of the given
+    // role-set literal.
+    let quoted: Vec<String> = roles
+        .iter()
+        .map(|r| format!("\"{}\"", r.replace('\\', "\\\\").replace('"', "\\\"")))
+        .collect();
+    let predicate = format!("(in principal.role (role-set {}))", quoted.join(" "));
+    CompiledAuthorization {
+        kind: "require role in".to_string(),
+        roles,
+        predicate,
+    }
 }
 
 fn lower_style(s: &StyleBlock, required_roles: &mut Vec<String>) -> CompiledStyle {
@@ -511,5 +788,295 @@ mod tests {
         .unwrap();
         let cv = compile(&viz, &seed()).unwrap();
         assert_eq!(cv.required_roles, vec!["chart-categorical"]);
+    }
+
+    // ---------------------------------------------------------------
+    // Dashboard-compilation tests.
+    // ---------------------------------------------------------------
+
+    use crate::ast::TopLevel;
+    use crate::parser::parse_top_level;
+
+    fn simple_viz(name: &str) -> CompiledVisualization {
+        // Compile a one-mark visualization the resolver can hand out
+        // for panel refs in dashboard tests.
+        let src = format!(
+            r#"visualization "{name}" {{
+                source d {{ query: "SELECT x FROM t" columns: [x: number] }}
+                marks {{ point {{ x: x }} }}
+            }}"#
+        );
+        compile_source(&src, &seed()).expect("compile inner")
+    }
+
+    fn resolver(names: &[&str]) -> MapDashboardResolver {
+        let mut r = MapDashboardResolver::new();
+        for n in names {
+            r.insert(*n, simple_viz(n));
+        }
+        r
+    }
+
+    fn dashboard(src: &str) -> Dashboard {
+        match parse_top_level(src).expect("parse") {
+            TopLevel::Dashboard(d) => d,
+            TopLevel::Visualization(_) => panic!("expected dashboard"),
+        }
+    }
+
+    #[test]
+    fn compiles_headline_dashboard_to_stable_shape() {
+        let d = dashboard(
+            r#"dashboard "engineering-metrics" version "1.0.0" {
+                require role in ("engineer", "manager", "admin")
+                filter time-range {
+                    default: "last-24h"
+                    options: ["last-1h", "last-24h", "last-7d", "last-30d"]
+                }
+                panel "Revenue" {
+                    require role in ("manager", "admin")
+                    visualization revenue-by-region
+                }
+                panel "Latency p99" { visualization latency-p99 }
+                panel "Error rate" { visualization error-rate }
+                panel "Top errors" {
+                    visualization top-errors-table
+                    link selection to "Error rate"
+                }
+            }"#,
+        );
+        let cd = compile_dashboard(
+            &d,
+            &resolver(&[
+                "revenue-by-region",
+                "latency-p99",
+                "error-rate",
+                "top-errors-table",
+            ]),
+        )
+        .expect("compile");
+        assert_eq!(cd.name, "engineering-metrics");
+        assert_eq!(cd.version.as_deref(), Some("1.0.0"));
+        assert_eq!(cd.dashboard_authorization.len(), 1);
+        assert_eq!(
+            cd.dashboard_authorization[0].roles,
+            vec![
+                "engineer".to_string(),
+                "manager".to_string(),
+                "admin".to_string()
+            ]
+        );
+        assert_eq!(cd.filters.len(), 1);
+        assert_eq!(cd.filters[0].name, "time-range");
+        assert_eq!(cd.panels.len(), 4);
+        assert_eq!(cd.panels[0].title, "Revenue");
+        assert_eq!(cd.panels[0].authorization.len(), 1);
+        assert_eq!(cd.panels[0].visualization.name, "revenue-by-region");
+        assert_eq!(cd.selection_graph.len(), 1);
+        assert_eq!(cd.selection_graph[0].from, "Top errors");
+        assert_eq!(cd.selection_graph[0].to, "Error rate");
+        assert_eq!(cd.referenced_visualizations.len(), 4);
+        // Deterministic + sorted.
+        assert_eq!(
+            cd.referenced_visualizations,
+            vec![
+                "error-rate".to_string(),
+                "latency-p99".to_string(),
+                "revenue-by-region".to_string(),
+                "top-errors-table".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn dashboard_compiles_deterministically_through_json() {
+        let d = dashboard(
+            r#"dashboard "d" {
+                filter f { default: "a", options: ["a", "b"] }
+                panel "P" { visualization v }
+            }"#,
+        );
+        let cd = compile_dashboard(&d, &resolver(&["v"])).unwrap();
+        let a = serde_json::to_string(&cd).unwrap();
+        let b = serde_json::to_string(&cd).unwrap();
+        assert_eq!(a, b);
+        let decoded: CompiledDashboard = serde_json::from_str(&a).unwrap();
+        assert_eq!(decoded, cd);
+    }
+
+    #[test]
+    fn compile_dashboard_short_circuits_on_undefined_ref() {
+        let d = dashboard(
+            r#"dashboard "d" {
+                panel "P" { visualization missing }
+            }"#,
+        );
+        let err = compile_dashboard(&d, &resolver(&["only-known"])).expect_err("should fail");
+        match err {
+            CompileError::Semantic(errs) => {
+                assert!(errs.iter().any(
+                    |e| e.kind == crate::validate::ValidateErrorKind::UndefinedVisualizationRef
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn compile_dashboard_authorization_predicate_shape() {
+        let d = dashboard(
+            r#"dashboard "d" {
+                require role in ("admin")
+                panel "p" { visualization v }
+            }"#,
+        );
+        let cd = compile_dashboard(&d, &resolver(&["v"])).unwrap();
+        let auth = &cd.dashboard_authorization[0];
+        assert_eq!(auth.kind, "require role in");
+        assert_eq!(auth.roles, vec!["admin".to_string()]);
+        assert_eq!(auth.predicate, "(in principal.role (role-set \"admin\"))");
+    }
+
+    #[test]
+    fn compile_dashboard_flattens_multiple_selection_links() {
+        let d = dashboard(
+            r#"dashboard "d" {
+                panel "A" { visualization v }
+                panel "B" { visualization v }
+                panel "C" {
+                    visualization v
+                    link selection to "A"
+                    link selection to "B"
+                }
+            }"#,
+        );
+        let cd = compile_dashboard(&d, &resolver(&["v"])).unwrap();
+        assert_eq!(cd.selection_graph.len(), 2);
+        assert!(cd
+            .selection_graph
+            .iter()
+            .any(|e| e.from == "C" && e.to == "A"));
+        assert!(cd
+            .selection_graph
+            .iter()
+            .any(|e| e.from == "C" && e.to == "B"));
+    }
+
+    #[test]
+    fn compile_dashboard_dedups_referenced_visualizations() {
+        // Two panels sharing a single visualization ref should
+        // deduplicate in referenced_visualizations.
+        let d = dashboard(
+            r#"dashboard "d" {
+                panel "A" { visualization v }
+                panel "B" { visualization v }
+            }"#,
+        );
+        let cd = compile_dashboard(&d, &resolver(&["v"])).unwrap();
+        assert_eq!(cd.referenced_visualizations, vec!["v".to_string()]);
+    }
+
+    #[test]
+    fn compile_dashboard_import_alias_resolves_via_resolver() {
+        // The dashboard imports `latency` from a path; the resolver
+        // has the alias registered.
+        let d = dashboard(
+            r#"dashboard "d" {
+                import "panels/latency.viz" as latency
+                panel "L" { visualization latency }
+            }"#,
+        );
+        // Resolver has `latency` in its known_names + resolve map.
+        let cd = compile_dashboard(&d, &resolver(&["latency"])).unwrap();
+        assert_eq!(cd.panels[0].visualization.name, "latency");
+    }
+
+    #[test]
+    fn compile_dashboard_import_alias_resolver_out_of_sync_errors() {
+        // The alias is in validate's effective_refs (via import) but
+        // NOT in the resolver's actual map — the defensive branch in
+        // compile_dashboard reports UndefinedVisualizationRef.
+        let d = dashboard(
+            r#"dashboard "d" {
+                import "panels/latency.viz" as latency
+                panel "L" { visualization latency }
+            }"#,
+        );
+        let empty = MapDashboardResolver::new();
+        let err = compile_dashboard(&d, &empty).expect_err("should fail");
+        match err {
+            CompileError::Semantic(errs) => {
+                assert!(errs.iter().any(
+                    |e| e.kind == crate::validate::ValidateErrorKind::UndefinedVisualizationRef
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn compile_dashboard_preserves_panel_ordering() {
+        let d = dashboard(
+            r#"dashboard "d" {
+                panel "C" { visualization v }
+                panel "A" { visualization v }
+                panel "B" { visualization v }
+            }"#,
+        );
+        let cd = compile_dashboard(&d, &resolver(&["v"])).unwrap();
+        let titles: Vec<&str> = cd.panels.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, vec!["C", "A", "B"]);
+    }
+
+    #[test]
+    fn compile_dashboard_with_no_version_emits_null() {
+        let d = dashboard(
+            r#"dashboard "d" {
+                panel "p" { visualization v }
+            }"#,
+        );
+        let cd = compile_dashboard(&d, &resolver(&["v"])).unwrap();
+        assert!(cd.version.is_none());
+        let json = serde_json::to_string(&cd).unwrap();
+        assert!(json.contains("\"version\":null"));
+    }
+
+    #[test]
+    fn compile_dashboard_authorization_predicate_escapes_quotes() {
+        // A role name containing a `"` should be JSON-safe in the
+        // predicate string.
+        let src = r#"dashboard "d" {
+            require role in ("weird\"role")
+            panel "p" { visualization v }
+        }"#;
+        let d = dashboard(src);
+        let cd = compile_dashboard(&d, &resolver(&["v"])).unwrap();
+        let pred = &cd.dashboard_authorization[0].predicate;
+        assert!(
+            pred.contains(r#"\""#),
+            "predicate should escape quotes: {pred}"
+        );
+    }
+
+    #[test]
+    fn compile_dashboard_multiple_dashboard_require_clauses_are_and() {
+        // Multiple dashboard-scope requires compile to a list of
+        // independent authorization records — the runtime evaluator
+        // ANDs them semantically.
+        let d = dashboard(
+            r#"dashboard "d" {
+                require role in ("admin")
+                require role in ("workspace-owner")
+                panel "p" { visualization v }
+            }"#,
+        );
+        let cd = compile_dashboard(&d, &resolver(&["v"])).unwrap();
+        assert_eq!(cd.dashboard_authorization.len(), 2);
+        assert_eq!(
+            cd.dashboard_authorization[0].roles,
+            vec!["admin".to_string()]
+        );
+        assert_eq!(
+            cd.dashboard_authorization[1].roles,
+            vec!["workspace-owner".to_string()]
+        );
     }
 }
