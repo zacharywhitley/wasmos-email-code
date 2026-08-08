@@ -578,6 +578,13 @@ tempfile = "3"
 # crate is already in the resolved Cargo.lock as a transitive dep;
 # this line makes the direct use explicit and pins nothing new.
 regex = "1"
+# ADR-0010 §Slice D.4.c E2E test (`tests/adr_0010_slice_d_wasmcm_lane.rs`)
+# uses `base64::engine::general_purpose::STANDARD.encode` to encode
+# a `wat::parse_str("(component)")` fixture for the `load` procedure's
+# base64-branch of `resolve_source`. Already a transitive dep of
+# `wasmos-runtime` (path-based encodings in various host caps), so
+# listing here just makes the test's direct use explicit.
+base64 = "0.22"
 
 [profile.release]
 opt-level = 3
