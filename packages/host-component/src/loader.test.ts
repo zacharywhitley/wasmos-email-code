@@ -668,3 +668,172 @@ describe("loadHostComponent — worker bootstrap failures", () => {
     }
   });
 });
+
+// D-019 Phase-4 JSPI opt-in — the loader wraps a trusted-realm or
+// worker HostAdapter with `createJspiAdapter` when the caller
+// passes `jspi: true` AND `jspiAvailable()` returns true. When JSPI
+// is unavailable, the loader logs via `logMessage` (default
+// console.warn) and returns the plain adapter. Portable-wasm mode
+// ignores `jspi: true` with a warning — componentize-js has its
+// own async model. All Node + happy-dom environments ship no real
+// JSPI; the tests install a mock Suspending / promising pair on
+// `globalThis.WebAssembly` and remove it afterwards.
+
+interface WATestable {
+  Suspending?: unknown;
+  promising?: unknown;
+}
+
+function installJspiMock(): void {
+  const wa = (globalThis as { WebAssembly?: WATestable }).WebAssembly!;
+  wa.Suspending = function SuspendingCtor(fn: unknown) {
+    return { __suspending: true, __wrapped: fn };
+  } as unknown as WATestable["Suspending"];
+  (wa.Suspending as { __mock?: boolean }).__mock = true;
+  wa.promising = function promising() {} as unknown as WATestable["promising"];
+  (wa.promising as { __mock?: boolean }).__mock = true;
+}
+
+function uninstallJspiMock(): void {
+  const wa = (globalThis as { WebAssembly?: WATestable }).WebAssembly!;
+  delete wa.Suspending;
+  delete wa.promising;
+}
+
+describe("loadHostComponent — jspi: true opt-in", () => {
+  afterEach(() => {
+    // Sweep any test-installed JSPI mocks.
+    const wa = (globalThis as { WebAssembly?: WATestable }).WebAssembly;
+    if (wa === undefined) return;
+    if (typeof wa.Suspending === "function" && (wa.Suspending as { __mock?: unknown }).__mock) {
+      delete wa.Suspending;
+    }
+    if (typeof wa.promising === "function" && (wa.promising as { __mock?: unknown }).__mock) {
+      delete wa.promising;
+    }
+  });
+
+  it("wraps a trusted-realm adapter with JSPI when the browser exposes it", async () => {
+    installJspiMock();
+    const extPath = join(tmp, "fixture-ext.mjs");
+    writeFileSync(
+      extPath,
+      `export function write(level, message) { void level; void message; }\n`,
+      "utf-8",
+    );
+    stubFetch(validManifest);
+    const baseUrl = pathToFileURL(`${tmp}/`).href;
+    const component = await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      baseUrl,
+      { jspi: true },
+    );
+    expect(component.jspi).toBe(true);
+    // JspiAdapter carries the `jspi:true` discriminant + a
+    // `suspendingImports` field callers plug into WebAssembly.instantiate.
+    const adapter = component.adapter as unknown as {
+      jspi?: unknown;
+      suspendingImports?: Record<string, unknown>;
+    };
+    expect(adapter.jspi).toBe(true);
+    expect(adapter.suspendingImports).toBeDefined();
+    expect(Object.keys(adapter.suspendingImports!)).toContain("write");
+  });
+
+  it("falls back silent-with-warning when JSPI is unavailable at load time", async () => {
+    // Do not install the mock — the loader should probe, fail, log, and fall through.
+    const extPath = join(tmp, "fixture-ext.mjs");
+    writeFileSync(
+      extPath,
+      `export function write(level, message) { void level; void message; }\n`,
+      "utf-8",
+    );
+    stubFetch(validManifest);
+    const baseUrl = pathToFileURL(`${tmp}/`).href;
+    const messages: string[] = [];
+    const component = await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      baseUrl,
+      { jspi: true, logMessage: (m) => messages.push(m) },
+    );
+    expect(component.jspi).toBe(false);
+    // Plain adapter, no `.jspi` discriminant.
+    const adapter = component.adapter as unknown as { jspi?: unknown };
+    expect(adapter.jspi).toBeUndefined();
+    // The fallback logged exactly once, mentioning JSPI + the fallback framing.
+    expect(messages.length).toBe(1);
+    expect(messages[0]).toMatch(/JSPI/);
+    expect(messages[0]).toMatch(/fall/i);
+  });
+
+  it("leaves the adapter plain when jspi is not requested even if JSPI is available", async () => {
+    installJspiMock();
+    const extPath = join(tmp, "fixture-ext.mjs");
+    writeFileSync(
+      extPath,
+      `export function write(level, message) { void level; void message; }\n`,
+      "utf-8",
+    );
+    stubFetch(validManifest);
+    const baseUrl = pathToFileURL(`${tmp}/`).href;
+    const component = await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      baseUrl,
+    );
+    expect(component.jspi).toBe(false);
+    const adapter = component.adapter as unknown as { jspi?: unknown };
+    expect(adapter.jspi).toBeUndefined();
+  });
+
+  it("wraps a worker-mode adapter with JSPI when the browser exposes it", async () => {
+    installJspiMock();
+    const pair = makeFakeWorkerPair();
+    const worker = installFakeWorker(pair, async () => ({
+      write(_level: string, _message: string): number {
+        return 1;
+      },
+    }));
+    stubFetch(workerManifest);
+    const component = await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      tmp,
+      { workerFactory: () => worker, jspi: true },
+    );
+    expect(component.jspi).toBe(true);
+    const adapter = component.adapter as unknown as {
+      jspi?: unknown;
+      suspendingImports?: Record<string, unknown>;
+    };
+    expect(adapter.jspi).toBe(true);
+    expect(adapter.suspendingImports).toBeDefined();
+    // The proxy still round-trips invokes through the JSPI facade.
+    const result = await component.adapter.invoke("write", ["info", "via jspi"]);
+    expect(result).toBe(1);
+  });
+
+  it("ignores jspi: true under isolation:portable-wasm and logs the reason", async () => {
+    installJspiMock();
+    const extPath = join(tmp, "fixture-ext.mjs");
+    writeFileSync(
+      extPath,
+      `export function write(level, message) { void level; void message; }\n`,
+      "utf-8",
+    );
+    stubFetch({
+      ...validManifest,
+      isolation: "portable-wasm",
+      portable: { wit: "./wit" },
+    });
+    const baseUrl = pathToFileURL(`${tmp}/`).href;
+    const messages: string[] = [];
+    const component = await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      baseUrl,
+      { jspi: true, logMessage: (m) => messages.push(m) },
+    );
+    expect(component.jspi).toBe(false);
+    expect(messages.length).toBeGreaterThan(0);
+    // The warning mentions the portable-wasm rationale.
+    expect(messages.some((m) => /portable-wasm/.test(m))).toBe(true);
+  });
+});

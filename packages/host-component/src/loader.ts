@@ -1,6 +1,11 @@
 import { parseManifest, ManifestError } from "./manifest.js";
 import { createHostAdapter, AdapterError, type HostAdapter } from "./adapter.js";
 import {
+  createJspiAdapter,
+  JspiUnavailableError,
+  type JspiAdapter,
+} from "./jspi/index.js";
+import {
   createWorkerProxy,
   WorkerAdapterError,
   type WorkerLike,
@@ -127,9 +132,24 @@ async function readFileUrl(url: string): Promise<string> {
  */
 export interface HostComponent {
   readonly manifest: WasmosExtensionManifest;
-  readonly adapter: HostAdapter;
+  readonly adapter: HostAdapter | JspiAdapter;
   readonly implementation: ComponentImplementation;
   readonly wasmArtifact?: URL;
+  /**
+   * D-019 Phase-4 JSPI indicator (shipped 2026-08-08). `true` when
+   * the loader wrapped the underlying adapter with
+   * `createJspiAdapter` — i.e. the caller passed `jspi: true` AND
+   * `jspiAvailable()` returned true at load time. `false` when the
+   * caller either did not opt in or the browser lacks JSPI (in
+   * which case the loader falls back silently to the plain adapter
+   * with a `LoadHostComponentOptions.logMessage` warning). Callers
+   * that want strict behaviour check `jspiAvailable()` themselves
+   * and refuse to proceed when it returns `false`; the loader's
+   * silent-with-warning contract is deliberate — it lets a bundle
+   * ship one code path that works across browsers with and without
+   * JSPI.
+   */
+  readonly jspi: boolean;
 }
 
 /**
@@ -215,6 +235,39 @@ export interface LoadHostComponentOptions {
    * seam for the trusted-realm case.
    */
   readonly grants?: ReadonlyMap<string, HostAdapter>;
+  /**
+   * D-019 Phase-4 JSPI opt-in (shipped 2026-08-08). When `true` and
+   * the isolation is `trusted-realm` or `worker`, the loader wraps
+   * the resulting `HostAdapter` with `createJspiAdapter` before
+   * returning — every method becomes a `WebAssembly.Suspending`-
+   * shaped bridge a synchronous-shaped Wasm caller can invoke
+   * without explicit future/pollable plumbing (per D-019 property
+   * 4: JSPI is an optimization; the WIT contract does NOT change).
+   *
+   * Fallback is silent-with-warning: if `jspiAvailable()` returns
+   * `false` at load time, the loader logs via
+   * {@link LoadHostComponentOptions.logMessage} (defaults to
+   * `console.warn`) and returns the plain `HostAdapter`. Callers
+   * that want stricter behaviour check `jspiAvailable()` themselves
+   * and refuse to proceed when it returns `false`.
+   *
+   * Portable-wasm mode is NOT JSPI-wrapped in Phase-4 —
+   * componentize-js's output has its own async model via its
+   * embedded JS engine's promising boundary; JSPI applies to the
+   * trusted-realm + worker paths only. The loader treats
+   * `jspi: true` under `isolation: "portable-wasm"` as a no-op with
+   * a warning.
+   */
+  readonly jspi?: boolean;
+  /**
+   * Sink for the loader's warning / info messages (JSPI silent-
+   * fallback notice, worker-bootstrap diagnostics a future landing
+   * may emit). Defaults to `console.warn` in browsers + Node.
+   * A caller with a structured logger wires it through here so the
+   * loader's diagnostics land in the same channel as the rest of
+   * the application's log stream.
+   */
+  readonly logMessage?: (message: string) => void;
 }
 
 /**
@@ -272,17 +325,60 @@ export async function loadHostComponent(
   }
 
   // trusted-realm — Phase-1 path.
-  return loadTrustedRealmHostComponent(manifest, entrypointBase);
+  return loadTrustedRealmHostComponent(manifest, entrypointBase, undefined, options);
+}
+
+/**
+ * Silent-fallback wrapper for the loader's JSPI opt-in path. When
+ * `options.jspi === true`, tries `createJspiAdapter`; on
+ * `JspiUnavailableError` logs via `options.logMessage` (defaults to
+ * `console.warn`) and returns the plain adapter. Every other error
+ * class re-throws — a JSPI availability probe should not swallow
+ * an unrelated `TypeError`.
+ *
+ * Returns a tuple: the adapter (possibly wrapped) plus a boolean
+ * indicating whether the wrap actually happened. Callers thread
+ * the boolean onto the `HostComponent.jspi` field so consumers can
+ * inspect whether the JSPI path is active without probing the
+ * adapter's methods for a discriminant.
+ */
+function maybeWrapWithJspi(
+  adapter: HostAdapter,
+  options: LoadHostComponentOptions,
+): { adapter: HostAdapter | JspiAdapter; jspi: boolean } {
+  if (options.jspi !== true) return { adapter, jspi: false };
+  try {
+    const wrapped = createJspiAdapter(adapter);
+    return { adapter: wrapped, jspi: true };
+  } catch (err) {
+    if (err instanceof JspiUnavailableError) {
+      const log = options.logMessage ?? defaultLogMessage;
+      log(
+        `@wasmos/host-component: JSPI requested but unavailable (${err.reason}); ` +
+          `falling back to plain HostAdapter — the WIT contract's future/pollable ` +
+          `surface stays the source of truth.`,
+      );
+      return { adapter, jspi: false };
+    }
+    throw err;
+  }
+}
+
+function defaultLogMessage(message: string): void {
+  const g = globalThis as { console?: { warn?: (msg: string) => void } };
+  if (typeof g.console?.warn === "function") g.console.warn(message);
 }
 
 async function loadTrustedRealmHostComponent(
   manifest: WasmosExtensionManifest,
   entrypointBase: string,
   wasmArtifact?: URL,
+  options: LoadHostComponentOptions = {},
 ): Promise<HostComponent> {
   const specifier = resolveEntrypoint(manifest.entrypoint, entrypointBase);
   const module = (await import(specifier)) as object;
-  const adapter = createHostAdapter(module, manifest.world);
+  const base = createHostAdapter(module, manifest.world);
+  const { adapter, jspi } = maybeWrapWithJspi(base, options);
 
   const implementation: ComponentImplementation = {
     kind: "host",
@@ -295,6 +391,7 @@ async function loadTrustedRealmHostComponent(
     manifest,
     adapter,
     implementation,
+    jspi,
     ...(wasmArtifact !== undefined ? { wasmArtifact } : {}),
   });
 }
@@ -315,22 +412,49 @@ async function loadPortableHostComponent(
   options: LoadHostComponentOptions,
 ): Promise<HostComponent> {
   const wasmArtifact = resolvePortableArtifact(manifest, entrypointBase);
+  // Per D-019 Phase-4 constraint: portable-wasm mode does NOT get
+  // JSPI wrapping. componentize-js's output has its own async model
+  // via its embedded JS engine's promising boundary; the browser-
+  // fallback path here is either trusted-realm (JS runs directly)
+  // or worker — both of which WOULD normally accept `jspi: true`,
+  // but under a portable-wasm manifest the caller's intent is a
+  // portable path, and the JSPI wrap silently violates that. Drop
+  // the option before dispatching to the fallback path.
+  const portableOptions: LoadHostComponentOptions =
+    options.jspi === true
+      ? (() => {
+          const log = options.logMessage ?? defaultLogMessage;
+          log(
+            "@wasmos/host-component: jspi:true ignored under isolation:portable-wasm — " +
+              "componentize-js has its own async model; JSPI applies to trusted-realm + worker only.",
+          );
+          const { jspi: _jspi, ...rest } = options;
+          void _jspi;
+          return rest;
+        })()
+      : options;
   const fallback = manifest.portable?.browserFallback ?? "trusted-realm";
   if (fallback === "worker") {
     const inner = await loadWorkerHostComponent(
       manifest,
       entrypointBase,
-      options,
+      portableOptions,
     );
     if (wasmArtifact === undefined) return inner;
     return Object.freeze({
       manifest: inner.manifest,
       adapter: inner.adapter,
       implementation: inner.implementation,
+      jspi: inner.jspi,
       wasmArtifact,
     });
   }
-  return loadTrustedRealmHostComponent(manifest, entrypointBase, wasmArtifact);
+  return loadTrustedRealmHostComponent(
+    manifest,
+    entrypointBase,
+    wasmArtifact,
+    portableOptions,
+  );
 }
 
 function resolvePortableArtifact(
@@ -417,7 +541,8 @@ async function loadWorkerHostComponent(
     world: manifest.world,
   };
 
-  return Object.freeze({ manifest, adapter: proxy, implementation });
+  const { adapter, jspi } = maybeWrapWithJspi(proxy, options);
+  return Object.freeze({ manifest, adapter, implementation, jspi });
 }
 
 function waitForHandshake(
