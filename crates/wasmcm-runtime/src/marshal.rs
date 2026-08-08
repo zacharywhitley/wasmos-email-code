@@ -1234,8 +1234,21 @@ fn resolve_resource_id_local(
     // slot in the outer's `types_by_idx`; [`crate::resolve_interface_func_slot`]
     // maps that at synth time and threads it here via
     // [`ResourceCtx::local_to_outer_res`].
+    //
+    // M15.7g: `local_to_outer` values in the reserved sentinel range
+    // `[SUBRES_SYNTH_BASE, u32::MAX]` are not real outer TypeIdxes —
+    // they encode a "synthetic imported-scope preimage" the eager
+    // scan in `resolve_interface_func_slot` layers on for
+    // `Export(Type(SubResource))` slots the outer never aliased.
+    // Decode to a pass-through imported-scope [`ResourceId`] directly;
+    // do NOT probe `type_idx_to_id` at that key (which is guaranteed
+    // absent — `types_by_idx.len()` never approaches u32::MAX).
     if let Some(preimages) = resources.local_to_outer_res {
         if let Some(Some(outer_idx)) = preimages.get(target.0 as usize) {
+            if outer_idx.0 >= crate::SUBRES_SYNTH_BASE {
+                let slot = outer_idx.0 - crate::SUBRES_SYNTH_BASE;
+                return Ok(ResourceId::new(u32::MAX, slot));
+            }
             if let Ok(id) = resources.resource_id(*outer_idx) {
                 return Ok(id);
             }
@@ -1249,6 +1262,24 @@ fn resolve_resource_id_local(
     }
     // M15.7f: last-resort synthetic imported-scope pass-through.
     //
+    // **M15.7g update.** This branch used to be the primary path for
+    // the wac-plug shim shape (unaliased abstract SubResource in an
+    // interface body). M15.7g moved the id-minting one level earlier
+    // — [`crate::resolve_interface_func_slot`] now layers a
+    // sentinel outer preimage on every SubResource slot the outer
+    // never aliased, and the preimage-consulting branch above decodes
+    // that sentinel to the same `ResourceId::new(u32::MAX, slot)`
+    // this branch would produce. The M15.7f shape reaches this
+    // fallback ONLY when the caller did not go through
+    // [`crate::resolve_interface_func_slot`] (i.e. no local_types /
+    // preimage capture), which in practice is only the M15.7f unit
+    // test itself. A trampoline-driven shape landing here after
+    // M15.7g signals a scan gap: some new decl shape leaves a slot
+    // `None` in `local_to_outer` when it should carry either a real
+    // outer TypeIdx or a sentinel. Preserved as-is (Approach A: keep
+    // the fallback) so the pipeline never silently traps on a shape
+    // the walker hasn't been taught yet.
+    //
     // A canon-lower / lift walker for a HostCallback trampoline can
     // reach an Own/Borrow arm whose `target` names an interface-local
     // slot for an abstract resource that:
@@ -1259,7 +1290,10 @@ fn resolve_resource_id_local(
     //      preimages only for resources the enclosing component's
     //      `types_by_idx` transitively aliases via
     //      `Alias::InstanceExport { sort: Type, instance: <import>,
-    //      name }`), AND
+    //      name }`, and M15.7g's sentinel scan layers them on for
+    //      SubResource slots — so this branch fires only when the
+    //      caller synthesized ResourceCtx without going through
+    //      `resolve_interface_func_slot`), AND
     //   3. does not resolve via the outer's `type_idx_to_id` either.
     //
     // Concrete surface (M15.7f): the wac-composed

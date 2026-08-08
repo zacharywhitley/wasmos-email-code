@@ -10188,6 +10188,42 @@ fn component_value_to_scalar(cv: &ComponentValue, k: ScalarKind) -> Result<Value
     }
 }
 
+/// M15.7g: sentinel base for "synthetic imported-scope SubResource
+/// preimage" values threaded via
+/// [`ResourceCtx::local_to_outer_res`](crate::marshal::ResourceCtx::local_to_outer_res).
+///
+/// The `local_to_outer` vec [`resolve_interface_func_slot`] returns is
+/// `Vec<Option<TypeIdx>>` — an outer-scope [`TypeIdx`] preimage per
+/// interface-local slot. Its historical population covers only slots
+/// the outer transitively aliased (via `Alias::Outer` or
+/// `Alias::InstanceExport { sort: Type, ... }`); an interface's
+/// `type (sub resource)` export that the outer's Rust body never
+/// touches stays `None`. M15.7f patched this at the read end
+/// ([`crate::marshal::resolve_resource_id_local`]) with a last-resort
+/// synthesized imported-scope [`ResourceId`], but the fix masked any
+/// legitimately-invalid [`TypeIdx`] the walker reached.
+///
+/// M15.7g tightens the write end: after the outer-alias scan,
+/// [`resolve_interface_func_slot`] does one more pass and, for each
+/// still-`None` `Export(Type(SubResource))` slot `s`, writes a
+/// sentinel [`TypeIdx`] value `SUBRES_SYNTH_BASE + s` into
+/// `local_to_outer[s]`. The read end recognises the sentinel range,
+/// decodes `slot = outer.0 - SUBRES_SYNTH_BASE`, and returns
+/// `ResourceId::new(u32::MAX, slot)` — byte-identical to the M15.7f
+/// fallback. The fallback keeps its shape but its actionable surface
+/// shrinks to "an Own/Borrow arm reached a local slot the eager scan
+/// did NOT cover", which strictly indicates a scan gap rather than
+/// the-shape-M15.7f-anticipated.
+///
+/// Sentinel range: `[SUBRES_SYNTH_BASE, u32::MAX]`. Reserves the top
+/// 64K u32 values (`0xFFFF_0000 ..= u32::MAX`). A legitimate outer
+/// [`TypeIdx`] can never land here in practice — `types_by_idx` is
+/// bounded by the parser's `u32` slot counter, and no concrete corpus
+/// approaches even 2^20 slots. The base is deliberately conservative
+/// (leaves 64K room) rather than a single sentinel so per-slot
+/// decoding stays a subtraction rather than a table lookup.
+pub(crate) const SUBRES_SYNTH_BASE: u32 = 0xFFFF_0000;
+
 /// Walk an interface (instance-typed) component-level import's
 /// declarations and locate the func export named `func_name`. Returns
 /// the 0-based `func_idx` (ordinal within the interface's *function*
@@ -10255,12 +10291,18 @@ fn resolve_interface_func_slot(
     // via [`marshal::resolve_resource_id_local`].
     let mut local_to_outer: Vec<Option<TypeIdx>> = Vec::new();
     let mut export_names: Vec<Option<wasmcm_ir::StringId>> = Vec::new();
+    // M15.7g: parallel vec marking slots that are `Export(Type(SubResource))`
+    // — the concrete shape whose local body lands as `None` and whose
+    // outer preimage is missing whenever the outer never aliases the
+    // export. Used below to gate the sentinel-preimage layering.
+    let mut is_subres_slot: Vec<bool> = Vec::new();
     for decl in &instance_body.decls {
         match decl {
             InstanceTypeDecl::Type(body) => {
                 local_types.push(Some((**body).clone()));
                 local_to_outer.push(None);
                 export_names.push(None);
+                is_subres_slot.push(false);
             }
             InstanceTypeDecl::Alias(alias) => {
                 // The alias grows the type space by one slot.  When
@@ -10313,6 +10355,7 @@ fn resolve_interface_func_slot(
                 local_types.push(resolved);
                 local_to_outer.push(outer_pre);
                 export_names.push(None);
+                is_subres_slot.push(false);
             }
             InstanceTypeDecl::Export {
                 name,
@@ -10332,12 +10375,14 @@ fn resolve_interface_func_slot(
                         local_to_outer.push(
                             local_to_outer.get(target.0 as usize).and_then(|o| *o),
                         );
+                        is_subres_slot.push(false);
                     }
                     wasmcm_ir::TypeBound::SubResource => {
                         // Abstract resource export — grows the slot count
                         // but has no callable func body.
                         local_types.push(None);
                         local_to_outer.push(None);
+                        is_subres_slot.push(true);
                     }
                 }
                 export_names.push(Some(*name));
@@ -10398,6 +10443,28 @@ fn resolve_interface_func_slot(
                 let outer_ty = TypeIdx(outer_idx as u32);
                 local_to_outer[slot] = Some(outer_ty);
             }
+        }
+    }
+    // M15.7g: layer a synthetic imported-scope preimage on top for
+    // every `Export(Type(SubResource))` slot the outer-alias scan
+    // above did NOT resolve. The wac-plug shim shape from M15.7f is
+    // the concrete driver: `browser:webgpu/gpu@0.8.0` declares ~24
+    // resource exports; the shim's Rust body only aliases the ones it
+    // directly touches. Unaliased slots (e.g. `command-buffer`) would
+    // otherwise fall all the way to [`crate::marshal::resolve_resource_id_local`]'s
+    // last-resort pass-through fallback — this pass moves the write-
+    // end scan flush with the read-end shape, so the fallback shrinks
+    // to indicating a scan gap we did not anticipate.
+    //
+    // Encoding: `local_to_outer[s] = Some(TypeIdx(SUBRES_SYNTH_BASE + s))`.
+    // The reader ([`crate::marshal::resolve_resource_id_local`]) sees
+    // the sentinel range and decodes to `ResourceId::new(u32::MAX, s)`
+    // — byte-identical to the pre-M15.7g fallback for the same slot.
+    for (slot, is_subres) in is_subres_slot.iter().enumerate() {
+        if *is_subres && local_to_outer[slot].is_none() {
+            #[allow(clippy::cast_possible_truncation)]
+            let sentinel = TypeIdx(SUBRES_SYNTH_BASE.saturating_add(slot as u32));
+            local_to_outer[slot] = Some(sentinel);
         }
     }
     for decl in &instance_body.decls {
@@ -17955,6 +18022,106 @@ mod tests {
              outer `Alias::InstanceExport {{ sort: Type, name: \"session\" }}` \
              slot's TypeIdx onto the interface's abstract sub-resource local \
              slot — the trampoline consumes this via ResourceCtx.local_to_outer_res"
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // M15.7g (eager sentinel for unaliased SubResource exports)
+    // -----------------------------------------------------------------
+    //
+    // Companion to `wall_20_resolve_interface_func_slot_lifts_alias_instanceexport_onto_abstract_resource`.
+    // The wall-20 test pins the shape where the outer DOES alias the
+    // interface's SubResource; M15.7g pins the shape where the outer
+    // does NOT (the wac-plug shim's browser:webgpu/gpu@0.8.0 shape
+    // where the shim declares more resources than its Rust body
+    // touches). After M15.7g, `resolve_interface_func_slot` layers a
+    // sentinel preimage `SUBRES_SYNTH_BASE + slot` onto every
+    // SubResource export that the outer-alias scan left as `None` —
+    // so the trampoline's `resolve_resource_id_local` decodes the
+    // sentinel to a synthetic imported-scope `ResourceId::new(
+    // u32::MAX, slot)` rather than falling through to the
+    // last-resort M15.7f fallback branch.
+    #[test]
+    fn m15_7g_resolve_interface_func_slot_layers_sentinel_preimage_on_unaliased_subresource() {
+        use wasmcm_ir::instances::{Origin, ResolvedRef};
+        use wasmcm_ir::{
+            ComponentTypeExtern, DefValType, Import, InstanceTypeBody,
+            InstanceTypeDecl, TypeBound, TypeDef,
+        };
+        // Layout mirrors the wall-20 fixture but OMITS the outer
+        // `Alias::InstanceExport { sort: Type, name: "session" }` slot
+        // — the interface still exports `session` as an abstract
+        // SubResource, but the outer never aliased it.
+        let mut c = Component::empty(0);
+        let session_name = c.strings.intern("session");
+        let load_name = c.strings.intern("load");
+        let x_name = c.strings.intern("x");
+        let load_func_ty = FuncType {
+            params: alloc::boxed::Box::from([(x_name, ValType::Prim(PrimValType::U32))]),
+            result: Some(ValType::Ref(TypeIdx(1))),
+            is_async: false,
+        };
+        let iface_body = InstanceTypeBody {
+            decls: alloc::boxed::Box::from([
+                InstanceTypeDecl::Export {
+                    name: session_name,
+                    ty: ComponentTypeExtern::Type(TypeBound::SubResource),
+                },
+                InstanceTypeDecl::Type(alloc::boxed::Box::new(TypeDef::Defined(
+                    DefValType::Own(TypeIdx(0)),
+                ))),
+                InstanceTypeDecl::Type(alloc::boxed::Box::new(TypeDef::Func(load_func_ty))),
+                InstanceTypeDecl::Export {
+                    name: load_name,
+                    ty: ComponentTypeExtern::Func(TypeIdx(2)),
+                },
+            ]),
+        };
+        c.types.push(TypeDef::Instance(iface_body));
+        c.types_by_idx
+            .push(ResolvedRef::new(Origin::Definition(0)));
+        c.imports.push(Import {
+            name: wasmcm_ir::ExternName {
+                name: "browser:webgpu/gpu@0.8.0".into(),
+                attrs: alloc::boxed::Box::from([] as [wasmcm_ir::ExternAttribute; 0]),
+            },
+            ty: ExternType::Instance(TypeIdx(0)),
+        });
+        c.instances_by_idx
+            .push(ResolvedRef::new(Origin::Import(0)));
+        // NB: no outer `Alias::InstanceExport { name: "session" }` slot
+        // — the outer never touches the resource from Rust.
+        let (func_slot, _func_ty, local_types, local_to_outer) =
+            resolve_interface_func_slot(&c, TypeIdx(0), "load")
+                .expect("M15.7g fixture: `load` func-slot must resolve");
+        assert_eq!(func_slot, 0);
+        assert!(
+            local_types.first().and_then(Clone::clone).is_none(),
+            "local slot 0 (the sub-resource export) must have a None body"
+        );
+        let outer0 = local_to_outer.first().copied().flatten();
+        assert!(
+            outer0.is_some(),
+            "M15.7g: the sentinel scan must layer a preimage on the \
+             unaliased SubResource local slot 0 — the trampoline's \
+             ResourceCtx would otherwise have no route to a pass-through id"
+        );
+        let outer0 = outer0.expect("checked above");
+        assert!(
+            outer0.0 >= SUBRES_SYNTH_BASE,
+            "M15.7g: the layered preimage for an unaliased SubResource \
+             must land in the sentinel range [SUBRES_SYNTH_BASE, u32::MAX] \
+             (got {outer0:?}) so `resolve_resource_id_local` decodes it \
+             to a synthetic imported-scope id rather than probing \
+             `type_idx_to_id` for a non-existent outer slot",
+        );
+        assert_eq!(
+            outer0.0 - SUBRES_SYNTH_BASE,
+            0,
+            "M15.7g: sentinel encoding derives the resource-slot from \
+             the local TypeIdx — slot 0 must decode back to slot 0 so \
+             the id `ResourceId::new(u32::MAX, 0)` is stable across \
+             re-entry into the same trampoline"
         );
     }
 }
