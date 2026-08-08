@@ -60,10 +60,24 @@
 //! - Repeated revocations of the same id are idempotent — the audit
 //!   event fires exactly once per actor.
 //!
-//! Not in scope in this landing: cross-node revocation (a Phase-5+
-//! WasmOS-side broadcast overlay composes on top), synchronous
-//! `revoke_and_await()` semantics (add when a consumer needs it),
-//! and any WIT wire change — the wire's existing
+//! ## Cross-node transport scaffolding (D-013 §Follows-from, shipped 2026-08-08)
+//!
+//! The transport-agnostic seam a future WasmOS-side broadcast overlay
+//! implements ships in `wasmos-ui-runtime-core`'s `transport` module:
+//! [`RevocationTransport`] plus an in-process reference implementation
+//! [`InProcessRevocationTransport`] for tests. Wiring is opt-in — call
+//! [`UiRuntimeBuilder::with_revocation_transport`] to bridge local
+//! revocations OUT to peers and inbound peer revocations IN to the
+//! local bus. Loop-detection rides on the new
+//! `RevocationSignal::Revoked::origin` field
+//! (`None` = local, `Some(peer)` = came from a transport); the runtime
+//! only re-publishes locally-originated signals, so two nodes on a
+//! shared bus don't echo each other forever.
+//!
+//! Not shipped in this landing: an actual network-backed transport
+//! (Zenoh / gRPC / Redis — cross-repo, Phase-5+), synchronous
+//! `revoke_and_await()` semantics (add when a consumer needs it), and
+//! any WIT wire change — the wire's existing
 //! `command-result::rejected(code, message)` variant already
 //! round-trips the new code.
 
@@ -85,20 +99,20 @@ pub use runtime::{MountedSession, UiRuntime, UiRuntimeBuilder};
 // per D-008 §3; before the extract these types lived here.
 pub use wasmos_ui_runtime_core::{
     AllowAll, BuildError, CapabilityChecker, CapabilityGrant as Grant, ComponentResolver,
-    DenialReason, FilesystemResolver, HostState, ParameterSchemaChecker, ResolveError,
-    RevocationChannel, RevocationReason, RevocationSignal, RevocationSubscriber, RuntimeError,
-    SessionId, SharedChecker, SharedResolver, ShutdownError,
+    DenialReason, FilesystemResolver, HostState, InProcessRevocationTransport, NodeId,
+    ParameterSchemaChecker, ResolveError, RevocationChannel, RevocationReason, RevocationSignal,
+    RevocationSubscriber, RevocationTransport, RuntimeError, SessionId, SharedChecker,
+    SharedResolver, ShutdownError, TransportError, TransportErrorKind,
 };
 
 // Re-export WIT types so consumers don't reach into the `bindings`
 // module. These live under `wasmos_ui_runtime_core::bindings::…`; the
 // re-export here preserves the pre-extract import path.
 pub use wasmos_ui_runtime_core::{
-    Attribute, CommandAcceptedResult, CommandRejectedResult, CommandResult, ElementNode,
-    LeafValue, MountRequest, PatchGapInfo, PatchOperation, PatchSet, PayloadField,
-    PropertyValue, RemoveAttributeOp, RemoveClassTokenOp, RemoveNodeOp, ReplaceNodeOp,
-    SetAttributeOp, SetClassTokenOp, SetPropertyOp, SetStateMarkerOp, SetTextOp, Subtree,
-    TextNode, UiCommand, Version, ViewError, ViewId, ViewMetadata, ViewNode, ViewParameter,
-    ViewSnapshot, InsertBeforeOp, AppendChildOp, MoveNodeOp,
+    AppendChildOp, Attribute, CommandAcceptedResult, CommandRejectedResult, CommandResult,
+    ElementNode, InsertBeforeOp, LeafValue, MountRequest, MoveNodeOp, PatchGapInfo, PatchOperation,
+    PatchSet, PayloadField, PropertyValue, RemoveAttributeOp, RemoveClassTokenOp, RemoveNodeOp,
+    ReplaceNodeOp, SetAttributeOp, SetClassTokenOp, SetPropertyOp, SetStateMarkerOp, SetTextOp,
+    Subtree, TextNode, UiCommand, Version, ViewError, ViewId, ViewMetadata, ViewNode,
+    ViewParameter, ViewSnapshot,
 };
-

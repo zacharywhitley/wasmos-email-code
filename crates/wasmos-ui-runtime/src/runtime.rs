@@ -24,8 +24,9 @@ use wasmos_ui_runtime_core::bindings::exports::wasmos::ui::reactive_view::{
 };
 use wasmos_ui_runtime_core::{
     AllowAll, CapabilityGrant, ComponentCache, ComponentImplementation, DenialReason,
-    EngineBuilder, FilesystemResolver, HostState, LinkerBuilder, RevocationChannel,
-    RevocationReason, RuntimeError, SessionId, SharedChecker, SharedResolver, ShutdownError,
+    EngineBuilder, FilesystemResolver, HostState, LinkerBuilder, NodeId, RevocationChannel,
+    RevocationReason, RevocationSignal, RevocationTransport, RuntimeError, SessionId,
+    SharedChecker, SharedResolver, ShutdownError,
 };
 
 /// Top-level runtime handle. Cloneable — internally an `Arc`.
@@ -49,6 +50,26 @@ struct UiRuntimeInner {
     /// See D-013 §Follows-from and
     /// [`wasmos_ui_runtime_core::RevocationChannel`].
     revocation: RevocationChannel,
+    /// Optional cross-node revocation transport. When wired in, every
+    /// LOCAL revocation is fire-and-forget-published to the transport
+    /// after it lands on the local bus, and inbound peer revocations
+    /// are relayed onto the local bus with `origin` set to the peer's
+    /// [`NodeId`] — so a session actor tears down uniformly regardless
+    /// of whether the revocation came from a local call or a peer.
+    /// See [`wasmos_ui_runtime_core::transport::RevocationTransport`]
+    /// and the D-013 §Follows-from cross-node scaffolding notes.
+    transport: Option<Arc<dyn RevocationTransport>>,
+    /// This runtime's own [`NodeId`] — stamped as the `origin` on
+    /// LOCAL revocations that are forwarded to the transport, so a
+    /// peer that also has this node's id can filter its own echoes.
+    /// Defaults to a random id when no transport is wired.
+    node_id: NodeId,
+    /// Handle to the inbound-transport relay task. Same shutdown
+    /// contract as the sweeper: signalled by `shutdown_notify` and
+    /// joined by `shutdown()` with a short grace window.
+    ///
+    /// `None` when no transport is wired.
+    transport_relay: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Live sessions keyed by view-id. Wrapped in `Arc` so the sweeper
     /// task can hold a clone that keeps the map alive across the
     /// runtime's own lifecycle.
@@ -253,8 +274,13 @@ impl UiRuntime {
             }
         }
 
-        // Signal the sweeper and reclaim its task. Take the handle
-        // under the std Mutex (guard dropped before we await).
+        // Signal the sweeper AND the transport relay (if any). Both
+        // observe the same `shutdown_notify` and exit promptly.
+        // `notify_one` stores at most one permit, but only ONE waiter
+        // will consume it — so we need to send twice when a transport
+        // relay is also parked. Cheap and idempotent: an unconsumed
+        // permit simply lingers until the next `notified()`.
+        self.inner.shutdown_notify.notify_one();
         self.inner.shutdown_notify.notify_one();
         let sweeper = self
             .inner
@@ -271,6 +297,28 @@ impl UiRuntime {
                 abort_handle.abort();
                 tracing::warn!(
                     "sweeper task did not exit within 100ms of shutdown signal; aborted"
+                );
+            }
+        }
+        // Same shape as the sweeper join: take the handle under the
+        // std Mutex (guard dropped before we await), then bounded-
+        // timeout the join. A transport that ignores the notify gets
+        // aborted at the 100ms grace window.
+        let relay = self
+            .inner
+            .transport_relay
+            .lock()
+            .expect("transport_relay mutex poisoned")
+            .take();
+        if let Some(handle) = relay {
+            let abort_handle = handle.abort_handle();
+            if tokio::time::timeout(Duration::from_millis(100), handle)
+                .await
+                .is_err()
+            {
+                abort_handle.abort();
+                tracing::warn!(
+                    "revocation transport relay did not exit within 100ms of shutdown signal; aborted"
                 );
             }
         }
@@ -345,6 +393,15 @@ impl UiRuntime {
     /// The actor whose `SessionId` matches tears down; every other
     /// actor sees the same event and no-ops. See D-013 §Follows-from.
     ///
+    /// **Cross-node fan-out.** When a
+    /// [`RevocationTransport`] is wired via
+    /// [`UiRuntimeBuilder::with_revocation_transport`], the local bus
+    /// fires FIRST and then the transport is invoked fire-and-forget
+    /// with the same signal (stamped with this runtime's
+    /// [`NodeId`] as `origin`). A transport failure is logged and
+    /// swallowed — the local revocation stands regardless of network
+    /// partition, per the D-013 §Follows-from contract.
+    ///
     /// Distinct from D-015's `revoke_session` on `RuntimeAuth`:
     /// D-015 revokes the caller's identity (invalidates a principal
     /// token); this revokes a specific mount-time grant on this
@@ -353,7 +410,46 @@ impl UiRuntime {
     /// with `RevocationReason::PrincipalRevoked` to tear down every
     /// grant the principal held.
     pub fn revoke_grant(&self, session_id: SessionId, reason: RevocationReason) {
-        self.inner.revocation.revoke(session_id, reason);
+        // Local bus first: this is the authoritative fire. A transport
+        // publish that errors after this point does not affect
+        // whether the actor tears down here.
+        self.inner
+            .revocation
+            .revoke(session_id.clone(), reason.clone());
+
+        // Then, if a transport is wired, hand a copy off to it. Stamp
+        // origin=Some(local_node_id) so a peer's runtime can filter
+        // the echo. The transport call is fire-and-forget — spawn onto
+        // the ambient tokio runtime and log-and-swallow any error.
+        if let Some(transport) = &self.inner.transport {
+            let transport = transport.clone();
+            let node_id = self.inner.node_id.clone();
+            let signal = RevocationSignal::Revoked {
+                session_id,
+                reason,
+                at: Instant::now(),
+                origin: Some(node_id),
+            };
+            tokio::spawn(async move {
+                if let Err(err) = transport.publish(signal).await {
+                    tracing::warn!(
+                        target: "wasmos_ui::revocation",
+                        kind = %err.kind.tag(),
+                        message = %err.message,
+                        "revocation transport publish failed; local bus is unaffected",
+                    );
+                }
+            });
+        }
+    }
+
+    /// The [`NodeId`] this runtime uses when stamping `origin` on
+    /// outbound cross-node revocations. Callers rarely need this —
+    /// it's exposed for tests and for observers that want to correlate
+    /// a peer's audit log against a local publication.
+    #[must_use]
+    pub fn node_id(&self) -> NodeId {
+        self.inner.node_id.clone()
     }
 }
 
@@ -372,6 +468,17 @@ pub struct UiRuntimeBuilder {
     /// publisher then fetches a handle via
     /// [`UiRuntime::revocation_channel`].
     revocation: Option<RevocationChannel>,
+    /// Optional cross-node revocation transport. Defaults to `None`:
+    /// no transport is wired, and revocations are single-process only
+    /// — the shape the runtime had before D-013's cross-node
+    /// scaffolding shipped. See
+    /// [`Self::with_revocation_transport`].
+    transport: Option<Arc<dyn RevocationTransport>>,
+    /// Explicit node-id for the runtime. Defaults to a generated id
+    /// (`node-<uuid-like>`) when no transport is wired, or to the
+    /// transport's own `local_node_id()` when one is. See
+    /// [`Self::with_node_id`].
+    node_id: Option<NodeId>,
 }
 
 impl UiRuntimeBuilder {
@@ -412,6 +519,38 @@ impl UiRuntimeBuilder {
     #[must_use]
     pub fn with_revocation_channel(mut self, ch: RevocationChannel) -> Self {
         self.revocation = Some(ch);
+        self
+    }
+
+    /// Wire in a cross-node revocation transport.
+    ///
+    /// When set, every LOCAL revocation is fire-and-forget-published
+    /// through the transport in addition to firing on the local bus,
+    /// and inbound peer revocations arriving on the transport are
+    /// relayed onto the local bus (with `origin: Some(peer_node_id)`
+    /// preserved for loop-detection). The transport is opt-in — no
+    /// transport is installed by default and the runtime keeps its
+    /// single-process behaviour.
+    ///
+    /// If [`Self::with_node_id`] is not also called, the runtime
+    /// adopts the transport's own
+    /// [`RevocationTransport::local_node_id`] as its node id so a
+    /// peer can filter its own echoes without any extra wiring.
+    ///
+    /// See D-013 §Follows-from and
+    /// [`wasmos_ui_runtime_core::transport::RevocationTransport`].
+    #[must_use]
+    pub fn with_revocation_transport(mut self, transport: Arc<dyn RevocationTransport>) -> Self {
+        self.transport = Some(transport);
+        self
+    }
+
+    /// Explicit [`NodeId`] for the runtime. Overrides the transport's
+    /// own `local_node_id()` when both are set — useful in tests that
+    /// want to assert on a caller-chosen id.
+    #[must_use]
+    pub fn with_node_id(mut self, node_id: NodeId) -> Self {
+        self.node_id = Some(node_id);
         self
     }
 
@@ -489,6 +628,38 @@ impl UiRuntimeBuilder {
         });
 
         let sweeper_abort = sweeper.abort_handle();
+
+        // Resolve the runtime's node-id: explicit override wins;
+        // otherwise adopt the transport's own local id if one is set;
+        // otherwise mint a stable-per-runtime placeholder. The
+        // placeholder is intentionally boring — cross-node dedup only
+        // matters when a transport IS wired, so the value's only job
+        // when there's no transport is to be legible in logs.
+        let node_id = if let Some(id) = self.node_id {
+            id
+        } else if let Some(t) = self.transport.as_ref() {
+            // Adopt the transport's own local id so a peer's runtime
+            // can filter its own echoes without any extra wiring on
+            // the caller's part.
+            t.local_node_id()
+        } else {
+            NodeId::new("local")
+        };
+
+        // Spawn the inbound relay for the transport, if one is wired.
+        // Extracted to a free function so `build` stays under the
+        // clippy `too_many_lines` cap. See [`spawn_transport_relay`]
+        // for the shutdown-notify shape.
+        let transport_relay = std::sync::Mutex::new(self.transport.as_ref().map(|transport| {
+            spawn_transport_relay(
+                transport.clone(),
+                revocation.clone(),
+                shutdown_notify.clone(),
+                audit.clone(),
+                node_id.clone(),
+            )
+        }));
+
         Ok(UiRuntime {
             inner: Arc::new(UiRuntimeInner {
                 engine,
@@ -498,6 +669,9 @@ impl UiRuntimeBuilder {
                 capability,
                 audit,
                 revocation,
+                transport: self.transport,
+                node_id,
+                transport_relay,
                 sessions,
                 shutdown_notify,
                 sweeper: std::sync::Mutex::new(Some(sweeper)),
@@ -505,6 +679,57 @@ impl UiRuntimeBuilder {
             }),
         })
     }
+}
+
+// ---------------------------------------------------------------------
+// Cross-node revocation transport plumbing (D-013 §Follows-from).
+// ---------------------------------------------------------------------
+
+/// Spawn the transport's inbound relay onto the ambient tokio runtime.
+///
+/// The relay races `transport.subscribe_inbound(channel)` against
+/// `shutdown_notify.notified()` and exits on either. Transport errors
+/// (network partition, invalid message, transport-side EOF) are
+/// logged via `tracing` at warn level and reflected onto the audit
+/// sink as a synthetic `ResourceReleaseFailed` so a sink that only
+/// listens to events still learns about the partition.
+///
+/// Extracted from [`UiRuntimeBuilder::build`] so the builder stays
+/// under clippy's `too_many_lines` cap; the wiring is otherwise
+/// identical to the sweeper's shutdown-notify shape.
+fn spawn_transport_relay(
+    transport: Arc<dyn RevocationTransport>,
+    channel: RevocationChannel,
+    shutdown_notify: Arc<Notify>,
+    audit: crate::audit::SharedSink,
+    node_id: NodeId,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        tokio::select! {
+            () = shutdown_notify.notified() => {
+                tracing::debug!(
+                    target: "wasmos_ui::revocation",
+                    node_id = %node_id,
+                    "revocation transport relay exiting on runtime shutdown",
+                );
+            }
+            outcome = transport.subscribe_inbound(channel) => {
+                if let Err(err) = outcome {
+                    tracing::warn!(
+                        target: "wasmos_ui::revocation",
+                        node_id = %node_id,
+                        kind = %err.kind.tag(),
+                        message = %err.message,
+                        "revocation transport inbound relay exited with error",
+                    );
+                    audit.record(crate::audit::AuditEvent::ResourceReleaseFailed {
+                        view_id: String::new(),
+                        reason: format!("revocation transport: {err}"),
+                    });
+                }
+            }
+        }
+    })
 }
 
 // ---------------------------------------------------------------------
