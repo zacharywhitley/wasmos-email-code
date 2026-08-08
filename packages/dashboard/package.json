@@ -23,6 +23,10 @@
     "./filter-block": {
       "types": "./dist/filter-block.d.ts",
       "default": "./dist/filter-block.js"
+    },
+    "./router-sync": {
+      "types": "./dist/router-sync.d.ts",
+      "default": "./dist/router-sync.js"
     }
   },
   "sideEffects": false,
