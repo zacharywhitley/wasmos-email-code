@@ -9,17 +9,36 @@
 //! [`docs/adr/0025-identity-addressed-transport.md`] §Wasm-hosted
 //! relay for the full rationale.
 //!
-//! # S7 status: shape only
+//! # S7 status: native path landed, wasm-guest path still gated
 //!
-//! This crate lands the **scaffold** — Cargo manifest, WIT world,
-//! exported control interface, module layout — with the actual DERP
-//! forwarding logic stubbed out (`todo!()` at every wire-facing
-//! entry point). The reason is spelled out at length in the crate
-//! `Cargo.toml` top-of-file comment: `iroh-relay`'s transitive
-//! `quinn` + `rustls` + `tokio-multi-thread` graph does not compile
-//! for `wasm32-wasip2` today, and no upstream branch attempts that
-//! rebuild. Landing shape + noting the gap is the S7 mandate; see
-//! the crate README §S7 blockers.
+//! ## Native (this file's `native` module, feature `iroh-relay`)
+//!
+//! `iroh-relay 1.0.3` cleared the earlier native-compile blocker
+//! (`curve25519-dalek 5.0.0-pre.1` → `digest::crypto_common` missing);
+//! the [`RelayCore::run`] wire-up now spawns a real
+//! `iroh_relay::server::Server`, stamps `started_monotonic_ns` on the
+//! stats snapshot, and races the supervisor's `join()` against a
+//! `tokio::sync::Notify` shutdown signal via `tokio::select!`. A
+//! native embedder holding a `RelayCore` can start / stop the relay
+//! cooperatively; the underlying `Server` accepts DERP-framed peer
+//! connections and forwards without further glue here. Two in-process
+//! smoke tests (see the `tests` module at the bottom of `native`)
+//! exercise spawn+shutdown and idempotent-shutdown on a random
+//! loopback port.
+//!
+//! Deliberately kept minimal: no TLS, no QUIC, no rate-limits, no
+//! custom access control. Embedders wanting a hardened relay wrap
+//! [`RelayCore::run`] and pass a customised `ServerConfig` themselves
+//! (this crate is the composition seam, not the config surface).
+//!
+//! ## Wasm-guest (this file's `component` module)
+//!
+//! Still gated. `iroh-relay`'s transitive `quinn` + `rustls` +
+//! `tokio-multi-thread` graph does not compile for `wasm32-wasip2`,
+//! and no upstream branch attempts that rebuild. When it clears,
+//! the guest module can call the same [`RelayCore`] verbatim — the
+//! spawn/select shape is portable. See the crate `Cargo.toml`
+//! top-of-file comment §Blocker 2 for the specifics.
 //!
 //! # What is wired
 //!
@@ -103,9 +122,11 @@
 
 #[cfg(all(not(target_family = "wasm"), feature = "iroh-relay"))]
 mod native {
-    use std::sync::Arc;
+    use std::{net::SocketAddr, sync::Arc};
 
+    use iroh_relay::server::{RelayConfig, Server, ServerConfig};
     use thiserror::Error;
+    use tokio::sync::Notify;
 
     /// Structured error returned by the native relay orchestrator.
     ///
@@ -183,70 +204,122 @@ mod native {
         /// Shared, lock-protected stats snapshot. Cloned on every
         /// `stats()` call; the lock is held only for the clone.
         stats: Arc<std::sync::Mutex<RelayStats>>,
+        /// Shutdown signal — `run()` awaits `notified()`; `shutdown()`
+        /// calls `notify_one()`. tokio's `Notify::notify_one` buffers
+        /// one permit if no waiter is listening yet, so calling
+        /// `shutdown()` before `run()` starts is a valid start-then-
+        /// stop pattern and yields immediately when `run()` reaches
+        /// its select.
+        shutdown_signal: Arc<Notify>,
     }
 
     impl RelayCore {
         /// Construct a fresh, un-started relay core. Bookkeeping
-        /// starts at zero; `started_monotonic_ns` is filled at the
-        /// first accepted peer.
-        ///
-        /// # S7 status
-        ///
-        /// This constructor is real (allocates the shared stats
-        /// container); the actual `iroh-relay::server::Server`
-        /// spin-up is deferred to [`Self::run`], which is
-        /// `todo!()`.
+        /// starts at zero; `started_monotonic_ns` is stamped by
+        /// [`Self::run`] when `iroh-relay`'s `Server::spawn` returns.
         #[must_use]
         pub fn new() -> Self {
             Self {
                 stats: Arc::new(std::sync::Mutex::new(RelayStats::default())),
+                shutdown_signal: Arc::new(Notify::new()),
             }
         }
 
-        /// Start the relay's accept loop. Blocks (native) or drives
-        /// the ambient async executor to completion (wasm) until
-        /// [`Self::shutdown`] is called.
+        /// Spawn the relay's HTTP-only DERP server bound to
+        /// `http_bind_addr` and drive it to completion. Returns when
+        /// either (a) [`Self::shutdown`] fires the shutdown signal or
+        /// (b) the underlying `iroh-relay` supervisor exits on its own.
         ///
-        /// # S7 status
+        /// # ADR-0025 §S7 landing
         ///
-        /// `todo!()`. The intended wiring on native is:
+        /// This is the S7 native wire-up. `iroh-relay 1.0.3` cleared
+        /// the earlier native-compile blocker (transitive
+        /// `curve25519-dalek 5.0.0-pre.1` → `digest::crypto_common`
+        /// missing); we now build a real `Server` and race its
+        /// supervisor against our shutdown signal via `tokio::select!`.
+        /// TLS + QUIC + rate limits + access control are left at the
+        /// crate defaults (`AllowAll`, no TLS, no QUIC) — embedders
+        /// wanting a hardened relay wrap this call and pass a
+        /// customised `ServerConfig` themselves; the wire-up here is
+        /// the smallest thing that actually forwards DERP frames.
         ///
-        /// 1. `iroh_relay::server::ServerConfig::default()`
-        ///    (or a configured variant).
-        /// 2. `iroh_relay::server::Server::spawn(config).await?`.
-        /// 3. Drive the returned handle to completion, wiring peer
-        ///    accept / peer drop into `bump_connects` /
-        ///    `bump_disconnects`.
-        ///
-        /// The wasm-guest side (once `iroh-relay` compiles for
-        /// wasm) replaces steps 1-2 with a peer-stream accept loop
-        /// on the imported `wasmos:host/network` cap; step 3 is
-        /// identical.
+        /// The wasm-guest side stays `todo!()` — `iroh-relay`'s
+        /// `quinn` + `rustls` + `tokio-multi-thread` dep graph does
+        /// not build for `wasm32-wasip2`, and the S7 §Blocker 2 in
+        /// this crate's `Cargo.toml` header holds. When that clears,
+        /// the guest module can call this same [`RelayCore`] verbatim.
         ///
         /// # Errors
         ///
-        /// See [`RelayError`] for the enumerated failure modes.
-        pub fn run(&self) -> Result<(), RelayError> {
-            todo!(
-                "ADR-0025 §S7 — wire iroh_relay::server::Server::spawn here. \
-                 Blocker: iroh-relay pulls quinn+rustls+tokio-multi-thread; \
-                 not wasm32-wasip2-buildable today. See README §S7 blockers."
-            )
+        /// - `Server::spawn` failed (bind conflict, TLS misconfig if
+        ///   an embedder passed one, …) — mapped to
+        ///   [`RelayError::Server`].
+        /// - Supervisor task exited with an error — same mapping.
+        pub async fn run(&self, http_bind_addr: SocketAddr) -> Result<(), RelayError> {
+            // `ServerConfig` is `#[non_exhaustive]` on the iroh-relay
+            // side, so the struct literal path is closed to us —
+            // Default::default() + field assignment is the sanctioned
+            // construction shape. Leaves `metrics_addr` (gated behind
+            // iroh-relay's own `metrics` feature) untouched at its
+            // default `None`, and stays forward-compatible if future
+            // iroh-relay minors add more fields.
+            let mut cfg = ServerConfig::default();
+            cfg.relay = Some(RelayConfig::new(http_bind_addr));
+            cfg.quic = None;
+            let mut server = Server::spawn(cfg)
+                .await
+                .map_err(|e| RelayError::Server(format!("spawn: {e}")))?;
+
+            // Stamp start-time on stats. Use wall-clock ns since
+            // wasmos has no ambient monotonic-epoch handle here; the
+            // WIT field is documented as "wall-clock ns since Unix
+            // epoch" on this crate's `relay-control.wit`.
+            if let Ok(mut s) = self.stats.lock() {
+                s.started_monotonic_ns = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| {
+                        u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+                    });
+            }
+
+            // Race: explicit shutdown signal vs. supervisor exit.
+            // `Server::join(&mut self)` mutably borrows for the await;
+            // when the shutdown arm wins, `select!` cancels the join
+            // future, releasing the borrow so the follow-up
+            // `server.shutdown()` can move `server`.
+            let join_outcome: Option<Result<Result<(), _>, _>> = tokio::select! {
+                () = self.shutdown_signal.notified() => None,
+                r = server.join() => Some(r),
+            };
+            // Always call `Server::shutdown` — idempotent if the
+            // supervisor already exited; requests cleanup otherwise.
+            let shutdown_res = server
+                .shutdown()
+                .await
+                .map_err(|e| RelayError::Server(format!("shutdown: {e}")));
+            match join_outcome {
+                None => shutdown_res,
+                Some(Ok(Ok(()))) => Ok(()),
+                Some(Ok(Err(e))) => Err(RelayError::Server(format!("supervisor: {e}"))),
+                Some(Err(e)) => Err(RelayError::Server(format!("join: {e}"))),
+            }
         }
 
-        /// Signal cooperative shutdown. Idempotent.
+        /// Signal cooperative shutdown. Idempotent — successive calls
+        /// each queue one wake-up on the shutdown notify; the first
+        /// one drains the `run()` loop's `select!`, the rest sit
+        /// harmlessly until the next `run()` (if any) drains them.
         ///
-        /// # S7 status
+        /// # Errors
         ///
-        /// `todo!()`. Intended to call
-        /// `iroh_relay::server::Server::shutdown()` (or its
-        /// handle-typed equivalent) and then wait for the accept
-        /// loop in [`Self::run`] to return.
+        /// Currently infallible in the S7 wire-up — the `Result`
+        /// return is kept for future callers that might, e.g., fail
+        /// if `run()` was never started and the embedder wants that
+        /// signal. If we ever need [`RelayError::NotReady`], this is
+        /// the surface it will thread through.
         pub fn shutdown(&self) -> Result<(), RelayError> {
-            todo!(
-                "ADR-0025 §S7 — call iroh_relay::server::Server::shutdown here. \
-                 See RelayCore::run for the paired accept-loop wire-up."
-            )
+            self.shutdown_signal.notify_one();
+            Ok(())
         }
 
         /// Accept a raw TCP connection speaking the pure-TCP DERP
@@ -317,6 +390,85 @@ mod native {
     impl Default for RelayCore {
         fn default() -> Self {
             Self::new()
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::{
+            net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+            time::Duration,
+        };
+
+        /// End-to-end smoke — spawn a real DERP relay on a random
+        /// loopback port, verify `stats().started_monotonic_ns` gets
+        /// stamped, then trigger `shutdown()` and observe `run()`
+        /// exit cleanly. Actual DERP forwarding is exercised by
+        /// iroh's own client crate in a separate integration; this
+        /// test proves the wire-up: `Server::spawn` returns, the
+        /// select-race pattern is well-formed, and `shutdown()`
+        /// drains the run loop.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn native_relay_spawns_and_shuts_down() {
+            // Bind to :0 so the kernel picks a free port — the test
+            // does not need to know the address, only that spawn
+            // succeeds and shutdown races cleanly.
+            let bind = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+            let core = std::sync::Arc::new(RelayCore::new());
+            let run_core = core.clone();
+            let run_handle = tokio::spawn(async move { run_core.run(bind).await });
+
+            // Give Server::spawn a moment to finish bind + populate
+            // started_monotonic_ns. The stamp happens synchronously
+            // after `spawn().await` returns, so any observable delay
+            // is bind time (single-digit ms on loopback).
+            for _ in 0..50 {
+                if core.stats().started_monotonic_ns != 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(
+                core.stats().started_monotonic_ns != 0,
+                "started_monotonic_ns must be stamped once Server::spawn returns"
+            );
+
+            // Signal shutdown and expect run() to complete quickly.
+            core.shutdown().expect("shutdown signal");
+            let run_result =
+                tokio::time::timeout(Duration::from_secs(5), run_handle)
+                    .await
+                    .expect("run() should exit within 5s of shutdown signal")
+                    .expect("run task should not panic");
+            assert!(
+                run_result.is_ok(),
+                "run() should return Ok after cooperative shutdown; got {run_result:?}"
+            );
+        }
+
+        /// Idempotent shutdown — a second `shutdown()` after the run
+        /// loop has already exited must still return Ok and not
+        /// panic. Guards against a common shape-error where notify
+        /// permits leak or a stored state machine rejects post-
+        /// shutdown calls.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn shutdown_is_idempotent() {
+            let bind = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+            let core = std::sync::Arc::new(RelayCore::new());
+            let run_core = core.clone();
+            let run_handle = tokio::spawn(async move { run_core.run(bind).await });
+            // Await bind so shutdown is meaningful.
+            for _ in 0..50 {
+                if core.stats().started_monotonic_ns != 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            core.shutdown().expect("first shutdown");
+            let _ = tokio::time::timeout(Duration::from_secs(5), run_handle).await;
+            core.shutdown().expect("second shutdown is idempotent");
+            core.shutdown().expect("third shutdown is idempotent");
         }
     }
 }

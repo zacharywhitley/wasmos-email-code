@@ -513,19 +513,28 @@ choices under the uniform `wasmos:host/network` seam.
   the fabric elects — browser tabs, edge nodes, or dedicated
   relays — so the mesh's relay tier is itself a wasmos workload
   rather than an external service. See §Wasm-hosted relay.
-  **Landed as scaffold only** — crate + WIT + control interface
-  present, relay logic is `todo!()` behind an off-by-default
-  `iroh-relay` feature. Two upstream blockers hit:
-  1. `iroh-relay 0.94.x`'s transitive `curve25519-dalek 5.0.0-pre.1`
-     fails native compile against the current `digest` crate
-     (`unresolved import digest::crypto_common`). Fix path: pin an
-     older iroh-relay minor, or wait for the dalek pre-release to
-     stabilise.
-  2. Even patched, the `quinn` + `rustls` + `tokio` multi-thread + `net`
-     graph iroh-relay pulls does not build for `wasm32-wasip2`. Fix
-     path: `wasi:sockets` maturation + a wasm-friendly QUIC stack, or
-     a fork of `iroh-relay`'s server surface swapping out the tokio-mt
-     runtime for a single-threaded wasi-compatible one.
+  **Landed as native path + wasm-guest scaffold.** With
+  `iroh-relay 1.0.3` on main, the earlier native-compile blocker
+  (`curve25519-dalek 5.0.0-pre.1` → `digest::crypto_common` missing)
+  is gone. `RelayCore::run(http_bind_addr)` now spawns a real
+  `iroh_relay::server::Server`, stamps `started_monotonic_ns` on
+  the stats snapshot, and races the supervisor's `join()` against
+  a `tokio::sync::Notify` shutdown signal via `tokio::select!`.
+  Two in-process smoke tests exercise spawn+shutdown and idempotent
+  shutdown on a random loopback port. Feature stays off-by-default
+  so a plain `cargo check --workspace` does not drag in the
+  ~200-crate quinn/rustls/tokio dep graph the `server` feature
+  pulls; embedders that actually run a relay enable
+  `--features iroh-relay`.
+
+  The wasm-guest path stays gated by the second blocker: the
+  `quinn` + `rustls` + `tokio` multi-thread + `net` graph iroh-relay
+  pulls does not build for `wasm32-wasip2`. Fix path: `wasi:sockets`
+  maturation + a wasm-friendly QUIC stack, or a fork of
+  `iroh-relay`'s server surface swapping out the tokio-mt runtime
+  for a single-threaded wasi-compatible one. When that clears the
+  guest module can call the same `RelayCore` verbatim — the
+  spawn/select shape is portable.
 
 ## Wasm-hosted relay
 

@@ -33,35 +33,37 @@
 # outside a relay's job. The relay only accepts inbound peer streams,
 # forwards DERP-framed bytes, and hands out ephemeral peer identifiers.
 #
-# # S7 reality-check status — `iroh-relay` gated behind a feature
+# # S7 reality-check status — native landed, wasm-guest still gated
 #
-# `iroh-relay` (0.94.x line, matching iroh's current release train) is
-# declared under an off-by-default `iroh-relay` feature rather than in
-# unconditional `[dependencies]`. Two blockers:
+# `iroh-relay` is declared under an off-by-default `iroh-relay`
+# feature. The 1.0.3 release train cleared the native-side blocker
+# (see below); the wasm-side blocker persists. Historical context of
+# what changed:
 #
-# 1. **Wasm build.** iroh-relay transitively depends on `tokio` with
-#    `rt-multi-thread` + `net`, `quinn`, `rustls`, and a full TLS +
-#    async-runtime stack. None build for `wasm32-wasip2` today —
-#    wasi-preview2 has no true epoll-shaped network primitive, quinn
-#    assumes a UDP socket API WASI does not expose, and rustls's
-#    ring/aws-lc-rs backends require ISA-specific intrinsics missing
-#    on wasm.
-# 2. **Native build.** iroh-relay 0.94 pins an `ed25519-dalek` /
-#    `curve25519-dalek` version pair (curve25519-dalek 5.0.0-pre.1)
-#    that references `digest::crypto_common` which was removed in
-#    the currently-published `digest` crate. `cargo check` on a
-#    fresh index fails at `curve25519-dalek` compile with `unresolved
-#    import digest::crypto_common`. Landing a green native build
-#    requires either pinning to an older iroh-relay minor with a
-#    compatible dalek pair, or waiting on the iroh-relay release
-#    train to catch up.
+# 1. **Wasm build (still blocked).** iroh-relay transitively depends
+#    on `tokio` with `rt-multi-thread` + `net`, `quinn`, `rustls`,
+#    and a full TLS + async-runtime stack. None build for
+#    `wasm32-wasip2` today — wasi-preview2 has no true epoll-shaped
+#    network primitive, quinn assumes a UDP socket API WASI does not
+#    expose, and rustls's ring/aws-lc-rs backends require ISA-
+#    specific intrinsics missing on wasm. Fix path: `wasi:sockets`
+#    maturation + a wasm-friendly QUIC stack, or a fork of
+#    `iroh-relay`'s server surface swapping out the tokio-mt runtime
+#    for a single-threaded wasi-compatible one.
+# 2. **Native build (cleared as of iroh-relay 1.0.3).** The earlier
+#    `curve25519-dalek 5.0.0-pre.1` → `digest::crypto_common` compile
+#    failure is gone in the 1.0 line's stable dep pins. `cargo check
+#    --features iroh-relay` succeeds; two in-process smoke tests
+#    (see src/lib.rs::native::tests) spawn a real Server on a random
+#    loopback port and cooperatively shut it down.
 #
-# The feature gate makes `cargo check` (no features) succeed at the
-# scaffold level so the crate lands cleanly. When either blocker
-# closes, the feature flips to a default feature (or the dep moves to
-# unconditional `[dependencies]`) and the `todo!()` sites in
-# `src/lib.rs` get their real wiring. Full write-up in README §S7
-# blockers.
+# Feature gate still off-by-default. Now the reason is prudence
+# rather than blockage — enabling `iroh-relay` transitively drags
+# a ~200-crate quinn/rustls/tokio dep graph into any workspace that
+# turns it on, which is fine for a relay embedder and wasted work
+# for a workspace that just wants to compile-check the crate. When
+# a downstream embedder pins the feature on, they see the real
+# server; when they don't, `cargo check` stays cheap.
 [workspace]
 
 [package]
@@ -126,12 +128,13 @@ wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 # protocol, exposes a shutdown handle. Explicitly NOT `iroh` (client
 # surface) — see the module-level docs and ADR §Dependency shape.
 #
-# `optional = true` so a default `cargo check` does not trip on the
-# transitive `curve25519-dalek 5.0.0-pre.1` compile failure (see
-# Cargo.toml top-of-file "S7 reality-check status" block). Enable via
-# the `iroh-relay` feature above once a downstream embedder pins a
-# working iroh-relay minor.
-iroh-relay = { version = "0.94", optional = true }
+# `optional = true` + off-by-default `iroh-relay` feature so a
+# plain `cargo check --workspace` does not drag in the ~200-crate
+# quinn/rustls/tokio dep graph iroh-relay's `server` feature pulls.
+# Enable via `--features iroh-relay` in an embedder that actually
+# runs a relay; the src/lib.rs::native path wires Server::spawn +
+# select-race shutdown against that feature.
+iroh-relay = { version = "1", optional = true, features = ["server"] }
 
 # Tokio drives the native side (relay run-loop, timer wheel). Feature
 # union matches iroh-relay's own posture: `rt-multi-thread` for the
