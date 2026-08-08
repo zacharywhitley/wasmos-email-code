@@ -1538,20 +1538,24 @@ fn build_service_graph(
     // ProcedureProvider. No projection provider — the scheduler
     // ships its catalog through CALLs today; SELECT-side projections
     // are a separate slice.
+    // Keep a store handle for ADR-0014 §S2 workflow-provider
+    // registration below (scheduler firings materialise as
+    // `sched:...` workflow rows through the substrate).
+    let scheduler_store = scheduler.store().clone();
     sql.register_procedure_provider(install_scheduler(scheduler));
 
-    // ADR-0014 §S1.d — register the workflow substrate as a
+    // ADR-0014 §S1.d + §S2 — register the workflow substrate as a
     // ProcedureProvider (`wasmos.workflow.status/describe/cancel/
     // list/firings-history`) + ProjectionProvider
     // (`wasmos.workflows.workflows`). The null provider is registered
     // ONCE at bootstrap so both surfaces return zero rows against a
     // bare install rather than "no providers registered" errors —
-    // this is the §S1 acceptance criterion. Subsystem providers
-    // (scheduler `sched:`, component-manager `cm:`, capability-
-    // authority `auth:`) register alongside in the follow-up slices
-    // (ADR-0014 §S2/S3/S4). The substrate itself does NOT depend on
-    // `wasmos-runtime` (mirrors the wasmos-audit / wasmos-metrics
-    // topology) so this arrow closes without a workspace cycle.
+    // this is the §S1 acceptance criterion. §S2 additionally
+    // registers the scheduler's SchedulerWorkflowProvider under the
+    // `sched:` prefix so `wasmos.workflow.status('sched:...')`
+    // hydrates from the scheduler's firing history. The component-
+    // manager (`cm:`) and capability-authority (`auth:`) providers
+    // register alongside in the follow-up slices (§S3/S4).
     let workflow_substrate =
         Arc::new(wasmos_workflow::WorkflowSubstrate::new());
     workflow_substrate
@@ -1559,6 +1563,18 @@ fn build_service_graph(
             wasmos_workflow::NullWorkflowProvider::new(),
         ))
         .expect("null workflow provider registers");
+    // ADR-0014 §S2 wire-through — the scheduler's firings become
+    // `sched:*` workflows the substrate can query. Uses the store
+    // handle captured just before install_scheduler consumed the
+    // Arc<SchedulerEngine>; both handles share the same
+    // Arc<dyn SchedulerStore>, so a firing recorded through the
+    // scheduler's dispatcher is immediately visible through
+    // wasmos.workflow.status.
+    workflow_substrate
+        .install_workflow(
+            wasmos_scheduler::SchedulerWorkflowProvider::shared(scheduler_store),
+        )
+        .expect("scheduler workflow provider registers");
     sql.register_procedure_provider(
         workflow_substrate.clone() as Arc<dyn ProcedureProvider>,
     );

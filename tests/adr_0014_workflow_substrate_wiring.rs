@@ -84,6 +84,224 @@ async fn wasmos_workflow_status_on_null_prefix_surfaces_not_found() {
     );
 }
 
+// ---- ADR-0014 §S2 — scheduler-side wire-through ----
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scheduler_firing_surfaces_through_wasmos_workflow_status() {
+    // Full ADR-0014 §S2 loop:
+    //   1. Persist a job directly through the scheduler store.
+    //   2. `trigger_now(job_id)` returns a `sched:<uuid>` workflow-id
+    //      and dispatches synchronously (or via the driver task).
+    //   3. Poll `list_firings` until the firing lands.
+    //   4. `CALL wasmos.workflow.status('sched:<uuid>')` MUST return
+    //      one row describing the completed firing.
+    //   5. `CALL wasmos.workflow.describe('sched:<uuid>')` MUST return
+    //      two step rows (started + terminal).
+    //   6. `SELECT * FROM "wasmos.workflows.workflows"` MUST now
+    //      surface the firing as one row.
+    use std::time::{Duration, Instant};
+    use uuid::Uuid;
+    use wasmos_scheduler::{Job, Trigger};
+
+    let system = init().await.expect("init");
+    // Cron trigger suppresses the timer-driven fire path — the
+    // firing we observe MUST be the one from `trigger_now`. Target
+    // resolves to no registered procedure so the dispatcher records
+    // `err:not-found` — a Failed status in the substrate view.
+    let job_id = Uuid::now_v7();
+    let job = Job::new(
+        job_id,
+        "workflow-substrate-s2-smoke".into(),
+        "test.echo".into(),
+        "[]".into(),
+        Trigger::Cron("* * * * *".into()),
+        0,
+    );
+    system
+        .scheduler()
+        .store()
+        .put_job(job)
+        .expect("put_job succeeds");
+
+    let workflow_id = system
+        .scheduler()
+        .trigger_now(job_id)
+        .expect("trigger_now must return Ok");
+    assert!(
+        workflow_id.starts_with("sched:"),
+        "workflow id shape: {workflow_id}"
+    );
+
+    // Poll for the firing to land — driver task runs off-thread.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let firings = system
+            .scheduler()
+            .store()
+            .list_firings(job_id)
+            .expect("list_firings");
+        if firings.iter().any(|f| f.workflow_id == workflow_id) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "firing did not appear within 5s"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // §S2 substrate path — status returns one row with real fields.
+    let call = format!("CALL wasmos.workflow.status('{workflow_id}')");
+    let status_out = system
+        .sql()
+        .execute(&call)
+        .expect("CALL wasmos.workflow.status must dispatch");
+    assert_eq!(
+        status_out.rows.len(),
+        1,
+        "status must return exactly one row for a known firing"
+    );
+    let Value::Json(row_json) = &status_out.rows[0][0] else {
+        panic!("status row must be a Value::Json cell; got {:?}", status_out.rows[0][0]);
+    };
+    // Every recorded firing is terminal-by-construction; target
+    // procedure doesn't exist → summary is `err:not-found` →
+    // status classifies as `failed`. The origin is the job-id we
+    // just created; the id is what trigger_now returned.
+    assert!(
+        row_json.contains(&format!("\"id\":\"{workflow_id}\"")),
+        "status row must include the wire-form workflow-id; got: {row_json}"
+    );
+    assert!(
+        row_json.contains("\"provider\":\"sched\""),
+        "status row must name the sched provider; got: {row_json}"
+    );
+    assert!(
+        row_json.contains("\"status\":\"failed\""),
+        "target 'test.echo' is unregistered — dispatcher records err:not-found → status=failed; got: {row_json}"
+    );
+
+    // Describe returns two step rows (started + terminal).
+    let call = format!("CALL wasmos.workflow.describe('{workflow_id}')");
+    let describe_out = system
+        .sql()
+        .execute(&call)
+        .expect("CALL wasmos.workflow.describe");
+    assert_eq!(
+        describe_out.rows.len(),
+        2,
+        "describe must return two step rows (started + terminal)"
+    );
+
+    // Direct check on the scheduler's store — confirms the firing
+    // record is where we expect before we ask the projection to
+    // walk for it.
+    let store_firings = system
+        .scheduler()
+        .store()
+        .list_firings(job_id)
+        .expect("list_firings");
+    assert!(
+        store_firings.iter().any(|f| f.workflow_id == workflow_id),
+        "store must hold the firing before projection scans; got {store_firings:?}"
+    );
+
+    // Projections are materialised at boot + on `CALL
+    // wasmos.system.refresh()`. Boot ran before the firing, so we
+    // need to trigger a refresh for the new firing to become visible
+    // through the SELECT surface. This is the ADR-0014
+    // §Progress-observation posture: SQL callers loop on
+    // `wasmos.workflow.status(id)` (which dispatches live through
+    // the substrate) between refreshes, and use the projection
+    // for aggregate queries that tolerate a boot-refresh cadence.
+    system
+        .sql()
+        .execute("CALL wasmos.system.refresh()")
+        .expect("refresh must re-materialise projections");
+
+    // Projection surfaces the firing. Uses COUNT(*) first to confirm
+    // the relation resolves + rows are visible, then a projection
+    // over the id column to assert our specific workflow-id lands.
+    let count_out = system
+        .sql()
+        .execute("SELECT COUNT(*) FROM \"wasmos.workflows.workflows\"")
+        .expect("COUNT(*) on workflows projection");
+    let count = match &count_out.rows[0][0] {
+        Value::S64(v) => *v,
+        other => panic!("COUNT(*) must be S64; got {other:?}"),
+    };
+    assert!(
+        count >= 1,
+        "projection must surface at least one row after firing; got count={count}"
+    );
+
+    let projection_out = system
+        .sql()
+        .execute("SELECT id, provider, status FROM \"wasmos.workflows.workflows\"")
+        .expect("SELECT projection must resolve");
+    assert!(
+        projection_out.rows.iter().any(|r| matches!(
+            &r[0],
+            Value::String(s) if s == &workflow_id
+        )),
+        "projection must surface the freshly-fired workflow; count={count} rows={:?}",
+        projection_out.rows
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wasmos_workflow_cancel_on_recorded_firing_surfaces_already_terminal() {
+    // Firings are terminal by construction — cancel MUST report
+    // AlreadyTerminal so operators see the honest state. Same setup
+    // as above; assert on the cancel CALL rather than status.
+    use std::time::{Duration, Instant};
+    use uuid::Uuid;
+    use wasmos_scheduler::{Job, Trigger};
+
+    let system = init().await.expect("init");
+    let job_id = Uuid::now_v7();
+    let job = Job::new(
+        job_id,
+        "cancel-terminal-smoke".into(),
+        "test.echo".into(),
+        "[]".into(),
+        Trigger::Cron("* * * * *".into()),
+        0,
+    );
+    system
+        .scheduler()
+        .store()
+        .put_job(job)
+        .expect("put_job");
+    let workflow_id = system
+        .scheduler()
+        .trigger_now(job_id)
+        .expect("trigger_now");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let firings = system
+            .scheduler()
+            .store()
+            .list_firings(job_id)
+            .expect("list_firings");
+        if firings.iter().any(|f| f.workflow_id == workflow_id) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "firing did not appear");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let call = format!("CALL wasmos.workflow.cancel('{workflow_id}', 'operator')");
+    let err = system
+        .sql()
+        .execute(&call)
+        .expect_err("cancel on terminal firing must surface an error");
+    let msg = format!("{err:?}");
+    assert!(
+        msg.contains("terminal") || msg.contains("Terminal"),
+        "error must name the already-terminal condition; got: {msg}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn workflows_projection_schema_visible_in_catalog() {
     // ProjectionProvider registration is proven via the presence of

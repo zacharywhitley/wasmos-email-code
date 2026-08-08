@@ -15,6 +15,11 @@ crate-type = ["rlib"]
 # scheduler cycle-free with `wasmos-runtime`, which will eventually
 # import this crate for boot wiring.
 wasmos-sql-types = { path = "../wasmos-sql-types" }
+# ADR-0014 §S2 — scheduler exports `WorkflowProvider` under the
+# `sched:` prefix so `CALL wasmos.workflow.status('sched:...')`
+# hydrates from the scheduler's firing history. Substrate itself
+# has no wasmos-runtime dep so the arrow stays cycle-free.
+wasmos-workflow = { path = "../wasmos-workflow" }
 # UUIDv7 handles for `job-id` and firing `operation-id`s. Version
 # matches the pin already in the workspace root so a single `uuid`
 # crate flows through the tree. `serde` feature enables round-tripping
