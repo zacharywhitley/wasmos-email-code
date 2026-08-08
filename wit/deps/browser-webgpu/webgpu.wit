@@ -1,13 +1,17 @@
-package browser:webgpu@0.7.0;
+package browser:webgpu@0.8.0;
 
 /// The minimum WebGPU surface needed to render a WGSL-shaded triangle
 /// to a canvas (v0.1), buffers to stage GPU data (v0.2),
 /// bind groups + explicit pipeline layouts (v0.3),
 /// vertex/index buffers wired into pipelines (v0.4),
 /// textures beyond the swapchain + samplers (v0.5),
-/// depth/stencil + blend + cull/front-face pipeline state (v0.6), and
-/// **compute pipelines + render bundles** (v0.7). At v0.7, every
-/// major shape in VTK's `Rendering/WebGPU` has a WIT counterpart.
+/// depth/stencil + blend + cull/front-face pipeline state (v0.6),
+/// compute pipelines + render bundles (v0.7), and the **polish
+/// batch** (v0.8) — features/limits at device creation,
+/// adapter.info(), queue.on-submitted-work-done, present-mode on
+/// canvas configuration, and compressed texture formats. At v0.8,
+/// every major shape in VTK's `Rendering/WebGPU` (and every polish
+/// item flagged in `docs/vtk-webgpu-delta.md`) has a WIT counterpart.
 /// Intentionally *not* a translation of the full spec — grows only as
 /// implementations hit real requirements, matching the growth
 /// discipline of `browser:fetch` and `browser:crypto`.
@@ -226,6 +230,39 @@ interface types {
         depth24plus-stencil8,
         depth32float,
         depth32float-stencil8,
+        // v0.8: Compressed BC. Requires the `texture-compression-bc`
+        // feature at request-device time.
+        bc1-rgba-unorm, bc1-rgba-unorm-srgb,
+        bc2-rgba-unorm, bc2-rgba-unorm-srgb,
+        bc3-rgba-unorm, bc3-rgba-unorm-srgb,
+        bc4-r-unorm, bc4-r-snorm,
+        bc5-rg-unorm, bc5-rg-snorm,
+        bc6h-rgb-ufloat, bc6h-rgb-float,
+        bc7-rgba-unorm, bc7-rgba-unorm-srgb,
+        // v0.8: Compressed ETC2. Requires `texture-compression-etc2`.
+        etc2-rgb8unorm, etc2-rgb8unorm-srgb,
+        etc2-rgb8a1unorm, etc2-rgb8a1unorm-srgb,
+        etc2-rgba8unorm, etc2-rgba8unorm-srgb,
+        eac-r11unorm, eac-r11snorm,
+        eac-rg11unorm, eac-rg11snorm,
+        // v0.8: Compressed ASTC. Requires `texture-compression-astc`.
+        // WIT identifiers forbid hyphen-separated bare-digit words, so
+        // the spec's `astc-4x4-unorm` collapses to `astc4x4-unorm`;
+        // JS glue remaps to the spec name in `textureFormatToJs`.
+        astc4x4-unorm, astc4x4-unorm-srgb,
+        astc5x4-unorm, astc5x4-unorm-srgb,
+        astc5x5-unorm, astc5x5-unorm-srgb,
+        astc6x5-unorm, astc6x5-unorm-srgb,
+        astc6x6-unorm, astc6x6-unorm-srgb,
+        astc8x5-unorm, astc8x5-unorm-srgb,
+        astc8x6-unorm, astc8x6-unorm-srgb,
+        astc8x8-unorm, astc8x8-unorm-srgb,
+        astc10x5-unorm, astc10x5-unorm-srgb,
+        astc10x6-unorm, astc10x6-unorm-srgb,
+        astc10x8-unorm, astc10x8-unorm-srgb,
+        astc10x10-unorm, astc10x10-unorm-srgb,
+        astc12x10-unorm, astc12x10-unorm-srgb,
+        astc12x12-unorm, astc12x12-unorm-srgb,
     }
 
     // ---- Errors --------------------------------------------------------
@@ -233,6 +270,15 @@ interface types {
     /// One-per-arm mapping of the categories WebGPU raises on the JS
     /// side. Strings are host-formatted and NOT part of the stable ABI —
     /// tests must match on the arm, not the message.
+    /// v0.8: `GPUQueueWorkDoneStatus` — result of
+    /// `queue.on-submitted-work-done`. `unknown` matches Dawn's
+    /// bucket for host-implementation-defined failures.
+    enum work-done-status {
+        success,
+        error,
+        unknown,
+    }
+
     variant gpu-error {
         /// `GPUValidationError` — descriptor shape / state-machine
         /// violation caught before submission.
@@ -253,7 +299,7 @@ interface types {
 }
 
 interface gpu {
-    use types.{color, extent3d, origin3d, texture-aspect, texture-format, gpu-error};
+    use types.{color, extent3d, origin3d, texture-aspect, texture-format, gpu-error, work-done-status};
 
     // ---- Entrypoint ---------------------------------------------------
 
@@ -286,13 +332,56 @@ interface gpu {
     // ---- Adapter ------------------------------------------------------
 
     resource adapter {
-        /// `adapter.requestDevice({...})`. v0.1.0 requests no features
-        /// and no explicit limits — the returned device carries the
-        /// spec's "required-limits at device creation" defaults, which
-        /// is enough for the triangle path. Fails with
-        /// `gpu-error::validation` if the host cannot even honour the
-        /// defaults, `gpu-error::internal` on driver failure.
-        request-device: func() -> result<device, gpu-error>;
+        /// v0.8: `adapter.requestDevice(desc)` now takes an explicit
+        /// descriptor with optional features + limits. Pass a
+        /// zero-shaped `device-descriptor { required-features: [],
+        /// required-limits: none }` to reproduce v0.1-v0.7 behavior.
+        request-device: func(desc: device-descriptor) -> result<device, gpu-error>;
+
+        /// v0.8: `adapter.info` — vendor / architecture / device /
+        /// description strings the host advertises. All arms are
+        /// spec-defined; hosts that don't populate them return "".
+        info: func() -> adapter-info;
+    }
+
+    /// v0.8 additions.
+    record device-descriptor {
+        /// GPUFeatureName strings the pipeline needs. Missing features
+        /// → `gpu-error::validation` at request time.
+        required-features: list<string>,
+        /// `none` = spec-default limits; `some(limits)` requests the
+        /// host to honour every field that differs from the default.
+        required-limits: option<limits>,
+    }
+
+    /// Subset of GPUSupportedLimits — the ones VTK actually reads /
+    /// requests. Full spec has ~30 entries; adding more here is
+    /// additive whenever a consumer needs one.
+    /// Field names use the WIT-compatible spelling: spec's
+    /// `maxTextureDimension1D` becomes `max-texture-dimension-d1`
+    /// (bare-digit words aren't legal WIT identifiers). JS glue
+    /// remaps at the record boundary.
+    record limits {
+        max-texture-dimension-d1: u32,
+        max-texture-dimension-d2: u32,
+        max-texture-dimension-d3: u32,
+        max-texture-array-layers: u32,
+        max-bind-groups: u32,
+        max-uniform-buffer-binding-size: u64,
+        max-storage-buffer-binding-size: u64,
+        max-vertex-buffers: u32,
+        max-vertex-attributes: u32,
+        max-compute-workgroup-size-x: u32,
+        max-compute-workgroup-size-y: u32,
+        max-compute-workgroup-size-z: u32,
+        max-compute-workgroups-per-dimension: u32,
+    }
+
+    record adapter-info {
+        vendor: string,
+        architecture: string,
+        device: string,
+        description: string,
     }
 
     // ---- Device -------------------------------------------------------
@@ -331,6 +420,13 @@ interface gpu {
         /// Submit a batch of command buffers to `device.queue`. Buffers
         /// are consumed (WebGPU spec: a command buffer is single-use).
         submit: func(buffers: list<command-buffer>);
+
+        /// v0.8: `device.queue.onSubmittedWorkDone()`. Declared sync
+        /// here (matches the fetch/request-adapter pattern); the JS
+        /// glue wraps in `WebAssembly.Suspending` on JSPI hosts and
+        /// blocks until the queue drains. Returns which arm the
+        /// underlying Dawn `WGPUQueueWorkDoneStatus` fell into.
+        on-submitted-work-done: func() -> work-done-status;
 
         // -- v0.2 additions: buffers -----------------------------------
 
@@ -524,6 +620,21 @@ interface gpu {
         /// result.
         format: texture-format,
         alpha-mode: canvas-alpha-mode,
+        /// v0.8 addition. `none` = the WebGPU spec default (browser
+        /// picks); `some(mode)` requests a specific present pacing.
+        /// Hosts that don't support the requested mode may downgrade
+        /// silently or raise validation — behavior is host-defined.
+        present-mode: option<present-mode>,
+    }
+
+    /// v0.8: `GPUCanvasPresentMode`. Currently just the two spec-
+    /// defined arms; more land additively if the spec adds them.
+    enum present-mode {
+        auto-vsync,
+        auto-no-vsync,
+        fifo,
+        immediate,
+        mailbox,
     }
 
     resource canvas-context {
