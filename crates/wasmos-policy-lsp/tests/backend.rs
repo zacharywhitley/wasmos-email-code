@@ -6,9 +6,9 @@
 use std::path::PathBuf;
 
 use tower_lsp::lsp_types::{
-    CodeActionKind, CodeActionOrCommand, CompletionItemKind, DiagnosticSeverity,
-    GotoDefinitionResponse, HoverContents, MarkupContent, Position, PrepareRenameResponse, Range,
-    Url,
+    CodeActionKind, CodeActionOrCommand, CompletionItemKind, DiagnosticSeverity, FormattingOptions,
+    FormattingProperty, GotoDefinitionResponse, HoverContents, MarkupContent, Position,
+    PrepareRenameResponse, Range, Url,
 };
 use wasmos_policy_lsp::test_harness::TestHarness;
 
@@ -809,6 +809,588 @@ async fn semantic_tokens_none_for_unknown_document() {
     let uri = Url::parse("file:///tmp/sem-none.policy").unwrap();
     let tokens = harness.semantic_tokens(uri).await;
     assert!(tokens.is_none());
+}
+
+// ---------------------------------------------------------------------
+// D-017 Phase-5 LSP QoL — workspace-wide rename
+// ---------------------------------------------------------------------
+
+/// Set up a temp workspace with two peer .policy files, register both
+/// as open documents in the harness, and add the workspace root to
+/// the backend's WorkspaceIndex.
+fn setup_workspace(harness: &TestHarness, peers: &[(&str, &str)]) -> (PathBuf, Vec<Url>) {
+    let base = std::env::temp_dir().join(format!(
+        "wasmos-lsp-workspace-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&base).unwrap();
+    let mut uris = Vec::new();
+    for (name, src) in peers {
+        let path = base.join(name);
+        if let Some(p) = path.parent() {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        std::fs::write(&path, src).unwrap();
+        uris.push(Url::from_file_path(&path).unwrap());
+    }
+    harness.backend().workspace().add_root(base.clone());
+    (base, uris)
+}
+
+#[tokio::test]
+async fn workspace_rename_rewrites_alias_in_peer_files() {
+    let harness = TestHarness::new();
+    let (_dir, uris) = setup_workspace(
+        &harness,
+        &[
+            (
+                "main.policy",
+                "policy \"main\" {\n  import \"shared/roles\" as auth\n  allow document.read(id) if auth.is_editor\n}",
+            ),
+            (
+                "peer.policy",
+                "policy \"peer\" {\n  import \"shared/roles\" as auth\n  allow document.write(id) if auth.is_admin\n}",
+            ),
+        ],
+    );
+    // Open both peers so the workspace index sees fresh source.
+    harness
+        .open(
+            uris[0].clone(),
+            std::fs::read_to_string(uris[0].to_file_path().unwrap()).unwrap(),
+        )
+        .await;
+    harness
+        .open(
+            uris[1].clone(),
+            std::fs::read_to_string(uris[1].to_file_path().unwrap()).unwrap(),
+        )
+        .await;
+    // Rename `auth` → `authz` from the first buffer, cursor on the
+    // first `auth.is_editor` occurrence.
+    let src0 = std::fs::read_to_string(uris[0].to_file_path().unwrap()).unwrap();
+    let line2 = src0.lines().nth(2).unwrap();
+    let col = line2.find("auth.is_editor").unwrap() as u32 + 1;
+    let edit = harness
+        .rename(
+            uris[0].clone(),
+            Position {
+                line: 2,
+                character: col,
+            },
+            "authz",
+        )
+        .await
+        .expect("workspace rename");
+    let changes = edit.changes.expect("changes present");
+    assert!(changes.contains_key(&uris[0]));
+    assert!(
+        changes.contains_key(&uris[1]),
+        "peer file was not rewritten: {changes:?}"
+    );
+}
+
+#[tokio::test]
+async fn workspace_rename_skips_peer_binding_different_library() {
+    let harness = TestHarness::new();
+    let (_dir, uris) = setup_workspace(
+        &harness,
+        &[
+            (
+                "main.policy",
+                "policy \"main\" {\n  import \"shared/roles\" as auth\n  allow document.read(id) if auth.is_editor\n}",
+            ),
+            (
+                "other.policy",
+                "policy \"other\" {\n  import \"different/lib\" as auth\n  allow document.write(id) if auth.custom\n}",
+            ),
+        ],
+    );
+    harness
+        .open(
+            uris[0].clone(),
+            std::fs::read_to_string(uris[0].to_file_path().unwrap()).unwrap(),
+        )
+        .await;
+    harness
+        .open(
+            uris[1].clone(),
+            std::fs::read_to_string(uris[1].to_file_path().unwrap()).unwrap(),
+        )
+        .await;
+    let src0 = std::fs::read_to_string(uris[0].to_file_path().unwrap()).unwrap();
+    let line2 = src0.lines().nth(2).unwrap();
+    let col = line2.find("auth.is_editor").unwrap() as u32 + 1;
+    let edit = harness
+        .rename(
+            uris[0].clone(),
+            Position {
+                line: 2,
+                character: col,
+            },
+            "authz",
+        )
+        .await
+        .expect("rename");
+    let changes = edit.changes.unwrap();
+    assert!(changes.contains_key(&uris[0]));
+    assert!(
+        !changes.contains_key(&uris[1]),
+        "should not rewrite peer with different binding"
+    );
+}
+
+#[tokio::test]
+async fn workspace_rename_skips_unparseable_peer() {
+    let harness = TestHarness::new();
+    let (_dir, uris) = setup_workspace(
+        &harness,
+        &[
+            (
+                "main.policy",
+                "policy \"main\" {\n  import \"shared/roles\" as auth\n  allow document.read(id) if auth.is_editor\n}",
+            ),
+            ("broken.policy", "policy \"broken\" { garbage nonsense"),
+        ],
+    );
+    harness
+        .open(
+            uris[0].clone(),
+            std::fs::read_to_string(uris[0].to_file_path().unwrap()).unwrap(),
+        )
+        .await;
+    // Don't open broken.policy — the workspace index will read it from
+    // disk when we ask for a snapshot.
+    let src0 = std::fs::read_to_string(uris[0].to_file_path().unwrap()).unwrap();
+    let line2 = src0.lines().nth(2).unwrap();
+    let col = line2.find("auth.is_editor").unwrap() as u32 + 1;
+    let edit = harness
+        .rename(
+            uris[0].clone(),
+            Position {
+                line: 2,
+                character: col,
+            },
+            "authz",
+        )
+        .await
+        .expect("rename");
+    let changes = edit.changes.unwrap();
+    assert!(changes.contains_key(&uris[0]));
+    assert!(!changes.contains_key(&uris[1]));
+    // A log message should mention that the broken peer was skipped.
+    let logs = harness.client().all_logs().await;
+    assert!(
+        logs.iter()
+            .any(|(_, msg)| msg.contains("broken.policy") && msg.contains("does not parse")),
+        "expected skip log for broken peer: {logs:?}"
+    );
+}
+
+#[tokio::test]
+async fn workspace_rename_when_no_peers_still_edits_origin() {
+    let harness = TestHarness::new();
+    let (_dir, uris) = setup_workspace(
+        &harness,
+        &[(
+            "only.policy",
+            "policy \"only\" {\n  import \"std/roles\" as roles\n  allow document.read(id) if roles.is_editor\n}",
+        )],
+    );
+    harness
+        .open(
+            uris[0].clone(),
+            std::fs::read_to_string(uris[0].to_file_path().unwrap()).unwrap(),
+        )
+        .await;
+    let src0 = std::fs::read_to_string(uris[0].to_file_path().unwrap()).unwrap();
+    let line2 = src0.lines().nth(2).unwrap();
+    let col = line2.find("roles.is_editor").unwrap() as u32 + 1;
+    let edit = harness
+        .rename(
+            uris[0].clone(),
+            Position {
+                line: 2,
+                character: col,
+            },
+            "authz",
+        )
+        .await
+        .expect("rename");
+    let changes = edit.changes.unwrap();
+    assert_eq!(changes.len(), 1);
+    assert!(changes.contains_key(&uris[0]));
+}
+
+#[tokio::test]
+async fn workspace_rename_peer_using_alias_without_import_is_noted() {
+    let harness = TestHarness::new();
+    let (_dir, uris) = setup_workspace(
+        &harness,
+        &[
+            (
+                "main.policy",
+                "policy \"main\" {\n  import \"shared/roles\" as auth\n  allow document.read(id) if auth.is_editor\n}",
+            ),
+            (
+                "peer.policy",
+                // Uses `auth.*` without importing — a compile error at
+                // the peer itself; the LSP shouldn't rewrite it.
+                "policy \"peer\" {\n  allow document.write(id) if auth.is_admin\n}",
+            ),
+        ],
+    );
+    harness
+        .open(
+            uris[0].clone(),
+            std::fs::read_to_string(uris[0].to_file_path().unwrap()).unwrap(),
+        )
+        .await;
+    let src0 = std::fs::read_to_string(uris[0].to_file_path().unwrap()).unwrap();
+    let line2 = src0.lines().nth(2).unwrap();
+    let col = line2.find("auth.is_editor").unwrap() as u32 + 1;
+    let edit = harness
+        .rename(
+            uris[0].clone(),
+            Position {
+                line: 2,
+                character: col,
+            },
+            "authz",
+        )
+        .await
+        .expect("rename");
+    let changes = edit.changes.unwrap();
+    assert!(changes.contains_key(&uris[0]));
+    assert!(
+        !changes.contains_key(&uris[1]),
+        "peer without import shouldn't be rewritten"
+    );
+    let logs = harness.client().all_logs().await;
+    assert!(
+        logs.iter()
+            .any(|(_, msg)| msg.contains("used without an import")),
+        "expected skip log for peer using alias without import: {logs:?}"
+    );
+}
+
+// ---------------------------------------------------------------------
+// D-017 Phase-5 LSP QoL — range formatting
+// ---------------------------------------------------------------------
+
+#[tokio::test]
+async fn range_formatting_formats_only_the_covered_rule() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/rf.policy").unwrap();
+    let src = "policy \"r\" {\n  allow   document.read(id)\n     deny document.write(id) if resource.locked == \"true\"\n}\n";
+    harness.open(uri.clone(), src).await;
+    // Range around the first `allow` rule (line 1).
+    let range = Range {
+        start: Position {
+            line: 1,
+            character: 0,
+        },
+        end: Position {
+            line: 1,
+            character: 30,
+        },
+    };
+    let edits = harness
+        .range_formatting(uri, range)
+        .await
+        .unwrap_or_default();
+    assert_eq!(edits.len(), 1);
+    assert!(edits[0].new_text.contains("allow document.read(id)"));
+}
+
+#[tokio::test]
+async fn range_formatting_formats_multiple_rules_when_range_spans() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/rf-multi.policy").unwrap();
+    let src = "policy \"r\" {\n  allow   document.read(id)\n  deny document.write(id) if resource.locked ==\"true\"\n}\n";
+    harness.open(uri.clone(), src).await;
+    // Range covering both rules.
+    let range = Range {
+        start: Position {
+            line: 1,
+            character: 0,
+        },
+        end: Position {
+            line: 3,
+            character: 0,
+        },
+    };
+    let edits = harness
+        .range_formatting(uri, range)
+        .await
+        .unwrap_or_default();
+    // At least the two rule edits should surface.
+    assert!(edits.len() >= 2, "got: {edits:?}");
+    assert!(edits
+        .iter()
+        .any(|e| e.new_text.contains("allow document.read(id)")));
+    assert!(edits.iter().any(|e| e
+        .new_text
+        .contains("deny document.write(id) if resource.locked == \"true\"")));
+}
+
+#[tokio::test]
+async fn range_formatting_empty_range_formats_containing_rule() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/rf-cursor.policy").unwrap();
+    let src = "policy \"r\" {\n  allow   document.read(id)\n}\n";
+    harness.open(uri.clone(), src).await;
+    // Cursor inside the messy `allow` line — empty range.
+    let range = Range {
+        start: Position {
+            line: 1,
+            character: 12,
+        },
+        end: Position {
+            line: 1,
+            character: 12,
+        },
+    };
+    let edits = harness
+        .range_formatting(uri, range)
+        .await
+        .unwrap_or_default();
+    assert_eq!(edits.len(), 1);
+    assert!(edits[0].new_text.contains("allow document.read(id)"));
+}
+
+#[tokio::test]
+async fn range_formatting_returns_empty_when_source_unparseable() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/rf-bad.policy").unwrap();
+    let src = "policy garbage {{{";
+    harness.open(uri.clone(), src).await;
+    let range = Range {
+        start: Position {
+            line: 0,
+            character: 0,
+        },
+        end: Position {
+            line: 0,
+            character: 5,
+        },
+    };
+    let edits = harness
+        .range_formatting(uri, range)
+        .await
+        .unwrap_or_default();
+    assert!(
+        edits.is_empty(),
+        "unparseable should return no edits, got {edits:?}"
+    );
+}
+
+#[tokio::test]
+async fn range_formatting_leaves_out_of_range_content_verbatim() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/rf-preserve.policy").unwrap();
+    let src = "policy \"r\" {\n  allow   document.read(id)\n     deny document.write(id) if resource.locked ==\"true\"\n}\n";
+    harness.open(uri.clone(), src).await;
+    // Only the first rule.
+    let range = Range {
+        start: Position {
+            line: 1,
+            character: 0,
+        },
+        end: Position {
+            line: 1,
+            character: 30,
+        },
+    };
+    let edits = harness
+        .range_formatting(uri, range)
+        .await
+        .unwrap_or_default();
+    // Only the covered rule should be edited — the second rule's
+    // range must not appear in the edits list.
+    assert_eq!(edits.len(), 1);
+    let e = &edits[0];
+    // The edit range should not span past the first rule's line.
+    assert_eq!(e.range.start.line, 1);
+    assert_eq!(e.range.end.line, 1);
+}
+
+#[tokio::test]
+async fn range_formatting_none_for_unknown_document() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/rf-unknown.policy").unwrap();
+    let range = Range {
+        start: Position {
+            line: 0,
+            character: 0,
+        },
+        end: Position {
+            line: 0,
+            character: 5,
+        },
+    };
+    let edits = harness.range_formatting(uri, range).await;
+    assert!(edits.is_none());
+}
+
+// ---------------------------------------------------------------------
+// D-017 Phase-5 LSP QoL — formatter configuration knobs
+// ---------------------------------------------------------------------
+
+fn opts_with(entries: Vec<(&str, FormattingProperty)>) -> FormattingOptions {
+    let mut fo = FormattingOptions {
+        tab_size: 2,
+        insert_spaces: true,
+        ..FormattingOptions::default()
+    };
+    for (k, v) in entries {
+        fo.properties.insert(k.to_string(), v);
+    }
+    fo
+}
+
+#[tokio::test]
+async fn formatting_honours_client_indent_choice() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/fmt-indent.policy").unwrap();
+    let src = "policy \"x\" {allow document.read(id)}";
+    harness.open(uri.clone(), src).await;
+    let opts = FormattingOptions {
+        tab_size: 4,
+        insert_spaces: true,
+        ..FormattingOptions::default()
+    };
+    let edits = harness.formatting_with(uri, opts).await.unwrap_or_default();
+    assert_eq!(edits.len(), 1);
+    assert!(
+        edits[0].new_text.contains("    allow document.read(id)"),
+        "expected 4-space indent, got: {}",
+        edits[0].new_text
+    );
+}
+
+#[tokio::test]
+async fn formatting_honours_tabs_indent() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/fmt-tabs.policy").unwrap();
+    let src = "policy \"x\" {allow document.read(id)}";
+    harness.open(uri.clone(), src).await;
+    let opts = FormattingOptions {
+        tab_size: 4,
+        insert_spaces: false,
+        ..FormattingOptions::default()
+    };
+    let edits = harness.formatting_with(uri, opts).await.unwrap_or_default();
+    assert_eq!(edits.len(), 1);
+    assert!(
+        edits[0].new_text.contains("\tallow"),
+        "expected tab indent: {}",
+        edits[0].new_text
+    );
+}
+
+#[tokio::test]
+async fn formatting_honours_blank_lines_between_rules() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/fmt-blanks.policy").unwrap();
+    let src = "policy \"x\" { allow document.read(id) allow document.write(id) }";
+    harness.open(uri.clone(), src).await;
+    let opts = opts_with(vec![(
+        "wasmos-policy.formatter.blankLinesBetweenRules",
+        FormattingProperty::Number(2),
+    )]);
+    let edits = harness.formatting_with(uri, opts).await.unwrap_or_default();
+    assert_eq!(edits.len(), 1);
+    assert!(
+        edits[0]
+            .new_text
+            .contains("read(id)\n\n\n  allow document.write(id)"),
+        "expected two blank lines, got: {}",
+        edits[0].new_text
+    );
+}
+
+#[tokio::test]
+async fn formatting_honours_operator_spacing_compact() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/fmt-compact.policy").unwrap();
+    let src = "policy \"x\" { allow document.read(id) if principal.role == \"e\" }";
+    harness.open(uri.clone(), src).await;
+    let opts = opts_with(vec![(
+        "wasmos-policy.formatter.operatorSpacing",
+        FormattingProperty::String("compact".to_string()),
+    )]);
+    let edits = harness.formatting_with(uri, opts).await.unwrap_or_default();
+    assert_eq!(edits.len(), 1);
+    assert!(edits[0].new_text.contains("principal.role==\"e\""));
+}
+
+#[tokio::test]
+async fn formatting_honours_import_alignment_aligned() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/fmt-align.policy").unwrap();
+    let src =
+        "policy \"x\" { import \"a\" as a import \"long/path\" as long allow document.read(id) }";
+    harness.open(uri.clone(), src).await;
+    let opts = opts_with(vec![(
+        "wasmos-policy.formatter.importAlignment",
+        FormattingProperty::String("aligned".to_string()),
+    )]);
+    let edits = harness.formatting_with(uri, opts).await.unwrap_or_default();
+    assert_eq!(edits.len(), 1);
+    let out = &edits[0].new_text;
+    // Both aliases surface (aligned mode never drops default alias).
+    assert!(out.contains(" as a"), "got: {out}");
+    assert!(out.contains(" as long"), "got: {out}");
+}
+
+#[tokio::test]
+async fn formatting_honours_trailing_newline_disable() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/fmt-tn.policy").unwrap();
+    let src = "policy \"x\" { allow document.read(id) }";
+    harness.open(uri.clone(), src).await;
+    let opts = opts_with(vec![(
+        "wasmos-policy.formatter.trailingNewline",
+        FormattingProperty::Bool(false),
+    )]);
+    let edits = harness.formatting_with(uri, opts).await.unwrap_or_default();
+    assert_eq!(edits.len(), 1);
+    assert!(
+        !edits[0].new_text.ends_with('\n'),
+        "got: {:?}",
+        edits[0].new_text
+    );
+}
+
+#[tokio::test]
+async fn formatting_idempotent_under_custom_options() {
+    let harness = TestHarness::new();
+    let uri = Url::parse("file:///tmp/fmt-idem-opts.policy").unwrap();
+    let src = "policy \"i\" { import \"other/lib\" as lib allow document.read(id) if lib.pred }";
+    harness.open(uri.clone(), src).await;
+    let opts = opts_with(vec![
+        (
+            "wasmos-policy.formatter.blankLinesBetweenRules",
+            FormattingProperty::Number(2),
+        ),
+        (
+            "wasmos-policy.formatter.operatorSpacing",
+            FormattingProperty::String("compact".to_string()),
+        ),
+    ]);
+    let edits1 = harness
+        .formatting_with(uri.clone(), opts.clone())
+        .await
+        .unwrap_or_default();
+    let after = edits1[0].new_text.clone();
+    harness.change(uri.clone(), after, 2).await;
+    let edits2 = harness.formatting_with(uri, opts).await.unwrap_or_default();
+    assert!(edits2.is_empty(), "second pass produced edits: {edits2:?}");
 }
 
 #[tokio::test]

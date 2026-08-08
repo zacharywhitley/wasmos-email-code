@@ -44,5 +44,7 @@ pub mod analysis;
 pub mod backend;
 pub mod documents;
 pub mod test_harness;
+pub mod workspace;
 
 pub use backend::Backend;
+pub use workspace::WorkspaceIndex;

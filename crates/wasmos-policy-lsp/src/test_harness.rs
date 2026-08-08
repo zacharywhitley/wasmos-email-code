@@ -22,12 +22,12 @@ use tokio::sync::RwLock;
 use tower_lsp::lsp_types::{
     CodeActionContext, CodeActionOrCommand, CodeActionParams, CompletionItem, CompletionParams,
     CompletionResponse, Diagnostic, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
-    DidOpenTextDocumentParams, DocumentFormattingParams, FormattingOptions, GotoDefinitionParams,
-    GotoDefinitionResponse, Hover, HoverParams, MessageType, PartialResultParams, Position,
-    PrepareRenameResponse, Range, RenameParams, SemanticTokens, SemanticTokensParams,
-    SemanticTokensResult, TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
-    TextDocumentPositionParams, TextEdit, Url, VersionedTextDocumentIdentifier,
-    WorkDoneProgressParams, WorkspaceEdit,
+    DidOpenTextDocumentParams, DocumentFormattingParams, DocumentRangeFormattingParams,
+    FormattingOptions, GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverParams,
+    MessageType, PartialResultParams, Position, PrepareRenameResponse, Range, RenameParams,
+    SemanticTokens, SemanticTokensParams, SemanticTokensResult, TextDocumentContentChangeEvent,
+    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, TextEdit, Url,
+    VersionedTextDocumentIdentifier, WorkDoneProgressParams, WorkspaceEdit,
 };
 use tower_lsp::LanguageServer;
 
@@ -293,19 +293,66 @@ impl TestHarness {
 
     /// Simulate `textDocument/formatting`.
     pub async fn formatting(&self, uri: Url) -> Option<Vec<TextEdit>> {
-        let params = DocumentFormattingParams {
-            text_document: TextDocumentIdentifier { uri },
-            options: FormattingOptions {
+        self.formatting_with(
+            uri,
+            FormattingOptions {
                 tab_size: 2,
                 insert_spaces: true,
                 ..FormattingOptions::default()
             },
+        )
+        .await
+    }
+
+    /// `formatting` with a client-supplied `FormattingOptions` — used
+    /// by the D-017 Phase-5 tests to drive the ext-field knob mapping.
+    pub async fn formatting_with(
+        &self,
+        uri: Url,
+        options: FormattingOptions,
+    ) -> Option<Vec<TextEdit>> {
+        let params = DocumentFormattingParams {
+            text_document: TextDocumentIdentifier { uri },
+            options,
             work_done_progress_params: WorkDoneProgressParams::default(),
         };
         self.backend
             .formatting(params)
             .await
             .expect("formatting ok")
+    }
+
+    /// Simulate `textDocument/rangeFormatting`.
+    pub async fn range_formatting(&self, uri: Url, range: Range) -> Option<Vec<TextEdit>> {
+        self.range_formatting_with(
+            uri,
+            range,
+            FormattingOptions {
+                tab_size: 2,
+                insert_spaces: true,
+                ..FormattingOptions::default()
+            },
+        )
+        .await
+    }
+
+    /// `rangeFormatting` with an explicit `FormattingOptions`.
+    pub async fn range_formatting_with(
+        &self,
+        uri: Url,
+        range: Range,
+        options: FormattingOptions,
+    ) -> Option<Vec<TextEdit>> {
+        let params = DocumentRangeFormattingParams {
+            text_document: TextDocumentIdentifier { uri },
+            range,
+            options,
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        };
+        self.backend
+            .range_formatting(params)
+            .await
+            .expect("range_formatting ok")
     }
 
     /// Simulate `textDocument/semanticTokens/full`.

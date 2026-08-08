@@ -54,6 +54,17 @@ impl Documents {
         self.inner.len()
     }
 
+    /// Snapshot every (URI, text) pair currently open. Used by the
+    /// backend to merge in-flight edits into the workspace index for
+    /// cross-file rename (open documents win over disk state).
+    #[must_use]
+    pub fn iter_snapshot(&self) -> Vec<(Url, Arc<str>)> {
+        self.inner
+            .iter()
+            .map(|e| (e.key().clone(), Arc::clone(e.value())))
+            .collect()
+    }
+
     /// Whether the store is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {

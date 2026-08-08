@@ -1192,8 +1192,8 @@ pub fn prepare_rename(src: &str, position: Position) -> RenameTarget {
 /// alias-under-cursor to `new_name` in the current file. Returns `None`
 /// if the cursor isn't on a valid rename target (see [`RenameTarget`]).
 ///
-/// The rename touches only the current buffer — cross-file rename is
-/// deferred (needs workspace-symbol machinery Phase-4 doesn't ship).
+/// The rename touches only the current buffer — for cross-file rename
+/// see [`compute_workspace_rename_edits`].
 #[must_use]
 pub fn compute_rename_edits(
     src: &str,
@@ -1227,6 +1227,197 @@ pub fn compute_rename_edits(
         document_changes: None,
         change_annotations: None,
     })
+}
+
+/// The outcome of a workspace-file scan for the same alias.
+#[derive(Debug, Clone)]
+pub struct WorkspaceRenameNote {
+    /// URI of the peer file the LSP considered.
+    pub uri: Url,
+    /// Human-readable reason the peer was NOT rewritten. `None` when
+    /// the peer's edits are included in the workspace edit — a
+    /// successful rewrite carries no note.
+    pub reason: Option<String>,
+}
+
+/// Cross-file (workspace-wide) rename (D-017 Phase-5). Rewrites the
+/// alias-under-cursor in every peer `.policy` file that binds the SAME
+/// library path.
+///
+/// Behaviour vs. [`compute_rename_edits`]:
+///
+/// - The origin file (`origin_uri` / `origin_src`) is always
+///   rewritten — same edits [`compute_rename_edits`] would produce.
+/// - Every peer file whose parse contains an `import "<path>" as
+///   <alias>` where `<path>` matches the origin's alias binding gets
+///   its own edits included.
+/// - Peer files that use the alias without importing it — a
+///   compile-time error at the peer — are skipped and a note surfaces
+///   in the returned [`WorkspaceRenameNote`] list.
+/// - Peer files that don't parse are skipped and noted.
+/// - Peer files that bind the alias to a DIFFERENT library path are
+///   left alone (isolation) — the notes list mentions them so the LSP
+///   can log why the client isn't seeing an edit there.
+///
+/// The alias name is NOT rewritten inside imported LIBRARY paths — the
+/// `import "std/roles"` string literal stays intact; only alias
+/// identifiers change.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn compute_workspace_rename_edits(
+    origin_src: &str,
+    origin_uri: &Url,
+    position: Position,
+    new_name: &str,
+    peer_files: &[(Url, Arc<str>)],
+) -> (Option<WorkspaceEdit>, Vec<WorkspaceRenameNote>) {
+    let RenameTarget::Alias { name: old, .. } = prepare_rename(origin_src, position) else {
+        return (None, Vec::new());
+    };
+    if !is_valid_identifier(new_name) {
+        return (None, Vec::new());
+    }
+    if new_name == old {
+        return (
+            Some(WorkspaceEdit {
+                changes: Some(std::collections::HashMap::new()),
+                document_changes: None,
+                change_annotations: None,
+            }),
+            Vec::new(),
+        );
+    }
+    // Determine which library path the origin's alias binds. If the
+    // origin doesn't bind the alias via `import` (e.g. the alias is
+    // the auto-provided `roles` stdlib), we still rename in the origin
+    // buffer but only touch peers that bind the SAME implicit alias
+    // (matched by name in the peer).
+    let origin_binding_path = binding_path_for_alias(origin_src, &old);
+    let mut changes: std::collections::HashMap<Url, Vec<TextEdit>> =
+        std::collections::HashMap::new();
+    let mut notes: Vec<WorkspaceRenameNote> = Vec::new();
+    // Origin edits — same shape as the single-file rename.
+    let origin_edits = alias_occurrence_edits(origin_src, &old, new_name);
+    if !origin_edits.is_empty() {
+        changes.insert(origin_uri.clone(), origin_edits);
+    }
+    // Peer edits — skip the origin itself.
+    for (peer_uri, peer_text) in peer_files {
+        if peer_uri == origin_uri {
+            continue;
+        }
+        let peer_src = peer_text.as_ref();
+        let Ok(peer_policy) = wasmos_policy::parse(peer_src) else {
+            notes.push(WorkspaceRenameNote {
+                uri: peer_uri.clone(),
+                reason: Some(format!(
+                    "skipped {}: file does not parse",
+                    peer_uri.as_str()
+                )),
+            });
+            continue;
+        };
+        let peer_binding = peer_policy
+            .imports
+            .iter()
+            .find(|imp| imp.alias.as_ref() == old)
+            .map(|imp| imp.path.as_ref().to_string());
+        match (origin_binding_path.as_ref(), peer_binding.as_ref()) {
+            (Some(origin_path), Some(peer_path)) if origin_path == peer_path => {
+                let edits = alias_occurrence_edits(peer_src, &old, new_name);
+                if !edits.is_empty() {
+                    changes.insert(peer_uri.clone(), edits);
+                }
+            }
+            (Some(_), Some(_)) => {
+                notes.push(WorkspaceRenameNote {
+                    uri: peer_uri.clone(),
+                    reason: Some(format!(
+                        "skipped {}: alias `{}` binds a different library — leaving alone",
+                        peer_uri.as_str(),
+                        old
+                    )),
+                });
+            }
+            (None, None) => {
+                // Both use the alias without an import binding (implicit
+                // stdlib). Rewrite so the rename stays consistent
+                // across peers.
+                let edits = alias_occurrence_edits(peer_src, &old, new_name);
+                if !edits.is_empty() {
+                    changes.insert(peer_uri.clone(), edits);
+                }
+            }
+            (Some(_), None) => {
+                // The peer USES the alias without importing it — a
+                // compile-time error at the peer. Not our job to
+                // rewrite it; the peer's author needs to add the
+                // import first. Skip with a note.
+                let peer_uses_alias = peer_uses_alias(peer_src, &old);
+                if peer_uses_alias {
+                    notes.push(WorkspaceRenameNote {
+                        uri: peer_uri.clone(),
+                        reason: Some(format!(
+                            "skipped {}: alias `{}` used without an import — compile error at peer",
+                            peer_uri.as_str(),
+                            old
+                        )),
+                    });
+                }
+            }
+            (None, Some(_)) => {
+                // Origin doesn't import (implicit stdlib); peer imports
+                // a specific library under this alias. Don't rewrite
+                // the peer — its binding is unrelated to the origin's
+                // implicit one.
+                notes.push(WorkspaceRenameNote {
+                    uri: peer_uri.clone(),
+                    reason: Some(format!(
+                        "skipped {}: alias `{}` bound to an explicit import — leaving alone",
+                        peer_uri.as_str(),
+                        old
+                    )),
+                });
+            }
+        }
+    }
+    if changes.is_empty() {
+        return (None, notes);
+    }
+    (
+        Some(WorkspaceEdit {
+            changes: Some(changes),
+            document_changes: None,
+            change_annotations: None,
+        }),
+        notes,
+    )
+}
+
+/// Look up the import path an alias binds to in `src`, if any.
+fn binding_path_for_alias(src: &str, alias: &str) -> Option<String> {
+    let policy = wasmos_policy::parse(src).ok()?;
+    policy
+        .imports
+        .iter()
+        .find(|imp| imp.alias.as_ref() == alias)
+        .map(|imp| imp.path.as_ref().to_string())
+}
+
+fn peer_uses_alias(src: &str, alias: &str) -> bool {
+    let Ok(policy) = wasmos_policy::parse(src) else {
+        return false;
+    };
+    let mut used: HashSet<String> = HashSet::new();
+    for rule in &policy.rules {
+        if let Some(cond) = &rule.condition {
+            collect_predicate_aliases(cond, &mut used);
+        }
+        if let Some(cond) = &rule.while_condition {
+            collect_predicate_aliases(cond, &mut used);
+        }
+    }
+    used.contains(alias)
 }
 
 /// Reserved words the DSL treats as keywords — including the facet
