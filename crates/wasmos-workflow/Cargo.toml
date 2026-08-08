@@ -1,0 +1,51 @@
+[package]
+name = "wasmos-workflow"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = """
+ADR-0014 workflow substrate — a federating router + typed vocabulary
+for long-running operations across WasmOS subsystems. Every
+subsystem that mints workflow-ids (scheduler `sched:*`, component-
+manager `cm:*`, capability-authority `auth:*`) registers a
+`WorkflowProvider` impl at boot; the substrate publishes five
+`wasmos.workflow.*` CALLs (`status`, `describe`, `cancel`, `list`,
+`firings-history`) that parse the id's provider prefix and dispatch
+to the owner. Persistence stays per-provider — the substrate is a
+router, not a store. A `ProjectionProvider` publishes
+`wasmos.workflows` as a read-only view over the union of
+per-provider workflow rows.
+
+Deliberately does NOT depend on `wasmos-runtime` so the runtime →
+workflow boot arrow closes without a workspace cycle. Deliberately
+does NOT depend on `tokio` — the provider surface is sync
+(`fn cancel(&self, id, reason) -> Result<(), WorkflowError>`); async
+workers live inside the providers themselves.
+"""
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Types are `#[derive(Serialize)]`-able so the projection provider
+# can hand them to a JSON row without a hand-written formatter.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Structured error enum (`WorkflowError`) — same shape as the WIT
+# variant.
+thiserror = "2"
+
+# UUIDv7 for the null provider's synthetic workflow-ids in smoke
+# tests.
+uuid = { version = "1", features = ["v7"] }
+
+[dev-dependencies]
+# Reproducible key material in tests via a fixed-seed rng —
+# already a transitive dep, listed for the direct use.
+rand = "0.8"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"
