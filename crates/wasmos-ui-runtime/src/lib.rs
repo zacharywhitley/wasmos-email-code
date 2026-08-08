@@ -58,7 +58,8 @@ pub use runtime::{MountedSession, UiRuntime, UiRuntimeBuilder};
 pub use wasmos_ui_runtime_core::{
     AllowAll, BuildError, CapabilityChecker, CapabilityGrant as Grant, ComponentResolver,
     DenialReason, FilesystemResolver, HostState, ParameterSchemaChecker, ResolveError,
-    RuntimeError, SharedChecker, SharedResolver, ShutdownError,
+    RevocationChannel, RevocationReason, RevocationSignal, RevocationSubscriber, RuntimeError,
+    SessionId, SharedChecker, SharedResolver, ShutdownError,
 };
 
 // Re-export WIT types so consumers don't reach into the `bindings`

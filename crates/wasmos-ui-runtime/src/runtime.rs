@@ -24,8 +24,8 @@ use wasmos_ui_runtime_core::bindings::exports::wasmos::ui::reactive_view::{
 };
 use wasmos_ui_runtime_core::{
     AllowAll, CapabilityGrant, ComponentCache, ComponentImplementation, DenialReason,
-    EngineBuilder, FilesystemResolver, HostState, LinkerBuilder, RuntimeError, SharedChecker,
-    SharedResolver, ShutdownError,
+    EngineBuilder, FilesystemResolver, HostState, LinkerBuilder, RevocationChannel,
+    RevocationReason, RuntimeError, SessionId, SharedChecker, SharedResolver, ShutdownError,
 };
 
 /// Top-level runtime handle. Cloneable — internally an `Arc`.
@@ -43,6 +43,12 @@ struct UiRuntimeInner {
     resolver: SharedResolver,
     capability: SharedChecker,
     audit: SharedSink,
+    /// Runtime-wide revocation broadcast. Every mounted session
+    /// actor gets a `RevocationSubscriber` clone at spawn time and
+    /// races it in the same `select!` as its inbound commands.
+    /// See D-013 §Follows-from and
+    /// [`wasmos_ui_runtime_core::RevocationChannel`].
+    revocation: RevocationChannel,
     /// Live sessions keyed by view-id. Wrapped in `Arc` so the sweeper
     /// task can hold a clone that keeps the map alive across the
     /// runtime's own lifecycle.
@@ -170,6 +176,14 @@ impl UiRuntime {
         };
 
         // Spawn the session actor and wait for its mount ack.
+        //
+        // The actor gets its own subscriber to the runtime-wide
+        // revocation channel per D-013 §Follows-from — one broadcast,
+        // every actor filters by `SessionId`. Cloning here (rather
+        // than in the actor) keeps the channel reference count
+        // scoped: dropping the runtime drops the channel handle; the
+        // actor's subscriber outlives the drop only if the actor is
+        // still running.
         let (mount_tx, mount_rx) = oneshot::channel();
         let task = spawn_session(
             self.inner.engine.clone(),
@@ -178,6 +192,7 @@ impl UiRuntime {
             req,
             grant.clone(),
             self.inner.audit.clone(),
+            self.inner.revocation.subscribe(),
             mount_tx,
         );
 
@@ -306,6 +321,40 @@ impl UiRuntime {
     fn remove_session(&self, view_id: &str) {
         self.inner.sessions.remove(view_id);
     }
+
+    /// Clone of the runtime's revocation channel. Publishers (a
+    /// `CapabilityChecker` that saw a token expire, an operator
+    /// handler, an auth-side principal-invalidation callback) hold a
+    /// clone and call [`RevocationChannel::revoke`] to signal one
+    /// specific session actor to tear down.
+    ///
+    /// Every mounted session actor already subscribes to this
+    /// channel at spawn time — the caller doesn't need to wire the
+    /// subscriber side. See D-013 §Follows-from.
+    #[must_use]
+    pub fn revocation_channel(&self) -> RevocationChannel {
+        self.inner.revocation.clone()
+    }
+
+    /// Convenience wrapper over
+    /// [`RevocationChannel::revoke`]. Publishes a revocation without
+    /// making the caller clone the channel handle first. Returns
+    /// immediately; the target actor observes the signal on its own
+    /// tick.
+    ///
+    /// The actor whose `SessionId` matches tears down; every other
+    /// actor sees the same event and no-ops. See D-013 §Follows-from.
+    ///
+    /// Distinct from D-015's `revoke_session` on `RuntimeAuth`:
+    /// D-015 revokes the caller's identity (invalidates a principal
+    /// token); this revokes a specific mount-time grant on this
+    /// runtime. A production stack may want both — the auth-side
+    /// callback that fires on principal invalidation can call this
+    /// with `RevocationReason::PrincipalRevoked` to tear down every
+    /// grant the principal held.
+    pub fn revoke_grant(&self, session_id: SessionId, reason: RevocationReason) {
+        self.inner.revocation.revoke(session_id, reason);
+    }
 }
 
 /// Builder for [`UiRuntime`].
@@ -316,6 +365,13 @@ pub struct UiRuntimeBuilder {
     audit: Option<SharedSink>,
     retain_after_detach: Option<Duration>,
     components: Option<ComponentCache>,
+    /// Optional pre-built revocation channel. Callers hand one in
+    /// when they want the publisher-half to live outside the runtime
+    /// (e.g. a checker constructed independently that needs to hold
+    /// its own clone). Defaults to a fresh channel per runtime — the
+    /// publisher then fetches a handle via
+    /// [`UiRuntime::revocation_channel`].
+    revocation: Option<RevocationChannel>,
 }
 
 impl UiRuntimeBuilder {
@@ -347,6 +403,18 @@ impl UiRuntimeBuilder {
         self
     }
 
+    /// Inject a pre-built revocation channel — useful when the
+    /// publisher lives outside the runtime (e.g. a `CapabilityChecker`
+    /// constructed independently that needs to hold a publish
+    /// handle). Defaults to a fresh channel per runtime; consumers
+    /// then fetch a handle via [`UiRuntime::revocation_channel`].
+    /// See D-013 §Follows-from.
+    #[must_use]
+    pub fn with_revocation_channel(mut self, ch: RevocationChannel) -> Self {
+        self.revocation = Some(ch);
+        self
+    }
+
     pub fn build(self) -> Result<UiRuntime, wasmos_ui_runtime_core::BuildError> {
         let engine = EngineBuilder::new().build()?;
         let linker = LinkerBuilder::new(engine.clone()).build();
@@ -363,6 +431,10 @@ impl UiRuntimeBuilder {
         let retain_after_detach = self.retain_after_detach.unwrap_or(Duration::from_secs(30));
 
         let components = self.components.unwrap_or_default();
+        // Fresh channel by default. `RevocationChannel::default()`
+        // drops the initial subscriber; subscribers are minted per
+        // session at spawn time via `revocation.subscribe()`.
+        let revocation = self.revocation.unwrap_or_default();
         let sessions: Arc<DashMap<String, SessionRecord>> = Arc::new(DashMap::new());
 
         // Set up the sweeper. It holds a cloned `Arc` of the sessions
@@ -425,6 +497,7 @@ impl UiRuntimeBuilder {
                 resolver,
                 capability,
                 audit,
+                revocation,
                 sessions,
                 shutdown_notify,
                 sweeper: std::sync::Mutex::new(Some(sweeper)),

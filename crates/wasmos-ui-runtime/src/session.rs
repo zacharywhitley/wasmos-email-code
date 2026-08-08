@@ -22,10 +22,13 @@ use wasmtime::component::{Accessor, Linker, Source, StreamConsumer, StreamResult
 use wasmtime::{Engine, Store, StoreContextMut};
 
 use wasmos_ui_runtime_core::bindings::exports::wasmos::ui::reactive_view::{
-    CommandRejectedResult, CommandResult, MountRequest, PatchGapInfo, PatchSet, UiCommand,
-    Version, ViewError, ViewMetadata, ViewSnapshot,
+    CommandRejectedResult, CommandResult, MountRequest, PatchGapInfo, PatchSet, UiCommand, Version,
+    ViewError, ViewMetadata, ViewSnapshot,
 };
-use wasmos_ui_runtime_core::{CapabilityGrant, DenialReason, HostState, RuntimeError};
+use wasmos_ui_runtime_core::{
+    CapabilityGrant, DenialReason, HostState, RevocationSignal, RevocationSubscriber, RuntimeError,
+    SessionId,
+};
 
 use crate::audit::{AuditEvent, DetachReason, SharedSink};
 
@@ -86,9 +89,7 @@ pub(crate) enum CommandRequest {
     /// Immediate detach. Actor sends `guest.detach()`, drops the
     /// resource, exits. Sender is optional so a `Drop`-triggered detach
     /// (no waiter) is idiomatic.
-    Detach {
-        reply: Option<oneshot::Sender<()>>,
-    },
+    Detach { reply: Option<oneshot::Sender<()>> },
 }
 
 /// Outcome of a `Cancel` request.
@@ -110,6 +111,7 @@ pub(crate) enum CancelOutcome {
 ///
 /// The caller is expected to keep the returned `JoinHandle` for
 /// shutdown / observability; dropping it does not abort the task.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_session(
     engine: Arc<Engine>,
     linker: Arc<Linker<HostState>>,
@@ -117,11 +119,19 @@ pub(crate) fn spawn_session(
     request: MountRequest,
     grant: CapabilityGrant,
     audit: SharedSink,
+    revocation_sub: RevocationSubscriber,
     mount_reply: oneshot::Sender<Result<MountAck, RuntimeError>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let outcome = run_session_actor(
-            engine, linker, component, request, grant, audit, mount_reply,
+            engine,
+            linker,
+            component,
+            request,
+            grant,
+            audit,
+            revocation_sub,
+            mount_reply,
         )
         .await;
         if let Err(err) = outcome {
@@ -130,6 +140,7 @@ pub(crate) fn spawn_session(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_session_actor(
     engine: Arc<Engine>,
     linker: Arc<Linker<HostState>>,
@@ -137,6 +148,7 @@ async fn run_session_actor(
     request: MountRequest,
     grant: CapabilityGrant,
     audit: SharedSink,
+    mut revocation_sub: RevocationSubscriber,
     mount_reply: oneshot::Sender<Result<MountAck, RuntimeError>>,
 ) -> Result<(), RuntimeError> {
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<CommandRequest>(64);
@@ -308,16 +320,106 @@ async fn run_session_actor(
             // even if the guest itself keeps executing. See the WIT
             // doc-comment on `cancel-command` for the rationale (same
             // semantics as `fetch()` + AbortController).
+            //
+            // A `RevocationSubscriber` arm joined the select! per
+            // D-013 §Follows-from. Every actor gets a clone of the
+            // runtime-wide watch channel at spawn time; only the arm
+            // whose stored `session_id` matches `self_session_id`
+            // reacts. Everyone else no-ops. The subscriber is checked
+            // ONCE before entering the loop too so a revocation
+            // published between `subscribe` and the first `select!`
+            // tick isn't missed.
             let mut detach_reason = DetachReason::Shutdown;
+            let self_session_id = SessionId::from(view_id.clone());
             let mut inflight: std::collections::HashMap<
                 String,
                 oneshot::Sender<Result<CommandResult, RuntimeError>>,
             > = std::collections::HashMap::new();
+            // Snapshot check: a revoke that arrived during mount
+            // lands in the watch's stored slot. Match on the current
+            // value before entering the select loop so a revocation
+            // for us doesn't sit dormant until the next `changed()`.
+            let mut preloop_revoked = false;
+            if let RevocationSignal::Revoked { session_id, reason, at } =
+                revocation_sub.borrow_current()
+            {
+                if session_id == self_session_id {
+                    audit.record(AuditEvent::RevocationExecuted {
+                        view_id: view_id.clone(),
+                        reason_tag: reason.tag(),
+                        reason: reason.to_denial(),
+                        at,
+                    });
+                    detach_reason = DetachReason::Revoked;
+                    preloop_revoked = true;
+                }
+            }
             loop {
+                if preloop_revoked {
+                    // Pre-loop match caught a pending revocation for
+                    // us. Break immediately so the guest is detached
+                    // and the actor exits without ever dispatching a
+                    // command against a revoked grant.
+                    break;
+                }
                 tokio::select! {
                     _ = actor_notify.notified() => {
                         detach_reason = DetachReason::ActorError;
                         break;
+                    }
+                    changed = revocation_sub.changed() => {
+                        if changed.is_err() {
+                            // Every RevocationChannel clone has been
+                            // dropped. No more revocations will ever
+                            // fire; the actor keeps running on its
+                            // other arms.
+                            continue;
+                        }
+                        let value = revocation_sub.borrow_current();
+                        match value {
+                            RevocationSignal::Idle => {
+                                // Never happens on `changed()` in
+                                // practice — the initial Idle is
+                                // consumed by the pre-loop peek, and
+                                // publishers only send `Revoked`.
+                                // Kept as an explicit arm so a future
+                                // "reset to Idle after tear-down"
+                                // policy has somewhere to land.
+                            }
+                            RevocationSignal::Revoked { session_id, reason, at } => {
+                                if session_id != self_session_id {
+                                    // Signal was for a different actor.
+                                    // Every actor sees every event;
+                                    // filter to the ones addressed to us.
+                                    continue;
+                                }
+                                // Resolve every still-in-flight command's
+                                // reply with a synthetic Rejected. The
+                                // guest may keep executing — its return
+                                // value is dropped when the actor exits.
+                                // Same shape as the Cancel arm; distinct
+                                // code ("authority-revoked") so callers
+                                // can tell revocation apart from an
+                                // explicit user-driven cancel.
+                                let denial = reason.to_denial();
+                                for (_key, cmd_reply) in inflight.drain() {
+                                    let _ = cmd_reply.send(Ok(CommandResult::Rejected(
+                                        CommandRejectedResult {
+                                            code: "authority-revoked".to_string(),
+                                            message: denial.clone(),
+                                        },
+                                    )));
+                                }
+                                audit.record(AuditEvent::RevocationExecuted {
+                                    view_id: view_id.clone(),
+                                    reason_tag: reason.tag(),
+                                    reason: denial,
+                                    at,
+                                });
+                                detach_reason = DetachReason::Revoked;
+                                break;
+                            }
+                        }
                     }
                     maybe = cmd_rx.recv() => {
                         let Some(req) = maybe else { break; };
@@ -666,4 +768,3 @@ impl<D: 'static> StreamConsumer<D> for PatchConsumer {
         Poll::Ready(Ok(StreamResult::Completed))
     }
 }
-

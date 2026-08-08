@@ -82,6 +82,20 @@ pub enum AuditEvent {
         projection: String,
         descriptor: String,
     },
+    /// The session actor observed a `RevocationSignal::Revoked`
+    /// whose `session_id` matched its own and tore down. Recorded
+    /// exactly once per actor: the first matching signal wins; a
+    /// second revocation for the same session id lands in a dead
+    /// subscription and fires nothing further. `reason_tag` mirrors
+    /// [`wasmos_ui_runtime_core::RevocationReason::tag`] so downstream
+    /// sinks can bucket without pattern-matching on the enum. See
+    /// D-013 §Follows-from "Revocation channel".
+    RevocationExecuted {
+        view_id: String,
+        reason_tag: &'static str,
+        reason: String,
+        at: std::time::Instant,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -95,6 +109,11 @@ pub enum DetachReason {
     Shutdown,
     /// Session actor exited on error.
     ActorError,
+    /// The session actor observed a matching `RevocationSignal::Revoked`
+    /// on the runtime-wide broadcast channel and tore down. See
+    /// D-013 §Follows-from and [`AuditEvent::RevocationExecuted`] —
+    /// the sibling audit event carries the structured reason.
+    Revoked,
 }
 
 /// A sink that receives audit events.
