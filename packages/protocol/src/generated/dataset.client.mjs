@@ -563,6 +563,9 @@ const _cases_dataset_error = [
     "parse-error",
     "execution-error",
     "unsupported",
+    "write-conflict",
+    "write-forbidden",
+    "unknown-table",
 ];
 function _encode_dataset_error(x) {
     switch (x.tag) {
@@ -574,6 +577,15 @@ function _encode_dataset_error(x) {
         }
         case "unsupported": {
             return { tag: "variant", caseIndex: 2, caseName: "unsupported", payload: _encString(x.val) };
+        }
+        case "write-conflict": {
+            return { tag: "variant", caseIndex: 3, caseName: "write-conflict", payload: _encString(x.val) };
+        }
+        case "write-forbidden": {
+            return { tag: "variant", caseIndex: 4, caseName: "write-forbidden", payload: _encString(x.val) };
+        }
+        case "unknown-table": {
+            return { tag: "variant", caseIndex: 5, caseName: "unknown-table", payload: _encString(x.val) };
         }
         default: throw new RangeError("encode dataset-error: unknown tag " + JSON.stringify(x && x.tag));
     }
@@ -588,6 +600,12 @@ function _decode_dataset_error(v) {
             return { tag: "execution-error", val: _asString(_v.payload) };
         case "unsupported":
             return { tag: "unsupported", val: _asString(_v.payload) };
+        case "write-conflict":
+            return { tag: "write-conflict", val: _asString(_v.payload) };
+        case "write-forbidden":
+            return { tag: "write-forbidden", val: _asString(_v.payload) };
+        case "unknown-table":
+            return { tag: "unknown-table", val: _asString(_v.payload) };
         default: throw new RangeError("decode dataset-error: unknown case " + _name);
     }
 }
@@ -617,5 +635,138 @@ function _decode_subscription_update(v) {
             return { tag: "delta-update", val: _decode_delta(_v.payload) };
         default: throw new RangeError("decode subscription-update: unknown case " + _name);
     }
+}
+
+function _encode_column_value(x) {
+    return { tag: "record", fields: [
+        { name: "name", value: _encString(x["name"]) },
+        { name: "value", value: _encode_parameter_value(x["value"]) },
+    ] };
+}
+function _decode_column_value(v) {
+    const _f = _requireRecord(v, "column-value");
+    return {
+        name: _asString(_lookup(_f, "name")),
+        value: _decode_parameter_value(_lookup(_f, "value")),
+    };
+}
+
+function _encode_insert_spec(x) {
+    return { tag: "record", fields: [
+        { name: "rows", value: _encList(x["rows"], ((_x) => _encode_row(_x))) },
+    ] };
+}
+function _decode_insert_spec(v) {
+    const _f = _requireRecord(v, "insert-spec");
+    return {
+        rows: _asList(_lookup(_f, "rows")).map(((_v) => _decode_row(_v))),
+    };
+}
+
+function _encode_upsert_spec(x) {
+    return { tag: "record", fields: [
+        { name: "rows", value: _encList(x["rows"], ((_x) => _encode_row(_x))) },
+        { name: "key-columns", value: _encList(x["keyColumns"], ((_x) => _encString(_x))) },
+    ] };
+}
+function _decode_upsert_spec(v) {
+    const _f = _requireRecord(v, "upsert-spec");
+    return {
+        rows: _asList(_lookup(_f, "rows")).map(((_v) => _decode_row(_v))),
+        keyColumns: _asList(_lookup(_f, "key-columns")).map(((_v) => _asString(_v))),
+    };
+}
+
+function _encode_update_spec(x) {
+    return { tag: "record", fields: [
+        { name: "set", value: _encList(x["set"], ((_x) => _encode_column_value(_x))) },
+        { name: "where", value: _encode_query_spec(x["where"]) },
+    ] };
+}
+function _decode_update_spec(v) {
+    const _f = _requireRecord(v, "update-spec");
+    return {
+        set: _asList(_lookup(_f, "set")).map(((_v) => _decode_column_value(_v))),
+        where: _decode_query_spec(_lookup(_f, "where")),
+    };
+}
+
+function _encode_delete_spec(x) {
+    return { tag: "record", fields: [
+        { name: "where", value: _encode_query_spec(x["where"]) },
+    ] };
+}
+function _decode_delete_spec(v) {
+    const _f = _requireRecord(v, "delete-spec");
+    return {
+        where: _decode_query_spec(_lookup(_f, "where")),
+    };
+}
+
+const _cases_apply_op = [
+    "insert",
+    "upsert",
+    "update",
+    "delete",
+];
+function _encode_apply_op(x) {
+    switch (x.tag) {
+        case "insert": {
+            return { tag: "variant", caseIndex: 0, caseName: "insert", payload: _encode_insert_spec(x.val) };
+        }
+        case "upsert": {
+            return { tag: "variant", caseIndex: 1, caseName: "upsert", payload: _encode_upsert_spec(x.val) };
+        }
+        case "update": {
+            return { tag: "variant", caseIndex: 2, caseName: "update", payload: _encode_update_spec(x.val) };
+        }
+        case "delete": {
+            return { tag: "variant", caseIndex: 3, caseName: "delete", payload: _encode_delete_spec(x.val) };
+        }
+        default: throw new RangeError("encode apply-op: unknown tag " + JSON.stringify(x && x.tag));
+    }
+}
+function _decode_apply_op(v) {
+    const _v = _asVariant(v, "apply-op");
+    const _name = _cases_apply_op[_v.caseIndex] ?? _v.caseName;
+    switch (_name) {
+        case "insert":
+            return { tag: "insert", val: _decode_insert_spec(_v.payload) };
+        case "upsert":
+            return { tag: "upsert", val: _decode_upsert_spec(_v.payload) };
+        case "update":
+            return { tag: "update", val: _decode_update_spec(_v.payload) };
+        case "delete":
+            return { tag: "delete", val: _decode_delete_spec(_v.payload) };
+        default: throw new RangeError("decode apply-op: unknown case " + _name);
+    }
+}
+
+function _encode_apply_spec(x) {
+    return { tag: "record", fields: [
+        { name: "table", value: _encString(x["table"]) },
+        { name: "op", value: _encode_apply_op(x["op"]) },
+    ] };
+}
+function _decode_apply_spec(v) {
+    const _f = _requireRecord(v, "apply-spec");
+    return {
+        table: _asString(_lookup(_f, "table")),
+        op: _decode_apply_op(_lookup(_f, "op")),
+    };
+}
+
+function _encode_apply_result(x) {
+    return { tag: "record", fields: [
+        { name: "affected-rows", value: _encU64(x["affectedRows"]) },
+        { name: "delta", value: _encode_delta(x["delta"]) },
+    ] };
+}
+function _decode_apply_result(v) {
+    const _f = _requireRecord(v, "apply-result");
+    return {
+        affectedRows: _asU64(_lookup(_f, "affected-rows")),
+        delta: _decode_delta(_lookup(_f, "delta")),
+    };
 }
 

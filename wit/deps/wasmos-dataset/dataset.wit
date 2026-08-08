@@ -87,6 +87,7 @@ interface dataset {
         dataset as viz-dataset,
         delta,
         decimal-payload,
+        row,
     };
 
     /// A scalar bind parameter — the shape a `list-value` carries in
@@ -194,10 +195,31 @@ interface dataset {
         parameters: query-params,
     }
 
-    /// Why a `query` or `subscribe` call failed. Distinct from a
-    /// `subscription` that legitimately yields no rows — an error
-    /// means the call never reached execution or the underlying
-    /// engine refused it.
+    /// Why a `query`, `subscribe`, or `apply` call failed. Distinct
+    /// from a `subscription` that legitimately yields no rows — an
+    /// error means the call never reached execution or the
+    /// underlying engine refused it.
+    ///
+    /// # Phase-3 write-side extensions (2026-08-08)
+    ///
+    /// The write-side landing adds three variants surfaced only by
+    /// `apply`:
+    ///
+    /// - **`write-conflict(string)`** — a unique / primary-key
+    ///   constraint refused an insert or the conflict target of an
+    ///   upsert. The string carries the driver's diagnostic (which
+    ///   column, which value); callers surface it or retry with a
+    ///   different key.
+    /// - **`write-forbidden(string)`** — a wrapping provider
+    ///   propagated a policy denial from the route boundary above
+    ///   (D-016 / D-017 policy DSL). The DuckDB reference does NOT
+    ///   itself enforce policy — this variant exists so a policy-aware
+    ///   proxy can bubble a structured denial through the dataset
+    ///   ABI without collapsing into `execution-error`.
+    /// - **`unknown-table(string)`** — the `apply-spec.table` names a
+    ///   table the provider does not know. Writes require an explicit
+    ///   target name; reads pass the table through the SQL and see a
+    ///   parse / execution error instead.
     variant dataset-error {
         /// The SQL failed to parse. Callers surface the string to
         /// the user; the shape is opaque so provider vocabulary
@@ -212,6 +234,19 @@ interface dataset {
         /// implement. Callers that see this SHOULD fall back to a
         /// simpler shape or route to a more capable provider.
         unsupported(string),
+        /// An `apply` mutation failed a uniqueness / primary-key
+        /// constraint. The string carries the driver diagnostic.
+        write-conflict(string),
+        /// An `apply` mutation was denied by a policy layer wrapping
+        /// this provider (D-016 / D-017). The DuckDB reference does
+        /// not itself emit this; it exists so a policy-aware wrapping
+        /// provider CAN propagate a denial through the ABI.
+        write-forbidden(string),
+        /// The `apply-spec.table` names a table the provider does
+        /// not know. Only surfaced by `apply` — reads pass the table
+        /// name through the SQL and surface a parse / execution
+        /// error instead.
+        unknown-table(string),
     }
 
     /// One update yielded from a `subscription`. `initial` fires
@@ -271,6 +306,135 @@ interface dataset {
     /// Backend decides delta granularity + latency (see the module
     /// doc's "Ambiguity resolution" note).
     subscribe: func(q: query-spec) -> result<subscription, dataset-error>;
+
+    // ---------------------------------------------------------------
+    // Phase-3 write side — `apply` + `apply-spec` + `apply-result`
+    // Landed 2026-08-08 per D-018 §Follows-from Phase-3 write-side
+    // candidate. See the module doc's "Design commitments" note on
+    // "Deltas emitted by writes are indistinguishable from deltas
+    // discovered by polling" — a single apply call fans a delta
+    // through the existing subscribe machinery, so subscribers see
+    // one code path.
+    // ---------------------------------------------------------------
+
+    /// One `SET <col> = <value>` pair for an `apply-op::update`.
+    /// The name matches a column in the target table; the value is
+    /// the same `parameter-value` shape a bind parameter carries so
+    /// `list-value` / `blob-value` / `decimal-value` round-trip
+    /// through updates identically to reads.
+    record column-value {
+        name: string,
+        value: parameter-value,
+    }
+
+    /// Body of an `insert` mutation — the rows to append. Uniqueness
+    /// / primary-key conflict on any row surfaces as
+    /// `dataset-error::write-conflict`; the mutation is atomic per
+    /// call, so a conflict rolls back every row inserted by the
+    /// call.
+    record insert-spec {
+        rows: list<row>,
+    }
+
+    /// Body of an `upsert` mutation — rows to insert-or-update,
+    /// keyed by `key-columns`. Semantics: for each row, if a row
+    /// exists in the target table with the same values across every
+    /// key column, the existing row's non-key columns are
+    /// overwritten with the new row's non-key columns; otherwise
+    /// the row is inserted. `key-columns` MUST match a unique index
+    /// on the target table (a `PRIMARY KEY` or `UNIQUE (...)`
+    /// constraint) — providers may reject an upsert whose key
+    /// columns don't match any declared unique index with a
+    /// `dataset-error::execution-error`.
+    ///
+    /// Idempotence — issuing the same `upsert-spec` twice against a
+    /// stable table produces the same table state (one row per
+    /// key), whereas the same `insert-spec` twice conflicts on the
+    /// second call.
+    record upsert-spec {
+        rows: list<row>,
+        key-columns: list<string>,
+    }
+
+    /// Body of an `update` mutation — `SET <name> = <value>` pairs
+    /// under an optional WHERE relation. The `where` field is a
+    /// `query-spec` so the WHERE clause reuses the same bind-parameter
+    /// vocabulary as `query`/`subscribe` — a caller can write
+    /// `UPDATE t SET x = ? WHERE y = ?` by passing the SET column-
+    /// values in `set` and the WHERE clause in `where.sql` /
+    /// `where.parameters`. When `where.sql` is empty, the update
+    /// applies to every row in the target table (a caller who wants
+    /// a guard should pass an explicit `WHERE 1 = 1` or a non-empty
+    /// predicate).
+    record update-spec {
+        set: list<column-value>,
+        where: query-spec,
+    }
+
+    /// Body of a `delete` mutation — the `where` clause is a
+    /// `query-spec` so the delete's WHERE clause reuses the same
+    /// bind-parameter vocabulary as `query`/`subscribe`. An empty
+    /// `where.sql` deletes every row in the target table (a caller
+    /// who wants a guard should pass an explicit non-empty
+    /// predicate).
+    ///
+    /// A delete that matches zero rows is NOT an error — the
+    /// resulting `apply-result.affected-rows` is `0` and the
+    /// `apply-result.delta` is empty.
+    record delete-spec {
+        where: query-spec,
+    }
+
+    /// Which mutation an `apply-spec` performs. The variant tag
+    /// selects the mutation shape; the payload carries the
+    /// mutation's body.
+    ///
+    /// A single `apply` call = one atomic mutation from the caller's
+    /// POV; multiple `apply` calls have no atomic grouping.
+    /// Multi-statement transactions land later if a use case demands.
+    variant apply-op {
+        insert(insert-spec),
+        upsert(upsert-spec),
+        update(update-spec),
+        delete(delete-spec),
+    }
+
+    /// A mutation descriptor. `table` identifies the target; `op`
+    /// carries the mutation body. Writes always target one table —
+    /// multi-table mutations decompose into multiple `apply` calls
+    /// (the Phase-3 landing does not include transactions).
+    record apply-spec {
+        table: string,
+        op: apply-op,
+    }
+
+    /// The result of a successful `apply`. `affected-rows` counts
+    /// the rows the mutation touched (inserted / upserted / updated
+    /// / deleted); `delta` is the DBSP-shaped delta a subscriber
+    /// against the mutated table would observe from this mutation
+    /// — the same shape `subscription-update::delta-update` carries,
+    /// so a caller can compose an apply result with viz's
+    /// `apply-delta` verbatim.
+    ///
+    /// The delta is computed by the provider (the DuckDB reference
+    /// diffs pre-mutation and post-mutation snapshots against the
+    /// current subscription queries and fans the delta through the
+    /// existing subscribe channel — writes are indistinguishable
+    /// from poll-observed changes).
+    record apply-result {
+        affected-rows: u64,
+        delta: delta,
+    }
+
+    /// Apply a mutation. Returns the affected-row count + the delta
+    /// a subscriber against the target table would observe from
+    /// this mutation. Errors surface as `dataset-error` variants —
+    /// `write-conflict` for a unique-constraint refusal,
+    /// `unknown-table` for a missing target, `execution-error` for
+    /// everything else the driver refused, and `write-forbidden`
+    /// for a wrapping policy denial (the DuckDB reference does not
+    /// itself emit `write-forbidden`).
+    apply: func(spec: apply-spec) -> result<apply-result, dataset-error>;
 }
 
 /// World for consumers of the dataset ABI (a host that DRIVES a

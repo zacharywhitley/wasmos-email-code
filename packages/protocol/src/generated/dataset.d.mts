@@ -59,9 +59,44 @@ export interface QuerySpec {
     parameters: QueryParams;
 }
 
-export type DatasetError = { tag: "parse-error", val: string } | { tag: "execution-error", val: string } | { tag: "unsupported", val: string };
+export type DatasetError = { tag: "parse-error", val: string } | { tag: "execution-error", val: string } | { tag: "unsupported", val: string } | { tag: "write-conflict", val: string } | { tag: "write-forbidden", val: string } | { tag: "unknown-table", val: string };
 
 export type SubscriptionUpdate = { tag: "initial", val: VizDataset } | { tag: "delta-update", val: Delta };
+
+export interface ColumnValue {
+    name: string;
+    value: ParameterValue;
+}
+
+export interface InsertSpec {
+    rows: Row[];
+}
+
+export interface UpsertSpec {
+    rows: Row[];
+    keyColumns: string[];
+}
+
+export interface UpdateSpec {
+    set: ColumnValue[];
+    where: QuerySpec;
+}
+
+export interface DeleteSpec {
+    where: QuerySpec;
+}
+
+export type ApplyOp = { tag: "insert", val: InsertSpec } | { tag: "upsert", val: UpsertSpec } | { tag: "update", val: UpdateSpec } | { tag: "delete", val: DeleteSpec };
+
+export interface ApplySpec {
+    table: string;
+    op: ApplyOp;
+}
+
+export interface ApplyResult {
+    affectedRows: bigint;
+    delta: Delta;
+}
 
 export interface SubscriptionInstance {
     close(): void;
@@ -78,6 +113,7 @@ export interface WasmosDatasetDataset {
     Subscription: SubscriptionConstructor;
     query: (q: QuerySpec) => { tag: "ok", val: VizDataset } | { tag: "err", val: DatasetError };
     subscribe: (q: QuerySpec) => { tag: "ok", val: SubscriptionInstance } | { tag: "err", val: DatasetError };
+    apply: (spec: ApplySpec) => { tag: "ok", val: ApplyResult } | { tag: "err", val: DatasetError };
 }
 
 export interface WasmosVizVisualization {
