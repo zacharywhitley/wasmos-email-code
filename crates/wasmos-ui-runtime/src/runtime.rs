@@ -13,19 +13,20 @@ use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use tokio::sync::{mpsc, oneshot, watch, Mutex, Notify};
-use wasmtime::component::{Component, Linker};
+use wasmtime::component::Linker;
 use wasmtime::Engine;
 
-use wasmos_ui_runtime_core::{
-    AllowAll, CapabilityGrant, ComponentCache, DenialReason, EngineBuilder, FilesystemResolver,
-    HostState, LinkerBuilder, RuntimeError, SharedChecker, SharedResolver, ShutdownError,
-};
+use crate::audit::{NullSink, SharedSink};
+use crate::session::{spawn_session, CancelOutcome, CommandRequest, MountAck};
 use wasmos_ui_runtime_core::bindings::exports::wasmos::ui::reactive_view::{
     CommandResult, MountRequest, PatchSet, UiCommand, Version, ViewError, ViewMetadata,
     ViewSnapshot,
 };
-use crate::audit::{NullSink, SharedSink};
-use crate::session::{spawn_session, CancelOutcome, CommandRequest, MountAck};
+use wasmos_ui_runtime_core::{
+    AllowAll, CapabilityGrant, ComponentCache, ComponentImplementation, DenialReason,
+    EngineBuilder, FilesystemResolver, HostState, LinkerBuilder, RuntimeError, SharedChecker,
+    SharedResolver, ShutdownError,
+};
 
 /// Top-level runtime handle. Cloneable — internally an `Arc`.
 #[derive(Clone)]
@@ -106,11 +107,8 @@ impl UiRuntime {
     /// Mount a view.
     pub async fn mount(&self, req: MountRequest) -> Result<MountedSession, RuntimeError> {
         // Capability check first — cheapest gate.
-        let grant = self
-            .inner
-            .capability
-            .check_mount(&req)
-            .map_err(|denial| {
+        let grant =
+            self.inner.capability.check_mount(&req).map_err(|denial| {
                 RuntimeError::View(ViewError::AuthorityDenied(denial.to_string()))
             })?;
 
@@ -140,9 +138,36 @@ impl UiRuntime {
             )));
         }
 
-        // Resolve + compile.
+        // Resolve the ident to a `ComponentImplementation` and dispatch
+        // on the variant per [D-019][d-019]. The Wasm arm is byte-
+        // identical to the pre-D-019 path (same `Arc<Component>` handed
+        // to the same session actor); the Host / Remote arms surface a
+        // clear, variant-named error until a Phase-4+ dispatcher
+        // teaches this runtime to route through their trait invocations
+        // instead of wasmtime instantiation.
+        //
+        // [d-019]: ../../../docs/decisions.md#d-019
         let ident = req.component.clone();
-        let component = self.load_component(&ident).await?;
+        let component = match &*self.resolve_component(&ident).await? {
+            ComponentImplementation::Wasm(component) => component.clone(),
+            ComponentImplementation::Host(host) => {
+                return Err(RuntimeError::internal(format!(
+                    "mount: ident {ident:?} resolved to a Host implementation ({}); \
+                     the session actor does not yet dispatch to HostComponent trait \
+                     invocations — Phase-4+ landing",
+                    host.interface_id()
+                )));
+            }
+            ComponentImplementation::Remote(remote) => {
+                return Err(RuntimeError::internal(format!(
+                    "mount: ident {ident:?} resolved to a Remote implementation ({} at {}); \
+                     the session actor does not yet dispatch across the transport — \
+                     Phase-4+ landing",
+                    remote.interface_id(),
+                    remote.endpoint()
+                )));
+            }
+        };
 
         // Spawn the session actor and wait for its mount ack.
         let (mount_tx, mount_rx) = oneshot::channel();
@@ -203,9 +228,12 @@ impl UiRuntime {
         for view_id in view_ids {
             if let Some((_, rec)) = self.inner.sessions.remove(&view_id) {
                 let (reply_tx, reply_rx) = oneshot::channel();
-                let _ = rec.cmd_tx.send(CommandRequest::Detach {
-                    reply: Some(reply_tx),
-                }).await;
+                let _ = rec
+                    .cmd_tx
+                    .send(CommandRequest::Detach {
+                        reply: Some(reply_tx),
+                    })
+                    .await;
                 let _ = tokio::time::timeout(Duration::from_secs(2), reply_rx).await;
             }
         }
@@ -234,11 +262,30 @@ impl UiRuntime {
         Ok(())
     }
 
-    async fn load_component(&self, ident: &str) -> Result<Arc<Component>, RuntimeError> {
+    async fn resolve_component(
+        &self,
+        ident: &str,
+    ) -> Result<Arc<ComponentImplementation>, RuntimeError> {
         self.inner
             .components
-            .get_or_compile(&self.inner.engine, &self.inner.resolver, ident)
+            .resolve(&self.inner.engine, &self.inner.resolver, ident)
             .await
+    }
+
+    /// Expose the shared component cache so callers can pre-register
+    /// [`wasmos_ui_runtime_core::HostComponent`] /
+    /// [`wasmos_ui_runtime_core::RemoteComponent`] implementations
+    /// against ident strings the mount path will resolve.
+    ///
+    /// The current session actor only knows how to instantiate the
+    /// `Wasm` variant; the `Host` and `Remote` arms surface a clear
+    /// `RuntimeError` naming the trait's identifier, so a caller
+    /// registering a non-Wasm variant today gets a legible error at
+    /// mount time. The seam exists so a Phase-4+ dispatcher can wire
+    /// through without reshaping the public API.
+    #[must_use]
+    pub fn component_cache(&self) -> ComponentCache {
+        self.inner.components.clone()
     }
 
     /// Whether the sweeper task has exited. Exposed for regression
@@ -304,13 +351,15 @@ impl UiRuntimeBuilder {
         let engine = EngineBuilder::new().build()?;
         let linker = LinkerBuilder::new(engine.clone()).build();
 
-        let resolver = self.resolver.unwrap_or_else(|| {
-            Arc::new(FilesystemResolver::new())
-        });
+        let resolver = self
+            .resolver
+            .unwrap_or_else(|| Arc::new(FilesystemResolver::new()));
         let capability = self
             .capability
             .unwrap_or_else(|| Arc::new(AllowAll) as SharedChecker);
-        let audit = self.audit.unwrap_or_else(|| Arc::new(NullSink) as SharedSink);
+        let audit = self
+            .audit
+            .unwrap_or_else(|| Arc::new(NullSink) as SharedSink);
         let retain_after_detach = self.retain_after_detach.unwrap_or(Duration::from_secs(30));
 
         let components = self.components.unwrap_or_default();
@@ -352,9 +401,12 @@ impl UiRuntimeBuilder {
                 for view_id in to_remove {
                     if let Some((_, rec)) = sweeper_sessions.remove(&view_id) {
                         let (reply_tx, _reply_rx) = oneshot::channel();
-                        let _ = rec.cmd_tx.send(CommandRequest::Detach {
-                            reply: Some(reply_tx),
-                        }).await;
+                        let _ = rec
+                            .cmd_tx
+                            .send(CommandRequest::Detach {
+                                reply: Some(reply_tx),
+                            })
+                            .await;
                         sweeper_audit.record(crate::audit::AuditEvent::ViewDetached {
                             view_id,
                             reason: crate::audit::DetachReason::SweeperTimeout,
@@ -547,7 +599,12 @@ impl MountedSession {
             .await
             .map_err(|_| RuntimeError::SessionGone)?;
         let outcome = reply_rx.await.map_err(|_| RuntimeError::SessionGone)??;
-        Ok(matches!(outcome, CancelOutcome::Cancelled { guest_observed: true }))
+        Ok(matches!(
+            outcome,
+            CancelOutcome::Cancelled {
+                guest_observed: true
+            }
+        ))
     }
 }
 

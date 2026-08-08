@@ -18,9 +18,9 @@ use wasmos_ui_runtime_core::bindings::exports::wasmos::ui::reactive_view::{
     MountRequest, ViewError,
 };
 use wasmos_ui_runtime_core::{
-    AllowAll, BuildError, CapabilityGrant, ComponentCache, DenialReason, EngineBuilder,
-    FilesystemResolver, HostState, LinkerBuilder, RuntimeError, SharedChecker, SharedResolver,
-    ShutdownError,
+    AllowAll, BuildError, CapabilityGrant, ComponentCache, ComponentImplementation, DenialReason,
+    EngineBuilder, FilesystemResolver, HostState, LinkerBuilder, RuntimeError, SharedChecker,
+    SharedResolver, ShutdownError,
 };
 
 use crate::render::{render_once, RenderedView, RetainPolicy};
@@ -30,10 +30,7 @@ use crate::warm_pool::WarmPool;
 /// already validated. Cheap belt-and-suspenders — see D-013 for the
 /// contract shape and `crates/wasmos-ui-runtime/src/runtime.rs::mount`
 /// for the sister enforcement.
-fn enforce_grant_at_mount(
-    grant: &CapabilityGrant,
-    req: &MountRequest,
-) -> Result<(), RuntimeError> {
+fn enforce_grant_at_mount(grant: &CapabilityGrant, req: &MountRequest) -> Result<(), RuntimeError> {
     if grant.is_expired() {
         return Err(RuntimeError::View(ViewError::AuthorityDenied(
             DenialReason::Expired.to_string(),
@@ -87,24 +84,16 @@ impl SsrRuntime {
     /// created by the mount survives per D-006; the browser's later
     /// `hydrate()` reattaches to it by passing
     /// `MountRequest.instanceName = descriptor.instanceName`.
-    pub async fn render(
-        &self,
-        req: MountRequest,
-    ) -> Result<RenderedView, RuntimeError> {
+    pub async fn render(&self, req: MountRequest) -> Result<RenderedView, RuntimeError> {
         // Capability check first — cheapest gate.
-        let grant = self
-            .inner
-            .capability
-            .check_mount(&req)
-            .map_err(|denial| RuntimeError::View(ViewError::AuthorityDenied(denial.to_string())))?;
+        let grant =
+            self.inner.capability.check_mount(&req).map_err(|denial| {
+                RuntimeError::View(ViewError::AuthorityDenied(denial.to_string()))
+            })?;
         enforce_grant_at_mount(&grant, &req)?;
 
         let ident = req.component.clone();
-        let component: Arc<Component> = self
-            .inner
-            .components
-            .get_or_compile(&self.inner.engine, &self.inner.resolver, &ident)
-            .await?;
+        let component: Arc<Component> = self.resolve_wasm_component(&ident).await?;
 
         render_once(
             self.inner.engine.clone(),
@@ -127,18 +116,13 @@ impl SsrRuntime {
         req: MountRequest,
         retain: RetainPolicy,
     ) -> Result<RenderedView, RuntimeError> {
-        let grant = self
-            .inner
-            .capability
-            .check_mount(&req)
-            .map_err(|denial| RuntimeError::View(ViewError::AuthorityDenied(denial.to_string())))?;
+        let grant =
+            self.inner.capability.check_mount(&req).map_err(|denial| {
+                RuntimeError::View(ViewError::AuthorityDenied(denial.to_string()))
+            })?;
         enforce_grant_at_mount(&grant, &req)?;
         let ident = req.component.clone();
-        let component: Arc<Component> = self
-            .inner
-            .components
-            .get_or_compile(&self.inner.engine, &self.inner.resolver, &ident)
-            .await?;
+        let component: Arc<Component> = self.resolve_wasm_component(&ident).await?;
         render_once(
             self.inner.engine.clone(),
             self.inner.linker.clone(),
@@ -163,9 +147,52 @@ impl SsrRuntime {
 
     /// Access the shared component cache — useful for co-hosting an
     /// `SsrRuntime` and a session `UiRuntime` in one process.
+    ///
+    /// Also the seam through which a caller pre-registers `Host` /
+    /// `Remote` variants of
+    /// [`ComponentImplementation`](wasmos_ui_runtime_core::ComponentImplementation)
+    /// per [D-019][d-019]. The current render actor only knows how
+    /// to instantiate the `Wasm` variant; a pre-registered
+    /// non-`Wasm` variant surfaces at render time as a legible
+    /// `RuntimeError` naming the trait's identifier, until a
+    /// Phase-4+ dispatcher wires trait invocation through.
+    ///
+    /// [d-019]: ../../../docs/decisions.md#d-019
     #[must_use]
     pub fn component_cache(&self) -> ComponentCache {
         self.inner.components.clone()
+    }
+
+    /// Resolve `ident` through the polymorphic
+    /// [`ComponentImplementation`] registry, returning the compiled
+    /// Wasm component when the ident maps to the `Wasm` variant.
+    ///
+    /// `Host` and `Remote` variants surface a clear, variant-named
+    /// error: the render actor talks wasmtime directly and cannot
+    /// dispatch through the trait invocations those variants carry.
+    /// The match is preserved as a seam for a Phase-4+ dispatcher.
+    async fn resolve_wasm_component(&self, ident: &str) -> Result<Arc<Component>, RuntimeError> {
+        let impl_ = self
+            .inner
+            .components
+            .resolve(&self.inner.engine, &self.inner.resolver, ident)
+            .await?;
+        match &*impl_ {
+            ComponentImplementation::Wasm(c) => Ok(c.clone()),
+            ComponentImplementation::Host(host) => Err(RuntimeError::internal(format!(
+                "render: ident {ident:?} resolved to a Host implementation ({}); \
+                 the render actor does not yet dispatch to HostComponent trait \
+                 invocations — Phase-4+ landing",
+                host.interface_id()
+            ))),
+            ComponentImplementation::Remote(remote) => Err(RuntimeError::internal(format!(
+                "render: ident {ident:?} resolved to a Remote implementation ({} at {}); \
+                 the render actor does not yet dispatch across the transport — \
+                 Phase-4+ landing",
+                remote.interface_id(),
+                remote.endpoint()
+            ))),
+        }
     }
 
     /// Snapshot the warm-pool's running `(hits, misses)` counters.
