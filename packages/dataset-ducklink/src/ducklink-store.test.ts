@@ -17,6 +17,7 @@ import type {
   DuckLinkResult,
 } from "./ducklink-store.js";
 import {
+  DuckLinkInstantiationError,
   diffDatasets,
   duckvalueToCell,
   logicalToColumnType,
@@ -24,6 +25,7 @@ import {
   makeDuckLinkDatasetFromDatabase,
   parameterToDuckvalue,
   queryResultToDataset,
+  wrapEmittedDatabase,
 } from "./ducklink-store.js";
 import type { QuerySpec } from "@wasmos/dataset";
 
@@ -480,6 +482,93 @@ describe("makeDuckLinkDatasetFromDatabase - subscribe", () => {
     sub.close();
     const val = await pending;
     expect(val).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// wrapEmittedDatabase — runtime-guest boot-adapter
+// ---------------------------------------------------------------------------
+
+describe("wrapEmittedDatabase", () => {
+  it("throws DuckLinkInstantiationError when the bind result lacks the database interface", () => {
+    expect(() => wrapEmittedDatabase(undefined)).toThrow(
+      DuckLinkInstantiationError,
+    );
+  });
+
+  it("passes through ok arms unchanged (open, execute)", () => {
+    const emitted = {
+      open: (_p: string | undefined) => ({ tag: "ok" as const, val: { __handle: 7 } }),
+      close: () => { /* no-op */ },
+      execute: (_c: unknown, _s: string) => ({
+        tag: "ok" as const,
+        val: makeResult([{ name: "n", logical: "int64" }], [[{ tag: "int64", val: 1n }]]),
+      }),
+      prepare: () => { throw new Error("not used"); },
+    };
+    const db = wrapEmittedDatabase(emitted);
+    const openR = db.open("mem");
+    expect(openR.tag).toBe("ok");
+    if (openR.tag === "ok") expect((openR.val as { __handle: number }).__handle).toBe(7);
+    const execR = db.execute(openR.tag === "ok" ? openR.val : {}, "SELECT 1");
+    if (execR.tag !== "ok") throw new Error("expected ok");
+    expect(execR.val.rows).toHaveLength(1);
+  });
+
+  it("normalises the runtime-guest duckerror variant into {message} on the err arm", () => {
+    const emitted = {
+      open: () => ({ tag: "ok" as const, val: {} }),
+      close: () => { /* no-op */ },
+      execute: () => ({
+        tag: "err" as const,
+        val: { tag: "invalidargument" as const, val: "bad SQL near token" },
+      }),
+      prepare: () => ({
+        tag: "err" as const,
+        val: { tag: "invalidstate" as const, val: "no connection" },
+      }),
+    };
+    const db = wrapEmittedDatabase(emitted);
+    const r = db.execute({}, "SELECT bad");
+    if (r.tag !== "err") throw new Error("expected err");
+    const err = r.val;
+    if (typeof err === "string") throw new Error("expected object err");
+    expect(err.message).toBe("invalidargument: bad SQL near token");
+    const p = db.prepare({}, "SELECT x FROM t WHERE x = $1");
+    if (p.tag !== "err") throw new Error("expected err");
+    const perr = p.val;
+    if (typeof perr === "string") throw new Error("expected object err");
+    expect(perr.message).toBe("invalidstate: no connection");
+  });
+
+  it("wraps prepared-statement.execute error arms + delegates drop to Symbol.dispose", () => {
+    let disposeCalled = false;
+    const stmt = {
+      execute: (_p: unknown[]) => ({
+        tag: "err" as const,
+        val: { tag: "internal" as const, val: "oh no" },
+      }),
+      [Symbol.dispose]: () => { disposeCalled = true; },
+    };
+    const emitted = {
+      open: () => ({ tag: "ok" as const, val: {} }),
+      close: () => { /* no-op */ },
+      execute: () => ({
+        tag: "ok" as const,
+        val: makeResult([], []),
+      }),
+      prepare: () => ({ tag: "ok" as const, val: stmt }),
+    };
+    const db = wrapEmittedDatabase(emitted);
+    const pRes = db.prepare({}, "SELECT $1");
+    if (pRes.tag !== "ok") throw new Error("expected ok");
+    const eRes = pRes.val.execute([{ tag: "int32", val: 5 }]);
+    if (eRes.tag !== "err") throw new Error("expected err");
+    const err = eRes.val;
+    if (typeof err === "string") throw new Error("expected object err");
+    expect(err.message).toBe("internal: oh no");
+    pRes.val.drop?.();
+    expect(disposeCalled).toBe(true);
   });
 });
 

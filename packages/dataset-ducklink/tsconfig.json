@@ -5,5 +5,5 @@
     "rootDir": "./src"
   },
   "include": ["src/**/*"],
-  "exclude": ["src/**/*.test.ts", "src/bindings/**"]
+  "exclude": ["src/**/*.test.ts", "src/bindings-runtime-guest/**"]
 }

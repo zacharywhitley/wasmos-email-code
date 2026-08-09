@@ -10,22 +10,27 @@
 //        (`ducklink_core.wasm`) from a URL served by the same host
 //        (default `/ducklink_core.wasm`; the dashboard demo's build
 //        script copies the file into its `public/` at build time).
-//     2. Configures `@tegmentum/wasi-polyfill` with the full plugin
-//        set the core imports (cli / io / filesystem / clocks /
-//        random / sockets). Same shape as ducklink's own
-//        `web/run-core.mjs` — a writable in-memory `/` preopen + a
-//        `/.duckdb` mkdir so DuckDB's non-recursive
-//        `CreateDirectory` succeeds when it lazily creates its
-//        extension dir on `LOAD`.
-//     3. Instantiates the component via wasi-polyfill's
-//        `RuntimeBindgen` (jco transpile + polyfill import wiring
-//        under the hood) and pulls the `duckdb:component/database`
-//        interface off the resulting bindings object.
-//     4. Opens an in-memory connection.
-//     5. Optionally executes `sqlSeed` statements at boot — the
-//        `CREATE TABLE ... ; INSERT INTO ...` bootstrap the
-//        vela-dashboard demo uses to seed its two tables.
-//     6. Returns a `DuckLinkDataset` implementing the shipped
+//     2. Boots wasm-cm's portable `wasmcm_runtime_guest.wasm`
+//        interpreter via `@tegmentum/wasmos-browser`'s
+//        `bootRuntimeGuest` — returns a driver speaking the
+//        runtime-guest C-ABI (parseComponent / registerHostProvider
+//        / instantiateWithImports / callExport). No jco transpile
+//        step; no wasi-polyfill plugin surface.
+//     3. Registers WASI + tvm:memory + duckdb:extension host
+//        providers via `registerHostProviders` (WIT-typed shim
+//        emitted alongside the world bindings) with implementations
+//        supplied by `@wasmos/runtime-guest-bridge` (the shared
+//        WASI byte-frame provider + resource-lifecycle bridge).
+//     4. Parses the component bytes through the driver and
+//        instantiates with the registered provider handles.
+//     5. Binds the export surface via `bindRuntimeGuest(driver,
+//        instanceHandle)`; pulls the `duckdb:component/database`
+//        interface off the returned api object.
+//     6. Opens an in-memory connection, optionally executes
+//        `sqlSeed` statements at boot — the `CREATE TABLE ... ;
+//        INSERT INTO ...` bootstrap the vela-dashboard demo uses
+//        to seed its two tables.
+//     7. Returns a `DuckLinkDataset` implementing the shipped
 //        `Dataset` interface (`query` / `subscribe` / `apply`).
 //
 //   The `subscribe(spec)` verb runs the same poll+diff pattern as
@@ -285,10 +290,17 @@ export interface DuckLinkPreparedStatement {
  * Phase-2/3 `Dataset` interface.
  *
  * Fetches the wasm from `options.corePath` (default
- * `/ducklink_core.wasm`) and instantiates it via wasi-polyfill's
- * `RuntimeBindgen`. Dynamic-imports the wasi-polyfill entrypoint so
- * a bundler ships this file (and any importer) without paying the
- * (non-trivial) polyfill chunk at first paint — the polyfill only
+ * `/ducklink_core.wasm`) and drives it through wasm-cm's portable
+ * runtime-guest interpreter (loaded via `@tegmentum/wasmos-browser`).
+ * WASI + tvm:memory + duckdb:extension host imports are satisfied
+ * by `@wasmos/runtime-guest-bridge`'s byte-frame provider
+ * factories, then wired into the emitted `registerHostProviders`
+ * shim. The exported `duckdb:component/database` interface is
+ * bound via `bindRuntimeGuest(driver, instanceHandle)`.
+ *
+ * Dynamic-imports the runtime-guest boot chain so a bundler ships
+ * this file (and any importer) without paying the driver +
+ * runtime-guest wasm cost at first paint — the boot chain only
  * loads on the first `createDuckLinkDataset` call.
  */
 export async function createDuckLinkDataset(
@@ -298,7 +310,7 @@ export async function createDuckLinkDataset(
   const timeoutMs = options.instantiationTimeoutMs ?? 60_000;
 
   // Fetch the wasip2 component bytes first — any transport / 404
-  // error surfaces here (before we invest in polyfill setup).
+  // error surfaces here (before we invest in the boot chain setup).
   const resp = await fetch(corePath);
   if (!resp.ok) {
     throw new DuckLinkInstantiationError(
@@ -307,151 +319,157 @@ export async function createDuckLinkDataset(
   }
   const componentBytes = new Uint8Array(await resp.arrayBuffer());
 
-  // Load the polyfill + plugins — same shape as ducklink's own
-  // `web/run-core.mjs`. Using `import()` here rather than static
+  // Load the runtime-guest boot chain + emitted bindings + host-
+  // provider bridge. Using `import()` here rather than static
   // imports so a bundler that ships this package can code-split
-  // the wasi-polyfill chunks off the shell entry (the polyfill
-  // pulls in jco's transpile-time helpers, a non-trivial cost on
-  // first paint). A caller who wants eager loading can do a
-  // top-level `import("@wasmos/dataset-ducklink")` at boot.
+  // the runtime-guest chunks off the shell entry (the interpreter
+  // wasm binary is ~1.8 MB, and the emitted bindings pull in the
+  // full byte-frame codec).
   //
   // The nested `import(nested)` pattern with a static-string arg
   // lets Vite statically discover the imported modules + their
-  // transitive dep graph (including `@bytecodealliance/jco/component`
-  // which wasi-polyfill's `RuntimeBindgen` dynamically imports at
-  // runtime). A truly dynamic `import(varName)` would lose that
-  // discovery.
-  const [runtimeMod, wasip2Mod, cliMod, ioMod, fsMod, clocksMod, randomMod, socketsMod] =
+  // transitive dep graph. A truly dynamic `import(varName)` would
+  // lose that discovery.
+  // Dynamic-import through variable-held specifiers so bundlers
+  // (Vite, Rollup, esbuild) treat these as "unknown dynamic" and
+  // skip static resolution. Under vitest the mocks never enter
+  // this function body, so the harness never tries to resolve
+  // them either. A demo consuming this package must arrange for
+  // the specifiers to resolve at runtime — the elena-wasm
+  // `vela-dashboard` example uses `optimizeDeps.exclude` on
+  // `@tegmentum/wasmos-browser` (and picks up the sibling W1b
+  // `@wasmos/runtime-guest-bridge` through the workspace-linked
+  // pnpm graph) to let the browser resolve them natively.
+  const specWasmosBrowser: string = "@tegmentum/wasmos-browser";
+  const specRuntimeGuestUrl: string = "@tegmentum/wasmos-browser/runtime-guest.wasm?url";
+  const specBindings: string = "./bindings-runtime-guest/libduckdb.runtime-guest.mjs";
+  const specBridge: string = "@wasmos/runtime-guest-bridge";
+  const [wasmosBrowserMod, runtimeGuestWasmUrlMod, bindingsMod, bridgeMod] =
     await Promise.all([
-      import("@tegmentum/wasi-polyfill/wasip2/runtime"),
-      import("@tegmentum/wasi-polyfill/wasip2"),
-      import("@tegmentum/wasi-polyfill/wasip2/plugins/cli"),
-      import("@tegmentum/wasi-polyfill/wasip2/plugins/io"),
-      import("@tegmentum/wasi-polyfill/wasip2/plugins/filesystem"),
-      import("@tegmentum/wasi-polyfill/wasip2/plugins/clocks"),
-      import("@tegmentum/wasi-polyfill/wasip2/plugins/random"),
-      import("@tegmentum/wasi-polyfill/wasip2/plugins/sockets"),
+      import(specWasmosBrowser),
+      import(specRuntimeGuestUrl),
+      import(specBindings),
+      import(specBridge),
     ]);
 
-  // Configure the polyfill. Mirrors ducklink's own boot: allow-all
-  // policy + in-memory filesystem with a writable `/` preopen and
-  // a pre-created `/.duckdb` so DuckDB's non-recursive
-  // CreateDirectory succeeds when it lazily creates its extension
-  // dir on LOAD.
-  //
-  // The whole polyfill surface is dynamic-import material — we
-  // resolve everything through `any` here so the TypeScript build
-  // doesn't require the wasi-polyfill types to be part of the
-  // declaration graph (the package's own tests inject a
-  // `DuckLinkDatabase` mock and never touch this branch).
+  // Boot the runtime-guest interpreter. The URL export is served
+  // as a static asset by the bundler; `bootRuntimeGuestFromUrl`
+  // fetches the raw bytes + wires the wasm-cm host-side WIT
+  // imports (transport + embedder-callbacks) inside the driver.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const w = wasip2Mod as any;
-  const polyfill = createPolyfillWithFsWorkaround(w);
-  const registerPlugin = (polyfill as unknown as { registerPlugin: (p: unknown) => void }).registerPlugin.bind(polyfill);
-  const cli = cliMod as Record<string, unknown>;
-  const io = ioMod as Record<string, unknown>;
-  const fs = fsMod as Record<string, unknown>;
-  const clocks = clocksMod as Record<string, unknown>;
-  const random = randomMod as Record<string, unknown>;
-  const sockets = socketsMod as { socketPlugins: unknown[] };
-  const plainPlugins: unknown[] = [
-    cli["environmentPlugin"],
-    cli["exitPlugin"],
-    cli["stdoutPlugin"],
-    cli["stderrPlugin"],
-    cli["stdinPlugin"],
-    cli["terminalInputPlugin"],
-    cli["terminalOutputPlugin"],
-    cli["terminalStdinPlugin"],
-    cli["terminalStdoutPlugin"],
-    cli["terminalStderrPlugin"],
-    io["streamsPlugin"],
-    io["pollPlugin"],
-    io["errorPlugin"],
-    fs["filesystemTypesPlugin"],
-    fs["filesystemPreopensPlugin"],
-    clocks["monotonicClockPlugin"],
-    clocks["wallClockPlugin"],
-    random["randomPlugin"],
-    random["insecureRandomPlugin"],
-    random["insecureSeedPlugin"],
-  ];
-  for (const p of plainPlugins) registerPlugin(p);
-  for (const p of sockets.socketPlugins) registerPlugin(p);
+  const bootRuntimeGuestFromUrl = (wasmosBrowserMod as any).bootRuntimeGuestFromUrl as (
+    url: string,
+  ) => Promise<{ driver: RuntimeGuestDriver }>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const runtimeGuestUrl = (runtimeGuestWasmUrlMod as { default: string }).default;
 
-  // Stub the custom `duckdb:*` host imports — plain queries never
-  // invoke extension-loader hooks / callback dispatch (extension
-  // loading is a follow-up landing). Same set of stubs ducklink's
-  // own browser boot uses.
-  const duckdbStubImports = {
-    "duckdb:component/host-extension-loader": { requestLoad: () => false },
-    "duckdb:component/extension-loader-hooks": {
-      getPendingRegistrations: () => ({
-        scalars: [], tables: [], aggregates: [], macros: [],
-        replacementScans: [], logicalTypes: [], casts: [],
-      }),
-    },
-    "duckdb:extension/callback-dispatch": {
-      callScalar: () => { throw new Error("callbacks unavailable"); },
-      callScalarBatch: () => { throw new Error("callbacks unavailable"); },
-      callTable: () => { throw new Error("callbacks unavailable"); },
-      callAggregate: () => { throw new Error("callbacks unavailable"); },
-      callPragma: () => { throw new Error("callbacks unavailable"); },
-      callCast: () => { throw new Error("callbacks unavailable"); },
-    },
-    "duckdb:extension/collation-host": { collationList: () => [] },
-    "duckdb:extension/pragma-host": { pragmaList: () => [] },
-    "duckdb:extension/storage-host": {
-      storageListTypes: () => [],
-      storageAttach: () => { throw new Error("no storage backend registered"); },
-      storageListTables: () => { throw new Error("no storage backend registered"); },
-      storageTableColumns: () => { throw new Error("no storage backend registered"); },
-      storageScanOpen: () => { throw new Error("no storage backend registered"); },
-      storageScanNext: () => { throw new Error("no storage backend registered"); },
-      storageScanClose: () => { throw new Error("no storage backend registered"); },
-    },
-    "duckdb:extension/index-host": {
-      indexTypeList: () => [],
-      indexCreate: () => { throw new Error("no index backend registered"); },
-      indexAppend: () => { throw new Error("no index backend registered"); },
-      indexBuild: () => { throw new Error("no index backend registered"); },
-      indexSearch: () => { throw new Error("no index backend registered"); },
-      indexDrop: () => { throw new Error("no index backend registered"); },
-    },
-    "duckdb:extension/files-host": {
-      fileOpen: () => { throw new Error("no host file backend registered"); },
-      fileRead: () => { throw new Error("no host file backend registered"); },
-      fileClose: () => { throw new Error("no host file backend registered"); },
-    },
-  };
+  let driver: RuntimeGuestDriver;
+  try {
+    const boot = await withTimeout(
+      bootRuntimeGuestFromUrl(runtimeGuestUrl),
+      timeoutMs,
+      `runtime-guest boot exceeded ${timeoutMs} ms`,
+    );
+    driver = boot.driver;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new DuckLinkInstantiationError(
+      `createDuckLinkDataset: runtime-guest boot failed: ${msg}`,
+    );
+  }
 
-  // Instantiate via wasi-polyfill's RuntimeBindgen. JSPI async is
-  // opted-in on the poll import + the execute export so a query
-  // that transitively polls a wasi:io/poll pollable can suspend the
-  // guest through the polyfill's async plugins (matches ducklink's
-  // own web boot). Requires host JSPI (Chrome 137+).
-  const createRuntimeBindgen =
-    (runtimeMod as unknown as { createRuntimeBindgen: (opts: unknown) => { instantiate: (bytes: Uint8Array) => Promise<unknown> } }).createRuntimeBindgen;
-  const bindgen = createRuntimeBindgen({
-    polyfill,
-    additionalImports: duckdbStubImports,
-    jcoOptions: {
-      asyncMode: "jspi",
-      asyncImports: [
-        "wasi:io/poll@0.2.6#[method]pollable.block",
-        "wasi:io/poll@0.2.6#poll",
-      ],
-      asyncExports: ["duckdb:component/database#execute"],
+  // Compose the imports the DuckLink core needs. The bridge
+  // supplies:
+  //   * `wasi:cli/environment|stdout|stderr@0.2.6`
+  //   * `wasi:filesystem/preopens|types@0.2.6`
+  //   * `wasi:io/streams|poll|error@0.2.6`
+  //   * `wasi:clocks/wall-clock@0.2.6`
+  //   * resource-handle lifecycle for wasi:io/streams'
+  //     `input-stream`/`output-stream` and wasi:filesystem/types'
+  //     `descriptor`/`directory-entry-stream` (method dispatch
+  //     runs through the same handle-table protocol as the
+  //     runtime-guest emitter's own resource wrappers).
+  //
+  // The DuckLink extension-loader hooks + callback dispatch +
+  // tvm:memory imports are stubbed here — the dashboard demo's
+  // plain-query path does not exercise extension loading. Same
+  // set of stubs the previous jco-based boot used.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const createWasiProviders = (bridgeMod as any).createWasiProviders as (opts: {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    filesystem?: { preopens?: Array<{ path: string }>; mkdirs?: string[] };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  }) => Record<string, unknown>;
+  const wasiImpls = createWasiProviders({
+    // Mirrors the DuckLink web-demo boot: writable in-memory `/`
+    // preopen + a pre-created `/.duckdb` so DuckDB's non-recursive
+    // `CreateDirectory` succeeds on `LOAD`.
+    filesystem: {
+      preopens: [{ path: "/" }],
+      mkdirs: ["/.duckdb"],
     },
   });
 
-  let instance: unknown;
+  const duckdbStubImpls: Record<string, unknown> = {
+    "duckdb:component/host-extension-loader": {
+      requestLoad: () => false,
+    },
+    "duckdb:component/extension-loader-hooks": {
+      getPendingRegistrations: () => ({
+        scalars: [],
+        tables: [],
+        aggregates: [],
+        macros: [],
+        replacementScans: [],
+        logicalTypes: [],
+        casts: [],
+      }),
+    },
+    "duckdb:extension/callback-dispatch@5.0.0": {
+      callScalarBatchCol: () => { throw new Error("callbacks unavailable"); },
+      callAggregateCol: () => { throw new Error("callbacks unavailable"); },
+      callCastCol: () => { throw new Error("callbacks unavailable"); },
+      callScalar: () => { throw new Error("callbacks unavailable"); },
+      callTable: () => { throw new Error("callbacks unavailable"); },
+      callPragma: () => { throw new Error("callbacks unavailable"); },
+      callCast: () => { throw new Error("callbacks unavailable"); },
+    },
+    "tvm:memory/bytes@0.1.0": {
+      read: () => { throw new Error("tvm:memory/bytes not wired"); },
+      write: () => { throw new Error("tvm:memory/bytes not wired"); },
+    },
+    "tvm:memory/manager@0.1.0": {
+      createRegion: () => { throw new Error("tvm:memory/manager not wired"); },
+      destroyRegion: () => { throw new Error("tvm:memory/manager not wired"); },
+      alloc: () => { throw new Error("tvm:memory/manager not wired"); },
+      dealloc: () => { throw new Error("tvm:memory/manager not wired"); },
+      describeRegion: () => { throw new Error("tvm:memory/manager not wired"); },
+    },
+  };
+
+  const impls = { ...wasiImpls, ...duckdbStubImpls };
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const registerHostProviders = (bindingsMod as any).registerHostProviders as (
+    driver: RuntimeGuestDriver,
+    impls: Record<string, unknown>,
+  ) => Record<string, number>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const bindRuntimeGuest = (bindingsMod as any).bindRuntimeGuest as (
+    driver: RuntimeGuestDriver,
+    instanceHandle: number,
+  ) => Record<string, unknown>;
+
+  let componentHandle: number;
+  let instanceHandle: number;
   try {
-    instance = await withTimeout(
-      bindgen.instantiate(componentBytes),
-      timeoutMs,
-      `wasi-polyfill instantiate exceeded ${timeoutMs} ms`,
-    );
+    componentHandle = driver.parseComponent(componentBytes);
+    const providerHandles = registerHostProviders(driver, impls);
+    const imports = Object.entries(providerHandles).map(([interfaceName, providerHandle]) => ({
+      interfaceName,
+      providerHandle,
+    }));
+    instanceHandle = driver.instantiateWithImports(componentHandle, imports);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new DuckLinkInstantiationError(
@@ -459,14 +477,10 @@ export async function createDuckLinkDataset(
     );
   }
 
-  const exports = (instance as { exports?: Record<string, unknown> }).exports
-    ?? (instance as Record<string, unknown>);
-  const database = exports["database"] as DuckLinkDatabase | undefined;
-  if (!database) {
-    throw new DuckLinkInstantiationError(
-      `createDuckLinkDataset: instantiated component has no 'database' export`,
-    );
-  }
+  const api = bindRuntimeGuest(driver, instanceHandle);
+  const database = wrapEmittedDatabase(
+    api["duckdb:component/database"] as EmittedDatabaseInterface | undefined,
+  );
 
   // Open the in-memory connection.
   const openResult = database.open(undefined);
@@ -524,31 +538,135 @@ export async function createDuckLinkDataset(
   return wrapped;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function createPolyfillWithFsWorkaround(wasip2Mod: any): unknown {
-  const AllowAllPolicy = wasip2Mod.AllowAllPolicy;
-  const Polyfill = wasip2Mod.Polyfill;
-  // Runtime class extension; the AllowAllPolicy shape is not part
-  // of the TypeScript declaration graph (dynamic-imported).
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  class FsPolicy extends (AllowAllPolicy as any) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    configure(iface: any): Record<string, unknown> {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const cfg = (super.configure(iface) as any) as Record<string, unknown>;
-      if (iface.package === "wasi:filesystem") {
-        cfg["implementation"] = "memory";
-        const currentOpts = (cfg["options"] as Record<string, unknown>) ?? {};
-        cfg["options"] = {
-          ...currentOpts,
-          preopens: [{ path: "/" }],
-          mkdirs: ["/.duckdb"],
-        };
-      }
-      return cfg;
-    }
+// ---------------------------------------------------------------------------
+// Emitted-binding → DuckLinkDatabase adapter
+// ---------------------------------------------------------------------------
+
+/**
+ * Minimal subset of the wasmos-browser runtime-guest driver shape
+ * this module needs. Kept as a structural interface so the actual
+ * driver from `@tegmentum/wasmos-browser` (imported dynamically)
+ * satisfies it without a hard type dep.
+ */
+interface RuntimeGuestDriver {
+  parseComponent(bytes: Uint8Array): number;
+  registerHostProvider(interfaceName: string, funcCount: number): number;
+  registerRouter(
+    providerHandle: number,
+    callback: (funcIdx: number, args: Uint8Array) => Uint8Array,
+  ): void;
+  instantiateWithImports(
+    componentHandle: number,
+    imports: ReadonlyArray<{ interfaceName: string; providerHandle: number }>,
+  ): number;
+  callExport(instanceHandle: number, exportName: string, argFrame: Uint8Array): Uint8Array;
+}
+
+/**
+ * The subset of the emitted `duckdb:component/database` interface
+ * the boot path consumes off the `bindRuntimeGuest` result. Every
+ * method returns Ok-Err results matching the WIT signature —
+ * `wrapEmittedDatabase` narrows the error variant into the
+ * `DuckLinkDatabase`-compatible shape below.
+ */
+interface EmittedDatabaseInterface {
+  open(path: string | undefined): { tag: "ok"; val: unknown } | { tag: "err"; val: string };
+  close(conn: unknown): void;
+  execute(
+    conn: unknown,
+    sql: string,
+  ): { tag: "ok"; val: DuckLinkQueryResult } | { tag: "err"; val: EmittedDuckError };
+  prepare(
+    conn: unknown,
+    sql: string,
+  ):
+    | { tag: "ok"; val: EmittedPreparedStatement }
+    | { tag: "err"; val: EmittedDuckError };
+}
+
+interface EmittedPreparedStatement {
+  execute(
+    params: DuckLinkDuckvalue[],
+  ): { tag: "ok"; val: DuckLinkQueryResult } | { tag: "err"; val: EmittedDuckError };
+  parameterCount?(): number;
+  drop?(): void;
+  [Symbol.dispose]?(): void;
+}
+
+type EmittedDuckError =
+  | { tag: "invalidargument"; val: string }
+  | { tag: "unsupported"; val: string }
+  | { tag: "invalidstate"; val: string }
+  | { tag: "io"; val: string }
+  | { tag: "internal"; val: string };
+
+/**
+ * Convert the emitted-binding `database` interface into a shape
+ * matching the test-facing `DuckLinkDatabase` interface — same
+ * `{tag:'ok'|'err', val}` result shape as before, with the
+ * runtime-guest `duckerror` variant normalised into
+ * `{code?: number; message: string}` so the adapter's error
+ * handling continues to work unchanged.
+ *
+ * Exported so future landings (e.g. a Node-lane variant using a
+ * different transport) can reuse the mapping.
+ */
+export function wrapEmittedDatabase(
+  emitted: EmittedDatabaseInterface | undefined,
+): DuckLinkDatabase {
+  if (!emitted) {
+    throw new DuckLinkInstantiationError(
+      "createDuckLinkDataset: bindRuntimeGuest returned no 'duckdb:component/database' interface",
+    );
   }
-  return new Polyfill({ policy: new FsPolicy() });
+  return {
+    open(path) {
+      return emitted.open(path);
+    },
+    close(conn) {
+      emitted.close(conn);
+    },
+    execute(conn, sql) {
+      const r = emitted.execute(conn, sql);
+      if (r.tag === "err") {
+        return { tag: "err", val: duckErrorToDucklinkError(r.val) };
+      }
+      return r;
+    },
+    prepare(conn, sql) {
+      const r = emitted.prepare(conn, sql);
+      if (r.tag === "err") {
+        return { tag: "err", val: duckErrorToDucklinkError(r.val) };
+      }
+      const stmt = r.val;
+      const wrapped: DuckLinkPreparedStatement = {
+        parameterCount: stmt.parameterCount
+          ? () => (stmt.parameterCount as () => number)()
+          : undefined,
+        execute(params) {
+          const er = stmt.execute(params);
+          if (er.tag === "err") {
+            return { tag: "err", val: duckErrorToDucklinkError(er.val) };
+          }
+          return er;
+        },
+        drop() {
+          if (typeof stmt.drop === "function") {
+            stmt.drop();
+          } else if (typeof stmt[Symbol.dispose] === "function") {
+            (stmt[Symbol.dispose] as () => void)();
+          }
+        },
+      };
+      return { tag: "ok", val: wrapped };
+    },
+  };
+}
+
+function duckErrorToDucklinkError(v: EmittedDuckError): DuckLinkDuckerror {
+  // The WIT duckerror variant carries only a string payload per
+  // arm; the tag itself is the "code" the caller may switch on.
+  return { message: `${v.tag}: ${v.val}` };
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
