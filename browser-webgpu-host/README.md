@@ -59,6 +59,60 @@ cargo build -p browser-webgpu-host
 cargo run -p browser-webgpu-host -- <path/to/component.wasm>
 ```
 
+## Bench-profiling / warm-cache mode (`--repeat N`)
+
+The standalone binary supports a `--repeat N` flag that invokes the
+guest's `wasi:cli/run.run()` export `N` times in one host process,
+caching the setup pool that is otherwise paid per subprocess:
+
+- **Cached across iterations** — `Engine`, `Component` (parsed once
+  from disk), `Linker` (WASI + browser:webgpu wiring). These are
+  process-immutable after construction; there is no correctness
+  reason to rebuild them per invocation.
+- **Fresh per iteration** — `Store`, `HostState` (which owns the
+  `wgpu::Instance` and the WASI resource table), `Instance` (via
+  `sync::Command::instantiate`). Keeping these fresh preserves
+  per-invocation isolation semantics — no state leaks between guest
+  calls, same shape a subprocess-per-invocation caller sees.
+
+When `--repeat > 1`, the host emits `TIMING:` lines on stderr for
+per-phase measurement (the guest's stdout is untouched so existing
+bench scripts that grep `INFERENCE_MS=` keep working):
+
+```
+TIMING: phase=component_from_file ms=<f>       # once
+TIMING: phase=linker_setup ms=<f>              # once
+TIMING: iter=<i> state_ms=<f> instantiate_ms=<f> run_ms=<f> iter_wall_ms=<f>
+```
+
+### Measured cost breakdown — MobileNetV2 through the ORT-wasm chain
+
+Reference workload from cognition's M17 lane
+(`~/git/onnxruntime-wasm/build-wasi-sdk/link/onnxruntime-wasi.component.wasm`,
+21 MB component, 14 MB `.ort` model, 25-kernel browser-webgpu EP).
+Measured 2026-08-09 on arm64-apple-darwin, wasmtime 47.0.2, wgpu
+26.0.1, Metal backend:
+
+| Phase | Cost | Amortization |
+|---|---:|---|
+| `Component::from_file` (21 MB parse+validate) | ~620 ms | once per process |
+| `Linker::new + add_to_linker` | 0.12 ms | once per process |
+| `Store::new + HostState::new` | 0.05-0.09 ms | per iteration |
+| `Command::instantiate` (fresh Instance) | 0.12-0.17 ms | per iteration |
+| Guest `wasi:cli/run.run()` body (dominant) | 258-279 ms | per iteration |
+
+Naive subprocess-per-invocation wall (existing bench): **1037 ms
+median**. Warm `--repeat` iter wall (steady state): **264 ms median**.
+Ratio: **3.93× faster** for multi-inference user stories.
+
+The wasmtime component-model per-invocation cost is ~0.3 ms — three
+orders of magnitude below Session.Run — so the 264 ms warm residual
+is 99.9 % guest work (Session.Run itself + per-invocation ORT env /
+wgpu device init inside the fresh `HostState`). Further gains would
+require the guest driver to hold its ORT session alive across
+`run()` calls; see cognition's `docs/perf-ort-vs-tvm.md` for the
+full workload-level treatment.
+
 The binary loads a wasm component that imports
 `browser:webgpu/gpu@0.8.0` (typically composed alongside a
 `wasi:cli/run` export), constructs a wgpu-backed host, links the
