@@ -15,6 +15,11 @@ crate-type = ["rlib"]
 # component manager cycle-free with `wasmos-runtime`, which will
 # eventually import this crate for boot wiring.
 wasmos-sql-types = { path = "../wasmos-sql-types" }
+# ADR-0014 §S3 — CM exports `WorkflowProvider` under the `cm:`
+# prefix so `wasmos.workflow.status('cm:<uuid>')` hydrates from
+# the CM's in-memory workflow bookkeeping. Substrate itself has
+# no wasmos-runtime dep so the arrow stays cycle-free.
+wasmos-workflow = { path = "../wasmos-workflow" }
 # UUIDv7 handles for `component-id` / `instance-id`. Version matches
 # the pin already in the workspace root so a single `uuid` crate flows
 # through the tree.

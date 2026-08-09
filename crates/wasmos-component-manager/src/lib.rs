@@ -121,6 +121,11 @@ pub mod procedures;
 pub mod projections;
 pub mod provider;
 pub mod registry;
+pub mod workflow_provider;
+
+pub use workflow_provider::{
+    ComponentManagerWorkflowProvider, WorkflowRecord, WorkflowState, CM_WORKFLOW_PREFIX,
+};
 
 use std::sync::Arc;
 use wasmos_sql_types::procedures::ProcedureProvider;

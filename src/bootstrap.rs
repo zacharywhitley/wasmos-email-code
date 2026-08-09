@@ -1530,6 +1530,12 @@ fn build_service_graph(
     // through CALL is visible through SELECT in the same materialization
     // window.
     sql.register_procedure_provider(install_component_manager(component_manager.clone()));
+    // Capture the CM's WorkflowState handle BEFORE the projection
+    // wire-up consumes the Arc<ComponentManager> — both handles
+    // share the same underlying Arc<WorkflowState>, so a
+    // `handle_start` transition through the procedure surface is
+    // immediately visible through the substrate's `cm:` provider.
+    let cm_workflow_state = Arc::clone(component_manager.workflow_state());
     let component_manager_projections =
         install_component_manager_projections(component_manager);
     sql.register_provider(component_manager_projections.clone());
@@ -1575,6 +1581,18 @@ fn build_service_graph(
             wasmos_scheduler::SchedulerWorkflowProvider::shared(scheduler_store),
         )
         .expect("scheduler workflow provider registers");
+    // ADR-0014 §S3 — component-manager provider under `cm:`
+    // hydrates from the CM's in-memory WorkflowState. Shares the
+    // same Arc<WorkflowState> the ComponentManager writes into so
+    // `wasmos.components.start` transitions are immediately visible
+    // through `wasmos.workflow.status('cm:<uuid>')`.
+    workflow_substrate
+        .install_workflow(
+            wasmos_component_manager::ComponentManagerWorkflowProvider::shared(
+                cm_workflow_state,
+            ),
+        )
+        .expect("component-manager workflow provider registers");
     sql.register_procedure_provider(
         workflow_substrate.clone() as Arc<dyn ProcedureProvider>,
     );

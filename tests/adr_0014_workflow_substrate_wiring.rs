@@ -302,6 +302,127 @@ async fn wasmos_workflow_cancel_on_recorded_firing_surfaces_already_terminal() {
     );
 }
 
+// ---- ADR-0014 §S3 — component-manager-side wire-through ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cm_start_returns_cm_prefixed_workflow_id_and_records_completed() {
+    // Full ADR-0014 §S3 loop:
+    //   1. `CALL wasmos.components.start(...)` returns a workflow-id
+    //      shaped `cm:<uuid>`.
+    //   2. `CALL wasmos.workflow.status('cm:<uuid>')` returns the
+    //      matching WorkflowDescriptor with status="completed",
+    //      provider="cm", origin="wasmos.components.start".
+    //   3. `CALL wasmos.workflow.describe('cm:<uuid>')` returns the
+    //      three-step history (pending → running → completed).
+    //   4. After `CALL wasmos.system.refresh()`,
+    //      `SELECT * FROM "wasmos.workflows.workflows"` surfaces the
+    //      workflow row.
+    let system = init().await.expect("init");
+    let start_out = system
+        .sql()
+        .execute(
+            "CALL wasmos.components.start('demo-workflow', 'placeholder-source', '{}')",
+        )
+        .expect("wasmos.components.start must dispatch");
+    // start returns a workflow-id row.
+    let Value::String(workflow_id) = &start_out.rows[0][0] else {
+        panic!("start row 0 must be a workflow-id string; got {:?}", start_out.rows[0][0]);
+    };
+    let workflow_id = workflow_id.clone();
+    assert!(
+        workflow_id.starts_with("cm:"),
+        "workflow-id must be cm:<uuid> per ADR-0014 §S3; got {workflow_id}"
+    );
+
+    // Status via substrate.
+    let call = format!("CALL wasmos.workflow.status('{workflow_id}')");
+    let status_out = system
+        .sql()
+        .execute(&call)
+        .expect("CALL wasmos.workflow.status");
+    assert_eq!(status_out.rows.len(), 1, "status must return one row");
+    let Value::Json(row_json) = &status_out.rows[0][0] else {
+        panic!(
+            "status row must be Value::Json; got {:?}",
+            status_out.rows[0][0]
+        );
+    };
+    assert!(
+        row_json.contains(&format!("\"id\":\"{workflow_id}\"")),
+        "status row must echo the workflow-id; got: {row_json}"
+    );
+    assert!(
+        row_json.contains("\"provider\":\"cm\""),
+        "status row must name the cm provider; got: {row_json}"
+    );
+    assert!(
+        row_json.contains("\"status\":\"completed\""),
+        "S3 fabricates synchronously — workflow must be Completed; got: {row_json}"
+    );
+    assert!(
+        row_json.contains("\"origin\":\"wasmos.components.start\""),
+        "origin must trace back to the CALL that spawned the workflow; got: {row_json}"
+    );
+
+    // Describe returns three step rows (pending, running, completed).
+    let call = format!("CALL wasmos.workflow.describe('{workflow_id}')");
+    let describe_out = system
+        .sql()
+        .execute(&call)
+        .expect("CALL wasmos.workflow.describe");
+    assert_eq!(
+        describe_out.rows.len(),
+        3,
+        "describe must return three step rows (pending, running, completed)"
+    );
+
+    // Projection surfaces the workflow after a refresh.
+    system
+        .sql()
+        .execute("CALL wasmos.system.refresh()")
+        .expect("refresh projections");
+    let projection_out = system
+        .sql()
+        .execute("SELECT id, provider, status FROM \"wasmos.workflows.workflows\"")
+        .expect("SELECT workflows projection");
+    assert!(
+        projection_out.rows.iter().any(|r| matches!(
+            &r[0],
+            Value::String(s) if s == &workflow_id
+        )),
+        "projection must surface the freshly-started workflow; rows={:?}",
+        projection_out.rows
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cm_workflow_cancel_on_terminal_returns_already_terminal() {
+    // Every S3 workflow completes synchronously inside handle_start
+    // — cancel MUST report AlreadyTerminal, matching the honest
+    // state. When real async load+instantiate lands (a follow-up),
+    // this test surface flips: non-terminal cancels succeed and
+    // transition the workflow to Cancelling.
+    let system = init().await.expect("init");
+    let start_out = system
+        .sql()
+        .execute("CALL wasmos.components.start('cancel-terminal', 'placeholder', '{}')")
+        .expect("start");
+    let Value::String(workflow_id) = &start_out.rows[0][0] else {
+        panic!("start row 0 must be workflow-id string");
+    };
+    let workflow_id = workflow_id.clone();
+    let call = format!("CALL wasmos.workflow.cancel('{workflow_id}', 'operator')");
+    let err = system
+        .sql()
+        .execute(&call)
+        .expect_err("cancel on synchronously-completed workflow must error");
+    let msg = format!("{err:?}");
+    assert!(
+        msg.contains("terminal") || msg.contains("Terminal"),
+        "error must name the already-terminal condition; got: {msg}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn workflows_projection_schema_visible_in_catalog() {
     // ProjectionProvider registration is proven via the presence of

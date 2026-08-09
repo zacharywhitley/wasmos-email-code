@@ -667,22 +667,104 @@ fn handle_start<S: Send + 'static>(
     let (name, source, config) = decode_load_args(args)?;
     let mut state = cm.state.lock().map_err(poisoned)?;
 
+    // ADR-0014 §S3 — mint a real cm:<uuid> workflow-id, record a
+    // WorkflowRecord that starts Pending, run the (synchronous)
+    // fabrication, transition Running → Completed on success or
+    // Failed on error. The substrate now surfaces this workflow
+    // through `wasmos.workflow.status('cm:<uuid>')`. Closes the
+    // ADR-0010 §Slice E synthetic-terminal caveat — the id shape
+    // migrates from bare UUIDv7 to cm:<uuid>, but every existing
+    // caller today treats the return as opaque so this is not a
+    // wire-compat break.
+    let workflow_uuid = Uuid::now_v7();
+    let start_ns = wall_clock_ns_for_workflow();
+    cm.workflow_state
+        .insert(crate::workflow_provider::WorkflowRecord {
+            id: workflow_uuid,
+            origin: "wasmos.components.start".into(),
+            principal: ctx.principal.clone(),
+            status: wasmos_workflow::WorkflowStatus::Pending,
+            started_at_ns: start_ns,
+            updated_at_ns: start_ns,
+            completed_at_ns: None,
+            steps: vec![wasmos_workflow::StepRecord {
+                seq: 0,
+                timestamp_ns: start_ns,
+                kind: "pending".into(),
+                payload: None,
+                correlation_id: Some(ctx.correlation_id.clone()),
+            }],
+        });
+
+    // Transition to Running before the fabrication call so a
+    // concurrent status() reader observes the intermediate state
+    // (mostly meaningful once real async load+instantiate lands; the
+    // synchronous S3 scaffold keeps the transition visible for
+    // API-shape stability).
+    let running_ns = wall_clock_ns_for_workflow();
+    cm.workflow_state.transition(
+        workflow_uuid,
+        wasmos_workflow::WorkflowStatus::Running,
+        running_ns,
+        false,
+        wasmos_workflow::StepRecord {
+            seq: 1,
+            timestamp_ns: running_ns,
+            kind: "running".into(),
+            payload: None,
+            correlation_id: Some(ctx.correlation_id.clone()),
+        },
+    );
+
     // start is workflow-class, not idempotent-class, so it does not
     // consult the idempotency cache. It DOES still record the
-    // fabricated load so a later `list()` sees the intent.
-    let _outcome = load_into_registry(
+    // fabricated load so a later `list()` sees the intent — the
+    // ADR-0010 §Slice E real-async-load promise still lands with a
+    // separate workflow-substrate consumer; the S3 scaffold keeps
+    // the fabrication behavior verbatim so this landing is
+    // additive.
+    let outcome = load_into_registry(
         &mut state.registry,
-        name,
+        name.clone(),
         source,
         config,
         ctx.principal.clone(),
     );
 
-    // ADR-0010 §Notes: until the workflow substrate lands, `start`
-    // returns a synthetic already-terminal workflow-id. UUIDv7 keeps
-    // the id shape stable across the Slice-E flip.
-    let workflow_id = Uuid::now_v7();
-    Ok(ProcedureResult::WorkflowId(workflow_id.to_string()))
+    let complete_ns = wall_clock_ns_for_workflow();
+    let payload = serde_json::json!({
+        "component_id": outcome.component_id.to_string(),
+        "name": name,
+    })
+    .to_string();
+    cm.workflow_state.transition(
+        workflow_uuid,
+        wasmos_workflow::WorkflowStatus::Completed,
+        complete_ns,
+        true,
+        wasmos_workflow::StepRecord {
+            seq: 2,
+            timestamp_ns: complete_ns,
+            kind: "completed".into(),
+            payload: Some(payload),
+            correlation_id: Some(ctx.correlation_id.clone()),
+        },
+    );
+
+    Ok(ProcedureResult::WorkflowId(format!(
+        "{}:{workflow_uuid}",
+        crate::workflow_provider::CM_WORKFLOW_PREFIX
+    )))
+}
+
+/// Wall-clock nanoseconds since Unix epoch — S3-specific helper so
+/// the workflow-side timestamps stay consistent with the
+/// component-side records the CM's other paths write. Pre-1970
+/// clocks collapse to 0; overflow saturates to u64::MAX.
+fn wall_clock_ns_for_workflow() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
 }
 
 // ---------------------------------------------------------------------
@@ -1322,7 +1404,14 @@ mod tests {
         let ProcedureResult::WorkflowId(id) = out else {
             panic!("expected WorkflowId, got {out:?}");
         };
-        let wf = Uuid::parse_str(&id).expect("workflow id parseable");
+        // ADR-0014 §S3 — workflow-id is now `cm:<uuidv7>` rather
+        // than a bare UUID. The prefix matches
+        // `CM_WORKFLOW_PREFIX`; the tail is a UUIDv7.
+        let (prefix, tail) = id
+            .split_once(':')
+            .expect("workflow id must be `<prefix>:<tail>`");
+        assert_eq!(prefix, crate::workflow_provider::CM_WORKFLOW_PREFIX);
+        let wf = Uuid::parse_str(tail).expect("workflow id tail parseable");
         assert_eq!(wf.get_version_num(), 7);
 
         // The synchronous `start` should have side-effected a

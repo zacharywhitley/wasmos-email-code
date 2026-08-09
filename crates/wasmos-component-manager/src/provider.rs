@@ -131,6 +131,17 @@ pub struct ComponentManager<S: Send + 'static = ()> {
     ///
     /// [`Unresolved`]: crate::registry::LaneHint::Unresolved
     pub(crate) lane_dispatcher: Arc<dyn crate::loader::LaneDispatcher<S>>,
+    /// ADR-0014 §S3 — in-memory registry of `cm:<uuid>` workflows
+    /// minted by `handle_start`. Read side is exposed via
+    /// [`ComponentManagerWorkflowProvider`], which the bootstrap
+    /// installs on the workflow substrate; write side is
+    /// `handle_start`'s Pending → Running → Completed transitions.
+    /// `Arc` so the read-side wrapper shares state with the write-
+    /// side procedure handler without needing a locked reference
+    /// through the ComponentManager.
+    ///
+    /// [`ComponentManagerWorkflowProvider`]: crate::ComponentManagerWorkflowProvider
+    pub(crate) workflow_state: Arc<crate::workflow_provider::WorkflowState>,
     /// Precomputed procedure definitions. Handed to
     /// `SqlService::register_procedure_provider` via
     /// [`ProcedureProvider::procedures`]; the same list also
@@ -380,8 +391,24 @@ impl<S: Send + 'static> ComponentManager<S> {
             tenant: String::new(),
             linker_builder: builder,
             lane_dispatcher,
+            workflow_state: Arc::new(
+                crate::workflow_provider::WorkflowState::new(),
+            ),
             idle_sweeper: Mutex::new(None),
         })
+    }
+
+    /// Handle to the in-memory workflow registry [`handle_start`]
+    /// writes into. The bootstrap uses this to build a
+    /// [`ComponentManagerWorkflowProvider`] sharing the same
+    /// `Arc<WorkflowState>` so the substrate's read surface + the
+    /// procedure surface's write side observe the same map.
+    ///
+    /// [`handle_start`]: crate::procedures::handle_start
+    /// [`ComponentManagerWorkflowProvider`]: crate::ComponentManagerWorkflowProvider
+    #[must_use]
+    pub fn workflow_state(&self) -> &Arc<crate::workflow_provider::WorkflowState> {
+        &self.workflow_state
     }
 
     /// Convenience — same as [`Self::new_with_linker`] but also
