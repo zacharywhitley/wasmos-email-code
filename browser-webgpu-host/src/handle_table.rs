@@ -22,6 +22,15 @@ use std::marker::PhantomData;
 
 use wasmtime::component::ResourceTable;
 
+// ---- Instance init helper --------------------------------------------
+
+/// Convenience: create a fresh `wgpu::Instance` with the default
+/// backend/flags. Kept as a free fn so both `GpuState::instance_or_init`
+/// and any host-side tests can share the same construction path.
+pub fn new_instance() -> wgpu::Instance {
+    wgpu::Instance::new(&wgpu::InstanceDescriptor::default())
+}
+
 /// Central handle table + wgpu-instance carrier for the host state.
 pub struct GpuState {
     /// One resource table drives *all* WIT resource handles — each
@@ -113,10 +122,14 @@ pub struct WgpuRenderPassEncoder {
     pub _placeholder: PhantomData<()>,
 }
 
-/// Analogous to `WgpuRenderPassEncoder` — compute passes borrow the
-/// command encoder in wgpu, resolved via `forget_lifetime` at 18.5.
+/// Compute pass encoder. wgpu's `ComputePass<'a>` borrows the parent
+/// `CommandEncoder`; we call `forget_lifetime()` to get a
+/// `ComputePass<'static>` that can live in the resource table. Any
+/// mutation on the parent encoder while the pass is still recording is
+/// a wgpu runtime error, which the WIT surface papers over by
+/// disciplining callers to `end()` before returning the encoder.
 pub struct WgpuComputePassEncoder {
-    pub _placeholder: PhantomData<()>,
+    pub inner: Option<wgpu::ComputePass<'static>>,
 }
 
 /// Command buffers are single-use in WebGPU (`submit()` consumes
@@ -129,11 +142,20 @@ pub struct WgpuBuffer {
     pub inner: Option<wgpu::Buffer>,
 }
 
-/// A view into a currently-mapped buffer. M18.5 will hold either a
-/// `wgpu::BufferSlice<'static>` (via `forget_lifetime`) or an owned
-/// `Vec<u8>` staging copy — TBD by the mapping path chosen.
+/// A view into a currently-mapped buffer.
+///
+/// The M18.5 mapping path re-materializes the wgpu `BufferView` /
+/// `BufferViewMut` on every `read` / `write` call: this resource just
+/// records which buffer + which byte range the view covers, plus the
+/// resource-table rep of the buffer so we can look it up without
+/// wrestling the borrow checker. Multiple mapped-range resources may
+/// alias the same buffer as long as their byte ranges don't overlap
+/// (per wgpu's `get_mapped_range` contract), and dropping this resource
+/// is a no-op — the underlying map lives on the buffer.
 pub struct WgpuMappedRange {
-    pub _placeholder: PhantomData<()>,
+    pub buffer_rep: u32,
+    pub offset: u64,
+    pub size: u64,
 }
 
 pub struct WgpuTexture {

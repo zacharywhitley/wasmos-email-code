@@ -19,6 +19,7 @@
 //! M18.5 may split them per-resource as method bodies grow beyond a
 //! few lines each.
 
+pub mod convert;
 pub mod types;
 pub mod gpu;
 pub mod resources;
