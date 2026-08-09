@@ -392,28 +392,25 @@ export async function createDuckLinkDataset(
       timeoutMs,
       `runtime-guest boot exceeded ${timeoutMs} ms`,
     );
-    // `@tegmentum/wasmos-browser` exposes `registerRouter` as a
-    // top-level module export (from `embedder-callbacks-impl`), not
-    // as a method on the driver. The runtime-guest emitter's contract
-    // is `driver.registerRouter(providerHandle, callback)` — splice
-    // the module-level function onto the driver here so the emitted
-    // `registerHostProviders(driver, impls)` finds it where it looks.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const registerRouter = (wasmosBrowserMod as any).registerRouter as (
-      providerHandle: number,
-      callback: (funcIdx: number, args: Uint8Array) => Uint8Array | Promise<Uint8Array>,
-    ) => void;
-    if (typeof registerRouter !== "function") {
+    // `@tegmentum/wasmos-browser` now exposes `registerRouter` as a
+    // driver instance method (delegating to the same module-level
+    // `embedder-callbacks-impl` registry that its standalone export
+    // uses), so the runtime-guest emitter's `registerHostProviders(
+    // driver, impls)` contract — `driver.registerRouter(providerHandle,
+    // callback)` — is satisfied out of the box. Guard against an older
+    // wasmos-browser build that pre-dates that surfacing with a
+    // targeted error rather than a mystifying "driver.registerRouter
+    // is not a function" deep inside the emitted binding.
+    if (typeof (boot.driver as { registerRouter?: unknown }).registerRouter !== "function") {
       throw new DuckLinkInstantiationError(
-        "createDuckLinkDataset: @tegmentum/wasmos-browser is missing " +
-          "the `registerRouter` export — the runtime-guest emitter's " +
-          "provider router cannot be bound. Update wasmos-browser to " +
-          "a build that surfaces embedder-callbacks-impl's registerRouter.",
+        "createDuckLinkDataset: @tegmentum/wasmos-browser boot did not " +
+          "return a driver with a `registerRouter` method — the runtime-" +
+          "guest emitter's provider router cannot be bound. Update " +
+          "wasmos-browser to a build that exposes registerRouter on the " +
+          "driver (see wit-js-bindgen@f3-driver-registerrouter).",
       );
     }
-    driver = Object.assign(boot.driver, {
-      registerRouter,
-    }) as RuntimeGuestDriver;
+    driver = boot.driver;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new DuckLinkInstantiationError(
