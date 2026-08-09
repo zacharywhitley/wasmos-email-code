@@ -32,8 +32,17 @@
 // See docs/vela-phase-3-notion.md for the plan doc.
 
 import { createEditor, bindToDocument } from "@vela/rich-text";
-import { createLoroCrdtDocumentStore } from "@wasmos/rich-text-doc-loro";
+import {
+    createLoroCrdtDocumentStore,
+    peerColor,
+} from "@wasmos/rich-text-doc-loro";
 import { Router, installBrowserHistory } from "@vela/router";
+import {
+    $getSelection,
+    $isRangeSelection,
+    COMMAND_PRIORITY_LOW,
+    SELECTION_CHANGE_COMMAND,
+} from "lexical";
 import { loadSeed } from "./demo-data.mjs";
 
 // -----------------------------------------------------------------------------
@@ -50,6 +59,7 @@ const statusEl = document.querySelector('[data-testid="status"]');
 const editorEl = document.getElementById("editor");
 const editorEmptyEl = document.getElementById("editor-empty");
 const lockedNoteEl = document.getElementById("locked-note");
+const peerCursorOverlayEl = document.getElementById("peer-cursor-overlay");
 
 function setStatus(msg) {
     if (statusEl) statusEl.textContent = msg;
@@ -140,6 +150,10 @@ let currentEditor = null;
 let currentPageId = null;
 let currentDocId = null;
 let seedPrimed = new Set(); // doc-ids we've seeded the initial content into
+// Cursor + selection presence — teardown hooks for the current page.
+let currentSelectionCleanup = null; // unregister the Lexical command listener
+let currentEphemeralUnsub = null; // unsubscribe the peers-changed listener
+let currentPeerCursors = []; // last snapshot rendered — used for redraw on resize
 
 function tabScopedPeerId() {
     // sessionStorage-backed tab id keeps the two-tab test stable —
@@ -199,6 +213,14 @@ async function rebuildStore(principal) {
         displayName: principal?.display_name ?? displayNameFor(peerId),
         presenceHeartbeatMs: 3000,
         presenceTimeoutMs: 12000,
+        // Real-time cursor + selection overlays via
+        // Loro's EphemeralStore. Debounced at 100ms so per-keystroke
+        // selection-change events don't flood the channel; TTL 15s
+        // so a peer that closed its tab drops off remote overlays
+        // within one presence-timeout window.
+        enableEphemeral: true,
+        ephemeralTtlMs: 15000,
+        ephemeralDebounceMs: 100,
     });
     // Every presence change re-renders the strip.
     store.presence().subscribe(renderPresence);
@@ -337,7 +359,8 @@ async function openPage(pageId) {
         await rebuildStore(principal);
     }
 
-    // Tear down any prior binding + editor.
+    // Tear down any prior binding + editor + cursor listeners.
+    teardownPeerCursorTracking();
     if (currentBinding) {
         currentBinding.dispose();
         currentBinding = null;
@@ -401,6 +424,11 @@ async function openPage(pageId) {
         },
     });
 
+    // Wire cursor + selection presence for this document. Local
+    // selection changes push into `doc.updateEphemeral`; remote peer
+    // updates trigger a re-render of the overlay layer.
+    setupPeerCursorTracking(editor, doc);
+
     setStatus(`opened ${pageId} · peer=${store.peerId}`);
 }
 
@@ -414,6 +442,7 @@ function renderShellFor(page, opts = {}) {
             editBadgeEl.textContent = "no access";
             editBadgeEl.dataset.editable = "false";
             versionBadgeEl.textContent = "-";
+            teardownPeerCursorTracking();
             if (currentEditor) {
                 currentEditor.dispose();
                 currentEditor = null;
@@ -464,6 +493,7 @@ async function logout() {
     renderAuthBadge();
     await rebuildStore(null);
     renderPageList();
+    teardownPeerCursorTracking();
     if (currentEditor) {
         currentEditor.dispose();
         currentEditor = null;
@@ -487,6 +517,384 @@ document.getElementById("login-carol").addEventListener("click", () => {
 document.getElementById("logout").addEventListener("click", () => {
     void logout();
 });
+
+// -----------------------------------------------------------------------------
+// Cursor + selection presence — Lexical selection tracking + DOM
+// overlay rendering.
+//
+// The wire shape is `{ blockIndex, offset }` positions where
+// `blockIndex` is the 0-based index into the editor's root
+// `.children` (which both peers' CRDT-converged docs share) and
+// `offset` is a character count into that block's concatenated
+// text. See EphemeralPosition in @wasmos/rich-text-doc-loro for
+// the rationale (Lexical NodeKey is per-session, blockIndex is
+// CRDT-stable).
+// -----------------------------------------------------------------------------
+
+function setupPeerCursorTracking(editor, doc) {
+    teardownPeerCursorTracking();
+    // Register a Lexical SELECTION_CHANGE_COMMAND listener via the
+    // .lexical escape hatch. We read the current selection on every
+    // fire and push into ephemeral state; @wasmos/rich-text-doc-loro
+    // debounces at 100ms so per-keystroke fires don't flood.
+    const lex = editor.lexical;
+    const unregisterCmd = lex.registerCommand(
+        SELECTION_CHANGE_COMMAND,
+        () => {
+            pushLocalSelection(doc);
+            return false; // don't consume — let other listeners run
+        },
+        COMMAND_PRIORITY_LOW,
+    );
+    currentSelectionCleanup = () => {
+        try {
+            unregisterCmd();
+        } catch {
+            /* ignore */
+        }
+    };
+
+    // Push an initial state so the peer overlay is populated
+    // before the user takes the first action.
+    pushLocalSelection(doc);
+
+    // Subscribe to remote peer updates. Filter self out of the
+    // rendered set — a user doesn't need to see their own cursor
+    // as an overlay (the native browser caret already renders it).
+    const ownPeerId = store?.peerId;
+    currentEphemeralUnsub = doc.subscribeEphemeral((peers) => {
+        currentPeerCursors = peers.filter(
+            (p) => p.peerId !== ownPeerId && (p.cursor || p.selection),
+        );
+        renderPeerCursors();
+    });
+
+    // Redraw on resize + editor scroll — DOMRects change with
+    // viewport width and scrolling. `resize` covers the coarse case;
+    // an editor-scoped `scroll` on the .editor-shell covers the fine.
+    const onResize = () => renderPeerCursors();
+    window.addEventListener("resize", onResize);
+    const shell = document.querySelector(".editor-shell");
+    if (shell) shell.addEventListener("scroll", onResize, { passive: true });
+    const priorCleanup = currentSelectionCleanup;
+    currentSelectionCleanup = () => {
+        try {
+            priorCleanup?.();
+        } finally {
+            window.removeEventListener("resize", onResize);
+            if (shell) shell.removeEventListener("scroll", onResize);
+        }
+    };
+}
+
+function teardownPeerCursorTracking() {
+    if (currentSelectionCleanup) {
+        try {
+            currentSelectionCleanup();
+        } catch {
+            /* ignore */
+        }
+        currentSelectionCleanup = null;
+    }
+    if (currentEphemeralUnsub) {
+        try {
+            currentEphemeralUnsub();
+        } catch {
+            /* ignore */
+        }
+        currentEphemeralUnsub = null;
+    }
+    currentPeerCursors = [];
+    clearOverlay();
+}
+
+function pushLocalSelection(doc) {
+    if (!currentEditor) return;
+    let cursor = null;
+    let selection = null;
+    // Lexical's `read()` sets up a valid EditorState context so
+    // `$getSelection()` and node-tree navigation are safe.
+    currentEditor.lexical.getEditorState().read(() => {
+        const sel = $getSelection();
+        if (!$isRangeSelection(sel)) return;
+        cursor = pointToPosition(sel.focus);
+        if (!sel.isCollapsed()) {
+            const anchor = pointToPosition(sel.anchor);
+            const focus = pointToPosition(sel.focus);
+            if (anchor && focus) selection = { anchor, focus };
+        }
+    });
+    doc.updateEphemeral({ cursor, selection });
+}
+
+function pointToPosition(point) {
+    // Walk up from the selection's point node to its top-level
+    // block, count that block's index within root.children, and
+    // sum the text offsets of preceding leaves within the block
+    // plus the point.offset.
+    if (!point) return null;
+    try {
+        const node = point.getNode();
+        if (!node) return null;
+        const top = node.getTopLevelElement?.() ?? node.getTopLevelElementOrThrow?.();
+        if (!top) return null;
+        const root = top.getParent?.();
+        if (!root) return null;
+        const children = root.getChildren?.() ?? [];
+        const blockIndex = children.findIndex((c) => c.is(top));
+        if (blockIndex < 0) return null;
+
+        // Sum text offset within the block up to (but not including)
+        // the point node, then add the point.offset. For text points
+        // that's a straightforward character walk; for element points,
+        // we sum every descendant's text length up to point.offset
+        // children.
+        let offset = 0;
+        const isTextPoint = point.type === "text";
+        const walk = (n) => {
+            // Stop if we've reached the target node.
+            if (n.is(node)) {
+                if (isTextPoint) offset += point.offset;
+                return true; // done
+            }
+            const kids = n.getChildren?.();
+            if (kids && kids.length > 0) {
+                for (const k of kids) {
+                    if (walk(k)) return true;
+                }
+                return false;
+            }
+            // Leaf: accumulate its text length.
+            const text = n.getTextContent?.() ?? "";
+            offset += text.length;
+            return false;
+        };
+        // If the point is an element point, sum children up to
+        // `point.offset` then stop.
+        if (!isTextPoint) {
+            const kids = top.getChildren?.() ?? [];
+            const upTo = Math.min(point.offset, kids.length);
+            for (let i = 0; i < upTo; i++) {
+                offset += kids[i]?.getTextContent?.().length ?? 0;
+            }
+        } else {
+            walk(top);
+        }
+        return { blockIndex, offset };
+    } catch {
+        return null;
+    }
+}
+
+function clearOverlay() {
+    if (peerCursorOverlayEl) peerCursorOverlayEl.textContent = "";
+}
+
+function renderPeerCursors() {
+    if (!peerCursorOverlayEl) return;
+    peerCursorOverlayEl.textContent = "";
+    if (currentPeerCursors.length === 0) return;
+    if (!editorEl || editorEl.hidden) return;
+    const overlayRect = peerCursorOverlayEl.getBoundingClientRect();
+    for (const peer of currentPeerCursors) {
+        // Draw selection first (behind cursor).
+        if (peer.selection) {
+            const rects = rectsForRange(peer.selection.anchor, peer.selection.focus);
+            for (const r of rects) {
+                const el = document.createElement("div");
+                el.className = "peer-selection-rect";
+                el.dataset.testid = `peer-selection-${peer.peerId}`;
+                el.style.left = `${r.left - overlayRect.left}px`;
+                el.style.top = `${r.top - overlayRect.top}px`;
+                el.style.width = `${r.width}px`;
+                el.style.height = `${r.height}px`;
+                el.style.background = peer.color;
+                peerCursorOverlayEl.appendChild(el);
+            }
+        }
+        if (peer.cursor) {
+            const r = rectForPoint(peer.cursor);
+            if (r) {
+                const bar = document.createElement("div");
+                bar.className = "peer-cursor";
+                bar.dataset.testid = `peer-cursor-${peer.peerId}`;
+                bar.dataset.peerId = peer.peerId;
+                bar.style.left = `${r.left - overlayRect.left}px`;
+                bar.style.top = `${r.top - overlayRect.top}px`;
+                bar.style.height = `${r.height}px`;
+                bar.style.background = peer.color;
+                const badge = document.createElement("div");
+                badge.className = "peer-cursor-badge";
+                badge.style.background = peer.color;
+                badge.textContent = peer.displayName ?? peer.peerId;
+                bar.appendChild(badge);
+                peerCursorOverlayEl.appendChild(bar);
+            }
+        }
+    }
+}
+
+function blockElementAt(blockIndex) {
+    // The editor root's DOM children map 1:1 to the Lexical
+    // root.children after Lexical's reconciler has flushed. This
+    // is safe because we only render on subscribeEphemeral fires,
+    // which run in a microtask AFTER Lexical's own update batch.
+    const kids = editorEl?.children;
+    if (!kids || blockIndex < 0 || blockIndex >= kids.length) return null;
+    return kids[blockIndex];
+}
+
+function walkTextNodes(root, cb) {
+    // Depth-first walk of text nodes under `root`, invoking
+    // `cb(node, priorLength)` where `priorLength` is the number
+    // of text characters BEFORE this node within the block. The
+    // walk stops when `cb` returns a truthy value.
+    let priorLen = 0;
+    const stack = [root];
+    while (stack.length > 0) {
+        const n = stack.pop();
+        if (!n) continue;
+        if (n.nodeType === 3) {
+            // Text node.
+            const stopped = cb(n, priorLen);
+            if (stopped) return true;
+            priorLen += n.data.length;
+        } else if (n.nodeType === 1) {
+            // Push children in reverse so pop order matches source
+            // order (this DFS is text-content ordering — matches
+            // Lexical's textContent).
+            const list = n.childNodes;
+            for (let i = list.length - 1; i >= 0; i--) stack.push(list[i]);
+        }
+    }
+    return false;
+}
+
+function rectForPoint(position) {
+    const block = blockElementAt(position.blockIndex);
+    if (!block) return null;
+    // Find the text node containing `offset`, then use Range to
+    // measure the DOM rect at that offset.
+    let targetNode = null;
+    let targetOffset = 0;
+    walkTextNodes(block, (textNode, priorLen) => {
+        const start = priorLen;
+        const end = priorLen + textNode.data.length;
+        if (position.offset >= start && position.offset <= end) {
+            targetNode = textNode;
+            targetOffset = position.offset - start;
+            return true;
+        }
+        return false;
+    });
+    if (!targetNode) {
+        // Empty block or offset past end — fall back to the block's
+        // rect so the caret still shows up.
+        const br = block.getBoundingClientRect();
+        return {
+            left: br.left,
+            top: br.top,
+            height: br.height || 16,
+        };
+    }
+    try {
+        const range = document.createRange();
+        range.setStart(targetNode, Math.min(targetOffset, targetNode.data.length));
+        range.setEnd(targetNode, Math.min(targetOffset, targetNode.data.length));
+        const rects = range.getClientRects();
+        if (rects.length > 0) {
+            const r = rects[0];
+            return { left: r.left, top: r.top, height: r.height };
+        }
+        const br = range.getBoundingClientRect();
+        return { left: br.left, top: br.top, height: br.height || 16 };
+    } catch {
+        return null;
+    }
+}
+
+function rectsForRange(anchor, focus) {
+    // Normalize start/end (anchor may lie after focus).
+    let start = anchor;
+    let end = focus;
+    if (
+        anchor.blockIndex > focus.blockIndex ||
+        (anchor.blockIndex === focus.blockIndex && anchor.offset > focus.offset)
+    ) {
+        start = focus;
+        end = anchor;
+    }
+    const out = [];
+    for (let bi = start.blockIndex; bi <= end.blockIndex; bi++) {
+        const block = blockElementAt(bi);
+        if (!block) continue;
+        const blockStart = bi === start.blockIndex ? start.offset : 0;
+        const blockEnd =
+            bi === end.blockIndex ? end.offset : blockTotalTextLength(block);
+        const rects = rectsForBlockRange(block, blockStart, blockEnd);
+        for (const r of rects) out.push(r);
+    }
+    return out;
+}
+
+function blockTotalTextLength(block) {
+    let n = 0;
+    walkTextNodes(block, (textNode) => {
+        n += textNode.data.length;
+        return false;
+    });
+    return n;
+}
+
+function rectsForBlockRange(block, startOffset, endOffset) {
+    if (endOffset <= startOffset) return [];
+    let startNode = null;
+    let startInner = 0;
+    let endNode = null;
+    let endInner = 0;
+    walkTextNodes(block, (textNode, priorLen) => {
+        const nodeStart = priorLen;
+        const nodeEnd = priorLen + textNode.data.length;
+        if (
+            startNode === null &&
+            startOffset >= nodeStart &&
+            startOffset <= nodeEnd
+        ) {
+            startNode = textNode;
+            startInner = startOffset - nodeStart;
+        }
+        if (
+            endOffset >= nodeStart &&
+            endOffset <= nodeEnd
+        ) {
+            endNode = textNode;
+            endInner = endOffset - nodeStart;
+            return true; // stop
+        }
+        return false;
+    });
+    if (!startNode || !endNode) return [];
+    try {
+        const range = document.createRange();
+        range.setStart(startNode, Math.min(startInner, startNode.data.length));
+        range.setEnd(endNode, Math.min(endInner, endNode.data.length));
+        const list = range.getClientRects();
+        const out = [];
+        for (const r of list) {
+            if (r.width > 0 && r.height > 0) {
+                out.push({
+                    left: r.left,
+                    top: r.top,
+                    width: r.width,
+                    height: r.height,
+                });
+            }
+        }
+        return out;
+    } catch {
+        return [];
+    }
+}
 
 // -----------------------------------------------------------------------------
 // Boot — default sign-in as alice + honor whatever URL we landed on.
@@ -577,6 +985,49 @@ window.__velaNotion = {
     },
     getPresence() {
         return store ? store.presence().get() : [];
+    },
+    /**
+     * Test hook — force a specific cursor / selection into the
+     * current document's ephemeral state. Bypasses Lexical's own
+     * selection API so a spec can deterministically assert a
+     * peer-cursor renders at a known block+offset without
+     * synthesizing DOM keyboard events (which Playwright + Lexical
+     * combine to make flaky). Returns after the ephemeral debounce
+     * fires so a caller can immediately assert on the wire.
+     */
+    async pushEphemeralForTests(local) {
+        if (!currentDocId || !store) throw new Error("no doc mounted");
+        const doc = store.document(currentDocId);
+        doc.updateEphemeral(local);
+        await new Promise((r) => setTimeout(r, 160));
+    },
+    /**
+     * Test hook — snapshot the peers this tab renders as cursors
+     * (self already filtered).
+     */
+    getPeerCursors() {
+        return currentPeerCursors.map((p) => ({
+            peerId: p.peerId,
+            displayName: p.displayName ?? null,
+            color: p.color,
+            cursor: p.cursor,
+            selection: p.selection,
+        }));
+    },
+    /**
+     * Test hook — colour lookup for a given peer id. Used to
+     * verify determinism ("alice always renders as the same shade
+     * across sessions").
+     */
+    colorFor(peerId) {
+        return peerColor(peerId);
+    },
+    /**
+     * Test hook — force a re-render of the overlay layer. Used
+     * after synthetic viewport changes in specs.
+     */
+    forceRenderPeerCursors() {
+        renderPeerCursors();
     },
 };
 

@@ -258,6 +258,51 @@
                 gap: 1rem;
                 flex-wrap: wrap;
             }
+
+            /* Peer cursor + selection overlay layer. The overlay
+               container sits absolutely over the editor DOM and
+               forwards pointer events to the underlying editor.
+               Each cursor is a 2px vertical bar with a name badge
+               floating just above the caret tip; each selection
+               range paints as one or more low-opacity rectangles
+               covering the selected text's DOMRects. */
+            .editor-shell {
+                position: relative;
+            }
+            .peer-cursor-overlay {
+                position: absolute;
+                inset: 0;
+                pointer-events: none;
+                overflow: visible;
+                z-index: 5;
+            }
+            .peer-cursor {
+                position: absolute;
+                width: 2px;
+                pointer-events: none;
+                will-change: transform;
+            }
+            .peer-cursor-badge {
+                position: absolute;
+                top: -1.2em;
+                left: -1px;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.65rem;
+                line-height: 1;
+                padding: 2px 5px;
+                border-radius: 3px 3px 3px 0;
+                color: #0b0f14;
+                white-space: nowrap;
+                pointer-events: none;
+                font-weight: 600;
+            }
+            .peer-selection-rect {
+                position: absolute;
+                pointer-events: none;
+                mix-blend-mode: multiply;
+                border-radius: 1px;
+                opacity: 0.32;
+            }
         </style>
     </head>
     <body>
@@ -302,6 +347,7 @@
                         Sign in and pick a page from the sidebar.
                     </div>
                     <div id="editor" contenteditable="true" spellcheck="false" hidden></div>
+                    <div id="peer-cursor-overlay" class="peer-cursor-overlay" data-testid="peer-cursor-overlay" aria-hidden="true"></div>
                 </div>
                 <div class="status-bar" data-testid="status-bar">
                     <span id="status" data-testid="status">booting&hellip;</span>

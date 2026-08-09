@@ -220,16 +220,22 @@ export function createLoroEphemeralPresenceSync(
 }
 
 /**
- * Async form — dynamically imports `loro-crdt`. Prefer the sync
- * form when the caller already has `loro-crdt` in its bundle graph
- * (which is the case for the doc store).
+ * Async form — same shape as the sync form but returns a
+ * `Promise`. Kept as an ergonomic alternative for callers that
+ * already have async context (a page's boot flow). Both forms
+ * require `ephemeralStoreCtor` in `options`; a caller that wants
+ * to skip the import ceremony can add
+ * `import { EphemeralStore } from "loro-crdt"` at the top of their
+ * module. The dynamic-import approach was removed to keep this
+ * package tree-shakable — see loro-store's static Loro import
+ * which the doc-store path already pulls into the bundle graph.
  */
 export async function createLoroEphemeralPresence(
-    options: LoroEphemeralPresenceOptions,
+    options: LoroEphemeralPresenceOptions & {
+        ephemeralStoreCtor: typeof EphemeralStore;
+    },
 ): Promise<LoroEphemeralPresenceHandle> {
-    const ctor = options.ephemeralStoreCtor
-        ?? ((await import("loro-crdt")).EphemeralStore as typeof EphemeralStore);
-    return buildHandle(options, ctor);
+    return buildHandle(options, options.ephemeralStoreCtor);
 }
 
 function buildHandle(
