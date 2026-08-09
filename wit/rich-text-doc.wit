@@ -1,0 +1,56 @@
+// The `package` declaration lives in `browser-ui.wit` — WIT requires
+// one package declaration per directory, and every .wit file in
+// `wit/` shares the `elena-wasm:worlds@0.1.0` package. This file
+// declares an additional world in that package (a sibling of
+// `browser-ui`, `browser-ui-continuity`, `auth`, `viz`, `dataset`,
+// `log`, and `blob-store`).
+
+/// Rich-text-document consumer world — a component or host that
+/// CALLS the `wasmos:rich-text-doc/rich-text-doc` verbs
+/// (`document.load` / `document.apply-patch` /
+/// `document.subscribe` / `list-documents` / `create-document` /
+/// `delete-document`). Composes the single
+/// `wasmos:rich-text-doc@0.1.0/rich-text-doc` interface so JS
+/// bindings flow through the same `wit-js-bindgen` pipeline as
+/// `browser-ui`, `auth`, `viz`, `dataset`, `log`, and
+/// `blob-store`. Orthogonal to those worlds — a component MAY
+/// consume this world alongside or independently.
+///
+/// The interface is `import`ed here because the natural consumer
+/// scenario is: a rich-text editor (`@vela/rich-text`, landing A2)
+/// needs to load / patch / subscribe to a document against a
+/// provider it does not itself implement. The mirror world
+/// (`export rich-text-doc`) is declared inside
+/// `wit/deps/wasmos-rich-text-doc/rich-text-doc.wit` as
+/// `rich-text-doc-implementer` for a provider to satisfy.
+///
+/// # Package layout
+///
+/// Interface lives under `wit/deps/wasmos-rich-text-doc/`
+/// (`wasmos:rich-text-doc@0.1.0`); this world file lives here in
+/// `elena-wasm:worlds@0.1.0` alongside the other worlds. Same
+/// split as `wasmos:ui` + `browser-ui`, `wasmos:auth` + `auth`,
+/// `wasmos:viz` + `viz`, `wasmos:dataset` + `dataset`,
+/// `wasmos:log` + `log`, and `wasmos:blob-store` + `blob-store` —
+/// the interface package stays a reusable library that can move
+/// verbatim into `~/git/wasmos/wit/deps/` when Phase-3 upstream
+/// happens.
+///
+/// # Consumer wiring
+///
+/// This landing (row A1 of the rich-text editor plan doc,
+/// [`docs/vela-rich-text-editor.md`]) ships the WIT + a
+/// dataset-backed Rust reference (`crates/wasmos-rich-text-doc`,
+/// composing on top of `wasmos-dataset-duckdb`) + a JS package
+/// (`packages/rich-text-doc/`) with an in-memory provider for
+/// demos + tests. The Lexical wrapper editor package
+/// (`@vela/rich-text`, row A2), a Yjs-based CRDT collaborative
+/// provider (row B1), and the CMS + Notion Phase-3 rewrites (rows
+/// A3 + B2) are follow-up landings; each satisfies (or consumes)
+/// the same interface so downstream code stays portable across
+/// them without a WIT bump.
+///
+/// [`docs/vela-rich-text-editor.md`]: ../docs/vela-rich-text-editor.md
+world rich-text-doc {
+    import wasmos:rich-text-doc/rich-text-doc@0.1.0;
+}

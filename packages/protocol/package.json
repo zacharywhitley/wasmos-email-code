@@ -66,6 +66,18 @@
     "./blob-store/client": {
       "types": "./dist/generated/blob-store.client.d.mts",
       "default": "./dist/generated/blob-store.client.mjs"
+    },
+    "./rich-text-doc": {
+      "types": "./dist/generated/rich-text-doc.d.mts",
+      "default": "./dist/generated/rich-text-doc.mjs"
+    },
+    "./rich-text-doc/implementer": {
+      "types": "./dist/generated/rich-text-doc.impl.d.mts",
+      "default": "./dist/generated/rich-text-doc.impl.mjs"
+    },
+    "./rich-text-doc/client": {
+      "types": "./dist/generated/rich-text-doc.client.d.mts",
+      "default": "./dist/generated/rich-text-doc.client.mjs"
     }
   },
   "files": ["dist", "src"],
