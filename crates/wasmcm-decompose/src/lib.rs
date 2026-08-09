@@ -608,29 +608,31 @@ pub fn build_stripped_bytes(
         }
     }
 
-    // Compute the splice offsets in the STRIPPED file (i.e. the byte
-    // positions where the runtime-guest will re-insert each removed
-    // section). Walking left-to-right, offset_in_stripped[k] equals
-    // top_level[k].section_start minus the total number of bytes
-    // removed by all earlier top_level entries — because those bytes
-    // were dropped from the stripped output.
-    // We then shift every offset by the size of the leading custom
-    // section (which is emitted BEFORE the rest of the file).
+    // Compute the splice offsets that the reconstructor consumes.
+    // The reconstructor treats each recorded value as a FINAL-file
+    // offset (its `src_off = out_off - inserted_so_far` translates
+    // back to the stripped-file cursor position, and `inserted_so_far`
+    // grows by exactly the wire size of each spliced-back module).
+    // The FINAL file is `preamble + marker + original_content`, so a
+    // module originally at byte `s` in the input component lands at
+    // byte `s + marker_section_len` in the final file. We record `s`
+    // here and shift by `marker_section_len` below once we know it.
+    //
+    // Previous code recorded `s - removed_so_far` instead of `s`,
+    // which happened to coincide for a single top-level module (the
+    // one case covered by tests) but under-reported by `removed_so_far`
+    // for every module past the first, causing the reconstructor's
+    // `checked_sub` to underflow on multi-module components.
     let mut splice_offsets_in_stripped: Vec<u32> = Vec::with_capacity(top_level.len());
-    let mut removed_so_far: usize = 0;
     for (s, e, _) in &top_level {
-        let offset_in_stripped = s
-            .checked_sub(removed_so_far)
-            .expect("removed_so_far never exceeds the section start");
         splice_offsets_in_stripped.push(
-            u32::try_from(offset_in_stripped)
+            u32::try_from(*s)
                 .map_err(|_| DecomposeError::RangeOutOfBounds {
                     start: *s,
                     end: *e,
                     len: component_bytes.len(),
                 })?,
         );
-        removed_so_far += *e - *s;
     }
 
     // Build the marker custom section payload.
@@ -699,7 +701,8 @@ pub fn build_stripped_bytes(
     // bytes of `component_bytes`) + marker section + rest-of-component
     // with the top-level ModuleSection byte ranges cut out.
     let preamble_len = 8usize;
-    let approx_len = component_bytes.len() - removed_so_far + marker_section.len();
+    let removed_total: usize = top_level.iter().map(|(s, e, _)| e - s).sum();
+    let approx_len = component_bytes.len() - removed_total + marker_section.len();
     let mut out: Vec<u8> = Vec::with_capacity(approx_len);
     out.extend_from_slice(&component_bytes[..preamble_len]);
     out.extend_from_slice(&marker_section);
@@ -994,6 +997,57 @@ mod tests {
         bytes.push(0x08);
         bytes.extend_from_slice(&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
         bytes
+    }
+
+    /// Build a component with three DISTINCT top-level core modules
+    /// (distinct so their hashes differ; the reconstruct lookup keys
+    /// on hash). Each module differs by a trailing custom-section
+    /// tag byte after the core preamble.
+    fn three_module_component() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&[0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00]);
+        for tag in [0xaa_u8, 0xbb, 0xcc] {
+            // Core module body: preamble + a tiny custom section so
+            // the three modules hash differently.
+            //   preamble (8B) + [0x00, 0x02, 0x01, name_len=0, tag] = 13 bytes
+            let mut body = Vec::new();
+            body.extend_from_slice(&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+            // custom section: id=0, size=2, name_len=0, one data byte = tag
+            body.extend_from_slice(&[0x00, 0x02, 0x00, tag]);
+            // Module section wire: id=0x01, LEB size, body.
+            bytes.push(0x01);
+            bytes.push(u8::try_from(body.len()).unwrap());
+            bytes.extend_from_slice(&body);
+        }
+        bytes
+    }
+
+    /// Regression: multi-module components round-trip. Prior versions
+    /// of `build_stripped_bytes` recorded `section_start - removed_so_far`
+    /// in the marker, causing the reconstructor's offset arithmetic
+    /// to underflow on the second and later modules.
+    #[test]
+    fn stripped_bytes_round_trip_three_modules() {
+        let original = three_module_component();
+        let decomposed = decompose(&original).expect("decomposes");
+        assert_eq!(decomposed.core_modules.len(), 3);
+        let bodies: Vec<Vec<u8>> = decomposed
+            .core_modules
+            .iter()
+            .map(|e| e.bytes.clone())
+            .collect();
+        let hashes: Vec<[u8; 32]> =
+            decomposed.core_modules.iter().map(|e| e.hash).collect();
+
+        let stripped = build_stripped_bytes(&original, &decomposed).expect("stripped");
+        let reconstructed = reconstruct_for_test(&stripped, |h| {
+            hashes.iter().position(|hh| hh == h).map(|i| bodies[i].clone())
+        })
+        .expect("reconstructs");
+        assert_eq!(
+            reconstructed, original,
+            "multi-module reconstruct must byte-match the original"
+        );
     }
 
     /// Round-trip: decompose, build stripped bytes, then hand-reconstruct
