@@ -67,6 +67,46 @@ use crate::{CanonResourceRegistry, RuntimeError};
 #[cfg(test)]
 use crate::SharedResourceRegistry;
 
+/// §16.9.3 (M16 wasi:nn wac-plug crossing fix, output-return direction):
+/// distinguishes `own<T>` from `borrow<T>` at the LOWER-into-definer
+/// wire boundary so `ResourceCtx::wire_of` / `wire_of_by_id` can pick
+/// the wit-bindgen 0.44+ dialect the callee's export dispatch expects.
+///
+/// Under the M16.9.1 handle-on-wire dialect (`[resource-rep]T` present
+/// in the definer's canon table), wit-bindgen 0.44+ generates two
+/// distinct wire conventions for the exporter's method-arg lift:
+///
+/// - `own<T>` → guest lifts via `T::from_handle(HANDLE)` and stores
+///   the handle in a `_rt::Resource<T>` field. Later `_resource_rep`
+///   is invoked on demand. Wire must carry the packed
+///   [`ResourceHandle::as_u32`].
+/// - `borrow<T>` → guest lifts via `TBorrow::lift(REP as usize)` and
+///   uses the wire value DIRECTLY as `*mut _TensorRep<T>`. Wire must
+///   carry the guest's rep pointer (looked up via the shared registry).
+///
+/// The M16.9.1 fix keyed off `Canon::ResourceRep(t)` alone and applied
+/// handle-on-wire uniformly — which fixed the OWN direction (the
+/// wac-plugged smoke consumer's `compute(inputs: list<own<tensor>>)`
+/// input crossing) but broke the BORROW direction (the smoke consumer's
+/// `[method]tensor.dimensions(self: borrow<tensor>)` output round-trip,
+/// where the satisfier's `TensorBorrow::lift(HANDLE)` reads an
+/// AdapterTensor at handle-index 65537 = `<slot=1, gen=1>` — a low
+/// wasm-memory address that decodes as a default-initialised struct).
+///
+/// Consulted only under `!is_imported_resource(id) &&
+/// is_handle_on_wire_dialect(id)` — the dialect-1 (wit-bindgen 0.36
+/// rep-on-wire) path returns REP for both kinds unchanged, and the
+/// imported-scope pass-through never touches the definer's rep table.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WireKind {
+    /// `own<T>` — ownership transfer to the callee. Callee's guest
+    /// receives the packed handle via `T::from_handle(HANDLE)`.
+    Own,
+    /// `borrow<T>` — reference-only. Callee's guest receives the raw
+    /// rep pointer via `TBorrow::lift(REP as usize)`.
+    Borrow,
+}
+
 /// M6 resource-lift/lower bag threaded through every recursive
 /// marshalling call. Holds a shared reference to the per-instance
 /// [`SharedResourceRegistry`] so leaf handle ops can lock, mutate,
@@ -232,6 +272,62 @@ impl ResourceCtx<'_> {
         Ok(table.rep(handle)?)
     }
 
+    /// §16.9.3 (M16 wasi:nn wac-plug crossing fix, output-return
+    /// direction — BORROW-of-imported case): scan every table in the
+    /// shared registry for `handle`, returning the first matching
+    /// entry's rep. Used by [`Self::wire_of`] / [`Self::wire_of_by_id`]
+    /// when the current view is the IMPORTER (`is_imported_resource`
+    /// on the resolved id is true) but the callee's raw core func
+    /// expects REP for a `borrow<T>` arg — the shared registry is
+    /// populated by whichever wac-plug peer defines the resource, and
+    /// the (handle → rep) mapping lives there regardless of which
+    /// side's view is doing the lower.
+    ///
+    /// Two-hop scoping story: wac-plug composition can wire two
+    /// separate resource tables under different `ResourceId`s (one
+    /// per definer) into a shared registry (Session-13 fix). The
+    /// consumer's `type_idx_to_id` may resolve the imported tensor to
+    /// a synthetic `(u32::MAX, N)` id whose table is empty, while the
+    /// live entries sit under the SATISFIER's real id. This scan
+    /// bypasses the id lookup by looking for the packed
+    /// (slot,gen) pair across every table in the registry — the
+    /// (slot,gen) key is registry-wide unique for a live handle
+    /// because `ResourceTable::new_own` mints monotonic slots per
+    /// table and gens are only bumped on drop; two different tables
+    /// can only ever mint the same (slot,gen) for two independent
+    /// handles at fresh slots below their own high-water mark, which
+    /// is fine because a scan looking for a specific (slot,gen)
+    /// returns the first hit and every hit is a valid slot+gen pair
+    /// in SOME live table.
+    ///
+    /// `None` on a total miss — every table checked, no live entry
+    /// at (slot,gen). Caller falls back to the Wall 17 pass-through
+    /// so the wire round-trips as HANDLE and later hops (that DO see
+    /// the resource as defined-scope) resolve it there.
+    fn rep_of_handle_across_registry(&self, handle: ResourceHandle) -> Option<u64> {
+        self.with_registry(|reg| {
+            for table in reg.tables.values() {
+                if let Ok(rep) = table.rep(handle) {
+                    return Some(rep);
+                }
+            }
+            None
+        })
+    }
+
+    /// §16.9.3: crate-visible view of
+    /// [`Self::rep_of_handle_across_registry`] for the Wall 7
+    /// lift-to-lower adapter's FAST-path scalar-borrow translation
+    /// in [`crate::Runtime::synthesize_lift_to_lower_adapter`]. See
+    /// the private method's docstring for the full two-hop scoping
+    /// story.
+    pub(crate) fn rep_of_handle_across_registry_pub(
+        &self,
+        handle: ResourceHandle,
+    ) -> Option<u64> {
+        self.rep_of_handle_across_registry(handle)
+    }
+
     /// M10 R3: public-in-crate view of [`Self::new_own`] so the plan
     /// executor in [`crate::plan`] can mint owned handles without
     /// funnelling through the interpreter's `lift_flat_value`. Reserved
@@ -272,12 +368,17 @@ impl ResourceCtx<'_> {
 
     /// Wall 15: public-in-crate view of [`Self::wire_of`] for
     /// [`crate::plan`]'s executor.
+    ///
+    /// §16.9.3: threads the [`WireKind`] discriminator so plan-driven
+    /// lowers pick the same OWN-vs-BORROW dialect the interpreter
+    /// picks. See [`WireKind`] for the two-dialect story.
     pub(crate) fn wire_of_pub(
         &self,
         ty: TypeIdx,
         handle: ResourceHandle,
+        kind: WireKind,
     ) -> Result<u32, RuntimeError> {
-        self.wire_of(ty, handle)
+        self.wire_of(ty, handle, kind)
     }
 
     /// Wall 17: is this [`ResourceId`] a synthetic id minted by
@@ -445,10 +546,36 @@ impl ResourceCtx<'_> {
         &self,
         id: ResourceId,
         handle: ResourceHandle,
+        kind: WireKind,
     ) -> Result<u32, RuntimeError> {
         if Self::is_imported_resource(id) {
             // §15.9 diag op 25: wire_of_by_id imported pass-through.
             crate::trace_record(25, id.slot, handle.as_u32(), 0xFFFF_FFFE);
+            // §16.9.3 (M16 wasi:nn wac-plug crossing fix, output-return
+            // direction — BORROW-of-imported case): under wit-bindgen
+            // 0.44+, the callee's `TBorrow::lift(arg0 as usize)`
+            // dereferences the wire DIRECTLY as `*mut _TensorRep<T>`.
+            // For a wac-plug crossing where the current view is the
+            // IMPORTER (e.g. consumer's Wall 7 adapter LOWERing a
+            // `borrow<tensor>` toward the satisfier's raw core func),
+            // the shared registry — populated by whichever peer OWNS
+            // the resource — knows the (handle → rep) mapping via a
+            // single lookup that ignores id. Scan every table in the
+            // shared registry for the handle; on hit, return REP so
+            // the callee's `TBorrow::lift(REP)` reads the correct
+            // guest-owned struct. On miss, fall back to the Wall 17
+            // pass-through — the wire round-trips as HANDLE and
+            // whichever peer eventually redefines/looks-up the id
+            // resolves it there. Only fires for `Borrow` — `Own`
+            // ownership-transfer wires stay handle-shaped so
+            // `T::from_handle(HANDLE)` on the receiving guest works
+            // (M16.9.1's original fix).
+            if matches!(kind, WireKind::Borrow) {
+                if let Some(rep) = self.rep_of_handle_across_registry(handle) {
+                    #[allow(clippy::cast_possible_truncation)]
+                    return Ok(rep as u32);
+                }
+            }
             // Wall 17: byte-identical pass-through, no table touch.
             return Ok(handle.as_u32());
         }
@@ -463,7 +590,22 @@ impl ResourceCtx<'_> {
         // below, the round-trip breaks — the peer stores REP, hands
         // REP back, and the defining component's `resource.rep`
         // unpacks REP as a handle-index that has no live slot.
-        if self.resources.is_handle_on_wire_dialect(id) {
+        //
+        // §16.9.3: BUT — this only applies to `own<T>` under
+        // dialect-2. wit-bindgen 0.44+ generates a distinct
+        // wire convention for `borrow<T>` at the exporter's method-
+        // arg lift: the guest lifts via `TBorrow::lift(REP as usize)`
+        // and dereferences the wire DIRECTLY as `*mut _TensorRep<T>`.
+        // Passing HANDLE here for a `borrow<T>` crossing lands the
+        // guest reading garbage at a low wasm-memory address (the
+        // symptom: `dims=[]:ty=TensorType::Fp16` for a
+        // freshly-`session.run`-populated waveform, since the guest
+        // reads a default-initialised `AdapterTensor` struct at
+        // handle-index 65537). Preserve the M16.9.1 HANDLE wire only
+        // for [`WireKind::Own`]; fall through to the pre-M16.9.1
+        // REP-on-wire path for [`WireKind::Borrow`]. See [`WireKind`]
+        // for the fuller two-convention story.
+        if matches!(kind, WireKind::Own) && self.resources.is_handle_on_wire_dialect(id) {
             return Ok(handle.as_u32());
         }
         self.with_registry(|reg| {
@@ -500,18 +642,39 @@ impl ResourceCtx<'_> {
         &self,
         ty: TypeIdx,
         handle: ResourceHandle,
+        kind: WireKind,
     ) -> Result<u32, RuntimeError> {
         // Session-14: resolve outside the guard — the per-instance
         // map is immutable-after-build.
         let id = self.resource_id(ty)?;
-        // §16.9.1: same dialect switch as
-        // [`Self::wire_of_by_id`] — see the fuller docstring there.
-        // Consulted BEFORE taking the registry lock so the pass-
-        // through path never contends the mutex.
+        // §16.9.1 + §16.9.3: same dialect switch as
+        // [`Self::wire_of_by_id`] — see the fuller docstring there
+        // for the OWN-vs-BORROW two-convention story. The M16.9.1
+        // handle-on-wire short-circuit only applies under
+        // [`WireKind::Own`]; the [`WireKind::Borrow`] path always
+        // returns REP for the definer's `TBorrow::lift(REP)` shape.
+        // Consulted BEFORE taking the registry lock so the OWN
+        // pass-through path never contends the mutex.
         if !Self::is_imported_resource(id)
+            && matches!(kind, WireKind::Own)
             && self.resources.is_handle_on_wire_dialect(id)
         {
             return Ok(handle.as_u32());
+        }
+        // §16.9.3 (M16 wasi:nn wac-plug crossing fix, output-return
+        // direction — BORROW-of-imported case): see the fuller
+        // docstring on [`Self::wire_of_by_id`]. When the current view
+        // treats the target as IMPORTED but the callee's raw core
+        // func is expecting REP for a `borrow<T>` arg (the
+        // wit-bindgen 0.44+ `TBorrow::lift(REP)` convention), scan
+        // the shared registry for the handle and return its rep.
+        // Guarded by `WireKind::Borrow` so ownership-transfer wires
+        // stay handle-shaped.
+        if Self::is_imported_resource(id) && matches!(kind, WireKind::Borrow) {
+            if let Some(rep) = self.rep_of_handle_across_registry(handle) {
+                #[allow(clippy::cast_possible_truncation)]
+                return Ok(rep as u32);
+            }
         }
         self.with_registry(|reg| {
             if Self::is_imported_resource(id) {
@@ -1848,7 +2011,7 @@ pub(crate) fn lower_flat_value(
             let ComponentValue::Own(handle) = value else {
                 return Err(type_mismatch("own", value));
             };
-            let raw = resources.wire_of(*target, *handle)?;
+            let raw = resources.wire_of(*target, *handle, WireKind::Own)?;
             #[allow(clippy::cast_possible_wrap)]
             Ok(vec![CoreValue::I32(raw as i32)])
         }
@@ -1856,7 +2019,7 @@ pub(crate) fn lower_flat_value(
             let ComponentValue::Borrow(handle) = value else {
                 return Err(type_mismatch("borrow", value));
             };
-            let raw = resources.wire_of(*target, *handle)?;
+            let raw = resources.wire_of(*target, *handle, WireKind::Borrow)?;
             #[allow(clippy::cast_possible_wrap)]
             Ok(vec![CoreValue::I32(raw as i32)])
         }
@@ -2577,7 +2740,7 @@ pub(crate) fn store_value_at(
             let ComponentValue::Own(handle) = value else {
                 return Err(type_mismatch("own", value));
             };
-            let raw = resources.wire_of(*target, *handle)?;
+            let raw = resources.wire_of(*target, *handle, WireKind::Own)?;
             let bytes = raw.to_le_bytes();
             engine.memory_write(memory, u64::from(offset), &bytes)?;
             Ok(())
@@ -2586,7 +2749,7 @@ pub(crate) fn store_value_at(
             let ComponentValue::Borrow(handle) = value else {
                 return Err(type_mismatch("borrow", value));
             };
-            let raw = resources.wire_of(*target, *handle)?;
+            let raw = resources.wire_of(*target, *handle, WireKind::Borrow)?;
             let bytes = raw.to_le_bytes();
             engine.memory_write(memory, u64::from(offset), &bytes)?;
             Ok(())
@@ -4109,7 +4272,7 @@ pub(crate) fn lower_flat_component_value_memfree(
                 return Err(type_mismatch("own", value));
             };
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let raw = resources.wire_of_by_id(id, *handle)?;
+            let raw = resources.wire_of_by_id(id, *handle, WireKind::Own)?;
             #[allow(clippy::cast_possible_wrap)]
             Ok(vec![CoreValue::I32(raw as i32)])
         }
@@ -4118,7 +4281,7 @@ pub(crate) fn lower_flat_component_value_memfree(
                 return Err(type_mismatch("borrow", value));
             };
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let raw = resources.wire_of_by_id(id, *handle)?;
+            let raw = resources.wire_of_by_id(id, *handle, WireKind::Borrow)?;
             #[allow(clippy::cast_possible_wrap)]
             Ok(vec![CoreValue::I32(raw as i32)])
         }
@@ -4938,7 +5101,7 @@ pub(crate) fn store_value_at_dyn(
                 return Err(type_mismatch("own", value));
             };
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let raw = resources.wire_of_by_id(id, *handle)?;
+            let raw = resources.wire_of_by_id(id, *handle, WireKind::Own)?;
             let bytes = raw.to_le_bytes();
             engine
                 .memory_write(memory, u64::from(offset), &bytes)
@@ -4950,7 +5113,7 @@ pub(crate) fn store_value_at_dyn(
                 return Err(type_mismatch("borrow", value));
             };
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let raw = resources.wire_of_by_id(id, *handle)?;
+            let raw = resources.wire_of_by_id(id, *handle, WireKind::Borrow)?;
             let bytes = raw.to_le_bytes();
             engine
                 .memory_write(memory, u64::from(offset), &bytes)
@@ -5722,7 +5885,7 @@ pub(crate) fn lower_flat_component_value_memfull(
                 return Err(type_mismatch("own", value));
             };
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let raw = resources.wire_of_by_id(id, *handle)?;
+            let raw = resources.wire_of_by_id(id, *handle, WireKind::Own)?;
             #[allow(clippy::cast_possible_wrap)]
             Ok(vec![CoreValue::I32(raw as i32)])
         }
@@ -5731,7 +5894,7 @@ pub(crate) fn lower_flat_component_value_memfull(
                 return Err(type_mismatch("borrow", value));
             };
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let raw = resources.wire_of_by_id(id, *handle)?;
+            let raw = resources.wire_of_by_id(id, *handle, WireKind::Borrow)?;
             #[allow(clippy::cast_possible_wrap)]
             Ok(vec![CoreValue::I32(raw as i32)])
         }

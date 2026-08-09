@@ -1173,7 +1173,8 @@ fn lower_leaf(
             let ComponentValue::Own(handle) = v else {
                 return Err(mismatch("own", v));
             };
-            let raw = resources.wire_of_pub(*target, *handle)?;
+            let raw =
+                resources.wire_of_pub(*target, *handle, crate::marshal::WireKind::Own)?;
             #[allow(clippy::cast_possible_wrap)]
             out.push(Value::I32(raw as i32));
         }
@@ -1181,7 +1182,8 @@ fn lower_leaf(
             let ComponentValue::Borrow(handle) = v else {
                 return Err(mismatch("borrow", v));
             };
-            let raw = resources.wire_of_pub(*target, *handle)?;
+            let raw =
+                resources.wire_of_pub(*target, *handle, crate::marshal::WireKind::Borrow)?;
             #[allow(clippy::cast_possible_wrap)]
             out.push(Value::I32(raw as i32));
         }

@@ -5786,6 +5786,65 @@ impl<E: HostEngine> Runtime<E> {
         // reaches for them by index.
         let param_vts: Vec<ValType> =
             func_ty.params.iter().map(|(_, vt)| vt.clone()).collect();
+        // §16.9.3 (M16 wasi:nn wac-plug crossing fix, output-return
+        // direction — scalar-borrow FAST-path translation): for each
+        // param whose ValType resolves to `DefValType::Borrow(T)`,
+        // record the arg-slot offset. The FAST scalar-only path
+        // below passes each param's flat slots through byte-
+        // identically to the shim's raw core func, which is the
+        // wit-bindgen 0.44+ LIFT-shape signature. For a
+        // `borrow<T>` param the shim's `TBorrow::lift(arg0 as usize)`
+        // dereferences the wire DIRECTLY as `*mut _TensorRep<T>`;
+        // the caller (importer) emitted a HANDLE, so we translate
+        // it here to REP via the shared registry lookup before
+        // handing off. Without this translation the shim reads a
+        // default-initialised struct at a low wasm-memory address
+        // (65537 for `<slot=1, gen=1>`).
+        //
+        // `own<T>` params are NOT recorded here — the M16.9.1
+        // handle-on-wire dialect keeps `T::from_handle(HANDLE)` on
+        // the receiving guest working, so the pass-through wire is
+        // correct for OWN.
+        let param_borrow_arg_slots: Vec<usize> = {
+            let mut slots: Vec<usize> = Vec::new();
+            let mut off = 0usize;
+            let local_types_opt: Option<&[Option<TypeDef>]> = if local_types.is_empty() {
+                None
+            } else {
+                Some(local_types)
+            };
+            for (idx, vt) in param_vts.iter().enumerate() {
+                let flat_len = match &param_shapes.get(idx) {
+                    Some(ValShape::Scalar(_)) => 1,
+                    Some(ValShape::Aggregate { flat, .. })
+                    | Some(ValShape::MemoryMode { flat, .. }) => flat.len(),
+                    None => 0,
+                };
+                if flat_len == 1 {
+                    if let ValType::Ref(ref_ty) = vt {
+                        // Two-tier resolver so interface-local
+                        // type-space refs (the wac-plug shape) chase
+                        // through the `local_types` override before
+                        // falling back to the outer component's
+                        // types_by_idx / alias chains.
+                        if let Ok(td) = marshal::resolve_local_or_outer_public(
+                            component,
+                            local_types_opt,
+                            *ref_ty,
+                        ) {
+                            if let TypeDef::Defined(def) = td.as_ref() {
+                                if matches!(def, DefValType::Borrow(_)) {
+                                    slots.push(off);
+                                }
+                            }
+                        }
+                    }
+                }
+                off += flat_len;
+            }
+            slots
+        };
+        let param_borrow_arg_slots_captured = param_borrow_arg_slots;
         // Capture everything the trampoline needs at call time.
         let resources_captured = resources.clone();
         let component_captured: Arc<Component> = Arc::clone(component);
@@ -5855,7 +5914,51 @@ impl<E: HostEngine> Runtime<E> {
                 //      once we're already paying for at least one
                 //      memory-mode marshal.
                 let lift_args: Vec<Value> = if !any_memmode_param {
-                    param_args.to_vec()
+                    // §16.9.3: scalar-only FAST path — pass-through
+                    // is byte-identical except for `borrow<T>` args,
+                    // whose wire must be translated from HANDLE
+                    // (caller-emitted, wit-bindgen 0.44+ importer
+                    // dialect) to REP (shim's `TBorrow::lift(REP)`
+                    // dialect). See `param_borrow_arg_slots_captured`.
+                    let mut out: Vec<Value> = param_args.to_vec();
+                    if !param_borrow_arg_slots_captured.is_empty() {
+                        // Wall 27: build the ctx unguarded — the
+                        // cross-registry lookup takes the mutex
+                        // briefly per translated arg.
+                        let l2o_ref: Option<&[Option<TypeIdx>]> =
+                            if local_to_outer_res_captured.is_empty() {
+                                None
+                            } else {
+                                Some(&local_to_outer_res_captured)
+                            };
+                        let resources_ctx = marshal::ResourceCtx {
+                            resources: &resources_captured,
+                            local_to_outer_res: l2o_ref,
+                        };
+                        for &slot in &param_borrow_arg_slots_captured {
+                            if let Some(Value::I32(raw)) = out.get(slot).copied() {
+                                #[allow(clippy::cast_sign_loss)]
+                                let handle = wasmcm_canonical::ResourceHandle::new(raw as u32);
+                                if let Some(rep) = resources_ctx
+                                    .rep_of_handle_across_registry_pub(handle)
+                                {
+                                    #[allow(
+                                        clippy::cast_possible_truncation,
+                                        clippy::cast_possible_wrap
+                                    )]
+                                    let rep_i32 = rep as u32 as i32;
+                                    out[slot] = Value::I32(rep_i32);
+                                }
+                                // On miss the wire round-trips as
+                                // HANDLE — the receiver's raw core
+                                // func will trap with a distinctive
+                                // resource-slot diagnostic, which is
+                                // strictly better than the pre-fix
+                                // silent default-struct read.
+                            }
+                        }
+                    }
+                    out
                 } else {
                     let outer_ctx = outer_ctx_captured.ok_or_else(|| {
                         wasmcm_host_api::Error::Invalid(
