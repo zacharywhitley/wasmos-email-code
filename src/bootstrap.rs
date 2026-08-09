@@ -67,6 +67,7 @@ use wasmos_component_manager::{
     Config as ComponentManagerConfig,
 };
 use crate::component_manager_boot::{RuntimeLaneDispatcher, RuntimeLinkerBuilder};
+use wasmos_component_manager::LaneDispatcher;
 #[allow(deprecated)]
 use crate::HostState;
 use wasmos_scheduler::{
@@ -100,6 +101,7 @@ use crate::capability_authority_boot::{
     genesis_grant_count, load_enforce_flag, load_genesis_policy,
     open_authority_with_metrics_and_audit,
 };
+use crate::capability_translation::WasmosCapabilityRouter;
 use crate::chronos_boot::load_chronos_storage_path;
 use crate::configuration::{
     resolve_configuration_from_component_bytes, BootContext, ConfigurationError,
@@ -970,12 +972,21 @@ pub async fn init() -> Result<System, InitError> {
     // via the `From<EngineInitError>` we implement below so the boot
     // record surfaces the failure in the same shape as the
     // capability-authority error path.
-    let component_manager = build_component_manager_with_metrics_and_audit(
+    // ADR-0026 §Rollout F.4c — build the authority-backed router
+    // and hand it to the CM builder so any policy-json `caps` list
+    // reaches CapabilityAuthority::check via the WasmCm arm. Cheap
+    // (Arc-wraps the shared authority handle) and no runtime cost
+    // on the caps-empty backward-compat path.
+    let capability_router: wasmcm_cm_host::SharedCapabilityRouter =
+        WasmosCapabilityRouter::shared(Arc::clone(&authority));
+    let component_manager = build_component_manager_with_metrics_and_audit_and_wasmcm(
         Some((
             Arc::clone(&denial_counter) as Arc<dyn DenialCounter>,
             metrics_tenant.clone(),
         )),
         Some(Arc::clone(&component_manager_audit_sink)),
+        None,
+        Some(capability_router),
     )?;
     events.push(make_boot_event(
         &mut seq,
@@ -1277,12 +1288,23 @@ fn build_component_manager_with_metrics_and_audit_and_wasmcm(
     wasmcm_runtime_guest: Option<
         wasmcm_cm_host::component_runtime::RuntimeGuest,
     >,
+    capability_router: Option<wasmcm_cm_host::SharedCapabilityRouter>,
 ) -> Result<Arc<ComponentManager<HostState>>, InitError> {
     let builder = RuntimeLinkerBuilder::shared();
-    let lane_dispatcher = match wasmcm_runtime_guest {
-        Some(guest) => RuntimeLaneDispatcher::shared_with_wasmcm_runtime_guest(guest),
-        None => RuntimeLaneDispatcher::shared(),
-    };
+    // ADR-0026 §Rollout F.4c — assemble the dispatcher via the
+    // chained builder so both optional inputs (runtime-guest for the
+    // WasmCm arm; capability-router for the F.4b caps translation)
+    // compose cleanly. Both `None` reduces to `RuntimeLaneDispatcher::
+    // shared()` — behaviour parity with the pre-F.4c bootstrap.
+    let mut dispatcher = RuntimeLaneDispatcher::new();
+    if let Some(guest) = wasmcm_runtime_guest {
+        dispatcher = dispatcher.with_wasmcm_runtime_guest(guest);
+    }
+    if let Some(router) = capability_router {
+        dispatcher = dispatcher.with_capability_router(router);
+    }
+    let lane_dispatcher: Arc<dyn LaneDispatcher<HostState>> =
+        Arc::new(dispatcher);
     let sink: Arc<dyn wasmos_audit::AuditSink> = audit
         .unwrap_or_else(|| Arc::new(wasmos_audit::NullAuditSink::new()));
     let mut cm = ComponentManager::<HostState>::new_with_linker_lane_and_audit(
@@ -1295,31 +1317,6 @@ fn build_component_manager_with_metrics_and_audit_and_wasmcm(
         cm = cm.with_metrics(counter, tenant);
     }
     Ok(Arc::new(cm))
-}
-
-/// Legacy wrapper — no runtime-guest attached; the WasmCm lane arm
-/// of the dispatcher errors with "wasmcm runtime-guest not attached".
-/// Kept as a convenience shim for boot paths that do not have a
-/// wasm-cm runtime-guest available; new callers should invoke
-/// [`build_component_manager_with_metrics_and_audit_and_wasmcm`]
-/// directly and pass `None` explicitly.
-fn build_component_manager_with_metrics_and_audit(
-    metrics: Option<(Arc<dyn DenialCounter>, String)>,
-    audit: Option<Arc<dyn wasmos_audit::AuditSink>>,
-) -> Result<Arc<ComponentManager<HostState>>, InitError> {
-    // ADR-0021 §Rollout §C.2b/C.2c — the CM's fresh linker per
-    // instantiate is populated by `RuntimeLinkerBuilder`, which
-    // registers the full Layer-1 surface (see the boot module docs).
-    // ADR-0010 §Slice D.4.b — the CM's per-lane dispatch is populated
-    // by `RuntimeLaneDispatcher`. Without a runtime-guest attached,
-    // the WasmCm arm errors with "wasmcm runtime-guest not attached"
-    // pointing operators at `RuntimeLaneDispatcher::
-    // with_wasmcm_runtime_guest`. Call sites that DO have a
-    // runtime-guest available should use the
-    // `_and_wasmcm`-suffixed sibling and pass `Some(guest)`.
-    build_component_manager_with_metrics_and_audit_and_wasmcm(
-        metrics, audit, None,
-    )
 }
 
 /// Construct the boot-time metadata-only [`SchedulerEngine`]. Store
@@ -1835,9 +1832,19 @@ fn recovery_system(
     // panic through `expect`, matching the recovery-authority path
     // above — a wasmtime that cannot construct an Engine cannot run
     // wasmos in any mode.
-    let recovery_component_manager = build_component_manager_with_metrics_and_audit(
+    // ADR-0026 §Rollout F.4c — recovery-mode CM gets the router too
+    // so a caller that lands here + calls instantiate with caps sees
+    // the same authority-backed translation path the happy boot uses.
+    // recovery_authority has an empty genesis (see above), so every
+    // check denies — matches recovery mode's "no grants available"
+    // posture without a special-case code path.
+    let recovery_capability_router: wasmcm_cm_host::SharedCapabilityRouter =
+        WasmosCapabilityRouter::shared(Arc::clone(&recovery_authority));
+    let recovery_component_manager = build_component_manager_with_metrics_and_audit_and_wasmcm(
         None,
         Some(Arc::clone(&recovery_component_manager_audit_sink)),
+        None,
+        Some(recovery_capability_router),
     )
     .expect("component-manager engine construction infallible in practice");
     // ADR-0013 Slice-S1/S2 — recovery-mode boot wires the scheduler
