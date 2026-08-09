@@ -279,3 +279,149 @@ export function registerMissingImpl(
  * removed before v1.0.
  */
 export const makeMissingImpl = registerMissingImpl;
+
+/**
+ * The wasip2 interface set every DuckLink-shaped wasip2 component
+ * needs a host provider for: three `wasi:cli/*` streams surface,
+ * two `wasi:filesystem/*` surfaces, three `wasi:io/*` surfaces, and
+ * the two clocks + random. Kept centralised here so the DuckLink
+ * demo doesn't hand-enumerate the list at every call site — but the
+ * bridge does NOT own the exhaustive list either: any component that
+ * imports a wasi interface outside this set passes them through
+ * {@link CreateWasiProvidersOptions.extraInterfaces}.
+ */
+const DEFAULT_WASI_INTERFACES: readonly string[] = [
+  "wasi:cli/environment@0.2.6",
+  "wasi:cli/stdout@0.2.6",
+  "wasi:cli/stderr@0.2.6",
+  "wasi:cli/stdin@0.2.6",
+  "wasi:cli/exit@0.2.6",
+  "wasi:filesystem/preopens@0.2.6",
+  "wasi:filesystem/types@0.2.6",
+  "wasi:io/streams@0.2.6",
+  "wasi:io/poll@0.2.6",
+  "wasi:io/error@0.2.6",
+  "wasi:clocks/wall-clock@0.2.6",
+  "wasi:clocks/monotonic-clock@0.2.6",
+  "wasi:random/random@0.2.6",
+];
+
+/**
+ * Options for {@link createWasiProviders}.
+ */
+export interface CreateWasiProvidersOptions {
+  /**
+   * Filesystem plugin configuration passed through to the polyfill.
+   * `preopens` are declared preopened directories the guest sees on
+   * boot (typically `[{ path: "/" }]` for an in-memory root); `mkdirs`
+   * pre-creates directories inside the preopens so an idempotent
+   * component boot doesn't trap on a missing dir.
+   */
+  filesystem?: {
+    preopens?: Array<{ path: string }>;
+    mkdirs?: string[];
+  };
+  /**
+   * Environment variables to expose to the guest through
+   * `wasi:cli/environment`. Empty by default; the DuckLink demo's
+   * plain-query path does not exercise env vars.
+   */
+  environment?: Record<string, string>;
+  /**
+   * Additional wasi interfaces the caller wants to route beyond the
+   * default DuckLink-shaped set. Fully-qualified strings
+   * (`wasi:sockets/tcp@0.2.6`); the polyfill's plugin registry decides
+   * whether the interface is available.
+   */
+  extraInterfaces?: readonly string[];
+  /**
+   * If provided, use this polyfill instance instead of creating a
+   * fresh one. Lets callers share a policy or plugin registry across
+   * multiple components. When omitted, a default polyfill is created
+   * with the requested filesystem + environment config.
+   */
+  polyfill?: Polyfill;
+}
+
+/**
+ * One-shot convenience for the common "boot a wasip2 component with
+ * a stock WASI surface" case. Combines the polyfill instantiation +
+ * {@link buildWasiImpls} into a single async call the demo layer
+ * awaits before feeding the impls into the emitter's
+ * `registerHostProviders`.
+ *
+ * The returned impls cover every default WASI interface plus any
+ * `extraInterfaces` the caller asked for; the polyfill's own resource-
+ * context tracks per-plugin resource lifetimes. Freestanding funcs
+ * come through under `safeIdent` keys; resource ops (`[method]…`,
+ * `[constructor]…`, `[static]…`) come through under their WIT flat
+ * name verbatim.
+ *
+ * ```ts
+ * import { createWasiProviders } from "@wasmos/runtime-guest-bridge";
+ *
+ * const wasiImpls = await createWasiProviders({
+ *   filesystem: { preopens: [{ path: "/" }], mkdirs: ["/.duckdb"] },
+ * });
+ * const impls = { ...wasiImpls, ...duckdbStubImpls };
+ * const handles = registerHostProviders(driver, impls);
+ * ```
+ */
+export async function createWasiProviders(
+  options: CreateWasiProvidersOptions = {},
+): Promise<WasiImpls> {
+  const polyfill = options.polyfill ?? (await createDefaultPolyfill(options));
+  const interfaces = [
+    ...DEFAULT_WASI_INTERFACES,
+    ...(options.extraInterfaces ?? []),
+  ];
+  // Suppress `missing` and `denied` — the DuckLink boot happily
+  // proceeds when a wasi interface the component does not import is
+  // absent, and the callsite can inspect the returned impls before
+  // feeding them into `registerHostProviders` if it wants a stricter
+  // check.
+  const { impls } = await buildWasiImpls(polyfill, interfaces, {
+    throwOnMissing: false,
+    throwOnDenied: false,
+  });
+  return impls;
+}
+
+async function createDefaultPolyfill(
+  options: CreateWasiProvidersOptions,
+): Promise<Polyfill> {
+  // Dynamic import so the bridge doesn't pay the wasi-polyfill
+  // module cost when the caller passes their own `polyfill` in.
+  const specPolyfill = "@tegmentum/wasi-polyfill/wasip2";
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const mod = (await import(specPolyfill)) as any;
+  const createPolyfill = mod.createPolyfill as (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    config?: any,
+  ) => Polyfill;
+  const createPolicy = mod.createPolicy as (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    config: any,
+  ) => unknown;
+  if (typeof createPolyfill !== "function") {
+    throw new Error(
+      "runtime-guest-bridge: @tegmentum/wasi-polyfill/wasip2 does not " +
+        "export `createPolyfill` — cannot auto-create a default polyfill. " +
+        "Pass one in via `createWasiProviders({ polyfill })`.",
+    );
+  }
+  // Allow every interface (the runtime is a trusted embed). If the
+  // caller wants a stricter policy they can pass their own polyfill in.
+  const policy = typeof createPolicy === "function"
+    ? createPolicy({ defaultDecision: "allow" })
+    : undefined;
+  // The wasi-polyfill's plugin config surface expects `filesystem` +
+  // `environment` fields under a top-level config; pass through what
+  // we have without asserting shape (the polyfill's own runtime
+  // validation surfaces any mismatch legibly).
+  return createPolyfill({
+    policy,
+    filesystem: options.filesystem,
+    environment: options.environment,
+  });
+}

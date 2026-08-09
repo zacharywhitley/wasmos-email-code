@@ -52,8 +52,10 @@ export {
 export {
   type BuildWasiImplsOptions,
   type BuildWasiImplsResult,
+  type CreateWasiProvidersOptions,
   type WasiImpls,
   buildWasiImpls,
+  createWasiProviders,
   makeMissingImpl,
   registerMissingImpl,
 } from "./wasi-provider.js";

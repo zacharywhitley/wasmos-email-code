@@ -370,7 +370,28 @@ export async function createDuckLinkDataset(
       timeoutMs,
       `runtime-guest boot exceeded ${timeoutMs} ms`,
     );
-    driver = boot.driver;
+    // `@tegmentum/wasmos-browser` exposes `registerRouter` as a
+    // top-level module export (from `embedder-callbacks-impl`), not
+    // as a method on the driver. The runtime-guest emitter's contract
+    // is `driver.registerRouter(providerHandle, callback)` — splice
+    // the module-level function onto the driver here so the emitted
+    // `registerHostProviders(driver, impls)` finds it where it looks.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const registerRouter = (wasmosBrowserMod as any).registerRouter as (
+      providerHandle: number,
+      callback: (funcIdx: number, args: Uint8Array) => Uint8Array | Promise<Uint8Array>,
+    ) => void;
+    if (typeof registerRouter !== "function") {
+      throw new DuckLinkInstantiationError(
+        "createDuckLinkDataset: @tegmentum/wasmos-browser is missing " +
+          "the `registerRouter` export — the runtime-guest emitter's " +
+          "provider router cannot be bound. Update wasmos-browser to " +
+          "a build that surfaces embedder-callbacks-impl's registerRouter.",
+      );
+    }
+    driver = Object.assign(boot.driver, {
+      registerRouter,
+    }) as RuntimeGuestDriver;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new DuckLinkInstantiationError(
@@ -399,8 +420,8 @@ export async function createDuckLinkDataset(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     filesystem?: { preopens?: Array<{ path: string }>; mkdirs?: string[] };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  }) => Record<string, unknown>;
-  const wasiImpls = createWasiProviders({
+  }) => Promise<Record<string, unknown>>;
+  const wasiImpls = await createWasiProviders({
     // Mirrors the DuckLink web-demo boot: writable in-memory `/`
     // preopen + a pre-created `/.duckdb` so DuckDB's non-recursive
     // `CreateDirectory` succeeds on `LOAD`.
