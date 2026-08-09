@@ -20,6 +20,12 @@ wasmtime = { version = "=47.0.2", default-features = false, features = [
     "async",
     "cache",
     "parallel-compilation",
+    # `anyhow` gates the `From<wasmtime::Error> for anyhow::Error`
+    # impl (wasmtime-internal-core exposes its own `Error` type
+    # instead of re-exporting `anyhow::Error` directly). Both
+    # `lib.rs` and the standalone binary lean on this conversion to
+    # attach `.context(...)` to wasmtime-typed failure paths.
+    "anyhow",
 ] }
 wasmtime-wasi = { version = "=47.0.2", default-features = false, features = [
     "p2",
