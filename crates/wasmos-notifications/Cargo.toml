@@ -1,0 +1,29 @@
+[package]
+name = "wasmos-notifications"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "In-memory reference implementation of the wasmos:notifications WIT ABI. Rust-side counterpart to wasmos:notifications/notifications — `InMemoryNotifications` implements the six-verb `Notifications` trait (post / mark-read / mark-all-read / list-notifications / delete-notification / subscribe) against an `Arc<Mutex<Inner>>` store with a per-principal `tokio::sync::broadcast` fan-out for subscribe delivery. A future dataset-backed provider (wasmos-notifications-dataset) satisfies the same trait."
+
+[lib]
+
+[dependencies]
+async-trait = "0.1"
+thiserror   = "2"
+tokio       = { version = "1", features = ["sync", "rt", "macros"] }
+uuid        = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util", "macros"] }
+
+[lints.clippy]
+pedantic                = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown            = "allow"
+missing_errors_doc      = "allow"
+missing_panics_doc      = "allow"
+# Small callers that don't consume their argument still hand ownership
+# so their signature mirrors the trait's Send-ready shape.
+needless_pass_by_value  = "allow"
