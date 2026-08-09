@@ -87,6 +87,13 @@
 //   Presence uses the ORIGINAL string peerId so the display layer
 //   can look it up in a userId → user map.
 
+// Default `loro-crdt` entry: node (`nodejs/*`) via CJS in the
+// vitest suite; bundler (`bundler/*`) in browser builds. Vite's
+// bundler variant uses the ESM wasm proposal which vite dev refuses
+// without vite-plugin-wasm — consumers building for the browser
+// wire it up (see examples/vela-notion/vite.config.mjs). Vitest
+// under happy-dom / node uses `nodejs/index.js` which reads the
+// wasm via `fs.readFileSync` — works out of the box.
 import {
     LoroDoc,
     type LoroMap as LoroMapT,
