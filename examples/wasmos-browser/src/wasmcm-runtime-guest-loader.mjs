@@ -1557,6 +1557,23 @@ class RuntimeGuestDriver {
       this._callExportRaw = ex.wasmcm_call_export_v2;
       this._instantiateWithImportsRaw = ex.wasmcm_instantiate_with_imports_v2;
     }
+    // Trap-recovery hook: wasm-cm's `RuntimeInstance::call_export`
+    // wraps its work in an RAII `EntryTicket` whose `Drop` releases
+    // the runtime-scoped MAY_ENTER guard on any normal or `?`-
+    // propagated return. On `wasm32-unknown-unknown` a wasm trap or
+    // Rust panic unwinds the wasm stack WITHOUT running Rust
+    // destructors, so a call interrupted by a trap leaves the
+    // instance's owner in the guard's active set forever — every
+    // subsequent `callExport` then fails with `ReentryIntoInstance`.
+    // The runtime-guest exposes `wasmcm_reentry_release_after_trap`
+    // as the escape hatch; the `#callExport{Sync,Async}` wrappers
+    // below invoke it in their `catch` before rethrowing so the next
+    // call can proceed. `undefined` when the guest predates the
+    // recovery extern — the wrappers guard on that.
+    this._reentryReleaseAfterTrap =
+      typeof ex.wasmcm_reentry_release_after_trap === "function"
+        ? ex.wasmcm_reentry_release_after_trap
+        : undefined;
   }
 
   alloc(size, align = 4) {
@@ -1983,6 +2000,19 @@ class RuntimeGuestDriver {
     return this.#callExportSync(instanceHandle, name, argFrame);
   }
 
+  // Trap-recovery: release the runtime-scoped MAY_ENTER guard entry
+  // for `instanceHandle`. Wraps the raw extern in a defensive `try` —
+  // if the release path itself trapped somehow, we swallow the throw
+  // so the caller's original error still propagates. Idempotent /
+  // no-op when no stale entry exists (soft error → Rust `?` already
+  // dropped the ticket) or when the guest predates the recovery
+  // extern.
+  #releaseReentryAfterTrap(instanceHandle) {
+    if (!this._reentryReleaseAfterTrap) return;
+    try { this._reentryReleaseAfterTrap(instanceHandle >>> 0); }
+    catch (_e) { /* swallow — recovery must not mask the outer error */ }
+  }
+
   #callExportSync(instanceHandle, name, argFrame) {
     const args = argFrame instanceof Uint8Array ? argFrame : new Uint8Array(argFrame ?? 0);
     const nameBytes = new TextEncoder().encode(name);
@@ -1995,17 +2025,36 @@ class RuntimeGuestDriver {
         new Uint8Array(this.mem.memory.buffer, argsPtr, args.length).set(args);
       }
       new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
-      const resultPtr = this._callExportRaw(
-        instanceHandle >>> 0,
-        namePtr,
-        nameBytes.length,
-        argsPtr,
-        args.length,
-        errPtr,
-      ) >>> 0;
+      let resultPtr;
+      try {
+        resultPtr = this._callExportRaw(
+          instanceHandle >>> 0,
+          namePtr,
+          nameBytes.length,
+          argsPtr,
+          args.length,
+          errPtr,
+        ) >>> 0;
+      } catch (e) {
+        // Wasm trap / Rust panic unwound the guest's Rust stack
+        // without running the `_entry_ticket` Drop that would have
+        // released the runtime-scoped MAY_ENTER guard. Force-release
+        // here before rethrowing so the next callExport on this
+        // instance is not rejected as `ReentryIntoInstance`.
+        this.#releaseReentryAfterTrap(instanceHandle);
+        throw e;
+      }
       // Even on zero resultPtr, check the err slot — the guest's
-      // codec returns 0 for a genuinely-empty result frame.
-      this.#checkErr(errPtr, "wasmcm_call_export_v2");
+      // codec returns 0 for a genuinely-empty result frame. The
+      // `checkErr` throw path corresponds to Rust returning
+      // Err(...) via `?` — the ticket dropped cleanly, so recovery
+      // is a no-op — but we still route through it for symmetry.
+      try {
+        this.#checkErr(errPtr, "wasmcm_call_export_v2");
+      } catch (e) {
+        this.#releaseReentryAfterTrap(instanceHandle);
+        throw e;
+      }
       if (resultPtr === 0) return new Uint8Array(0);
       const dv = new DataView(this.mem.memory.buffer);
       const totalBytes = dv.getUint32(resultPtr, true);
@@ -2031,16 +2080,30 @@ class RuntimeGuestDriver {
         new Uint8Array(this.mem.memory.buffer, argsPtr, args.length).set(args);
       }
       new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
-      const raw = await this._callExportRaw(
-        instanceHandle >>> 0,
-        namePtr,
-        nameBytes.length,
-        argsPtr,
-        args.length,
-        errPtr,
-      );
+      let raw;
+      try {
+        raw = await this._callExportRaw(
+          instanceHandle >>> 0,
+          namePtr,
+          nameBytes.length,
+          argsPtr,
+          args.length,
+          errPtr,
+        );
+      } catch (e) {
+        // JSPI-promising rejected: the wasm stack unwound (trap /
+        // Rust panic). See the sync sibling above — same reasoning,
+        // release the stale entry so the next call can proceed.
+        this.#releaseReentryAfterTrap(instanceHandle);
+        throw e;
+      }
       const resultPtr = raw >>> 0;
-      this.#checkErr(errPtr, "wasmcm_call_export_v2");
+      try {
+        this.#checkErr(errPtr, "wasmcm_call_export_v2");
+      } catch (e) {
+        this.#releaseReentryAfterTrap(instanceHandle);
+        throw e;
+      }
       if (resultPtr === 0) return new Uint8Array(0);
       // Refresh DataView post-await: any host-side allocation performed
       // while the wasm stack was suspended may have grown guest memory.
