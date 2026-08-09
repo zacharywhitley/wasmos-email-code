@@ -254,6 +254,22 @@ const SPECS: Record<string, WebServerEntry[]> = {
     // packages/{dataset,router,reactive,auth-reactive,auth,identity-local}
     // being built.
     "vela-chat": [server("vela-chat", 5315)],
+    // Phase-3 GitHub-viewer end-to-end demo (fourth Phase-3 rewrite
+    // per docs/vela-phase-3-github-viewer.md). Vite-only — no
+    // backend, no wasm blob. The frontend on 5317 mounts a read-only
+    // GitHub-shaped viewer: repo list, file tree + README (Markdown
+    // → HTML via a small parser routing fences through @vela/code-
+    // render), file view (Shiki-highlighted through @vela/code-
+    // render), commit view (jsdiff + word-diff via @vela/code-
+    // render), and issue thread views. File bytes live in a
+    // seeded @wasmos/blob-store keyed by tree_entries.blob_key.
+    // Private-repo access enforced by the D-017 policy DSL rule at
+    // examples/vela-github-viewer/policy/github-viewer.policy
+    // (source of truth) with the JS-side check hard-coded pending a
+    // JS-side policy runtime. Depends on
+    // packages/{dataset,blob-store,code-render,router,reactive,
+    // auth-reactive,auth,identity-local} being built.
+    "vela-github-viewer": [server("vela-github-viewer", 5317)],
     // NB. Port 5200 (host-component-jspi-probe) sits above the
     // 5178–5199 contiguous block above; `global-setup.ts` extends
     // its port-sweep range to include 5200.
