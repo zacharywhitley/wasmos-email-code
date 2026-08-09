@@ -13,6 +13,7 @@ use wit_parser::{
 
 pub mod async_imports;
 pub mod js;
+pub mod runtime_guest;
 pub mod ts;
 pub mod typed_client;
 
@@ -41,14 +42,28 @@ pub struct EmitOptions {
 
 /// Which side of the wasm/JS boundary the emitted code sits on.
 ///
-/// A single WIT interface has two possible JS emissions — the module
-/// that *calls* a wasm implementation of it, and the module that
-/// *provides* a JS implementation to a wasm module that imports it.
-/// Same marshal math, opposite direction.
+/// A single WIT interface has three possible JS emissions:
+///
+/// - [`Role::Consumer`] — JS module *calls* a canonical-ABI wasm module
+///   that exports the WIT. The emitted code speaks canonical-ABI
+///   `WebAssembly.instantiate` shape; expects a jco-decomposed core
+///   module.
+/// - [`Role::Implementer`] — JS module *provides* an implementation of
+///   a WIT that a canonical-ABI wasm module imports. Symmetric to
+///   `Consumer`; same marshal math, opposite direction.
+/// - [`Role::RuntimeGuest`] — JS module drives a component through
+///   `@tegmentum/wasmos-browser`'s runtime-guest driver, which speaks
+///   the wasm-cm `wasmcm-runtime-guest` byte-frame codec (a self-
+///   describing tagged wire format, not canonical ABI). No jco
+///   involvement; the emitted code inlines its own encoder/decoder
+///   mirroring `wasmcm-runtime-guest/src/codec.rs` and calls
+///   `driver.callExport(instanceHandle, name, argFrame)` /
+///   `driver.registerRouter(providerHandle, callback)` directly.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Role {
     Consumer,
     Implementer,
+    RuntimeGuest,
 }
 
 impl Role {
@@ -56,8 +71,9 @@ impl Role {
         match s {
             "consumer" => Ok(Role::Consumer),
             "implementer" => Ok(Role::Implementer),
+            "runtime-guest" => Ok(Role::RuntimeGuest),
             other => Err(anyhow!(
-                "unknown role `{other}` (expected `consumer` or `implementer`)"
+                "unknown role `{other}` (expected `consumer`, `implementer`, or `runtime-guest`)"
             )),
         }
     }
@@ -65,6 +81,7 @@ impl Role {
         match self {
             Role::Consumer => "",
             Role::Implementer => ".impl",
+            Role::RuntimeGuest => ".runtime-guest",
         }
     }
 }

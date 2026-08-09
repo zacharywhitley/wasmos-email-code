@@ -24,9 +24,12 @@ struct Cli {
     out: PathBuf,
 
     /// Which side of the wasm/JS boundary to emit for.
-    ///   `consumer`    (default) — JS calls a wasm module that exports the WIT.
-    ///   `implementer` — JS satisfies a WIT that a wasm module imports.
-    /// Comma-separated list emits both in one invocation.
+    ///   `consumer`      (default) — JS calls a wasm module that exports the WIT.
+    ///   `implementer`   — JS satisfies a WIT that a wasm module imports.
+    ///   `runtime-guest` — JS drives a component through the
+    ///                     `@tegmentum/wasmos-browser` runtime-guest
+    ///                     driver (byte-frame codec; no jco needed).
+    /// Comma-separated list emits multiple roles in one invocation.
     #[arg(long = "role", default_value = "consumer")]
     role: String,
 
@@ -81,7 +84,20 @@ fn main() -> Result<()> {
         .map(Role::parse)
         .collect::<Result<_>>()?;
     if roles.is_empty() {
-        anyhow::bail!("--role requires at least one of `consumer`, `implementer`");
+        anyhow::bail!("--role requires at least one of `consumer`, `implementer`, `runtime-guest`");
+    }
+    // `--typed-client` targets the D-003 typed-client stack, which sits
+    // on top of `LiveInstance` (jco-shaped). It is not meaningful in the
+    // runtime-guest lane — the runtime-guest emitter already produces a
+    // typed factory (`bindRuntimeGuest`) that speaks the byte-frame
+    // codec directly, without a `LiveInstance` layer. Rejecting the
+    // combination up front keeps two subtly different typed surfaces
+    // from being emitted side-by-side into the same out dir.
+    if cli.typed_client && roles.iter().any(|r| matches!(r, Role::RuntimeGuest)) {
+        anyhow::bail!(
+            "--typed-client is incompatible with --role runtime-guest \
+             (the runtime-guest emitter already produces the typed factory `bindRuntimeGuest`)"
+        );
     }
 
     let async_imports = AsyncImports::from_specs(cli.async_imports.iter())

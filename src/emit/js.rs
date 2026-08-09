@@ -46,6 +46,16 @@ pub fn emit_with_options(
     match role {
         Role::Consumer => emit_instantiate(&ctx, &mut out)?,
         Role::Implementer => emit_create_import_bag(&ctx, &mut out)?,
+        Role::RuntimeGuest => {
+            // Runtime-guest role has its own top-level emitter
+            // (`emit::runtime_guest::generate`); this legacy entry point
+            // is not on that dispatch path. Callers reach it via
+            // `generate_with_options` which routes RuntimeGuest to the
+            // runtime_guest module before touching `js::emit`.
+            return Err(anyhow::anyhow!(
+                "emit::js::emit_with_options: Role::RuntimeGuest is emitted by emit::runtime_guest, not emit::js"
+            ));
+        }
     }
     Ok(out)
 }
