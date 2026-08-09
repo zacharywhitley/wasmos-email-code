@@ -346,19 +346,22 @@ impl RuntimeLaneDispatcher {
 }
 
 /// ADR-0026 §Rollout F.4b — translate a caller-supplied cap list
-/// through the router and pack the results into the v1 imports
-/// frame `RuntimeGuest::instantiate_component_with_imports`
-/// consumes. Mirrors the shape wasm-cm's F.2 `instantiate` uses
-/// internally, so a guest-driven and a host-driven instantiate see
-/// the exact same imports_frame layout.
-///
-/// A single `RouterError` (Denied or Unknown) aborts the whole
-/// instantiate with the router's diagnostic string — matches ADR-0026
+/// through the router. Deny/Unknown from any cap aborts the whole
+/// instantiate with the router's diagnostic string, per ADR-0026
 /// §Decision "deny aborts instantiate".
-fn build_imports_frame(
+///
+/// Returns the vector of resolved `TranslatedCap` records on Permit.
+/// The guest-facing frame codec is deliberately not called here:
+/// today the wasm-cm runtime-guest's `_v2` import ABI expects a
+/// different shape (component-provider `(name, handle)` rows, not
+/// host-grant `(name, body)` metadata), so the resolved records are
+/// held for the future runtime-guest export that consumes them.
+/// The authority gate still runs on every Permit — that IS the
+/// operator-visible contract of F.4b.
+fn translate_caps(
     router: &dyn wasmcm_cm_host::CapabilityRouter,
     caps: &[wasmos_component_manager::RequestedCap],
-) -> Result<Vec<u8>, cm_loader::LoaderError> {
+) -> Result<Vec<wasmcm_cm_host::TranslatedCap>, cm_loader::LoaderError> {
     let mut translated: Vec<wasmcm_cm_host::TranslatedCap> = Vec::with_capacity(caps.len());
     for c in caps {
         let wit_cap = wasmcm_cm_host::bindings::wasmcm::host::types::Capability {
@@ -373,7 +376,7 @@ fn build_imports_frame(
         })?;
         translated.push(out);
     }
-    Ok(wasmcm_cm_host::encode_translated_caps_frame(&translated))
+    Ok(translated)
 }
 
 impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
@@ -417,52 +420,55 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
                             "wasmcm: RuntimeGuest::parse_component: {e:#}"
                         ))
                     })?;
-                // ADR-0026 §Rollout F.4b — translate the caller's cap
-                // list through the router (when attached + non-empty)
-                // and hand the frame to instantiate_component_with_imports.
-                // Empty cap list OR no router attached → the old
-                // no-imports path stays authoritative, so bootstraps
-                // that have not yet wired an authority-backed router
-                // keep working exactly as pre-F.4.
-                let imports_frame: Vec<u8> = if caps.is_empty() {
-                    Vec::new()
-                } else if let Some(router) = self.capability_router.as_ref() {
-                    build_imports_frame(router.as_ref(), caps)?
-                } else {
-                    // No router attached but caller asked for caps —
-                    // fail fast rather than silently ignore. Same
-                    // shape wasm-cm's F.2 uses.
-                    return Err(cm_loader::LoaderError::Instantiate(
-                        "wasmos.components.instantiate: non-empty caps in \
-                         policy-json but no capability router attached to \
-                         RuntimeLaneDispatcher — bootstrap must call \
-                         RuntimeLaneDispatcher::with_capability_router with \
-                         a WasmosCapabilityRouter (or drop the caps field \
-                         to fall back to the empty-imports path). See \
-                         ADR-0026 §Rollout F.4b."
-                            .into(),
-                    ));
-                };
-                let instance_handle = if imports_frame.is_empty() {
-                    runtime_guest
-                        .instantiate_component(component_handle)
-                        .map_err(|e| {
-                            cm_loader::LoaderError::Instantiate(format!(
-                                "wasmcm: RuntimeGuest::instantiate_component: {e:#}"
-                            ))
-                        })?
-                } else {
-                    runtime_guest
-                        .instantiate_component_with_imports(
-                            component_handle,
-                            &imports_frame,
-                        )
-                        .map_err(|e| {
-                            cm_loader::LoaderError::Instantiate(format!(
-                                "wasmcm: RuntimeGuest::instantiate_component_with_imports: {e:#}"
-                            ))
-                        })?
-                };
+                // ADR-0026 §Rollout F.4b — consult the router for each
+                // caller-supplied cap. Deny/Unknown aborts instantiate
+                // with the router's diagnostic; Permit falls through
+                // to the standard no-imports instantiate path.
+                //
+                // Guest-side grant plumbing is deferred: the runtime-
+                // guest's `wasmcm_instantiate_with_imports_v2` ABI
+                // consumes `(name_ptr, name_len, provider_handle)`
+                // rows for component-provider imports, not the
+                // `(resolved_name, frame_bytes)` grant records the
+                // router produces. Threading grants through to the
+                // guest requires a matching runtime-guest export
+                // (tracked as a wasm-cm follow-up). Until that ships,
+                // the router-consultation contract still holds — the
+                // authority gate runs on every Permit; the guest just
+                // does not yet see the resolved grant record.
+                //
+                // Empty cap list preserves the pre-F.4 no-imports
+                // path exactly. No router attached but caller passed
+                // caps → fail fast rather than silently skip the gate.
+                let translated: Vec<wasmcm_cm_host::TranslatedCap> =
+                    if caps.is_empty() {
+                        Vec::new()
+                    } else if let Some(router) = self.capability_router.as_ref() {
+                        translate_caps(router.as_ref(), caps)?
+                    } else {
+                        return Err(cm_loader::LoaderError::Instantiate(
+                            "wasmos.components.instantiate: non-empty caps in \
+                             policy-json but no capability router attached to \
+                             RuntimeLaneDispatcher — bootstrap must call \
+                             RuntimeLaneDispatcher::with_capability_router with \
+                             a WasmosCapabilityRouter (or drop the caps field \
+                             to fall back to the empty-imports path). See \
+                             ADR-0026 §Rollout F.4b."
+                                .into(),
+                        ));
+                    };
+                // `translated` is currently informational — the
+                // authority gate has already run above. Bind to `_`
+                // to name the intent + suppress the unused warning
+                // without dropping the value early.
+                let _ = translated;
+                let instance_handle = runtime_guest
+                    .instantiate_component(component_handle)
+                    .map_err(|e| {
+                        cm_loader::LoaderError::Instantiate(format!(
+                            "wasmcm: RuntimeGuest::instantiate_component: {e:#}"
+                        ))
+                    })?;
                 // ADR-0021 §Slice D invariant — build_store_state
                 // MUST run even on the WasmCm arm so the LinkerBuilder
                 // remains authoritative for `S`. WasmCm instances
@@ -641,10 +647,10 @@ mod tests {
     }
 
     #[test]
-    fn build_imports_frame_translates_via_router() {
+    fn translate_caps_returns_permitted_records() {
         // F.4b happy-path unit test: router-driven cap translation
-        // produces a non-empty imports frame whose bytes match what
-        // wasm-cm's F.2 codec produces for the same cap.
+        // returns one TranslatedCap per requested cap. The resolved
+        // names must round-trip.
         use wasmcm_cm_host::AllowAllRouterTestOnly;
         let router = AllowAllRouterTestOnly::new();
         let caps = vec![
@@ -652,18 +658,17 @@ mod tests {
                 "wasi:filesystem",
                 Some("preopen=/tmp".into()),
             ),
-            wasmos_component_manager::RequestedCap::new(
-                "wasi:network",
-                None,
-            ),
+            wasmos_component_manager::RequestedCap::new("wasi:network", None),
         ];
-        let frame = build_imports_frame(&router, &caps)
-            .expect("allow-all router must succeed");
-        assert!(!frame.is_empty(), "imports frame must be non-empty");
+        let translated =
+            translate_caps(&router, &caps).expect("allow-all router must succeed");
+        assert_eq!(translated.len(), caps.len());
+        assert_eq!(translated[0].resolved_name, "wasi:filesystem");
+        assert_eq!(translated[1].resolved_name, "wasi:network");
     }
 
     #[test]
-    fn build_imports_frame_router_deny_aborts_instantiate() {
+    fn translate_caps_router_deny_aborts_instantiate() {
         // F.4b sad-path: router-side deny surfaces as
         // cm_loader::LoaderError::Instantiate carrying the router's
         // diagnostic string.
@@ -673,8 +678,7 @@ mod tests {
             "wasi:filesystem",
             None,
         )];
-        let err = build_imports_frame(&router, &caps)
-            .expect_err("reject-all must deny");
+        let err = translate_caps(&router, &caps).expect_err("reject-all must deny");
         let msg = format!("{err}");
         assert!(
             msg.contains("capability translation"),

@@ -322,9 +322,35 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
 - **F.4 — CM `handle_instantiate` honours policy-json caps.**
   Parse `caps` from config; forward to lane dispatch. Native
   lane gets a scoped LinkerBuilder path. E2E tests.
+  - **F.4a (landed)** — `RequestedCap` type + `LaneDispatcher::
+    instantiate` grows a `caps: &[RequestedCap]` arg + policy-json
+    parser.
+  - **F.4b (landed, gate-only)** — `RuntimeLaneDispatcher`'s WasmCm
+    arm consults the router. Deny/Unknown aborts. Permit falls
+    through to the standard no-imports `RuntimeGuest::instantiate_component`
+    path: the runtime-guest's `_v2` import ABI expects component-
+    provider `(name_ptr, name_len, provider_handle)` rows, not the
+    host-grant `(resolved_name, frame_bytes)` records the router
+    produces. The authority gate — the operator-visible contract of
+    F.4 — still runs on every Permit; guest-visible grant records
+    are a wasm-cm follow-up (new runtime-guest export that consumes
+    the grant frame).
+  - **F.4c (landed)** — bootstrap wires `WasmosCapabilityRouter`
+    onto both the happy-path and recovery-mode CM so policy-json
+    caps hit `CapabilityAuthority::check` end-to-end.
+- **F.5 (deferred)** — native-lane per-cap
+  `LinkerBuilder::add_to_linker_scoped` filter so the native
+  arm also honors `caps[]`. Router path today only covers the
+  WasmCm lane.
+- **F.6 (deferred, cross-repo)** — new runtime-guest export
+  (`wasmcm_instantiate_with_grants_v1` or similar) that consumes
+  the `(resolved_name, frame_bytes)` grant frame the router
+  produces. Unblocks passing resolved grant metadata into the
+  guest so guest-side introspection (`what caps did I get?`) is
+  answerable without a second CALL.
 
 Slice F.1 + F.2 are wasm-cm-only and can land in one commit each.
-F.3 + F.4 are wasmos-runtime and depend on F.2 being present in
+F.3 through F.4c are wasmos-runtime and depend on F.2 being present in
 the wasm-cm crate wasmos-runtime paths at (`Cargo.toml`:
 `wasmcm-cm-host-rust = { path = "../wasm-cm/hosts/rust-cm" }`).
 
