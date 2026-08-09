@@ -296,6 +296,36 @@ impl ReentrancyGuard {
         self.inner.lock().bypass_count
     }
 
+    /// Trap-recovery: force-remove `owner` from the active set.
+    ///
+    /// The RAII [`EntryTicket`] normally releases its owner on scope
+    /// exit. On the `wasm32-unknown-unknown` guest target a wasm trap
+    /// or a Rust panic (both lower to `unreachable`) unwinds the wasm
+    /// stack WITHOUT running Rust destructors, so a
+    /// `call_export` interrupted by such a trap leaves `owner` in
+    /// `active` forever. Every subsequent `try_enter` for that owner
+    /// then returns [`RuntimeError::ReentryIntoInstance`] even though
+    /// no live Rust frame holds the entry.
+    ///
+    /// A recovery caller (typically a JS-side `try/catch` sitting on
+    /// the outermost promising-wrapped export call) invokes this after
+    /// observing a hard trap to clear the stale entry so the next call
+    /// can proceed. Returns `true` iff an entry was actually removed —
+    /// useful for tests that want to assert the recovery hit.
+    ///
+    /// # When NOT to call this
+    ///
+    /// Never call this while a legitimate `call_export` is JSPI-parked
+    /// on the wasm stack — the parked frame still holds the ticket
+    /// logically and its eventual resume + drop is what should release
+    /// the entry. Recovery callers can rely on JS-side try/catch to
+    /// distinguish: a rejected promise means the wasm stack unwound
+    /// (trap / abort — safe to recover), a resolved promise means the
+    /// parked frame returned normally (nothing to recover).
+    pub fn force_release_stale(&self, owner: InstanceOwner) -> bool {
+        self.inner.lock().active.remove(&owner)
+    }
+
     /// Test-only accessor: how many owners are currently active. The
     /// D-009 tests use this to confirm a preempt call did not leak an
     /// entry after return. Not part of the stable API — kept
@@ -414,6 +444,51 @@ mod tests {
         let _t2 = g
             .try_enter(owner, "second", PreemptClass::Normal)
             .expect("re-enter after drop");
+    }
+
+    /// Simulates the wasm-trap / Rust-panic case where an
+    /// [`EntryTicket`] is created but its `Drop` never fires (wasm
+    /// stack unwinds on trap without running Rust destructors).
+    /// `force_release_stale` clears the leaked entry so the next
+    /// `try_enter` succeeds.
+    #[test]
+    fn force_release_stale_recovers_from_leaked_ticket() {
+        let g = ReentrancyGuard::new();
+        let owner = InstanceOwner::new(42);
+        // Simulate a leak: enter, then mem::forget the ticket so Drop
+        // never runs (this is what a wasm trap would do to the RAII
+        // guard on the guest's stack).
+        let t = g
+            .try_enter(owner, "outer", PreemptClass::Normal)
+            .expect("outer enters");
+        core::mem::forget(t);
+        assert_eq!(g.active_len(), 1, "leaked entry present");
+        // Without recovery, the next entry is rejected as reentry.
+        let err = g
+            .try_enter(owner, "next", PreemptClass::Normal)
+            .expect_err("stale entry rejects next try_enter");
+        assert!(matches!(err, RuntimeError::ReentryIntoInstance { .. }));
+        // Recovery clears the stale entry.
+        assert!(g.force_release_stale(owner), "removed leaked entry");
+        assert_eq!(g.active_len(), 0);
+        // And now the next entry succeeds.
+        let _t2 = g
+            .try_enter(owner, "recovered", PreemptClass::Normal)
+            .expect("recovers after force_release_stale");
+    }
+
+    /// `force_release_stale` on an owner that is not present returns
+    /// false and does not affect other entries.
+    #[test]
+    fn force_release_stale_is_noop_on_missing_owner() {
+        let g = ReentrancyGuard::new();
+        let held = InstanceOwner::new(1);
+        let other = InstanceOwner::new(2);
+        let _t = g
+            .try_enter(held, "held", PreemptClass::Normal)
+            .expect("held enters");
+        assert!(!g.force_release_stale(other), "no entry to remove");
+        assert_eq!(g.active_len(), 1, "unrelated entry untouched");
     }
 
     /// Gap C — outer X delegates to nested Y whose export calls back

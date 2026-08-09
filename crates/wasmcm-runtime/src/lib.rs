@@ -13681,6 +13681,35 @@ impl RuntimeInstance {
         self.owner
     }
 
+    /// Trap-recovery: force-release this instance's entry on the
+    /// runtime-scoped MAY_ENTER guard.
+    ///
+    /// [`Self::call_export`] and its manual-mode sibling acquire an
+    /// [`reentrancy::EntryTicket`] whose RAII `Drop` clears the entry
+    /// on any normal or `?`-propagated return. On
+    /// `wasm32-unknown-unknown` guest targets a wasm trap or Rust
+    /// panic (both lower to `unreachable`) unwinds the wasm stack
+    /// WITHOUT running Rust destructors, so a call interrupted by
+    /// such a trap leaves `self.owner` in the guard's active set
+    /// forever — every subsequent `call_export` on this instance then
+    /// fails with [`RuntimeError::ReentryIntoInstance`].
+    ///
+    /// This method is the escape hatch for a recovery caller that
+    /// observed the trap (typically a JS-side `try/catch` on the
+    /// promising-wrapped export, since that boundary sees rejected
+    /// promises the wasm stack cannot). Returns `true` iff a stale
+    /// entry was actually removed.
+    ///
+    /// # When NOT to call this
+    ///
+    /// Never call this while a legitimate `call_export` is JSPI-parked
+    /// — see [`reentrancy::ReentrancyGuard::force_release_stale`] for
+    /// the discipline. Callers who cannot distinguish parked-from-
+    /// trapped stacks should not invoke this method.
+    pub fn force_release_reentry_entry_for_recovery(&self) -> bool {
+        self.reentrancy.force_release_stale(self.owner)
+    }
+
     /// Wall 11: look up an [`ExportBindingKind::ImportedFunc`] binding
     /// by name and return its resolved [`FuncHandle`] plus the
     /// component-level func type. `None` if the export doesn't exist

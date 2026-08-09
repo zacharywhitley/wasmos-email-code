@@ -997,6 +997,56 @@ pub extern "C" fn wasmcm_call_export_v2(
     ptr as u32
 }
 
+/// Trap-recovery: force-release this instance's entry on the
+/// runtime-scoped MAY_ENTER reentrancy guard.
+///
+/// [`wasmcm_call_export_v2`] wraps the inner `RuntimeInstance::call_export`
+/// in an [`reentrancy::EntryTicket`] whose RAII `Drop` releases the
+/// entry on any normal or `?`-propagated return. On this target
+/// (`wasm32-unknown-unknown`) a wasm trap or a Rust panic — both
+/// lower to `unreachable` — unwinds the wasm stack WITHOUT running
+/// Rust destructors, so a call interrupted by a trap leaves the
+/// instance's owner in the guard's active set forever. Every
+/// subsequent `wasmcm_call_export_v2` on that instance is then
+/// rejected with `RuntimeError::ReentryIntoInstance` even though no
+/// live Rust frame holds the entry.
+///
+/// The JS-side loader wraps its `wasmcm_call_export_v2` invocation
+/// in a `try/catch`; on any caught error it invokes this extern with
+/// the same `instance_handle` before rethrowing so the next call can
+/// proceed. Recovery is safe in that scope: a rejected promise from
+/// the promising-wrapped export means the wasm stack unwound (trap /
+/// abort — the ticket definitely leaked); a soft error returned via
+/// `out_err_ptr` returned normally through Rust `?` (the ticket
+/// already dropped, so this call is a no-op).
+///
+/// Returns `1` iff a stale entry was actually cleared, `0` otherwise
+/// (bogus handle, or no leaked entry — including the normal-return
+/// case above where the ticket dropped cleanly).
+///
+/// # Safety
+///
+/// Trivial: reads only the handle and mutates the guard's active set
+/// under its own internal lock. No user-supplied pointers.
+#[no_mangle]
+pub extern "C" fn wasmcm_reentry_release_after_trap(instance_handle: u32) -> u32 {
+    // ADR-015 INV-5: single with_state borrow, released before return.
+    with_state(|state| {
+        let Some((_, instance)) = state
+            .instances
+            .get(instance_handle as usize)
+            .and_then(Option::as_ref)
+        else {
+            return 0;
+        };
+        if instance.force_release_reentry_entry_for_recovery() {
+            1
+        } else {
+            0
+        }
+    })
+}
+
 // -----------------------------------------------------------------------------
 // Introspection helpers.
 // -----------------------------------------------------------------------------
