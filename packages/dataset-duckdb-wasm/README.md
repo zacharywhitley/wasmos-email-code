@@ -9,6 +9,20 @@ Same JS-side `Dataset` interface as the Rust reference in
 `query` / `subscribe` / `apply`. A consumer that speaks the shipped
 `Dataset` shape swaps providers with zero code change.
 
+> **For a WasmOS-native provider using the WIT-typed
+> `duckdb:component/database` interface, see
+> [`@wasmos/dataset-ducklink`](../dataset-ducklink/README.md).** Both
+> satisfy the shipped `Dataset` interface — `dataset-ducklink` is
+> architecturally consistent with the rest of the WasmOS component
+> story (WIT contract; same wasm binary runs native under wasmtime),
+> while `dataset-duckdb-wasm` is the shorter path if the sibling
+> DuckLink checkout isn't built yet (`npm install` and you're done —
+> no wasi-sdk / DuckDB source dance). Two implementations of the
+> same WIT interface is exactly the [D-018] / [D-019] payoff.
+>
+> [D-018]: ../../docs/decisions.md#d-018
+> [D-019]: ../../docs/decisions.md#d-019
+
 ## API
 
 ```js

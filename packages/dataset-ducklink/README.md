@@ -226,6 +226,35 @@ running under Vite + a chromium probe — happy-dom does not ship
 the JSPI + real `WebAssembly.instantiate` a 40 MB wasip2 component
 wants.
 
+## Current runtime state
+
+- **Build-time pipeline is clean.** `wit-js-bindgen` generates
+  TypeScript bindings; `just gen-ducklink` regenerates them from
+  the sibling DuckLink checkout; the `Dataset` adapter
+  (`makeDuckLinkDatasetFromDatabase`) is fully unit-tested against
+  a mock `DuckLinkDatabase` (23 vitest cases green).
+- **The vela-dashboard demo builds cleanly and serves
+  `/ducklink_core.wasm` from `public/` at runtime.** The build
+  script copies the wasm from the sibling checkout at build time.
+- **The client-side wasip2 boot currently fails inside jco's
+  `js-component-bindgen` transpile** with `exception refs not
+  supported without the exception handling feature (at offset
+  0x2cbd)`. The DuckLink core wasm is built with wasi-sdk 33's
+  exception-handling on (per DuckLink's own README —
+  "exception handling requires >= 33"), and the shipped
+  `@bytecodealliance/jco@1.27.0` / `jco-transpile@0.6.3` transpile
+  path doesn't enable that wasm feature by default. Unblocks with
+  either:
+  1. A `jco` version bump that enables the exception-refs feature
+     by default in its embedded `js-component-bindgen`, OR
+  2. An upstream extension to `@tegmentum/wasi-polyfill`'s
+     `jcoOptions` shape to plumb a `features` toggle through to
+     `js-component-bindgen`'s transpile.
+- The failure is captured cleanly (`DuckLinkInstantiationError`
+  from `createDuckLinkDataset`); a caller wrapping the boot in
+  try/catch can fall back to `@wasmos/dataset-duckdb-wasm` for
+  now. Both providers satisfy the same `Dataset` shape.
+
 ## Comparison with `@wasmos/dataset-duckdb-wasm`
 
 Both satisfy the shipped `Dataset` interface. Consumers pick:
