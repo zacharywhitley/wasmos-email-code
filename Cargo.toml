@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "browser-webgpu-host",
+]
+
+# browser-wit is primarily a WIT-contract repository. The Cargo
+# workspace exists to host reference implementations that satisfy
+# those contracts — starting with `browser-webgpu-host`, a
+# standalone wasmtime host that provides `browser:webgpu@0.8.0`
+# atop native GPU adapters via the `wgpu` crate. Future crates
+# (conformance suites, alternative backends, browser-shape shims)
+# land as additional workspace members.
