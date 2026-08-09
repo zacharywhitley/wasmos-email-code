@@ -113,28 +113,32 @@ impl LinkerBuilder<HostState> for RuntimeLinkerBuilder {
         Ok(())
     }
 
-    /// ADR-0026 §Rollout F.5b — register only the caps whose
+    /// ADR-0026 §Rollout F.5b+F.5c — register only the caps whose
     /// cap-strings appear in `allowed_caps`, plus the always-on
     /// infrastructure surfaces the guest cannot boot without.
     ///
     /// Two tiers:
     ///
-    /// **Always-on:** the runtime-host `bindgen!` world
-    /// (`RuntimeHost::add_to_linker`) — bundles core wasmtime-in-wasm
-    /// surfaces (`host:wasmtime/*`, `host:bootstrap`, `host:caps`,
-    /// `host:grants`) alongside several Layer-1 caps (`wasmos:host/timers`,
-    /// `wasmos:host/http`, `wasmos:host/http-streaming`,
-    /// `wasmos:host/websocket`). These register unconditionally
-    /// because the bindgen world is monolithic — splitting them out
-    /// of the world requires a per-interface bindgen refactor
-    /// (tracked as ADR-0026 §F.5c follow-up).
+    /// **Always-on** (via [`crate::add_bootstrap_infra_to_linker`]):
+    /// every bootstrap-required interface from the `runtime-host`
+    /// world — `host:wasmtime/*`, `host:bootstrap`, `host:caps`,
+    /// `host:grants`, the wasmtime-in-wasm bindings and misc infra.
+    /// Registered unconditionally because a guest cannot even
+    /// initialize without them.
     ///
-    /// **Cap-gated siblings:** the standalone `caps::*` fns that
-    /// live outside the bindgen world. Registered only when the
-    /// caller was granted the corresponding cap-string:
+    /// **Cap-gated Layer-1** — every host primitive is gated per
+    /// cap-string. F.5c added the four previously-bundled surfaces
+    /// (`wasmos:host/timers`, `wasmos:host/http`, `wasmos:host/http-streaming`,
+    /// `wasmos:host/websocket`) alongside the F.5b siblings.
+    /// Registered only when the caller was granted the matching
+    /// cap-string:
     ///
     /// | ADR-0012 cap-string prefix       | Linker fn                    |
     /// | -------------------------------- | ---------------------------- |
+    /// | `wasmos:host/timers`             | `caps::host_timers`          |
+    /// | `wasmos:host/http`               | `caps::host_http`            |
+    /// | `wasmos:host/http-streaming`     | `caps::host_http_streaming`  |
+    /// | `wasmos:host/websocket`          | `caps::host_websocket`       |
     /// | `wasmos:host/kv`                 | `caps::host_kv`              |
     /// | `wasmos:continuity/*`            | `caps::continuity`           |
     /// | `wasip2:host/primitives`         | `caps::wasip2_host`          |
@@ -152,13 +156,8 @@ impl LinkerBuilder<HostState> for RuntimeLinkerBuilder {
         linker: &mut Linker<HostState>,
         allowed_caps: &[String],
     ) -> wasmtime::Result<()> {
-        // Always-on tier — bootstrap infrastructure + bundled Layer-1.
-        // The runtime-host world is monolithic; no way to split it
-        // without a per-interface bindgen refactor.
-        crate::RuntimeHost::add_to_linker::<HostState, crate::HostData>(
-            linker,
-            |s| s,
-        )?;
+        // Always-on tier — bootstrap infrastructure only.
+        crate::add_bootstrap_infra_to_linker(linker, |s| s)?;
 
         let has = |prefix: &str| {
             allowed_caps
@@ -166,6 +165,21 @@ impl LinkerBuilder<HostState> for RuntimeLinkerBuilder {
                 .any(|c| c == prefix || c.starts_with(&format!("{prefix}/")))
         };
 
+        // F.5c — previously-bundled Layer-1 caps now gated per-cap.
+        if has("wasmos:host/timers") {
+            caps::host_timers(linker, |s| s)?;
+        }
+        if has("wasmos:host/http") {
+            caps::host_http(linker, |s| s)?;
+        }
+        if has("wasmos:host/http-streaming") {
+            caps::host_http_streaming(linker, |s| s)?;
+        }
+        if has("wasmos:host/websocket") {
+            caps::host_websocket(linker, |s| s)?;
+        }
+
+        // F.5b — siblings (never bundled in the runtime-host world).
         if has("wasmos:host/kv") {
             caps::host_kv(linker, |s| s)?;
         }
@@ -962,17 +976,95 @@ mod tests {
         .expect("unknown cap-strings must be silently ignored");
     }
 
+    // ADR-0026 §Rollout F.5c — bundled Layer-1 gated per-cap.
+    //
+    // The test strategy: add_to_linker_scoped once; then try to
+    // register the SAME interface a second time via the standalone
+    // `caps::*` fn. Wasmtime returns a "conflicting definition"
+    // error on duplicate registration, so:
+    //   - Duplicate error ⇒ the scoped call DID register it.
+    //   - No error ⇒ the scoped call did NOT register it.
+    // Cheap, doesn't need a real component fixture.
+
+    fn scoped_linker_with(cap: &str) -> (Engine, Linker<HostState>) {
+        let e = engine();
+        let mut l: Linker<HostState> = Linker::new(&e);
+        RuntimeLinkerBuilder::new()
+            .add_to_linker_scoped(&mut l, &allowed(&[cap]))
+            .expect("scoped registration must succeed");
+        (e, l)
+    }
+
+    #[test]
+    fn f5c_timers_registered_only_when_granted() {
+        let (_e, mut with) = scoped_linker_with("wasmos:host/timers");
+        assert!(
+            caps::host_timers(&mut with, |s| s).is_err(),
+            "timers must already be registered when granted"
+        );
+
+        let (_e, mut without) = scoped_linker_with("wasmos:host/kv");
+        caps::host_timers(&mut without, |s| s)
+            .expect("timers must NOT be pre-registered when only kv is granted");
+    }
+
+    #[test]
+    fn f5c_http_registered_only_when_granted() {
+        let (_e, mut with) = scoped_linker_with("wasmos:host/http");
+        assert!(
+            caps::host_http(&mut with, |s| s).is_err(),
+            "http must already be registered when granted"
+        );
+
+        let (_e, mut without) = scoped_linker_with("wasmos:host/timers");
+        caps::host_http(&mut without, |s| s)
+            .expect("http must NOT be pre-registered when only timers is granted");
+    }
+
+    #[test]
+    fn f5c_http_streaming_registered_only_when_granted() {
+        let (_e, mut with) = scoped_linker_with("wasmos:host/http-streaming");
+        assert!(
+            caps::host_http_streaming(&mut with, |s| s).is_err(),
+            "http-streaming must already be registered when granted"
+        );
+
+        let (_e, mut without) = scoped_linker_with("wasmos:host/timers");
+        caps::host_http_streaming(&mut without, |s| s).expect(
+            "http-streaming must NOT be pre-registered when only timers is granted",
+        );
+    }
+
+    #[test]
+    fn f5c_websocket_registered_only_when_granted() {
+        let (_e, mut with) = scoped_linker_with("wasmos:host/websocket");
+        assert!(
+            caps::host_websocket(&mut with, |s| s).is_err(),
+            "websocket must already be registered when granted"
+        );
+
+        let (_e, mut without) = scoped_linker_with("wasmos:host/timers");
+        caps::host_websocket(&mut without, |s| s)
+            .expect("websocket must NOT be pre-registered when only timers is granted");
+    }
+
     #[test]
     fn scoped_linker_registers_full_layer1_when_all_caps_granted() {
-        // Every sibling cap-string in the filter table — scoped
-        // call succeeds and registers the full sibling set (same
-        // surface as add_to_linker).
+        // Every cap-string in the filter table (F.5b siblings + F.5c
+        // previously-bundled Layer-1) — scoped call succeeds and
+        // registers the full Layer-1 set.
         let e = engine();
         let mut linker: Linker<HostState> = Linker::new(&e);
         let b = RuntimeLinkerBuilder::new();
         b.add_to_linker_scoped(
             &mut linker,
             &allowed(&[
+                // F.5c — previously bundled in the runtime-host world.
+                "wasmos:host/timers",
+                "wasmos:host/http",
+                "wasmos:host/http-streaming",
+                "wasmos:host/websocket",
+                // F.5b — siblings.
                 "wasmos:host/kv",
                 "wasmos:continuity/substrate",
                 "wasip2:host/primitives",

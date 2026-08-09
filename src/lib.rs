@@ -1215,6 +1215,60 @@ pub fn add_all_to_linker<T: Send + 'static>(
     Ok(())
 }
 
+/// ADR-0026 §Rollout F.5c — register ONLY the bootstrap
+/// infrastructure surfaces from the `runtime-host` world (every
+/// interface a guest must have to boot — `host:wasmtime/*`,
+/// `host:bootstrap`, `host:caps`, `host:grants`, plus the
+/// wasmtime-in-wasm bindings and misc infra). SKIPS the bundled
+/// Layer-1 host primitives (`wasmos:host/timers`, `wasmos:host/http`,
+/// `wasmos:host/http-streaming`, `wasmos:host/websocket`) so
+/// callers can decide per-cap whether to register them via
+/// `caps::host_timers` / etc.
+///
+/// This is the "always-on" tier for [`crate::component_manager_boot::
+/// RuntimeLinkerBuilder::add_to_linker_scoped`]; every listed
+/// interface has a matching wrapper in [`caps`] that this helper
+/// dispatches to. Kept as a single function so the always-on set
+/// has one authoritative call site; adding a new bootstrap-infra
+/// interface only requires one edit here.
+///
+/// Every registration failure funnels through the underlying
+/// `wasmtime::Result` — a duplicate-registration attempt (e.g.
+/// calling this twice on the same linker) surfaces as a wasmtime
+/// error rather than silently overwriting.
+pub fn add_bootstrap_infra_to_linker<T: Send + 'static>(
+    linker: &mut Linker<T>,
+    getter: fn(&mut T) -> &mut HostState,
+) -> wasmtime::Result<()> {
+    caps::types(linker, getter)?;
+    caps::trap(linker, getter)?;
+    caps::refs(linker, getter)?;
+    caps::runtime_info(linker, getter)?;
+    caps::bootstrap(linker, getter)?;
+    caps::caps_query(linker, getter)?;
+    caps::grants(linker, getter)?;
+    caps::config(linker, getter)?;
+    caps::engine(linker, getter)?;
+    caps::store(linker, getter)?;
+    caps::module(linker, getter)?;
+    caps::module_compile(linker, getter)?;
+    caps::module_wat(linker, getter)?;
+    caps::instance(linker, getter)?;
+    caps::linker(linker, getter)?;
+    caps::wasi(linker, getter)?;
+    caps::component(linker, getter)?;
+    caps::cache(linker, getter)?;
+    caps::logging(linker, getter)?;
+    caps::compiler(linker, getter)?;
+    caps::profiling(linker, getter)?;
+    caps::debug(linker, getter)?;
+    caps::gc(linker, getter)?;
+    caps::gc_heap(linker, getter)?;
+    caps::threads(linker, getter)?;
+    caps::interrupt(linker, getter)?;
+    Ok(())
+}
+
 /// One `add_*_to_linker` per interface. Compose these to grant exactly the
 /// capabilities the guest needs — nothing more.
 ///

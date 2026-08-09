@@ -354,14 +354,20 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   and the bundled Layer-1 `wasmos:host/timers|http|http-streaming|websocket`)
   registers unconditionally — decomposing that bindgen world into
   per-interface bindings is the **F.5c** follow-up.
-- **F.5c (deferred)** — decompose `RuntimeHost` bindgen world so
-  the bundled Layer-1 caps (timers, http, websocket, http-streaming)
-  become individually per-cap gate-able alongside the siblings F.5b
-  already handles. Cross-crate touch — needs a WIT split + one
-  bindgen block per interface. Not blocking today because the F.5b
-  filter already covers every host-attested surface an embedder
-  would want to gate; the bundled surfaces are guest-facing wasi-
-  shape imports that are already conservative.
+- **F.5c (landed)** — the four previously-bundled Layer-1 caps
+  (`wasmos:host/timers`, `wasmos:host/http`,
+  `wasmos:host/http-streaming`, `wasmos:host/websocket`) are now
+  individually per-cap gate-able alongside the F.5b siblings.
+  Approach did NOT require splitting the runtime-host bindgen
+  world: each Layer-1 interface already had a standalone
+  `caps::*` wrapper (used for hand-composition by tests), so
+  `add_to_linker_scoped` now calls a new
+  `add_bootstrap_infra_to_linker` helper (bootstrap-only
+  interfaces from the runtime-host world) instead of the
+  monolithic `RuntimeHost::add_to_linker`, then adds the four
+  Layer-1 caps per filter table entry. The runtime-host world
+  itself is unchanged — the unscoped `add_all_to_linker` path
+  still uses `RuntimeHost::add_to_linker` unmodified.
 - **F.7 (landed)** — per-invocation principal on the router.
   `LaneDispatcher::instantiate` grows a `principal: &str` param
   (wire form `kind:id` matching
