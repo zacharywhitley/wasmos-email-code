@@ -31,20 +31,26 @@ Concretely: replace elena-wasm's ad-hoc jco+polyfill boot paths with the Tegment
 
 ## Landing sequence
 
-Ordered by dependency. Each row is a focused landing.
+**Revised 2026-08-09 after the codec-gap investigation** (see [`docs/investigations/runtime-guest-codec-vs-ducklink.md`](./investigations/runtime-guest-codec-vs-ducklink.md)). Key discovery: `wasmos-host-js`'s `Engine`/`Store`/`ComponentLinker` classes are the JS-side implementation of `host:js@0.1.0` (imports adapter-js.wasm needs) — NOT a general-purpose wasip2-component instantiator. The runtime-guest byte-frame driver in `@tegmentum/wasmos-browser` IS the general path, but wit-js-bindgen's current `consumer`/`implementer` roles emit code that expects jco-decomposed core modules, not the byte-frame call-export protocol. **The missing piece is a wit-js-bindgen emitter role that targets the runtime-guest driver.** The codec itself is a strict superset of DuckLink's type surface (25 tags implemented; 22 exercised — no gaps requiring cross-repo work on wasm-cm).
+
+Landing sequence:
 
 | # | Landing | Depends on | Rough size |
 |---|---|---|---|
-| W1 | `@wasmos/dataset-ducklink` rewire — swap `@tegmentum/wasi-polyfill` boot for `@tegmentum/wasmos-browser` + `@tegmentum/wasmos-host-js`. Dashboard demo verifies end-to-end. | shipped Tegmentum stack | medium — a package rewire + demo probe |
-| W2 | `@wasmos/host-component` portable-wasm mode rewire — runtime instantiation shifts from jco to `wasmos-host-js`. componentize-js stays for build-time. | shipped Tegmentum stack | medium |
-| W3 | `@wasmos/sdk` rewire — internal machinery consolidates onto `@tegmentum/wasmos-browser`. All Vela component demos inherit the change. | W1 for interface consistency | medium-large |
-| W4 | Retire `@tegmentum/wasi-polyfill` from elena-wasm (drop the dep from any lingering package.json). | W1 + W2 + W3 | small |
-| W5 | Retire `@bytecodealliance/jco` from elena-wasm (drop from any lingering package.json — including transitive holdouts). | W4 | small |
-| W6 | Update DuckLink's `wasmos-wjs-bindgen` branch (in the sibling repo) to also use the Tegmentum runtime stack instead of wasi-polyfill. Cross-repo. | W1 shape learned | small |
+| W1a | Extend `~/git/wit-js-bindgen` with `--role runtime-guest` — new emitter that walks a WIT world and produces JS bindings speaking the wasm-cm runtime-guest byte-frame codec (via the `wasmcm_call_export_v2` / `wasmcm_register_host_provider` API surface). Cross-repo. | codec-gap investigation | large — new emitter role |
+| W1b | New elena-wasm package `@wasmos/runtime-guest-bridge` — WASI byte-frame provider (adapts wasi-polyfill's plugin implementations onto the byte-frame protocol), resource-handle lifecycle machinery, method-dispatch plumbing the generated bindings need at runtime. | W1a shape known | medium-large |
+| W1c | Port `@wasmos/dataset-ducklink` — regenerate bindings with the new `--role runtime-guest`, wire through the bridge package, boot via `@tegmentum/wasmos-browser`. Dashboard demo verifies end-to-end. | W1a + W1b | medium |
+| W2 | `@wasmos/host-component` portable-wasm mode rewire — apply the same pattern to componentize-js output. | W1c pattern | medium |
+| W3 | `@wasmos/sdk` rewire — internal machinery consolidates onto `@tegmentum/wasmos-browser`. Vela component demos inherit. | W1c pattern | medium-large |
+| W4 | Retire `@tegmentum/wasi-polyfill` from elena-wasm. | W1c + W2 + W3 | small |
+| W5 | Retire `@bytecodealliance/jco` from elena-wasm. | W4 | small |
+| W6 | DuckLink `wasmos-wjs-bindgen` branch cross-repo follow-up. | W1c pattern | small |
 
-Cadence: W1 first as the proof-of-concept + shape-finder. W2 + W3 parallel after W1's rewire pattern is established. W4 + W5 are cleanup passes. W6 is a cross-repo commit in `~/git/ducklink/`.
+Cadence: W1a solo (Rust cross-repo work; the emit shape informs W1b + W1c). W1b + W1c can proceed once W1a's emit shape is stable. W2 + W3 parallel after W1c's rewire pattern is established. W4 + W5 are cleanup. W6 is cross-repo.
 
-Roughly 4-7 focused agent runs to full retirement — significantly less than the previous 12-18 estimate, because the runtime already exists.
+Roughly 6-10 focused agent runs. Larger than the prior 4-7 estimate (which assumed wasmos-host-js was a general instantiator); still less than the initial 12-18 estimate (which assumed we needed to build a component-model runtime from scratch).
+
+**Hot-path encoding decision — deferred to W1c.** The codec-gap investigation flagged that record/variant/enum/flags carry labels on the wire, and DuckLink's columnar `call-scalar-batch-col` path (27-arm `column` variant × millions of rows) would pay a real cost through the byte-frame codec. Options at W1c landing time: (i) keep the hot path on jco, use runtime-guest for the rest; (ii) accept the surcharge and go all-in on runtime-guest; (iii) codec extension in wasm-cm for label-less compact record encoding. Decision + measurement lands with W1c.
 
 ## Success criteria
 
