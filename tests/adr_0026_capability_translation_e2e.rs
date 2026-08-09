@@ -213,6 +213,124 @@ async fn caps_empty_stays_on_backward_compat_path() {
 }
 
 // -----------------------------------------------------------------
+// Native-lane F.5 gate — no fixture needed.
+// -----------------------------------------------------------------
+
+/// F.5 negative: native-lane instantiate with an ungranted cap is
+/// denied by the router. Same gate semantic the WasmCm arm applies
+/// on the F.4b path — the whole ADR-0026 point is that the operator-
+/// visible contract holds regardless of which lane the record was
+/// tagged for at load time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_lane_instantiate_with_ungranted_cap_is_denied() {
+    let router: wasmcm_cm_host::SharedCapabilityRouter =
+        WasmosCapabilityRouter::shared(empty_authority());
+    let dispatcher = RuntimeLaneDispatcher::new().with_capability_router(router);
+    let dispatcher_arc: Arc<dyn LaneDispatcher<HostState>> = Arc::new(dispatcher);
+    let builder: Arc<dyn LinkerBuilder<HostState>> = RuntimeLinkerBuilder::shared();
+    let cm = ComponentManager::<HostState>::new_with_lane_dispatcher(
+        CmConfig::default(),
+        builder,
+        dispatcher_arc,
+    )
+    .expect("engine construction");
+
+    let load_out = cm
+        .invoke(
+            "load",
+            &[
+                Value::String("adr26-native-deny".into()),
+                Value::String(tiny_component_b64()),
+                Value::String("{}".into()),
+            ],
+            &ctx(),
+        )
+        .expect("load must succeed on the native lane");
+    let ProcedureResult::Rows(rows) = load_out else {
+        panic!("expected Rows from load");
+    };
+    let Value::String(cid) = &rows[0] else {
+        panic!("expected string handle");
+    };
+
+    let err = cm
+        .invoke(
+            "instantiate",
+            &[
+                Value::String(cid.clone()),
+                Value::String(
+                    r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into(),
+                ),
+            ],
+            &ctx(),
+        )
+        .expect_err("native lane must reject ungranted cap");
+    let msg = format!("{err:?}");
+    assert!(
+        msg.contains("capability translation"),
+        "error must be tagged as a translation failure; got: {msg}"
+    );
+}
+
+/// F.5 positive: native-lane instantiate with a granted cap is
+/// permitted. Same seed-then-check pattern as the WasmCm variant
+/// above, but bypasses the runtime-guest fixture entirely.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_lane_instantiate_with_granted_cap_is_permitted() {
+    let router: wasmcm_cm_host::SharedCapabilityRouter =
+        WasmosCapabilityRouter::shared(authority_granting(
+            "wasmos:host/timers/now",
+        ));
+    let dispatcher = RuntimeLaneDispatcher::new().with_capability_router(router);
+    let dispatcher_arc: Arc<dyn LaneDispatcher<HostState>> = Arc::new(dispatcher);
+    let builder: Arc<dyn LinkerBuilder<HostState>> = RuntimeLinkerBuilder::shared();
+    let cm = ComponentManager::<HostState>::new_with_lane_dispatcher(
+        CmConfig::default(),
+        builder,
+        dispatcher_arc,
+    )
+    .expect("engine construction");
+
+    let load_out = cm
+        .invoke(
+            "load",
+            &[
+                Value::String("adr26-native-permit".into()),
+                Value::String(tiny_component_b64()),
+                Value::String("{}".into()),
+            ],
+            &ctx(),
+        )
+        .expect("load must succeed");
+    let ProcedureResult::Rows(rows) = load_out else {
+        panic!("expected Rows from load");
+    };
+    let Value::String(cid) = &rows[0] else {
+        panic!("expected string handle");
+    };
+
+    let out = cm
+        .invoke(
+            "instantiate",
+            &[
+                Value::String(cid.clone()),
+                Value::String(
+                    r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into(),
+                ),
+            ],
+            &ctx(),
+        )
+        .expect("native lane must permit a granted cap");
+    let ProcedureResult::Rows(rows) = out else {
+        panic!("expected Rows from instantiate");
+    };
+    let Value::String(iid) = &rows[0] else {
+        panic!("expected string handle");
+    };
+    let _ = uuid::Uuid::parse_str(iid).expect("parseable uuid");
+}
+
+// -----------------------------------------------------------------
 // End-to-end (needs runtime-guest.wasm) — router deny + permit.
 // -----------------------------------------------------------------
 

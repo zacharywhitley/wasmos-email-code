@@ -391,6 +391,35 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
     ) -> Result<InstantiateResult<HostState>, cm_loader::LoaderError> {
         match lane {
             LaneHint::Native | LaneHint::Unresolved => {
+                // ADR-0026 §Rollout F.5 — native-lane gate. Same
+                // "Deny aborts instantiate; Permit proceeds" contract
+                // the WasmCm arm applies below. Empty caps preserves
+                // pre-F.4 behaviour (no gate). Non-empty caps + no
+                // router attached is the same fail-fast as the WasmCm
+                // arm — silent skipping would defeat the whole point
+                // of a per-instantiate cap list.
+                //
+                // On Permit we discard the resolved records: the
+                // native lane's LinkerBuilder is already scope-blind
+                // (per-cap `add_to_linker_scoped` filtering is a
+                // deferred follow-up per ADR-0026 §Consequences), so
+                // registering the full Layer-1 surface as usual is
+                // correct — the gate has already run.
+                if !caps.is_empty() {
+                    let Some(router) = self.capability_router.as_ref() else {
+                        return Err(cm_loader::LoaderError::Instantiate(
+                            "wasmos.components.instantiate: non-empty caps in \
+                             policy-json but no capability router attached to \
+                             RuntimeLaneDispatcher — bootstrap must call \
+                             RuntimeLaneDispatcher::with_capability_router with \
+                             a WasmosCapabilityRouter (or drop the caps field \
+                             to fall back to the ungated native-lane path). \
+                             See ADR-0026 §Rollout F.5."
+                                .into(),
+                        ));
+                    };
+                    let _ = translate_caps(router.as_ref(), caps)?;
+                }
                 instantiate_component(engine, compiled, builder)
             }
             LaneHint::WasmCm => {
@@ -600,6 +629,89 @@ mod tests {
             msg.contains("with_wasmcm_runtime_guest"),
             "error must point operators at the builder; got: {msg}"
         );
+    }
+
+    // ---- ADR-0026 §Rollout F.5 — native-arm cap gate ----
+
+    #[test]
+    fn native_arm_fails_fast_when_caps_non_empty_but_no_router_attached() {
+        // Regression on the F.5 guard: passing caps to the native arm
+        // without a router wired must fail-fast rather than silently
+        // ignore the gate.
+        let e = engine();
+        let bytes =
+            wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
+            .expect("component compiles");
+        let dispatcher = RuntimeLaneDispatcher::new();
+        let builder = RuntimeLinkerBuilder::new();
+        let caps = vec![wasmos_component_manager::RequestedCap::new(
+            "wasmos:host/timers/now",
+            None,
+        )];
+        let err = dispatcher
+            .instantiate(LaneHint::Native, &e, &compiled, "", &builder, &caps)
+            .expect_err("native arm must reject caps without a router");
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("no capability router attached"),
+            "diagnostic must name the missing router; got: {msg}"
+        );
+    }
+
+    #[test]
+    fn native_arm_denies_when_router_denies_a_cap() {
+        // Router says no → native arm surfaces LoaderError::Instantiate
+        // with the router's diagnostic. Uses RejectAllRouter directly
+        // (no authority round-trip needed to prove the gate fires).
+        use wasmcm_cm_host::RejectAllRouter;
+        let router: wasmcm_cm_host::SharedCapabilityRouter =
+            std::sync::Arc::new(RejectAllRouter::new());
+        let e = engine();
+        let bytes =
+            wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
+            .expect("component compiles");
+        let dispatcher =
+            RuntimeLaneDispatcher::new().with_capability_router(router);
+        let builder = RuntimeLinkerBuilder::new();
+        let caps = vec![wasmos_component_manager::RequestedCap::new(
+            "wasmos:host/timers/now",
+            None,
+        )];
+        let err = dispatcher
+            .instantiate(LaneHint::Native, &e, &compiled, "", &builder, &caps)
+            .expect_err("reject-all router must deny native-arm instantiate");
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("capability translation"),
+            "error must be tagged as translation failure; got: {msg}"
+        );
+    }
+
+    #[test]
+    fn native_arm_permits_when_router_permits_all_caps() {
+        // AllowAll → native arm proceeds with the standard
+        // instantiate_component. The observable proof is: the call
+        // succeeds and yields a live InstantiateResult.
+        use wasmcm_cm_host::AllowAllRouterTestOnly;
+        let router: wasmcm_cm_host::SharedCapabilityRouter =
+            std::sync::Arc::new(AllowAllRouterTestOnly::new());
+        let e = engine();
+        let bytes =
+            wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
+            .expect("component compiles");
+        let dispatcher =
+            RuntimeLaneDispatcher::new().with_capability_router(router);
+        let builder = RuntimeLinkerBuilder::new();
+        let caps = vec![wasmos_component_manager::RequestedCap::new(
+            "wasmos:host/timers/now",
+            None,
+        )];
+        let _ = dispatcher
+            .instantiate(LaneHint::Native, &e, &compiled, "", &builder, &caps)
+            .expect("allow-all router must let native arm proceed");
     }
 
     // ---- ADR-0026 §Rollout F.4b — router-wired WasmCm arm tests ----

@@ -338,10 +338,15 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   - **F.4c (landed)** — bootstrap wires `WasmosCapabilityRouter`
     onto both the happy-path and recovery-mode CM so policy-json
     caps hit `CapabilityAuthority::check` end-to-end.
-- **F.5 (deferred)** — native-lane per-cap
-  `LinkerBuilder::add_to_linker_scoped` filter so the native
-  arm also honors `caps[]`. Router path today only covers the
-  WasmCm lane.
+- **F.5 (landed, gate-only)** — native-arm cap gate mirrors the
+  F.4b WasmCm-arm contract: any cap in `caps[]` that the router
+  denies aborts the whole instantiate. Empty caps preserves the
+  pre-F.4 native-lane path (full Layer-1 surface registered as
+  before). Per-cap `LinkerBuilder::add_to_linker_scoped` filtering
+  (register-only-granted-caps) is deferred as **F.5b**: the
+  operator-visible gate is what matters for authority enforcement,
+  and building the cap-string → linker-fn mapping is a follow-up
+  the ADR-0027 native-linker-composition arc will pick up.
 - **F.6 (deferred, cross-repo)** — new runtime-guest export
   (`wasmcm_instantiate_with_grants_v1` or similar) that consumes
   the `(resolved_name, frame_bytes)` grant frame the router
