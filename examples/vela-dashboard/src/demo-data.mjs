@@ -32,34 +32,19 @@
 
 import salesJson from "../seed/sales.json";
 import metricsJson from "../seed/metrics.json";
-
-// ---------------------------------------------------------------------------
-// Time-range filter → concrete (start, end) UNIX millis pair. Same
-// resolution the mock provider used — the dashboard passes an opaque
-// filter name; the provider knows how to translate that to a window.
-// ---------------------------------------------------------------------------
-export function resolveTimeRange(rangeName, nowMs = Date.now()) {
-    const day = 24 * 60 * 60 * 1000;
-    switch (rangeName) {
-        case "last-1h":
-            return { start: nowMs - 60 * 60 * 1000, end: nowMs };
-        case "last-24h":
-            return { start: nowMs - day, end: nowMs };
-        case "last-7d":
-            return { start: nowMs - 7 * day, end: nowMs };
-        case "last-30d":
-            return { start: nowMs - 30 * day, end: nowMs };
-        default:
-            return { start: nowMs - day, end: nowMs };
-    }
-}
-
-// Anchor the seed timeline to a fixed date. The seed rows themselves
-// span the 7 days ending at this anchor — treating "now" as the
-// anchor lets time-range filters exercise the seed data without
-// requiring the reviewer to be running the demo on a specific date.
-// A production provider reads `Date.now()` directly.
-export const DEMO_NOW_MS = Date.parse("2026-08-08T12:00:00Z");
+// Re-export the shared time-range + selection helpers so existing
+// consumers of `demo-data.mjs` (main.mjs, demo-data-mock.mjs) don't
+// need to change their import surface. The helpers themselves live
+// in `time-range.mjs` (no JSON imports) so the Node SSR entry can
+// consume them without pulling this file's `../seed/*.json` chain.
+import {
+    DEMO_NOW_MS,
+    resolveTimeRange,
+    extractSelectionWindow,
+} from "./time-range.mjs";
+// Re-export the shared helpers so `main.mjs` + `demo-data-mock.mjs`
+// keep importing them from this module unchanged.
+export { DEMO_NOW_MS, resolveTimeRange, extractSelectionWindow };
 
 // ---------------------------------------------------------------------------
 // Seed loader — returns the JSON row arrays. Kept for tooling
@@ -145,34 +130,6 @@ function sqlTs(iso) {
 function sqlBool(b) {
     if (b === null || b === undefined) return "NULL";
     return b ? "TRUE" : "FALSE";
-}
-
-// ---------------------------------------------------------------------------
-// Selection extraction — the runtime passes the raw selection value
-// verbatim under `sel_<panel-title>`. The "Error rate" chart's
-// `vela-chart-selection` events carry `{ rows: [...] }`; a caller
-// (or a Playwright hook) can also publish a `{ startMs, endMs }`
-// shape directly via `handle.publishSelection`. Both are honored.
-// ---------------------------------------------------------------------------
-export function extractSelectionWindow(selVal) {
-    if (!selVal) return null;
-    if (typeof selVal !== "object") return null;
-    if (typeof selVal.startMs === "number" && typeof selVal.endMs === "number") {
-        return { startMs: selVal.startMs, endMs: selVal.endMs };
-    }
-    if (Array.isArray(selVal.rows) && selVal.rows.length > 0) {
-        const stamps = selVal.rows
-            .map((r) => {
-                const cell = r?.cells?.[0];
-                if (!cell) return null;
-                if (cell.tag === "temporal-cell") return Number(cell.val);
-                return null;
-            })
-            .filter((v) => v !== null);
-        if (stamps.length === 0) return null;
-        return { startMs: Math.min(...stamps), endMs: Math.max(...stamps) };
-    }
-    return null;
 }
 
 // ---------------------------------------------------------------------------

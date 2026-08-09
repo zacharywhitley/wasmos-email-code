@@ -16,7 +16,7 @@ import {
     DEMO_NOW_MS,
     resolveTimeRange,
     extractSelectionWindow,
-} from "./demo-data.mjs";
+} from "./time-range.mjs";
 
 // ---------------------------------------------------------------------------
 // Cell / row helpers — the wire shape @wasmos/dataset consumes.
