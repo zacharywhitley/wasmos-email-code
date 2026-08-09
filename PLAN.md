@@ -3590,3 +3590,140 @@ up a companion spec once cross-backend nuance justifies it.
 
 [D-016]: ./docs/decisions.md#d-016
 [D-017]: ./docs/decisions.md#d-017
+
+### 14.10 @vela/code-render (syntax + diff) — ✅ Shipped 2026-08-08
+
+Shared utility landing that unblocks the later Phase-3 GitHub-viewer
+rewrite called out in [`docs/vela-strategy.md §3 Example 4`](./docs/vela-strategy.md#example-4-github-repository-viewer--later-phase-3).
+The strategy doc listed "Diff-rendering component" and "Syntax-
+highlighting component" as the two "adaptable from OSS libraries;
+not blocking" blockers; this landing ships both as a single small
+package so the eventual GitHub-viewer landing drops them in without
+mid-flight library-choice work. Not itself a Phase-3 rewrite —
+infrastructure that unblocks one.
+
+**Shape.** One JS package with two async functions and stable HTML
+class hooks. No WIT interface — pure `(text, options) -> HTML` is
+not a capability, has no state, has no cross-language boundary, and
+would gain nothing from a WIT ABI. A wasm-hosted caller wraps the JS
+at the boundary if it ever needs to.
+
+- `highlight(code, options) -> Promise<string>` — [Shiki v1](https://shiki.style/)
+  wrapper. Per-theme highlighter cache, lazy per-language grammar
+  loading via `loadLanguage()`, plain-text `<pre><code>` fallback
+  for unknown language ids. Options: `language` (required Shiki
+  bundled id), `theme?` (default `github-dark`), `lineNumbers?`
+  (default false).
+- `diff(before, after, options?) -> Promise<string>` — jsdiff
+  (`diff@^7`) `structuredPatch` for unified-diff hunk extraction +
+  a ~150 LOC custom renderer emitting stable class hooks
+  (`.diff`, `.diff-hunk`, `.diff-hunk-header`, `.diff-line`,
+  `.diff-add`, `.diff-del`, `.diff-context`, `.diff-line-marker`,
+  `.diff-line-content`, `.diff-word-add`, `.diff-word-del`). Each
+  `.diff-line` carries `data-old-line` / `data-new-line`
+  attributes for review-UI anchoring. Options: `language?` (opt-in
+  syntax highlighting per hunk via Shiki), `theme?`, `context?`
+  (default 3, matches `git diff`), `wordDiff?` (default false —
+  intra-line word highlighting for paired removed/added runs).
+
+**Landing.**
+
+- `packages/code-render/` — new `@vela/code-render` package.
+  `package.json` runtime deps `shiki@^1.24` + `diff@^7`; dev deps
+  vitest + happy-dom + tsx + typescript. `sideEffects: false`.
+  Subpath exports: `.` barrel, `./syntax`, `./diff`, `./theme`,
+  `./types`.
+- `src/types.ts` — `HighlightOptions` + `DiffOptions` type surface.
+- `src/theme.ts` — `DEFAULT_THEME` (`'github-dark'`),
+  `DEFAULT_THEMES` (curated 12-item list for a UI theme picker),
+  `resolveTheme(name)` fallback helper.
+- `src/syntax.ts` — `highlight()` + per-theme `highlighterCache`
+  Map keyed by theme name. `isBundledLanguage()` checks Shiki's
+  `bundledLanguages` record for existence; unknown ids fall to
+  `plainTextFallback()`. `escapeHtml()` shared with the diff
+  module. `_resetHighlighterCache()` test-only cache eviction.
+- `src/diff.ts` — `diff()` builds hunks via `structuredPatch`,
+  renders each line via `renderLine()` (with optional per-line
+  Shiki tokens looked up by source-side line index), and pairs
+  runs of `-` / `+` lines through `diffWordsWithSpace` when
+  `wordDiff: true` is set (`renderWordDiffBlock`). Parallel
+  highlighter cache (`diffHighlighterCache`) so `syntax.ts` +
+  `diff.ts` stay independently tree-shakable — a page importing
+  only `diff` doesn't pay for `syntax`'s cache and vice versa.
+- `src/index.ts` — barrel re-exporting `highlight`, `diff`,
+  theme helpers, and the option types.
+- Vitest suite — 35 tests across `syntax.test.ts` (21),
+  `diff.test.ts` (12), `theme.test.ts` (2 groups / 4 asserts).
+  Covers: TS + Rust + Python + JSON tokenisation, theme swap
+  produces distinct HTML, unknown-language plain-text fallback,
+  HTML escaping in the fallback body, line-numbers on/off,
+  identical-string → empty diff, single-line change → one hunk,
+  multi-line change → grouped hunk, distant changes → separate
+  hunks, hunk-header shape, context parameter narrows the render,
+  word-diff wraps changed word runs, syntax-highlighting
+  composes with diff render, theme swap works on the diff too,
+  HTML escaping is applied to diff content, data-old-line +
+  data-new-line attributes emitted.
+- `README.md` — API surface, library-choice rationale (Shiki over
+  Prism, jsdiff over diff2html), class-hook catalogue, tree-
+  shaking notes, SSR notes, theming notes, worked example.
+
+- `examples/code-render-demo/` — new `@wasmos/example-code-render-demo`
+  workspace example. Vite dev server on port `:5316` (continuing
+  the non-standard example range :5312-5316). Two panels:
+  syntax-highlighted TypeScript file on the left, word-diff
+  between two versions of that file on the right. Fixture is a
+  small `greet(name)` function swapping string-concat for a
+  template literal so the word-diff highlights operator +
+  delimiter + interpolation changes intra-line. `src/main.mjs`
+  imports both APIs and injects the returned HTML into two
+  panels. `README.md` walks through what runs, how to boot, and
+  what a developer sees.
+
+**Bundle discipline.** Shiki + jsdiff dominate the shipped bytes.
+Vite code-splits Shiki's per-language grammars into individual
+chunks (Shiki's `bundledLanguages` map is a set of lazy dynamic
+imports); the code-render-demo delivers to a browser loading only
+TypeScript + github-dark:
+
+| chunk | raw | gzip |
+| --- | ---: | ---: |
+| index (shiki-core + jsdiff + package entry) | 157 574 B | 49 750 B |
+| typescript grammar (lazy) | 209 024 B | 17 254 B |
+| github-dark theme (lazy) | 11 405 B | 2 586 B |
+| **total delivered to a "TS + github-dark" page** | | **~69.6 KB gzip** |
+
+Total `dist/` output is 9.4 MB because every bundled language /
+theme becomes a separate lazy chunk — none of the non-requested
+grammars download at runtime. A caller with tighter budget can
+pre-register only their own languages via a Shiki fine-grained
+entrypoint in a future revision; today the package handles lazy
+loading itself.
+
+**Design constraints held.**
+
+- **No new WIT interface.** Pure JS utility, not a capability.
+- **No new packages besides `@vela/code-render` + the demo.**
+  All new functionality flows through shipped npm dependencies.
+- **SSR-safe.** All public APIs are async because Shiki's init is
+  async; nothing touches `document` or `window`.
+- **Theme swap composes at the STYLING layer.** The diff renderer
+  emits class hooks (`.diff-add` / `.diff-del` / `.diff-context`
+  etc.) that CSS selects — no inlined background colour or border
+  style. This is the D-011 chart-palette pattern applied to a
+  diff view, not new infrastructure.
+- **Word-diff is opt-in.** Default line-diff is faster and easier
+  to read for most changes; word-diff is opt-in for review
+  interfaces that need intra-line precision.
+- **Top-level `Cargo.toml` `exclude = []` untouched.**
+
+**GitHub-viewer remains blocked on** GitHub-shape data modelling
+(repo / tree / commit / issue / PR row shapes) and the eventual
+Phase-3 rewrite doc + landing. `wasmos:blob-store` (2026-08-08)
+already ships the surface a PR-comment attachment would use.
+
+**Not a companion spec.** No `docs/vela-code-render.md` — the
+README covers the design commitments and library-choice
+rationale.
+
+[D-011]: ./docs/decisions.md#d-011

@@ -327,8 +327,8 @@ because:
 
 Read-only viewer is achievable with current infrastructure; the full experience blocked by:
 
-- Diff-rendering component (adaptable from OSS libraries; not blocking).
-- Syntax-highlighting component (adaptable).
+- ~~Diff-rendering component (adaptable from OSS libraries; not blocking).~~ **Shipped 2026-08-08** — jsdiff-based unified-diff renderer emitting `.diff-add` / `.diff-del` / `.diff-context` class hooks the styling layer selects, optional intra-line word-diff. See [`packages/code-render/`](../packages/code-render/) (`@vela/code-render`).
+- ~~Syntax-highlighting component (adaptable).~~ **Shipped 2026-08-08** — Shiki v1 wrapper with per-theme highlighter caching, lazy per-language grammar loading, plain-text fallback for unknown languages. Same [`packages/code-render/`](../packages/code-render/) package.
 - ~~Blob / attachment upload for PR comments.~~ **Blob-store WIT + in-memory reference shipped 2026-08-08** — see [`wit/deps/wasmos-blob-store/blob-store.wit`](../wit/deps/wasmos-blob-store/blob-store.wit). A production PR-attachment path would layer a filesystem-backed or S3-shaped provider (follow-up crates) with a D-016 / D-017 policy-wrapping provider gating writes; the six-verb WIT + JS + Rust references are the seams that unblock.
 
 The composition once shipped:
@@ -527,7 +527,7 @@ Ordered by infrastructure readiness — the first two rewrites use only what's s
 * **kanban board** — second rewrite; same enablers minus full-text search. **Shipped 2026-08-08** — see [`docs/vela-phase-3-kanban.md`](./vela-phase-3-kanban.md).
 * **chat / channel** — third rewrite; highest per-second write density of the three (message send + presence heartbeat + typing indicator + unread bookkeeping), same shipped infrastructure. **Shipped 2026-08-08** — see [`docs/vela-phase-3-chat.md`](./vela-phase-3-chat.md).
 * Notion clone — later; needs rich-text editor + blob-store WIT.
-* GitHub viewer — later; needs diff-render + syntax-highlight components.
+* GitHub viewer — later; ~~needs diff-render + syntax-highlight components~~ **shared code-render components shipped 2026-08-08** as `@vela/code-render` (see [`packages/code-render/`](../packages/code-render/)); the Phase-3 landing itself still needs GitHub-shape data modelling.
 * CMS — later; needs rich-text + blob-store + publish-workflow modeling.
 
 Hacker News was previously on this list; removed because its essence doesn't exercise anything Vela was built for. See §3's "Dropped from the roadmap" note.
