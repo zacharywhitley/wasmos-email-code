@@ -1,0 +1,257 @@
+// wasmos:workflow@0.2.0 — workflow substrate surface per ADR-0014.
+//
+// This is the vendored WIT for the workflow substrate. The 0.1.0
+// substrate landed as a Rust-native trait + ProcedureProvider only
+// (ADR-0014 §S1 through §S5, all in-tree today); this file adds the
+// 0.2.0 typed resource surface the ADR reserves for guest components
+// that want to hold a workflow-id as a typed handle rather than as
+// a wire-form string. No in-tree bindgen consumer today — the file
+// is vendored so future guest crates (once the typed-parameter WIT
+// work matures) can compose against a stable schema.
+//
+// # Related
+//
+// - `docs/adr/0014-workflow-substrate.md` — the ADR. §S6 pins this
+//   package's scope: "Add the 0.2.0 WIT with a typed resource
+//   handle so guest components can hold a workflow directly rather
+//   than shuffling id strings."
+// - `crates/wasmos-workflow/` — the Rust-native side. Types below
+//   mirror `WorkflowId`, `WorkflowStatus`, `StepRecord`,
+//   `WorkflowDescriptor`, `WorkflowError` field-for-field so a
+//   future bindgen bridge between the trait + WIT surfaces is a
+//   straight name-map.
+// - `docs/adr/0013-scheduler-procedures.md` — the origin of
+//   `sched:*` workflow ids; §S2 landed the SchedulerWorkflowProvider.
+// - `docs/adr/0010-component-manager-procedures.md` — the origin of
+//   `cm:*` workflow ids; §S3 landed the CM provider.
+// - `docs/adr/0011-capability-authority-procedures.md` — the origin
+//   of `auth:*` workflow ids; §S4 landed the authority provider +
+//   `bulk-grant`.
+
+package wasmos:workflow@0.2.0;
+
+/// Shared value types used by `workflow-provider` + the guest-facing
+/// `workflow` resource. Kept as a separate interface so both
+/// interfaces `use` from one canonical source.
+interface types {
+    /// Provider prefix + provider-chosen tail. Wire format is the
+    /// same opaque `"<provider>:<tail>"` string a
+    /// `ProcedureResult::WorkflowId` returns; this record is what
+    /// the substrate parses that into.
+    ///
+    /// The prefix must be a lowercase-kebab short name registered
+    /// with the substrate at boot (`sched`, `cm`, `auth`, `null` are
+    /// the four initial prefixes). The tail is provider-owned;
+    /// the substrate never inspects it beyond echoing it back.
+    record workflow-id {
+        provider: string,
+        tail: string,
+    }
+
+    /// Lifecycle state of a workflow. Mirrors the Rust-native
+    /// `WorkflowStatus` enum field-for-field. Ordering is intentional
+    /// (matches the state-machine progression) but is NOT declared
+    /// as a `ord` relation — the WIT enum shape doesn't support
+    /// ordering annotations, and downstream consumers should compare
+    /// by variant name rather than integer ordinal.
+    enum workflow-status {
+        /// Enqueued, not yet running.
+        pending,
+        /// Worker is actively progressing.
+        running,
+        /// Paused externally (scheduler `pause`, etc.).
+        suspended,
+        /// Cancel intent recorded, worker not yet drained.
+        cancelling,
+        /// Terminated successfully.
+        completed,
+        /// Terminated with an error.
+        failed,
+        /// Terminated in response to a cancel intent.
+        cancelled,
+        /// Terminated by host restart mid-flight.
+        interrupted,
+    }
+
+    /// One step in a workflow's history. Providers with richer
+    /// histories (the scheduler's per-firing rows carry target +
+    /// arguments + outcome + retry-count) surface the extra fields
+    /// via the CALL surface's `firings-history` typed passthrough;
+    /// the base `describe` returns the substrate-normalised
+    /// `step-record`.
+    record step-record {
+        /// Monotonic within a workflow.
+        seq: u32,
+        /// Wall-clock nanoseconds since Unix epoch at step end.
+        timestamp-ns: u64,
+        /// Provider-chosen: `"pending"`, `"running"`, `"grant-applied"`,
+        /// `"fired"`, `"completed"`, … Kept a free-form string so a
+        /// provider can grow new kinds without a schema bump.
+        kind: string,
+        /// Provider-shaped structured payload. `none` for plain
+        /// transition markers; `some(json)` when the step carries
+        /// diagnostic detail worth surfacing.
+        payload: option<string>,
+        /// If the step spawned an audit event, the correlation id
+        /// that links back to it.
+        correlation-id: option<string>,
+    }
+
+    /// Substrate-level view of a workflow. Same fields as the
+    /// Rust-native `WorkflowDescriptor` record. `progress-pct` is
+    /// optional because not every provider tracks it — scheduler
+    /// firings are binary (fired or not); CM `start` can plausibly
+    /// report `50` between load + instantiate.
+    record workflow-descriptor {
+        id: workflow-id,
+        /// Fully-qualified CALL that spawned the workflow, e.g.
+        /// `"wasmos.components.start"`.
+        origin: string,
+        /// Principal (ADR-0018 invocation-context) that spawned the
+        /// workflow. Empty string when the substrate cannot resolve
+        /// (rare — most real CALLs carry a principal).
+        principal: string,
+        /// Current status.
+        status: workflow-status,
+        /// Wall-clock nanoseconds at spawn.
+        started-at-ns: u64,
+        /// Wall-clock nanoseconds at the most recent status change.
+        updated-at-ns: u64,
+        /// Wall-clock nanoseconds at terminal transition, or `none`
+        /// if still non-terminal.
+        completed-at-ns: option<u64>,
+        /// Optional integer 0..=100 progress reading. `none` when
+        /// the provider does not track it.
+        progress-pct: option<u8>,
+    }
+
+    /// Errors the substrate + providers surface. Same variants as
+    /// the Rust-native `WorkflowError` enum.
+    variant workflow-error {
+        /// The workflow-id does not exist in the owning provider's
+        /// registry. Distinct from `wrong-provider` — the prefix
+        /// resolved to a real provider that then said "I have no
+        /// record of this tail".
+        not-found,
+        /// The workflow-id's provider prefix does not resolve to
+        /// any registered `workflow-provider`. Wraps the prefix
+        /// string so operators can distinguish typos from
+        /// "provider not registered on this node".
+        wrong-provider(string),
+        /// A `cancel` on a workflow that is already in a terminal
+        /// state (`completed`, `failed`, `cancelled`, `interrupted`).
+        /// Distinct from `not-found` — the workflow exists, it just
+        /// cannot be cancelled.
+        already-terminal,
+        /// Provider-side failure the substrate cannot classify.
+        /// Wraps an opaque diagnostic string.
+        internal(string),
+    }
+}
+
+/// Downstream subsystems that mint workflow-ids export this
+/// interface. The substrate holds `list<workflow-provider>`,
+/// dispatches per-id CALLs by prefix match on `provider-prefix()`,
+/// and fans `list` out across all providers.
+///
+/// # Sync contract
+///
+/// Every method is sync — the substrate's `procedure-provider.invoke`
+/// is sync (see ADR-0013 §Sync-invoke → async-tokio bridging). A
+/// provider whose workflow work is truly async runs its worker in
+/// a background task and observes cancel intent via a flag between
+/// steps.
+interface workflow-provider {
+    use types.{workflow-id, workflow-descriptor, step-record, workflow-error};
+
+    /// Provider prefix this implementation claims — e.g. `"sched"`,
+    /// `"cm"`, `"auth"`. Called once at substrate registration time.
+    /// Must be lowercase-kebab.
+    provider-prefix: func() -> string;
+
+    /// Look up the descriptor for one workflow-id.
+    status: func(id: workflow-id) -> result<workflow-descriptor, workflow-error>;
+
+    /// Return the step history for one workflow-id.
+    describe: func(id: workflow-id) -> result<list<step-record>, workflow-error>;
+
+    /// Record cancel intent for one workflow-id. Idempotent — a
+    /// second cancel on a `cancelling` or `cancelled` workflow
+    /// returns `ok`. A cancel on a terminal workflow returns
+    /// `already-terminal`.
+    cancel: func(id: workflow-id, reason: string) -> result<_, workflow-error>;
+
+    /// Enumerate workflow-ids this provider owns, optionally
+    /// filtered by principal. The substrate's `list` CALL fans this
+    /// across every registered provider.
+    list-ids: func(principal-filter: option<string>) -> list<workflow-id>;
+}
+
+/// Guest-facing typed handle. Constructed from the wire-form
+/// `workflow-id` record (which providers still return via
+/// `procedure-result.workflow-id` for SQL-CALL compat), then queried
+/// or cancelled through methods rather than round-tripping the
+/// substrate's CALL surface.
+///
+/// Ships in 0.2.0 per ADR-0014 §Resolved decision #2 — guests
+/// targeting jco/wasmbrowsers may hit resource-support gaps until
+/// wit-bindgen resource ergonomics stabilise across all lanes; if
+/// they do, the ADR accepts adding shim support rather than
+/// deferring the substrate.
+///
+/// # Sync vs async on the guest side
+///
+/// The resource methods are sync in the WIT to match the
+/// `procedure-provider.invoke` contract this trait's callers are
+/// bound by. A guest-side async wait would need either the
+/// deferred subscribe channel (ADR-0014 §Open questions) or the
+/// bounded long-poll `wait` CALL (ADR-0014 §S5, landed today).
+interface workflow-handle {
+    use types.{workflow-id, workflow-descriptor, step-record, workflow-error};
+
+    /// Guest-facing typed workflow handle.
+    resource workflow {
+        /// Adopt a wire-form `workflow-id` as a typed handle.
+        /// Provider routing happens lazily on the first method call.
+        from-id: static func(id: workflow-id) -> workflow;
+
+        /// The wire-form id this handle wraps; opaque round-trip
+        /// preserves prefix + tail exactly.
+        id: func() -> workflow-id;
+
+        /// Current substrate view.
+        status: func() -> result<workflow-descriptor, workflow-error>;
+
+        /// Step history from the owning provider.
+        describe: func() -> result<list<step-record>, workflow-error>;
+
+        /// Cooperative cancel with an operator-visible reason
+        /// string. Caller-side capability check is layered per
+        /// ADR-0014 §CALL-surface capability grammar.
+        cancel: func(reason: string) -> result<_, workflow-error>;
+
+        /// Bounded long-poll for the workflow to reach a terminal
+        /// state. Blocks the guest thread up to `timeout-ms`.
+        /// Returns the last observed descriptor — terminal on
+        /// completion, still-non-terminal on timeout. See ADR-0014
+        /// §S5 for the operational caveat (bounded timeout is
+        /// what keeps the substrate honest).
+        wait: func(timeout-ms: u32) -> result<workflow-descriptor, workflow-error>;
+    }
+}
+
+/// Downstream world a subsystem exports when it owns workflow-ids.
+/// Composed alongside `wasmos:sql-procedure/provider` in the
+/// subsystem's admin world.
+world workflow-owner {
+    export workflow-provider;
+}
+
+/// Downstream world a guest component imports when it wants to
+/// query workflows it created. Complements the CALL surface —
+/// guests that prefer a typed handle over shuffling id strings
+/// import this world; guests that stay on the string API keep
+/// using `procedure-result.workflow-id` directly.
+world workflow-consumer {
+    import workflow-handle;
+}

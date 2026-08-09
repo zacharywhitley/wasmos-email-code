@@ -1,6 +1,6 @@
 # ADR 0014 — Workflow substrate (`wasmos:workflow` + `wasmos.workflow.*`)
 
-- **Status:** Accepted (2026-08-01; all 5 open questions resolved — see §Resolved decisions)
+- **Status:** Accepted (2026-08-01; all 5 open questions resolved — see §Resolved decisions). All 6 rollout slices landed (S1 substrate, S2 sched, S3 cm, S4 auth, S5 wait, S6 WIT vendored).
 - **Date:** 2026-08-01
 - **Supersedes:** —
 - **Superseded by:** —
@@ -538,17 +538,35 @@ first (S1); providers migrate against it one at a time (S2 → S4).
   grows its first workflow-class CALL (bulk-grant is the likely
   first — see ADR-0011 §Non-goals), it exports `workflow-provider`
   under the `auth:` prefix. Substrate needs no change.
-- **S5 (deferred) — `wasmos.workflow.wait(id, timeout-ms)`.**
-  Long-poll CALL that blocks up to `timeout-ms` waiting for a
-  workflow to terminate. Depends on §Open-questions decision.
-- **S6 (deferred) — Guest-facing `resource workflow`.** Add the
-  0.2.0 WIT with a typed resource handle so guest components can
-  hold a workflow directly rather than shuffling id strings.
-  Depends on the Slice-12+ typed parameter work.
+- **S5 — `wasmos.workflow.wait(id, timeout-ms)`.** **Landed.**
+  Bounded long-poll CALL that blocks up to `timeout-ms` waiting
+  for a workflow to terminate. Sync-invoke-compatible via
+  `std::thread::sleep` between polls; operational caveat
+  documented in the handler + accepted as the price of not
+  changing the invoke contract. Returns the last observed
+  descriptor — terminal on completion, still-non-terminal on
+  timeout so callers can decide whether to retry `wait` or fall
+  back to polling `status`. Default timeout 30_000 ms; poll
+  interval 50 ms. Amends the earlier "poll-only in 0.1.0"
+  Resolved decision #3 — `wait` is now an explicit opt-in for
+  callers that want long-poll semantics without building their
+  own busy-loop.
+- **S6 — Guest-facing `resource workflow`.** **Landed as WIT
+  vendoring.** `wit/deps/wasmos-workflow/workflow.wit` ships the
+  full `wasmos:workflow@0.2.0` package: `types` interface
+  (workflow-id, workflow-status, step-record, workflow-descriptor,
+  workflow-error mirroring the Rust-native shapes field-for-field),
+  `workflow-provider` interface (subsystem export), `workflow-handle`
+  interface with the guest-facing `resource workflow` (from-id,
+  id, status, describe, cancel, wait), `workflow-owner` world
+  (subsystem side), `workflow-consumer` world (guest side). No
+  in-tree bindgen consumer today — the ADR's Slice-12+ typed
+  parameter dependency still stands for a real guest-side
+  bindgen'd binding, but future guest crates now have a stable
+  schema to compose against.
 
-S1-S4 are the minimum viable substrate + all three named
-consumers migrated. S5 + S6 are additive; the CALL surface stays
-stable across them.
+All six slices landed. S5 amends the earlier §Progress-observation
+poll-only decision; S6 vendors the WIT the ADR reserved.
 
 ## Rejected alternatives
 
