@@ -980,6 +980,33 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
       }
     };
     transport["host-call"] = new WebAssembly.Suspending(hostCallAsync);
+
+    // host-instantiate-with-imports must go through the async
+    // `WebAssembly.instantiate` API in the browser lane: the sync
+    // `new WebAssembly.Instance` path throws for modules larger than
+    // 8 MB on the main thread. In JSPI mode we can suspend across the
+    // instantiate promise and lower the result once it resolves. The
+    // sync binding stays for non-JSPI (Node's sync `new WebAssembly.
+    // Instance` has no 8 MB cap).
+    const hostInstantiateWithImportsAsync = async (mh, framePtr, frameLen, retPtr) => {
+      let frameSnapshot;
+      try {
+        frameSnapshot = mem.readBytes(framePtr, frameLen >>> 0);
+      } catch (e) {
+        writeErrDisc(mem, retPtr, 8, e);
+        return;
+      }
+      try {
+        const handle = await t.hostInstantiateWithImportsAsync(mh, frameSnapshot);
+        const dv = mem.view();
+        dv.setUint32(retPtr, 0, true);
+        dv.setBigUint64(retPtr + 8, BigInt.asUintN(64, handle), true);
+      } catch (e) {
+        writeErrDisc(mem, retPtr, 8, e);
+      }
+    };
+    transport["host-instantiate-with-imports"] =
+      new WebAssembly.Suspending(hostInstantiateWithImportsAsync);
   }
 
   // --------- wasmos:host/embedder-callbacks@0.1.0 --------

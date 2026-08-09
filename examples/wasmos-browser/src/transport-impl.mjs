@@ -463,6 +463,146 @@ export function hostInstantiate(moduleHandle) {
   return instances.insert({ instance: inst, module: rec.module });
 }
 
+// Shared frame-decode step for the sync + async instantiate variants.
+// Returns `{ rec, importObject, count }` — the caller decides whether
+// to construct the instance via `new WebAssembly.Instance` (sync — 8 MB
+// main-thread cap in browsers) or `await WebAssembly.instantiate`
+// (async — no cap).
+function decodeInstantiateFrame(moduleHandle, importsFrame) {
+  const rec = modules.get(moduleHandle);
+  if (!rec) {
+    throw err(HOST_ERR_INVALID_HANDLE, "host-instantiate-with-imports: invalid module handle");
+  }
+  const frame = importsFrame instanceof Uint8Array
+    ? importsFrame
+    : new Uint8Array(importsFrame);
+  if (frame.length === 0) return { rec, importObject: null, count: 0 };
+  if (frame.length < 4) {
+    throw err(HOST_ERR_INVALID, "imports frame too short for count header");
+  }
+  const dv = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+  const count = dv.getUint32(0, true);
+  const rowLen = 32;
+  const rowsEnd = 4 + count * rowLen;
+  if (frame.length < rowsEnd) {
+    throw err(HOST_ERR_INVALID, `imports frame truncated: need ${rowsEnd} got ${frame.length}`);
+  }
+  const decoder = new TextDecoder("utf-8");
+  let tailOff = rowsEnd;
+  const importObject = {};
+  for (let i = 0; i < count; i++) {
+    const rowBase = 4 + i * rowLen;
+    const modLen = dv.getUint32(rowBase + 4, true);
+    const nameLen = dv.getUint32(rowBase + 12, true);
+    const kind = dv.getUint32(rowBase + 16, true);
+    const handleLo = dv.getBigUint64(rowBase + 24, true);
+    if (tailOff + modLen + nameLen > frame.length) {
+      throw err(
+        HOST_ERR_INVALID,
+        `imports frame inline-strings tail truncated at row ${i}: need ${tailOff + modLen + nameLen}, have ${frame.length}`,
+      );
+    }
+    const module = modLen === 0
+      ? ""
+      : decoder.decode(frame.subarray(tailOff, tailOff + modLen));
+    tailOff += modLen;
+    const name = nameLen === 0
+      ? ""
+      : decoder.decode(frame.subarray(tailOff, tailOff + nameLen));
+    tailOff += nameLen;
+    let binding;
+    switch (kind) {
+      case HOST_EBK_CORE_FUNC: {
+        const frec = funcs.get(handleLo);
+        if (!frec) {
+          throw err(
+            HOST_ERR_INVALID_HANDLE,
+            `imports frame references unknown func handle ${handleLo} for (${module}, ${name})`,
+          );
+        }
+        if (frec.suspending === true && typeof WebAssembly.Suspending === "function") {
+          binding = new WebAssembly.Suspending(frec.callable);
+        } else {
+          binding = frec.callable;
+        }
+        break;
+      }
+      case HOST_EBK_MEMORY: {
+        const mrec = memories.get(handleLo);
+        if (!mrec) {
+          throw err(
+            HOST_ERR_INVALID_HANDLE,
+            `imports frame references unknown memory handle ${handleLo} for (${module}, ${name})`,
+          );
+        }
+        binding = mrec.memory;
+        break;
+      }
+      case HOST_EBK_TABLE: {
+        const trec = tables.get(handleLo);
+        if (!trec) {
+          throw err(HOST_ERR_INVALID_HANDLE, `unknown table handle ${handleLo}`);
+        }
+        binding = trec.table;
+        break;
+      }
+      case HOST_EBK_GLOBAL: {
+        const grec = globals.get(handleLo);
+        if (!grec) {
+          throw err(HOST_ERR_INVALID_HANDLE, `unknown global handle ${handleLo}`);
+        }
+        binding = grec.global;
+        break;
+      }
+      default:
+        throw err(HOST_ERR_INVALID, `unknown binding kind ${kind}`);
+    }
+    if (!importObject[module]) importObject[module] = {};
+    importObject[module][name] = binding;
+  }
+  return { rec, importObject, count };
+}
+
+// Translate an Instance-construction failure into a host-error record.
+// Split out so both the sync and async variants can share the
+// under-sized-frame diagnostic path.
+function classifyInstantiateError(rec, count, e) {
+  const msg = e && e.message ? String(e.message) : String(e);
+  const tag = e instanceof WebAssembly.LinkError
+    ? HOST_ERR_UNLINKABLE
+    : HOST_ERR_UNINSTANTIABLE;
+  if (count < rec.imports.length) {
+    const declaredList = rec.imports.map((i) => `(${i.module}, ${i.name})`).join(", ");
+    return err(
+      tag,
+      `NODE_LANE_WASMCM_RUNTIME_EMPTY_IMPORTS_FRAME_GAP ` +
+        `host-instantiate-with-imports: ` +
+        `frame supplied ${count} binding(s) but module declares ` +
+        `${rec.imports.length} core-level import(s) ${declaredList}. ` +
+        `underlying: ${msg}`,
+    );
+  }
+  return err(tag, `host-instantiate-with-imports: ${msg}`);
+}
+
+// Async companion to `hostInstantiateWithImports`. Browsers cap
+// sync `new WebAssembly.Instance` at 8 MB on the main thread; this
+// path uses `await WebAssembly.instantiate` which has no cap. The
+// runtime-guest loader installs this behind a `WebAssembly.Suspending`
+// wrapper in JSPI mode.
+export async function hostInstantiateWithImportsAsync(moduleHandle, importsFrame) {
+  const decoded = decodeInstantiateFrame(moduleHandle, importsFrame);
+  const { rec, importObject, count } = decoded;
+  if (importObject === null) return hostInstantiate(moduleHandle);
+  let result;
+  try {
+    result = await WebAssembly.instantiate(rec.module, importObject);
+  } catch (e) {
+    throw classifyInstantiateError(rec, count, e);
+  }
+  return instances.insert({ instance: result, module: rec.module });
+}
+
 export function hostInstantiateWithImports(moduleHandle, importsFrame) {
   const rec = modules.get(moduleHandle);
   if (!rec) {
