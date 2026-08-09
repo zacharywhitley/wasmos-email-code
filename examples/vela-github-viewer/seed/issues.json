@@ -1,0 +1,53 @@
+[
+    {
+        "id": "issue-vela-1",
+        "repo_id": "wasmos/vela",
+        "number": 1,
+        "title": "Phase-3 rewrites — track which infrastructure blockers ship first",
+        "body": "The strategy doc calls out five Phase-3 rewrites. Kanban and dashboard shipped 2026-08-08 on the write-side dataset + policy DSL landings. Chat shipped the same day. GitHub viewer landed 2026-08-09 once `@vela/code-render` was ready.\n\nOpen question: which of the remaining Notion / CMS rewrites should land next?",
+        "author_id": "alice",
+        "state": "open",
+        "created_at": "2026-08-01T09:00:00Z"
+    },
+    {
+        "id": "issue-vela-2",
+        "repo_id": "wasmos/vela",
+        "number": 2,
+        "title": "Router: catch-all segment behavior under trailing slash",
+        "body": "The `*path` segment strips trailing slash before matching. Verify this preserves `/foo/blob/main/README.md` and `/foo/blob/main/README.md/` map to the same route. Add a spec assertion.\n\n```ts\nrouter.match('/foo/blob/main/README.md');\nrouter.match('/foo/blob/main/README.md/');\n// both should give params.path = 'README.md'\n```",
+        "author_id": "bob",
+        "state": "closed",
+        "created_at": "2026-08-02T11:22:00Z"
+    },
+    {
+        "id": "issue-vela-3",
+        "repo_id": "wasmos/vela",
+        "number": 3,
+        "title": "code-render: theme swap on already-rendered HTML",
+        "body": "Shiki emits inline `<span style=\"color:#...\">` markers. A theme swap requires re-calling `highlight()` — no CSS-only path exists yet. Document this in the code-render README.",
+        "author_id": "carol",
+        "state": "open",
+        "created_at": "2026-08-08T14:03:00Z"
+    },
+
+    {
+        "id": "issue-kernel-1",
+        "repo_id": "wasmos/kernel",
+        "number": 1,
+        "title": "Cross-node revocation: transport trait needs loop detection",
+        "body": "Under an echo topology (three nodes each forwarding revocations to both peers) the revocation can loop indefinitely. Track outgoing message ids and drop echoes.",
+        "author_id": "carol",
+        "state": "closed",
+        "created_at": "2026-07-15T10:00:00Z"
+    },
+    {
+        "id": "issue-kernel-2",
+        "repo_id": "wasmos/kernel",
+        "number": 2,
+        "title": "Dataset apply verb — write-conflict on unique constraint",
+        "body": "`apply({ op: 'insert', ... })` should surface a `write-conflict` variant on unique / PK refusal. Currently a raw duckdb error propagates.\n\nSee `crates/wasmos-dataset-duckdb/src/apply.rs`.",
+        "author_id": "bob",
+        "state": "open",
+        "created_at": "2026-08-03T13:15:00Z"
+    }
+]

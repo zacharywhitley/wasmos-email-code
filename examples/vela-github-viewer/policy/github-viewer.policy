@@ -1,0 +1,64 @@
+# Vela policy DSL — GitHub-viewer demo.
+#
+# This file is the SOURCE OF TRUTH for the private-repo access rule
+# the examples/vela-github-viewer demo enforces. Because there is no
+# shipped JS-side policy runtime yet (Phase-3 policy DSL runs client-
+# side in Rust; the JS-side compiled-record consumer is a follow-up),
+# the demo hardcodes the equivalent JS evaluation in `src/main.mjs`
+# with a comment pointing back at this file. When a `@vela/policy`
+# package lands with a `compileToJs(source)` seam, this file becomes
+# the sole authoring surface and the JS runtime loads the compiled
+# record.
+#
+# Grammar summary — see the wasmos-policy crate's README + D-017:
+#
+#   policy    ::= 'policy' STRING ('version' STRING)? '{' rule* '}'
+#   rule      ::= effect action_spec ('if' expr)?
+#   effect    ::= 'allow' | 'deny'
+#   action_spec ::= (IDENT | '*') '.' IDENT '(' IDENT ')'
+#
+# Deny overrides allow; unmatched requests are denied (fail-closed).
+#
+# Deliberate 404-shape:
+#
+#   A denied `repo.read` produces the same "repository not found or
+#   you don't have access" empty state a genuinely-nonexistent repo id
+#   would produce. The UI does NOT distinguish nonexistent from
+#   unauthorized, matching GitHub's real behavior — this prevents an
+#   attacker from enumerating the existence of private repos by
+#   URL-guessing.
+
+policy "github-viewer" version "0.1.0" {
+    # Anyone can read public repos; private repos require the caller
+    # to be a listed collaborator on that specific repo.
+    #
+    # `action.target_visibility` is a caller-populated context field —
+    # the JS runtime packs the target repo's `visibility` column into
+    # the AuthorizationRequest.action facet before evaluation.
+    # `action.target_repo` is the target repo's id.
+    # `principal.collaborator_repos` is a caller-populated list facet
+    # materialized from the `repo_collaborators` dataset table at
+    # sign-in / on membership change.
+    allow repo.read(repo)
+        if action.target_visibility == "public"
+        or action.target_repo in principal.collaborator_repos
+
+    # Reading any file transitively requires the containing repo to
+    # be readable. Same rule shape — the runtime packs the containing
+    # repo's id + visibility into the action facet before evaluation.
+    allow file.read(file)
+        if action.target_visibility == "public"
+        or action.target_repo in principal.collaborator_repos
+
+    # Reading any commit transitively requires the containing repo to
+    # be readable.
+    allow commit.read(commit)
+        if action.target_visibility == "public"
+        or action.target_repo in principal.collaborator_repos
+
+    # Reading any issue transitively requires the containing repo to
+    # be readable.
+    allow issue.read(issue)
+        if action.target_visibility == "public"
+        or action.target_repo in principal.collaborator_repos
+}

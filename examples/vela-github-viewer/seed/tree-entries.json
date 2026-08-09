@@ -1,0 +1,16 @@
+[
+    { "repo_id": "wasmos/vela",          "sha": "vela-c008",   "path": "README.md",                   "type": "blob", "blob_key": "wasmos/vela@vela-c008/README.md" },
+    { "repo_id": "wasmos/vela",          "sha": "vela-c008",   "path": "src/greet.ts",                "type": "blob", "blob_key": "wasmos/vela@vela-c008/src/greet.ts" },
+    { "repo_id": "wasmos/vela",          "sha": "vela-c008",   "path": "src/reactive/derive.ts",      "type": "blob", "blob_key": "wasmos/vela@vela-c008/src/reactive/derive.ts" },
+    { "repo_id": "wasmos/vela",          "sha": "vela-c008",   "path": "src/router/router.ts",        "type": "blob", "blob_key": "wasmos/vela@vela-c008/src/router/router.ts" },
+    { "repo_id": "wasmos/vela",          "sha": "vela-c008",   "path": "src/code-render/index.ts",    "type": "blob", "blob_key": "wasmos/vela@vela-c008/src/code-render/index.ts" },
+    { "repo_id": "wasmos/vela",          "sha": "vela-c008",   "path": "wit/auth.wit",                "type": "blob", "blob_key": "wasmos/vela@vela-c008/wit/auth.wit" },
+
+    { "repo_id": "wasmos/kernel",        "sha": "kernel-c009", "path": "README.md",                   "type": "blob", "blob_key": "wasmos/kernel@kernel-c009/README.md" },
+    { "repo_id": "wasmos/kernel",        "sha": "kernel-c009", "path": "src/main.rs",                 "type": "blob", "blob_key": "wasmos/kernel@kernel-c009/src/main.rs" },
+    { "repo_id": "wasmos/kernel",        "sha": "kernel-c009", "path": "src/components/bridge.rs",    "type": "blob", "blob_key": "wasmos/kernel@kernel-c009/src/components/bridge.rs" },
+    { "repo_id": "wasmos/kernel",        "sha": "kernel-c009", "path": "wit/kernel.wit",              "type": "blob", "blob_key": "wasmos/kernel@kernel-c009/wit/kernel.wit" },
+
+    { "repo_id": "wasmos/private-tools", "sha": "priv-c005",   "path": "README.md",                   "type": "blob", "blob_key": "wasmos/private-tools@priv-c005/README.md" },
+    { "repo_id": "wasmos/private-tools", "sha": "priv-c005",   "path": "scripts/migrate.rs",          "type": "blob", "blob_key": "wasmos/private-tools@priv-c005/scripts/migrate.rs" }
+]

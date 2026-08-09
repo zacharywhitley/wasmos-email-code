@@ -1,0 +1,28 @@
+{
+    "name": "@wasmos/example-vela-github-viewer",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Phase-3 read-only GitHub-viewer end-to-end demo — the fourth Phase-3 rewrite per docs/vela-phase-3-github-viewer.md. Three repos (two public, one private with a single collaborator), file trees, commit diffs (jsdiff + Shiki via @vela/code-render), issue threads. Files live in @wasmos/blob-store keyed by tree_entries.blob_key; per-file bytes fetched at file-view / diff-view time. Private-repo access enforced by the D-017 policy DSL rule at examples/vela-github-viewer/policy/github-viewer.policy (source of truth) with the JS-side check hard-coded pending a JS-side policy runtime.",
+    "license": "(MIT OR Apache-2.0)",
+    "type": "module",
+    "scripts": {
+        "start": "vite --host --port 5317 --strictPort",
+        "dev": "vite --host --port 5317 --strictPort",
+        "build": "vite build",
+        "preview": "vite preview --port 5317 --strictPort",
+        "typecheck": "echo 'vela-github-viewer example has no typescript sources'"
+    },
+    "dependencies": {
+        "@vela/auth-reactive": "workspace:*",
+        "@vela/code-render": "workspace:*",
+        "@vela/identity-local": "workspace:*",
+        "@vela/reactive": "workspace:*",
+        "@vela/router": "workspace:*",
+        "@wasmos/auth": "workspace:*",
+        "@wasmos/blob-store": "workspace:*",
+        "@wasmos/dataset": "workspace:*"
+    },
+    "devDependencies": {
+        "vite": "^6.4.3"
+    }
+}

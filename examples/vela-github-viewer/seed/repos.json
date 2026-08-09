@@ -1,0 +1,26 @@
+[
+    {
+        "id": "wasmos/vela",
+        "owner": "wasmos",
+        "name": "vela",
+        "visibility": "public",
+        "default_branch": "main",
+        "description": "Vela component framework — HTML-first, capability-scoped, WasmOS-backed."
+    },
+    {
+        "id": "wasmos/kernel",
+        "owner": "wasmos",
+        "name": "kernel",
+        "visibility": "public",
+        "default_branch": "main",
+        "description": "WasmOS kernel — component composition, capability grants, cross-world bridge."
+    },
+    {
+        "id": "wasmos/private-tools",
+        "owner": "wasmos",
+        "name": "private-tools",
+        "visibility": "private",
+        "default_branch": "main",
+        "description": "Internal tooling — schema migrations, release scripts, private test fixtures."
+    }
+]

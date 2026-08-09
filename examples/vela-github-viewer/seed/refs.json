@@ -1,0 +1,5 @@
+[
+    { "repo_id": "wasmos/vela",          "name": "main", "kind": "branch", "head_sha": "vela-c008" },
+    { "repo_id": "wasmos/kernel",        "name": "main", "kind": "branch", "head_sha": "kernel-c009" },
+    { "repo_id": "wasmos/private-tools", "name": "main", "kind": "branch", "head_sha": "priv-c005" }
+]
