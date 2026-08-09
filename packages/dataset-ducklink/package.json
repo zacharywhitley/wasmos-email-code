@@ -29,8 +29,14 @@
     "@tegmentum/wasi-polyfill": "file:../../../../../../wasi-polyfill"
   },
   "peerDependencies": {
+    "@bytecodealliance/jco": "^1.23.0",
     "@wasmos/dataset": "workspace:*",
     "@wasmos/protocol": "workspace:*"
+  },
+  "peerDependenciesMeta": {
+    "@bytecodealliance/jco": {
+      "optional": false
+    }
   },
   "devDependencies": {
     "@wasmos/dataset": "workspace:*",

@@ -8,9 +8,18 @@
 //                                     defineVelaChart)
 //   - @wasmos/visualization-ir     — loadDashboard() rehydrates the
 //                                     compiled JSON manifest
-//   - @wasmos/dataset-duckdb-wasm  — the DuckDB engine, compiled to
-//                                     a Worker-hosted wasm module;
-//                                     runs the panel SQL in-browser
+//   - @wasmos/dataset-ducklink     — the DuckLink wasip2 component
+//                                     (`ducklink_core.wasm`) hosted
+//                                     in-browser via @tegmentum/wasi-
+//                                     polyfill. The SAME wasm binary
+//                                     runs native under wasmtime.
+//                                     Runs the panel SQL in-browser
+//                                     through the WIT-typed
+//                                     `duckdb:component/database`
+//                                     interface. D-019's "WIT is the
+//                                     contract; wasm is one
+//                                     implementation strategy" thesis
+//                                     in production.
 //   - @wasmos/dataset              — the JS-side `Dataset` interface
 //                                     duckdb-wasm satisfies; the
 //                                     dashboard host consumes it
@@ -33,7 +42,18 @@ import { createDashboardHost, renderFilterSelects, installRouterSync }
 import { loadDashboard } from "@wasmos/visualization-ir";
 import { defineVelaChart } from "@wasmos/visualization/vela-chart";
 import { Router, installBrowserHistory } from "@vela/router";
-import { createDuckDbWasmDataset } from "@wasmos/dataset-duckdb-wasm";
+import { createDuckLinkDataset } from "@wasmos/dataset-ducklink";
+// Warm-up static import — forces Vite's dep discovery to include
+// `@bytecodealliance/jco` (which wasi-polyfill's `RuntimeBindgen`
+// dynamically imports at runtime to transpile the wasip2 component
+// under the hood). Without this, Vite doesn't know jco is needed
+// from a dynamic-import-chain and the dev server serves it only
+// on-demand — but the on-demand resolve of a package with subpath
+// exports can fail silently. The warm-up ensures the module URL is
+// live before the runtime asks for it. The static import is a
+// no-op at runtime (`_jcoWarmup` is unused).
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+import * as _jcoWarmup from "@bytecodealliance/jco/component";
 import { createInMemoryNotifications } from "@wasmos/notifications";
 // Vite transforms JSON imports into ES modules automatically —
 // no `with { type: "json" }` assertion (Vite would then serve the
@@ -193,22 +213,32 @@ function writeSelectionToUrl(sel) {
 // it below.
 router.navigate(history.location(), { replace: true });
 
-// Boot the dataset engine. This is the ONLY line that swapped when
-// migrating from the pre-duckdb-wasm mock provider to the real
-// browser-hosted DuckDB wasm sidecar — the entire dashboard shell,
-// per-panel filter cells, selection linking + selection-URL bridge,
-// role gates, and router-sync below are completely unaware which
-// provider is under the hood. Same wire shape, same code paths.
+// Boot the dataset engine. This is the ONLY line that swaps between
+// providers — the entire dashboard shell, per-panel filter cells,
+// selection linking + selection-URL bridge, role gates, and
+// router-sync below are completely unaware which provider is under
+// the hood. Same wire shape, same code paths.
 //
-// `createDuckDbWasmDataset` returns a `Dataset` satisfying the D-018
+// A previous landing wired `@wasmos/dataset-duckdb-wasm` (the
+// browser-only DuckDB npm wrapper); today the demo composes
+// `@wasmos/dataset-ducklink` — the DuckLink wasip2 component
+// (`ducklink_core.wasm`) served from `public/` and instantiated
+// in-browser via `@tegmentum/wasi-polyfill`. The build script
+// (`scripts/build-dashboard.mjs`) copies the wasm from a sibling
+// DuckLink checkout at build time; see the package README for the
+// prerequisite. The `dataset-duckdb-wasm` provider remains
+// available as the shorter-path fallback (see its README's
+// "Comparison" section).
+//
+// `createDuckLinkDataset` returns a `Dataset` satisfying the D-018
 // Phase-2/3 interface; the `createDatasetProvider` wrapper below
 // binds the dashboard's filter + selection params ("time-range" name,
 // selection window shape) into the SQL-bindable `$start` / `$end` /
 // `$sel_start` / `$sel_end` named parameters the panel queries
 // expect.
-setStatus("booting duckdb-wasm engine…");
+setStatus("booting ducklink core wasm…");
 const { sales, metrics } = await loadDemoSeed();
-const dataset = await createDuckDbWasmDataset({
+const dataset = await createDuckLinkDataset({
     sqlSeed: buildSqlSeed({ sales, metrics }),
 });
 const baseDatasetProvider = createDatasetProvider({
@@ -229,7 +259,7 @@ const datasetProvider = wrapDatasetProviderWithSniff(
     baseDatasetProvider,
     onErrorRateRows,
 );
-setStatus("duckdb-wasm ready");
+setStatus("ducklink core ready");
 
 // Mount!
 const dashboardEl = document.getElementById("dashboard");

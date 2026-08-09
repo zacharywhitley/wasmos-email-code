@@ -307,17 +307,31 @@ export async function createDuckLinkDataset(
   }
   const componentBytes = new Uint8Array(await resp.arrayBuffer());
 
-  // Lazy-import the polyfill + plugins — same shape as ducklink's
-  // own `web/run-core.mjs`. Consumers who statically import THIS
-  // file don't pay the polyfill's chunk until they call the factory.
-  const runtimeMod = await import("@tegmentum/wasi-polyfill/wasip2/runtime");
-  const wasip2Mod = await import("@tegmentum/wasi-polyfill/wasip2");
-  const cliMod = await import("@tegmentum/wasi-polyfill/wasip2/plugins/cli");
-  const ioMod = await import("@tegmentum/wasi-polyfill/wasip2/plugins/io");
-  const fsMod = await import("@tegmentum/wasi-polyfill/wasip2/plugins/filesystem");
-  const clocksMod = await import("@tegmentum/wasi-polyfill/wasip2/plugins/clocks");
-  const randomMod = await import("@tegmentum/wasi-polyfill/wasip2/plugins/random");
-  const socketsMod = await import("@tegmentum/wasi-polyfill/wasip2/plugins/sockets");
+  // Load the polyfill + plugins — same shape as ducklink's own
+  // `web/run-core.mjs`. Using `import()` here rather than static
+  // imports so a bundler that ships this package can code-split
+  // the wasi-polyfill chunks off the shell entry (the polyfill
+  // pulls in jco's transpile-time helpers, a non-trivial cost on
+  // first paint). A caller who wants eager loading can do a
+  // top-level `import("@wasmos/dataset-ducklink")` at boot.
+  //
+  // The nested `import(nested)` pattern with a static-string arg
+  // lets Vite statically discover the imported modules + their
+  // transitive dep graph (including `@bytecodealliance/jco/component`
+  // which wasi-polyfill's `RuntimeBindgen` dynamically imports at
+  // runtime). A truly dynamic `import(varName)` would lose that
+  // discovery.
+  const [runtimeMod, wasip2Mod, cliMod, ioMod, fsMod, clocksMod, randomMod, socketsMod] =
+    await Promise.all([
+      import("@tegmentum/wasi-polyfill/wasip2/runtime"),
+      import("@tegmentum/wasi-polyfill/wasip2"),
+      import("@tegmentum/wasi-polyfill/wasip2/plugins/cli"),
+      import("@tegmentum/wasi-polyfill/wasip2/plugins/io"),
+      import("@tegmentum/wasi-polyfill/wasip2/plugins/filesystem"),
+      import("@tegmentum/wasi-polyfill/wasip2/plugins/clocks"),
+      import("@tegmentum/wasi-polyfill/wasip2/plugins/random"),
+      import("@tegmentum/wasi-polyfill/wasip2/plugins/sockets"),
+    ]);
 
   // Configure the polyfill. Mirrors ducklink's own boot: allow-all
   // policy + in-memory filesystem with a writable `/` preopen and
