@@ -460,23 +460,36 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   Bit-exact round-trip verified via the
   `f6d_host_side_reads_back_grants_stored_at_instantiate` fixture
   test.
-- **F.6e (deferred, cross-repo — workload-visible surface)** —
-  the workload-facing piece of the original F.6d idea: a
-  `grants-introspect`-style WIT interface visible from inside a
-  WasmCm-lane sandbox so a workload calls `list-grants()` /
-  `has-grant()` and reads the same data F.6d exposes to the host.
-  Two viable paths:
-  1. Bake a `wasmcm:host/grants-introspect@0.1.0` (or equivalent)
-     as a built-in interface in the wasm-cm runtime-guest,
-     implemented in wasm code reading `RuntimeState::instance_grants`
-     via the ambient "currently-executing instance" context.
-  2. Wire a per-instance host-provider via the existing
-     `instantiate_with_imports_v2` callback dispatch chain — blocked
-     on non-scalar return support in the runtime's canon-lower
-     synthesis (see the runtime-guest's
-     `wasmcm_instantiate_with_imports_v2` docstring §Remaining gaps).
-  Deferred until either the dispatch surface unblocks path 2 or a
-  workload emerges that justifies the built-in path.
+- **F.6e (landed as WIT scaffold, cross-repo)** — the
+  workload-visible surface for grants introspection from inside a
+  WasmCm sandbox. Interface shape (`wasmcm:host/grants-introspect@0.1.0`)
+  is fixed and lives in the wasm-cm sibling at
+  `wit/wasmos-host/grants-introspect.wit`; identical shape to
+  `wasmos:host/grants-introspect@0.1.0` (F.6c native lane) so a
+  workload composed against either package sees the same surface.
+  Runtime wire-up is NOT yet landed; the WIT file records the
+  target shape and the two blockers on the two viable paths:
+  1. Runtime-guest built-in — the runtime-guest currently has no
+     facility for "runtime resolves this import against
+     runtime-internal Rust code" (every hosted-workload import
+     goes through host-callback dispatch). Adding an internal-
+     resolution path is a wasm-cm architecture change.
+  2. Host-provider via `instantiate_with_imports_v2` — blocked on
+     `mint_host_callback_handle` refusing non-scalar params +
+     returns (`string` args, `list<record>` results). Both
+     `list-grants() -> list<grant>` and `has-grant(name: string)`
+     hit this; closing it is the "handle-/aggregate-typed
+     canon-lower signatures" milestone tracked in wasm-cm's
+     runtime-guest docstring §Remaining gaps.
+  A scalar-only poll/copy shape (`count-grants` + `grant-name-len` +
+  `grant-name(idx, out_ptr, out_len)` + ...) was considered and
+  rejected in the WIT docstring — sidesteps canon-lower blockers
+  but ergonomics regress hard (three-grant enumeration takes 10+
+  round-trips), not worth the migration cost when the natural
+  shape will work once dispatch unblocks.
+  Landing the WIT scaffold now locks the shape so a workload
+  library can code against it, and the wiring becomes a small
+  slice the day either blocker clears.
 
 Slice F.1 + F.2 are wasm-cm-only and can land in one commit each.
 F.3 through F.4c are wasmos-runtime and depend on F.2 being present in
