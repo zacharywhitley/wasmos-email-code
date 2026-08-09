@@ -1,0 +1,52 @@
+// The `package` declaration lives in `browser-ui.wit` — WIT requires
+// one package declaration per directory, and every .wit file in
+// `wit/` shares the `elena-wasm:worlds@0.1.0` package. This file
+// declares an additional world in that package (a sibling of
+// `browser-ui`, `browser-ui-continuity`, `auth`, `viz`, `dataset`,
+// `log`, `blob-store`, and `rich-text-doc`).
+
+/// Notifications consumer world — a component or host that CALLS
+/// the `wasmos:notifications/notifications` six verbs (`post` /
+/// `mark-read` / `mark-all-read` / `list-notifications` /
+/// `delete-notification` / `subscribe`). Composes the single
+/// `wasmos:notifications@0.1.0/notifications` interface so JS
+/// bindings flow through the same `wit-js-bindgen` pipeline as
+/// `browser-ui`, `auth`, `viz`, `dataset`, `log`, `blob-store`,
+/// and `rich-text-doc`. Orthogonal to those worlds — a component
+/// MAY consume this world alongside or independently.
+///
+/// The interface is `import`ed here because the natural consumer
+/// scenario is: a component (a dashboard panel, a CMS publish
+/// workflow, a chat mention emitter, a kanban card-moved
+/// handler) needs to post or subscribe against a provider it does
+/// not itself implement. The mirror world (`export notifications`)
+/// is declared inside `wit/deps/wasmos-notifications/notifications.wit`
+/// as `notifications-implementer` for a provider to satisfy.
+///
+/// # Package layout
+///
+/// Interface lives under `wit/deps/wasmos-notifications/`
+/// (`wasmos:notifications@0.1.0`); this world file lives here in
+/// `elena-wasm:worlds@0.1.0` alongside the other worlds. Same
+/// split as `wasmos:ui` + `browser-ui`, `wasmos:auth` + `auth`,
+/// `wasmos:viz` + `viz`, `wasmos:dataset` + `dataset`, `wasmos:log`
+/// + `log`, `wasmos:blob-store` + `blob-store`, and
+/// `wasmos:rich-text-doc` + `rich-text-doc` — the interface
+/// package stays a reusable library that can move verbatim into
+/// `~/git/wasmos/wit/deps/` when Phase-3 upstream happens.
+///
+/// # Consumer wiring
+///
+/// This landing ships the WIT + a Rust in-memory reference impl
+/// (`crates/wasmos-notifications`) + a JS package
+/// (`packages/notifications/`). A dataset-backed provider
+/// (`wasmos-notifications-dataset`) lands as a follow-up crate;
+/// each satisfies the same six verbs so a caller wired to
+/// `notifications` stays portable across them without a WIT bump.
+///
+/// The Phase-3 rewrites' notification surfaces (dashboard panel
+/// alerts, CMS publish events, chat mentions, kanban card-moved
+/// pings) each consume this world when they wire in.
+world notifications {
+    import wasmos:notifications/notifications@0.1.0;
+}

@@ -262,141 +262,141 @@ function _lower_DocError(m, r, p, v) {
     }
 }
 
-const _size_anon157 = 56;
-const _align_anon157 = 8;
-const _payoff_anon157 = 8;
-function _lift_anon157(m, p) {
+const _size_anon176 = 56;
+const _align_anon176 = 8;
+const _payoff_anon176 = 8;
+function _lift_anon176(m, p) {
     const disc = _readU8(m, p);
-    if (disc === 0) return { tag: "ok", val: _lift_DocumentMetadata(m, p + _payoff_anon157) };
-    return { tag: "err", val: _lift_DocError(m, p + _payoff_anon157) };
+    if (disc === 0) return { tag: "ok", val: _lift_DocumentMetadata(m, p + _payoff_anon176) };
+    return { tag: "err", val: _lift_DocError(m, p + _payoff_anon176) };
 }
-function _lower_anon157(m, r, p, v) {
+function _lower_anon176(m, r, p, v) {
     if (v.tag === "ok") {
         _writeU8(m, p, 0);
-        _lower_DocumentMetadata(m, r, p + _payoff_anon157, v.val);
+        _lower_DocumentMetadata(m, r, p + _payoff_anon176, v.val);
     } else {
         _writeU8(m, p, 1);
-        _lower_DocError(m, r, p + _payoff_anon157, v.val);
+        _lower_DocError(m, r, p + _payoff_anon176, v.val);
     }
 }
 
-const _size_anon158 = 16;
-const _align_anon158 = 4;
-const _payoff_anon158 = 4;
-function _lift_anon158(m, p) {
+const _size_anon177 = 16;
+const _align_anon177 = 4;
+const _payoff_anon177 = 4;
+function _lift_anon177(m, p) {
     const disc = _readU8(m, p);
-    if (disc === 0) return { tag: "ok", val: _lift_SerializedState(m, p + _payoff_anon158) };
-    return { tag: "err", val: _lift_DocError(m, p + _payoff_anon158) };
+    if (disc === 0) return { tag: "ok", val: _lift_SerializedState(m, p + _payoff_anon177) };
+    return { tag: "err", val: _lift_DocError(m, p + _payoff_anon177) };
 }
-function _lower_anon158(m, r, p, v) {
+function _lower_anon177(m, r, p, v) {
     if (v.tag === "ok") {
         _writeU8(m, p, 0);
-        _lower_SerializedState(m, r, p + _payoff_anon158, v.val);
+        _lower_SerializedState(m, r, p + _payoff_anon177, v.val);
     } else {
         _writeU8(m, p, 1);
-        _lower_DocError(m, r, p + _payoff_anon158, v.val);
+        _lower_DocError(m, r, p + _payoff_anon177, v.val);
     }
 }
 
-const _size_anon159 = 16;
-const _align_anon159 = 8;
-const _payoff_anon159 = 8;
-function _lift_anon159(m, p) {
+const _size_anon178 = 16;
+const _align_anon178 = 8;
+const _payoff_anon178 = 8;
+function _lift_anon178(m, p) {
     const disc = _readU8(m, p);
     if (disc === 0) return undefined;
-    return _readU64(m, p + _payoff_anon159);
+    return _readU64(m, p + _payoff_anon178);
 }
-function _lower_anon159(m, r, p, v) {
+function _lower_anon178(m, r, p, v) {
     if (v === undefined) { _writeU8(m, p, 0); return; }
     _writeU8(m, p, 1);
-    _writeU64(m, p + _payoff_anon159, v);
+    _writeU64(m, p + _payoff_anon178, v);
 }
 
-const _size_anon160 = 24;
-const _align_anon160 = 8;
-const _payoff_anon160 = 8;
-function _lift_anon160(m, p) {
+const _size_anon179 = 24;
+const _align_anon179 = 8;
+const _payoff_anon179 = 8;
+function _lift_anon179(m, p) {
     const disc = _readU8(m, p);
-    if (disc === 0) return { tag: "ok", val: _readU64(m, p + _payoff_anon160) };
-    return { tag: "err", val: _lift_DocError(m, p + _payoff_anon160) };
+    if (disc === 0) return { tag: "ok", val: _readU64(m, p + _payoff_anon179) };
+    return { tag: "err", val: _lift_DocError(m, p + _payoff_anon179) };
 }
-function _lower_anon160(m, r, p, v) {
+function _lower_anon179(m, r, p, v) {
     if (v.tag === "ok") {
         _writeU8(m, p, 0);
-        _writeU64(m, p + _payoff_anon160, v.val);
+        _writeU64(m, p + _payoff_anon179, v.val);
     } else {
         _writeU8(m, p, 1);
-        _lower_DocError(m, r, p + _payoff_anon160, v.val);
+        _lower_DocError(m, r, p + _payoff_anon179, v.val);
     }
 }
 
-const _size_anon162 = 16;
-const _align_anon162 = 4;
-const _payoff_anon162 = 4;
-function _lift_anon162(m, p) {
+const _size_anon181 = 16;
+const _align_anon181 = 4;
+const _payoff_anon181 = 4;
+function _lift_anon181(m, p) {
     const disc = _readU8(m, p);
-    if (disc === 0) return { tag: "ok", val: _lift_Patch(m, p + _payoff_anon162) };
-    return { tag: "err", val: _lift_DocError(m, p + _payoff_anon162) };
+    if (disc === 0) return { tag: "ok", val: _lift_Patch(m, p + _payoff_anon181) };
+    return { tag: "err", val: _lift_DocError(m, p + _payoff_anon181) };
 }
-function _lower_anon162(m, r, p, v) {
+function _lower_anon181(m, r, p, v) {
     if (v.tag === "ok") {
         _writeU8(m, p, 0);
-        _lower_Patch(m, r, p + _payoff_anon162, v.val);
+        _lower_Patch(m, r, p + _payoff_anon181, v.val);
     } else {
         _writeU8(m, p, 1);
-        _lower_DocError(m, r, p + _payoff_anon162, v.val);
+        _lower_DocError(m, r, p + _payoff_anon181, v.val);
     }
 }
 
-const _size_anon163 = 8;
-const _align_anon163 = 4;
-const _elemSize_anon163 = 48;
-const _elemAlign_anon163 = 8;
-const _readElem_anon163 = (m, p) => _lift_DocumentMetadata(m, p);
-const _writeElem_anon163 = (m, r, p, v) => { _lower_DocumentMetadata(m, r, p, v); };
-function _lift_anon163(m, p) {
+const _size_anon182 = 8;
+const _align_anon182 = 4;
+const _elemSize_anon182 = 48;
+const _elemAlign_anon182 = 8;
+const _readElem_anon182 = (m, p) => _lift_DocumentMetadata(m, p);
+const _writeElem_anon182 = (m, r, p, v) => { _lower_DocumentMetadata(m, r, p, v); };
+function _lift_anon182(m, p) {
     const ptr = _readU32(m, p);
     const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon163, _elemAlign_anon163, _readElem_anon163);
+    return _readList(m, ptr, len, _elemSize_anon182, _elemAlign_anon182, _readElem_anon182);
 }
-function _lower_anon163(m, r, p, v) {
-    const [ptr, len] = _writeList(m, r, v, _elemSize_anon163, _elemAlign_anon163, _writeElem_anon163);
+function _lower_anon182(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon182, _elemAlign_anon182, _writeElem_anon182);
     _writeU32(m, p, ptr);
     _writeU32(m, p + 4, len);
 }
 
-const _size_anon164 = 16;
-const _align_anon164 = 4;
-const _payoff_anon164 = 4;
-function _lift_anon164(m, p) {
+const _size_anon183 = 16;
+const _align_anon183 = 4;
+const _payoff_anon183 = 4;
+function _lift_anon183(m, p) {
     const disc = _readU8(m, p);
-    if (disc === 0) return { tag: "ok", val: _lift_anon163(m, p + _payoff_anon164) };
-    return { tag: "err", val: _lift_DocError(m, p + _payoff_anon164) };
+    if (disc === 0) return { tag: "ok", val: _lift_anon182(m, p + _payoff_anon183) };
+    return { tag: "err", val: _lift_DocError(m, p + _payoff_anon183) };
 }
-function _lower_anon164(m, r, p, v) {
+function _lower_anon183(m, r, p, v) {
     if (v.tag === "ok") {
         _writeU8(m, p, 0);
-        _lower_anon163(m, r, p + _payoff_anon164, v.val);
+        _lower_anon182(m, r, p + _payoff_anon183, v.val);
     } else {
         _writeU8(m, p, 1);
-        _lower_DocError(m, r, p + _payoff_anon164, v.val);
+        _lower_DocError(m, r, p + _payoff_anon183, v.val);
     }
 }
 
-const _size_anon165 = 16;
-const _align_anon165 = 4;
-const _payoff_anon165 = 4;
-function _lift_anon165(m, p) {
+const _size_anon184 = 16;
+const _align_anon184 = 4;
+const _payoff_anon184 = 4;
+function _lift_anon184(m, p) {
     const disc = _readU8(m, p);
     if (disc === 0) return { tag: "ok" };
-    return { tag: "err", val: _lift_DocError(m, p + _payoff_anon165) };
+    return { tag: "err", val: _lift_DocError(m, p + _payoff_anon184) };
 }
-function _lower_anon165(m, r, p, v) {
+function _lower_anon184(m, r, p, v) {
     if (v.tag === "ok") {
         _writeU8(m, p, 0);
     } else {
         _writeU8(m, p, 1);
-        _lower_DocError(m, r, p + _payoff_anon165, v.val);
+        _lower_DocError(m, r, p + _payoff_anon184, v.val);
     }
 }
 
@@ -409,15 +409,15 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
     _wasmImports["wasmos:rich-text-doc/rich-text-doc@0.1.0"] = {};
     _wasmImports["wasmos:rich-text-doc/rich-text-doc@0.1.0"]["list-documents"] = (...args) => {
         const _r = (((imports["wasmos:rich-text-doc/rich-text-doc@0.1.0"] ?? {})["list-documents"]) ?? (() => { throw new Error("missing import: wasmos:rich-text-doc/rich-text-doc@0.1.0.list-documents"); }))();
-        _lower_anon164(_memory, _realloc, args[0], _r);
+        _lower_anon183(_memory, _realloc, args[0], _r);
     };
     _wasmImports["wasmos:rich-text-doc/rich-text-doc@0.1.0"]["create-document"] = (...args) => {
         const _r = (((imports["wasmos:rich-text-doc/rich-text-doc@0.1.0"] ?? {})["create-document"]) ?? (() => { throw new Error("missing import: wasmos:rich-text-doc/rich-text-doc@0.1.0.create-document"); }))(_readString(_memory, args[0], args[1]));
-        _lower_anon157(_memory, _realloc, args[2], _r);
+        _lower_anon176(_memory, _realloc, args[2], _r);
     };
     _wasmImports["wasmos:rich-text-doc/rich-text-doc@0.1.0"]["delete-document"] = (...args) => {
         const _r = (((imports["wasmos:rich-text-doc/rich-text-doc@0.1.0"] ?? {})["delete-document"]) ?? (() => { throw new Error("missing import: wasmos:rich-text-doc/rich-text-doc@0.1.0.delete-document"); }))(_readString(_memory, args[0], args[1]));
-        _lower_anon165(_memory, _realloc, args[2], _r);
+        _lower_anon184(_memory, _realloc, args[2], _r);
     };
     _wasmImports["wasmos:rich-text-doc/rich-text-doc@0.1.0"]["[constructor]document"] = (...args) => {
         const _cls = (imports["wasmos:rich-text-doc/rich-text-doc@0.1.0"] ?? {}).Document;
@@ -428,17 +428,17 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
     _wasmImports["wasmos:rich-text-doc/rich-text-doc@0.1.0"]["[method]document.apply-patch"] = (...args) => {
         const _self = _ht_wasmos_rich_text_doc_rich_text_doc_0_1_0__document.get(args[0]);
         const _r = _self.applyPatch(_readList(_memory, args[1], args[2], _elemSize_Patch, _elemAlign_Patch, _readElem_Patch), ((args[3]) === 0 ? undefined : (args[4])));
-        _lower_anon160(_memory, _realloc, args[5], _r);
+        _lower_anon179(_memory, _realloc, args[5], _r);
     };
     _wasmImports["wasmos:rich-text-doc/rich-text-doc@0.1.0"]["[method]document.get-metadata"] = (...args) => {
         const _self = _ht_wasmos_rich_text_doc_rich_text_doc_0_1_0__document.get(args[0]);
         const _r = _self.getMetadata();
-        _lower_anon157(_memory, _realloc, args[1], _r);
+        _lower_anon176(_memory, _realloc, args[1], _r);
     };
     _wasmImports["wasmos:rich-text-doc/rich-text-doc@0.1.0"]["[method]document.load"] = (...args) => {
         const _self = _ht_wasmos_rich_text_doc_rich_text_doc_0_1_0__document.get(args[0]);
         const _r = _self.load();
-        _lower_anon158(_memory, _realloc, args[1], _r);
+        _lower_anon177(_memory, _realloc, args[1], _r);
     };
     _wasmImports["wasmos:rich-text-doc/rich-text-doc@0.1.0"]["[method]document.subscribe"] = (...args) => {
         const _self = _ht_wasmos_rich_text_doc_rich_text_doc_0_1_0__document.get(args[0]);
@@ -455,7 +455,7 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
     _wasmImports["wasmos:rich-text-doc/rich-text-doc@0.1.0"]["[method]subscription.next"] = (...args) => {
         const _self = _ht_wasmos_rich_text_doc_rich_text_doc_0_1_0__subscription.get(args[0]);
         const _r = _self.next();
-        _lower_anon162(_memory, _realloc, args[1], _r);
+        _lower_anon181(_memory, _realloc, args[1], _r);
     };
     _wasmImports["wasmos:rich-text-doc/rich-text-doc@0.1.0"]["[resource-drop]subscription"] = (handle) => {
         const _inst = _ht_wasmos_rich_text_doc_rich_text_doc_0_1_0__subscription.remove(handle);

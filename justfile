@@ -67,6 +67,9 @@ gen-protocol:
     {{WIT_JS_BINDGEN}} wit --world rich-text-doc --role consumer,implementer \
         --typed-client \
         --out packages/protocol/src/generated
+    {{WIT_JS_BINDGEN}} wit --world notifications --role consumer,implementer \
+        --typed-client \
+        --out packages/protocol/src/generated
     for f in packages/protocol/src/generated/*.d.ts; do \
         mv "$f" "${f%.d.ts}.d.mts"; \
     done

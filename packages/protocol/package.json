@@ -78,6 +78,18 @@
     "./rich-text-doc/client": {
       "types": "./dist/generated/rich-text-doc.client.d.mts",
       "default": "./dist/generated/rich-text-doc.client.mjs"
+    },
+    "./notifications": {
+      "types": "./dist/generated/notifications.d.mts",
+      "default": "./dist/generated/notifications.mjs"
+    },
+    "./notifications/implementer": {
+      "types": "./dist/generated/notifications.impl.d.mts",
+      "default": "./dist/generated/notifications.impl.mjs"
+    },
+    "./notifications/client": {
+      "types": "./dist/generated/notifications.client.d.mts",
+      "default": "./dist/generated/notifications.client.mjs"
     }
   },
   "files": ["dist", "src"],
