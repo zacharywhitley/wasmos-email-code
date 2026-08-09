@@ -4708,7 +4708,81 @@ kanban card-moved pings) each consume `@wasmos/notifications`
 when they wire in — a follow-up integration pass on each demo
 would swap its bespoke DOM writes for the shared store. Deferred
 here per the "one landing at a time" discipline; the follow-up
-is mechanical.
+is mechanical. **CMS + chat + kanban wired 2026-08-09; see §14.20
+for the delta.** Dashboard wiring is landing in parallel per
+task #180.
+
+#### 14.18.1 CMS + chat + kanban notifications wiring — ✅ Shipped 2026-08-09
+
+Follow-up landing called out in §14.18 §"Cross-cuts". Three
+Phase-3 demos (`examples/vela-cms`, `examples/vela-chat`,
+`examples/vela-kanban`) each gained a per-demo
+`createInMemoryNotifications({ enableCrossTab: true, channelName:
+"wasmos-vela-<demo>-notifications" })` store, a header bell
+button + unread-count badge + notifications dropdown, and one
+trigger point wired to the underlying dataset mutation:
+
+- **CMS (`examples/vela-cms`)** — `Publish` button in the edit
+  view. On the draft → published transition (republish suppressed),
+  posts a broadcast (`targetPrincipal: undefined`) notification
+  so every signed-in reader across every open tab sees the
+  "New article: <title>" ping. Bundle delta: 130.29 → 132.66 KB
+  gzipped main entry (+2.37 KB).
+- **Chat (`examples/vela-chat`)** — `handleSend` after the
+  `messages.apply` write commits. Scans `message.body` for
+  `@username` tokens (regex `/@([a-zA-Z0-9_.-]+)/g`), resolves
+  each to a user id via `usersById` (matches `id` OR
+  `display_name`, case-insensitive), deduplicates, filters the
+  author (self-mention noise), and posts one directed
+  notification per mentioned user. Bundle delta: 10.46 → 13.19
+  KB gzipped main entry (+2.73 KB).
+- **Kanban (`examples/vela-kanban`)** — `handleDrop` after the
+  `cards.apply` write commits. Reads the card's
+  `assigned_to`; skips self-moves (the mover doesn't ping
+  themselves) and unassigned cards (no target). Posts a directed
+  notification with the "moved from X to Y by Z" narrative body.
+  Bundle delta: 8.86 → 11.56 KB gzipped main entry (+2.70 KB).
+
+**Shared shape** — all three demos use the reactive-adapter's
+`unreadCountCell` + `notificationCell` for the badge + dropdown,
+with a per-principal `attachNotifCells` helper that disposes the
+old handles on sign-out / sign-in flip. Copy-paste rather than
+abstracted per §14.18 §"Design commitments" ("one landing at a
+time"; abstraction is a follow-up). Each demo mints its own
+`BroadcastChannel` name so cross-demo isolation is preserved.
+
+**Verify.** Direct chromium probe per demo (two-tab, different
+signed-in principals, trigger + observe cycle). CMS: bob
+publishes `art-005` → carol's tab observes the broadcast. Chat:
+alice sends `hey @bob please review the PR` → bob's tab observes
+the directed mention; alice's own inbox has zero rows (self-mention
+filtered). Kanban: alice moves `card-002` (assigned to bob) →
+bob's tab observes the card-moved ping; alice moving her own
+card produces no self-ping. All three probes pass.
+
+**Not attempted (deferred).**
+
+- Persistence-backed provider (notifications don't survive page
+  refresh — §14.18 §"Design commitments" documents this as v0.1
+  scope; the follow-up wraps `wasmos-notifications-dataset`
+  around a `notifications` table).
+- Cross-node push transport (BroadcastChannel is same-origin
+  only; cross-node WebSocket / SSE / WebTransport is called out
+  in the §14.18 follow-up crates list).
+- Shared abstraction across the three demos — the wiring shape is
+  currently copy-paste per §14.18 §"Design commitments" ("one
+  landing at a time; the follow-up is mechanical") and lifts
+  cleanly once a fourth consumer appears.
+
+**Cross-links.**
+
+- [`examples/vela-cms/README.md#notifications`](./examples/vela-cms/README.md#notifications)
+- [`examples/vela-chat/README.md#notifications`](./examples/vela-chat/README.md#notifications)
+- [`examples/vela-kanban/README.md#notifications`](./examples/vela-kanban/README.md#notifications)
+- [D-018 §Consequences](./docs/decisions.md#d-018) — the
+  `wasmos:notifications` landing note gains a companion pointer
+  at these three demos now composing with the notifications
+  infrastructure.
 
 ### 14.19 `@wasmos/dataset-duckdb-wasm` — browser-side DuckDB via wasm sidecar — ✅ Shipped 2026-08-09
 
