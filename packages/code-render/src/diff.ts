@@ -20,44 +20,40 @@
 // The CSS in the consuming page selects these classes to colour the
 // diff. Nothing here inlines a colour — a theme swap composes at the
 // styling layer (matches the D-011 chart-palette pattern).
+//
+// **Fine-grained bundle.** The per-hunk syntax path goes through
+// `syntax.ts`'s shared loader (`_getHighlighterWithLangTheme`) — the
+// same lazy per-language / per-theme dynamic-import cache the
+// standalone `highlight()` uses. A page importing only `diff` still
+// pays for grammars only for the languages it actually renders.
 
 import { diffWordsWithSpace, structuredPatch, type Change } from "diff";
-import type { ThemedToken } from "shiki";
+import type { ThemedToken } from "@shikijs/types";
 
 import type { DiffOptions } from "./types.js";
 import { resolveTheme } from "./theme.js";
-import { escapeHtml, isBundledLanguage } from "./syntax.js";
-import { createHighlighter, type BundledLanguage, type BundledTheme } from "shiki";
+import {
+    _getHighlighterWithLangTheme,
+    _resetHighlighterCache,
+    escapeHtml,
+    isBundledLanguage,
+} from "./syntax.js";
 
 // -----------------------------------------------------------------
-// Highlighter cache — parallel to syntax.ts. Kept separate so the
-// diff module can be tree-shaken away when a page only wants
-// standalone `highlight()`.
+// Cache reset — delegated to syntax.ts
 // -----------------------------------------------------------------
-const diffHighlighterCache = new Map<string, Promise<import("shiki").Highlighter>>();
+//
+// The pre-lazy-loading version kept a parallel highlighter cache in
+// this module so `syntax` and `diff` were independently tree-
+// shakable. Under the fine-grained bundle the cache lives on the
+// per-language / per-theme load promises in `syntax.ts` and is
+// shared across both entrypoints — one grammar download serves
+// both APIs. This re-export preserves the test-only reset name for
+// existing specs.
 
-/** @internal — test-only. */
+/** @internal test-only cache reset. */
 export function _resetDiffHighlighterCache(): void {
-    diffHighlighterCache.clear();
-}
-
-async function getDiffHighlighter(
-    theme: string,
-    language: string,
-): Promise<import("shiki").Highlighter> {
-    let cached = diffHighlighterCache.get(theme);
-    if (!cached) {
-        cached = createHighlighter({
-            themes: [theme as BundledTheme],
-            langs: isBundledLanguage(language) ? [language as BundledLanguage] : [],
-        });
-        diffHighlighterCache.set(theme, cached);
-    }
-    const h = await cached;
-    if (isBundledLanguage(language) && !h.getLoadedLanguages().includes(language)) {
-        await h.loadLanguage(language as BundledLanguage);
-    }
-    return h;
+    _resetHighlighterCache();
 }
 
 // -----------------------------------------------------------------
@@ -92,15 +88,17 @@ export async function diff(
     let afterTokens: ThemedToken[][] | undefined;
     if (language && isBundledLanguage(language)) {
         try {
-            const h = await getDiffHighlighter(theme, language);
-            beforeTokens = h.codeToTokens(before, {
-                lang: language as BundledLanguage,
-                theme: theme as BundledTheme,
-            }).tokens;
-            afterTokens = h.codeToTokens(after, {
-                lang: language as BundledLanguage,
-                theme: theme as BundledTheme,
-            }).tokens;
+            const h = await _getHighlighterWithLangTheme(language, theme);
+            if (h) {
+                beforeTokens = h.codeToTokens(before, {
+                    lang: language,
+                    theme: theme,
+                }).tokens;
+                afterTokens = h.codeToTokens(after, {
+                    lang: language,
+                    theme: theme,
+                }).tokens;
+            }
         } catch {
             // Syntax highlighting is best-effort. On failure we
             // fall through to escaped plain-text rendering below.

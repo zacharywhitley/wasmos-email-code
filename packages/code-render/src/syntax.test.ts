@@ -1,7 +1,15 @@
 // Tests for @vela/code-render/syntax.
 
 import { describe, expect, it, beforeEach } from "vitest";
-import { highlight, _resetHighlighterCache, isBundledLanguage, escapeHtml } from "./syntax.js";
+import {
+    highlight,
+    isBundledLanguage,
+    isBundledTheme,
+    escapeHtml,
+    _resetHighlighterCache,
+    _getCachedLanguages,
+    _getCachedThemes,
+} from "./syntax.js";
 
 beforeEach(() => {
     _resetHighlighterCache();
@@ -144,3 +152,66 @@ describe("escapeHtml", () => {
         expect(escapeHtml("it's")).toBe("it&#39;s");
     });
 });
+
+describe("isBundledTheme", () => {
+    it("returns true for common themes", () => {
+        expect(isBundledTheme("github-dark")).toBe(true);
+        expect(isBundledTheme("github-light")).toBe(true);
+        expect(isBundledTheme("nord")).toBe(true);
+    });
+
+    it("returns false for made-up ids", () => {
+        expect(isBundledTheme("not-a-real-theme")).toBe(false);
+        expect(isBundledTheme("")).toBe(false);
+    });
+});
+
+// -----------------------------------------------------------------
+// Lazy-load behaviour (fine-grained bundle)
+// -----------------------------------------------------------------
+//
+// The fine-grained-bundle rewrite dynamic-imports each language +
+// theme via `@shikijs/langs/<lang>` and `@shikijs/themes/<theme>`.
+// The `_getCachedLanguages()` / `_getCachedThemes()` helpers expose
+// the loader cache so we can assert (a) a language is loaded on
+// first use and (b) subsequent calls hit the cache without a
+// re-import.
+
+describe("lazy loading", () => {
+    it("does not load any language grammar until first highlight call", () => {
+        // Fresh cache after beforeEach reset — nothing loaded yet.
+        expect(_getCachedLanguages()).toEqual([]);
+        expect(_getCachedThemes()).toEqual([]);
+    });
+
+    it("caches a language after the first highlight for it", async () => {
+        expect(_getCachedLanguages()).toEqual([]);
+        await highlight("const x = 1;", { language: "typescript" });
+        expect(_getCachedLanguages()).toContain("typescript");
+    });
+
+    it("does not re-import a language grammar on repeated calls (cache hit)", async () => {
+        await highlight("const x = 1;", { language: "typescript" });
+        const cachedAfterFirst = _getCachedLanguages().length;
+        await highlight("const y = 2;", { language: "typescript" });
+        await highlight("const z = 3;", { language: "typescript" });
+        expect(_getCachedLanguages().length).toBe(cachedAfterFirst);
+    });
+
+    it("loads distinct languages independently (typescript does not trigger rust)", async () => {
+        await highlight("const x = 1;", { language: "typescript" });
+        expect(_getCachedLanguages()).toContain("typescript");
+        expect(_getCachedLanguages()).not.toContain("rust");
+    });
+
+    it("caches a theme after the first highlight using it", async () => {
+        await highlight("const x = 1", { language: "typescript", theme: "github-dark" });
+        expect(_getCachedThemes()).toContain("github-dark");
+    });
+
+    it("does not cache the unknown language on the plain-text fallback path", async () => {
+        await highlight("code", { language: "not-a-real-language-xyz" });
+        expect(_getCachedLanguages()).not.toContain("not-a-real-language-xyz");
+    });
+});
+

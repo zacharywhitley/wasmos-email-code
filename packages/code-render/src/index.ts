@@ -13,7 +13,7 @@
 // `highlight` never pays for the `diff` module + its jsdiff
 // dependency, and vice versa.
 
-export { highlight } from "./syntax.js";
+export { highlight, isBundledLanguage, isBundledTheme } from "./syntax.js";
 export { diff } from "./diff.js";
 export { DEFAULT_THEME, DEFAULT_THEMES, resolveTheme } from "./theme.js";
 export type { DiffOptions, HighlightOptions } from "./types.js";

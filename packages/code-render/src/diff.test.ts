@@ -2,6 +2,7 @@
 
 import { describe, expect, it, beforeEach } from "vitest";
 import { diff, _resetDiffHighlighterCache } from "./diff.js";
+import { _getCachedLanguages, _getCachedThemes } from "./syntax.js";
 
 beforeEach(() => {
     _resetDiffHighlighterCache();
@@ -149,5 +150,38 @@ describe("diff — line number data attributes", () => {
         const html = await diff(before, after);
         expect(html).toContain("data-old-line=");
         expect(html).toContain("data-new-line=");
+    });
+});
+
+// -----------------------------------------------------------------
+// Lazy-load behaviour — shared with syntax.ts
+// -----------------------------------------------------------------
+//
+// The fine-grained-bundle rewrite folded diff.ts's per-hunk syntax
+// path into syntax.ts's single per-language / per-theme dynamic-
+// import cache. A `diff({ language: "typescript" })` call must
+// trigger the same lazy grammar download the `highlight` path uses
+// — no separate cache, no re-download.
+
+describe("diff — lazy loading path", () => {
+    it("populates the shared language cache when options.language is set", async () => {
+        expect(_getCachedLanguages()).not.toContain("rust");
+        await diff("fn a() {}\n", "fn b() {}\n", { language: "rust" });
+        expect(_getCachedLanguages()).toContain("rust");
+    });
+
+    it("populates the shared theme cache when options.language + theme are set", async () => {
+        expect(_getCachedThemes()).not.toContain("github-light");
+        await diff("const x = 1\n", "const y = 2\n", {
+            language: "typescript",
+            theme: "github-light",
+        });
+        expect(_getCachedThemes()).toContain("github-light");
+    });
+
+    it("does not load any grammar when options.language is omitted", async () => {
+        const langsBefore = [..._getCachedLanguages()];
+        await diff("plain a\n", "plain b\n");
+        expect(_getCachedLanguages()).toEqual(langsBefore);
     });
 });

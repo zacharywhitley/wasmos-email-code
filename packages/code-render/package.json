@@ -41,6 +41,7 @@
     "lint": "echo 'no lint yet'"
   },
   "dependencies": {
+    "@shikijs/types": "^1.24.0",
     "diff": "^7.0.0",
     "shiki": "^1.24.0"
   },
