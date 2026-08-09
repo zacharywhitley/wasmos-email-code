@@ -31,11 +31,17 @@ use std::sync::Arc;
 use wasmtime::component::{Linker, Resource, ResourceTable};
 use wasmtime::{AsContextMut, Caller, Val};
 
+pub mod capability_router;
 pub mod codec;
 pub mod component_runtime;
 pub mod embedder;
 pub mod guest_dispatch;
 pub mod resources;
+
+pub use capability_router::{
+    AllowAllRouterTestOnly, CapabilityRouter, RejectAllRouter, RouterError,
+    SharedCapabilityRouter, TranslatedCap,
+};
 
 /// wit-bindgen output for the aggregated `wasmcm-host-full` world.
 ///
@@ -80,6 +86,23 @@ pub trait CoreEngineView: Send {
     /// message. To enable them, override this method to return a
     /// registry that lives on the store state.
     fn dispatcher_registry(&self) -> Option<DispatcherRegistry> {
+        None
+    }
+
+    /// ADR-0026 §S1 — return a clone of the persistent
+    /// [`CapabilityRouter`] the component-runtime's `instantiate`
+    /// implementation consults for every non-empty caps list.
+    /// Default returns `None`, in which case any `instantiate` call
+    /// with a non-empty `caps` argument errors with the same shape
+    /// the pre-ADR-0026 empty-caps-only path used to produce.
+    ///
+    /// To enable capability translation, override this method to
+    /// return a [`SharedCapabilityRouter`] (typically constructed
+    /// once at bootstrap and cloned into the store state). The
+    /// wasmos-runtime crate's `WasmosCapabilityRouter` is the
+    /// reference impl per ADR-0026 §Decision; other embedders may
+    /// bring their own.
+    fn capability_router(&self) -> Option<SharedCapabilityRouter> {
         None
     }
 
@@ -1299,6 +1322,11 @@ pub struct ComponentRuntimeHostView<'a> {
     /// Optional shared runtime-guest handle. When `None` all
     /// component-runtime ops return Unsupported.
     pub runtime_guest: Option<RuntimeGuest>,
+    /// ADR-0026 §S1 — optional capability router. `None` at S1
+    /// (the trait exists but no `instantiate` call site consults
+    /// it yet); S2 lifts the empty-caps rejection and routes
+    /// non-empty caps through this field.
+    pub capability_router: Option<SharedCapabilityRouter>,
 }
 
 /// Install the wasmcm:host/component-runtime host trait implementation
@@ -1313,9 +1341,11 @@ pub fn add_component_runtime_to_linker<T: CoreEngineView + 'static>(
 ) -> wasmtime::Result<()> {
     cr::add_to_linker::<T, ComponentRuntimeHost>(linker, |state: &mut T| {
         let runtime_guest = state.runtime_guest();
+        let capability_router = state.capability_router();
         ComponentRuntimeHostView {
             table: state.table(),
             runtime_guest,
+            capability_router,
         }
     })
 }
