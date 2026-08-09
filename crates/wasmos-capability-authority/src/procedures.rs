@@ -65,8 +65,309 @@ pub fn dispatch(
         "list" => handle_list(auth, arguments),
         "check" => handle_check(auth, arguments),
         "sweep-expired" => handle_sweep_expired(auth, arguments),
+        "bulk-grant" => handle_bulk_grant(auth, arguments, context),
         _ => Err(ProcedureError::NotFound),
     }
+}
+
+// ---------------------------------------------------------------------
+// bulk-grant — ADR-0014 §S4 workflow-class CALL
+// ---------------------------------------------------------------------
+
+/// Handle `bulk-grant(grants_json)`. Parses a JSON array of grant
+/// records, mints an `auth:<uuidv7>` workflow-id, and runs each grant
+/// against the store while recording per-grant success/failure as
+/// substrate step-records. Terminal status is
+/// [`WorkflowStatus::Completed`] iff every grant succeeded;
+/// [`WorkflowStatus::Failed`] if any grant failed. Partial-success
+/// deliberately collapses to Failed — collapsing "5 of 100 grants
+/// failed" to Completed would hide policy violations in the aggregate
+/// view.
+///
+/// S4 scaffold — work happens synchronously inside this handler. A
+/// follow-up slice can spawn a real async worker without changing
+/// the substrate-visible surface (matches the CM §S3 landing shape).
+fn handle_bulk_grant(
+    auth: &CapabilityAuthority,
+    args: &[Value],
+    ctx: &InvocationContext,
+) -> Result<ProcedureResult, ProcedureError> {
+    if args.len() != 1 {
+        return Err(ProcedureError::InvalidArgument(format!(
+            "bulk-grant(grants_json): expected 1 arg, got {}",
+            args.len()
+        )));
+    }
+    let grants_json = match &args[0] {
+        Value::String(s) | Value::Json(s) => s.as_str(),
+        other => {
+            return Err(ProcedureError::InvalidArgument(format!(
+                "bulk-grant: grants must be a JSON string, got {other:?}"
+            )));
+        }
+    };
+    let entries: Vec<serde_json::Value> = serde_json::from_str(grants_json)
+        .map_err(|e| {
+            ProcedureError::InvalidArgument(format!(
+                "bulk-grant: grants_json must be a JSON array: {e}"
+            ))
+        })?;
+
+    // Mint the workflow id + register the Pending record BEFORE
+    // touching the store — a poisoned lock on the workflow state
+    // must not leak partial state into the grants pass.
+    let workflow_uuid = Uuid::now_v7();
+    let start_ns = wall_clock_ns_for_workflow();
+    auth.workflow_state()
+        .insert(crate::workflow_provider::WorkflowRecord {
+            id: workflow_uuid,
+            origin: "wasmos.capabilities.bulk-grant".into(),
+            principal: ctx.principal.clone(),
+            status: wasmos_workflow::WorkflowStatus::Pending,
+            started_at_ns: start_ns,
+            updated_at_ns: start_ns,
+            completed_at_ns: None,
+            steps: vec![wasmos_workflow::StepRecord {
+                seq: 0,
+                timestamp_ns: start_ns,
+                kind: "pending".into(),
+                payload: Some(
+                    serde_json::json!({ "grant_count": entries.len() }).to_string(),
+                ),
+                correlation_id: Some(ctx.correlation_id.clone()),
+            }],
+        });
+
+    let running_ns = wall_clock_ns_for_workflow();
+    auth.workflow_state().transition(
+        workflow_uuid,
+        wasmos_workflow::WorkflowStatus::Running,
+        running_ns,
+        false,
+        wasmos_workflow::StepRecord {
+            seq: 1,
+            timestamp_ns: running_ns,
+            kind: "running".into(),
+            payload: None,
+            correlation_id: Some(ctx.correlation_id.clone()),
+        },
+    );
+
+    // Per-grant loop. Each entry gets a step record; any failure
+    // flips the aggregate outcome to Failed but does not stop the
+    // loop — the ADR's partial-success semantic (all-or-nothing at
+    // the aggregate view; per-grant detail in the step history) is
+    // what this loop implements.
+    let mut all_ok = true;
+    let mut seq: u32 = 2;
+    for (idx, entry) in entries.iter().enumerate() {
+        let step_ns = wall_clock_ns_for_workflow();
+        let (kind, payload) = match apply_single_grant(auth, ctx, entry) {
+            Ok(grant_id) => (
+                "grant-applied".to_string(),
+                serde_json::json!({
+                    "index": idx,
+                    "grant_id": grant_id.to_string(),
+                })
+                .to_string(),
+            ),
+            Err(msg) => {
+                all_ok = false;
+                (
+                    "grant-failed".to_string(),
+                    serde_json::json!({
+                        "index": idx,
+                        "error": msg,
+                    })
+                    .to_string(),
+                )
+            }
+        };
+        auth.workflow_state().append_step(
+            workflow_uuid,
+            step_ns,
+            wasmos_workflow::StepRecord {
+                seq,
+                timestamp_ns: step_ns,
+                kind,
+                payload: Some(payload),
+                correlation_id: Some(ctx.correlation_id.clone()),
+            },
+        );
+        seq = seq.saturating_add(1);
+    }
+
+    // Terminal transition. Aggregate outcome determines the status.
+    let complete_ns = wall_clock_ns_for_workflow();
+    let (terminal_status, terminal_kind) = if all_ok {
+        (wasmos_workflow::WorkflowStatus::Completed, "completed")
+    } else {
+        (wasmos_workflow::WorkflowStatus::Failed, "failed")
+    };
+    auth.workflow_state().transition(
+        workflow_uuid,
+        terminal_status,
+        complete_ns,
+        true,
+        wasmos_workflow::StepRecord {
+            seq,
+            timestamp_ns: complete_ns,
+            kind: terminal_kind.into(),
+            payload: Some(
+                serde_json::json!({ "grant_count": entries.len() }).to_string(),
+            ),
+            correlation_id: Some(ctx.correlation_id.clone()),
+        },
+    );
+
+    Ok(ProcedureResult::WorkflowId(format!(
+        "{}:{workflow_uuid}",
+        crate::workflow_provider::AUTH_WORKFLOW_PREFIX
+    )))
+}
+
+/// Apply one entry from a bulk-grant JSON array. Returns the
+/// resulting `grant_id` on success or a diagnostic message on
+/// failure. Mirrors the core `handle_grant` sequence (parse →
+/// build Grant → put → emit audit) but does not surface
+/// ProcedureError; the bulk-grant loop captures the outcome in the
+/// workflow's step history instead.
+fn apply_single_grant(
+    auth: &CapabilityAuthority,
+    ctx: &InvocationContext,
+    entry: &serde_json::Value,
+) -> Result<Uuid, String> {
+    let obj = entry.as_object().ok_or_else(|| {
+        "bulk-grant entry must be a JSON object".to_string()
+    })?;
+    let principal_str = obj
+        .get("principal")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "bulk-grant entry missing `principal` (string)".to_string())?;
+    let capability_str = obj
+        .get("capability")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "bulk-grant entry missing `capability` (string)".to_string())?;
+    let constraints_value = obj
+        .get("constraints")
+        .ok_or_else(|| "bulk-grant entry missing `constraints`".to_string())?;
+    let ttl_secs = obj
+        .get("ttl_secs")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+
+    let principal = parse_wire_principal(principal_str)
+        .map_err(|e| format!("principal {principal_str:?}: {e}"))?;
+    let capability = wasmos_capability::CapabilityId::new(capability_str)
+        .map_err(|e| format!("capability {capability_str:?}: {e:?}"))?;
+    let constraints = decode_constraints_from_value(constraints_value)
+        .map_err(|e| format!("constraints: {e}"))?;
+
+    let granted_at = auth.clock().now_unix();
+    let expires_at = ttl_secs
+        .map(|s| granted_at.saturating_add(u64::from(s).saturating_mul(1_000_000_000)));
+    let granted_by = ctx_principal(&ctx.principal);
+    let grant = Grant {
+        grant_id: Uuid::now_v7(),
+        principal,
+        capability,
+        constraints,
+        expires_at,
+        granted_by,
+        granted_at,
+        revoked_at: None,
+        provenance: None,
+    };
+    let grant_id = grant.grant_id;
+
+    if let Err(e) = auth.store().put(&grant) {
+        let err_str = format!("{e:?}");
+        auth.audit().record(
+            AuditEvent::new(
+                "wasmos.capabilities.grant.create",
+                "bulk-grant-entry",
+                Outcome::Failure,
+            )
+            .with_subject(display_principal(&grant.granted_by))
+            .with_resource(format!("grant:{}", grant.grant_id))
+            .with_field("principal", display_principal(&grant.principal))
+            .with_field("capability", grant.capability.as_str().to_string())
+            .with_field("error", err_str.clone()),
+        );
+        return Err(err_str);
+    }
+    if let Ok(mut index) = auth.index.lock() {
+        index.insert(grant.clone());
+    }
+    auth.audit().record(
+        AuditEvent::new(
+            "wasmos.capabilities.grant.create",
+            "bulk-grant-entry",
+            Outcome::Success,
+        )
+        .with_subject(display_principal(&grant.granted_by))
+        .with_resource(format!("grant:{}", grant.grant_id))
+        .with_field("principal", display_principal(&grant.principal))
+        .with_field("capability", grant.capability.as_str().to_string()),
+    );
+    Ok(grant_id)
+}
+
+/// Parse a `serde_json::Value` (rather than a raw string) into a
+/// `Vec<Constraint>`. Called by `apply_single_grant` after the outer
+/// bulk-grant JSON has been decoded once. Reuses the same shape
+/// `decode_constraints` supports (JSON array of `{key, value}`
+/// objects); a null or missing constraints field maps to an empty
+/// vector.
+fn decode_constraints_from_value(
+    value: &serde_json::Value,
+) -> Result<Vec<crate::grant::Constraint>, String> {
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let arr = value
+        .as_array()
+        .ok_or_else(|| "constraints must be a JSON array".to_string())?;
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let obj = entry
+            .as_object()
+            .ok_or_else(|| "constraint entry must be a JSON object".to_string())?;
+        let key = obj
+            .get("key")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "constraint missing `key` string".to_string())?;
+        let val = obj
+            .get("value")
+            .ok_or_else(|| "constraint missing `value`".to_string())?;
+        out.push(crate::grant::Constraint::new(key, val.clone()));
+    }
+    Ok(out)
+}
+
+/// Parse a `"kind:id"` wire-form principal string — mirrors
+/// [`decode_principal`]'s inner logic but returns a `String` error
+/// so the bulk-grant loop can capture it in the step-record payload
+/// rather than surfacing it as a `ProcedureError`. Kept as a
+/// standalone helper so a future refactor can hoist both callers
+/// onto a shared parser.
+fn parse_wire_principal(s: &str) -> Result<Principal, String> {
+    let (kind_str, id) = s
+        .split_once(':')
+        .ok_or_else(|| format!("expected 'kind:id', got {s:?}"))?;
+    let kind = parse_kind(kind_str).ok_or_else(|| format!("unknown kind {kind_str:?}"))?;
+    if id.is_empty() {
+        return Err("id must not be empty".into());
+    }
+    Ok(Principal::new(kind, id))
+}
+
+/// Wall-clock nanoseconds since Unix epoch — same helper the CM's
+/// workflow path uses. Pre-1970 collapses to 0; overflow saturates.
+fn wall_clock_ns_for_workflow() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
 }
 
 // ---------------------------------------------------------------------

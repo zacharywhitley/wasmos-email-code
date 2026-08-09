@@ -1519,6 +1519,10 @@ fn build_service_graph(
     // permissive posture. Recovery-mode boot always lands here with
     // `false`; healthy boots follow whichever source
     // `load_enforce_flag` resolved to.
+    // Capture the authority's WorkflowState BEFORE attach_authority
+    // consumes the Arc — ADR-0014 §S4 needs it below to wire the
+    // `auth:` workflow provider onto the substrate.
+    let authority_workflow_state = Arc::clone(authority.workflow_state());
     sql.attach_authority(authority);
 
     // ADR-0010 Slice-C — register the component manager as a
@@ -1593,6 +1597,19 @@ fn build_service_graph(
             ),
         )
         .expect("component-manager workflow provider registers");
+    // ADR-0014 §S4 — authority provider under `auth:` hydrates
+    // from the CapabilityAuthority's in-memory WorkflowState. The
+    // authority's first workflow-class CALL is `bulk-grant`; the
+    // provider surface is prewired so future workflow-class ops
+    // (bulk-revoke, long-running admin migrations) drop in without
+    // touching bootstrap.
+    workflow_substrate
+        .install_workflow(
+            wasmos_capability_authority::AuthorityWorkflowProvider::shared(
+                authority_workflow_state,
+            ),
+        )
+        .expect("authority workflow provider registers");
     sql.register_procedure_provider(
         workflow_substrate.clone() as Arc<dyn ProcedureProvider>,
     );

@@ -115,6 +115,12 @@ pub mod procedures;
 pub mod projections;
 pub mod provider;
 pub mod store;
+pub mod workflow_provider;
+
+pub use workflow_provider::{
+    AuthorityWorkflowProvider, WorkflowRecord as AuthorityWorkflowRecord,
+    WorkflowState as AuthorityWorkflowState, AUTH_WORKFLOW_PREFIX,
+};
 
 use std::sync::Arc;
 use wasmos_sql_types::procedures::ProcedureProvider;

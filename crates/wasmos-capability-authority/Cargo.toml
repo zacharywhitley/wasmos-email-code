@@ -15,6 +15,11 @@ crate-type = ["rlib"]
 # with `wasmos-runtime`, which will later import this crate for boot
 # wiring.
 wasmos-sql-types = { path = "../wasmos-sql-types" }
+# ADR-0014 §S4 — authority exports `WorkflowProvider` under the
+# `auth:` prefix for its first workflow-class CALL (`bulk-grant`).
+# Substrate itself has no wasmos-runtime dep so the arrow stays
+# cycle-free.
+wasmos-workflow = { path = "../wasmos-workflow" }
 # Phase-4 CapabilityId — ADR-0011 §Rationale calls out that the
 # authority reuses this grammar verbatim. Depended on here so the
 # public authority `check(...)` API can accept the same type the

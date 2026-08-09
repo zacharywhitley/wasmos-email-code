@@ -427,6 +427,16 @@ pub struct CapabilityAuthority {
     tenant: String,
     pub(crate) index: Mutex<GrantIndex>,
     pub(crate) definitions: Vec<ProcedureDefinition>,
+    /// ADR-0014 §S4 — in-memory registry of `auth:<uuid>` workflows
+    /// minted by the workflow-class CALLs (today: `bulk-grant`;
+    /// future: whatever workflow-class ops land next). Read side is
+    /// exposed via [`crate::AuthorityWorkflowProvider`], which the
+    /// bootstrap installs on the workflow substrate; write side is
+    /// per-CALL state-machine transitions in [`crate::procedures`].
+    /// `Arc` so the read-side wrapper shares state with the write-
+    /// side procedure handler without needing a locked reference
+    /// through the authority.
+    pub(crate) workflow_state: Arc<crate::workflow_provider::WorkflowState>,
 }
 
 impl std::fmt::Debug for CapabilityAuthority {
@@ -561,7 +571,21 @@ impl CapabilityAuthority {
             tenant: String::new(),
             index: Mutex::new(index),
             definitions,
+            workflow_state: Arc::new(
+                crate::workflow_provider::WorkflowState::new(),
+            ),
         })
+    }
+
+    /// Handle to the in-memory workflow registry
+    /// [`crate::procedures`]'s workflow-class CALL handlers write
+    /// into. Bootstrap uses this to build a
+    /// [`crate::AuthorityWorkflowProvider`] sharing the same
+    /// `Arc<WorkflowState>` so the substrate's read surface + the
+    /// procedure surface's write side observe the same map.
+    #[must_use]
+    pub fn workflow_state(&self) -> &Arc<crate::workflow_provider::WorkflowState> {
+        &self.workflow_state
     }
 
     /// Wire an aggregate denial counter + the runtime-owned tenant
@@ -1362,6 +1386,36 @@ pub(crate) fn build_definitions() -> Vec<ProcedureDefinition> {
             required_capability: CAP_ADMIN.into(),
             execution_class: ExecutionClass::Atomic,
         },
+        // ADR-0014 §S4 — bulk-grant(grants_json). Workflow-class
+        // (returns `auth:{uuid}` immediately, work happens against
+        // the substrate's per-grant step history). The authority's
+        // first workflow-class CALL. Same admin cap as single-grant
+        // — bulk-grant is a batching optimisation, not a distinct
+        // authorization surface.
+        //
+        // Input: JSON array of grant records, each with the same
+        // shape as `grant`'s parameter tuple:
+        //   [{"principal":"...", "capability":"...",
+        //     "constraints":"...", "ttl_secs": 3600}]
+        //
+        // Return: workflow-id string (`auth:<uuidv7>`). Callers poll
+        // via `wasmos.workflow.status(id)` for aggregate outcome
+        // and `wasmos.workflow.describe(id)` for per-grant success
+        // / failure detail.
+        ProcedureDefinition {
+            schema_name: SCHEMA.into(),
+            procedure_name: "bulk-grant".into(),
+            parameters: vec![ParameterDefinition {
+                parameter_name: "grants".into(),
+                parameter_type: "policy-json".into(),
+                required: true,
+            }],
+            returns: Some(ReturnShape {
+                shape_kind: "workflow-id".into(),
+            }),
+            required_capability: CAP_ADMIN.into(),
+            execution_class: ExecutionClass::Workflow,
+        },
     ]
 }
 
@@ -1487,8 +1541,9 @@ mod tests {
     fn open_with_empty_policy_bootstraps_clean() {
         let auth = open_empty();
         assert_eq!(auth.grant_count(), 0);
-        // S1 shipped 4 procedures; S8 adds `sweep-expired`.
-        assert_eq!(auth.definitions.len(), 5);
+        // S1 shipped 4 procedures; S8 added `sweep-expired`;
+        // ADR-0014 §S4 added `bulk-grant`.
+        assert_eq!(auth.definitions.len(), 6);
     }
 
     #[test]

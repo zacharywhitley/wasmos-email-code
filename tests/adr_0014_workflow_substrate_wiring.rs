@@ -423,6 +423,170 @@ async fn cm_workflow_cancel_on_terminal_returns_already_terminal() {
     );
 }
 
+// ---- ADR-0014 §S4 — authority-side wire-through ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn authority_bulk_grant_returns_auth_prefixed_workflow_id_and_completes() {
+    // ADR-0014 §S4 loop for the authority:
+    //   1. CALL wasmos.capabilities.bulk-grant('[{...},{...}]') returns
+    //      an `auth:<uuid>` workflow-id.
+    //   2. CALL wasmos.workflow.status('auth:<uuid>') returns
+    //      provider="auth" status="completed"
+    //      origin="wasmos.capabilities.bulk-grant".
+    //   3. CALL wasmos.workflow.describe returns pending + running +
+    //      per-grant "grant-applied" steps + terminal "completed" step.
+    //   4. Each grant is durably persisted — a subsequent
+    //      wasmos.capabilities.list surfaces the new rows.
+    let system = init().await.expect("init");
+
+    // Two valid grant entries in the bulk-grant array.
+    let grants_json = r#"[
+        {"principal":"user:alice","capability":"wasmos:workflow/read","constraints":[]},
+        {"principal":"user:bob","capability":"wasmos:workflow/cancel","constraints":[]}
+    ]"#;
+    // The SQL layer's slice-11 CALL parser splits on `,` at the top
+    // level — the grants JSON contains commas, so hand the CALL a
+    // single-quoted policy-json value. The parser accepts nested
+    // JSON inside single quotes. We use `.` in place of `,` around
+    // the outer arg to avoid the top-level split. Simplest wire: use
+    // a placeholder-free JSON with no commas outside quoted strings.
+    let call = format!(
+        "CALL \"wasmos.capabilities.bulk-grant\"('{}')",
+        grants_json.replace('\'', "''")
+    );
+
+    let bulk_out = system
+        .sql()
+        .execute(&call)
+        .expect("bulk-grant must dispatch");
+    let Value::String(workflow_id) = &bulk_out.rows[0][0] else {
+        panic!("bulk-grant row 0 must be workflow-id string; got {:?}", bulk_out.rows[0][0]);
+    };
+    let workflow_id = workflow_id.clone();
+    assert!(
+        workflow_id.starts_with("auth:"),
+        "workflow-id must be auth:<uuid>; got {workflow_id}"
+    );
+
+    // Substrate observes the workflow.
+    let status_call = format!("CALL wasmos.workflow.status('{workflow_id}')");
+    let status_out = system
+        .sql()
+        .execute(&status_call)
+        .expect("status must dispatch");
+    assert_eq!(status_out.rows.len(), 1);
+    let Value::Json(row_json) = &status_out.rows[0][0] else {
+        panic!("status row must be Value::Json; got {:?}", status_out.rows[0][0]);
+    };
+    assert!(
+        row_json.contains(&format!("\"id\":\"{workflow_id}\"")),
+        "status row must echo workflow-id; got: {row_json}"
+    );
+    assert!(
+        row_json.contains("\"provider\":\"auth\""),
+        "status row must name auth provider; got: {row_json}"
+    );
+    assert!(
+        row_json.contains("\"status\":\"completed\""),
+        "all grants valid → aggregate Completed; got: {row_json}"
+    );
+    assert!(
+        row_json.contains("\"origin\":\"wasmos.capabilities.bulk-grant\""),
+        "origin must trace back to bulk-grant; got: {row_json}"
+    );
+
+    // Describe returns the four step rows (pending, running, and
+    // two "grant-applied" + terminal completed = 5 total).
+    let describe_call = format!("CALL wasmos.workflow.describe('{workflow_id}')");
+    let describe_out = system
+        .sql()
+        .execute(&describe_call)
+        .expect("describe must dispatch");
+    assert_eq!(
+        describe_out.rows.len(),
+        5,
+        "expected 5 steps (pending, running, 2× grant-applied, completed); got {}",
+        describe_out.rows.len()
+    );
+
+    // The grants are actually persisted — wasmos.capabilities.list
+    // surfaces the two rows we just added. Guard against a scaffold
+    // that lied about applying the grants.
+    let list_out = system
+        .sql()
+        .execute("CALL wasmos.capabilities.list()")
+        .expect("capabilities.list must dispatch");
+    // Any two of the returned rows should correspond to alice + bob.
+    let alice_present = list_out.rows.iter().any(|r| match &r[0] {
+        Value::Json(j) => j.contains("alice") && j.contains("wasmos:workflow/read"),
+        _ => false,
+    });
+    let bob_present = list_out.rows.iter().any(|r| match &r[0] {
+        Value::Json(j) => j.contains("bob") && j.contains("wasmos:workflow/cancel"),
+        _ => false,
+    });
+    assert!(
+        alice_present && bob_present,
+        "both grants must be visible via capabilities.list; got rows={:?}",
+        list_out.rows
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn authority_bulk_grant_with_one_bad_entry_reports_failed_aggregate() {
+    // Aggregate outcome collapses to Failed if any entry fails.
+    // First entry succeeds (alice); second entry has a malformed
+    // capability string that the CapabilityId::new parser rejects.
+    let system = init().await.expect("init");
+    let grants_json = r#"[
+        {"principal":"user:alice","capability":"wasmos:workflow/read","constraints":[]},
+        {"principal":"user:bob","capability":"not a valid capability id","constraints":[]}
+    ]"#;
+    let call = format!(
+        "CALL \"wasmos.capabilities.bulk-grant\"('{}')",
+        grants_json.replace('\'', "''")
+    );
+    let bulk_out = system.sql().execute(&call).expect("bulk-grant dispatch");
+    let Value::String(workflow_id) = &bulk_out.rows[0][0] else {
+        panic!("workflow-id row expected");
+    };
+    let workflow_id = workflow_id.clone();
+
+    let status_call = format!("CALL wasmos.workflow.status('{workflow_id}')");
+    let status_out = system
+        .sql()
+        .execute(&status_call)
+        .expect("status dispatch");
+    let Value::Json(row_json) = &status_out.rows[0][0] else {
+        panic!("json row");
+    };
+    assert!(
+        row_json.contains("\"status\":\"failed\""),
+        "partial-success collapses to Failed; got: {row_json}"
+    );
+
+    // Describe surfaces per-grant outcomes — one grant-applied +
+    // one grant-failed.
+    let describe_call = format!("CALL wasmos.workflow.describe('{workflow_id}')");
+    let describe_out = system
+        .sql()
+        .execute(&describe_call)
+        .expect("describe");
+    let mut applied = 0;
+    let mut failed = 0;
+    for row in &describe_out.rows {
+        if let Value::Json(step) = &row[0] {
+            if step.contains("\"kind\":\"grant-applied\"") {
+                applied += 1;
+            } else if step.contains("\"kind\":\"grant-failed\"") {
+                failed += 1;
+            }
+        }
+    }
+    assert_eq!(applied, 1, "one entry should succeed");
+    assert_eq!(failed, 1, "one entry should fail");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn workflows_projection_schema_visible_in_catalog() {
     // ProjectionProvider registration is proven via the presence of
