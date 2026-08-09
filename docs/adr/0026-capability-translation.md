@@ -446,13 +446,37 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
     has-grant: func(name: string) -> bool;
   }
   ```
-- **F.6d (deferred, cross-repo)** — WasmCm-lane parity for F.6c.
-  Runtime-guest's host-callback dispatch chain needs per-instance
-  context so a call to `grants-introspect.list-grants()` from
-  inside a runtime-guest-hosted component routes back to the
-  correct `instance_grants` entry stored by F.6a. Host has the
-  data (F.6a landed the storage); the missing piece is the
-  dispatch wiring. Design not yet started.
+- **F.6d (landed, cross-repo — host-side readback)** —
+  runtime-guest export `wasmcm_read_grants_v1(instance_handle,
+  out_len_ptr, out_err_ptr) -> ptr` emits the per-instance grants
+  table F.6a stored, using the same v1 frame layout the input
+  side consumes. Host-side wrapper
+  `RuntimeGuest::read_grants(handle) -> Vec<(String, Vec<u8>)>`
+  decodes the frame + reports stale/malformed handles as
+  `HOST_ERR_INVALID_HANDLE`. Enables host-side verification of the
+  F.6a wire round-trip + lets an outer runtime mirror the
+  runtime-guest view into its own InstanceRecord grants list
+  without re-deriving from the caller's original `caps` list.
+  Bit-exact round-trip verified via the
+  `f6d_host_side_reads_back_grants_stored_at_instantiate` fixture
+  test.
+- **F.6e (deferred, cross-repo — workload-visible surface)** —
+  the workload-facing piece of the original F.6d idea: a
+  `grants-introspect`-style WIT interface visible from inside a
+  WasmCm-lane sandbox so a workload calls `list-grants()` /
+  `has-grant()` and reads the same data F.6d exposes to the host.
+  Two viable paths:
+  1. Bake a `wasmcm:host/grants-introspect@0.1.0` (or equivalent)
+     as a built-in interface in the wasm-cm runtime-guest,
+     implemented in wasm code reading `RuntimeState::instance_grants`
+     via the ambient "currently-executing instance" context.
+  2. Wire a per-instance host-provider via the existing
+     `instantiate_with_imports_v2` callback dispatch chain — blocked
+     on non-scalar return support in the runtime's canon-lower
+     synthesis (see the runtime-guest's
+     `wasmcm_instantiate_with_imports_v2` docstring §Remaining gaps).
+  Deferred until either the dispatch surface unblocks path 2 or a
+  workload emerges that justifies the built-in path.
 
 Slice F.1 + F.2 are wasm-cm-only and can land in one commit each.
 F.3 through F.4c are wasmos-runtime and depend on F.2 being present in

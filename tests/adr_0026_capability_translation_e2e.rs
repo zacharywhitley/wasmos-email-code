@@ -539,6 +539,70 @@ async fn instantiate_with_ungranted_cap_is_denied_by_router() {
     );
 }
 
+/// F.6d — after a WasmCm-lane Permit instantiate, the runtime-guest
+/// stores the resolved grants on its per-instance `instance_grants`
+/// vec (F.6a). The host-side `RuntimeGuest::read_grants(handle)`
+/// call reads them back through the F.6d
+/// `wasmcm_read_grants_v1` export, decoding the same v1 frame the
+/// input side used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires wasmcm_runtime_guest.wasm; run via `cargo test --test adr_0026_capability_translation_e2e -- --ignored`"]
+async fn f6d_host_side_reads_back_grants_stored_at_instantiate() {
+    let runtime_guest_bytes = load_runtime_guest_bytes()
+        .expect("wasmcm_runtime_guest.wasm — build it in wasm-cm first");
+    let runtime_guest =
+        wasmcm_cm_host::component_runtime::RuntimeGuest::new(&runtime_guest_bytes)
+            .expect("construct RuntimeGuest from bytes");
+
+    // Instantiate directly through the runtime-guest so we get the
+    // raw instance handle to hand to read_grants — bypasses the CM
+    // registry which owns its own handle namespace.
+    let bytes = tiny_component_bytes();
+    let comp_handle = runtime_guest
+        .parse_component(&bytes)
+        .expect("parse_component");
+
+    // Build a grants frame matching what the F.4b + F.6a path would
+    // send: two grants with distinct name/body pairs. Uses the
+    // wasm-cm codec verbatim so the round-trip is bit-exact.
+    let translated = vec![
+        wasmcm_cm_host::TranslatedCap {
+            resolved_name: "wasmos:host/timers/now".into(),
+            frame_bytes: b"body-A".to_vec(),
+        },
+        wasmcm_cm_host::TranslatedCap {
+            resolved_name: "wasmos:host/kv/get".into(),
+            frame_bytes: b"".to_vec(),
+        },
+    ];
+    let grants_frame = wasmcm_cm_host::encode_translated_caps_frame(&translated);
+
+    let inst_handle = runtime_guest
+        .instantiate_component_with_grants(comp_handle, &grants_frame)
+        .expect("F.6a instantiate must succeed");
+
+    // Read back via F.6d.
+    let readback = runtime_guest
+        .read_grants(inst_handle)
+        .expect("F.6d readback must succeed");
+    assert_eq!(readback.len(), 2);
+    assert_eq!(readback[0].0, "wasmos:host/timers/now");
+    assert_eq!(readback[0].1, b"body-A".to_vec());
+    assert_eq!(readback[1].0, "wasmos:host/kv/get");
+    assert!(readback[1].1.is_empty());
+
+    // Sanity: reading grants for a stale handle errors with the
+    // documented "handle out of range" diagnostic.
+    let err = runtime_guest
+        .read_grants(9999)
+        .expect_err("stale handle must error");
+    let msg = format!("{err:?}");
+    assert!(
+        msg.contains("out of range") || msg.contains("without a grants frame"),
+        "diagnostic must name the missing-handle condition; got: {msg}"
+    );
+}
+
 /// Granted cap: authority carries a matching grant for the invoking
 /// principal, router returns `Permit`, WasmCm arm builds the imports
 /// frame + calls `RuntimeGuest::instantiate_component_with_imports`,
