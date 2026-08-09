@@ -309,6 +309,7 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
         compiled: &Component,
         source_envelope: &str,
         builder: &dyn CmLinkerBuilder<HostState>,
+        _caps: &[wasmos_component_manager::RequestedCap],
     ) -> Result<InstantiateResult<HostState>, cm_loader::LoaderError> {
         match lane {
             LaneHint::Native | LaneHint::Unresolved => {
@@ -430,7 +431,7 @@ mod tests {
         let dispatcher = RuntimeLaneDispatcher::new();
         let builder = RuntimeLinkerBuilder::new();
         let result = dispatcher
-            .instantiate(LaneHint::Native, &e, &compiled, "", &builder)
+            .instantiate(LaneHint::Native, &e, &compiled, "", &builder, &[])
             .expect("native arm must succeed on import-free fixture");
         // Live pair — store + instance both present. Drop closes cleanly.
         let _ = result;
@@ -449,7 +450,7 @@ mod tests {
         let dispatcher = RuntimeLaneDispatcher::new();
         let builder = RuntimeLinkerBuilder::new();
         let _ = dispatcher
-            .instantiate(LaneHint::Unresolved, &e, &compiled, "", &builder)
+            .instantiate(LaneHint::Unresolved, &e, &compiled, "", &builder, &[])
             .expect("unresolved arm delegates to native");
     }
 
@@ -468,7 +469,7 @@ mod tests {
         let dispatcher = RuntimeLaneDispatcher::new();
         let builder = RuntimeLinkerBuilder::new();
         let err = dispatcher
-            .instantiate(LaneHint::WasmCm, &e, &compiled, "", &builder)
+            .instantiate(LaneHint::WasmCm, &e, &compiled, "", &builder, &[])
             .expect_err("wasm-cm arm must error when RuntimeGuest is not attached");
         let msg = format!("{err}");
         assert!(
@@ -509,7 +510,7 @@ mod tests {
             .expect("component compiles");
         let builder = RuntimeLinkerBuilder::new();
         let _ = b
-            .instantiate(LaneHint::Native, &e, &compiled, "", &builder)
+            .instantiate(LaneHint::Native, &e, &compiled, "", &builder, &[])
             .expect("dyn dispatch on native arm");
     }
 }

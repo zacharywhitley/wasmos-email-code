@@ -458,12 +458,25 @@ fn handle_instantiate<S: Send + 'static>(
     // populated via `cm.linker_builder.add_to_linker()`. The scaffold
     // test `wasm_cm_lane_tag_still_routes_through_linker_builder`
     // locks the invariant across dispatcher implementations.
+    // ADR-0026 §Rollout F.4 — parse the `caps` field out of the
+    // policy-json config. Absent + malformed both fall back to an
+    // empty vec (behaviour parity with pre-F.4); an explicit
+    // ill-shaped `caps` array is an InvalidArgument so operator
+    // mistakes surface before the dispatcher is called.
+    let caps = match parse_requested_caps(&config) {
+        Ok(v) => v,
+        Err(e) => {
+            emit_instantiate_failure(cm, ctx, component_id, &e);
+            return Err(e);
+        }
+    };
     let live = match cm.lane_dispatcher.instantiate(
         record_lane,
         cm.engine(),
         compiled.as_ref(),
         &source_envelope,
         cm.linker_builder.as_ref(),
+        &caps,
     ) {
         Ok(l) => l,
         Err(e) => {
@@ -855,6 +868,10 @@ fn handle_start<S: Send + 'static>(
         compiled_arc.as_ref(),
         &source_envelope,
         cm.linker_builder.as_ref(),
+        // start() does not surface a caps field today; empty vec
+        // preserves pre-F.4 behaviour on the start path. ADR-0026
+        // §Rollout F.4 addresses only handle_instantiate.
+        &[],
     ) {
         Ok(l) => l,
         Err(e) => {
@@ -1018,6 +1035,87 @@ fn decode_load_args(
     let source = string_arg(&args[1], "source")?;
     let third = string_arg(&args[2], "provenance/config")?;
     Ok((name, source, third))
+}
+
+/// ADR-0026 §Rollout F.4 — parse the caller-supplied cap list out
+/// of the policy-json config that comes with the
+/// `wasmos.components.instantiate` args.
+///
+/// Accepts:
+/// - empty string / whitespace-only → `Vec::new()` (backward-compat
+///   with pre-F.4 callers that pass `""` or `"{}"`)
+/// - `"{}"` or a JSON object without a `caps` field → `Vec::new()`
+/// - `{"caps": [{"name": "...", "scope": "..."}, ...]}` → parsed
+///   vec; `scope` is optional; unknown sibling fields are ignored
+///
+/// Errors:
+/// - config is non-JSON or the `caps` field is not an array
+/// - an entry lacks a `name` field or has a non-string `name`
+/// - an entry's `scope` is present but not a string
+///
+/// All errors surface as [`ProcedureError::InvalidArgument`] so
+/// operator mistakes fail the CALL before the dispatcher runs.
+fn parse_requested_caps(config: &str) -> Result<Vec<crate::RequestedCap>, ProcedureError> {
+    let trimmed = config.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parsed: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| {
+        ProcedureError::InvalidArgument(format!(
+            "instantiate config: not valid JSON: {e}"
+        ))
+    })?;
+    let obj = match parsed {
+        serde_json::Value::Object(m) => m,
+        _ => {
+            return Err(ProcedureError::InvalidArgument(
+                "instantiate config: expected a JSON object".into(),
+            ));
+        }
+    };
+    let Some(caps_val) = obj.get("caps") else {
+        return Ok(Vec::new());
+    };
+    let arr = match caps_val {
+        serde_json::Value::Array(a) => a,
+        _ => {
+            return Err(ProcedureError::InvalidArgument(
+                "instantiate config.caps: expected an array".into(),
+            ));
+        }
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for (i, entry) in arr.iter().enumerate() {
+        let e = match entry {
+            serde_json::Value::Object(m) => m,
+            _ => {
+                return Err(ProcedureError::InvalidArgument(format!(
+                    "instantiate config.caps[{i}]: expected an object with \
+                     name+optional scope"
+                )));
+            }
+        };
+        let name = match e.get("name") {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            _ => {
+                return Err(ProcedureError::InvalidArgument(format!(
+                    "instantiate config.caps[{i}]: missing string field 'name'"
+                )));
+            }
+        };
+        let scope = match e.get("scope") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) => Some(s.clone()),
+            _ => {
+                return Err(ProcedureError::InvalidArgument(format!(
+                    "instantiate config.caps[{i}]: 'scope' must be a string \
+                     or null if present"
+                )));
+            }
+        };
+        out.push(crate::RequestedCap::new(name, scope));
+    }
+    Ok(out)
 }
 
 fn decode_instantiate_args(
@@ -1261,6 +1359,61 @@ mod tests {
     use super::*;
     use base64::Engine as _;
     use wasmos_sql_types::procedures::ProcedureProvider;
+
+    #[test]
+    fn parse_requested_caps_empty_and_absent_are_empty_vec() {
+        assert!(parse_requested_caps("").unwrap().is_empty());
+        assert!(parse_requested_caps("   ").unwrap().is_empty());
+        assert!(parse_requested_caps("{}").unwrap().is_empty());
+        assert!(parse_requested_caps(r#"{"other":"field"}"#).unwrap().is_empty());
+    }
+
+    #[test]
+    fn parse_requested_caps_reads_name_only_and_with_scope() {
+        let caps = parse_requested_caps(
+            r#"{"caps":[
+                {"name":"wasmos:host/timers/now"},
+                {"name":"wasmos:host/network/send","scope":"target=example.com"}
+            ]}"#,
+        )
+        .expect("valid caps parse");
+        assert_eq!(caps.len(), 2);
+        assert_eq!(caps[0].name, "wasmos:host/timers/now");
+        assert_eq!(caps[0].scope, None);
+        assert_eq!(caps[1].name, "wasmos:host/network/send");
+        assert_eq!(caps[1].scope.as_deref(), Some("target=example.com"));
+    }
+
+    #[test]
+    fn parse_requested_caps_rejects_ill_shaped_inputs() {
+        // Not JSON.
+        assert!(parse_requested_caps("not json").is_err());
+        // Not an object.
+        assert!(parse_requested_caps("[1,2,3]").is_err());
+        // caps is not an array.
+        assert!(parse_requested_caps(r#"{"caps":"nope"}"#).is_err());
+        // Entry is not an object.
+        assert!(parse_requested_caps(r#"{"caps":["nope"]}"#).is_err());
+        // Missing name.
+        assert!(parse_requested_caps(r#"{"caps":[{}]}"#).is_err());
+        // Non-string name.
+        assert!(parse_requested_caps(r#"{"caps":[{"name":42}]}"#).is_err());
+        // Non-string / non-null scope.
+        assert!(parse_requested_caps(
+            r#"{"caps":[{"name":"x","scope":42}]}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn parse_requested_caps_null_scope_is_none() {
+        let caps = parse_requested_caps(
+            r#"{"caps":[{"name":"wasmos:host/timers/now","scope":null}]}"#,
+        )
+        .unwrap();
+        assert_eq!(caps.len(), 1);
+        assert_eq!(caps[0].scope, None);
+    }
 
     /// Minimum viable component bytes for tests exercising the
     /// Slice-B compile path. `wat::parse_str("(component)")` is
@@ -1761,6 +1914,7 @@ mod tests {
                 compiled: &Component,
                 _source_envelope: &str,
                 builder: &dyn crate::LinkerBuilder<()>,
+                _caps: &[crate::RequestedCap],
             ) -> Result<crate::InstantiateResult<()>, crate::loader::LoaderError> {
                 crate::instantiate_component(engine, compiled, builder)
             }

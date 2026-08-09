@@ -197,6 +197,18 @@ pub trait LaneDispatcher<S: Send + 'static>: Send + Sync + 'static {
     /// to cache the resolution — production dispatchers can add
     /// their own memoisation.
     ///
+    /// `caps` is the ADR-0026 §Rollout F.4 caller-supplied cap
+    /// list — parsed from the policy-json `caps` field on the
+    /// `wasmos.components.instantiate` args. Empty vec preserves
+    /// pre-F.4 behaviour (no cap gating; every wired import
+    /// remains reachable). Non-empty lists are consulted per-lane:
+    /// WasmCm dispatchers hand them to the
+    /// `wasmcm_cm_host::CapabilityRouter` and pass the resulting
+    /// imports_frame to `RuntimeGuest::instantiate_component_with_imports`;
+    /// native-lane dispatchers currently ignore the list (Cap-per-
+    /// import LinkerBuilder gating is deferred per the ADR-0026
+    /// §Consequences).
+    ///
     /// # Errors
     ///
     /// - [`LoaderError::Instantiate`] wrapping the underlying
@@ -208,7 +220,48 @@ pub trait LaneDispatcher<S: Send + 'static>: Send + Sync + 'static {
         compiled: &Component,
         source_envelope: &str,
         builder: &dyn LinkerBuilder<S>,
+        caps: &[RequestedCap],
     ) -> Result<InstantiateResult<S>, LoaderError>;
+}
+
+/// ADR-0026 §Rollout F.4 — one requested capability the caller
+/// passed to `wasmos.components.instantiate` via the policy-json
+/// `caps` field. Mirrors the WIT `capability { name, scope }`
+/// record from `component-runtime.wit` so the WasmCM-lane
+/// dispatcher can hand this straight to the router without a
+/// second name/shape.
+///
+/// `name` is an ADR-0012 cap-string verbatim. `scope` is the
+/// ADR-0011 `key=value` narrow-scope wire form (see
+/// [`crate::WasmosCapabilityRouter`] in wasmos-runtime for the
+/// split semantics) — `None` when the caller asks for the
+/// unconstrained variant.
+///
+/// F.4a scaffold: every existing `LaneDispatcher` impl accepts the
+/// list but ignores non-empty values; F.4b lands the actual
+/// router-consulting wiring on `RuntimeLaneDispatcher`'s WasmCm
+/// arm. Native-lane cap-per-import gating (LinkerBuilder scope
+/// awareness) is deferred to a follow-up per the ADR §Consequences.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestedCap {
+    /// ADR-0012 cap-string, e.g. `"wasmos:host/timers/now"`.
+    pub name: String,
+    /// ADR-0011 narrow scope in `key=value` wire form, or `None`
+    /// for the unconstrained variant. Router splits on the FIRST
+    /// `=` per ADR-0011's opaque-value stance.
+    pub scope: Option<String>,
+}
+
+impl RequestedCap {
+    /// Construct a requested cap. Convenience for tests + policy
+    /// parsers.
+    #[must_use]
+    pub fn new(name: impl Into<String>, scope: Option<String>) -> Self {
+        Self {
+            name: name.into(),
+            scope,
+        }
+    }
 }
 
 /// Default [`LaneDispatcher`]: native + unresolved lanes go through
@@ -254,6 +307,7 @@ impl<S: Send + 'static> LaneDispatcher<S> for NullLaneDispatcher<S> {
         compiled: &Component,
         _source_envelope: &str,
         builder: &dyn LinkerBuilder<S>,
+        _caps: &[RequestedCap],
     ) -> Result<InstantiateResult<S>, LoaderError> {
         match lane {
             crate::registry::LaneHint::Native | crate::registry::LaneHint::Unresolved => {
