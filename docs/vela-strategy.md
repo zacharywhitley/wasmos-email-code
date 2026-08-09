@@ -172,6 +172,58 @@ Because Vela can expose WasmOS itself.
 
 ---
 
+### Notifications
+
+**Shipped 2026-08-09 — see [`packages/notifications/`](../packages/notifications/).**
+
+Every recent Vela demo spun a bespoke "toast" or "activity feed" surface: the dashboard emits panel-error alerts through ad-hoc DOM writes; the CMS publish workflow fires a one-off alert; the chat rewrite fans mention notifications through a hard-coded BroadcastChannel; the kanban board would benefit from a "card-moved-into-review" ping the reviewer sees at any tab. The notifications component collapses those bespoke surfaces into one shared six-verb ABI:
+
+```
+<Toaster principal="alice"/>
+```
+
+capability:
+
+```
+notifications:
+    post(request)
+    subscribe(principal)
+    listNotifications(principal, options)
+    markRead(id) / markAllRead(principal)
+    deleteNotification(id)
+```
+
+The toaster component owns rendering + subscription lifecycle; every producer (a dashboard panel emitting an alert, a CMS publish workflow, a chat mention, a kanban card-moved handler) calls `notifications.post(...)` against the same store — directed at a principal or broadcast to every subscriber (`targetPrincipal: undefined`). One JS package (`@wasmos/notifications`) + one Rust reference crate (`wasmos-notifications`) + one WIT interface (`wasmos:notifications@0.1.0/notifications`) satisfy every Phase-3 demo's toast surface.
+
+Small worked example:
+
+```js
+import { createInMemoryNotifications } from "@wasmos/notifications";
+
+const store = createInMemoryNotifications({ enableCrossTab: true });
+
+// Component A — post from a workflow.
+await store.post({
+    severity: "success",
+    title: "Deploy shipped",
+    body: "vela-notifications is live on production.",
+    source: "ci",
+    targetPrincipal: "alice",
+    actionUrl: "/deploys/latest",
+});
+
+// Component B — subscribe from a toast surface.
+const sub = store.subscribe("alice");
+while (true) {
+    const n = await sub.next();
+    toast.show(n);   // n.severity + n.title + n.body + n.actionUrl
+}
+```
+
+Cross-tab fan via BroadcastChannel is opt-in (`enableCrossTab: true`); an optional `@vela/reactive` adapter (`@wasmos/notifications/reactive-adapter`) shares one underlying subscribe across N ref-counted cells so a toast surface + an inbox pane + a badge count pay for one subscribe. See [`docs/vela-strategy.md §5` "Impossible Today"](#5-build-impossible-today-examples) for the future push-transport story.
+
+---
+
 ## 3. Rewrite Famous Web Applications
 
 This is where you prove the point.
@@ -580,7 +632,7 @@ The same Vela app can move.
 * filesystem
 * charts
 * terminal
-* notifications
+* **notifications** — shipped 2026-08-09 as [`@wasmos/notifications`](../packages/notifications/) + [`crates/wasmos-notifications/`](../crates/wasmos-notifications/) + [`wit/deps/wasmos-notifications/notifications.wit`](../wit/deps/wasmos-notifications/notifications.wit). Six verbs (`post` / `markRead` / `markAllRead` / `listNotifications` / `deleteNotification` / `subscribe`), in-memory reference + cross-tab BroadcastChannel fan + optional `@vela/reactive` adapter. See §2 "Notifications" above for the worked example and [`PLAN.md §14.17`](../PLAN.md) for the full landing writeup.
 
 ### Phase 3 — "Rewrite the Web"
 

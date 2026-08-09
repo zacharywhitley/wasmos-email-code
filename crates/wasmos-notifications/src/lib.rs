@@ -249,7 +249,10 @@ impl SubscriberRegistry {
     /// so a principal with N subscribers has ONE sender and N
     /// receivers.
     fn sender_for(&self, principal: &str) -> broadcast::Sender<Notification> {
-        let mut inner = self.inner.lock().expect("subscriber registry mutex poisoned");
+        let mut inner = self
+            .inner
+            .lock()
+            .expect("subscriber registry mutex poisoned");
         inner
             .entry(principal.to_string())
             .or_insert_with(|| broadcast::channel(BROADCAST_CAPACITY).0)
@@ -262,7 +265,10 @@ impl SubscriberRegistry {
     /// `SendError` which we intentionally drop (dropping the message
     /// is the correct behavior when nobody is listening).
     fn fan(&self, notification: &Notification) {
-        let inner = self.inner.lock().expect("subscriber registry mutex poisoned");
+        let inner = self
+            .inner
+            .lock()
+            .expect("subscriber registry mutex poisoned");
         // Broadcasts fan to (a) the broadcast slot AND (b) every
         // per-principal slot — every subscriber for a specific
         // principal should also see broadcasts. Directed posts fan

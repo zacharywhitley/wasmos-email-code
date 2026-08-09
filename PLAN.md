@@ -4513,3 +4513,202 @@ visual inspector plugging into the same dep-graph source. npm
 publish story once the packages are ready to leave the
 workspace.
 
+### 14.18 wasmos:notifications WIT + in-memory reference + JS package + worked example — ✅ Shipped 2026-08-09
+
+The last Standard Library component from [`docs/vela-strategy.md §2`](./docs/vela-strategy.md).
+Every recent Vela demo has spun a bespoke "toast" or "activity
+feed" surface: the dashboard emits panel-error alerts through
+ad-hoc DOM writes; the CMS publish workflow fires a one-off
+alert; the chat rewrite fans mention notifications through a
+hard-coded BroadcastChannel; the kanban board would benefit from
+a "card-moved-into-review" ping the reviewer sees at any tab.
+This landing collapses those bespoke surfaces into one shared
+six-verb ABI — every producer (dashboard, CMS, chat, kanban)
+consumes the same `wasmos:notifications/notifications` interface
+against the same store. Not itself a Phase-3 rewrite — Standard
+Library infrastructure that unblocks the toast / activity-feed
+shape every rewrite needs.
+
+**Shape.** One WIT interface, six verbs (async in JS + Rust,
+synchronous at the WIT wire), plus a `subscription` resource for
+pull-based delivery:
+
+- `post` — accept a `post-request` (severity + title + optional
+  body + source + optional target-principal + optional
+  action-url); return the assigned `notification` (with
+  provider-minted id + created-at-ms + read=false). Fans through
+  every open subscription whose principal matches, OR every
+  subscription when target-principal is `none` (broadcast).
+- `mark-read` — mark a specific id read; idempotent on
+  already-read; `not-found(id)` on missing.
+- `mark-all-read` — mark every unread targeting a principal (or
+  broadcast) as read; return the count.
+- `list-notifications` (surfaced as `listNotifications` /
+  `list_notifications` in JS + Rust; the WIT name sidesteps the
+  `list` keyword) — enumerate notifications for a principal
+  (directed + broadcasts) subject to `list-options` (only-unread
+  + limit + since-ms). Sorted by `created-at-ms` ascending.
+- `delete-notification` — idempotent removal (deleting a missing
+  id is a success no-op; diverges from `blob-store`'s `delete`
+  on purpose — matches `dataset.apply(delete WHERE)` semantics).
+- `subscribe` — return a `subscription` handle whose `next`
+  yields each accepted notification.
+
+**Landing.**
+
+- `wit/deps/wasmos-notifications/notifications.wit` — new
+  `wasmos:notifications@0.1.0` package with the six-verb
+  `notifications` interface + companion `notifications-consumer`
+  + `notifications-implementer` worlds. Records: `notification`
+  (id + severity + title + optional body + source + optional
+  target-principal + optional action-url + created-at-ms + read),
+  `post-request` (mirror without provider-minted fields),
+  `list-options` (only-unread + optional limit + optional since-ms).
+  Error variant: `not-found`, `permission-denied` (for wrapping
+  providers integrated with D-016 / D-017 policy — reference impl
+  does NOT itself emit), `invalid-post`, `internal`. Severity is
+  a closed enum (`info` / `success` / `warning` / `%error` —
+  `error` is a WIT reserved keyword).
+- `wit/notifications.wit` — top-level consumer world in
+  `elena-wasm:worlds@0.1.0` (sibling of `browser-ui`, `auth`,
+  `viz`, `dataset`, `log`, `blob-store`, `rich-text-doc`).
+- `just gen-protocol` extended with the notifications world;
+  `packages/protocol/src/generated/notifications.{mjs,d.mts,client.*,
+  impl.*}` regenerated; `@wasmos/protocol` package.json gains
+  `./notifications`, `./notifications/implementer`, and
+  `./notifications/client` subpath exports.
+- `crates/wasmos-notifications/` — new Rust crate with the
+  in-memory reference (`InMemoryNotifications` —
+  `Arc<Mutex<Inner>>` with `by_id: HashMap<String, Notification>` +
+  `by_principal: HashMap<String, BTreeSet<(u64, String)>>` for
+  principal-scoped indexing; broadcast key is the empty string).
+  Async trait `Notifications` with six methods matching the WIT
+  verb shape. Per-principal subscription fan-out via
+  `tokio::sync::broadcast` (capacity 128); broadcasts fan to
+  every per-principal sender AND every broadcast subscriber.
+  Title/body/source validation (title non-empty ≤256 bytes; body
+  ≤4096 bytes if present; source non-empty). Fixed-clock +
+  sequential-id builders for deterministic tests. Picked up by
+  the workspace's `members = ["crates/*"]` wildcard; no top-level
+  Cargo.toml edit needed.
+- `packages/notifications/` — new `@wasmos/notifications` JS
+  package. Six async verbs mirroring the WIT.
+  `createInMemoryNotifications(options?)` returns a
+  `Notifications` implementation mirroring the Rust reference
+  (same validation, same broadcast-fan semantics, same
+  delete-idempotence, same list-ordering + limits + filters,
+  copy-on-delivery so a downstream mutation of a delivered
+  notification does not leak to other subscribers). Cross-tab
+  fan-out via BroadcastChannel is opt-in
+  (`options.channel` / `options.channelName` /
+  `options.enableCrossTab: true`) with a per-store `originId`
+  guard preventing self-echo. `toError` lifts every WIT variant
+  to a distinctly-named JS `Error`. `sideEffects: false`;
+  peer-deps `@wasmos/protocol` (required) + `@vela/reactive`
+  (optional — soft peer via `peerDependenciesMeta`); no new
+  runtime deps.
+- `packages/notifications/src/reactive-adapter.ts` — optional
+  `@wasmos/notifications/reactive-adapter` subpath.
+  `notificationCell(store, principal)` returns a
+  `ReadonlyCell<Notification | null>` (latest);
+  `unreadCountCell(store, principal)` returns a
+  `ReadonlyCell<number>` (unread count). Both cells for the same
+  (store, principal) share ONE underlying `store.subscribe` via a
+  ref-counted cache; last dispose releases the subscription.
+  `resetUnreadCount(store, principal)` re-reads unread rows after
+  `markRead` / `markAllRead` (the subscribe stream doesn't
+  currently signal read-flag transitions on already-delivered
+  rows). Same ref-counted-subscription pattern
+  `@vela/auth-reactive/principal-cell` uses.
+- `examples/notifications-demo/` — new
+  `@wasmos/example-notifications-demo` package. Vite dev server
+  on `:5321` (continues the "non-standard example range" pattern
+  after :5320 vela-notion). Two panels over one in-memory store:
+  compose form on the left + live inbox subscribed to a picked
+  principal on the right. Bundle 8.76 KB min / 3.29 KB gzipped.
+
+**Follow-up hooks (not shipped here).**
+
+- **Dataset-backed provider** — a sibling crate
+  `wasmos-notifications-dataset` implementing the same
+  `Notifications` trait on top of `wasmos-dataset-duckdb`;
+  notifications live as rows in a `notifications` table. Direct
+  port of the reference's `by_id` + `by_principal` map shapes;
+  subscribe wraps `dataset.subscribe` over a `SELECT ... WHERE
+  target_principal = ? OR target_principal IS NULL` query.
+- **Cross-node push transport** — WebSocket / SSE / WebTransport
+  per the WasmOS transport story. Cross-tab BroadcastChannel is
+  same-origin only; a genuine multi-user notification surface
+  wants cross-node delivery.
+- **Per-recipient read state** — the v0.1 `read: bool` is on
+  the record, so a broadcast marked read by user A is also read
+  by user B. A v0.2 revision could carry per-recipient read
+  state (a separate `notification-recipient-read` table in a
+  dataset-backed provider, an additional shape in the WIT
+  record).
+- **TTL / expiration / grouping / snoozing** — all out of v0.1
+  scope. A producer that wants auto-dismiss calls
+  `deleteNotification` from a timeout; grouping via a source-tag
+  convention; snoozing via a client-side hide UI.
+- **Policy-wrapping provider integrated with D-016 / D-017** —
+  emits `PermissionDenied` on refusal (the variant already
+  exists in the WIT enum for exactly this).
+
+**Test counts.** `wasmos-notifications` — 36 integration tests
+(covering post + list round-trip, optional body/action-url,
+broadcast visibility, directed-post isolation, post validation
+(empty/oversize title, oversize body, empty source), mark_read
+(flip + not-found + idempotent), mark_all_read (count + isolation
++ zero-on-empty), list_notifications (ordering + only_unread +
+since_ms + limit + hard-cap + union-with-broadcasts +
+empty-principal-sees-broadcasts), delete_notification (removal +
+idempotence + siblings-untouched), subscribe (directed +
+broadcast + no-cross-principal-leak + close + close-idempotent +
+principal-getter + two-subscribers-both-receive), concurrent
+post+subscribe, severity round-trip, Clone shares state,
+system-clock invariant, subscription lag surfaced + recoverable).
+`@wasmos/notifications` — 55 vitest cases across two files:
+`notifications.test.ts` (42) mirroring the Rust shapes plus
+BroadcastChannel-paired cross-tab fan (post + markRead + delete
+propagate; originId guard prevents self-echo), and
+`reactive-adapter.test.ts` (13) exercising the ref-counted
+subscription pattern against `@vela/reactive` cells.
+
+**Design constraints held.**
+
+- In-memory reference only in this landing.
+- No authz at the notifications layer — reference impl trusts
+  its caller; a wrapping policy provider handles authorization.
+- Broadcast is opt-in via `targetPrincipal: undefined` — not
+  the default; most demos target specific principals.
+- Read state is per-notification-record — a broadcast marked
+  read by user A is also read by user B (v0.1 simplification
+  documented on the WIT).
+- No push transport — cross-tab via BroadcastChannel; cross-node
+  is a follow-up.
+- No TTL / grouping / snoozing — all out of v0.1 scope.
+- Bundle discipline — JS package has no runtime deps beyond the
+  `@wasmos/protocol` peer + optional `@vela/reactive` (peer via
+  `peerDependenciesMeta`); main entry ~5 KB min / ~1.6 KB
+  gzipped; reactive-adapter subpath ~2 KB min / ~0.9 KB gzipped.
+- Rust crate has no new dependencies beyond what the sibling
+  `wasmos-rich-text-doc` already brings (`tokio` with `sync` +
+  `rt` + `macros`, `async-trait`, `uuid`, `thiserror`).
+
+**Not a companion spec.** No `docs/vela-notifications.md` — the
+WIT file's docstrings capture the design commitments and the
+`crates/wasmos-notifications/src/lib.rs` module doc covers the
+Rust-side contract. A future dataset-backed or push-transport
+landing may pick up a companion spec once cross-backend nuance
+justifies it.
+
+**Cross-cuts.** The Phase-3 demos' notification surfaces
+(dashboard panel alerts, CMS publish events, chat mentions,
+kanban card-moved pings) each consume `@wasmos/notifications`
+when they wire in — a follow-up integration pass on each demo
+would swap its bespoke DOM writes for the shared store. Deferred
+here per the "one landing at a time" discipline; the follow-up
+is mechanical.
+
+[D-016]: ./docs/decisions.md#d-016
+[D-017]: ./docs/decisions.md#d-017
