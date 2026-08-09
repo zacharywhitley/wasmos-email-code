@@ -81,20 +81,23 @@ gen-protocol:
         mv "$f" "${f%.d.ts}.d.mts"; \
     done
 
-# Regenerate JS bindings for @wasmos/dataset-ducklink from the
-# sibling ducklink checkout's `duckdb:component` WIT world. Emits
-# consumer-only bindings (the JS side is calling the wasm-hosted
-# DuckDB, never satisfying its interface) into
-# packages/dataset-ducklink/src/bindings/, then renames .d.ts →
-# .d.mts to match the pnpm-workspace generated-bindings shape.
+# Regenerate the runtime-guest JS bindings for
+# @wasmos/dataset-ducklink from the sibling ducklink checkout's
+# `duckdb:component` WIT world. Emits the byte-frame-codec-speaking
+# runtime-guest module pair (`libduckdb.runtime-guest.mjs` +
+# `libduckdb.runtime-guest.d.mts`) that drives the DuckLink core
+# through `@tegmentum/wasmos-browser`'s runtime-guest driver
+# (`bindRuntimeGuest` + `registerHostProviders`), no jco needed.
 #
 # Runs against ducklink's own nested wit/ tree — this pulls in
 # duckdb:extension, tvm:memory, and the WASI 0.2.6 packages the
 # core imports without vendoring them into elena-wasm's wit/deps.
-# `--typed-client` is skipped because the world uses `flags`
-# (funcflags) which the typed-client emitter doesn't yet cover;
-# the consumer bindings ship WIT-shape TypeScript types for
-# strongly-typed access to `duckdb:component/database`.
+# `--role runtime-guest` produces a self-contained module with the
+# codec inlined; the emitted surface is `bindRuntimeGuest(driver,
+# instanceHandle) -> api` for the world exports (interface-scoped
+# under `api["duckdb:component/database"]` and friends), plus
+# `registerHostProviders(driver, impls)` for the world imports.
+# See W1a docs: docs/runtime-guest-role.md in wit-js-bindgen.
 gen-ducklink:
     @test -x {{WIT_JS_BINDGEN}} || { \
         echo "error: wit-js-bindgen not built. Run 'cargo build --release' in ~/git/wit-js-bindgen." >&2; \
@@ -105,13 +108,12 @@ gen-ducklink:
         echo "Clone https://github.com/tegmentum/ducklink or set DUCKLINK_DIR." >&2; \
         exit 1; \
     }
-    rm -rf packages/dataset-ducklink/src/bindings
-    mkdir -p packages/dataset-ducklink/src/bindings
+    rm -rf packages/dataset-ducklink/src/bindings-runtime-guest
+    mkdir -p packages/dataset-ducklink/src/bindings-runtime-guest
     {{WIT_JS_BINDGEN}} {{DUCKLINK_DIR}}/wit/core/wit \
-        --world libduckdb --role consumer \
-        --auto-alias-wasi \
-        --out packages/dataset-ducklink/src/bindings
-    for f in packages/dataset-ducklink/src/bindings/*.d.ts; do \
+        --world libduckdb --role runtime-guest \
+        --out packages/dataset-ducklink/src/bindings-runtime-guest
+    for f in packages/dataset-ducklink/src/bindings-runtime-guest/*.d.ts; do \
         mv "$f" "${f%.d.ts}.d.mts"; \
     done
 
