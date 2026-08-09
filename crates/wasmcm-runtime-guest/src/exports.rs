@@ -742,6 +742,116 @@ fn decode_grants_frame(ptr: u32, len: u32) -> Result<Vec<GrantRecord>, &'static 
     Ok(out)
 }
 
+/// ADR-0026 (wasmos) §Rollout F.6d — read back the per-instance
+/// grants table populated by [`wasmcm_instantiate_with_grants_v1`].
+/// Enables host-side verification of the F.6a wire round-trip +
+/// lets an outer runtime (wasmos-runtime) mirror the runtime-guest
+/// view into its own InstanceRecord grants list without re-deriving
+/// from the caller's original `caps` list.
+///
+/// Wire layout of the returned frame is identical to the input
+/// frame [`wasmcm_instantiate_with_grants_v1`] consumes (matches
+/// `wasmcm_cm_host::encode_translated_caps_frame`):
+///
+/// ```text
+///   u32 LE: count
+///   for each grant:
+///     u32 LE: len(name) | UTF-8 name bytes
+///     u32 LE: len(body) | opaque router bytes
+/// ```
+///
+/// Returns a pointer to a freshly-allocated frame; the host reads
+/// the count header, decodes the frame, then calls
+/// [`wasmcm_free`] with `(ptr, frame_bytes)` where `frame_bytes`
+/// is the returned `out_len` value. On error (stale handle, or
+/// the instance was created via a pre-F.6a path with `None`
+/// grants), returns `0` and sets `out_err_ptr` to the standard
+/// 16-byte err struct.
+///
+/// # Errors
+///
+/// - `HOST_ERR_INVALID_HANDLE` — instance handle out of range OR
+///   the instance was created via a pre-F.6a path (grants slot
+///   is `None`, distinct from "instantiated with an empty grants
+///   frame" which returns a 4-byte `[0,0,0,0]` empty-count frame).
+///
+/// # Safety
+///
+/// `out_len_ptr` must reference a writable 4-byte region; the
+/// export writes the frame's total byte length there. `out_err_ptr`
+/// must reference a writable 16-byte region (or be zero to opt out
+/// of diagnostics).
+#[no_mangle]
+pub extern "C" fn wasmcm_read_grants_v1(
+    instance_handle: u32,
+    out_len_ptr: u32,
+    out_err_ptr: u32,
+) -> u32 {
+    with_state(|state| {
+        let Some(grants) = state
+            .instance_grants
+            .get(instance_handle as usize)
+            .and_then(Option::as_ref)
+        else {
+            write_err(
+                out_err_ptr,
+                h::HOST_ERR_INVALID_HANDLE,
+                "instance handle out of range or created without a grants frame",
+                0,
+            );
+            return 0;
+        };
+
+        // Encode the frame — exact layout mirror of
+        // `wasmcm_cm_host::encode_translated_caps_frame`.
+        let approx = 4
+            + grants
+                .iter()
+                .map(|g| 4 + g.name.len() + 4 + g.body.len())
+                .sum::<usize>();
+        let mut frame = Vec::with_capacity(approx);
+        #[allow(clippy::cast_possible_truncation)]
+        let count = grants.len() as u32;
+        frame.extend_from_slice(&count.to_le_bytes());
+        for g in grants {
+            #[allow(clippy::cast_possible_truncation)]
+            let name_len = g.name.len() as u32;
+            frame.extend_from_slice(&name_len.to_le_bytes());
+            frame.extend_from_slice(g.name.as_bytes());
+            #[allow(clippy::cast_possible_truncation)]
+            let body_len = g.body.len() as u32;
+            frame.extend_from_slice(&body_len.to_le_bytes());
+            frame.extend_from_slice(&g.body);
+        }
+
+        // Publish frame length to out_len_ptr + return the pointer.
+        #[allow(clippy::cast_possible_truncation)]
+        let frame_len = frame.len() as u32;
+        // SAFETY: caller warrants a writable 4-byte region at out_len_ptr.
+        unsafe {
+            core::ptr::write_unaligned(out_len_ptr as *mut u32, frame_len);
+        }
+        // Allocate the return buffer + copy the frame in. The host
+        // will free it via wasmcm_free(ptr, frame_len).
+        // SAFETY: dispatch_alloc is safe to call with valid size/align.
+        let ptr = unsafe { dispatch_alloc(frame_len as usize, 4) };
+        if ptr.is_null() {
+            write_err(
+                out_err_ptr,
+                h::HOST_ERR_IO,
+                "wasmcm_read_grants_v1: alloc failed",
+                0,
+            );
+            return 0;
+        }
+        // SAFETY: dispatch_alloc returned a valid frame_len-sized region.
+        unsafe {
+            core::ptr::copy_nonoverlapping(frame.as_ptr(), ptr, frame_len as usize);
+        }
+        ptr as u32
+    })
+}
+
 /// Call a named component export, honouring the full argument codec
 /// and reporting failures through `out_err_ptr`.
 ///

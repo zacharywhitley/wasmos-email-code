@@ -44,6 +44,57 @@ fn msg(m: impl Into<String>) -> Error {
     Error::msg(m.into())
 }
 
+/// ADR-0026 (wasmos) §Rollout F.6d — decode the v1 grants frame the
+/// runtime-guest's [`crate::component_runtime::RuntimeGuest::read_grants`]
+/// pipes back. Wire layout mirrors [`crate::encode_translated_caps_frame`].
+fn decode_grants_frame_bytes(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if bytes.len() < 4 {
+        return Err("grants frame too short for count header".into());
+    }
+    let count = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let mut out = Vec::with_capacity(count as usize);
+    let mut off: usize = 4;
+    for _ in 0..count {
+        if off + 4 > bytes.len() {
+            return Err("grants frame truncated at name length".into());
+        }
+        let name_len = u32::from_le_bytes([
+            bytes[off],
+            bytes[off + 1],
+            bytes[off + 2],
+            bytes[off + 3],
+        ]) as usize;
+        off += 4;
+        if off + name_len > bytes.len() {
+            return Err("grants frame truncated at name bytes".into());
+        }
+        let name = std::str::from_utf8(&bytes[off..off + name_len])
+            .map_err(|_| "grants frame name is not valid utf-8".to_string())?
+            .to_string();
+        off += name_len;
+        if off + 4 > bytes.len() {
+            return Err("grants frame truncated at body length".into());
+        }
+        let body_len = u32::from_le_bytes([
+            bytes[off],
+            bytes[off + 1],
+            bytes[off + 2],
+            bytes[off + 3],
+        ]) as usize;
+        off += 4;
+        if off + body_len > bytes.len() {
+            return Err("grants frame truncated at body bytes".into());
+        }
+        let body = bytes[off..off + body_len].to_vec();
+        off += body_len;
+        out.push((name, body));
+    }
+    Ok(out)
+}
+
 impl RuntimeGuest {
     /// Build a fresh runtime-guest instance from bytes.
     ///
@@ -259,6 +310,93 @@ impl RuntimeGuest {
         }
         let _ = free.call(&mut hl.store, (err_ptr, 16));
         Ok(handle)
+    }
+
+    /// ADR-0026 (wasmos) §Rollout F.6d — read back the per-instance
+    /// grants table F.6a's
+    /// [`Self::instantiate_component_with_grants`] populated. Wire
+    /// shape matches [`crate::encode_translated_caps_frame`] verbatim
+    /// so the returned pairs can be decoded by any consumer that
+    /// speaks the F.6a frame.
+    ///
+    /// Returns `Vec<(name, body)>` — the guest-facing shape callers
+    /// typically want. Returns an empty vector when the instance
+    /// was created via `instantiate_component_with_grants` with an
+    /// empty grants frame; returns an error when the instance was
+    /// created via a pre-F.6a path (`instantiate_component` /
+    /// `instantiate_component_v2`) or the handle is stale.
+    ///
+    /// # Errors
+    /// - Wasmtime errors surfacing from the runtime-guest export call.
+    /// - `HOST_ERR_INVALID_HANDLE` — instance handle out of range,
+    ///   or the instance was created without a grants frame attached.
+    pub fn read_grants(
+        &self,
+        instance_handle: u32,
+    ) -> wasmtime::Result<Vec<(String, Vec<u8>)>> {
+        let mut hl = self
+            .hosted
+            .lock()
+            .map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
+        let hl = &mut *hl;
+        let inst = hl
+            .store
+            .data()
+            .runtime_guest
+            .ok_or_else(|| msg("runtime-guest not instantiated"))?;
+        let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
+        let read_fn = inst.get_typed_func::<(u32, u32, u32), u32>(
+            &mut hl.store,
+            "wasmcm_read_grants_v1",
+        )?;
+        let free = inst.get_typed_func::<(u32, u32), ()>(&mut hl.store, "wasmcm_free")?;
+        let memory = inst
+            .get_memory(&mut hl.store, "memory")
+            .ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
+
+        // Allocate the two out-params (16-byte err struct + 4-byte
+        // out_len). Free them at the end regardless of outcome.
+        let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
+        let out_len_ptr = alloc.call(&mut hl.store, (4, 4))?;
+
+        let frame_ptr = read_fn
+            .call(&mut hl.store, (instance_handle, out_len_ptr, err_ptr))?;
+
+        if frame_ptr == 0 {
+            // Read the err struct (tag / payload).
+            let mut err_buf = [0u8; 16];
+            memory.read(&hl.store, err_ptr as usize, &mut err_buf)?;
+            let tag = u32::from_le_bytes(err_buf[0..4].try_into().unwrap());
+            let payload_len = u32::from_le_bytes(err_buf[4..8].try_into().unwrap());
+            let payload_ptr = u32::from_le_bytes(err_buf[8..12].try_into().unwrap());
+            let payload = if payload_len > 0 && payload_ptr > 0 {
+                let mut buf = vec![0u8; payload_len as usize];
+                memory.read(&hl.store, payload_ptr as usize, &mut buf).ok();
+                let _ = free.call(&mut hl.store, (payload_ptr, payload_len));
+                String::from_utf8_lossy(&buf).into_owned()
+            } else {
+                String::new()
+            };
+            let _ = free.call(&mut hl.store, (err_ptr, 16));
+            let _ = free.call(&mut hl.store, (out_len_ptr, 4));
+            return Err(msg(format!(
+                "wasmcm_read_grants_v1 failed: tag={tag} msg={payload:?}"
+            )));
+        }
+
+        // Read the frame length + the frame bytes.
+        let mut len_buf = [0u8; 4];
+        memory.read(&hl.store, out_len_ptr as usize, &mut len_buf)?;
+        let frame_len = u32::from_le_bytes(len_buf);
+        let mut frame = vec![0u8; frame_len as usize];
+        memory.read(&hl.store, frame_ptr as usize, &mut frame)?;
+        let _ = free.call(&mut hl.store, (frame_ptr, frame_len));
+        let _ = free.call(&mut hl.store, (err_ptr, 16));
+        let _ = free.call(&mut hl.store, (out_len_ptr, 4));
+
+        // Decode the frame — mirror of the wire layout produced by
+        // the runtime-guest side.
+        decode_grants_frame_bytes(&frame).map_err(msg)
     }
 
     /// Call `wasmcm_call_export_v2` with empty args, returning the raw
