@@ -76,6 +76,29 @@ pub struct HostProviderEntry {
     pub memory: Option<HostCallbackMemory>,
 }
 
+/// ADR-0026 (wasmos) §Rollout F.6a — one row of the per-instance
+/// grant table populated by
+/// [`crate::exports::wasmcm_instantiate_with_grants_v1`].
+///
+/// Corresponds 1:1 to a `wasmcm_cm_host::TranslatedCap`: `name`
+/// is the router-resolved cap-string (ADR-0012 wire form); `body`
+/// is the router-emitted opaque payload (host-embedder-defined —
+/// the wasmos runtime uses JSON `{cap_string, scope, grant_id,
+/// principal}`).
+///
+/// Wire layout is length-prefixed so a runtime-guest that only
+/// cares about names can walk grant rows without a body-side
+/// schema. Encoded and stored by the runtime-guest verbatim from
+/// the host; F.6b will surface both fields via a guest-facing WIT
+/// import so wasm workloads can enumerate their own grants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantRecord {
+    /// Router-resolved cap-string.
+    pub name: alloc::string::String,
+    /// Router-emitted opaque body (bytes). May be empty.
+    pub body: Vec<u8>,
+}
+
 /// The whole guest's runtime state.
 ///
 /// A single instance lives in a `static`, mutated through interior
@@ -90,6 +113,18 @@ pub struct RuntimeState {
     /// Parsed components. Slot `0` is reserved sentinel — real
     /// [`ComponentHandle`]s always point at slot >= 1.
     pub components: Vec<Option<Arc<Component>>>,
+    /// ADR-0026 (wasmos) §Rollout F.6a — per-instance grant tables.
+    /// Slot `i` mirrors `instances[i]`: `Some(vec)` if the instance
+    /// was created via [`crate::exports::wasmcm_instantiate_with_grants_v1`]
+    /// (possibly empty vec if the grants frame carried zero rows);
+    /// `None` for instances created via the pre-F.6a paths. Slot
+    /// 0 is the reserved sentinel matching [`Self::instances`].
+    ///
+    /// Kept as a parallel vec (rather than folded into the
+    /// [`Self::instances`] tuple) so pre-F.6a `register_instance`
+    /// call sites don't have to synthesize an empty grants entry
+    /// on every call.
+    pub instance_grants: Vec<Option<Vec<GrantRecord>>>,
     /// Instantiated runtime instances, each paired with the parsed
     /// [`Component`] they were produced from so per-instance
     /// introspection exports (see [`crate::exports::wasmcm_instance_introspect`])
@@ -108,6 +143,7 @@ impl RuntimeState {
             runtime: Runtime::new(HostEngineWasm::new()),
             components: alloc::vec![None],
             instances: alloc::vec![None],
+            instance_grants: alloc::vec![None],
             host_providers: alloc::vec![None],
         }
     }
@@ -170,8 +206,44 @@ impl RuntimeState {
     ) -> InstanceHandleGuest {
         let idx = self.instances.len();
         self.instances.push(Some((component, instance)));
+        // Mirror-slot on the parallel grants vec — None because
+        // this path is the pre-F.6a "no grants attached" variant.
+        self.instance_grants.push(None);
         #[allow(clippy::cast_possible_truncation)]
         InstanceHandleGuest(idx as u32)
+    }
+
+    /// ADR-0026 (wasmos) §Rollout F.6a — register an instance
+    /// alongside a per-instance grant table populated from the
+    /// host-supplied grants frame. `grants` may be empty: that
+    /// distinguishes "instantiated via the F.6a path with zero
+    /// caps granted" from "instantiated via a pre-F.6a path
+    /// (grants slot is `None`)".
+    pub fn register_instance_with_grants(
+        &mut self,
+        component: Arc<Component>,
+        instance: RuntimeInstance,
+        grants: Vec<GrantRecord>,
+    ) -> InstanceHandleGuest {
+        let idx = self.instances.len();
+        self.instances.push(Some((component, instance)));
+        self.instance_grants.push(Some(grants));
+        #[allow(clippy::cast_possible_truncation)]
+        InstanceHandleGuest(idx as u32)
+    }
+
+    /// Look up the per-instance grant table by handle. Returns
+    /// `None` for stale/null handles OR for instances registered
+    /// via the pre-F.6a [`Self::register_instance`] path;
+    /// `Some(&[])` for instances registered via
+    /// [`Self::register_instance_with_grants`] with an empty
+    /// grants frame.
+    #[must_use]
+    pub fn grants_for(&self, h: InstanceHandleGuest) -> Option<&[GrantRecord]> {
+        self.instance_grants
+            .get(h.0 as usize)
+            .and_then(Option::as_ref)
+            .map(Vec::as_slice)
     }
 
     /// Look up a registered component by handle.

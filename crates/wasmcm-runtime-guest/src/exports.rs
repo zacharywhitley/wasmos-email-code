@@ -35,7 +35,8 @@ use crate::dispatch;
 use crate::host_func_registry;
 use crate::host_imports as h;
 use crate::runtime_state::{
-    try_shutdown_state, with_state, HostProviderEntry, HostProviderHandle, ABI_VERSION,
+    try_shutdown_state, with_state, GrantRecord, HostProviderEntry,
+    HostProviderHandle, ABI_VERSION,
 };
 
 // -----------------------------------------------------------------------------
@@ -598,6 +599,147 @@ pub extern "C" fn wasmcm_instantiate_v2(component_handle: u32, out_err_ptr: u32)
             }
         }
     })
+}
+
+/// ADR-0026 (wasmos) §Rollout F.6a — instantiate a parsed
+/// component and attach a per-instance grant table populated from
+/// a router-produced grants frame (v1 layout, matching
+/// `wasmcm_cm_host::encode_translated_caps_frame`).
+///
+/// Wire layout of the grants frame:
+///
+/// ```text
+///   u32 LE: count (0 permits an empty grants table)
+///   for each grant:
+///     u32 LE: len(name) | UTF-8 name bytes
+///     u32 LE: len(body) | opaque router bytes
+/// ```
+///
+/// `grants_frame_len == 0` is treated as `count == 0` — the
+/// instance is registered via
+/// [`crate::runtime_state::RuntimeState::register_instance_with_grants`]
+/// with an empty vector (distinguishable from the pre-F.6a
+/// [`wasmcm_instantiate_v2`] path, whose grants slot lands as
+/// `None`).
+///
+/// Grants storage is deliberately opaque to `wasmcm-runtime` at
+/// F.6a: the guest-facing WIT surface that lets a workload
+/// enumerate its own grants is deferred to **F.6b** (a new
+/// `wasmos:host/grants-introspect` interface routed through the
+/// host-callback dispatch chain). Today the records land, sit in
+/// the parallel `instance_grants` vec, and are inspectable only
+/// by host-side testing via
+/// [`crate::runtime_state::RuntimeState::grants_for`].
+///
+/// # Errors
+///
+/// - `HOST_ERR_INVALID_HANDLE` — component handle out of range.
+/// - `HOST_ERR_INVALID` — grants frame malformed (short count
+///   header, truncated row, name not valid UTF-8).
+///
+/// # Safety
+///
+/// The grants frame range must be a valid guest-memory span. Same
+/// caller warranty as [`wasmcm_instantiate_with_imports_v2`].
+#[no_mangle]
+pub extern "C" fn wasmcm_instantiate_with_grants_v1(
+    component_handle: u32,
+    grants_frame_ptr: u32,
+    grants_frame_len: u32,
+    out_err_ptr: u32,
+) -> u32 {
+    let grants = match decode_grants_frame(grants_frame_ptr, grants_frame_len) {
+        Ok(g) => g,
+        Err(msg) => {
+            write_err(out_err_ptr, h::HOST_ERR_INVALID, msg, 0);
+            return 0;
+        }
+    };
+    with_state(|state| {
+        let Some(component) = state
+            .components
+            .get(component_handle as usize)
+            .and_then(Option::as_ref)
+            .cloned()
+        else {
+            write_err(
+                out_err_ptr,
+                h::HOST_ERR_INVALID_HANDLE,
+                "component handle out of range",
+                0,
+            );
+            return 0;
+        };
+        match state.runtime.instantiate(component.clone()) {
+            Ok(inst) => state
+                .register_instance_with_grants(component, inst, grants)
+                .0,
+            Err(e) => {
+                let (tag, msg, sub) = err_of_runtime(&e);
+                write_err(out_err_ptr, tag, &msg, sub);
+                0
+            }
+        }
+    })
+}
+
+/// Decode the v1 grants frame produced by
+/// `wasmcm_cm_host::encode_translated_caps_frame`. Returns a
+/// diagnostic string on any malformation so
+/// [`wasmcm_instantiate_with_grants_v1`] can surface it as
+/// `HOST_ERR_INVALID`.
+fn decode_grants_frame(ptr: u32, len: u32) -> Result<Vec<GrantRecord>, &'static str> {
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    if len < 4 {
+        return Err("grants frame too short for count header");
+    }
+    // SAFETY: caller warrants the buffer range.
+    let bytes = unsafe {
+        core::slice::from_raw_parts(ptr as *const u8, len as usize)
+    };
+    let count = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let mut out = Vec::with_capacity(count as usize);
+    let mut off: usize = 4;
+    for _ in 0..count {
+        // name length + bytes
+        if off + 4 > bytes.len() {
+            return Err("grants frame truncated at name length");
+        }
+        let name_len = u32::from_le_bytes([
+            bytes[off],
+            bytes[off + 1],
+            bytes[off + 2],
+            bytes[off + 3],
+        ]) as usize;
+        off += 4;
+        if off + name_len > bytes.len() {
+            return Err("grants frame truncated at name bytes");
+        }
+        let name = core::str::from_utf8(&bytes[off..off + name_len])
+            .map_err(|_| "grants frame name is not valid utf-8")?
+            .to_string();
+        off += name_len;
+        // body length + bytes
+        if off + 4 > bytes.len() {
+            return Err("grants frame truncated at body length");
+        }
+        let body_len = u32::from_le_bytes([
+            bytes[off],
+            bytes[off + 1],
+            bytes[off + 2],
+            bytes[off + 3],
+        ]) as usize;
+        off += 4;
+        if off + body_len > bytes.len() {
+            return Err("grants frame truncated at body bytes");
+        }
+        let body = bytes[off..off + body_len].to_vec();
+        off += body_len;
+        out.push(GrantRecord { name, body });
+    }
+    Ok(out)
 }
 
 /// Call a named component export, honouring the full argument codec
