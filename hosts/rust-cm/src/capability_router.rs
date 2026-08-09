@@ -190,6 +190,51 @@ impl CapabilityRouter for AllowAllRouterTestOnly {
 /// only touches one place.
 pub type SharedCapabilityRouter = Arc<dyn CapabilityRouter>;
 
+/// Concatenate router-emitted per-cap frames into the single frame
+/// [`crate::component_runtime::RuntimeGuest::instantiate_component_with_imports`]
+/// consumes. Layout (v1):
+///
+/// ```text
+/// | u32 LE: number-of-caps N |
+/// for each of N caps:
+///     | u32 LE: len(resolved_name) | UTF-8 name bytes |
+///     | u32 LE: len(frame_bytes)   | opaque router bytes |
+/// ```
+///
+/// The layout is deliberately length-prefixed on both fields so a
+/// runtime-guest that only cares about names (dropping payloads) can
+/// walk the frame without a router-side schema. Empty translated
+/// list produces a 4-byte frame carrying `[0, 0, 0, 0]` — distinct
+/// from the "no-imports fast path" that never calls
+/// `instantiate_component_with_imports` at all.
+///
+/// The encoder is public because Slice F.3's `WasmosCapabilityRouter`
+/// tests need to inspect the exact bytes an end-to-end pass produces.
+#[must_use]
+pub fn encode_translated_caps_frame(caps: &[TranslatedCap]) -> Vec<u8> {
+    // Preallocate: 4 (count) + per-cap (4 name len + name + 4 body len + body).
+    let approx = 4
+        + caps
+            .iter()
+            .map(|c| 4 + c.resolved_name.len() + 4 + c.frame_bytes.len())
+            .sum::<usize>();
+    let mut out = Vec::with_capacity(approx);
+    // Saturating cast — a caps.len() beyond u32::MAX is not a real
+    // shape; a router deny would have fired long before this point.
+    let count = u32::try_from(caps.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&count.to_le_bytes());
+    for cap in caps {
+        let name_bytes = cap.resolved_name.as_bytes();
+        let name_len = u32::try_from(name_bytes.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        let body_len = u32::try_from(cap.frame_bytes.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&body_len.to_le_bytes());
+        out.extend_from_slice(&cap.frame_bytes);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +267,54 @@ mod tests {
         let translated = router.translate(&cap).expect("permit");
         assert_eq!(translated.resolved_name, "wasi:filesystem");
         assert!(translated.frame_bytes.is_empty());
+    }
+
+    #[test]
+    fn encode_translated_caps_frame_empty_list_is_four_zero_bytes() {
+        // Empty list encodes as `[0, 0, 0, 0]` — the caps-count
+        // prefix carrying zero. Distinct from "no imports frame"
+        // (which the instantiate call site handles by taking the
+        // fast path and never calling this encoder).
+        assert_eq!(encode_translated_caps_frame(&[]), vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn encode_translated_caps_frame_layout_matches_v1_spec() {
+        // Two caps — one with a body, one with an empty body. Walk
+        // the resulting bytes against the documented v1 layout.
+        let caps = vec![
+            TranslatedCap {
+                resolved_name: "wasmos:host/timers/now".into(),
+                frame_bytes: vec![0xAA, 0xBB, 0xCC],
+            },
+            TranslatedCap {
+                resolved_name: "wasi:foo".into(),
+                frame_bytes: Vec::new(),
+            },
+        ];
+        let frame = encode_translated_caps_frame(&caps);
+        // count = 2
+        assert_eq!(&frame[0..4], &2u32.to_le_bytes());
+        let name_a = b"wasmos:host/timers/now";
+        let name_a_len = u32::try_from(name_a.len()).unwrap();
+        // name-len for cap 0
+        assert_eq!(&frame[4..8], &name_a_len.to_le_bytes());
+        assert_eq!(&frame[8..8 + name_a.len()], name_a);
+        let body_a_off = 8 + name_a.len();
+        assert_eq!(&frame[body_a_off..body_a_off + 4], &3u32.to_le_bytes());
+        assert_eq!(&frame[body_a_off + 4..body_a_off + 4 + 3], &[0xAA, 0xBB, 0xCC]);
+        let cap_b_off = body_a_off + 4 + 3;
+        let name_b = b"wasi:foo";
+        let name_b_len = u32::try_from(name_b.len()).unwrap();
+        assert_eq!(&frame[cap_b_off..cap_b_off + 4], &name_b_len.to_le_bytes());
+        assert_eq!(
+            &frame[cap_b_off + 4..cap_b_off + 4 + name_b.len()],
+            name_b
+        );
+        let body_b_off = cap_b_off + 4 + name_b.len();
+        assert_eq!(&frame[body_b_off..body_b_off + 4], &0u32.to_le_bytes());
+        // No trailing bytes.
+        assert_eq!(frame.len(), body_b_off + 4);
     }
 
     #[test]

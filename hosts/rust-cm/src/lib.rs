@@ -39,8 +39,8 @@ pub mod guest_dispatch;
 pub mod resources;
 
 pub use capability_router::{
-    AllowAllRouterTestOnly, CapabilityRouter, RejectAllRouter, RouterError,
-    SharedCapabilityRouter, TranslatedCap,
+    encode_translated_caps_frame, AllowAllRouterTestOnly, CapabilityRouter,
+    RejectAllRouter, RouterError, SharedCapabilityRouter, TranslatedCap,
 };
 
 /// wit-bindgen output for the aggregated `wasmcm-host-full` world.
@@ -1373,11 +1373,34 @@ impl cr::Host for ComponentRuntimeHostView<'_> {
         c: Resource<cr::Component>,
         caps: Vec<crt::Capability>,
     ) -> Result<Resource<cr::Instance>, ce::Error> {
-        if !caps.is_empty() {
-            return Err(component_runtime::unsupported(
-                "capability translation is a follow-up; MVP requires empty caps",
-            ));
-        }
+        // ADR-0026 §S2 — route non-empty caps through the host-
+        // supplied CapabilityRouter. Empty caps take the fast
+        // path (no router lookup, no imports frame — matches the
+        // pre-ADR-0026 shape). Any router error aborts the
+        // instantiate; partial-grant instantiate would leave the
+        // guest with a cap set that does not match what the
+        // operator authorised.
+        let imports_frame: Vec<u8> = if caps.is_empty() {
+            Vec::new()
+        } else {
+            let router = self.capability_router.as_ref().ok_or_else(|| {
+                component_runtime::unsupported(
+                    "component-runtime.instantiate: non-empty caps but no \
+                     CapabilityRouter attached — set CoreEngineView::\
+                     capability_router() to return Some(...) (see ADR-0026 \
+                     §S1 in the wasmos repo, or the RejectAllRouter default)",
+                )
+            })?;
+            let mut translated: Vec<TranslatedCap> = Vec::with_capacity(caps.len());
+            for cap in &caps {
+                let out = router
+                    .translate(cap)
+                    .map_err(|e| component_runtime::unsupported(&e.as_diagnostic()))?;
+                translated.push(out);
+            }
+            encode_translated_caps_frame(&translated)
+        };
+
         let c_key = to_wrapper::<cr::Component, ComponentRes>(&c);
         let comp = self
             .table
@@ -1389,9 +1412,22 @@ impl cr::Host for ComponentRuntimeHostView<'_> {
             .ok_or_else(|| component_runtime::unsupported(
                 "component-runtime requires CoreEngineView::runtime_guest() to return Some(RuntimeGuest)",
             ))?;
-        let inst_handle = rg
-            .instantiate_component(comp.component_handle)
-            .map_err(component_runtime::uninstantiable_err)?;
+        // ADR-0026 §S2 — empty caps take the historic
+        // instantiate_component fast path; non-empty caps go
+        // through instantiate_component_with_imports carrying the
+        // router-emitted frame. Same runtime-guest handle on both
+        // paths; the runtime-guest deserialises the frame per the
+        // wasmcm-runtime-guest imports contract.
+        let inst_handle = if imports_frame.is_empty() {
+            rg.instantiate_component(comp.component_handle)
+                .map_err(component_runtime::uninstantiable_err)?
+        } else {
+            rg.instantiate_component_with_imports(
+                comp.component_handle,
+                &imports_frame,
+            )
+            .map_err(component_runtime::uninstantiable_err)?
+        };
         let key = self
             .table
             .push(InstanceRes {
