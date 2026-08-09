@@ -227,6 +227,20 @@ pub struct InstanceRecord<S: Send + 'static = ()> {
     /// [`InstantiateResult::Native`]: crate::loader::InstantiateResult::Native
     /// [`InstantiateResult::WasmCm`]: crate::loader::InstantiateResult::WasmCm
     pub live: crate::loader::InstantiateResult<S>,
+    /// ADR-0026 §Rollout F.6b — the router-resolved cap-strings
+    /// that were granted to this instance at instantiation. Empty
+    /// vec for instances created via a `caps: []` (or no `caps`)
+    /// config — the pre-F.4 backward-compat path. Non-empty when
+    /// the caller passed a `caps: [...]` list and the authority
+    /// permitted every entry.
+    ///
+    /// Surfaced via [`crate::procedures::handle_instances`] on the
+    /// `grants` field of the JSON row shape so operators can
+    /// answer "what caps did instance X get?" without a second
+    /// authority lookup. Guest-side introspection (a WIT interface
+    /// the workload calls to read its own grants) is deferred to
+    /// F.6c.
+    pub grants: Vec<String>,
 }
 
 impl<S: Send + 'static> InstanceRecord<S> {
@@ -382,6 +396,7 @@ impl<S: Send + 'static> Registry<S> {
         principal: String,
         config: String,
         live: crate::loader::InstantiateResult<S>,
+        grants: Vec<String>,
     ) -> Result<(), RegistryError> {
         let started_at_ns = wall_clock_ns();
         let record = InstanceRecord {
@@ -392,6 +407,7 @@ impl<S: Send + 'static> Registry<S> {
             last_used_ns: Arc::new(AtomicU64::new(started_at_ns)),
             principal,
             live,
+            grants,
         };
         self.insert_instance(record)
     }
@@ -604,6 +620,7 @@ mod tests {
             last_used_ns: Arc::new(AtomicU64::new(0)),
             principal: "test".into(),
             live,
+            grants: Vec::new(),
         }
     }
 
@@ -699,7 +716,7 @@ mod tests {
             .expect("instantiate");
 
         let iid = Uuid::now_v7();
-        r.register_instance(cid, iid, "p".into(), "{}".into(), live)
+        r.register_instance(cid, iid, "p".into(), "{}".into(), live, Vec::new())
             .expect("register");
         assert_eq!(r.instance_count(), 1);
         let stored = r.instances(Some(cid)).next().expect("one instance");
@@ -722,7 +739,7 @@ mod tests {
         let live = crate::loader::instantiate_component(&engine, &component, &builder)
             .expect("instantiate");
         let err = r
-            .register_instance(cid, iid, "p".into(), "{}".into(), live)
+            .register_instance(cid, iid, "p".into(), "{}".into(), live, Vec::new())
             .expect_err("must reject");
         assert_eq!(err, RegistryError::ComponentNotLoaded(cid));
         assert_eq!(r.instance_count(), 0, "no partial insert");

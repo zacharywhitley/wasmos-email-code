@@ -397,12 +397,28 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   `instantiate_component` on Permit to the new `_with_grants`
   path so resolved records reach the guest instead of being
   discarded. ABI version stays at 1 (additive export, no encoding
-  change on existing primitives). Guest-facing enumeration —
-  a WIT interface the ultimate workload calls to read its own
-  grants — is deferred as **F.6b**: it needs a new
-  `wasmos:host/grants-introspect` interface routed through the
-  runtime-guest's host-callback dispatch, and the design isn't
-  urgent while grants are only consumed by the host-side gate.
+  change on existing primitives).
+- **F.6b (landed)** — operator-visible grants on `instances(...)`
+  rows. `InstanceRecord` grows a `grants: Vec<String>` field
+  populated from the caller's `caps` list at instantiate time
+  (echoed rather than re-derived because on a successful
+  instantiate the resolved list equals the requested list — the
+  authority gate already ran on every entry). Surfaced via the
+  `grants` field on the `instances(...)` JSON row shape so a
+  dashboard SQL query can answer "what caps did instance X get?"
+  without a second authority lookup. Empty array for pre-F.4 and
+  no-caps instantiates (the field is always emitted for shape
+  stability).
+- **F.6c (deferred, cross-repo)** — new
+  `wasmos:host/grants-introspect@0.1.0` WIT interface + host-provider
+  registration so the ultimate workload can call `list-grants()` /
+  `has-grant(name)` from inside the sandbox. Needs per-instance
+  dispatch context on the host-callback side so the runtime-guest
+  knows which caller's grants to serve. Design not yet started;
+  waiting for a workload that actually needs grant introspection.
+  Host-side has everything the WIT surface would need (F.6a stored
+  the grants on the runtime-guest state; F.6b stored them on the
+  CM's `InstanceRecord`).
 
 Slice F.1 + F.2 are wasm-cm-only and can land in one commit each.
 F.3 through F.4c are wasmos-runtime and depend on F.2 being present in

@@ -488,12 +488,21 @@ fn handle_instantiate<S: Send + 'static>(
     };
 
     let instance_id = Uuid::now_v7();
+    // ADR-0026 §Rollout F.6b — stash the resolved cap-strings on
+    // the InstanceRecord so `handle_instances` can surface them.
+    // The dispatcher gate has already run on Permit for every
+    // entry; when instantiate is proceeding here, caller-request-
+    // list == resolved-list, so echoing the request names is
+    // sufficient. (Router-side scope narrowing would need this
+    // to change; deferred with F.4-scope-narrowing.)
+    let grants: Vec<String> = caps.iter().map(|c| c.name.clone()).collect();
     if let Err(e) = state.registry.register_instance(
         component_id,
         instance_id,
         ctx.principal.clone(),
         config,
         live,
+        grants,
     ) {
         let mapped = registry_err(e);
         emit_instantiate_failure(cm, ctx, component_id, &mapped);
@@ -911,6 +920,10 @@ fn handle_start<S: Send + 'static>(
             ctx.principal.clone(),
             config.clone(),
             live,
+            // start() does not carry a caps field today; empty grants
+            // list matches the empty caps &[] passed to the dispatcher
+            // above.
+            Vec::new(),
         ) {
             fail_workflow_now(
                 cm,
@@ -1212,13 +1225,23 @@ fn component_row_json(c: &ComponentRecord) -> String {
     serde_json::to_string(&row).unwrap_or_else(|_| "{}".into())
 }
 
-/// Row shape published by `instances()`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Row shape published by `instances()`. Serialize-only — the
+/// borrowed `grants: &'a [String]` field doesn't round-trip
+/// through Deserialize, and nothing in the CM consumes rows via
+/// serde today.
+#[derive(Debug, Clone, Serialize)]
 struct InstanceRow<'a> {
     instance_id: String,
     component_id: String,
     started_at: u64,
     principal: &'a str,
+    /// ADR-0026 §Rollout F.6b — the router-resolved cap-strings
+    /// granted at instantiate time. Empty array for
+    /// pre-F.4 / no-caps instances (always emitted so downstream
+    /// consumers see a stable field name). Operator-visible so
+    /// dashboards can answer "what caps did instance X get?" from
+    /// the `instances(...)` row alone.
+    grants: &'a [String],
 }
 
 fn instance_row_json<S: Send + 'static>(i: &InstanceRecord<S>) -> String {
@@ -1227,6 +1250,7 @@ fn instance_row_json<S: Send + 'static>(i: &InstanceRecord<S>) -> String {
         component_id: i.component_id.to_string(),
         started_at: i.started_at_ns,
         principal: &i.principal,
+        grants: &i.grants,
     };
     serde_json::to_string(&row).unwrap_or_else(|_| "{}".into())
 }
@@ -1609,6 +1633,103 @@ mod tests {
             panic!("expected Rows from instances")
         };
         assert_eq!(inst_list.len(), 1);
+    }
+
+    #[test]
+    fn instances_row_carries_grants_field_from_policy_json_caps() {
+        // ADR-0026 §Rollout F.6b — instantiate with a `caps: [...]`
+        // list in the policy-json config; the resulting instances()
+        // row surfaces the resolved cap-strings in its `grants`
+        // field. Empty config path leaves grants empty; documented
+        // as the pre-F.4 backward-compat shape.
+        //
+        // NOTE: this test drives against the null LaneDispatcher +
+        // NullLinkerBuilder, so the F.4 dispatcher gate never sees
+        // the caps (the CM's handle_instantiate parses caps out of
+        // config and passes them to the dispatcher, which in the
+        // test setup is the LaneAgnosticNativeDispatcher below
+        // that IGNORES them). What we're proving here is the CM-side
+        // stashing on InstanceRecord + emission via instances()
+        // rows — the router-gate itself is covered by the wasmos-
+        // runtime E2E tests.
+        let cm = ComponentManager::<()>::default();
+        let ProcedureResult::Rows(load_rows) = cm
+            .invoke(
+                "load",
+                &[
+                    Value::String("c".into()),
+                    Value::String(tiny_component_b64()),
+                    Value::String("{}".into()),
+                ],
+                &ctx(None),
+            )
+            .expect("load")
+        else {
+            panic!();
+        };
+        let Value::String(cid) = &load_rows[0] else {
+            panic!();
+        };
+
+        // Empty config → empty grants.
+        cm.invoke(
+            "instantiate",
+            &[Value::String(cid.clone()), Value::String("{}".into())],
+            &ctx(None),
+        )
+        .expect("instantiate empty caps");
+        let ProcedureResult::Rows(rows) = cm
+            .invoke("instances", &[Value::String(cid.clone())], &ctx(None))
+            .expect("instances")
+        else {
+            panic!();
+        };
+        let Value::Json(row_json) = &rows[0] else {
+            panic!();
+        };
+        let row: serde_json::Value = serde_json::from_str(row_json).unwrap();
+        assert_eq!(
+            row["grants"],
+            serde_json::Value::Array(vec![]),
+            "empty-caps instantiate must produce an empty grants array"
+        );
+
+        // caps: [{"name": ...}] → grants array carries the name.
+        cm.invoke(
+            "instantiate",
+            &[
+                Value::String(cid.clone()),
+                Value::String(
+                    r#"{"caps":[
+                        {"name":"wasmos:host/timers/now"},
+                        {"name":"wasmos:host/kv/get","scope":"key=user/*"}
+                    ]}"#
+                        .into(),
+                ),
+            ],
+            &ctx(None),
+        )
+        .expect("instantiate with caps");
+        let ProcedureResult::Rows(rows) = cm
+            .invoke("instances", &[Value::String(cid.clone())], &ctx(None))
+            .expect("instances")
+        else {
+            panic!();
+        };
+        // Two instances now — find the one with grants.
+        let with_grants = rows
+            .iter()
+            .filter_map(|v| match v {
+                Value::Json(s) => Some(s.clone()),
+                _ => None,
+            })
+            .map(|s| serde_json::from_str::<serde_json::Value>(&s).unwrap())
+            .find(|r| r["grants"].as_array().map(|a| !a.is_empty()).unwrap_or(false))
+            .expect("one instance must carry non-empty grants");
+        let grants = with_grants["grants"].as_array().unwrap();
+        assert_eq!(grants.len(), 2);
+        assert_eq!(grants[0], "wasmos:host/timers/now");
+        assert_eq!(grants[1], "wasmos:host/kv/get");
     }
 
     #[test]
