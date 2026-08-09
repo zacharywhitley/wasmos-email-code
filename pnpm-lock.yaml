@@ -784,6 +784,28 @@ importers:
         specifier: ^6.4.3
         version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
 
+  examples/vela-rich-text-demo:
+    dependencies:
+      '@vela/code-render':
+        specifier: workspace:*
+        version: link:../../packages/code-render
+      '@vela/rich-text':
+        specifier: workspace:*
+        version: link:../../packages/rich-text
+      '@wasmos/blob-store':
+        specifier: workspace:*
+        version: link:../../packages/blob-store
+      '@wasmos/rich-text-doc':
+        specifier: workspace:*
+        version: link:../../packages/rich-text-doc
+      lexical:
+        specifier: ^0.24.0
+        version: 0.24.0
+    devDependencies:
+      vite:
+        specifier: ^6.4.3
+        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
+
   examples/vela-router-demo:
     dependencies:
       '@vela/auth-reactive':
