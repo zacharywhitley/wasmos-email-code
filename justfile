@@ -7,6 +7,13 @@ set shell := ["bash", "-cu"]
 
 WIT_JS_BINDGEN := env_var_or_default("WIT_JS_BINDGEN", "../git/wit-js-bindgen/target/release/wit-js-bindgen")
 
+# Path to the sibling ducklink checkout. The `gen-ducklink` recipe
+# reads its WIT tree at {{DUCKLINK_DIR}}/wit/core/wit; the vela-
+# dashboard demo's build script reads its `ducklink_core.wasm`
+# component from {{DUCKLINK_DIR}}/web/public. Overridable so
+# out-of-tree checkouts work.
+DUCKLINK_DIR := env_var_or_default("DUCKLINK_DIR", env_var("HOME") + "/git/ducklink")
+
 # Default: host-side workspace check.
 default: check
 
@@ -71,6 +78,40 @@ gen-protocol:
         --typed-client \
         --out packages/protocol/src/generated
     for f in packages/protocol/src/generated/*.d.ts; do \
+        mv "$f" "${f%.d.ts}.d.mts"; \
+    done
+
+# Regenerate JS bindings for @wasmos/dataset-ducklink from the
+# sibling ducklink checkout's `duckdb:component` WIT world. Emits
+# consumer-only bindings (the JS side is calling the wasm-hosted
+# DuckDB, never satisfying its interface) into
+# packages/dataset-ducklink/src/bindings/, then renames .d.ts →
+# .d.mts to match the pnpm-workspace generated-bindings shape.
+#
+# Runs against ducklink's own nested wit/ tree — this pulls in
+# duckdb:extension, tvm:memory, and the WASI 0.2.6 packages the
+# core imports without vendoring them into elena-wasm's wit/deps.
+# `--typed-client` is skipped because the world uses `flags`
+# (funcflags) which the typed-client emitter doesn't yet cover;
+# the consumer bindings ship WIT-shape TypeScript types for
+# strongly-typed access to `duckdb:component/database`.
+gen-ducklink:
+    @test -x {{WIT_JS_BINDGEN}} || { \
+        echo "error: wit-js-bindgen not built. Run 'cargo build --release' in ~/git/wit-js-bindgen." >&2; \
+        exit 1; \
+    }
+    @test -d {{DUCKLINK_DIR}}/wit/core/wit || { \
+        echo "error: DUCKLINK_DIR={{DUCKLINK_DIR}} does not contain wit/core/wit." >&2; \
+        echo "Clone https://github.com/tegmentum/ducklink or set DUCKLINK_DIR." >&2; \
+        exit 1; \
+    }
+    rm -rf packages/dataset-ducklink/src/bindings
+    mkdir -p packages/dataset-ducklink/src/bindings
+    {{WIT_JS_BINDGEN}} {{DUCKLINK_DIR}}/wit/core/wit \
+        --world libduckdb --role consumer \
+        --auto-alias-wasi \
+        --out packages/dataset-ducklink/src/bindings
+    for f in packages/dataset-ducklink/src/bindings/*.d.ts; do \
         mv "$f" "${f%.d.ts}.d.mts"; \
     done
 
