@@ -1,0 +1,374 @@
+# ADR 0026 — Capability translation: WIT labels → wasmos grants
+
+- **Status:** Proposed
+- **Date:** 2026-08-08
+- **Supersedes:** —
+- **Superseded by:** —
+- **Related docs (this repo):**
+  `docs/adr/0010-component-manager-procedures.md` §Slice F (the consumer of this ADR — CM's `instantiate` finally honours `policy-json` caps once translation lands),
+  `docs/adr/0011-capability-authority-procedures.md` (the authority side; every translated cap flows through `CapabilityAuthority::check`),
+  `docs/adr/0012-capability-naming-grammar.md` (the wasmos-native cap-string grammar the WIT `capability{name}` field maps into),
+  `docs/adr/0014-workflow-substrate.md` §S4 (existing `bulk-grant` — the authority-side complement to per-instantiate cap requests),
+  `docs/adr/0021-cm-linker-sharing.md` (LinkerBuilder — the native-lane analogue of the router this ADR introduces on the WasmCM lane),
+  `../wasm-cm/hosts/rust-cm/src/lib.rs:1341-1373` (the empty-caps rejection this ADR closes),
+  `../wasm-cm/wit/adr-014/component-runtime.wit:85` (the `capability` WIT record whose interpretation this ADR pins)
+- **Related memory:** —
+
+## Context
+
+ADR-0010 §Slice F, in the current text, reads:
+
+> Once the wasm-cm upstream lifts the non-empty-`caps` rejection,
+> honour `instantiate`'s `policy-json` capability list on the WasmCM
+> lane. Native-lane parity ships in the same slice.
+
+Two facts have held that slice open since Slice C landed:
+
+**Fact 1 — wasm-cm rejects any non-empty `caps` list at instantiate.**
+The blocker at `../wasm-cm/hosts/rust-cm/src/lib.rs:1346` returns
+`unsupported("capability translation is a follow-up; MVP requires
+empty caps")` for any `caps: Vec<Capability>` that is not empty. The
+CM's `handle_instantiate` therefore has no useful way to forward a
+requested cap list — either it forwards `vec![]` (and the caller's
+requested caps get silently dropped), or it forwards a non-empty
+list (and every instantiate errors).
+
+**Fact 2 — the WIT-level `capability` record is opaque.** The record
+at `../wasm-cm/wit/adr-014/component-runtime.wit:85` is:
+
+```wit
+record capability {
+    name: string,          // "wasi:filesystem", "wasi:network"
+    scope: option<string>,
+}
+```
+
+The docstring says "Interpretation is host-side." Nothing in
+wasm-cm or wasmos-runtime today tells you what `name = "wasi:filesystem"`
+actually maps to on a live component instance, nor how `scope` narrows
+it. Lifting Fact 1's rejection without a translation layer makes the
+caps silently ignored; that is worse than the current explicit
+rejection because callers cannot tell whether a requested cap took
+effect.
+
+## Decision
+
+**Introduce a `CapabilityRouter` trait in wasm-cm that translates
+WIT `capability` records into runtime-guest-consumable imports-frame
+entries. Provide a `RejectAllRouter` default that preserves today's
+"non-empty caps rejected" shape. wasmos-runtime supplies a
+`WasmosCapabilityRouter` that maps WIT `name` to an ADR-0012
+cap-string, consults `CapabilityAuthority::check` for the invoking
+principal + constraints, and produces a translated cap on Permit or
+aborts instantiate on Deny.**
+
+The router seam lives on wasm-cm because that is where the
+non-empty-caps rejection lives; the concrete impl lives on
+wasmos-runtime because that is where `CapabilityAuthority` and the
+ADR-0012 cap-string grammar live. Same dependency-inversion shape
+as ADR-0021's `LinkerBuilder<S>` uses for the native lane, applied
+to the WasmCM lane.
+
+### The name mapping
+
+`capability.name` is a wasmos-native ADR-0012 cap-string, verbatim.
+
+Rationale:
+- Every wasmos-side consumer of a capability today (chronos, cm,
+  authority, host caps) speaks the ADR-0012 grammar. Introducing a
+  separate WIT alias table would double the vocabulary and require
+  an operator lookup step for every audit event.
+- The WIT docstring's examples (`"wasi:filesystem"`, `"wasi:network"`)
+  are lowercase-kebab labels compatible with the ADR-0012
+  `<namespace>:<subsystem>` prefix shape; a translated wasi cap
+  simply gets the `/action[@constraint]` suffix appended when it
+  crosses the boundary.
+- Guest components building against wasmos on the WasmCM lane
+  already need to know the wasmos cap-string to request it via
+  `wasmos:host/grants.request-grant`; requiring a second name at
+  the CM boundary would be a needless mismatch.
+
+`capability.scope`, when present, is an ADR-0012 constraint value
+(e.g. `"target=chronos.dispatch.job-42"`). The router splits it on
+`=` into `(key, value)` and includes it in the authority check's
+constraint list. `None` scope means the caller is asking for the
+unconstrained variant.
+
+### The router contract
+
+```rust
+pub trait CapabilityRouter: Send + Sync {
+    /// Translate one WIT capability into a runtime-guest-consumable
+    /// grant. Called once per entry in the caps list handed to
+    /// `instantiate`. Returns `Ok(TranslatedCap)` on Permit,
+    /// `Err(RouterError::Denied)` on Deny (which aborts the whole
+    /// instantiate), `Err(RouterError::Unknown)` if the name does
+    /// not map to any known capability.
+    fn translate(
+        &self,
+        cap: &Capability,
+        principal: &Principal,
+    ) -> Result<TranslatedCap, RouterError>;
+}
+
+pub struct TranslatedCap {
+    /// The ADR-0012 cap-string the WIT name resolved to. Included so
+    /// audit + downstream layers can log the wasmos-native form.
+    pub resolved_name: String,
+    /// The grant id from CapabilityAuthority::check's Permit outcome.
+    /// Threaded into the imports frame so the runtime-guest knows
+    /// which grant authorises which import.
+    pub grant_id: Uuid,
+    /// Opaque bytes the runtime-guest consumes. Concrete shape is
+    /// wasm-cm-internal; today it is a serde-encoded grant record.
+    pub frame_bytes: Vec<u8>,
+}
+
+pub enum RouterError {
+    /// Authority returned Decision::Deny. Carries the deny reason
+    /// (as the authority formatted it) so the instantiate error
+    /// surfaces something operators can act on.
+    Denied(String),
+    /// Name did not resolve to any known cap. Carries the offending
+    /// name so operators can tell typos from missing translations.
+    Unknown(String),
+    /// Translation-side plumbing failure — malformed scope, encoder
+    /// error, etc.
+    Internal(String),
+}
+```
+
+The trait is sync (matches wasm-cm's sync `ComponentRuntime`
+contract). It is `Send + Sync` so the host state that holds it can
+be shared across threads.
+
+### The instantiate flow
+
+```
+wasmos-side handle_instantiate(cid, config)
+  ↓
+extract requested_caps from config.policy-json  (ADR-0010 §Slice F.4)
+  ↓
+route through cm.lane_dispatcher.instantiate(lane, ..., caps)
+  ↓
+WasmCm arm: RuntimeLaneDispatcher forwards to wasm-cm
+  ↓
+wasm-cm host state's CapabilityRouter.translate(cap, principal)
+  ├─ WasmosCapabilityRouter: parse cap.name as CapabilityId
+  │  ↓ CapabilityAuthority.check(principal, cap_id, constraints)
+  │  ├─ Permit(grant_id) → TranslatedCap { resolved_name, grant_id, frame_bytes }
+  │  └─ Deny(reason)     → RouterError::Denied(reason)
+  │
+  ↓ (Vec<TranslatedCap>)
+build imports frame from translated caps
+  ↓
+RuntimeGuest::instantiate_component_with_imports(handle, frame)
+  ↓
+wasm-cm returns Resource<Instance>
+```
+
+Any router deny aborts the whole instantiate — the ADR-0011
+authority is the single source of truth, and a partial-grant
+instantiate would leave the guest with a cap set that does not
+match what the operator authorised.
+
+### Native-lane parity
+
+The native lane uses the ADR-0021 `LinkerBuilder<S>` seam, not the
+router. Parity — "honour policy-json caps on the native lane too"
+— means: `handle_instantiate` builds a per-instantiate variant of
+the linker that registers only the requested + authorised caps,
+instead of registering the full Layer-1 set unconditionally.
+
+Concretely: `LinkerBuilder<S>` grows an optional `add_to_linker_scoped(
+&self, linker, requested_caps)` method that consults the same
+`CapabilityAuthority` and skips registration for any cap the
+principal does not hold. The ADR-0021 default full-linker path
+stays the default; the scoped path is opt-in via the same
+policy-json entry point Slice F.4 wires.
+
+Both lanes therefore route through `CapabilityAuthority` for the
+same principal + cap-string + constraints. Operators auditing
+"who asked for what" see the same shape regardless of lane.
+
+## Rationale
+
+**Why a trait, not a callback function.** The router holds state
+(the wasmos side needs an `Arc<CapabilityAuthority>` + tenant + audit
+sink). A trait is the natural shape for stateful pluggability. Same
+reason `LinkerBuilder<S>` is a trait in ADR-0021.
+
+**Why the router lives on wasm-cm, not wasmos-runtime.** The
+non-empty-caps rejection lives on wasm-cm. Every consumer of
+wasm-cm's `component-runtime` interface — not just wasmos — hits
+the same rejection today. Putting the router seam upstream means
+the fix is available to any wasm-cm embedder; putting it downstream
+would force each embedder to re-implement the interception logic.
+
+**Why the concrete impl lives on wasmos-runtime, not wasm-cm.**
+`CapabilityAuthority`, ADR-0012 cap-strings, and the tenant/audit
+plumbing are wasmos-native concepts. wasm-cm cannot import them
+without acquiring a dep on the wasmos stack — the same cycle
+argument that keeps the CM crate `wasmos-runtime`-free (ADR-0010
+§Rationale, ADR-0021 §Rationale). Trait+impl split closes that
+cycle: wasm-cm holds the trait, wasmos-runtime supplies the impl.
+
+**Why name = ADR-0012 cap-string verbatim.** Alternative was a
+lookup table `WITName → wasmos cap-string`. Rejected because (a)
+operator-facing audit gets confused when the same cap has two
+names, (b) guest developers reading the cap list already have to
+know the wasmos-native form to request grants, (c) new caps land
+by extending the ADR-0012 grammar; a separate lookup table would
+require a second update per addition.
+
+**Why scope is `key=value`, not free-form.** Alternative was
+opaque bytes the router decodes however it likes. Rejected because
+the authority side already commits to `Constraint{key, value}` per
+ADR-0011; matching the WIT scope shape to the authority's
+constraint shape means the router is a straight pass-through
+rather than a translator. Operators reading `wasmos.grants.list`
+rows + wasm-cm audit events see the same key + value strings.
+
+**Why deny aborts instantiate rather than degrading to a subset.**
+Alternative: on deny for cap X, drop X from the imports frame and
+proceed. Rejected because (a) the guest may have imports the
+dropped cap satisfies, so instantiate then fails with an
+unresolved-import error one layer down — worse operator experience
+than a clean deny at the boundary, (b) a policy of "silently
+partial grants" invites confusion about what a running guest can
+actually do, (c) atomic-succeed-or-fail matches how single-grant
+`wasmos.capabilities.grant` behaves.
+
+### Pros and cons summary
+
+**Pros.**
+- Closes the ADR-0010 §Slice F blocker at the right layer.
+- Reuses ADR-0011 authority + ADR-0012 grammar; no new naming.
+- Dependency-inversion keeps wasm-cm wasmos-agnostic.
+- Same audit shape as every other cap-authorisation event.
+
+**Cons.**
+- Adds a trait to wasm-cm that its non-wasmos embedders must
+  handle (default `RejectAllRouter` mitigates — same behavior they
+  see today).
+- Cross-repo coordination — updates to the trait signature require
+  bumping both crates in lock-step.
+- Constraint value semantics are still string-typed at the WIT
+  boundary; typed constraint payloads (ADR-0011 §Non-goals) are a
+  separate follow-up.
+
+## Consequences
+
+**wasm-cm.**
+- New `crates/wasmcm-runtime-api/src/router.rs` (or equivalent
+  location — the wasm-cm repo's crate topology dictates the exact
+  spot) defining `CapabilityRouter`, `TranslatedCap`, `RouterError`,
+  `Capability` (re-exported from the WIT bindings so hosts don't
+  need to import both crates).
+- `RejectAllRouter` default — returns `RouterError::Unknown` for
+  every cap. Preserves the current empty-caps-only behavior for
+  every embedder that hasn't wired a real router.
+- `hosts/rust-cm/src/lib.rs::instantiate` at line 1341 rewritten
+  to consult the router on non-empty caps. Empty caps stay on the
+  existing `RuntimeGuest::instantiate_component(handle)` fast path.
+
+**wasmos-runtime.**
+- New `WasmosCapabilityRouter` in `src/capability_translation.rs`
+  (or similar) holding `Arc<CapabilityAuthority>`.
+- `HostState::with_capability_router(router)` builder wires it.
+- Bootstrap wires the router alongside the existing authority
+  attach.
+
+**wasmos-component-manager.**
+- `handle_instantiate` extended to parse a `caps: [...]` field
+  from the config policy-json. Absent field = empty list =
+  today's shape. Present list = per-lane caps.
+- Native lane uses a new `LinkerBuilder::add_to_linker_scoped` path
+  that filters registration by authority-checked cap.
+- WasmCM lane forwards the cap list into
+  `LaneDispatcher::instantiate` via a new signature parameter.
+
+**Substrate ripples.**
+- ADR-0021 `LinkerBuilder<S>` grows the optional scoped variant.
+- ADR-0010 §Slice F gets marked landed on both lanes.
+
+**Testing.**
+- wasm-cm side: unit test that `RejectAllRouter` returns Unknown;
+  unit test that a hand-rolled `AlwaysAllowRouter` produces a
+  translated frame; integration test that instantiate with a
+  non-empty caps list actually calls the router.
+- wasmos-runtime side: unit tests for the name-parse + scope-parse
+  path; integration test that authority-denied caps abort
+  instantiate with the deny reason.
+- CM side: E2E through `wasmos.components.start` +
+  `wasmos.components.instantiate` with granted vs ungranted caps
+  on both lanes.
+
+## Rollout
+
+- **F.1 — Router trait in wasm-cm.** New trait +
+  `RejectAllRouter` default. Hooked into the host state via a
+  builder method. No behavior change — the default router
+  preserves the empty-caps-only rejection shape (just with the
+  new error variant).
+- **F.2 — instantiate consults the router.** Lift the empty-caps
+  rejection. Route through the router. Non-router-configured
+  embedders still see the original error shape via the default
+  router's Unknown variant.
+- **F.3 — wasmos-runtime WasmosCapabilityRouter.** Concrete impl
+  that parses WIT names as ADR-0012 cap-strings, consults
+  CapabilityAuthority, produces TranslatedCap on Permit.
+  Bootstrap wires it.
+- **F.4 — CM `handle_instantiate` honours policy-json caps.**
+  Parse `caps` from config; forward to lane dispatch. Native
+  lane gets a scoped LinkerBuilder path. E2E tests.
+
+Slice F.1 + F.2 are wasm-cm-only and can land in one commit each.
+F.3 + F.4 are wasmos-runtime and depend on F.2 being present in
+the wasm-cm crate wasmos-runtime paths at (`Cargo.toml`:
+`wasmcm-cm-host-rust = { path = "../wasm-cm/hosts/rust-cm" }`).
+
+## Rejected alternatives
+
+- **Ship an `AllowAllRouter` in wasm-cm as the default.** Rejected:
+  silently permitting everything would break the security posture
+  every embedder relies on today. `RejectAllRouter` is the safe
+  default — non-wasmos embedders keep seeing the "unsupported"
+  error until they wire a real router.
+- **Put the router impl in wasm-cm.** Rejected on the cycle
+  argument — wasm-cm would have to depend on wasmos-runtime for
+  the authority.
+- **Skip the router; add cap-checking directly in wasmos-runtime
+  before calling wasm-cm.** Rejected: wasm-cm's non-empty-caps
+  rejection would still fire. And the wasmos-runtime side has no
+  way to satisfy the WIT `Capability` → runtime-guest imports
+  translation without reaching into wasm-cm internals.
+- **Do the translation in the runtime-guest.wasm itself.**
+  Rejected: the runtime-guest is a wasm workload; giving it access
+  to the authority requires exposing a host cap to a workload
+  that today has no host caps by design. The router lives outside
+  the sandbox on purpose.
+
+## Open questions
+
+- **Should the trait be `async fn translate`?** The authority
+  `check` is sync today; making the router async would force the
+  invoke stack async, which fights the sync `ProcedureProvider::
+  invoke` contract wasmos-runtime relies on. Recommendation: keep
+  sync. Revisit if a future router needs to make an async
+  authority call (unlikely — the authority is in-process).
+- **How does the router see the invoking principal?** Options:
+  (a) trait method takes `principal: &Principal` — explicit,
+  matches the shape above; (b) router impl holds a thread-local
+  or InvocationScope pointer set by the caller. Recommendation:
+  (a) — explicit is safer and matches ADR-0018 §Fallback shape.
+- **What happens when the same cap appears twice in the list?**
+  Recommendation: deduplicate at the wasm-cm side before calling
+  the router; two entries with the same `(name, scope)` collapse
+  to one call. Different scopes are legitimately different caps.
+- **Do we need per-request scope narrowing?** E.g. can a caller
+  ask for `wasmos:host/kv/read@key-prefix=user/` if the grant is
+  `wasmos:host/kv/read@key-prefix=*`? Recommendation: no in F.4 —
+  the requested cap-string must match a grant exactly. Scope
+  narrowing lands as a follow-up sub-slice if a real consumer
+  needs it.
