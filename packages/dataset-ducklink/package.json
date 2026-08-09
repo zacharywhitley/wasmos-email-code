@@ -26,7 +26,7 @@
     "lint": "echo 'no lint yet'"
   },
   "dependencies": {
-    "@tegmentum/wasi-polyfill": "file:../../../../../../wasi-polyfill"
+    "@tegmentum/wasi-polyfill": "file:../../../wasi-polyfill"
   },
   "peerDependencies": {
     "@bytecodealliance/jco": "^1.23.0",
