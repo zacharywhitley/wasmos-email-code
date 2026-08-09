@@ -30,6 +30,9 @@ export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: num
 
 export interface WImports {
     "local:demo/logger"?: {
+        "[constructor]session"(name: string): number;
+        "[method]session.log"(self: number, msg: string): void;
+        "[method]session.end"(self: number): number;
     };
 }
 

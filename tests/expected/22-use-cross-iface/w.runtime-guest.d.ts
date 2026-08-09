@@ -25,9 +25,7 @@ export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: num
 
 export interface WImports {
     "local:demo/geometry"?: {
-        translate(p: Point, dx: number, dy: number): Point;
-    };
-    "local:demo/types"?: {
+        "translate"(p: Point, dx: number, dy: number): Point;
     };
 }
 

@@ -1775,13 +1775,25 @@ fn emit_register_host_providers(
     out: &mut String,
 ) -> Result<()> {
     let ifaces: Vec<&IfaceGroup<'_>> = ctx.import_ifaces.iter().collect();
-    let world_funcs: Vec<(&String, &Function)> = ctx
+    // World-level freestanding imports: no bracketed resource-ops live
+    // at world scope directly; wit-parser splits those into
+    // `ctx.world_resource_funcs` for per-resource wrapper emission, not
+    // provider routing. World-hoisted resource-op *dispatch* on the
+    // import side is a future item — the runtime's `func_slot` counter
+    // matches this exactly (world-hoisted resource-ops don't share the
+    // same interface's func-slot space).
+    let world_funcs: Vec<RouterFunc<'_>> = ctx
         .import_funcs
         .iter()
         .filter(|(_, f)| !is_resource_op(f))
-        .map(|(n, f)| (n, *f))
+        .map(|(n, f)| RouterFunc { key: n.clone(), impl_key: safe_ident(n), func: *f })
         .collect();
-    if ifaces.is_empty() && world_funcs.is_empty() {
+    let iface_router_funcs: Vec<(&IfaceGroup<'_>, Vec<RouterFunc<'_>>)> = ifaces
+        .iter()
+        .map(|g| (*g, collect_router_funcs_for_iface(ctx, g)))
+        .filter(|(_, funcs)| !funcs.is_empty())
+        .collect();
+    if iface_router_funcs.is_empty() && world_funcs.is_empty() {
         return Ok(());
     }
     writeln!(out, "// ---- registerHostProviders ------------------------------------------")?;
@@ -1796,9 +1808,29 @@ fn emit_register_host_providers(
     )?;
     writeln!(
         out,
-        " * name -> implementation. Freestanding world-level imports live"
+        " * name -> implementation. Freestanding functions are keyed by their"
     )?;
-    writeln!(out, " * under the reserved key `\"$root\"`.")?;
+    writeln!(
+        out,
+        " * `safe_ident` name (`getEnvironment`); resource operations keep the"
+    )?;
+    writeln!(
+        out,
+        " * WIT flat form (`\"[method]input-stream.read\"`,"
+    )?;
+    writeln!(
+        out,
+        " * `\"[constructor]session\"`, `\"[static]counter.reset-all\"`,"
+    )?;
+    writeln!(
+        out,
+        " * `\"[resource-drop]input-stream\"`) so the impl object drops in from"
+    )?;
+    writeln!(
+        out,
+        " * `@tegmentum/wasi-polyfill` plugin outputs verbatim. Freestanding"
+    )?;
+    writeln!(out, " * world-level imports live under the reserved key `\"$root\"`.")?;
     writeln!(out, " *")?;
     writeln!(
         out,
@@ -1826,28 +1858,10 @@ fn emit_register_host_providers(
 
     // World-level freestanding imports go under `$root`.
     if !world_funcs.is_empty() {
-        emit_provider_block(
-            ctx,
-            "$root",
-            world_funcs.iter().map(|(n, f)| (n.as_str(), *f)),
-            out,
-        )?;
+        emit_provider_block(ctx, "$root", &world_funcs, out)?;
     }
-    for g in &ifaces {
-        let funcs: Vec<(&str, &Function)> = g
-            .funcs
-            .iter()
-            .filter(|(_, f)| !is_resource_op(f))
-            .map(|(n, f)| (n.as_str(), *f))
-            .collect();
-        // Include imported-resource method dispatch too — the runtime
-        // will route `[method]res.fn` etc. through the same provider.
-        // For v0.1 we surface only freestanding functions; resource
-        // methods on the import side are a follow-up (see plan doc).
-        if funcs.is_empty() {
-            continue;
-        }
-        emit_provider_block(ctx, &g.ns, funcs.into_iter(), out)?;
+    for (g, funcs) in &iface_router_funcs {
+        emit_provider_block(ctx, &g.ns, funcs, out)?;
     }
     writeln!(out, "    return _handles;")?;
     writeln!(out, "}}")?;
@@ -1855,13 +1869,65 @@ fn emit_register_host_providers(
     Ok(())
 }
 
-fn emit_provider_block<'a>(
+/// One dispatch slot for the router `switch`, carrying the wire
+/// ordinal-inducing string (matching wit-parser's
+/// `Interface.functions` IndexMap key — insertion / WIT-source order
+/// which the runtime's `resolve_interface_func_slot` walks in wire
+/// order), the JS-side impl object key, and the underlying function.
+struct RouterFunc<'a> {
+    /// The full wit-parser function name (e.g. `bump`,
+    /// `[method]session.log`, `[constructor]session`,
+    /// `[resource-drop]input-stream`). Preserved for diagnostics.
+    #[allow(dead_code)]
+    key: String,
+    /// The property key on the `_impl` object the router dispatches
+    /// through. Freestanding funcs use `safe_ident(name)` (so
+    /// `get-environment` -> `getEnvironment`) matching every prior
+    /// caller / snapshot; resource-op funcs use the WIT flat form
+    /// verbatim (`[method]input-stream.read`), matching every
+    /// `@tegmentum/wasi-polyfill` plugin's `getImports()` shape 1:1.
+    impl_key: String,
+    func: &'a Function,
+}
+
+/// Gather the interface's router-visible functions in WIT source
+/// (`iface.functions` IndexMap insertion) order. Includes freestanding
+/// + constructor + method + static funcs. Excludes `[resource-drop]`
+/// entries: the runtime's `synthesize_resource_drop_trampoline`
+/// handles drop through the CanonResourceRegistry, not through the
+/// host-provider dispatch (`resolve_interface_func_slot` counts only
+/// func-typed instance-type exports, and resource-drop is a
+/// per-instance canon op, not a func export).
+fn collect_router_funcs_for_iface<'a>(
+    ctx: &Ctx<'a>,
+    g: &IfaceGroup<'a>,
+) -> Vec<RouterFunc<'a>> {
+    let iface = &ctx.resolve.interfaces[g.iface_id];
+    let mut out = Vec::new();
+    for (key, f) in iface.functions.iter() {
+        let impl_key = match f.kind {
+            FunctionKind::Freestanding | FunctionKind::AsyncFreestanding => safe_ident(key),
+            FunctionKind::Constructor(_)
+            | FunctionKind::Method(_)
+            | FunctionKind::AsyncMethod(_)
+            | FunctionKind::Static(_)
+            | FunctionKind::AsyncStatic(_) => key.clone(),
+        };
+        out.push(RouterFunc {
+            key: key.clone(),
+            impl_key,
+            func: f,
+        });
+    }
+    out
+}
+
+fn emit_provider_block(
     ctx: &Ctx<'_>,
     iface_ns: &str,
-    funcs: impl Iterator<Item = (&'a str, &'a Function)>,
+    funcs: &[RouterFunc<'_>],
     out: &mut String,
 ) -> Result<()> {
-    let funcs: Vec<(&str, &Function)> = funcs.collect();
     let count = funcs.len();
     writeln!(out, "    {{")?;
     writeln!(out, "        const _iface = {};", js_string(iface_ns))?;
@@ -1880,10 +1946,14 @@ fn emit_provider_block<'a>(
     )?;
     writeln!(out, "            const _vals = decodeFrame(argsFrame);")?;
     writeln!(out, "            switch (funcIdx) {{")?;
-    for (idx, (name, f)) in funcs.iter().enumerate() {
-        let js_name = safe_ident(name);
+    for (idx, rf) in funcs.iter().enumerate() {
+        let f = rf.func;
         writeln!(out, "                case {idx}: {{")?;
-        // Decode each arg
+        // Decode each arg. Handle-typed args (Own/Borrow) already
+        // decode to a raw u32 handle through `decode_expr`
+        // (`(v.tag === "own" ? v.handle : _asBorrow(v))` for the
+        // permissive path). Method-first args on the wire are
+        // `borrow<self>`; static / constructor have no self.
         let mut arg_names: Vec<String> = Vec::new();
         for (i, p) in f.params.iter().enumerate() {
             let arg_local = format!("_arg{i}");
@@ -1891,9 +1961,15 @@ fn emit_provider_block<'a>(
             writeln!(out, "                    const {arg_local} = {dec};")?;
             arg_names.push(arg_local);
         }
+        let impl_access = format!("_impl[{}]", js_string(&rf.impl_key));
         writeln!(
             out,
-            "                    const _r = _impl.{js_name}({});",
+            "                    if (typeof {impl_access} !== \"function\") throw new Error(\"registerHostProviders(\" + _iface + \"): missing impl for \" + {});",
+            js_string(&rf.impl_key)
+        )?;
+        writeln!(
+            out,
+            "                    const _r = {impl_access}({});",
             arg_names.join(", ")
         )?;
         match &f.result {
@@ -1902,6 +1978,13 @@ fn emit_provider_block<'a>(
                 writeln!(out, "                    return encodeFrame([]);")?;
             }
             Some(ty) => {
+                // Constructor returns desugar to `Type::Id ->
+                // Handle::Own` in wit-parser, so `encode_expr` produces
+                // `_encOwn(...)` with a `.__handle`-fallback wrapper —
+                // the impl can return either a raw u32 handle or a
+                // wrapper instance whose `.__handle` field is the
+                // handle. Value returns pass through the general
+                // encoder unchanged.
                 let enc = encode_expr(ctx, ty, "_r")?;
                 writeln!(out, "                    return encodeFrame([{enc}]);")?;
             }
@@ -2177,7 +2260,15 @@ fn emit_ts_register_signature(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         .import_funcs
         .iter()
         .any(|(_, f)| !is_resource_op(f));
-    if ifaces.is_empty() && !world_imports_present {
+    // Precompute per-iface router-func lists so the TS shape matches
+    // the runtime router 1:1 (freestanding + resource ops in wire
+    // order, resource ops keyed by their WIT flat form).
+    let iface_router_funcs: Vec<(&IfaceGroup<'_>, Vec<RouterFunc<'_>>)> = ifaces
+        .iter()
+        .map(|g| (*g, collect_router_funcs_for_iface(ctx, g)))
+        .filter(|(_, funcs)| !funcs.is_empty())
+        .collect();
+    if iface_router_funcs.is_empty() && !world_imports_present {
         return Ok(());
     }
     writeln!(out, "export interface {}Imports {{", pascal(&ctx.world_ref().name))?;
@@ -2198,19 +2289,26 @@ fn emit_ts_register_signature(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         }
         writeln!(out, "    }};")?;
     }
-    for g in &ifaces {
+    for (g, funcs) in &iface_router_funcs {
         let key = js_string(&g.ns);
         writeln!(out, "    {key}?: {{")?;
-        for (fname, f) in &g.funcs {
-            if is_resource_op(f) {
-                continue;
-            }
+        for rf in funcs {
+            // TS allows string-literal property names on interface
+            // members — use the JS-quoted `impl_key` verbatim so
+            // resource-op keys (`"[method]input-stream.read"`) type-
+            // check without a computed-key indexer.
+            let key_str = js_string(&rf.impl_key);
+            // Router-side params + returns render handle types as
+            // `number` — that IS the wire shape the router feeds the
+            // impl (raw u32 handle after `_asBorrow`/`_asOwn` decode).
+            // The bindRuntimeGuest side that wraps handles in resource
+            // classes still uses the wrapper type; these two paths
+            // diverge deliberately.
             writeln!(
                 out,
-                "        {}({}): {};",
-                safe_ident(fname),
-                ts_params(ctx, f, 0).join(", "),
-                ts_ret(ctx, &cn, f)
+                "        {key_str}({}): {};",
+                router_ts_params(ctx, rf.func).join(", "),
+                router_ts_ret(ctx, rf.func)
             )?;
         }
         writeln!(out, "    }};")?;
@@ -2332,6 +2430,74 @@ fn ts_params(ctx: &Ctx<'_>, f: &Function, skip: usize) -> Vec<String> {
         .skip(skip)
         .map(|p| format!("{}: {}", safe_ident(&p.name), ts_type(ctx, &p.ty)))
         .collect()
+}
+
+/// Router-side param typing — handle types render as `number` (the
+/// raw u32 the router hands the impl after
+/// `_asBorrow`/`_asOwn`-style decode). Called only from the
+/// `registerHostProviders` impls signature; the bindRuntimeGuest side
+/// still uses `ts_type` so exported / returned handles stay as
+/// wrapper classes.
+fn router_ts_params(ctx: &Ctx<'_>, f: &Function) -> Vec<String> {
+    f.params
+        .iter()
+        .map(|p| format!("{}: {}", safe_ident(&p.name), router_ts_type(ctx, &p.ty)))
+        .collect()
+}
+
+fn router_ts_ret(ctx: &Ctx<'_>, f: &Function) -> String {
+    match &f.result {
+        Some(ty) => router_ts_type(ctx, ty),
+        None => "void".into(),
+    }
+}
+
+fn router_ts_type(ctx: &Ctx<'_>, ty: &Type) -> String {
+    if let Type::Id(id) = ty {
+        let td = ctx.typedef(*id);
+        // Any handle (own/borrow) collapses to `number` at the router
+        // boundary — the wire carries a u32, the router decodes it,
+        // hands it to the impl, and re-encodes any returned u32 as
+        // `_encOwn`'s handle. Wrapping into a resource class is a
+        // caller concern.
+        if matches!(td.kind, TypeDefKind::Handle(_)) {
+            return "number".into();
+        }
+        // Chase `type` aliases so a `type alias-h = borrow<res>`
+        // still collapses.
+        if let TypeDefKind::Type(inner) = &td.kind {
+            return router_ts_type(ctx, inner);
+        }
+        // Composite arms: recurse through inner types so a
+        // `list<own<res>>` renders as `number[]`.
+        match &td.kind {
+            TypeDefKind::Option(inner) => {
+                return format!("{} | undefined", router_ts_type(ctx, inner));
+            }
+            TypeDefKind::List(inner) => {
+                return format!("{}[]", router_ts_type(ctx, inner));
+            }
+            TypeDefKind::Tuple(t) => {
+                let items: Vec<_> = t.types.iter().map(|ty| router_ts_type(ctx, ty)).collect();
+                return format!("[{}]", items.join(", "));
+            }
+            TypeDefKind::Result(r) => {
+                let ok = r
+                    .ok
+                    .as_ref()
+                    .map(|t| format!("{{ tag: \"ok\"; val: {} }}", router_ts_type(ctx, t)))
+                    .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
+                let err = r
+                    .err
+                    .as_ref()
+                    .map(|t| format!("{{ tag: \"err\"; val: {} }}", router_ts_type(ctx, t)))
+                    .unwrap_or_else(|| "{ tag: \"err\" }".to_string());
+                return format!("{ok} | {err}");
+            }
+            _ => {}
+        }
+    }
+    ts_type(ctx, ty)
 }
 
 fn prefix_params(params: &[String]) -> String {

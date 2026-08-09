@@ -53,8 +53,8 @@ export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: num
 
 export interface WImports {
     "local:demo/cb"?: {
-        now(): bigint;
-        readRandom(len: number): number[];
+        "now"(): bigint;
+        "readRandom"(len: number): number[];
     };
 }
 

@@ -483,8 +483,13 @@ export function bindRuntimeGuest(driver, instanceHandle) {
  *
  * `impls` is a plain object keyed by interface namespace
  * (`pkg:ns/iface[@ver]`); each value is a plain object of function
- * name -> implementation. Freestanding world-level imports live
- * under the reserved key `"$root"`.
+ * name -> implementation. Freestanding functions are keyed by their
+ * `safe_ident` name (`getEnvironment`); resource operations keep the
+ * WIT flat form (`"[method]input-stream.read"`,
+ * `"[constructor]session"`, `"[static]counter.reset-all"`,
+ * `"[resource-drop]input-stream"`) so the impl object drops in from
+ * `@tegmentum/wasi-polyfill` plugin outputs verbatim. Freestanding
+ * world-level imports live under the reserved key `"$root"`.
  *
  * Returns an object mapping interface namespace -> provider handle,
  * so the caller can build the `instantiateWithImports` binding list.
@@ -503,7 +508,8 @@ export function registerHostProviders(driver, impls = {}) {
             switch (funcIdx) {
                 case 0: {
                     const _arg0 = _asString(_vals[0]);
-                    const _r = _impl.get(_arg0);
+                    if (typeof _impl["get"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "get");
+                    const _r = _impl["get"](_arg0);
                     return encodeFrame([_encString(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -520,7 +526,8 @@ export function registerHostProviders(driver, impls = {}) {
             switch (funcIdx) {
                 case 0: {
                     const _arg0 = _asString(_vals[0]);
-                    const _r = _impl.log(_arg0);
+                    if (typeof _impl["log"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "log");
+                    const _r = _impl["log"](_arg0);
                     void _r;
                     return encodeFrame([]);
                 }

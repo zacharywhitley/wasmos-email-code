@@ -147,6 +147,28 @@ matching function in `impls[interfaceName]` by `funcIdx`, and
 encodes the result back into a return frame — inside a single
 `switch` per interface.
 
+The router covers **freestanding functions AND every resource
+operation**: `[method]<res>.<name>`, `[constructor]<res>`, and
+`[static]<res>.<name>`. Freestanding entries land under their
+`safe_ident` name (`getEnvironment`); resource entries keep the
+WIT flat form verbatim (`impls[iface]["[method]input-stream.read"]`)
+so a `@tegmentum/wasi-polyfill` plugin's `getImports()` output can
+be handed straight through as `impls`. `funcCount` +
+per-`funcIdx` case ordering match the wire order the runtime-
+guest's `resolve_interface_func_slot` walks — i.e., wit-parser's
+`Interface.functions` IndexMap insertion order, which is WIT-
+source order. `[resource-drop]<res>` is NOT routed through the
+provider — canonical `resource.drop` is handled by the runtime's
+`synthesize_resource_drop_trampoline`, so it never consumes a
+func slot.
+
+For every method or borrow-taking freestanding call, the router
+decodes the corresponding `own`/`borrow` arg to its raw u32
+handle before invoking the impl. A `[constructor]<res>` impl
+may return either a raw u32 handle or a wrapper instance whose
+`.__handle` field is the handle — the emitted encoder accepts
+either shape and wire-encodes as `own`.
+
 ### 3. Resource wrapper classes
 
 Every WIT resource gets a JS class:

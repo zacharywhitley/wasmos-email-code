@@ -175,6 +175,12 @@ fn run_impl(name: &str, world: Option<&str>) {
 #[test] fn rg_static_method()         { run_rg("32-static-method", None); }
 #[test] fn rg_world_hoisted_resource(){ run_rg("33-world-hoisted-resource", None); }
 #[test] fn rg_cross_iface_collision() { run_rg("34-cross-iface-resource-collision", None); }
+// Imported interface with resource ops — must appear in the router
+// switch keyed by their WIT flat name (`[constructor]bucket`,
+// `[method]bucket.put`, `[method]bucket.get`, `[static]bucket.stat`)
+// alongside freestanding funcs. Blocker 2 — every wasip2 component
+// that reaches into `wasi:io/streams` etc. depends on this dispatch.
+#[test] fn rg_import_resource_ops()   { run_rg("35-import-resource-ops", None); }
 // A new fixture exercising every primitive tag on one signature — the
 // codec-gap investigation's "primitives" row (bool/s8..u64/f32/f64/
 // char/string) all encoded on the wire from a single call.
@@ -196,8 +202,8 @@ fn runtime_guest_emitted_is_parseable() {
         "12-counter-resource", "20-import-iface", "21-export-iface",
         "22-use-cross-iface", "23-multi-iface", "30-host-resource",
         "31-borrow-vs-own", "32-static-method", "33-world-hoisted-resource",
-        "34-cross-iface-resource-collision", "80-primitives-all",
-        "81-nested-aggregates",
+        "34-cross-iface-resource-collision", "35-import-resource-ops",
+        "80-primitives-all", "81-nested-aggregates",
     ];
     for name in names {
         let path = expected_dir().join(name).join("w.runtime-guest.mjs");

@@ -25,10 +25,10 @@ export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: num
 
 export interface WImports {
     "local:demo/config"?: {
-        get(key: string): string;
+        "get"(key: string): string;
     };
     "local:demo/logger"?: {
-        log(msg: string): void;
+        "log"(msg: string): void;
     };
 }
 

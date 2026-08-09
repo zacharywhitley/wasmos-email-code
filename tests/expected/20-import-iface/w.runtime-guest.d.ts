@@ -20,8 +20,8 @@ export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: num
 
 export interface WImports {
     "local:demo/counter"?: {
-        bump(by: number): number;
-        get(): number;
+        "bump"(by: number): number;
+        "get"(): number;
     };
 }
 

@@ -584,8 +584,13 @@ export function bindRuntimeGuest(driver, instanceHandle) {
  *
  * `impls` is a plain object keyed by interface namespace
  * (`pkg:ns/iface[@ver]`); each value is a plain object of function
- * name -> implementation. Freestanding world-level imports live
- * under the reserved key `"$root"`.
+ * name -> implementation. Freestanding functions are keyed by their
+ * `safe_ident` name (`getEnvironment`); resource operations keep the
+ * WIT flat form (`"[method]input-stream.read"`,
+ * `"[constructor]session"`, `"[static]counter.reset-all"`,
+ * `"[resource-drop]input-stream"`) so the impl object drops in from
+ * `@tegmentum/wasi-polyfill` plugin outputs verbatim. Freestanding
+ * world-level imports live under the reserved key `"$root"`.
  *
  * Returns an object mapping interface namespace -> provider handle,
  * so the caller can build the `instantiateWithImports` binding list.
@@ -595,6 +600,54 @@ export function registerHostProviders(driver, impls = {}) {
         throw new TypeError("registerHostProviders: driver must have .registerHostProvider(name, funcCount) and .registerRouter(handle, cb)");
     }
     const _handles = {};
+    {
+        const _iface = "local:demo/alpha";
+        const _providerHandle = driver.registerHostProvider(_iface, 2);
+        const _impl = impls[_iface] ?? impls["local:demo/alpha"] ?? {};
+        driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {
+            const _vals = decodeFrame(argsFrame);
+            switch (funcIdx) {
+                case 0: {
+                    const _arg0 = _asString(_vals[0]);
+                    if (typeof _impl["[constructor]foo"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[constructor]foo");
+                    const _r = _impl["[constructor]foo"](_arg0);
+                    return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
+                }
+                case 1: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    if (typeof _impl["[method]foo.ping"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]foo.ping");
+                    const _r = _impl["[method]foo.ping"](_arg0);
+                    return encodeFrame([_encU32(_r)]);
+                }
+                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+            }
+        });
+        _handles[_iface] = _providerHandle;
+    }
+    {
+        const _iface = "local:demo/beta";
+        const _providerHandle = driver.registerHostProvider(_iface, 2);
+        const _impl = impls[_iface] ?? impls["local:demo/beta"] ?? {};
+        driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {
+            const _vals = decodeFrame(argsFrame);
+            switch (funcIdx) {
+                case 0: {
+                    const _arg0 = _asString(_vals[0]);
+                    if (typeof _impl["[constructor]foo"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[constructor]foo");
+                    const _r = _impl["[constructor]foo"](_arg0);
+                    return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
+                }
+                case 1: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    if (typeof _impl["[method]foo.pong"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]foo.pong");
+                    const _r = _impl["[method]foo.pong"](_arg0);
+                    return encodeFrame([_encU32(_r)]);
+                }
+                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+            }
+        });
+        _handles[_iface] = _providerHandle;
+    }
     return _handles;
 }
 

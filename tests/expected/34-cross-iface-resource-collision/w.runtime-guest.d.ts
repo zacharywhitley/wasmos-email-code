@@ -39,8 +39,12 @@ export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: num
 
 export interface WImports {
     "local:demo/alpha"?: {
+        "[constructor]foo"(name: string): number;
+        "[method]foo.ping"(self: number): number;
     };
     "local:demo/beta"?: {
+        "[constructor]foo"(name: string): number;
+        "[method]foo.pong"(self: number): number;
     };
 }
 

@@ -636,8 +636,13 @@ export function bindRuntimeGuest(driver, instanceHandle) {
  *
  * `impls` is a plain object keyed by interface namespace
  * (`pkg:ns/iface[@ver]`); each value is a plain object of function
- * name -> implementation. Freestanding world-level imports live
- * under the reserved key `"$root"`.
+ * name -> implementation. Freestanding functions are keyed by their
+ * `safe_ident` name (`getEnvironment`); resource operations keep the
+ * WIT flat form (`"[method]input-stream.read"`,
+ * `"[constructor]session"`, `"[static]counter.reset-all"`,
+ * `"[resource-drop]input-stream"`) so the impl object drops in from
+ * `@tegmentum/wasi-polyfill` plugin outputs verbatim. Freestanding
+ * world-level imports live under the reserved key `"$root"`.
  *
  * Returns an object mapping interface namespace -> provider handle,
  * so the caller can build the `instantiateWithImports` binding list.
@@ -655,12 +660,14 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.now();
+                    if (typeof _impl["now"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "now");
+                    const _r = _impl["now"]();
                     return encodeFrame([_encU64(_r)]);
                 }
                 case 1: {
                     const _arg0 = _asU32(_vals[0]);
-                    const _r = _impl.readRandom(_arg0);
+                    if (typeof _impl["readRandom"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "readRandom");
+                    const _r = _impl["readRandom"](_arg0);
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encU8(_x)))) }]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
