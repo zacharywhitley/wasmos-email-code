@@ -1,0 +1,14 @@
+package cognition:webgpu-linker@0.1.0;
+
+/// Import-shaped world consumed by `wasmtime::component::bindgen!`
+/// so the host trait surface for `browser:webgpu@0.8.0` gets
+/// generated. The world in `browser-wit/webgpu.wit` (`webgpu-host`)
+/// exports the interfaces — that shape is for components that
+/// **provide** WebGPU, not for hosts that satisfy guest imports.
+/// This companion world is the mirror: import the same interfaces,
+/// which triggers wasmtime bindgen's `Host*` trait generation for
+/// each resource and interface method.
+world linker {
+    import browser:webgpu/types@0.8.0;
+    import browser:webgpu/gpu@0.8.0;
+}
