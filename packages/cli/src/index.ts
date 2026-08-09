@@ -28,17 +28,42 @@ export {
 export { dispatch } from "./bin.js";
 
 export {
-  runVersion,
-  readCliVersion,
-} from "./commands/version.js";
-
-export {
   runCreate,
   create,
   findPnpmWorkspaceRoot,
   type CreateOptions,
   type CreateResult,
 } from "./commands/create.js";
+export {
+  runAdd,
+  add,
+  type AddOptions,
+  type AddResult,
+} from "./commands/add.js";
+export {
+  runDev,
+  dev,
+  type DevOptions,
+} from "./commands/dev.js";
+export {
+  runInspect,
+  inspectProject,
+  renderInspectTree,
+  buildTree,
+  type InspectNode,
+  type InspectKind,
+} from "./commands/inspect.js";
+export {
+  runVersion,
+  readCliVersion,
+} from "./commands/version.js";
+
+export {
+  CATALOG,
+  lookupCatalogEntry,
+  formatCatalog,
+  type CatalogEntry,
+} from "./catalog.js";
 
 export {
   renderTemplate,

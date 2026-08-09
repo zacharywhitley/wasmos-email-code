@@ -1,9 +1,14 @@
 #!/usr/bin/env node
 // `vela` CLI entry — the shape `bin` in package.json points at.
 //
-// Subcommands wire in as they land in the @vela/cli landing. This
-// commit adds `create`; follow-up commits wire `add`, `dev`,
-// `inspect`.
+// Subcommands:
+// - `vela create <name> [--template <t>] [--dry-run]`  scaffold a project
+// - `vela init [projectName] [flags]`                  auth-showcase scaffold (legacy)
+// - `vela add <name> [--install] [--list] [--dry-run]` append canonical Vela deps
+// - `vela dev [dir] [--port N] [--host]`               thin wrapper around vite dev
+// - `vela inspect [dir]`                               text ASCII component graph
+// - `vela version`                                     print CLI version
+// - `vela --help`
 //
 // The dispatch is intentionally exhaustive-switched so an unknown
 // subcommand produces a helpful message + non-zero exit rather than
@@ -12,6 +17,9 @@
 import { parseArgs, type ParsedArgs } from "./argparse.js";
 import { runInit } from "./init-cmd.js";
 import { runCreate } from "./commands/create.js";
+import { runAdd } from "./commands/add.js";
+import { runDev } from "./commands/dev.js";
+import { runInspect } from "./commands/inspect.js";
 import { runVersion } from "./commands/version.js";
 
 /**
@@ -37,6 +45,12 @@ export async function dispatch(args: ParsedArgs): Promise<number> {
       return runCreate(args.positional, args.flags);
     case "init":
       return runInit(args);
+    case "add":
+      return runAdd(args.positional, args.flags);
+    case "dev":
+      return runDev(args.positional, args.flags, args.passthrough);
+    case "inspect":
+      return runInspect(args.positional);
     case "version":
       return runVersion();
     default:
@@ -54,6 +68,10 @@ function printHelp(): void {
 Usage:
   vela create <name> [--template <t>]    Scaffold a fresh Vela app.
   vela init  [projectName] [flags]       Auth-showcase scaffold (legacy).
+  vela add   <name> [--install]          Append canonical Vela deps.
+  vela add   --list                      Print the package catalog.
+  vela dev   [dir] [--port N] [--host]   Run \`vite dev\` in the project.
+  vela inspect [dir]                     Text ASCII component graph.
   vela version                           Print CLI version.
   vela --help                            This help.
 
@@ -62,10 +80,10 @@ Usage:
 
 Examples:
   vela create my-app --template kanban
-  vela create my-notes --template notion --dry-run
-
-More subcommands (add, dev, inspect) land in follow-up commits of
-the @vela/cli landing — see PLAN.md §14.17.
+  vela add auth
+  vela add --list
+  vela dev
+  vela inspect
 `);
 }
 
