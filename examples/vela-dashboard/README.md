@@ -246,13 +246,62 @@ section, none of the following ship here:
 
 ## Deferred / follow-ups tracked against this demo
 
-### SSR (`curl http://localhost:5312/engineering-metrics`)
+### SSR (`curl http://localhost:5312/engineering-metrics`) — shipped 2026-08-09
 
 Plan doc [success criteria #2](../../docs/vela-phase-3-analytics-dashboard.md#success-criteria) —
-`curl` returning rendered HTML before wasm boots — is aspirational
-in this landing. The Vite dev server ships a client-rendered
-shell. Wiring `wasmos-ui-ssr-render-cli` into the demo (the same
-way `examples/task-list` does) will land as a follow-up.
+`curl` returning rendered HTML with panels' first frame visible
+before wasm boots — is **PASS**. `src/ssr.mjs` is a Node ESM
+entry that:
+
+- Reuses the shipped `demo-data-mock.mjs` DatasetProvider (the
+  pre-duckdb-wasm mock — DuckDB itself is a browser-hosted wasm
+  module, so a Node SSR context can't call it). The mock runs the
+  same four aggregations in JS over the seed rows.
+- Renders each visible panel as a small `<div
+  class="vela-dashboard-ssr-panel">` with the panel's title +
+  first-frame table rows.
+- Emits a `<script type="application/json"
+  id="vela-dashboard-ssr">` hydration payload carrying the
+  SSR-time rows so a client hydrator can paint the same rows
+  before duckdb-wasm boots (subsequent live updates come from the
+  real provider).
+
+The Vite `configureServer` middleware in `vite.config.mjs`
+intercepts `GET /` and `GET /engineering-metrics`, calls
+`renderFullPage()`, runs the output through Vite's
+`transformIndexHtml` (so `/@vite/client` HMR still injects), and
+returns the composed shell.
+
+Alternative simpler path (documented, not the shipping default):
+`node src/ssr.mjs > dist/prerendered.html` produces a static
+`prerendered.html` at build time; a caller who prefers static
+hosting swaps that file in for the client-rendered `index.html`.
+Either path uses the same `src/ssr.mjs` core.
+
+**Why not `wasmos-ui-ssr-render-cli`?** That crate renders WIT
+component-hosted UI (the same way `examples/task-list` does — it
+has an actual `task-list.component.wasm`). The dashboard shell
+is pure JS today (`@vela/dashboard` is a JS runtime; the D-018
+visualization IR compiles to JSON, not wasm). Wiring the shell
+through `wasmos-ui-ssr` would require componentising the shell —
+a larger lift than this SSR proof needs. When the dashboard runs
+inside a WIT-shaped host in a future landing, the SSR path
+composes on top of `wasmos-ui-ssr` unchanged.
+
+**Verification:**
+
+```sh
+pnpm -F @wasmos/example-vela-dashboard dev &
+curl -sS http://127.0.0.1:5312/engineering-metrics \
+    | grep -E 'panel-title|vela-dashboard-panel-ssr'
+# → three panels appear (Latency p99, Error rate, Top errors);
+#   Revenue is absent because the SSR default principal is
+#   engineer-role.
+```
+
+A `pnpm -F @wasmos/example-vela-dashboard test` vitest suite
+asserts `renderFullPage()` returns HTML with each panel title and
+that the hydration payload script is well-formed.
 
 ### Real DuckDB browser provider — shipped 2026-08-09
 
