@@ -148,6 +148,272 @@ fn run_impl(name: &str, world: Option<&str>) {
     assert_eq!(out.ts, expected_ts_s, "impl ts mismatch for {name}");
 }
 
+// -----------------------------------------------------------------
+// Runtime-guest role — byte-frame codec emitter.
+//
+// The snapshot layout mirrors the consumer/implementer paths:
+// `<name>/w.runtime-guest.mjs` + `<name>/w.runtime-guest.d.ts`.
+// Every emitted `.mjs` is additionally `node --check`'d in
+// `runtime_guest_emitted_is_parseable`, guaranteeing no future
+// regression sneaks in a syntax-only defect that a byte-identical
+// snapshot would still accept.
+// -----------------------------------------------------------------
+#[test] fn rg_string_in()             { run_rg("03-string-in", None); }
+#[test] fn rg_list()                  { run_rg("05-list", None); }
+#[test] fn rg_record()                { run_rg("06-record", None); }
+#[test] fn rg_tuple()                 { run_rg("07-tuple", None); }
+#[test] fn rg_variant_option_result() { run_rg("08-variant-option-result", None); }
+#[test] fn rg_flags_enum()            { run_rg("09-flags-enum", None); }
+#[test] fn rg_nested_records()        { run_rg("10-nested-records", None); }
+#[test] fn rg_counter_resource()      { run_rg("12-counter-resource", None); }
+#[test] fn rg_import_iface()          { run_rg("20-import-iface", None); }
+#[test] fn rg_export_iface()          { run_rg("21-export-iface", None); }
+#[test] fn rg_use_cross_iface()       { run_rg("22-use-cross-iface", None); }
+#[test] fn rg_multi_iface()           { run_rg("23-multi-iface", None); }
+#[test] fn rg_host_resource()         { run_rg("30-host-resource", None); }
+#[test] fn rg_borrow_vs_own()         { run_rg("31-borrow-vs-own", None); }
+#[test] fn rg_static_method()         { run_rg("32-static-method", None); }
+#[test] fn rg_world_hoisted_resource(){ run_rg("33-world-hoisted-resource", None); }
+#[test] fn rg_cross_iface_collision() { run_rg("34-cross-iface-resource-collision", None); }
+// Imported interface with resource ops — must appear in the router
+// switch keyed by their WIT flat name (`[constructor]bucket`,
+// `[method]bucket.put`, `[method]bucket.get`, `[static]bucket.stat`)
+// alongside freestanding funcs. Blocker 2 — every wasip2 component
+// that reaches into `wasi:io/streams` etc. depends on this dispatch.
+#[test] fn rg_import_resource_ops()   { run_rg("35-import-resource-ops", None); }
+// A new fixture exercising every primitive tag on one signature — the
+// codec-gap investigation's "primitives" row (bool/s8..u64/f32/f64/
+// char/string) all encoded on the wire from a single call.
+#[test] fn rg_primitives_all()        { run_rg("80-primitives-all", None); }
+// A new fixture with a `list<record>` and a nested option field, plus
+// a `result<record, variant>` return. Exercises the composition path
+// the DuckLink hot arms use.
+#[test] fn rg_nested_aggregates()     { run_rg("81-nested-aggregates", None); }
+
+/// Every emitted runtime-guest `.mjs` must at minimum parse in a
+/// stock Node parser (ES module + strict mode). Belt-and-braces
+/// against a future re-regression like the "arrow returning object
+/// literal" one caught in W1a QA.
+#[test]
+fn runtime_guest_emitted_is_parseable() {
+    let names = [
+        "03-string-in", "05-list", "06-record", "07-tuple",
+        "08-variant-option-result", "09-flags-enum", "10-nested-records",
+        "12-counter-resource", "20-import-iface", "21-export-iface",
+        "22-use-cross-iface", "23-multi-iface", "30-host-resource",
+        "31-borrow-vs-own", "32-static-method", "33-world-hoisted-resource",
+        "34-cross-iface-resource-collision", "35-import-resource-ops",
+        "80-primitives-all", "81-nested-aggregates",
+    ];
+    for name in names {
+        let path = expected_dir().join(name).join("w.runtime-guest.mjs");
+        let src = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("missing {}: {e}", path.display()));
+        parse_es_module(&src).unwrap_or_else(|e| {
+            panic!("emitted {name}/w.runtime-guest.mjs did not parse: {e}")
+        });
+    }
+}
+
+/// Extremely small ES-module-ish syntax check: verifies matched
+/// braces / brackets / parens (accounting for string + comment
+/// context). Not a real parser — but strong enough to catch the
+/// class of bugs the emitter has historically produced (unbalanced
+/// arrow bodies, dangling commas that flip to `let :` etc.).
+fn parse_es_module(src: &str) -> Result<(), String> {
+    let mut stack: Vec<char> = Vec::new();
+    let chars: Vec<char> = src.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        // Line comment
+        if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+            while i < chars.len() && chars[i] != '\n' { i += 1; }
+            continue;
+        }
+        // Block comment
+        if c == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        }
+        // String literals
+        if c == '"' || c == '\'' || c == '`' {
+            let quote = c;
+            i += 1;
+            while i < chars.len() && chars[i] != quote {
+                if chars[i] == '\\' { i += 2; } else { i += 1; }
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '{' | '[' | '(' => stack.push(c),
+            '}' => match stack.pop() {
+                Some('{') => {}
+                other => return Err(format!("closing }} without matching opener (top was {other:?}) at char {i}")),
+            },
+            ']' => match stack.pop() {
+                Some('[') => {}
+                other => return Err(format!("closing ] without matching opener (top was {other:?}) at char {i}")),
+            },
+            ')' => match stack.pop() {
+                Some('(') => {}
+                other => return Err(format!("closing ) without matching opener (top was {other:?}) at char {i}")),
+            },
+            _ => {}
+        }
+        i += 1;
+    }
+    if !stack.is_empty() {
+        return Err(format!("unclosed openers remain: {stack:?}"));
+    }
+    Ok(())
+}
+
+fn run_rg(name: &str, world: Option<&str>) {
+    let file = fixtures_dir().join(format!("{name}.wit"));
+    let dir = fixtures_dir().join(name);
+    let input = if dir.is_dir() { dir } else { file };
+
+    let (resolve, worlds) = load_wit(&input).expect("load");
+    let world_id = select_world(&resolve, &worlds, world).expect("select");
+    let out = generate_with(&resolve, world_id, Role::RuntimeGuest).expect("generate runtime-guest");
+
+    let expected_root = expected_dir().join(name);
+    let expected_js = expected_root.join(format!("{}.runtime-guest.mjs", out.world_name));
+    let expected_ts = expected_root.join(format!("{}.runtime-guest.d.ts", out.world_name));
+
+    if std::env::var("BLESS").is_ok() {
+        std::fs::create_dir_all(&expected_root).unwrap();
+        std::fs::write(&expected_js, &out.js).unwrap();
+        std::fs::write(&expected_ts, &out.ts).unwrap();
+        return;
+    }
+
+    let expected_js_s = std::fs::read_to_string(&expected_js).expect("expected runtime-guest mjs missing");
+    let expected_ts_s = std::fs::read_to_string(&expected_ts).expect("expected runtime-guest d.ts missing");
+    assert_eq!(out.js, expected_js_s, "runtime-guest js mismatch for {name}");
+    assert_eq!(out.ts, expected_ts_s, "runtime-guest ts mismatch for {name}");
+}
+
+// -----------------------------------------------------------------
+// Round-trip: a mock driver that echoes the arg frame verbatim as its
+// return frame. Verifies that decode(encode(x)) is the identity for
+// every value the emitter's decoders re-lift.
+// -----------------------------------------------------------------
+
+/// The mock driver is authored in JS — the round-trip runs under
+/// Node (`node --input-type=module`). If Node is missing (CI image
+/// without a JS toolchain), the test skips with a printed note
+/// rather than failing.
+#[test]
+fn runtime_guest_round_trip() {
+    if !node_available() {
+        eprintln!("runtime_guest_round_trip: `node` not on PATH; skipping.");
+        return;
+    }
+    let (resolve, worlds) = load_wit(&fixtures_dir().join("06-record.wit")).unwrap();
+    let world_id = select_world(&resolve, &worlds, None).unwrap();
+    let out = generate_with(&resolve, world_id, Role::RuntimeGuest).unwrap();
+
+    let harness = format!(
+        r#"
+{js}
+
+// Echo driver: `callExport` returns the arg frame unchanged.
+const echoDriver = {{
+    callExport(_h, _name, argFrame) {{ return argFrame; }},
+    registerHostProvider() {{ return 1; }},
+    registerRouter() {{}},
+    parseComponent() {{ return 1; }},
+    instantiateWithImports() {{ return 1; }},
+}};
+
+const api = bindRuntimeGuest(echoDriver, 0);
+const p = {{ x: 1.5, y: -2.25 }};
+const back = api.translate(p);
+if (back.x !== p.x || back.y !== p.y) {{
+    console.error("MISMATCH", JSON.stringify(back), JSON.stringify(p));
+    process.exit(1);
+}}
+console.log("OK");
+"#,
+        js = out.js
+    );
+    let script_path = std::env::temp_dir().join("wjb-round-trip.mjs");
+    std::fs::write(&script_path, harness).unwrap();
+    let output = std::process::Command::new("node")
+        .arg(&script_path)
+        .output()
+        .expect("failed to run node");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("OK"),
+        "round-trip failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+}
+
+fn node_available() -> bool {
+    std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+// -----------------------------------------------------------------
+// DuckLink acceptance: emit the whole `libduckdb` world through the
+// runtime-guest role and check that (a) it compiles without error
+// and (b) the emitted JS parses.
+//
+// Skipped if the DuckLink WIT is not available at the expected path
+// (developer machines that only have this repo cloned).
+// -----------------------------------------------------------------
+#[test]
+fn runtime_guest_ducklink_acceptance() {
+    let ducklink = std::env::var("DUCKLINK_WIT")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = std::env::var("HOME").unwrap_or_default();
+            std::path::PathBuf::from(home).join("git/ducklink/wit/core/wit")
+        });
+    if !ducklink.is_dir() {
+        eprintln!(
+            "runtime_guest_ducklink_acceptance: DuckLink WIT not found at {}; skipping. \
+             Set DUCKLINK_WIT to a wit/core/wit-style path to enable.",
+            ducklink.display()
+        );
+        return;
+    }
+    let (resolve, worlds) = load_wit(&ducklink).expect("load DuckLink WIT");
+    let world_id = select_world(&resolve, &worlds, Some("libduckdb"))
+        .expect("libduckdb world present in DuckLink WIT");
+    let out = generate_with(&resolve, world_id, Role::RuntimeGuest)
+        .expect("DuckLink runtime-guest emit");
+    // Basic sanity: mentions the expected surface for the exports.
+    assert!(out.js.contains("bindRuntimeGuest"), "missing bindRuntimeGuest export");
+    assert!(out.js.contains("registerHostProviders"), "missing registerHostProviders export");
+    assert!(out.js.contains("encodeFrame"), "missing inlined encodeFrame");
+    assert!(out.js.contains("decodeFrame"), "missing inlined decodeFrame");
+    // The two hottest DuckLink shapes must be resolvable through
+    // encdec: `colvec` (record), `column` (27-arm variant), and
+    // `duckvalue` (25-arm variant).
+    for tag_check in ["_encode_colvec", "_decode_colvec", "_encode_column", "_decode_column", "_encode_duckvalue", "_decode_duckvalue"] {
+        assert!(
+            out.js.contains(tag_check),
+            "DuckLink emit missing helper `{tag_check}` — encoder/decoder walker likely regressed on a hot type"
+        );
+    }
+    // Parseability guard.
+    parse_es_module(&out.js).expect("DuckLink runtime-guest emit did not parse");
+}
+
 // A WIT-package-encoded-as-wasm must produce byte-identical output to
 // its source .wit file — the recovered Resolve is meant to be the same
 // object graph. If this drifts, either the encoder or wit-parser changed

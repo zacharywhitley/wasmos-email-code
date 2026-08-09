@@ -129,8 +129,14 @@ pub fn generate_with_options(
     options: EmitOptions,
 ) -> Result<Generated> {
     let world_name = resolve.worlds[world].name.clone();
-    let js = emit::js::emit_with_options(resolve, world, role, options.clone())?;
-    let ts = emit::ts::emit_with(resolve, world, role)?;
+    let (js, ts) = match role {
+        Role::Consumer | Role::Implementer => {
+            let js = emit::js::emit_with_options(resolve, world, role, options.clone())?;
+            let ts = emit::ts::emit_with(resolve, world, role)?;
+            (js, ts)
+        }
+        Role::RuntimeGuest => emit::runtime_guest::generate(resolve, world)?,
+    };
     Ok(Generated {
         world_name,
         js,

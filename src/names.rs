@@ -14,6 +14,14 @@ const JS_RESERVED: &[&str] = &[
     "in", "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try",
     "typeof", "var", "void", "while", "with", "yield", "let", "static", "await", "async",
     "implements", "interface", "package", "private", "protected", "public",
+    // Strict-mode reserved / cannot be used as a formal parameter or
+    // simple assignment target. ES modules and class bodies are
+    // strict by default, so a WIT param named `arguments` or `eval`
+    // must be renamed on the JS side to avoid `SyntaxError: Unexpected
+    // eval or arguments in strict mode`. Real cases live in
+    // DuckLink's `runtime.wit` (scalar-callback-registry.register:
+    // `arguments: list<funcarg>`).
+    "arguments", "eval",
 ];
 
 pub fn safe_ident(s: &str) -> String {

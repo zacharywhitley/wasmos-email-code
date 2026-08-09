@@ -38,6 +38,14 @@ pub fn emit_with(resolve: &Resolve, world: WorldId, role: Role) -> Result<String
             emit_memory_provider_iface(&mut out)?;
             emit_create_import_bag_decl(&mut out)?;
         }
+        Role::RuntimeGuest => {
+            // Runtime-guest TS emission lives in
+            // `emit::runtime_guest::generate`; this legacy entry point
+            // is off that dispatch path.
+            return Err(anyhow::anyhow!(
+                "emit::ts::emit_with: Role::RuntimeGuest is emitted by emit::runtime_guest, not emit::ts"
+            ));
+        }
     }
     Ok(out)
 }

@@ -171,11 +171,54 @@ const instanceHandle = driver.instantiateWithImports(componentHandle, [
 const resultFrame = driver.callExport(instanceHandle, 'my-export', new Uint8Array(0))
 ```
 
+## Typed bindings for the byte-frame wire
+
+The driver speaks raw byte frames. To lift them to typed JS
+per your workload's WIT, use `wit-js-bindgen`'s
+`--role runtime-guest` emitter:
+
+```sh
+wit-js-bindgen path/to/wit --role runtime-guest --out src/gen
+```
+
+Then, in your workload code:
+
+```js
+import { bootRuntimeGuestFromUrl } from '@tegmentum/wasmos-browser'
+import runtimeGuestUrl from '@tegmentum/wasmos-browser/runtime-guest.wasm?url'
+import { bindRuntimeGuest, registerHostProviders } from './gen/w.runtime-guest.mjs'
+
+const { driver } = await bootRuntimeGuestFromUrl(runtimeGuestUrl)
+const handles = registerHostProviders(driver, {
+  'wasi:cli/environment@0.2.6': { getEnvironment() { return [] } },
+})
+const componentHandle = driver.parseComponent(workloadBytes)
+const instanceHandle = driver.instantiateWithImports(
+  componentHandle,
+  Object.entries(handles).map(([interfaceName, providerHandle]) =>
+    ({ interfaceName, providerHandle })),
+)
+const api = bindRuntimeGuest(driver, instanceHandle)
+api.someTypedExport(...) // marshalled through the byte-frame codec
+```
+
+The `--role runtime-guest` emitter inlines its own
+`encodeFrame`/`decodeFrame` mirroring
+`wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs` — no runtime
+dependency on `@wasmos/codec` or jco. Full deep-dive:
+[`wit-js-bindgen/docs/runtime-guest-role.md`](../../docs/runtime-guest-role.md).
+
+The examples in this directory that hand-roll a subset of the
+codec (notably `form-recovery/main.mjs`, which implements 7 of the
+25 codec tags) predate the emitter. They still work — the codec's
+wire format is stable — but new workloads should use the emitter
+instead of a hand-rolled codec.
+
 ## What it does not do
 
-- **No workload-typed bindings.** The driver speaks raw byte frames.
-  Layer `@tegmentum/wasmos-host-js` on top to get typed
-  checkpoint/hydrate/host-effect plumbing.
+- **No workload-typed bindings out of the box.** The driver speaks
+  raw byte frames; use `--role runtime-guest` above (or layer
+  `@tegmentum/wasmos-host-js` on top) to get typed calls.
 - **No continuity workflow.** Same — see the `wasmos-host-js`
   `browser/continuity-only` export.
 - **No jco transpilation.** By design. The runtime-guest is the
