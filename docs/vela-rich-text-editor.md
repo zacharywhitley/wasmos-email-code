@@ -1,0 +1,208 @@
+# Rich-text editor — architectural plan
+
+**Status:** planning, 2026-08-08
+**Blocks:** [vela-strategy.md §3 Example 3 Notion](./vela-strategy.md#example-3-notion--linear--jira-style-application--later-phase-3), [Example 5 CMS](./vela-strategy.md#example-5-cms--later-phase-3)
+**Depends on:** [D-013](./decisions.md#d-013), [D-014](./decisions.md#d-014), [D-015](./decisions.md#d-015), [D-016](./decisions.md#d-016), [D-017](./decisions.md#d-017), [D-018](./decisions.md#d-018), [D-019](./decisions.md#d-019)
+
+## Preamble
+
+A block-based rich-text editor is the load-bearing gap between Vela's current infrastructure and the Notion + CMS Phase-3 rewrites. Both apps' essence is "author structured content collaboratively"; neither is achievable without it. This doc scopes the landing across two phases (Phase A single-user, Phase B collaborative), picks the underlying library, defines the WIT boundary, and enumerates what composes cleanly with existing Vela infrastructure vs what needs new work.
+
+## Library choice — Lexical
+
+Comparison of the five candidates evaluated:
+
+| Library | Size (gzip) | Framework | Model | License | Verdict |
+|---|---|---|---|---|---|
+| **Lexical** (Meta) | ~50 KB core | vanilla + React adapter | node tree | MIT | **choice** |
+| ProseMirror | ~80 KB | vanilla | schema tree | MIT | second choice; canonical but heavier + more ceremony |
+| TipTap | ~90 KB | wraps ProseMirror; framework wrappers | ProseMirror schema | MIT | ProseMirror wrapper — inherits its size |
+| Slate | ~30 KB | React only | JSON tree | MIT | React lock-in violates Vela tier-1 constraint |
+| Custom | 500-2000 LOC | vanilla | free | — | rejected: contenteditable / IME / undo edge cases are notoriously hard; not our value-add |
+
+**Lexical wins** because it has a vanilla core (no React lock-in), a block-model-native node tree (matches Notion's essence), a well-defined serialization shape (`SerializedEditorState` JSON), an SSR-safe boot story, and reasonable bundle size. Extensible via `LexicalNode` subclasses for custom blocks (image / embed / code / poll / callout). Actively maintained by Meta; MIT licensed.
+
+Framework adapters (React / Vue / Svelte / Angular) are *downstream* of the Vela-shipped vanilla core, mirroring [D-007](./decisions.md#d-007)'s framework-adapter fit tiers pattern.
+
+## Two-phase scope split
+
+### Phase A — single-user editing (unblocks CMS)
+
+Ships a working editor with document state, block types, serialization, and persistence. No collaborative editing. This is enough to build a functioning CMS (author writes, saves, publishes) and enough to build a single-user Notion (personal notes / journal).
+
+### Phase B — real-time collaboration (unblocks multi-user Notion)
+
+Adds a CRDT overlay (Yjs) so multiple viewers can edit the same document concurrently. Phase A's persistence interface stays the same; Phase B injects a CRDT sync layer between the editor and the WIT-shape document store.
+
+The two phases share the same `wasmos:rich-text-doc` WIT interface — Phase B doesn't rewrite Phase A, it adds a synchronization implementation of the same contract.
+
+## The WIT boundary — `wasmos:rich-text-doc`
+
+The editor's DOM-facing interaction (contenteditable, selection, IME) stays JS-side — same reasoning as [`@vela/code-render`](../packages/code-render/) (shipped 2026-08-09): the editing surface is contenteditable + browser APIs, no benefit crosses a WIT ABI.
+
+The document STATE is different. It's serializable, subscribable, and composes with dataset writes + blob-store attachments + policy DSL gates + cross-doc sync. A `wasmos:rich-text-doc@0.1.0` interface exposes:
+
+```
+package wasmos:rich-text-doc@0.1.0;
+
+interface rich-text-doc {
+    type document-id = string;
+    type patch = list<u8>;               // serialized state-delta; opaque at WIT layer
+    type serialized-state = list<u8>;    // canonical Lexical SerializedEditorState JSON, UTF-8 encoded
+
+    record document-metadata {
+        id: document-id,
+        title: string,
+        created-at-ms: u64,
+        updated-at-ms: u64,
+        updated-by: string,               // principal id
+    }
+
+    variant doc-error {
+        not-found(document-id),
+        permission-denied(document-id),
+        conflict(document-id),            // optimistic-concurrency failure
+        invalid-patch(string),
+        internal(string),
+    }
+
+    resource document {
+        constructor(id: document-id);
+        get-metadata: func() -> result<document-metadata, doc-error>;
+        load: func() -> result<serialized-state, doc-error>;
+        apply-patch: func(patch: patch, expected-version: option<u64>) -> result<u64, doc-error>;
+        subscribe: func() -> subscription;
+    }
+
+    resource subscription {
+        next: func() -> result<patch, doc-error>;
+        close: func();
+    }
+
+    list-documents: func() -> result<list<document-metadata>, doc-error>;
+    create-document: func(title: string) -> result<document-metadata, doc-error>;
+}
+```
+
+The reference implementation is dataset-backed: documents are rows in a `documents` table (`id`, `title`, `serialized_state`, `version`, `created_at_ms`, `updated_at_ms`, `updated_by`), and `apply-patch` is an `update` with optimistic-concurrency version check. Patches fan through `subscribe`.
+
+## Components
+
+### `@vela/rich-text` — the JS editor package
+
+- Wraps Lexical's vanilla core.
+- Registers Vela-standard block types: `paragraph`, `heading` (h1-h4), `bullet-list` / `ordered-list` + `list-item`, `quote`, `code` (with `@vela/code-render` for syntax highlight), `image` (via `wasmos:blob-store`), `embed` (structured embed for links / videos / PDFs), `callout` (Notion-style aside), `divider`.
+- Serialization: canonical Lexical `SerializedEditorState` JSON as source of truth; `serializeToMarkdown()` / `serializeToHtml()` as export helpers.
+- Reactive integration: `editor.stateCell()` returns a `@vela/reactive` `ReadonlyCell<SerializedEditorState>` that fires on every accepted change. Consumers derive from this for word-count / auto-save / dirty-flag / policy checks.
+- Doc-persistence adapter: `bindToDocument(editor, doc)` where `doc` is a `wasmos:rich-text-doc` `document` handle — every editor state change becomes an `apply-patch` call; every incoming patch (from `subscribe`) becomes an editor state merge.
+
+### `crates/wasmos-rich-text-doc` — Rust reference implementation
+
+- Dataset-backed persistence: reuses `wasmos-dataset-duckdb` — documents are DuckDB rows.
+- `apply-patch` opens a transaction, checks the current version against `expected-version`, updates the row, bumps version, fans a delta through subscribers.
+- Blob-store integration: images / embeds reference blob keys; the `document` resource surfaces the referenced blobs (via `wasmos:blob-store`) so a garbage collector knows what's live.
+
+### `@wasmos/rich-text-doc` — JS package mirroring the WIT
+
+- Same shape as `@wasmos/dataset` / `@wasmos/blob-store` — WIT-generated bindings + a small `createMockDocumentStore()` for demos.
+
+## The capability graph
+
+Read top-down; each `?` is a D-013 mount-time capability + D-017 policy DSL gate.
+
+```
+Editor mount
+  |
+  ├── (identity check via wasmos:auth) — authenticated?
+  |
+  ├── Policy DSL: require role != null (or per-document ACL)
+  |
+  ├── wasmos:rich-text-doc.create-document | list-documents | get(id)
+  |     └── D-013 grant: rich-text-doc-read on the document namespace
+  |
+  ├── ? Policy DSL: require canEdit(document) (from a policy rule)
+  |     └── D-013 grant: rich-text-doc-write on the document
+  |     └── Editor gains write-mode; without it, view-only
+  |
+  ├── wasmos:blob-store.put | get — for image blocks
+  |     └── D-013 grant: blob-store-write on the document's blob namespace
+  |
+  └── (Phase B) Yjs sync provider — real-time collaboration
+        └── Every peer's edits arrive as CRDT ops → editor state merge
+        └── D-015 identity attaches an author id to each op
+```
+
+A viewer whose grant is revoked mid-session ([D-013 revocation channel](./decisions.md#d-013), shipped 2026-08-08) sees the editor drop to view-only or unmount cleanly.
+
+## Composition with existing Vela infrastructure
+
+Every dependency is already shipped:
+
+- **`wasmos:dataset` writes** (shipped 2026-08-08) — documents are dataset rows; patches are `update` calls with optimistic concurrency via the `version` column.
+- **`wasmos:blob-store`** (shipped 2026-08-08) — image + embed + attachment persistence.
+- **D-017 policy DSL** — per-document permissions (`allow document.edit(doc) if principal.id == doc.owner_id or principal.role == "admin"`).
+- **`@vela/reactive`** — `editor.stateCell()`, `derive` word-count / dirty-flag / etc.
+- **`@vela/reactive/cross-doc`** — cross-tab sync for the "same doc open in two tabs" case (Phase A). Phase B replaces this with a CRDT sync provider.
+- **`@vela/router`** — per-document URLs (`/docs/:id`).
+- **`@vela/auth-reactive`** — principal cell for the "who's editing" byline + policy-gated view/edit mode.
+- **`@vela/code-render`** (shipped 2026-08-09) — the `code` block delegates rendering to `highlight()`.
+- **[D-008 SSR](./decisions.md#d-008)** — server render initial document state; hydrate on the client. Editor's node-tree serialization is SSR-safe (Lexical's core exposes the render pipeline).
+- **D-013 mount-time capabilities + revocation channel** — enforce edit grants; revoke mid-session tears down cleanly.
+
+Nothing on the critical path requires new infrastructure beyond `wasmos:rich-text-doc` + the editor package itself.
+
+## Landing sequence
+
+| # | Landing | Depends on | Rough size |
+|---|---|---|---|
+| A1 | `wasmos:rich-text-doc` WIT + `crates/wasmos-rich-text-doc` reference (dataset-backed) + `@wasmos/rich-text-doc` JS mock | shipped dataset + blob-store | large — WIT + Rust + JS + tests |
+| A2 | `@vela/rich-text` package (Lexical wrapper + block registry + serialization + doc-persistence adapter) | A1 | large — new package + tests |
+| A3 | CMS Phase-3 rewrite (`examples/vela-cms/`) — the visible proof | A1 + A2 | medium — demo app + Playwright |
+| B1 | Yjs CRDT sync provider + `wasmos:rich-text-doc` collaborative reference impl | A1 | large — CRDT integration |
+| B2 | Notion-shaped Phase-3 rewrite (`examples/vela-notion/`) — multi-user collab demo | A1 + A2 + B1 | medium — demo app + Playwright |
+
+Cadence: land A1 first (unblocks both A2 and B1). A2 in parallel with B1 possible. A3 requires A2; B2 requires A2 + B1.
+
+Roughly 5-8 focused agent runs for Phase A + CMS demo. Another 3-5 for Phase B + Notion demo.
+
+## Success criteria
+
+**Phase A** is done when:
+
+1. `@vela/rich-text` mounts an editor, honors keyboard shortcuts (bold / italic / code / heading / list / quote), and persists to a `wasmos:rich-text-doc` document.
+2. Image blocks upload via `wasmos:blob-store` (drag-drop or paste); code blocks render via `@vela/code-render`.
+3. CMS demo (`examples/vela-cms/`) runs end-to-end: author writes an article with images + code blocks, saves, previews via SSR, publishes; a viewer without the edit role sees view-only mode.
+4. Cross-tab sync via `@vela/reactive/cross-doc` — same doc open in two tabs shows changes within a paint frame (last-writer-wins; conflict-resolution is Phase B).
+5. Bundle size for editor + one document ≤ 100 KB gzipped (Lexical's floor + Vela wrapping + code-render for code blocks).
+
+**Phase B** is done when:
+
+1. Two users editing the same document see each other's changes in real time via Yjs CRDT sync.
+2. Cursor + selection presence indicators (like `<vela-chat>`'s typing indicator, but continuous).
+3. Notion demo (`examples/vela-notion/`) runs end-to-end: two-user collaborative editing on shared documents with per-document permissions.
+4. Offline authoring works: edits queue locally, sync when the peer/store reconnects.
+
+## Explicit non-goals
+
+- **Version history / undo across sessions.** Ephemeral in-editor undo/redo only. Time-travel is a future landing.
+- **Comments / suggestions / track changes.** Follow-ups after Phase B.
+- **Rich embeds beyond image + video + link-unfurl.** Structured embeds are a plugin surface; a "type X embed" landing sits on top of the block registry.
+- **Non-CRDT collaboration** (operational transform / server-authoritative reconciliation). CRDT is the right shape for this problem; OT is not on any Vela roadmap.
+- **Multi-language RTL / bidi.** Phase C or later; Lexical has some support but hardening is a distinct effort.
+
+## Design calls to make at landing time (not now)
+
+- Whether to expose Lexical's `NodeMap` shape at the Vela package's public surface or hide it entirely behind a Vela-shaped abstraction. Hiding is more Vela-shaped but locks out consumers who want to extend with custom Lexical nodes; exposing invites tight coupling. Recommended: expose but document as an escape hatch.
+- Whether image blocks embed the blob-store key as a data attribute or resolve to a data URL at render time. First is share-safe; second is offline-safe. Probably: attribute for the block, data URL for the initial paint.
+- Where the auto-save debounce lives (editor package? doc-adapter? consumer?). Recommended: doc-adapter, configurable via `bindToDocument(editor, doc, { debounceMs: 500 })`.
+
+## Cross-links
+
+- [vela-strategy.md §3](./vela-strategy.md#3-rewrite-famous-web-applications) — where Notion + CMS sit in the roadmap.
+- [D-017 policy DSL](./decisions.md#d-017) — per-document permissions.
+- [D-018 dataset](./decisions.md#d-018) — document persistence layer.
+- [wasmos:blob-store WIT](../wit/deps/wasmos-blob-store/blob-store.wit) — image + attachment storage.
+- [`@vela/code-render`](../packages/code-render/) — code-block rendering (shipped 2026-08-09).
+- [D-014 progressive reactivity](./decisions.md#d-014) — editor state as a reactive cell.
+- [D-013 mount-time capabilities](./decisions.md#d-013) + revocation — edit-grant enforcement.
+- [D-008 SSR](./decisions.md#d-008) — server render of initial document.
