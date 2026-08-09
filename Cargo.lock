@@ -3640,6 +3640,8 @@ version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "22f6172bdec972074665ed81ed53b71da00bfc44b65a753cfde883ec4c702a1a"
 dependencies = [
+ "libc",
+ "rand_chacha 0.3.1",
  "rand_core 0.6.4",
 ]
 
@@ -3649,7 +3651,7 @@ version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9ef1d0d795eb7d84685bca4f72f3649f064e6641543d3a8c415898726a57b41"
 dependencies = [
- "rand_chacha",
+ "rand_chacha 0.9.0",
  "rand_core 0.9.5",
 ]
 
@@ -3662,6 +3664,16 @@ dependencies = [
  "chacha20 0.10.1",
  "getrandom 0.4.3",
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "rand_chacha"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6c10a63a0fa32252be49d21e7709d4d4baf8d231c2dbce1eaa8141b9b127d88"
+dependencies = [
+ "ppv-lite86",
+ "rand_core 0.6.4",
 ]
 
 [[package]]
@@ -5628,6 +5640,7 @@ dependencies = [
  "wasmos-metrics",
  "wasmos-runtime",
  "wasmos-sql-types",
+ "wasmos-workflow",
  "wit-bindgen 0.44.0",
  "wit-bindgen-rt",
 ]
@@ -5708,6 +5721,7 @@ dependencies = [
  "wasmos-metrics",
  "wasmos-runtime",
  "wasmos-sql-types",
+ "wasmos-workflow",
  "wasmtime 47.0.2",
  "wat",
 ]
@@ -5967,6 +5981,7 @@ name = "wasmos-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "bytes",
  "duckdb",
  "ducklink-runtime",
@@ -6014,6 +6029,7 @@ dependencies = [
  "wasmos-scheduler",
  "wasmos-sql-types",
  "wasmos-time",
+ "wasmos-workflow",
  "wasmparser 0.253.0",
  "wasmtime 47.0.2",
  "wasmtime-wasi",
@@ -6048,6 +6064,7 @@ dependencies = [
  "wasmos-capability",
  "wasmos-runtime",
  "wasmos-sql-types",
+ "wasmos-workflow",
 ]
 
 [[package]]
@@ -6116,6 +6133,18 @@ name = "wasmos-wasi-provider"
 version = "0.1.0"
 dependencies = [
  "wasmos-capability",
+]
+
+[[package]]
+name = "wasmos-workflow"
+version = "0.1.0"
+dependencies = [
+ "rand 0.8.7",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "uuid",
+ "wasmos-sql-types",
 ]
 
 [[package]]

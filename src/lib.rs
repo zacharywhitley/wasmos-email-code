@@ -164,6 +164,18 @@ pub mod sql_extensions;
 /// deferrals.
 pub mod capability_authority_boot;
 
+/// ADR-0026 §S3 — [`capability_translation::WasmosCapabilityRouter`]:
+/// wasmos-runtime's impl of `wasmcm_cm_host::CapabilityRouter`.
+/// Translates WIT `capability{name, scope}` records into ADR-0012
+/// cap-strings, consults [`crate::HostState`]-shared
+/// [`wasmos_capability_authority::CapabilityAuthority::check`] for
+/// the invoking principal, and returns a `TranslatedCap` on Permit
+/// or a `RouterError::Denied` on Deny. Attach via
+/// [`wasmcm_cm_host::CoreEngineView::capability_router`] so
+/// guest-driven `component-runtime.instantiate(caps)` calls flow
+/// through the authority instead of the default RejectAll behavior.
+pub mod capability_translation;
+
 /// Bootstrap-side helpers for Chronos store selection —
 /// [`chronos_boot::load_chronos_storage_path`] parses the
 /// `chronos.storage_path` key out of the configuration-provider
