@@ -27,7 +27,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
 use wasmtime::{Engine, Store};
-use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+use wasmtime_wasi::{DirPerms, FilePerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 /// Per-store state. Carries the WIT resource table + wgpu instance
 /// (via [`handle_table::GpuState`]) alongside the WASI context that
@@ -52,6 +52,64 @@ impl HostState {
             wasi,
             wasi_table: ResourceTable::new(),
         }
+    }
+
+    /// Constructor variant that honors caller-supplied WASI preopens,
+    /// argv, and environment. Landed by M18.9-A so the standalone
+    /// binary can wire an `INFLECT_MODEL_DIR` env var + a `/models`
+    /// preopen for the cognition wasi-nn-tvm satisfier without
+    /// requiring the host process to already have those in scope.
+    ///
+    /// - `argv` populates `wasi:cli/environment.get-arguments()`.
+    ///   Passed verbatim; the binary's own name is not prepended (the
+    ///   guest's `std::env::args()` iterator starts with whatever the
+    ///   caller puts first, so a caller that wants argv[0] to match
+    ///   POSIX convention should include it).
+    /// - `dirs` are `(host, guest)` pairs mounted read-only with the
+    ///   host's ambient authority. Cognition's wasi-nn-tvm satisfier
+    ///   only calls `std::fs::read` against its preopen root, so
+    ///   read-only permissions are sufficient for M18.9-A.
+    /// - `env`: `Some(v)` uses the exact list; `None` inherits the
+    ///   host process's environment (matches the zero-arg constructor's
+    ///   behavior for backward compatibility).
+    pub fn new_with_wasi(
+        argv: &[String],
+        dirs: &[(std::path::PathBuf, String)],
+        env: Option<&[(String, String)]>,
+    ) -> Result<Self> {
+        let mut builder = WasiCtxBuilder::new();
+        builder.inherit_stdio();
+
+        if !argv.is_empty() {
+            builder.args(argv);
+        }
+
+        match env {
+            Some(pairs) => {
+                builder.envs(pairs);
+            }
+            None => {
+                builder.inherit_env();
+            }
+        }
+
+        for (host, guest) in dirs {
+            builder
+                .preopened_dir(host, guest, DirPerms::READ, FilePerms::READ)
+                .map_err(anyhow::Error::from)
+                .with_context(|| {
+                    format!(
+                        "opening preopen host={:?} guest={guest:?}",
+                        host.display()
+                    )
+                })?;
+        }
+
+        Ok(Self {
+            gpu: handle_table::GpuState::new(),
+            wasi: builder.build(),
+            wasi_table: ResourceTable::new(),
+        })
     }
 }
 
@@ -109,13 +167,37 @@ pub fn add_to_linker(linker: &mut Linker<HostState>) -> Result<()> {
 /// wasmtime store is configured without async support and WASI is
 /// wired via the sync bindings.
 pub fn run_component(engine: &Engine, path: impl AsRef<Path>) -> Result<()> {
+    run_component_with_wasi_config(engine, path, &[], &[], None)
+}
+
+/// Same shape as [`run_component`], but accepts caller-supplied WASI
+/// argv / preopens / env. Introduced by M18.9-A to support the
+/// cognition wasi-nn-tvm regression, which requires:
+///
+/// - An `INFLECT_MODEL_DIR` env var so the satisfier knows the preopen
+///   root (`/models` by convention).
+/// - A preopen mapping the host's `nano-tvm/` directory to `/models`
+///   in the guest, so the satisfier's `std::fs::read` sees the
+///   decoder tar + graph-io.json sidecar.
+/// - A `WASI_NN_SMOKE_MODEL_DIR` env var the smoke consumer's
+///   `wasi:cli/run` implementation reads.
+///
+/// See the crate-level docstring for the CLI-level option shape.
+pub fn run_component_with_wasi_config(
+    engine: &Engine,
+    path: impl AsRef<Path>,
+    argv: &[String],
+    dirs: &[(std::path::PathBuf, String)],
+    env: Option<&[(String, String)]>,
+) -> Result<()> {
     let path_ref = path.as_ref();
     let component = Component::from_file(engine, path_ref)
         .map_err(anyhow::Error::from)
         .with_context(|| format!("loading component from {path_ref:?}"))?;
     let mut linker: Linker<HostState> = Linker::new(engine);
     add_to_linker(&mut linker)?;
-    let mut store: Store<HostState> = Store::new(engine, HostState::new());
+    let state = HostState::new_with_wasi(argv, dirs, env)?;
+    let mut store: Store<HostState> = Store::new(engine, state);
     let command = wasmtime_wasi::p2::bindings::sync::Command::instantiate(
         &mut store, &component, &linker,
     )
