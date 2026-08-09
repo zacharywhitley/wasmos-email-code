@@ -84,7 +84,7 @@ pub mod subscription;
 pub use document::Document;
 pub use error::{DocError, Result};
 pub use store::{DatasetBackedStore, DocumentMetadata, MAX_DOCUMENT_ID_BYTES, MAX_TITLE_BYTES};
-pub use subscription::{Subscription, BROADCAST_CAPACITY};
+pub use subscription::{SubscribeMessage, Subscription, BROADCAST_CAPACITY};
 
 use async_trait::async_trait;
 

@@ -50,8 +50,15 @@ pub const BROADCAST_CAPACITY: usize = 128;
 /// every subscriber, or a terminal `Deleted` signal the
 /// [`SubscriberRegistry::drop_document`] path sends when
 /// `delete_document` closes every open subscription.
+///
+/// Exposed `pub` (additively; previously `pub(crate)`) so sibling
+/// provider crates that satisfy the [`crate::RichTextDoc`] trait can
+/// wire their own per-document broadcast fan-out and hand receivers
+/// back through [`Subscription::from_broadcast_receiver`]. The
+/// reference dataset provider still uses [`Subscription::new`]
+/// (the pub(crate) shorthand) unchanged.
 #[derive(Debug, Clone)]
-pub(crate) enum SubscribeMessage {
+pub enum SubscribeMessage {
     Patch(Vec<u8>),
     Deleted(String),
 }
@@ -138,6 +145,24 @@ impl Subscription {
             document_id,
             receiver: Some(receiver),
         }
+    }
+
+    /// Public constructor for sibling provider crates (e.g.
+    /// [`wasmos-rich-text-doc-crdt`]) that implement
+    /// [`crate::RichTextDoc`] on top of their own per-document
+    /// broadcast fan-out. Additive to the pre-existing pub(crate)
+    /// [`Self::new`] so out-of-tree providers can return a
+    /// `Subscription` from
+    /// [`crate::RichTextDoc::subscribe`] driven by a
+    /// `broadcast::Sender<SubscribeMessage>` they own.
+    ///
+    /// [`wasmos-rich-text-doc-crdt`]: https://crates.io/crates/wasmos-rich-text-doc-crdt
+    #[must_use]
+    pub fn from_broadcast_receiver(
+        document_id: String,
+        receiver: broadcast::Receiver<SubscribeMessage>,
+    ) -> Self {
+        Self::new(document_id, receiver)
     }
 
     /// Await the next patch delivered to the subscribed document.
