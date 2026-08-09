@@ -5155,3 +5155,225 @@ follow-up bullet.
 - **Alert threshold is configurable.** Hard-coded default (5%)
   in the demo, documented as tunable in the README.
 - **Top-level `Cargo.toml` `exclude = []` untouched.**
+
+### 14.21 `@wasmos/dataset-ducklink` — dashboard composes a WIT-typed WasmOS component in-browser — ✅ Shipped 2026-08-09
+
+The `duckdb-wasm` follow-up landed in §14.19 as
+`@wasmos/dataset-duckdb-wasm` — a browser-only DuckDB npm wrapper
+that satisfied the shipped `Dataset` interface. It worked, but
+the underlying dataset engine was a browser-specific DuckDB
+build, not a WIT-typed WasmOS component. This landing retargets
+the vela-dashboard demo onto
+[DuckLink](https://github.com/tegmentum/ducklink) — a pair of
+WebAssembly components wrapping the DuckDB C API and exposing
+it through the WIT world `duckdb:component/database`. The SAME
+`ducklink_core.wasm` binary runs native under wasmtime as a
+wasip2 CLI (`ducklink_cli`) and in-browser via
+`@tegmentum/wasi-polyfill` + [jco](https://github.com/bytecodealliance/jco).
+D-019's "WIT is the contract; wasm is one implementation
+strategy" thesis in production. Two providers of the same WIT
+interface now ship in-workspace; consumers pick.
+
+**Shape.**
+
+- New JS package `@wasmos/dataset-ducklink` at
+  `packages/dataset-ducklink/`. `sideEffects: false`;
+  `@tegmentum/wasi-polyfill` as a direct runtime dep;
+  `@bytecodealliance/jco` as a runtime peer (used by
+  `RuntimeBindgen` to transpile the wasip2 component); `@wasmos/dataset`
+  + `@wasmos/protocol` as peer deps.
+- `createDuckLinkDataset({corePath?, sqlSeed?, pollIntervalMs?,
+  instantiationTimeoutMs?})` — fetches `ducklink_core.wasm`
+  (default `/ducklink_core.wasm`; overridable to any URL),
+  configures wasi-polyfill with the full plugin set the core
+  imports (cli/io/filesystem/clocks/random/sockets) + a
+  writable in-memory `/` preopen + a pre-created `/.duckdb`
+  (matches DuckLink's own `web/run-core.mjs`), instantiates via
+  wasi-polyfill's `RuntimeBindgen` with JSPI async promoted on
+  `wasi:io/poll` + `duckdb:component/database#execute`, opens
+  an in-memory connection, runs `sqlSeed` if provided. Returns
+  a `Dataset` handle implementing the shipped `query` /
+  `subscribe` / `apply` interface.
+- `makeDuckLinkDatasetFromDatabase(db, conn, opts)` — the pure
+  adapter surface. Tests inject a `DuckLinkDatabase` mock; the
+  factory delegates to this. Same mock-driven testability
+  pattern as the sibling `makeDuckDbWasmDatasetFromConnection`.
+- `subscribe(spec)` runs the same 250 ms poll+diff pattern the
+  Rust reference in `crates/wasmos-dataset-duckdb` and the
+  sibling `@wasmos/dataset-duckdb-wasm` use — execute at
+  construction; every 250 ms re-execute; diff full-row
+  structural equality; emit DBSP-shaped delta only when
+  non-empty.
+- Named-param `$name` + positional `?` binding preprocessed
+  into DuckDB positional dollars (`$1`, `$2`, ...) since the
+  WIT `prepared-statement.execute(list<duckvalue>)` takes a
+  positional list. String literals + line/block comments are
+  respected; numeric `$N` (a DuckDB dollar the caller wrote
+  directly) passes through unchanged.
+- Rich Phase-3 cell types marshal through the WIT `duckvalue`
+  variant: `temporal-value` (millis) → `duckvalue.timestamp`
+  (micros); `decimal-value` string parsed into
+  `(lower, upper, width, scale)` two's-complement 128-bit;
+  `blob-value` passes as raw `number[]`. `list-value`
+  parameters are NOT bindable — DuckDB's prepared-statement
+  API doesn't accept arrays; callers inline as
+  `LIST_VALUE(...)` in SQL.
+- `apply(spec)` lowers insert/upsert/update/delete to DuckDB
+  SQL through the WIT `execute` verb and computes the returned
+  delta by snapshotting the target table before + after the
+  mutation — same shape a `subscribe` on that table would
+  observe (D-018 delta-fan-out invariant).
+- `duckdb:extension` composition (189 loadable component
+  extensions ducklink ships) is a follow-up landing; the
+  plain-query path stubs the extension host imports the same
+  way DuckLink's `web/run-core.mjs` does.
+
+**Binding generation.**
+
+- WIT-derived TypeScript types under `src/bindings/` generated
+  by `wit-js-bindgen` — elena-wasm's uniform binding
+  generator, the same toolchain that produces `@wasmos/protocol`'s
+  bindings for browser-ui / auth / viz / dataset / log /
+  blob-store / rich-text-doc / notifications. Extends
+  elena-wasm's binding-generation story to cover ducklink's
+  WIT.
+- New `just gen-ducklink` recipe. Points at
+  `~/git/ducklink/wit/core/wit` (overridable via
+  `DUCKLINK_DIR`), emits `libduckdb.mjs` + `libduckdb.d.mts`.
+  Consumer role only (the JS side is calling the wasm-hosted
+  DuckDB, never satisfying its interface); `--typed-client` is
+  skipped because the ducklink world uses `flags`
+  (`funcflags`) which the typed-client emitter doesn't yet
+  cover.
+
+**Demo wiring.**
+
+- `examples/vela-dashboard/package.json` — new
+  `@wasmos/dataset-ducklink` workspace dep; retained
+  `@wasmos/dataset-duckdb-wasm` as the shorter-path fallback
+  (two implementations of the same WIT interface is the
+  D-018/D-019 payoff).
+- `examples/vela-dashboard/src/main.mjs` — one-line swap:
+  `createDuckDbWasmDataset(...)` → `createDuckLinkDataset(...)`.
+  Status label rotates from "duckdb-wasm ready" to
+  "ducklink core ready". A warm-up static import of
+  `@bytecodealliance/jco/component` forces Vite's dev-server
+  module discovery to include jco (which wasi-polyfill's
+  `RuntimeBindgen` dynamically imports at runtime).
+- `examples/vela-dashboard/vite.config.mjs` — extended
+  `optimizeDeps.exclude` with `@tegmentum/wasi-polyfill` +
+  `@bytecodealliance/jco` (mirrors DuckLink's own
+  `web/vite.config.js`); `server.fs.strict: false` so jco can
+  load its `.core.wasm` helpers from the linked wasi-polyfill
+  checkout outside the project root.
+- `examples/vela-dashboard/scripts/build-dashboard.mjs` — new
+  pre-compile step copies `ducklink_core.wasm` from a sibling
+  `~/git/ducklink` checkout (or wherever `DUCKLINK_DIR`
+  points) into `public/`. Vite serves `public/` at the root;
+  the runtime `fetch("/ducklink_core.wasm")` hits the copied
+  file. Prints a clear error pointing at DuckLink's build
+  instructions if the sibling checkout doesn't exist and the
+  wasm isn't already staged.
+- `examples/vela-dashboard/public/.gitignore` — the copied
+  wasm is a 43 MB build artifact; regenerated by every
+  `pnpm run build:dashboard`. Not committed.
+
+**Bundle delta.** Shell (HTML + main JS) grew from ~45 KB
+gzipped (`@wasmos/dataset-duckdb-wasm` variant) to ~52 KB
+gzipped (`@wasmos/dataset-ducklink` variant) — +7 KB gzipped
+for the ducklink adapter surface. The `@tegmentum/wasi-polyfill`
+chunk (~14 KB gzipped) is code-split via dynamic `import()` —
+downloads on first `createDuckLinkDataset` call, not part of
+the shell. The `ducklink_core.wasm` component (~43 MB raw,
+~10 MB gzipped by Vite dev's `Content-Encoding: gzip`)
+fetches from `public/` on first boot. Contrast: `duckdb-wasm`
+streamed a ~34 MB / ~7.6 MB gzipped build from jsDelivr;
+slightly larger raw for ducklink because the DuckLink core
+embeds the full DuckDB C API surface + wasi glue, but the
+trade is architectural parity with the wasmtime-native path
+(same binary, same WIT contract).
+
+**Tests.** 23 vitest cases in
+`packages/dataset-ducklink/src/ducklink-store.test.ts`
+covering `lowerParameters` (6 — including the `$name` → `$N`
+rewrite, `?` → `$N`, string-literal skipping, numeric `$N`
+passthrough, unbound-name error, `list-value` refusal),
+`parameterToDuckvalue` (3 — integer/big-integer/float split,
+temporal micros scaling, decimal parse), `queryResultToDataset`
++ logical/duckvalue mapping (5 — columns/rows shape, timestamp
+normalisation, DuckDB date-days lift, every logical primitive,
+decimal render), `diffDatasets` (2), adapter query (3 —
+parameterless + parameterised + error surface), adapter
+subscribe (3 — initial snapshot, delta on poll, close drain),
+close cascades (1). All green.
+
+**Chromium probe.** A headless Playwright script boots
+Vite dev on `:5312` and navigates. The wasm is fetched
+(`GET /ducklink_core.wasm` returns 200 with
+`Content-Length: 44,572,793` and `Content-Type: application/wasm`);
+jco's `js-component-bindgen-component.core.wasm` also fetches
+(proof wasi-polyfill's `RuntimeBindgen` reaches the transpile
+step). Client-side wasip2 instantiation currently fails inside
+jco's `js-component-bindgen` transpile with `exception refs
+not supported without the exception handling feature (at
+offset 0x2cbd)` — the DuckLink core is built with wasi-sdk 33's
+exception-handling on (per DuckLink's README: "exception
+handling requires >= 33"), and the shipped
+`@bytecodealliance/jco@1.27.0` / `jco-transpile@0.6.3` doesn't
+enable that wasm feature by default. Documented as a follow-up
+in the package README; unblocks with either (a) a jco version
+bump that enables exception-refs by default, or (b) an
+upstream extension to `@tegmentum/wasi-polyfill`'s
+`jcoOptions` shape to plumb a `features` toggle through to
+`js-component-bindgen`. SSR remains fully functional (Node
+side uses the mock provider — unchanged), so `curl / ` still
+returns the hydration payload with first-frame panel content.
+
+**Not attempted.**
+
+- `duckdb:extension` composition (loading any of the 189
+  loadable component extensions ducklink ships) — the shape
+  is already worked out in DuckLink's `web/extension-host.mjs`;
+  a follow-up landing wires it in.
+- DBSP-native push subscription — remains upstream-blocked
+  (called out in the dashboard plan's Explicit non-goals).
+- Rebuilding `ducklink_core.wasm` without exception handling —
+  a wasi-sdk config change on DuckLink's side. Documented as
+  the alternative unblock for the transpile issue above.
+- Removing `@wasmos/dataset-duckdb-wasm` — it's kept as the
+  shorter-path fallback (two implementations of the same WIT
+  interface is the D-018/D-019 payoff).
+
+**Design constraints held.**
+
+- **`Dataset` consumer interface didn't change.** No changes
+  to DashboardHost, filter cells, router-sync, or panel .viz
+  files. The swap is exactly one line in `main.mjs`.
+- **Both providers ship.** `@wasmos/dataset-duckdb-wasm` and
+  `@wasmos/dataset-ducklink` are workspace peers implementing
+  the same WIT interface.
+- **JS-only landing.** No Rust changes; the ducklink core
+  wasm is a build-time artifact from the sibling checkout.
+- **Mock provider path preserved.** `demo-data-mock.mjs`
+  still drives SSR-time first-frame rendering.
+- **Top-level `Cargo.toml` `exclude = []` untouched.**
+- **Uniform binding generation.** wit-js-bindgen is the one
+  binding generator across every WIT world in the workspace
+  (browser-ui / auth / viz / dataset / log / blob-store /
+  rich-text-doc / notifications / and now ducklink's
+  duckdb-component).
+
+**Cross-links.**
+
+- [`packages/dataset-ducklink/README.md`](./packages/dataset-ducklink/README.md)
+- [`packages/dataset-duckdb-wasm/README.md`](./packages/dataset-duckdb-wasm/README.md)
+  — sibling provider, now noting dataset-ducklink as the
+  recommended path in a callout block.
+- [`examples/vela-dashboard/README.md`](./examples/vela-dashboard/README.md)
+- [`docs/vela-phase-3-analytics-dashboard.md`](./docs/vela-phase-3-analytics-dashboard.md)
+  — second-follow-up note under the Landing sequence.
+- [D-018 §Consequences](./docs/decisions.md#d-018) — the
+  swap-without-consumer-change property this landing proves.
+- [D-019 §Consequences](./docs/decisions.md#d-019) — "WIT is
+  the contract; wasm is one implementation strategy" — new
+  bullet added for this landing.

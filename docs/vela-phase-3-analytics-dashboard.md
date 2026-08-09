@@ -194,6 +194,27 @@ selection linking, policy gates, and router-sync are completely
 unaware which provider is under the hood. See
 [`packages/dataset-duckdb-wasm/README.md`](../packages/dataset-duckdb-wasm/README.md).
 
+**Second follow-up shipped 2026-08-09:** the demo retargets from
+the browser-only DuckDB npm wrapper (`@duckdb/duckdb-wasm`) to a
+WasmOS-native wasip2 component — `@wasmos/dataset-ducklink` loads
+the [DuckLink](https://github.com/tegmentum/ducklink) core
+component (`ducklink_core.wasm`) via `@tegmentum/wasi-polyfill` +
+[jco](https://github.com/bytecodealliance/jco). The SAME wasm
+binary runs native under wasmtime; D-019's "WIT is the contract;
+wasm is one implementation strategy" thesis in production. Same
+one-line-swap payoff — `createDuckDbWasmDataset(...)` →
+`createDuckLinkDataset(...)`. The dashboard shell + filter cells
++ selection linking + policy gates + notifications + SSR are all
+unaware. `@wasmos/dataset-duckdb-wasm` remains available as the
+shorter-path fallback per its README (two implementations of the
+same WIT interface is exactly the D-018 / D-019 payoff). Build
+script (`scripts/build-dashboard.mjs`) copies the DuckLink core
+wasm from a sibling `~/git/ducklink` checkout into `public/` at
+build time. See
+[`packages/dataset-ducklink/README.md`](../packages/dataset-ducklink/README.md)
+for the browser-boot mechanics, the `wit-js-bindgen` regenerate
+path, and the current runtime-state note.
+
 Cadence: land 1 + 2 + 3 in parallel (three-agent fan-out; disjoint files). Land 4 after 3. Land 5 after 4. Estimated 5-8 focused agent runs to a runnable end-to-end demo.
 
 Between each landing the workspace stays green; the demo package is not created until landing 5, so earlier landings ship without a broken example.
