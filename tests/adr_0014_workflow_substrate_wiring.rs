@@ -587,6 +587,66 @@ async fn authority_bulk_grant_with_one_bad_entry_reports_failed_aggregate() {
     assert_eq!(failed, 1, "one entry should fail");
 }
 
+// ---- ADR-0014 §S5 — wait long-poll ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wasmos_workflow_wait_returns_immediately_on_terminal_workflow() {
+    // Spawn a CM workflow (start completes synchronously in the
+    // S3 scaffold), then wait() must return the terminal descriptor
+    // in less than one poll interval.
+    let system = init().await.expect("init");
+    let start_out = system
+        .sql()
+        .execute("CALL wasmos.components.start('wait-terminal', 'src', '{}')")
+        .expect("start");
+    let Value::String(workflow_id) = &start_out.rows[0][0] else {
+        panic!("workflow-id expected");
+    };
+    let workflow_id = workflow_id.clone();
+
+    let call = format!(
+        "CALL wasmos.workflow.wait('{workflow_id}', 5000)",
+    );
+    let started_at = std::time::Instant::now();
+    let out = system.sql().execute(&call).expect("wait dispatch");
+    let elapsed = started_at.elapsed();
+    assert!(
+        elapsed.as_millis() < 100,
+        "wait on already-terminal must return promptly; took {elapsed:?}"
+    );
+    assert_eq!(out.rows.len(), 1);
+    let Value::Json(row_json) = &out.rows[0][0] else {
+        panic!("expected Json row");
+    };
+    assert!(
+        row_json.contains("\"status\":\"completed\""),
+        "wait must return the terminal descriptor; got: {row_json}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wasmos_workflow_wait_respects_default_timeout() {
+    // No timeout arg → default. Since CM's start completes
+    // synchronously, wait() returns immediately with the terminal
+    // descriptor — same as the explicit-timeout case above.
+    let system = init().await.expect("init");
+    let start_out = system
+        .sql()
+        .execute("CALL wasmos.components.start('wait-default', 'src', '{}')")
+        .expect("start");
+    let Value::String(workflow_id) = &start_out.rows[0][0] else {
+        panic!("workflow-id expected");
+    };
+    let workflow_id = workflow_id.clone();
+    let call = format!("CALL wasmos.workflow.wait('{workflow_id}')");
+    let out = system.sql().execute(&call).expect("wait no-timeout");
+    assert_eq!(out.rows.len(), 1);
+    let Value::Json(row_json) = &out.rows[0][0] else {
+        panic!("expected Json");
+    };
+    assert!(row_json.contains("\"status\":\"completed\""));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn workflows_projection_schema_visible_in_catalog() {
     // ProjectionProvider registration is proven via the presence of

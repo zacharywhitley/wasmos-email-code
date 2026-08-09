@@ -624,6 +624,47 @@ fn build_definitions() -> Vec<ProcedureDefinition> {
             required_capability: "wasmos:workflow/read".into(),
             execution_class: ExecutionClass::Idempotent,
         },
+        // ADR-0014 §S5 — wait(workflow-id, timeout-ms?). Long-poll
+        // sibling of status: blocks (up to timeout-ms) for the
+        // workflow to reach a terminal state, then returns its
+        // descriptor. Falls through with a still-non-terminal
+        // descriptor when the timeout fires. Idempotent — safe to
+        // retry on the same operation-id (repeated waits just
+        // resume the poll).
+        //
+        // Operational caveat (documented in the handler): the wait
+        // occupies the invoking SqlService caller's thread for the
+        // duration. On a single-threaded runtime this blocks other
+        // CALLs until the wait resolves; on multi-threaded runtimes
+        // it blocks one worker. The bounded timeout is what keeps
+        // the substrate honest — callers cannot request an
+        // unbounded wait.
+        //
+        // Default timeout — chosen to be short enough that a
+        // caller's dashboard round-trip doesn't stall forever, long
+        // enough to actually catch most CM `start` completions
+        // (which finish in ms today).
+        ProcedureDefinition {
+            schema_name: "wasmos.workflow".into(),
+            procedure_name: "wait".into(),
+            parameters: vec![
+                ParameterDefinition {
+                    parameter_name: "workflow-id".into(),
+                    parameter_type: "string".into(),
+                    required: true,
+                },
+                ParameterDefinition {
+                    parameter_name: "timeout-ms".into(),
+                    parameter_type: "u32".into(),
+                    required: false,
+                },
+            ],
+            returns: Some(ReturnShape {
+                shape_kind: "scalar".into(),
+            }),
+            required_capability: "wasmos:workflow/read".into(),
+            execution_class: ExecutionClass::Idempotent,
+        },
     ]
 }
 
@@ -647,6 +688,7 @@ impl ProcedureProvider for WorkflowSubstrate {
             "cancel" => handle_cancel(self, arguments),
             "list" => handle_list(self, arguments),
             "firings-history" => handle_firings_history(self, arguments),
+            "wait" => handle_wait(self, arguments),
             _ => Err(ProcedureError::NotFound),
         }
     }
@@ -836,6 +878,72 @@ fn handle_firings_history(
     handle_describe(substrate, args)
 }
 
+/// Default timeout for [`wait`] when the caller omits `timeout-ms`.
+/// Chosen to be short enough that a caller's dashboard round-trip
+/// doesn't stall forever, long enough to actually catch the CM
+/// `start` / scheduler `trigger-now` completions that finish in ms
+/// today. Tunable by the caller — the parameter is optional.
+const WAIT_DEFAULT_TIMEOUT_MS: u64 = 30_000;
+
+/// Wall-clock interval between status polls inside [`wait`]. 50ms
+/// balances "responsive on a fast completion" against "one worker
+/// thread busy polling doesn't burn CPU". A future async slice
+/// would replace this with a tokio Notify.
+const WAIT_POLL_INTERVAL_MS: u64 = 50;
+
+/// ADR-0014 §S5 — bounded long-poll for a workflow to reach a
+/// terminal state. Blocks the invoking thread up to
+/// `timeout-ms` (default [`WAIT_DEFAULT_TIMEOUT_MS`]), checking
+/// status every [`WAIT_POLL_INTERVAL_MS`]. Returns the descriptor —
+/// terminal on completion, still-non-terminal on timeout.
+///
+/// **Operational caveat.** This handler occupies the invoking
+/// SqlService caller's thread for the wait duration. On a
+/// single-threaded tokio runtime, other CALLs stall until the wait
+/// resolves. On a multi-threaded runtime one worker is unavailable
+/// for the duration. The bounded timeout is what keeps the substrate
+/// honest — callers cannot request an unbounded wait.
+///
+/// The ADR-0014 §Progress observation section landed as "poll-only
+/// in 0.1.0". This handler is the S5 amendment: callers who want
+/// long-poll semantics can opt in explicitly per-CALL. Poll-and-
+/// backoff via `status` remains the recommended default for chatty
+/// dashboards.
+fn handle_wait(
+    substrate: &WorkflowSubstrate,
+    args: &[Value],
+) -> Result<ProcedureResult, ProcedureError> {
+    let wire = extract_workflow_id_arg(args)?;
+    let (id, provider) = resolve_provider_for_id(substrate, wire)?;
+    let timeout_ms: u64 = match args.get(1) {
+        None => WAIT_DEFAULT_TIMEOUT_MS,
+        Some(Value::S64(v)) if *v > 0 => u64::try_from(*v).unwrap_or(WAIT_DEFAULT_TIMEOUT_MS),
+        Some(Value::String(s)) if !s.is_empty() => s
+            .parse::<u64>()
+            .unwrap_or(WAIT_DEFAULT_TIMEOUT_MS),
+        _ => WAIT_DEFAULT_TIMEOUT_MS,
+    };
+
+    // Loop: check status, break on terminal, sleep, retry until
+    // timeout. Uses std::time::Instant + std::thread::sleep so the
+    // sync ProcedureProvider::invoke contract stays unchanged — no
+    // tokio Handle dependency, no async spread through the trait.
+    let start = std::time::Instant::now();
+    let deadline = start + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        let desc = provider.status(&id).map_err(workflow_err_to_procedure_err)?;
+        if desc.status.is_terminal() {
+            return Ok(ProcedureResult::Rows(vec![descriptor_row(&desc)]));
+        }
+        if std::time::Instant::now() >= deadline {
+            // Timeout — return the last non-terminal descriptor. The
+            // caller can retry wait() or fall back to polling status.
+            return Ok(ProcedureResult::Rows(vec![descriptor_row(&desc)]));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(WAIT_POLL_INTERVAL_MS));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -949,14 +1057,22 @@ mod tests {
     }
 
     #[test]
-    fn substrate_procedures_publishes_five_definitions_in_the_wasmos_workflow_schema() {
+    fn substrate_procedures_publishes_six_definitions_in_the_wasmos_workflow_schema() {
         // Guard against a regression where a follow-up drops or
         // renames a CALL. Every entry must live under wasmos.workflow.
+        // ADR-0014 §S1 pinned five CALLs; §S5 added `wait`.
         let sub = WorkflowSubstrate::new();
         let defs = sub.procedures();
-        assert_eq!(defs.len(), 5, "ADR-0014 pins exactly five CALLs");
+        assert_eq!(defs.len(), 6, "S1 + S5 = six CALLs");
         let names: Vec<&str> = defs.iter().map(|d| d.procedure_name.as_str()).collect();
-        for expected in ["status", "describe", "cancel", "list", "firings-history"] {
+        for expected in [
+            "status",
+            "describe",
+            "cancel",
+            "list",
+            "firings-history",
+            "wait",
+        ] {
             assert!(
                 names.contains(&expected),
                 "missing procedure {expected}; got {names:?}"
@@ -1085,6 +1201,172 @@ mod tests {
             )
             .expect_err("null cancel returns NotFound");
         assert_eq!(err, ProcedureError::NotFound);
+    }
+
+    // ---- ADR-0014 §S5 — wait tests ----
+
+    #[test]
+    fn substrate_wait_returns_immediately_when_workflow_is_already_terminal() {
+        // Provider that reports a terminal workflow. wait() must
+        // short-circuit before its first sleep — the whole call
+        // finishes in less than one poll interval.
+        struct TerminalProvider {
+            fixed_id: WorkflowId,
+        }
+        impl WorkflowProvider for TerminalProvider {
+            fn provider_prefix(&self) -> &str {
+                "term"
+            }
+            fn status(&self, id: &WorkflowId) -> Result<WorkflowDescriptor, WorkflowError> {
+                Ok(WorkflowDescriptor {
+                    id: id.clone(),
+                    origin: "test".into(),
+                    principal: "test".into(),
+                    status: WorkflowStatus::Completed,
+                    started_at_ns: 1,
+                    updated_at_ns: 2,
+                    completed_at_ns: Some(2),
+                    progress_pct: Some(100),
+                })
+            }
+            fn describe(&self, _id: &WorkflowId) -> Result<Vec<StepRecord>, WorkflowError> {
+                Ok(Vec::new())
+            }
+            fn cancel(&self, _id: &WorkflowId, _r: &str) -> Result<(), WorkflowError> {
+                Ok(())
+            }
+            fn list_ids(&self, _p: Option<&str>) -> Vec<WorkflowId> {
+                vec![self.fixed_id.clone()]
+            }
+        }
+        let sub = WorkflowSubstrate::new();
+        let id = WorkflowId {
+            provider: "term".into(),
+            tail: "abc".into(),
+        };
+        sub.install_workflow(Arc::new(TerminalProvider {
+            fixed_id: id.clone(),
+        }))
+        .expect("register");
+        let start = std::time::Instant::now();
+        let out = sub
+            .invoke(
+                "wait",
+                &[
+                    Value::String(id.wire_form()),
+                    Value::S64(5000), // 5s timeout — should not be used
+                ],
+                &test_ctx(),
+            )
+            .expect("wait on terminal must not error");
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed.as_millis() < 50,
+            "wait on already-terminal must return before one poll interval; took {elapsed:?}"
+        );
+        let ProcedureResult::Rows(rows) = out else {
+            panic!("expected Rows");
+        };
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn substrate_wait_returns_after_timeout_on_still_running_workflow() {
+        // Provider that ALWAYS reports Running. wait() must return
+        // after ~timeout_ms elapsed, carrying the last (still non-
+        // terminal) descriptor.
+        struct StuckProvider {
+            fixed_id: WorkflowId,
+        }
+        impl WorkflowProvider for StuckProvider {
+            fn provider_prefix(&self) -> &str {
+                "stuck"
+            }
+            fn status(&self, id: &WorkflowId) -> Result<WorkflowDescriptor, WorkflowError> {
+                Ok(WorkflowDescriptor {
+                    id: id.clone(),
+                    origin: "test".into(),
+                    principal: "test".into(),
+                    status: WorkflowStatus::Running,
+                    started_at_ns: 1,
+                    updated_at_ns: 2,
+                    completed_at_ns: None,
+                    progress_pct: None,
+                })
+            }
+            fn describe(&self, _id: &WorkflowId) -> Result<Vec<StepRecord>, WorkflowError> {
+                Ok(Vec::new())
+            }
+            fn cancel(&self, _id: &WorkflowId, _r: &str) -> Result<(), WorkflowError> {
+                Ok(())
+            }
+            fn list_ids(&self, _p: Option<&str>) -> Vec<WorkflowId> {
+                vec![self.fixed_id.clone()]
+            }
+        }
+        let sub = WorkflowSubstrate::new();
+        let id = WorkflowId {
+            provider: "stuck".into(),
+            tail: "abc".into(),
+        };
+        sub.install_workflow(Arc::new(StuckProvider {
+            fixed_id: id.clone(),
+        }))
+        .expect("register");
+        let start = std::time::Instant::now();
+        // 200ms timeout — short enough to not slow the test suite.
+        let out = sub
+            .invoke(
+                "wait",
+                &[
+                    Value::String(id.wire_form()),
+                    Value::S64(200),
+                ],
+                &test_ctx(),
+            )
+            .expect("wait on stuck workflow must not error");
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed.as_millis() >= 190,
+            "wait must respect the timeout; expected >=190ms, got {elapsed:?}"
+        );
+        assert!(
+            elapsed.as_millis() < 500,
+            "wait must not overshoot the timeout materially; got {elapsed:?}"
+        );
+        let ProcedureResult::Rows(rows) = out else {
+            panic!("expected Rows");
+        };
+        assert_eq!(rows.len(), 1);
+        let Value::Json(row_json) = &rows[0] else {
+            panic!("expected Json");
+        };
+        assert!(
+            row_json.contains("\"status\":\"running\""),
+            "timeout return must carry the last non-terminal status; got: {row_json}"
+        );
+    }
+
+    #[test]
+    fn substrate_wait_rejects_missing_id() {
+        let sub = WorkflowSubstrate::new();
+        let err = sub
+            .invoke("wait", &[], &test_ctx())
+            .expect_err("no id → error");
+        assert!(matches!(err, ProcedureError::InvalidArgument(_)));
+    }
+
+    #[test]
+    fn substrate_wait_on_unknown_prefix_returns_invalid_argument() {
+        let sub = WorkflowSubstrate::new();
+        let err = sub
+            .invoke(
+                "wait",
+                &[Value::String("nowhere:xyz".into())],
+                &test_ctx(),
+            )
+            .expect_err("unknown prefix");
+        assert!(matches!(err, ProcedureError::InvalidArgument(_)));
     }
 
     #[test]
