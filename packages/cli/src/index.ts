@@ -1,9 +1,11 @@
 // @vela/cli — public library entry.
 //
-// The bin is `./dist/cli.js`; this entry re-exports the pieces the
-// golden-path unit test drives (dry-run rendering) and would let a
-// caller embed the scaffolder inside a larger tool (e.g. a
-// higher-level "create-wasmos-app" command).
+// The bin is `./dist/bin.js`; this entry re-exports the pieces the
+// unit tests drive and would let a caller embed the scaffolder /
+// catalog / inspect logic inside a larger tool. Every subcommand
+// exposes both a pure "planner" (renderProject / renderTemplate /
+// buildTree / add({dryRun}) / inspectProject) and a bin-side
+// `run*(positional, flags)` wrapper that returns an exit code.
 
 export {
   init,
@@ -15,3 +17,17 @@ export {
   ALL_PROVIDERS,
   ALL_AUTHZ,
 } from "./init.js";
+
+export {
+  parseArgs,
+  type ParsedArgs,
+  boolFlag,
+  stringFlag,
+} from "./argparse.js";
+
+export { dispatch } from "./bin.js";
+
+export {
+  runVersion,
+  readCliVersion,
+} from "./commands/version.js";
