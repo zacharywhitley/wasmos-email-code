@@ -1,0 +1,40 @@
+package cognition:marshal-smoke@0.1.0;
+
+/// Fixture world used by the M18.8 WIT-marshalling unit test.
+///
+/// The guest imports `browser:webgpu/gpu@0.8.0` (plus its types
+/// dependency) and exports a single `try-webgpu` free function that
+/// exercises the compute-path setup — enough surface to prove that
+/// records / variants / option / result flow across the wit-bindgen
+/// boundary in both directions without traps.
+///
+/// The test host in
+/// `browser-webgpu-host/tests/wit_marshalling.rs`:
+/// 1. wires `browser:webgpu@0.8.0` into a wasmtime `Linker`
+///    via [`browser_webgpu_host::add_webgpu_to_linker`],
+/// 2. instantiates this fixture against that linker,
+/// 3. calls the exported `try-webgpu` free function,
+/// 4. asserts the guest returned without trapping.
+interface api {
+    /// Outcome of one round-trip through the WIT surface.
+    record smoke-report {
+        /// True iff `navigator.gpu.request-adapter` returned `some`.
+        adapter-acquired: bool,
+        /// True iff `adapter.request-device` returned `ok`.
+        device-acquired: bool,
+        /// True iff `device.create-buffer` returned a live handle.
+        buffer-created: bool,
+    }
+
+    /// Exercise the compute-path WIT calls end-to-end. Never traps —
+    /// missing GPU adapter on the host is reflected as
+    /// `adapter-acquired = false`, letting the test distinguish
+    /// "marshalling worked, no GPU" from "marshalling broken".
+    try-webgpu: func() -> smoke-report;
+}
+
+world smoke {
+    import browser:webgpu/types@0.8.0;
+    import browser:webgpu/gpu@0.8.0;
+    export api;
+}
