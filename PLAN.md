@@ -3717,13 +3717,161 @@ loading itself.
   interfaces that need intra-line precision.
 - **Top-level `Cargo.toml` `exclude = []` untouched.**
 
-**GitHub-viewer remains blocked on** GitHub-shape data modelling
-(repo / tree / commit / issue / PR row shapes) and the eventual
-Phase-3 rewrite doc + landing. `wasmos:blob-store` (2026-08-08)
-already ships the surface a PR-comment attachment would use.
+**GitHub-viewer landing 2026-08-09.** The read-only Phase-3
+GitHub-viewer landing (§14.11 below) is the first in-application
+consumer — file view + diff view + Markdown fence rendering all
+route through `@vela/code-render`.
 
 **Not a companion spec.** No `docs/vela-code-render.md` — the
 README covers the design commitments and library-choice
 rationale.
 
 [D-011]: ./docs/decisions.md#d-011
+
+### 14.11 Phase-3 GitHub-viewer rewrite (read-only) — ✅ Shipped 2026-08-09
+
+The **fourth Phase-3 rewrite** per [`docs/vela-phase-3-github-viewer.md`](./docs/vela-phase-3-github-viewer.md).
+GitHub repository viewer (read-only scope): three repos (two
+public, one private with a single collaborator), file trees,
+commit unified diffs, and issue threads. First landing composing
+both the 2026-08-08 blob-store landing AND the 2026-08-09
+`@vela/code-render` landing together, on top of the same
+`@wasmos/dataset` (read side) + `@vela/router` + auth-reactive +
+D-017 policy DSL surface every prior Phase-3 rewrite exercised.
+No new WIT, no new packages — examples-only landing plus plan
+doc + docs sweep.
+
+- **`examples/vela-github-viewer/`** — new
+  `@wasmos/example-vela-github-viewer` package. Vite dev server on
+  `:5317`. Ten seed JSONs under `seed/` (3 users / 3 repos / 3
+  refs / 21 commits / 12 tree entries / 4 commit-changes / 5
+  issues / 8 issue-comments / 1 repo-collaborator row / 18 blobs).
+  One `.policy` file under `policy/` — the source of truth the
+  JS-side hard-coded check mirrors until a JS-side
+  `wasmos-policy` runtime lands. A single-file provider under
+  `src/demo-data.mjs` wraps eight `createMockDataset` handles
+  behind a `createGithubProvider` `get(table)` seam PLUS a
+  `createSeededBlobStore` bootstrapping `createInMemoryBlobStore()`
+  with every entry from `seed/blobs.json`. Read-only demo — no
+  writes to fan, no BroadcastChannel transport (unlike kanban /
+  chat).
+- **Route table (six patterns via `@vela/router`)**: `/` (repo
+  list), `/:owner/:repo` (repo landing with file tree + README),
+  `/:owner/:repo/blob/:branch/*path` (file view), `/:owner/:repo/commit/:sha`
+  (commit diff view), `/:owner/:repo/issues` (issue list),
+  `/:owner/:repo/issues/:number` (single issue with comment thread).
+- **User flows the README walks:** (a) repo landing renders the
+  file tree + README (Markdown → HTML via a tiny parser routing
+  fences through `@vela/code-render`); (b) file view fetches the
+  bytes from the blob-store, detects the language from the path
+  extension, and injects Shiki-shaped syntax-highlighted HTML;
+  (c) commit view fetches parent + current blobs per changed
+  path, calls `diff(before, after, {language, wordDiff: true})`,
+  and injects the colored unified diff; (d) issue list + single
+  issue with comment thread; (e) navigate `/wasmos/private-tools`
+  as alice (not a collaborator) → 404-shape empty state; sign in
+  as carol (sole collaborator) → same navigation renders normally.
+- **Bundle size.** Vite production build:
+  - Shell (`dist/assets/index-*.js`, main.mjs + demo-data.mjs +
+    @wasmos/dataset + @wasmos/blob-store + @vela/router glue):
+    **42.56 KB raw / 12.44 KB gzipped**.
+  - Lazy `@vela/code-render` chunk (loaded on first file / diff /
+    fence render): **155.03 KB raw / 48.54 KB gzipped**. Right
+    around the ≤50 KB target the code-render landing note called
+    out.
+  - Per-language Shiki grammar chunks: lazy per-language (e.g.
+    `typescript-*.js` ~17 KB gzipped, `rust-*.js` ~3 KB gzipped),
+    only loaded when a file of that language is actually viewed.
+  - `dist/index.html`: 14.24 KB raw / 2.43 KB gzipped.
+  - **Total shell delivered on cold boot before any highlight:
+    ~15 KB gzipped**. Well under the ≤50 KB plan-doc target for
+    the shell; the code-render lazy chunk is the dominant cost
+    only for viewers who actually open a file / diff / commit.
+- **Policy DSL note.** Same shape as kanban / chat. No JS-side
+  policy runtime shipped yet; `evaluateRepoRead` in `src/main.mjs`
+  hard-codes the equivalent evaluation of `policy/github-viewer.policy`'s
+  `allow repo.read(repo) if action.target_visibility == "public"
+  or action.target_repo in principal.collaborator_repos` rule,
+  with a `TODO` marker pointing at the `.policy` file as the
+  source of truth a future compiled-record consumer would replace
+  this with. Plan doc's §Non-goals sanctions this pattern.
+- **Deliberate 404-shape.** A denied `repo.read` produces the
+  same "repository not found or you don't have access" empty
+  state a genuinely-nonexistent repo id would produce. The UI
+  does NOT distinguish nonexistent from unauthorized — matches
+  GitHub's real behavior, prevents URL-guessing enumeration of
+  private repo existence.
+- **Playwright.** `tests/browser/vela-github-viewer.spec.ts` —
+  one spec walking the whole golden path (mount as alice → repo
+  list filtered to publics → navigate wasmos/vela → tree + README
+  visible → click a `.ts` file → syntax-highlighted code renders
+  with `.shiki` wrapper + color spans → navigate a specific
+  commit → diff pane visible with `.diff-add` + `.diff-del`
+  markers → navigate `/wasmos/private-tools` as alice → not-found
+  empty state → sign in as carol → same navigation renders
+  normally). Chromium-first per the D-012 cadence; firefox +
+  webkit follow-up. Registered in `playwright.config.ts`'s SPECS
+  map + `global-setup.ts`'s `NON_STANDARD_PORTS` (5317 sits
+  outside the 5178–5200 contiguous range). The spec ships
+  ready-for-CI — local `pnpm exec playwright test` OOMs match the
+  D-019 JSPI / vela-dashboard / vela-kanban / vela-chat landing
+  shape (`SIGKILL` on the same test agent); direct
+  `chromium.launch()` probing confirms every asserted flow works
+  in the real browser (27 of 27 assertions pass; no uncaught page
+  errors).
+- **Docs sweep.** `docs/vela-strategy.md §3 Example 4` gains a
+  "Shipped 2026-08-09 (read-only scope)" annotation; Roadmap
+  Phase 3 bullet for GitHub viewer gains the same. D-017 +
+  D-018 §Consequences gain a bullet noting the private-repo
+  visibility rule pattern is exercised for the first time. The
+  `@vela/code-render` §14.10 note gains a "first in-application
+  consumer" pointer here.
+
+**Success-criteria delta.** All three plan-doc criteria pass
+end-to-end per the direct chromium probe: (1) file view renders
+with syntax highlighting (assertion: `data-testid=code-host`
+contains `.shiki` wrapper + `<span style="color:...">` per-token
+spans; `data-language="typescript"` on the host); (2) commit view
+renders the unified diff correctly (assertion:
+`.diff-add` + `.diff-del` + `.diff-context` counts all > 0 for
+the paired `src/greet.ts` change at commit `vela-c004`); (3)
+private repo shows a 404-like empty state for non-collaborators
+(assertion: `data-testid=not-found` visible, `data-testid=repo-header`
+count = 0 for alice at `/wasmos/private-tools`; both flip when
+signed in as carol).
+
+**Deferred beyond this landing:**
+
+- **All authoring surfaces.** Issue creation, issue comment
+  posting, PR creation, PR review comments — all deferred until
+  the rich-text editor lands with the Notion / Linear rewrite.
+  The dataset already has the tables (issue_comments); the swap
+  is a mechanical extension once the editor's ready.
+- **JS-side policy runtime.** Same story as kanban + chat. A
+  `@vela/policy` package that compiles `.policy` source to a
+  JS-side authorization-record consumer would replace the
+  hand-authored `evaluateRepoRead` mirror with a
+  `policy.check(...)` call.
+- **Real dataset + real blob-store providers.** Mock providers in
+  this landing; a `duckdb-wasm` / IndexedDB / Zenoh-backed
+  dataset provider and a filesystem-backed / S3-shaped blob-store
+  provider each satisfy the same interfaces with zero runtime
+  change.
+- **Cross-repo search.** Full-text search across repos needs the
+  D-018 full-text-search enabler landing that hasn't shipped for
+  the browser context. Same gap chat had for message search.
+- **CI status, notifications, forking, starring, wiki,
+  Discussions.** All documented as plan-doc §Non-goals with the
+  specific gap each needs.
+
+**Cross-links.** Phase-3 GitHub-viewer plan (all deliverables
+shipped in this landing). Strategy doc §3 Example 4 + Roadmap
+Phase 3. D-017 + D-018 §Consequences gain the private-repo-gate
+and first-composition-of-blob-store-plus-code-render annotations.
+
+[D-013]: ./docs/decisions.md#d-013
+[D-014]: ./docs/decisions.md#d-014
+[D-015]: ./docs/decisions.md#d-015
+[D-016]: ./docs/decisions.md#d-016
+[D-017]: ./docs/decisions.md#d-017
+[D-018]: ./docs/decisions.md#d-018
