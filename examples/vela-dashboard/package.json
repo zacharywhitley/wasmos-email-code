@@ -2,7 +2,7 @@
   "name": "@wasmos/example-vela-dashboard",
   "version": "0.1.0",
   "private": true,
-  "description": "Phase-3 analytics-dashboard end-to-end demo — landing sequence row 5 for docs/vela-phase-3-analytics-dashboard.md. Four .viz panel files + one .dashboard.viz composed via @vela/dashboard, mounted on a Vite dev server (5312) with a fake in-page identity provider and a mock @wasmos/dataset provider that runs the aggregations in JS over hand-authored seed rows. No WasmOS runtime, no DuckDB, no real IdP.",
+  "description": "Phase-3 analytics-dashboard end-to-end demo — landing sequence row 5 for docs/vela-phase-3-analytics-dashboard.md. Four .viz panel files + one .dashboard.viz composed via @vela/dashboard, mounted on a Vite dev server (5312) with a fake in-page identity provider and a real browser-hosted DuckDB via @wasmos/dataset-duckdb-wasm — the first Phase-3 demo that loads wasm at runtime. Seed rows are hand-authored (200 sales + 500 metrics); the dataset engine is DuckDB compiled to a Worker-hosted wasm module. Same interface as the mock provider — the swap is one line in src/main.mjs.",
   "license": "(MIT OR Apache-2.0)",
   "type": "module",
   "scripts": {
@@ -18,6 +18,7 @@
     "@vela/dashboard": "workspace:*",
     "@vela/router": "workspace:*",
     "@wasmos/dataset": "workspace:*",
+    "@wasmos/dataset-duckdb-wasm": "workspace:*",
     "@wasmos/visualization": "workspace:*",
     "@wasmos/visualization-ir": "workspace:*"
   },

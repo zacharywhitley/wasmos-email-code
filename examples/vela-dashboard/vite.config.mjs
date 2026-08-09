@@ -1,16 +1,25 @@
 // Vite config for the vela-dashboard example.
 //
-// Pure client-side — no backend, no wasm blob. Vite serves the
-// static HTML + the ES-module entry that boots @vela/dashboard over
-// the pre-compiled dashboard manifest emitted by
-// scripts/build-dashboard.mjs into ./dist/.
+// The dashboard boots `@wasmos/dataset-duckdb-wasm` which lazy-loads
+// `@duckdb/duckdb-wasm` — a ~2-4 MB wasm chunk hosted inside a
+// dedicated Worker. Vite ends up serving:
 //
-// The `dist/` directory is BOTH the build-time output for
-// engineering-metrics.dashboard.compiled.json AND the vite build
-// target. The dashboard manifest is committed into dist/ via the
-// package's `build` script running the compile step before `vite
-// build`; the `start` / `dev` scripts run the same compile step so
-// a fresh checkout has the JSON available on the first Vite tick.
+//   1. The shell + panels + <vela-chart> runtime — the "index" chunk.
+//   2. The duckdb-wasm entry (`duckdb-browser.mjs`) as a dynamic
+//      import (lazy) — a code-split chunk.
+//   3. The DuckDB Worker script (`duckdb-browser-eh.worker.js`) —
+//      fetched by the Worker constructor at first-boot.
+//   4. The DuckDB wasm module (`duckdb-eh.wasm`) — fetched by the
+//      worker.
+//
+// Vite handles (1)+(2) via code-splitting automatically. For (3)+(4)
+// we exclude `@duckdb/duckdb-wasm` from `optimizeDeps` so the
+// Worker + wasm URLs (which duckdb-wasm computes from its own
+// package location) resolve unchanged against the pnpm-linked
+// `node_modules` copy — pre-bundling would collapse the paths into
+// vite's `deps/` layout and break the sibling-file lookup.
+//
+// Pure client-side otherwise — no backend, no server-side WasmOS.
 
 import { defineConfig } from "vite";
 import { dirname, resolve } from "node:path";
@@ -38,6 +47,22 @@ export default defineConfig({
         // the pre-bundled surface out of `@wasmos/visualization` so
         // the <vela-chart> element's own module graph loads through
         // pnpm's workspace-linked node_modules unchanged.
-        exclude: ["@wasmos/visualization"],
+        //
+        // `@duckdb/duckdb-wasm` is excluded so its sibling
+        // `duckdb-browser-*.worker.js` + `duckdb-*.wasm` assets
+        // resolve at the pnpm-linked `node_modules` path duckdb-wasm
+        // itself uses internally — pre-bundling would collapse the
+        // module into vite's `deps/` layout and break those lookups.
+        exclude: ["@wasmos/visualization", "@duckdb/duckdb-wasm"],
+    },
+    // Vite needs to know the duckdb-wasm `.wasm` files are assets
+    // that should be copied verbatim rather than transformed. The
+    // duckdb-wasm boot path fetches them by URL at runtime.
+    assetsInclude: ["**/*.wasm"],
+    worker: {
+        // duckdb-wasm ships its Workers as ES modules; the default
+        // "iife" worker format Vite emits would strip the imports
+        // duckdb-wasm's worker relies on.
+        format: "es",
     },
 });

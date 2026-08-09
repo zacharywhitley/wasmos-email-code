@@ -773,6 +773,9 @@ importers:
       '@wasmos/dataset':
         specifier: workspace:*
         version: link:../../packages/dataset
+      '@wasmos/dataset-duckdb-wasm':
+        specifier: workspace:*
+        version: link:../../packages/dataset-duckdb-wasm
       '@wasmos/visualization':
         specifier: workspace:*
         version: link:../../packages/visualization

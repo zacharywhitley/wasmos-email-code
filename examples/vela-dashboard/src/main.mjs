@@ -2,19 +2,27 @@
 // entry point.
 //
 // Composes:
-//   - @vela/dashboard          — mount the CompiledDashboard
-//   - @wasmos/visualization    — <vela-chart> definition (imported
-//                                 as a side-effect via
-//                                 defineVelaChart)
-//   - @wasmos/visualization-ir — loadDashboard() rehydrates the
-//                                 compiled JSON manifest
-//   - @wasmos/dataset (mock)   — the demo-data provider
-//   - @vela/router             — the Router + browser history for
-//                                 URL sync
-//   - fake in-page AuthRuntime — same shape @vela/auth-reactive
-//                                 accepts; three hardcoded users
-//                                 alice (engineer) / bob (manager) /
-//                                 carol (admin)
+//   - @vela/dashboard              — mount the CompiledDashboard
+//   - @wasmos/visualization        — <vela-chart> definition (imported
+//                                     as a side-effect via
+//                                     defineVelaChart)
+//   - @wasmos/visualization-ir     — loadDashboard() rehydrates the
+//                                     compiled JSON manifest
+//   - @wasmos/dataset-duckdb-wasm  — the DuckDB engine, compiled to
+//                                     a Worker-hosted wasm module;
+//                                     runs the panel SQL in-browser
+//   - @wasmos/dataset              — the JS-side `Dataset` interface
+//                                     duckdb-wasm satisfies; the
+//                                     dashboard host consumes it
+//                                     through the same shape any
+//                                     provider (mock, Zenoh, remote
+//                                     WasmOS) offers
+//   - @vela/router                 — the Router + browser history
+//                                     for URL sync
+//   - fake in-page AuthRuntime     — same shape @vela/auth-reactive
+//                                     accepts; three hardcoded users
+//                                     alice (engineer) / bob
+//                                     (manager) / carol (admin)
 //
 // The compiled dashboard JSON is emitted by scripts/build-dashboard.mjs
 // (Vite's build script wires it in before `vite build`; dev serves
@@ -25,13 +33,19 @@ import { createDashboardHost, renderFilterSelects, installRouterSync }
 import { loadDashboard } from "@wasmos/visualization-ir";
 import { defineVelaChart } from "@wasmos/visualization/vela-chart";
 import { Router, installBrowserHistory } from "@vela/router";
+import { createDuckDbWasmDataset } from "@wasmos/dataset-duckdb-wasm";
 // Vite transforms JSON imports into ES modules automatically —
 // no `with { type: "json" }` assertion (Vite would then serve the
 // file with a text/javascript MIME type that strict JSON-module
 // checking rejects).
 import compiledJson from "../dist/engineering-metrics.dashboard.compiled.json";
-import { createDatasetProvider, loadDemoSeed, resolveTimeRange, DEMO_NOW_MS }
-    from "./demo-data.mjs";
+import {
+    createDatasetProvider,
+    buildSqlSeed,
+    loadDemoSeed,
+    resolveTimeRange,
+    DEMO_NOW_MS,
+} from "./demo-data.mjs";
 
 const statusEl = document.getElementById("status");
 const badgePrincipal = document.getElementById("badge-principal");
@@ -159,13 +173,29 @@ function writeSelectionToUrl(sel) {
 // it below.
 router.navigate(history.location(), { replace: true });
 
-// Boot the dataset provider from the seed JSONs.
+// Boot the dataset engine. This is the ONLY line that swapped when
+// migrating from the pre-duckdb-wasm mock provider to the real
+// browser-hosted DuckDB wasm sidecar — the entire dashboard shell,
+// per-panel filter cells, selection linking + selection-URL bridge,
+// role gates, and router-sync below are completely unaware which
+// provider is under the hood. Same wire shape, same code paths.
+//
+// `createDuckDbWasmDataset` returns a `Dataset` satisfying the D-018
+// Phase-2/3 interface; the `createDatasetProvider` wrapper below
+// binds the dashboard's filter + selection params ("time-range" name,
+// selection window shape) into the SQL-bindable `$start` / `$end` /
+// `$sel_start` / `$sel_end` named parameters the panel queries
+// expect.
+setStatus("booting duckdb-wasm engine…");
 const { sales, metrics } = await loadDemoSeed();
+const dataset = await createDuckDbWasmDataset({
+    sqlSeed: buildSqlSeed({ sales, metrics }),
+});
 const datasetProvider = createDatasetProvider({
-    sales,
-    metrics,
+    dataset,
     nowMs: DEMO_NOW_MS,
 });
+setStatus("duckdb-wasm ready");
 
 // Mount!
 const dashboardEl = document.getElementById("dashboard");

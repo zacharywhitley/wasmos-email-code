@@ -190,7 +190,19 @@ export async function createDuckDbWasmDataset(
   // A fresh dedicated Worker for the duckdb-wasm main thread — the
   // AsyncDuckDB coordinates against this Worker. Terminating the
   // Worker on `close()` reclaims the wasm memory.
-  const worker = new Worker(bundle.mainWorker, { type: "module" });
+  //
+  // Cross-origin Worker construction is refused by browsers, so the
+  // default jsdelivr bundle URL (a CDN) cannot be passed straight to
+  // `new Worker(url)`. The bundler-agnostic workaround is to wrap
+  // the URL in a same-origin Blob URL that `importScripts` the real
+  // worker at runtime — same trick the duckdb-wasm docs recommend
+  // for cross-origin bundle loading.
+  const workerBlobUrl = URL.createObjectURL(
+    new Blob([`importScripts("${bundle.mainWorker}");`], {
+      type: "application/javascript",
+    }),
+  );
+  const worker = new Worker(workerBlobUrl);
 
   const logger: DuckDbLikeLogger =
     options.logger ?? { log() { /* no-op */ } };
@@ -240,6 +252,7 @@ export async function createDuckDbWasmDataset(
       } catch {
         // Ignore — Worker teardown is best-effort.
       }
+      URL.revokeObjectURL(workerBlobUrl);
     },
   };
 
