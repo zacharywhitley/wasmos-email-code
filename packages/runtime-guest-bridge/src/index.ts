@@ -17,7 +17,12 @@
  *     `Polyfill` instance's per-interface plugin implementations
  *     into the `impls` shape the emitter's `registerHostProviders`
  *     expects (interface-string keys, lowerCamelCase function keys,
- *     raw-u32 resource handles).
+ *     raw-u32 resource handles). Also captures every polyfill
+ *     `[resource-drop]<res>` in a structured
+ *     {@link DropDispatchers} map so the caller can release backing
+ *     host state — the runtime handles canonical `resource.drop`
+ *     internally today and does not notify the host, so this seam is
+ *     the escape hatch pending a wasm-cm observer API.
  *   - {@link createHandleTable}: a reusable host-side resource
  *     handle table, mirroring the shape the emitter inlines into
  *     every generated `.mjs` for guest-exported resources. Use it
@@ -52,10 +57,17 @@ export {
 export {
   type BuildWasiImplsOptions,
   type BuildWasiImplsResult,
+  type CreateWasiProvidersLifecycle,
   type CreateWasiProvidersOptions,
+  type DisposeAllResult,
+  type DropDispatchers,
+  type LiveImportedHandles,
   type WasiImpls,
   buildWasiImpls,
   createWasiProviders,
+  createWasiProvidersWithLifecycle,
+  disposeAllImportedResources,
+  disposeImportedResource,
   makeMissingImpl,
   registerMissingImpl,
 } from "./wasi-provider.js";

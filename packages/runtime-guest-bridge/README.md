@@ -91,13 +91,21 @@ const api = bindRuntimeGuest(driver, instanceHandle);
 
 **Deferred to a later revision:**
 
-- Host-provider routing for resource-scoped functions on *imported*
-  interfaces (`[method]descriptor.read-via-stream`,
-  `[resource-drop]descriptor`). The W1a emitter's
-  `emit_provider_block` filters these out at bindings-generation
-  time; `buildWasiImpls` records them in
-  `droppedResourceOps` as an audit trail. Full WASI
-  filesystem/sockets/http reach depends on the emitter's follow-up.
+- Host-observable notification when the guest drops an *imported*
+  resource. The runtime-guest's
+  `synthesize_resource_drop_trampoline` in wasm-cm handles canonical
+  `resource.drop` internally against `CanonResourceRegistry::drop_own`
+  and never calls back to the host, so per-plugin
+  `[resource-drop]<res>` cleanup does not fire on guest drop today —
+  a long-running component will leak file descriptors / sockets /
+  GPU buffers between explicit teardowns. `buildWasiImpls` captures
+  every polyfill drop fn in a structured
+  `dropDispatchers: { [iface]: { [resource]: (h) => void } }` seam
+  and ships `disposeImportedResource` /
+  `disposeAllImportedResources` helpers so a caller can drive
+  cleanup at instance teardown; a per-drop wire-up depends on
+  wasm-cm exposing a drop observer on the JS driver surface. See
+  `wasi-provider.ts`'s module docstring for the specifics.
 - Async `WebAssembly.Suspending` / JSPI routers — the runtime-guest
   driver is sync-shaped in v0.1, and this bridge's stub driver
   mirrors that. The JSPI-flavored driver at

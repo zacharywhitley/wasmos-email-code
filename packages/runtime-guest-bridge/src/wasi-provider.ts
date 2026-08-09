@@ -35,12 +35,35 @@
  * `[resource-drop]<res>` entries the polyfill exposes are NOT wired
  * into the router: the runtime-guest handles `resource.drop`
  * internally via `synthesize_resource_drop_trampoline`, so the drop
- * never reaches the host-provider dispatch. Polyfill-side reference
- * counting therefore has to be driven by whatever mechanism the
- * polyfill's own resource-context uses; the runtime-guest bridge
- * records dropped drops in {@link BuildWasiImplsResult.droppedResourceOps}
- * as an audit trail so a callsite can see what the polyfill exposed
- * but the router did not consume.
+ * never reaches the host-provider dispatch. Two observation surfaces
+ * on the runtime side would let the bridge invoke the per-plugin drop
+ * — a `HostFuncCallback` hook fired after
+ * `CanonResourceRegistry::drop_own`, or a driver-level
+ * `registerImportedResourceDropObserver` API on the runtime-guest JS
+ * loader. Neither exists today (see
+ * `wasm-cm/crates/wasmcm-runtime/src/lib.rs::synthesize_resource_drop_trampoline`
+ * and the JS driver surface in
+ * `wit-js-bindgen/examples/wasmos-browser/src/wasmcm-runtime-guest-loader.d.mts`),
+ * so this bridge:
+ *
+ *   1. Captures every `[resource-drop]<res>` entry the polyfill
+ *      exposes in {@link BuildWasiImplsResult.dropDispatchers} — a
+ *      structured `interface → resourceName → dropFn` map that is the
+ *      SEAM a future runtime callback will call.
+ *   2. Ships two helpers, {@link disposeImportedResource} (single
+ *      handle, the callback shape) and
+ *      {@link disposeAllImportedResources} (shutdown-time bulk
+ *      cleanup), so callers can drive drop cleanup manually today
+ *      even without a per-drop hook.
+ *   3. Keeps the flat {@link BuildWasiImplsResult.droppedResourceOps}
+ *      audit list for back-compat; new code should prefer
+ *      `dropDispatchers`.
+ *
+ * Until the runtime exposes an observer, long-running components that
+ * accumulate imported resource handles (file descriptors, sockets,
+ * WebGPU buffers) leak host-side state on every canonical
+ * `resource.drop`. Best a caller can do today is invoke
+ * {@link disposeAllImportedResources} at instance teardown.
  *
  * Not included in v0.1:
  *
@@ -67,6 +90,24 @@ import { parseWitFlatName, safeIdent } from "./naming.js";
 export type WasiImpls = Record<string, Record<string, (...args: unknown[]) => unknown>>;
 
 /**
+ * Structured index of the per-plugin `[resource-drop]<res>` functions
+ * the polyfill exposed. Outer key is the full WIT interface string
+ * (`wasi:filesystem/types@0.2.6`); inner key is the WIT resource name
+ * (`descriptor`, `input-stream`, `tcp-socket`). The value is the
+ * polyfill's `(handle: number) => void` cleanup fn — safe to call
+ * exactly once per live handle.
+ *
+ * The runtime does not invoke these today; a caller wires them up
+ * itself via {@link disposeImportedResource} /
+ * {@link disposeAllImportedResources}. See the module docstring for
+ * the wasm-cm gap this closes on the JS side.
+ */
+export type DropDispatchers = Record<
+  string,
+  Record<string, (handle: number) => void>
+>;
+
+/**
  * Result of a {@link buildWasiImpls} call.
  */
 export interface BuildWasiImplsResult {
@@ -81,15 +122,20 @@ export interface BuildWasiImplsResult {
   /** Interface strings denied by the polyfill's active policy. */
   denied: string[];
   /**
-   * `[resource-drop]<res>` entries the polyfill exposed but the
-   * router did not consume. The runtime-guest handles canonical
-   * `resource.drop` internally via
-   * `synthesize_resource_drop_trampoline`, so drops never reach the
-   * host provider; the polyfill's own resource-context tracks its
-   * side. `[method]…`, `[constructor]…`, and `[static]…` entries no
-   * longer land here — the emitter routes them through the provider
-   * router as of the resource-op dispatch landing. Each entry is
-   * `"<interface>::<flatName>"` for grep-friendliness.
+   * Structured `interface → resourceName → dropFn` index of every
+   * `[resource-drop]<res>` function the polyfill exposed. The
+   * runtime-guest's `synthesize_resource_drop_trampoline` does not
+   * (yet) call back to the host on drop, so callers looking to
+   * release backing state (file descriptors, sockets, GPU buffers)
+   * drive this themselves — see {@link disposeImportedResource} +
+   * {@link disposeAllImportedResources}.
+   */
+  dropDispatchers: DropDispatchers;
+  /**
+   * @deprecated Prefer {@link dropDispatchers}. Kept as a flat
+   * `"<interface>::<flatName>"` audit list for back-compat and
+   * grep-friendliness. Includes rare `[resource-new]` /
+   * `[resource-rep]` entries which never appear in `dropDispatchers`.
    */
   droppedResourceOps: string[];
 }
@@ -155,6 +201,7 @@ export async function buildWasiImpls(
 
   const impls: WasiImpls = {};
   const droppedResourceOps: string[] = [];
+  const dropDispatchers: DropDispatchers = {};
 
   for (const [rawKey, flatFns] of Object.entries(result.imports)) {
     const routedFns: Record<string, (...args: unknown[]) => unknown> = {};
@@ -179,13 +226,17 @@ export async function buildWasiImpls(
           // bracket-quoted key.
           routedFns[flatName] = fn as (...args: unknown[]) => unknown;
           break;
-        case "resource-drop":
-          // Not routed through the provider — the runtime handles
-          // `resource.drop` via `synthesize_resource_drop_trampoline`.
-          // Audit trail only; the polyfill's own resource-context
-          // still runs its per-plugin drop logic.
+        case "resource-drop": {
+          // Captured for host-driven cleanup — the runtime handles
+          // `resource.drop` via `synthesize_resource_drop_trampoline`
+          // internally and does not (yet) notify the host. See the
+          // module docstring for the wasm-cm gap.
+          const perIface = dropDispatchers[rawKey] ?? {};
+          perIface[shape.resource] = fn as (handle: number) => void;
+          dropDispatchers[rawKey] = perIface;
           droppedResourceOps.push(`${rawKey}::${flatName}`);
           break;
+        }
         case "resource-new":
         case "resource-rep":
           // Extremely rare on the import side; not part of any
@@ -203,8 +254,141 @@ export async function buildWasiImpls(
     impls,
     missing: result.missing.map(formatInterfaceString),
     denied: result.denied.map(formatInterfaceString),
+    dropDispatchers,
     droppedResourceOps,
   };
+}
+
+/**
+ * Invoke the polyfill's `[resource-drop]<resourceName>` cleanup for a
+ * single handle on the named interface. The exact seam a future
+ * runtime-side "guest dropped an imported resource" callback would
+ * call once wasm-cm exposes it — see the module docstring.
+ *
+ * No-ops when `dispatchers` has no entry for the tuple (an imported
+ * resource whose polyfill did not expose a drop hook, or an interface
+ * that was requested but never loaded). Errors from the drop fn
+ * bubble to the caller — a plugin's drop that throws is a bug worth
+ * surfacing rather than swallowing at the seam.
+ *
+ * Returns `true` iff a dispatcher was found and invoked (regardless
+ * of whether the drop itself returned or threw).
+ *
+ * ```ts
+ * const { impls, dropDispatchers } = await buildWasiImpls(polyfill, [...]);
+ * // …later, on a manual drop from the host side:
+ * disposeImportedResource(
+ *   dropDispatchers,
+ *   "wasi:filesystem/types@0.2.6",
+ *   "descriptor",
+ *   handle,
+ * );
+ * ```
+ */
+export function disposeImportedResource(
+  dispatchers: DropDispatchers,
+  interfaceName: string,
+  resourceName: string,
+  handle: number,
+): boolean {
+  const perIface = dispatchers[interfaceName];
+  if (!perIface) return false;
+  const fn = perIface[resourceName];
+  if (!fn) return false;
+  fn(handle >>> 0);
+  return true;
+}
+
+/**
+ * Live-handle inventory keyed the same shape as {@link DropDispatchers}:
+ * `interfaceName → resourceName → iterable of live u32 handles`.
+ * Callers that track their own per-resource handle tables (typically
+ * via {@link createHandleTable}) hand the table's live handles here
+ * at instance teardown.
+ */
+export type LiveImportedHandles = Record<
+  string,
+  Record<string, Iterable<number>>
+>;
+
+/**
+ * Result of a {@link disposeAllImportedResources} call — a summary
+ * the caller can log or assert on.
+ */
+export interface DisposeAllResult {
+  /** Number of individual drop invocations that returned successfully. */
+  dropped: number;
+  /**
+   * Non-fatal drop failures, oldest first. Failures do NOT abort the
+   * sweep — a leaky plugin drop should not block the rest of the
+   * shutdown. Each entry captures enough context to identify the
+   * offending drop.
+   */
+  errors: Array<{
+    interfaceName: string;
+    resourceName: string;
+    handle: number;
+    error: unknown;
+  }>;
+  /**
+   * `<interface>::<resource>::<handle>` tuples for which no
+   * dispatcher was registered — the polyfill did not expose a
+   * `[resource-drop]<res>` for that resource. Rare in practice; recorded
+   * so a leak can be traced to a specific plugin.
+   */
+  unhandled: string[];
+}
+
+/**
+ * Bulk drop-cleanup helper for instance teardown. Walks `live`,
+ * looks each `(interface, resource, handle)` up in `dispatchers`, and
+ * invokes the drop fn once per handle. Drop failures are captured on
+ * the return value but never abort the sweep — the goal at teardown
+ * is a best-effort release of every backing resource, not fail-fast.
+ *
+ * Intended pairing with the host's own {@link createHandleTable}s:
+ * a caller that keeps a `Map<resourceName, HandleTable<T>>` per
+ * interface can enumerate `table.entries()` to feed `live` at
+ * shutdown.
+ *
+ * ```ts
+ * disposeAllImportedResources(dropDispatchers, {
+ *   "wasi:filesystem/types@0.2.6": {
+ *     descriptor: Array.from(descriptors.entries(), ([h]) => h),
+ *   },
+ *   "wasi:io/streams@0.2.6": {
+ *     "input-stream": inputHandles,
+ *     "output-stream": outputHandles,
+ *   },
+ * });
+ * ```
+ */
+export function disposeAllImportedResources(
+  dispatchers: DropDispatchers,
+  live: LiveImportedHandles,
+): DisposeAllResult {
+  let dropped = 0;
+  const errors: DisposeAllResult["errors"] = [];
+  const unhandled: string[] = [];
+  for (const [interfaceName, perIface] of Object.entries(live)) {
+    for (const [resourceName, handles] of Object.entries(perIface)) {
+      const dispatcher = dispatchers[interfaceName]?.[resourceName];
+      for (const raw of handles) {
+        const handle = raw >>> 0;
+        if (!dispatcher) {
+          unhandled.push(`${interfaceName}::${resourceName}::${handle}`);
+          continue;
+        }
+        try {
+          dispatcher(handle);
+          dropped++;
+        } catch (error) {
+          errors.push({ interfaceName, resourceName, handle, error });
+        }
+      }
+    }
+  }
+  return { dropped, errors, unhandled };
 }
 
 /**
@@ -370,6 +554,38 @@ export interface CreateWasiProvidersOptions {
 export async function createWasiProviders(
   options: CreateWasiProvidersOptions = {},
 ): Promise<WasiImpls> {
+  const { impls } = await createWasiProvidersWithLifecycle(options);
+  return impls;
+}
+
+/**
+ * Bundle returned by {@link createWasiProvidersWithLifecycle} — the
+ * shape a caller wanting host-side imported-resource cleanup asks for.
+ * Superset of what {@link createWasiProviders} returns: adds the
+ * `dropDispatchers` seam so a caller can drive
+ * {@link disposeImportedResource} /
+ * {@link disposeAllImportedResources} at shutdown, and re-exposes the
+ * `missing` / `denied` lists so an audit callsite sees them without a
+ * second `buildWasiImpls` pass.
+ */
+export interface CreateWasiProvidersLifecycle {
+  impls: WasiImpls;
+  dropDispatchers: DropDispatchers;
+  missing: string[];
+  denied: string[];
+}
+
+/**
+ * Same one-shot boot as {@link createWasiProviders}, but returns the
+ * full lifecycle bundle instead of a raw impls object. Prefer this
+ * over {@link createWasiProviders} when the caller intends to release
+ * imported resources at instance teardown — the impls spread into an
+ * emitter's `registerHostProviders` is unchanged, but the extra keys
+ * give a shutdown path.
+ */
+export async function createWasiProvidersWithLifecycle(
+  options: CreateWasiProvidersOptions = {},
+): Promise<CreateWasiProvidersLifecycle> {
   const polyfill = options.polyfill ?? (await createDefaultPolyfill(options));
   const interfaces = [
     ...DEFAULT_WASI_INTERFACES,
@@ -380,11 +596,12 @@ export async function createWasiProviders(
   // absent, and the callsite can inspect the returned impls before
   // feeding them into `registerHostProviders` if it wants a stricter
   // check.
-  const { impls } = await buildWasiImpls(polyfill, interfaces, {
-    throwOnMissing: false,
-    throwOnDenied: false,
-  });
-  return impls;
+  const { impls, dropDispatchers, missing, denied } = await buildWasiImpls(
+    polyfill,
+    interfaces,
+    { throwOnMissing: false, throwOnDenied: false },
+  );
+  return { impls, dropDispatchers, missing, denied };
 }
 
 async function createDefaultPolyfill(
