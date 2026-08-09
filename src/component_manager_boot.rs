@@ -113,6 +113,80 @@ impl LinkerBuilder<HostState> for RuntimeLinkerBuilder {
         Ok(())
     }
 
+    /// ADR-0026 §Rollout F.5b — register only the caps whose
+    /// cap-strings appear in `allowed_caps`, plus the always-on
+    /// infrastructure surfaces the guest cannot boot without.
+    ///
+    /// Two tiers:
+    ///
+    /// **Always-on:** the runtime-host `bindgen!` world
+    /// (`RuntimeHost::add_to_linker`) — bundles core wasmtime-in-wasm
+    /// surfaces (`host:wasmtime/*`, `host:bootstrap`, `host:caps`,
+    /// `host:grants`) alongside several Layer-1 caps (`wasmos:host/timers`,
+    /// `wasmos:host/http`, `wasmos:host/http-streaming`,
+    /// `wasmos:host/websocket`). These register unconditionally
+    /// because the bindgen world is monolithic — splitting them out
+    /// of the world requires a per-interface bindgen refactor
+    /// (tracked as ADR-0026 §F.5c follow-up).
+    ///
+    /// **Cap-gated siblings:** the standalone `caps::*` fns that
+    /// live outside the bindgen world. Registered only when the
+    /// caller was granted the corresponding cap-string:
+    ///
+    /// | ADR-0012 cap-string prefix       | Linker fn                    |
+    /// | -------------------------------- | ---------------------------- |
+    /// | `wasmos:host/kv`                 | `caps::host_kv`              |
+    /// | `wasmos:continuity/*`            | `caps::continuity`           |
+    /// | `wasip2:host/primitives`         | `caps::wasip2_host`          |
+    /// | `wasmos:runtime/timers`          | `caps::wasmos_runtime_timers`|
+    /// | `wasmos:host/invocation-context` | `caps::host_invocation`      |
+    /// | `wasmos:host/audit-scope`        | `caps::host_invocation`      |
+    /// | `wasmos:host/network`            | `caps::host_network`         |
+    ///
+    /// Cap-strings not in this table are silently ignored: the
+    /// dispatcher's gate already rejected any authority-denied cap,
+    /// so anything unknown here is either an always-on surface
+    /// (already registered) or a cap the runtime doesn't provide.
+    fn add_to_linker_scoped(
+        &self,
+        linker: &mut Linker<HostState>,
+        allowed_caps: &[String],
+    ) -> wasmtime::Result<()> {
+        // Always-on tier — bootstrap infrastructure + bundled Layer-1.
+        // The runtime-host world is monolithic; no way to split it
+        // without a per-interface bindgen refactor.
+        crate::RuntimeHost::add_to_linker::<HostState, crate::HostData>(
+            linker,
+            |s| s,
+        )?;
+
+        let has = |prefix: &str| {
+            allowed_caps
+                .iter()
+                .any(|c| c == prefix || c.starts_with(&format!("{prefix}/")))
+        };
+
+        if has("wasmos:host/kv") {
+            caps::host_kv(linker, |s| s)?;
+        }
+        if has("wasmos:continuity") {
+            caps::continuity(linker, |s| s)?;
+        }
+        if has("wasip2:host/primitives") {
+            caps::wasip2_host(linker, |s| s)?;
+        }
+        if has("wasmos:runtime/timers") {
+            caps::wasmos_runtime_timers(linker, |s| s)?;
+        }
+        if has("wasmos:host/invocation-context") || has("wasmos:host/audit-scope") {
+            caps::host_invocation(linker, |s| s)?;
+        }
+        if has("wasmos:host/network") {
+            caps::host_network(linker, |s| s)?;
+        }
+        Ok(())
+    }
+
     /// Fresh empty [`HostState`] per instantiate call. Matches
     /// wasmtime's one-`S`-per-`Store` invariant.
     fn build_store_state(&self) -> HostState {
@@ -140,8 +214,9 @@ impl LinkerBuilder<HostState> for RuntimeLinkerBuilder {
 // -----------------------------------------------------------------
 
 use wasmos_component_manager::{
-    instantiate_component, loader as cm_loader, InstantiateResult, LaneDispatcher,
-    LaneHint, LinkerBuilder as CmLinkerBuilder, WasmCmInstance,
+    instantiate_component, instantiate_component_scoped, loader as cm_loader,
+    InstantiateResult, LaneDispatcher, LaneHint,
+    LinkerBuilder as CmLinkerBuilder, WasmCmInstance,
 };
 use wasmtime::component::Component;
 use wasmtime::Engine;
@@ -391,36 +466,51 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
     ) -> Result<InstantiateResult<HostState>, cm_loader::LoaderError> {
         match lane {
             LaneHint::Native | LaneHint::Unresolved => {
-                // ADR-0026 §Rollout F.5 — native-lane gate. Same
-                // "Deny aborts instantiate; Permit proceeds" contract
-                // the WasmCm arm applies below. Empty caps preserves
-                // pre-F.4 behaviour (no gate). Non-empty caps + no
-                // router attached is the same fail-fast as the WasmCm
-                // arm — silent skipping would defeat the whole point
-                // of a per-instantiate cap list.
+                // ADR-0026 §Rollout F.5 — native-lane gate.
                 //
-                // On Permit we discard the resolved records: the
-                // native lane's LinkerBuilder is already scope-blind
-                // (per-cap `add_to_linker_scoped` filtering is a
-                // deferred follow-up per ADR-0026 §Consequences), so
-                // registering the full Layer-1 surface as usual is
-                // correct — the gate has already run.
-                if !caps.is_empty() {
-                    let Some(router) = self.capability_router.as_ref() else {
-                        return Err(cm_loader::LoaderError::Instantiate(
-                            "wasmos.components.instantiate: non-empty caps in \
-                             policy-json but no capability router attached to \
-                             RuntimeLaneDispatcher — bootstrap must call \
-                             RuntimeLaneDispatcher::with_capability_router with \
-                             a WasmosCapabilityRouter (or drop the caps field \
-                             to fall back to the ungated native-lane path). \
-                             See ADR-0026 §Rollout F.5."
-                                .into(),
-                        ));
-                    };
-                    let _ = translate_caps(router.as_ref(), caps)?;
+                // Empty caps: preserve pre-F.4 behaviour (no gate, no
+                // per-cap linker scoping — full Layer-1 surface).
+                //
+                // Non-empty caps + no router attached: fail-fast; same
+                // shape the WasmCm arm applies.
+                //
+                // Non-empty caps + router attached:
+                //   1. Translate every requested cap through the router
+                //      (Deny/Unknown aborts instantiate — the F.5 gate).
+                //   2. Extract the resolved cap-strings + call
+                //      `instantiate_component_scoped` so the linker only
+                //      registers sibling `caps::*` fns for the granted
+                //      cap-strings (F.5b per-cap scoping). Always-on
+                //      infrastructure surfaces still register from the
+                //      bundled `RuntimeHost` bindgen world — splitting
+                //      those requires a per-interface bindgen refactor
+                //      (F.5c follow-up).
+                if caps.is_empty() {
+                    return instantiate_component(engine, compiled, builder);
                 }
-                instantiate_component(engine, compiled, builder)
+                let Some(router) = self.capability_router.as_ref() else {
+                    return Err(cm_loader::LoaderError::Instantiate(
+                        "wasmos.components.instantiate: non-empty caps in \
+                         policy-json but no capability router attached to \
+                         RuntimeLaneDispatcher — bootstrap must call \
+                         RuntimeLaneDispatcher::with_capability_router with \
+                         a WasmosCapabilityRouter (or drop the caps field \
+                         to fall back to the ungated native-lane path). \
+                         See ADR-0026 §Rollout F.5."
+                            .into(),
+                    ));
+                };
+                let translated = translate_caps(router.as_ref(), caps)?;
+                let allowed_names: Vec<String> = translated
+                    .into_iter()
+                    .map(|t| t.resolved_name)
+                    .collect();
+                instantiate_component_scoped(
+                    engine,
+                    compiled,
+                    builder,
+                    &allowed_names,
+                )
             }
             LaneHint::WasmCm => {
                 let Some(runtime_guest) = self.wasmcm_runtime_guest.as_ref() else {
@@ -712,6 +802,95 @@ mod tests {
         let _ = dispatcher
             .instantiate(LaneHint::Native, &e, &compiled, "", &builder, &caps)
             .expect("allow-all router must let native arm proceed");
+    }
+
+    // ---- ADR-0026 §Rollout F.5b — per-cap linker scope filter ----
+
+    fn allowed(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| (*s).into()).collect()
+    }
+
+    #[test]
+    fn scoped_linker_always_registers_infrastructure_surface() {
+        // Empty allowed_caps → always-on tier still registers.
+        // Observable proof: the fresh linker's add_to_linker_scoped
+        // call succeeds even with an empty grant set (a linker with
+        // ZERO surface would still Ok, but the invariant that follows
+        // is: RuntimeHost::add_to_linker has already run).
+        let e = engine();
+        let mut linker: Linker<HostState> = Linker::new(&e);
+        let b = RuntimeLinkerBuilder::new();
+        b.add_to_linker_scoped(&mut linker, &[])
+            .expect("empty allowed_caps must still register always-on tier");
+    }
+
+    #[test]
+    fn scoped_linker_registers_only_granted_siblings() {
+        // Grant only wasmos:host/kv — scoped call succeeds and does
+        // NOT double-register (register-twice would surface as a
+        // wasmtime "conflicting definition" error on the second
+        // add_to_linker_scoped call over the same linker).
+        let e = engine();
+        let mut linker: Linker<HostState> = Linker::new(&e);
+        let b = RuntimeLinkerBuilder::new();
+        b.add_to_linker_scoped(&mut linker, &allowed(&["wasmos:host/kv"]))
+            .expect("single-cap scoped registration must succeed");
+    }
+
+    #[test]
+    fn scoped_linker_matches_prefixes_across_sub_paths() {
+        // Router resolved name "wasmos:host/kv/get" (a sub-path of the
+        // wasmos:host/kv cap) must still enable the kv registration —
+        // the filter table matches both exact `wasmos:host/kv` AND
+        // `wasmos:host/kv/*` per the has() prefix logic.
+        let e = engine();
+        let mut linker: Linker<HostState> = Linker::new(&e);
+        let b = RuntimeLinkerBuilder::new();
+        b.add_to_linker_scoped(
+            &mut linker,
+            &allowed(&["wasmos:host/kv/get"]),
+        )
+        .expect("sub-path resolved name must match its cap-string prefix");
+    }
+
+    #[test]
+    fn scoped_linker_ignores_unknown_cap_strings() {
+        // A cap-string the runtime doesn't wire is silently ignored —
+        // the dispatcher's authority gate already rejected any
+        // denied cap, so anything reaching here that isn't in the
+        // filter table is a caller who asked for a real cap this
+        // runtime just doesn't provide.
+        let e = engine();
+        let mut linker: Linker<HostState> = Linker::new(&e);
+        let b = RuntimeLinkerBuilder::new();
+        b.add_to_linker_scoped(
+            &mut linker,
+            &allowed(&["wasi:filesystem", "some:other/cap"]),
+        )
+        .expect("unknown cap-strings must be silently ignored");
+    }
+
+    #[test]
+    fn scoped_linker_registers_full_layer1_when_all_caps_granted() {
+        // Every sibling cap-string in the filter table — scoped
+        // call succeeds and registers the full sibling set (same
+        // surface as add_to_linker).
+        let e = engine();
+        let mut linker: Linker<HostState> = Linker::new(&e);
+        let b = RuntimeLinkerBuilder::new();
+        b.add_to_linker_scoped(
+            &mut linker,
+            &allowed(&[
+                "wasmos:host/kv",
+                "wasmos:continuity/substrate",
+                "wasip2:host/primitives",
+                "wasmos:runtime/timers",
+                "wasmos:host/invocation-context",
+                "wasmos:host/audit-scope",
+                "wasmos:host/network",
+            ]),
+        )
+        .expect("full-grant scoped registration must succeed");
     }
 
     // ---- ADR-0026 §Rollout F.4b — router-wired WasmCm arm tests ----

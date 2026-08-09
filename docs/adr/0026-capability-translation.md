@@ -338,15 +338,30 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   - **F.4c (landed)** — bootstrap wires `WasmosCapabilityRouter`
     onto both the happy-path and recovery-mode CM so policy-json
     caps hit `CapabilityAuthority::check` end-to-end.
-- **F.5 (landed, gate-only)** — native-arm cap gate mirrors the
-  F.4b WasmCm-arm contract: any cap in `caps[]` that the router
-  denies aborts the whole instantiate. Empty caps preserves the
-  pre-F.4 native-lane path (full Layer-1 surface registered as
-  before). Per-cap `LinkerBuilder::add_to_linker_scoped` filtering
-  (register-only-granted-caps) is deferred as **F.5b**: the
-  operator-visible gate is what matters for authority enforcement,
-  and building the cap-string → linker-fn mapping is a follow-up
-  the ADR-0027 native-linker-composition arc will pick up.
+- **F.5 (landed)** — native-arm cap gate mirrors the F.4b
+  WasmCm-arm contract: any cap in `caps[]` that the router denies
+  aborts the whole instantiate. Empty caps preserves the pre-F.4
+  native-lane path (full Layer-1 surface registered as before).
+- **F.5b (landed)** — `LinkerBuilder::add_to_linker_scoped` +
+  `instantiate_component_scoped` helpers land in the CM crate;
+  `RuntimeLinkerBuilder` overrides the scoped path to register the
+  Layer-1 sibling `caps::*` fns per-cap-string against a filter
+  table (`wasmos:host/kv`, `wasmos:continuity/*`,
+  `wasip2:host/primitives`, `wasmos:runtime/timers`,
+  `wasmos:host/invocation-context`, `wasmos:host/audit-scope`,
+  `wasmos:host/network`). The always-on tier (`RuntimeHost` world:
+  `host:wasmtime/*`, `host:bootstrap`, `host:caps`, `host:grants`,
+  and the bundled Layer-1 `wasmos:host/timers|http|http-streaming|websocket`)
+  registers unconditionally — decomposing that bindgen world into
+  per-interface bindings is the **F.5c** follow-up.
+- **F.5c (deferred)** — decompose `RuntimeHost` bindgen world so
+  the bundled Layer-1 caps (timers, http, websocket, http-streaming)
+  become individually per-cap gate-able alongside the siblings F.5b
+  already handles. Cross-crate touch — needs a WIT split + one
+  bindgen block per interface. Not blocking today because the F.5b
+  filter already covers every host-attested surface an embedder
+  would want to gate; the bundled surfaces are guest-facing wasi-
+  shape imports that are already conservative.
 - **F.6 (deferred, cross-repo)** — new runtime-guest export
   (`wasmcm_instantiate_with_grants_v1` or similar) that consumes
   the `(resolved_name, frame_bytes)` grant frame the router

@@ -88,6 +88,31 @@ pub trait LinkerBuilder<S>: Send + Sync + 'static {
     /// instances are expected to import.
     fn add_to_linker(&self, linker: &mut Linker<S>) -> wasmtime::Result<()>;
 
+    /// ADR-0026 §Rollout F.5b — register only the caps whose
+    /// cap-strings appear in `allowed_caps`. Default impl calls
+    /// [`Self::add_to_linker`] (no scoping) so pre-F.5b embedders
+    /// keep working. Overriders filter registration per-cap; the
+    /// bootstrap-required infrastructure surfaces (`host:wasmtime`,
+    /// `host:bootstrap`, `host:caps`, `host:grants`) SHOULD register
+    /// unconditionally even under scoping — the guest cannot even
+    /// initialize without them.
+    ///
+    /// `allowed_caps` is the vector of ADR-0012 cap-strings the
+    /// authority permitted for this instantiate (already gated by
+    /// the dispatcher before this call). The linker builder is
+    /// authoritative for the cap-string → linker-fn mapping;
+    /// unknown cap-strings SHOULD be silently ignored (the
+    /// dispatcher's gate already rejected any cap the authority
+    /// denied, so anything unknown here is a caller who requested
+    /// a real cap that this builder just doesn't wire).
+    fn add_to_linker_scoped(
+        &self,
+        linker: &mut Linker<S>,
+        _allowed_caps: &[String],
+    ) -> wasmtime::Result<()> {
+        self.add_to_linker(linker)
+    }
+
     /// Build a fresh `S` for the new store the instance will own.
     fn build_store_state(&self) -> S;
 }
@@ -630,6 +655,47 @@ pub fn instantiate_component<S: Send + 'static>(
     // Sync `instantiate` is the correct call for components whose
     // start section does not invoke async imports — the CALL surface
     // for `instantiate` on the manager is itself sync.
+    let instance = linker
+        .instantiate(&mut store, compiled)
+        .map_err(|e| LoaderError::Instantiate(format!("{e:#}")))?;
+    Ok(InstantiateResult::Native {
+        store: Arc::new(Mutex::new(store)),
+        instance,
+    })
+}
+
+/// ADR-0026 §Rollout F.5b — cap-scoped sibling of
+/// [`instantiate_component`]. Calls
+/// [`LinkerBuilder::add_to_linker_scoped`] with `allowed_caps` so
+/// only the caller-granted caps register on the fresh linker.
+///
+/// Semantics match [`instantiate_component`] otherwise — a fresh
+/// linker + fresh store per call, wasmtime's sync `instantiate`
+/// (the CM's CALL surface is sync). Empty `allowed_caps` is
+/// deliberately valid: some embedders wire only bootstrap-required
+/// infrastructure surfaces (`host:wasmtime/*`, `host:bootstrap`,
+/// `host:caps`, `host:grants`) via the "always-on" branch of their
+/// scoped impl and register zero Layer-1 caps in that case.
+///
+/// # Errors
+///
+/// Same shape as [`instantiate_component`], except the
+/// `add_to_linker: ...` error prefix becomes
+/// `add_to_linker_scoped: ...` so operator logs distinguish which
+/// path failed.
+pub fn instantiate_component_scoped<S: Send + 'static>(
+    engine: &Engine,
+    compiled: &Component,
+    builder: &dyn LinkerBuilder<S>,
+    allowed_caps: &[String],
+) -> Result<InstantiateResult<S>, LoaderError> {
+    let mut linker: Linker<S> = Linker::new(engine);
+    builder
+        .add_to_linker_scoped(&mut linker, allowed_caps)
+        .map_err(|e| {
+            LoaderError::Instantiate(format!("add_to_linker_scoped: {e:#}"))
+        })?;
+    let mut store = Store::new(engine, builder.build_store_state());
     let instance = linker
         .instantiate(&mut store, compiled)
         .map_err(|e| LoaderError::Instantiate(format!("{e:#}")))?;
