@@ -19,6 +19,13 @@
 //!   May be repeated. If `--env` is omitted entirely, the host process
 //!   inherits its own env into the guest (backward-compatible default
 //!   for one-shot runs).
+//! - `--repeat N` — invoke the guest's `wasi:cli/run.run()` `N` times
+//!   in one host process, caching `Engine + Linker + Component` across
+//!   iterations. Reinstantiates a fresh `Store + HostState + Instance`
+//!   per iteration. Emits `TIMING:` lines on stderr for per-phase
+//!   cost measurement. Introduced by M18.10 to separate reclaimable
+//!   subprocess-per-invocation overhead from the structural
+//!   component-model per-invocation cost.
 //!
 //! Any non-flag argument is the wasm path; subsequent positional
 //! arguments are forwarded as `argv[1..]` to the guest.
@@ -46,6 +53,12 @@ Options:
                        guest. May be repeated. If no --env flags are
                        given, the host process's environment is
                        inherited into the guest.
+  --repeat N           Invoke the guest's run() N times in one host
+                       process. Engine + Linker + Component are
+                       cached across iterations; Store + Instance
+                       are fresh per iteration. Emits `TIMING:` lines
+                       on stderr. Default: 1 (single-shot behavior
+                       unchanged for existing callers).
   --help, -h           Show this help.
 ";
 
@@ -56,6 +69,7 @@ enum Args {
         argv: Vec<String>,
         dirs: Vec<(PathBuf, String)>,
         envs: Option<Vec<(String, String)>>,
+        repeat: usize,
     },
     Help,
 }
@@ -75,7 +89,8 @@ fn main() -> ExitCode {
             argv,
             dirs,
             envs,
-        }) => match run(&path, argv, dirs, envs) {
+            repeat,
+        }) => match run(&path, argv, dirs, envs, repeat) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("browser-webgpu-host: {err:#}");
@@ -90,6 +105,7 @@ fn run(
     argv: Vec<String>,
     dirs: Vec<(PathBuf, String)>,
     envs: Option<Vec<(String, String)>>,
+    repeat: usize,
 ) -> Result<()> {
     if !path.exists() {
         anyhow::bail!("component file does not exist: {path:?}");
@@ -99,7 +115,27 @@ fn run(
     let engine = Engine::new(&cfg)
         .map_err(anyhow::Error::from)
         .context("creating wasmtime engine")?;
-    browser_webgpu_host::run_component_with_wasi_config(&engine, path, &argv, &dirs, envs.as_deref())
+    if repeat > 1 {
+        // Timed cache-reuse path; emits `TIMING:` lines on stderr.
+        browser_webgpu_host::run_component_repeat(
+            &engine,
+            path,
+            &argv,
+            &dirs,
+            envs.as_deref(),
+            repeat,
+        )
+    } else {
+        // Historical single-shot path, silent (no TIMING lines) so
+        // existing bench/test scripts see no stderr shape change.
+        browser_webgpu_host::run_component_with_wasi_config(
+            &engine,
+            path,
+            &argv,
+            &dirs,
+            envs.as_deref(),
+        )
+    }
 }
 
 /// Grammar:
@@ -115,6 +151,7 @@ fn parse_args() -> Result<Args> {
     let mut envs: Option<Vec<(String, String)>> = None;
     let mut path: Option<PathBuf> = None;
     let mut argv: Vec<String> = Vec::new();
+    let mut repeat: usize = 1;
 
     while let Some(a) = args.next() {
         if path.is_some() {
@@ -153,6 +190,14 @@ fn parse_args() -> Result<Args> {
                 envs.get_or_insert_with(Vec::new)
                     .push((k.to_string(), v.to_string()));
             }
+            "--repeat" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--repeat requires an integer argument"))?
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("--repeat value must be UTF-8"))?;
+                repeat = parse_repeat(&val)?;
+            }
             _ if s.starts_with("--dir=") => {
                 dirs.push(parse_dir_arg(&s["--dir=".len()..])?);
             }
@@ -163,6 +208,9 @@ fn parse_args() -> Result<Args> {
                     .ok_or_else(|| anyhow::anyhow!("--env expects K=V, got {val:?}"))?;
                 envs.get_or_insert_with(Vec::new)
                     .push((k.to_string(), v.to_string()));
+            }
+            _ if s.starts_with("--repeat=") => {
+                repeat = parse_repeat(&s["--repeat=".len()..])?;
             }
             _ if s.starts_with("--") => {
                 anyhow::bail!("unknown option: {s:?}");
@@ -176,7 +224,17 @@ fn parse_args() -> Result<Args> {
     let path = path.ok_or_else(|| {
         anyhow::anyhow!("missing required argument: <path/to/component.wasm>")
     })?;
-    Ok(Args::Run { path, argv, dirs, envs })
+    Ok(Args::Run { path, argv, dirs, envs, repeat })
+}
+
+fn parse_repeat(s: &str) -> Result<usize> {
+    let n: usize = s
+        .parse()
+        .map_err(|_| anyhow::anyhow!("--repeat expects a positive integer, got {s:?}"))?;
+    if n == 0 {
+        anyhow::bail!("--repeat N: N must be >= 1 (got 0)");
+    }
+    Ok(n)
 }
 
 fn parse_dir_arg(s: &str) -> Result<(PathBuf, String)> {

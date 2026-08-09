@@ -23,6 +23,7 @@ pub mod handle_table;
 pub mod impls;
 
 use std::path::Path;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
@@ -211,4 +212,98 @@ pub fn run_component_with_wasi_config(
     program_result.map_err(|()| {
         anyhow::anyhow!("guest program returned Err(()) from wasi:cli/run.run()")
     })
+}
+
+/// Repeat-mode entry: caches `Engine + Linker + Component` across
+/// `repeat` invocations, reinstantiates a fresh `Store + Instance`
+/// per iteration, and emits `TIMING:` lines on stderr for each
+/// per-phase duration.
+///
+/// Cache boundary rationale (see M18 host cold-start breakdown):
+///
+/// - `Engine` is process-immutable and thread-safe; caller passes one.
+/// - `Component::from_file` parses + validates the 21 MB ORT-wasm
+///   binary (dominant setup cost on macOS/arm64: ~few hundred ms).
+///   Immutable after construction — cache once.
+/// - `Linker` is immutable after `add_to_linker` registers every
+///   `browser:webgpu` slot + WASI import. Cheap (~µs) but no reason
+///   to rebuild it.
+/// - `Store + HostState + Instance` MUST be fresh per iteration:
+///   `wgpu::Instance` lives inside `HostState`, and the guest expects
+///   an empty `wasi:nn`-shaped resource table + stdout/stderr streams
+///   from a clean starting state.
+///
+/// Timing lines emitted:
+///
+/// ```text
+/// TIMING: phase=component_from_file ms=<f>
+/// TIMING: phase=linker_setup ms=<f>
+/// TIMING: iter=<i> state_ms=<f> instantiate_ms=<f> run_ms=<f> iter_wall_ms=<f>
+/// ```
+///
+/// The bench aggregator in `onnxruntime-wasm/scripts/bench-*` reads
+/// the guest's `INFERENCE_MS=` marker from stdout; the host's
+/// `TIMING:` lines land on stderr and do not collide.
+pub fn run_component_repeat(
+    engine: &Engine,
+    path: impl AsRef<Path>,
+    argv: &[String],
+    dirs: &[(std::path::PathBuf, String)],
+    env: Option<&[(String, String)]>,
+    repeat: usize,
+) -> Result<()> {
+    if repeat == 0 {
+        anyhow::bail!("--repeat N: N must be >= 1");
+    }
+    let path_ref = path.as_ref();
+
+    let t_comp = Instant::now();
+    let component = Component::from_file(engine, path_ref)
+        .map_err(anyhow::Error::from)
+        .with_context(|| format!("loading component from {path_ref:?}"))?;
+    let component_ms = t_comp.elapsed().as_secs_f64() * 1000.0;
+    eprintln!("TIMING: phase=component_from_file ms={component_ms:.3}");
+
+    let t_link = Instant::now();
+    let mut linker: Linker<HostState> = Linker::new(engine);
+    add_to_linker(&mut linker)?;
+    let linker_ms = t_link.elapsed().as_secs_f64() * 1000.0;
+    eprintln!("TIMING: phase=linker_setup ms={linker_ms:.3}");
+
+    for i in 0..repeat {
+        let t_iter = Instant::now();
+
+        let t_state = Instant::now();
+        let state = HostState::new_with_wasi(argv, dirs, env)?;
+        let mut store: Store<HostState> = Store::new(engine, state);
+        let state_ms = t_state.elapsed().as_secs_f64() * 1000.0;
+
+        let t_inst = Instant::now();
+        let command = wasmtime_wasi::p2::bindings::sync::Command::instantiate(
+            &mut store, &component, &linker,
+        )
+        .map_err(anyhow::Error::from)
+        .context("instantiating wasi:cli/command component")?;
+        let instantiate_ms = t_inst.elapsed().as_secs_f64() * 1000.0;
+
+        let t_run = Instant::now();
+        let program_result = command
+            .wasi_cli_run()
+            .call_run(&mut store)
+            .map_err(anyhow::Error::from)
+            .context("invoking wasi:cli/run.run()")?;
+        let run_ms = t_run.elapsed().as_secs_f64() * 1000.0;
+
+        let iter_wall_ms = t_iter.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "TIMING: iter={i} state_ms={state_ms:.3} instantiate_ms={instantiate_ms:.3} run_ms={run_ms:.3} iter_wall_ms={iter_wall_ms:.3}"
+        );
+
+        program_result.map_err(|()| {
+            anyhow::anyhow!(
+                "guest program returned Err(()) from wasi:cli/run.run() (iter {i})"
+            )
+        })?;
+    }
+    Ok(())
 }
