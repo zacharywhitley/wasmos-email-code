@@ -4125,3 +4125,94 @@ rust-crdt CRDT-backed provider of `wasmos:rich-text-doc`) can
 proceed in parallel with A3 and completes the Phase B collab
 prerequisite. Row B2 (Notion Phase-3 rewrite,
 `examples/vela-notion/`) requires A2 + B1.
+
+### 14.14 wasmos:crdt-backed rich-text-doc provider (B1) — ✅ Shipped 2026-08-09
+
+**Row B1 shipped 2026-08-09** — `wasmos:crdt`-backed provider of
+`wasmos:rich-text-doc`. This is Vela's first cross-repo composition
+with the sibling [`wasmos-crdt`](../../wasmos-crdt/README.md)
+capability. Shape (1) from the plan doc's Phase-B "Two provider
+shapes are viable" section: the editor keeps binding to
+`wasmos:rich-text-doc`; in collab mode the provider is CRDT-backed
+instead of dataset-backed. Shape (2) — editor binds directly to
+`wasmos:crdt/doc` — is deferred to a follow-up.
+
+- **`crates/wasmos-rich-text-doc-crdt/`** — new sibling crate to
+  `wasmos-rich-text-doc/`. `CrdtBackedStore` implements the same
+  `RichTextDoc` trait A1 landed, delegating per-document
+  persistence to a `wasmos_crdt_provider::CrdtDocument` handle
+  opened through a `wasmos_crdt_registry::CrdtRegistry`. Default
+  provider is Loro (registered with `RankHint::Prefer`, per the
+  plan doc's design call — widest sub-cap coverage for a
+  Lexical-shaped tree editor); callers override per-document via
+  `DocConfig::provider_id` or hand in a wider registry (yrs +
+  Automerge + rust-crdt) via `CrdtBackedStore::from_registry`.
+  Path-dep pattern mirrors `wasmos-vela-substrate` →
+  `wasm-continuity` and `identity-passkeys` → `passkey-server`;
+  worktrees need a `.claude/worktrees/wasmos-crdt` symlink to the
+  main-tree checkout at `~/git/wasmos-crdt/`. Builders:
+  `.with_provider_id`, `.with_fixed_clock` / `.set_fixed_clock`,
+  `.with_sequential_ids`, `.with_updated_by` /
+  `.set_updated_by`, `.with_poll_interval` (defaults to 250 ms —
+  same as `wasmos-dataset-duckdb`; `Duration::ZERO` disables the
+  background `take_pending_changes` drain task). 35 Rust tests
+  (27 store integration + 8 error-mapping unit).
+- **Additive changes to `wasmos-rich-text-doc/`.** `SubscribeMessage`
+  changes from `pub(crate)` to `pub` (previously an internal enum;
+  now a stable seam sibling providers can wire against). New
+  `Subscription::from_broadcast_receiver(id, receiver)` public
+  constructor (peer of the existing `pub(crate) new`). The
+  dataset-backed `DatasetBackedStore` reference is unaffected —
+  all 31 A1 tests still pass unmodified.
+- **JS side deferred.** A browser-hosted `wasmos:crdt`-backed
+  provider requires a browser transport for the CRDT capability
+  (probably WebRTC or WebTransport per D-010's substrate story).
+  Deferred to a follow-up landing rather than shipping a mock
+  whose semantics would mislead callers about real CRDT behaviour.
+  `@wasmos/rich-text-doc`'s `createInMemoryDocumentStore` continues
+  to fill the JS demo/test story for A2 in the meantime.
+
+**Design constraints held.**
+
+- **Patches on the WIT wire remain opaque.** A1's design commitment
+  is unchanged. In collab mode the opaque bytes carry
+  `wasmos:crdt`'s framed delta (`WMCRDT01`-magic + provider-id +
+  provider-native payload); in single-user mode they still carry
+  the Lexical serialized-editor-state. Same wire; different payload
+  encoding. The editor (row A2) is unaware of which provider is
+  underneath.
+- **The A1 shipped cannot change.** Only additive exposure of
+  existing internal types (`SubscribeMessage`,
+  `Subscription::from_broadcast_receiver`) — no behavioural
+  changes; every existing A1 test still passes.
+- **Provider default is Loro** per plan doc §"Which
+  `wasmos:crdt` backend to pick as the collab default". Widest
+  sub-cap coverage for a Lexical-shaped tree editor
+  (map + array + text + counter + set + tree + movable-list).
+  Per-doc `DocConfig::provider_id` override kept for use cases
+  that need Automerge's history story.
+- **Error mapping is table-documented.** `wasmos_crdt_types::CrdtError`
+  → `wasmos_rich_text_doc::DocError` — `InvalidDelta` maps to
+  `InvalidPatch`; `PathOutOfScope` maps to `PermissionDenied`;
+  everything else (including the typed `ProviderMismatch` +
+  `AlreadyOpen`) maps to `Internal` with a diagnostic-prefixed
+  payload. Callers watching for provider drift inspect the
+  `"provider mismatch: "` prefix. See
+  [`crates/wasmos-rich-text-doc-crdt/README.md`](./crates/wasmos-rich-text-doc-crdt/README.md)
+  for the full mapping table.
+- **No editor integration in this landing.** Vela-app concern —
+  B2's Notion demo will wire A2's editor to this B1 provider.
+- **Cross-node peer transport is out of scope.** This crate
+  applies whatever framed delta bytes the caller hands to
+  `apply_patch`; how the bytes arrive is a transport concern
+  (D-013 grant channel handles authority; a real peer overlay
+  lands in Phase C).
+- **Cross-node `list_documents` discovery is out of scope.**
+  Enumerates only documents this store has locally opened.
+- **Top-level `Cargo.toml` `exclude = []` untouched.** The
+  `crates/*` wildcard auto-picks up the new crate.
+
+**Next.** Row B2 (Notion-shaped Phase-3 rewrite in
+`examples/vela-notion/`) requires A2 + B1 — A2's editor
+package + this landing's B1 provider. Row B2 wires the two
+together for the multi-user collab demo. Ships after A2.
