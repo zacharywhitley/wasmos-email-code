@@ -824,6 +824,31 @@ importers:
         specifier: ^6.4.3
         version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
 
+  examples/vela-notion:
+    dependencies:
+      '@vela/reactive':
+        specifier: workspace:*
+        version: link:../../packages/reactive
+      '@vela/rich-text':
+        specifier: workspace:*
+        version: link:../../packages/rich-text
+      '@vela/router':
+        specifier: workspace:*
+        version: link:../../packages/router
+      '@wasmos/rich-text-doc':
+        specifier: workspace:*
+        version: link:../../packages/rich-text-doc
+      '@wasmos/rich-text-doc-loro':
+        specifier: workspace:*
+        version: link:../../packages/rich-text-doc-loro
+      lexical:
+        specifier: ^0.24.0
+        version: 0.24.0
+    devDependencies:
+      vite:
+        specifier: ^6.4.3
+        version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
+
   examples/vela-rich-text-demo:
     dependencies:
       '@vela/code-render':
