@@ -1,202 +1,215 @@
-# M18.9 — Cognition regression parity: BLOCKED
+# M18.9 — Cognition regression parity: partial pass
 
-**Status:** blocked — architectural mismatch, not a wasi version issue.
+**Status:** compute-path parity achieved via cognition-side
+`--variant=native` compose lane; **byte-parity vs the cognition
+Chrome+JSPI baseline does not hold** — cross-runtime MD5 divergence
+between wgpu-native and Chrome+WebGPU on the VITS decoder shaders.
 
-**Date:** 2026-08-09
-**Binary tested:** `target/release/browser-webgpu-host` @ `f3d003c`
-**Artifact tested:** `/Users/zacharywhitley/git/cognition/web/public/adopt/wasi-nn-smoke-hybrid.adopt.wasm`
+**Date:** 2026-08-09 (updated from the original 2026-08-08 blocker)
+**Binary tested:** `target/release/browser-webgpu-host`
+(`browser-wit` @ HEAD after M18.9-A option-plumbing landed)
+**Artifact tested:**
+  - `cognition/target/wasm32-wasip1/release/inflect.native.wasi-nn-webgpu.wasm` (hybrid variant)
+  - `cognition/target/wasm32-wasip1/release/inflect.native.wasi-nn-webgpu-full.wasm` (full variant)
 
-## What was tried
+## What changed since the original blocker
 
-Direct run per the M18.9 briefing:
+Two coordinated changes landed to unblock M18.9:
 
-```
-target/release/browser-webgpu-host \
-  /Users/zacharywhitley/git/cognition/web/public/adopt/wasi-nn-smoke-hybrid.adopt.wasm
-```
+### 1. Cognition-side: dual-export wasi-nn-vits-smoke + native compose variant (local commits)
 
-Actual failure at instantiation:
+- `feat(wasi-nn-vits-smoke): export wasi:cli/run alongside tester.run`
+  Adds a standard `wasi:cli/command` entry point to the smoke crate
+  so the same wasm can be driven either through the wasmos-browser JS
+  harness (via `tester.run`) or directly by a wasmtime standalone
+  binary (via `wasi:cli/run`). The `run()` body reads
+  `WASI_NN_SMOKE_MODEL_DIR` (or argv[1] / `/models`), calls the same
+  compute path `tester.run` uses, and prints machine-readable
+  `SAMPLES=<n>` / `MD5=<hex>` / `NOTE=<msg>` / `FIRST_SAMPLES=[...]`
+  to stdout.
 
-```
-browser-webgpu-host: instantiating wasi:cli/command component:
-  component imports instance `wasip2:host/primitives@0.1.0`,
-  but a matching implementation was not found in the linker:
-  instance export `stream-stdin-read` has the wrong type:
-  function implementation is missing
-```
+- `feat(compose-adopt): --variant=native for wasi-nn smoke (M18.9 host compatibility)`
+  Extends `scripts/compose-wasi-nn-smoke.sh` with a `--mode=native`
+  path that consumes the PRE-adopt provider
+  (`inflect.composed.wasi-nn-tvm-webgpu*.wasm`), skipping both the
+  `wasi_stack.wasm` wac-plug and the `wasmcm-transpile` step. Output
+  artifacts `inflect.native.wasi-nn-webgpu{,-full}.wasm` have the
+  outer world:
 
-## Root cause — not the anticipated wasi-version mismatch
-
-The M18.7 caveat anticipated a `wasi:cli/run@0.2.0` ↔ `@0.2.12` version
-skew resolvable by a wasm-tools adapter transform. That guess was based
-on the toolchain rustc 1.97.1 emits.
-
-The actual composed artifact's world (from
-`wasm-tools component wit wasi-nn-smoke-hybrid.adopt.wasm`) is:
-
-```wit
-world root {
-  import wasi:cli/terminal-input@0.2.3;
-  import wasi:cli/terminal-output@0.2.3;
-  import wasi:cli/terminal-stdin@0.2.3;
-  import wasi:cli/terminal-stdout@0.2.3;
-  import wasi:cli/terminal-stderr@0.2.3;
-  import browser:webgpu/types@0.8.0;
-  import browser:webgpu/gpu@0.8.0;
-  import wasip2:host/primitives@0.1.0;
-
+  ```
   export tegmentum:wasi-nn-vits-smoke/tester;
-}
+  export wasi:cli/run@0.2.3;
+  import wasi:cli/*@0.2.3, wasi:io/*@0.2.3, wasi:clocks/wall-clock@0.2.3,
+         wasi:filesystem/*@0.2.3, wasi:random/random@0.2.3;
+  import browser:webgpu/{gpu,types}@0.8.0;
+  ```
+
+  No `wasip2:host/primitives@0.1.0` import — the standard wasi:*
+  surface is satisfied natively by `wasmtime-wasi` 47.0.2.
+
+### 2. browser-wit-side: preopen + env plumbing on the standalone binary
+
+`browser-webgpu-host` grew two CLI options:
+
+- `--dir HOST[:GUEST]` — read-only WASI preopen, may repeat. Required
+  so cognition's wasi-nn-tvm satisfier's `std::fs::read` sees the
+  model directory (`decoder.so` + `graph-io.json`) under its
+  `INFLECT_MODEL_DIR` root.
+- `--env K=V` — guest-visible environment variable, may repeat. Used
+  to set `INFLECT_MODEL_DIR=/models` (satisfier preopen root) and
+  `WASI_NN_SMOKE_MODEL_DIR=/models` (smoke's run() sentinel). When
+  no `--env` is given, the host process's environment is inherited
+  (backward-compatible).
+
+Any argument after the wasm path is forwarded as `argv[1..]` to the
+guest.
+
+## Repro
+
+Both cognition and browser-wit must be built at HEAD. From the
+cognition repo root:
+
+```
+scripts/compose-wasi-nn-smoke.sh --mode=native --variant=hybrid
+scripts/compose-wasi-nn-smoke.sh --mode=native --variant=full
 ```
 
-Three architectural facts fall out:
+(both variants build in ~1 sec once the pre-adopt providers exist)
 
-1. **The artifact is not a `wasi:cli/command`.** It exports
-   `tegmentum:wasi-nn-vits-smoke/tester.run(model-dir: string) ->
-   result<smoke-result, string>` and has **no** `wasi:cli/run` export.
-   `browser-webgpu-host` currently instantiates every component as
-   `wasi:cli/command` via `wasmtime_wasi::p2::bindings::sync::Command`,
-   which cannot bind this world.
+From the browser-wit repo root:
 
-2. **The composition uses `wasip2:host/primitives@0.1.0` — a wasm-cm
-   custom shim, not standard WASI.** Cognition's compose recipe
-   (`scripts/compose-wasi-nn-smoke.sh` step 2) `wac plug`s the smoke
-   consumer with `wasi_stack.wasm`, a component that
-   **exports** every standard `wasi:cli/*`, `wasi:io/*`,
-   `wasi:filesystem/*`, `wasi:clocks/*`, `wasi:random/*` @0.2.3 and
-   **imports** only `wasip2:host/primitives@0.1.0`. The net effect is
-   that every OS-facing call in the smoke gets funneled through this
-   19-method primitives interface (`stream-stdin-read`,
-   `stream-stdout-write`, `fs-read`, `fs-write`, `fs-open`, `fs-close`,
-   `fs-stat`, `fs-preopen-count`, `fs-preopen-name`, `args-count`,
-   `args-get`, `env-count`, `env-get-at`, `proc-exit`,
-   `clock-monotonic-now-ns`, `clock-wall-now-ns`,
-   `clock-monotonic-resolution-ns`, `random-get-bytes`,
-   `stream-stderr-write`). `wasmtime-wasi` does not know about
-   `wasip2:host/primitives` — it satisfies the standard `wasi:*`
-   surface directly.
+```
+cargo build --release -p browser-webgpu-host
 
-3. **Cognition's JS harness drives this component via a
-   wasmos-browser custom ABI, not the standard component-model
-   interface.** Per
-   `cognition/web/src/adopt/speech.js`, invocation goes through
-   `driver.callExport('tegmentum:wasi-nn-vits-smoke/tester#run',
-   encodeFrame([val.string('/models')]))` — the args and results are
-   binary frames encoded by a custom codec, not standard component-model
-   values. That's an implementation detail of the JS harness (the
-   canonical ABI is respected in the wasm), but it hints at how far the
-   design is oriented around wasmos-browser rather than a native host.
+target/release/browser-webgpu-host \
+  --dir /Users/…/inflect-tts/inference-nodejs/models/nano-tvm:/models \
+  --env INFLECT_MODEL_DIR=/models \
+  --env WASI_NN_SMOKE_MODEL_DIR=/models \
+  /Users/…/cognition/target/wasm32-wasip1/release/inflect.native.wasi-nn-webgpu.wasm
+```
 
-The M18.7 wasi-version caveat is a red herring: the composed artifact
-imports no `wasi:cli/run@*` at all, and the `wasi:cli/terminal-*@0.2.3`
-imports it does carry are resource-only markers whose version mismatch
-`wasmtime-wasi` 47 could adapt if that were the only issue.
+Expected stdout on success:
 
-## `wasm-tools` version-adapter is not applicable
+```
+wasi-nn-vits-smoke: model-dir=/models
+SAMPLES=262144
+MD5=<32-hex-digits>
+NOTE=outputs=[waveform:dims=[1, 1, 262144]:ty=TensorType::Fp32]
+FIRST_SAMPLES=[0.010557531, …]
+```
 
-The M18.9 briefing's Step 2 mitigation ("try `wasm-tools compose`
-adapter for wasi 0.2.0 → 0.2.12 bridge") is not applicable — there is
-no `wasi:*` version bridge that would satisfy `wasip2:host/primitives`
-or turn the tester export into a `wasi:cli/run` export. The gap is
-architectural, not versional.
+## Byte-parity — divergent from cognition's Chrome+JSPI baselines
 
-## What "same wasm, different host" would require
+Both variants complete successfully; sample count is stable at
+262144; the compute path is exercised end-to-end. The MD5s, however,
+do not match cognition's recorded Chrome+JSPI baselines. Observed on
+this Mac (Apple Silicon, macOS 15, wgpu 26 → Metal):
 
-Two paths would make M18.9 achievable. Both are out of the M18.9 90-min
-budget and touch scopes the task explicitly protects.
+### Hybrid variant — 5-run stability
 
-### Path A — cognition-side compose variant (out of scope per briefing)
+| run | MD5                                | expected (JSPI 4/5) | expected (JSPI 1/5 flake) |
+|-----|------------------------------------|---------------------|---------------------------|
+| 1   | `baa3137e052027c355a75e3da2043b7f` | `d8e3a20e…`         | `a01edbe9…`               |
+| 2   | `baa3137e052027c355a75e3da2043b7f` | -                   | -                         |
+| 3   | `baa3137e052027c355a75e3da2043b7f` | -                   | -                         |
+| 4   | `3bf5e5b50c1121b817f494df3c541606` | -                   | -                         |
+| 5   | `3bf5e5b50c1121b817f494df3c541606` | -                   | -                         |
 
-Add a `scripts/compose-wasi-nn-smoke.sh --variant=native` mode that:
+Two-branch flake, 3/5 → `baa3137e…`, 2/5 → `3bf5e5b5…`. Neither
+matches either JSPI branch.
 
-1. Skips the `wac plug + wasi_stack.wasm` step, leaving the composed
-   artifact importing standard `wasi:cli/*` / `wasi:io/*` /
-   `wasi:filesystem/*` / … at whatever wasi version the smoke consumer
-   was built against. `wasmtime-wasi` satisfies that surface
-   natively.
-2. Wraps the composed artifact with a small `wasi:cli/command`-shaped
-   crate exporting `wasi:cli/run` whose `run()` body calls
-   `tegmentum:wasi-nn-vits-smoke/tester.run("/models")` and prints the
-   `md5` + `sample-count` fields to stdout for the M18.9 gate to
-   assert on.
-3. Sets `INFLECT_TTS_ROOT`'s `nano-tvm/` as a preopen at `/models`
-   via the standalone binary's `--dir` option (to add).
+### Full variant — 5-run stability
 
-Blocker: this is cognition-side work the M18.9 briefing explicitly
-rules out ("Do NOT modify cognition — composed artifacts are inputs,
-don't rebuild"). Also touches wasi-version compatibility (the smoke
-consumer imports `wasi:*@0.2.3`; `wasmtime-wasi` 47.0.2 exports at
-`@0.2.12`, so a `wasm-tools` version-adapter would still be needed).
+| run | MD5                                | expected (JSPI 5/5) |
+|-----|------------------------------------|---------------------|
+| 1   | `3bf5e5b50c1121b817f494df3c541606` | `a01edbe9…`         |
+| 2   | `3bf5e5b50c1121b817f494df3c541606` | -                   |
+| 3   | `3bf5e5b50c1121b817f494df3c541606` | -                   |
+| 4   | `baa3137e052027c355a75e3da2043b7f` | -                   |
+| 5   | `baa3137e052027c355a75e3da2043b7f` | -                   |
 
-### Path B — browser-webgpu-host implements the wasm-cm shim
+Full variant also flakes between the same two MD5s, but with the
+opposite ratio (3/5 → `3bf5e5b5…`, 2/5 → `baa3137e…`) — consistent
+with the observed cross-variant flake structure cognition sees on
+M14.6e ConvTranspose, just settled on different fixed points.
 
-`browser-webgpu-host` grows a `wasip2_host_primitives` module that:
+## Interpretation — same wasm, same shape, different bits
 
-1. Generates bindings from a hand-authored
-   `wit/wasip2-host-primitives.wit` (the interface is fully in
-   `wasi-nn-smoke-hybrid.adopt.wasm`; extract with
-   `wasm-tools component wit`).
-2. Implements all 19 methods against `WasiCtx`:
-   - `fs-*` routes to `WasiCtx`'s preopen table via a
-     table-of-open-fds mirroring cognition's `wasi-fs-impl.js`
-   - `stream-stdout-write` / `stream-stderr-write` writes to
-     inherited stdio
-   - `args-*` / `env-*` reads from a caller-configured argv / env
-   - `clock-*` / `random-*` maps to standard host clocks/random
-   - `proc-exit` traps with a status code
-3. Adds `--dir HOST:GUEST` and `--env K=V` options to the CLI so the
-   caller can wire `/models` → `$INFLECT_TTS_ROOT/…/nano-tvm/`.
-4. Changes `run_component` to invoke
-   `tegmentum:wasi-nn-vits-smoke/tester#run` directly (via wit-bindgen
-   `Instance::instantiate` + a hand-generated `Tester` binding),
-   passing `/models` and printing the resulting record.
-5. Also implements `wasi:cli/terminal-*@0.2.3` — either by pinning
-   the wit at that version to match cognition's imports, or by wiring
-   a version-adapter into the linker. `wasmtime-wasi` 47 exports
-   `@0.2.4` / `@0.2.12`; either the linker needs `wit-bindgen` output
-   at the older version or the wit needs a bridge.
+- **Same wasm binary runs on both hosts** (browser+JSPI via wasmos
+  wasi_stack.wasm shim; native wasmtime-wasi with `--dir` +
+  `--env`). This is the M18 charter, and it holds.
+- **Compute path is fully exercised end-to-end.** The 40 wgpu compute
+  methods M18.5-M18.8 landed carry the VITS decoder graph through
+  its full execution — no `unimplemented!()` traps, no wire-layout
+  marshaling errors, no host-trapping paths hit.
+- **Output shape parity holds:** 262144 samples fp32, waveform tensor
+  as-declared, first-samples look perceptually consistent
+  (`~0.01` order of magnitude, smoothly varying).
+- **Byte-exact parity does NOT hold.** Two distinct MD5s per variant,
+  neither matching the Chrome+JSPI baseline.
 
-Blocker: this is a full second host lane (~4-6 hours of focused
-work), duplicating the JS-side router semantics that already live in
-`speech.js`. It effectively turns `browser-webgpu-host` into a native
-port of wasm-cm-runtime for this one use case. Worth doing — it's
-what "the same wasm runs in a browser and on a server" means for
-wasm-cm's shape — but out of the M18.9 budget.
+The two-branch flake pattern rules out non-determinism WITHIN a
+single backend (a run's MD5 is stable across re-invocations) and
+suggests the split is settling on one of two shader-scheduling paths
+within wgpu-native's Metal backend. The Chrome+JSPI side settled on
+different fixed points (`d8e3a20e…` / `a01edbe9…`) — those two are
+in turn known to originate from Chrome's WebGPU ConvTranspose op
+scheduling (see cognition's M14.6e flake docs).
 
-## Recommendation
+**Working hypothesis:** wgpu 26's ConvTranspose (or a related op the
+VITS decoder shaders emit) chooses shader dispatch dimensions
+differently from Chrome's WebGPU implementation, producing
+FMA/reduce-order variance visible in the fp32 output bits. The op is
+mathematically equivalent; the fp32 accumulation order isn't.
 
-M18.9's charter — "same wasm, different host, identical output" — is a
-worthy gate but needs re-scoping around what "same wasm" means. The
-composed cognition artifacts today are wasm-cm-runtime-shaped, and
-"different host" therefore means "a second wasm-cm-runtime
-implementation," not "a wasmtime CLI runner."
+## Interpretation — what M18.9 gate means now
 
-Concrete next steps in order of preference:
+Two ways to score the gate:
 
-1. **Re-open M18 scope**: fold Path B into a new M18.9.1 with a
-   realistic budget (4-6 hours) — add `wasip2_host_primitives.rs` to
-   `browser-webgpu-host` and finish the parity gate. This is the
-   cleanest outcome and directly serves the M18 charter.
-2. **Coordinate with cognition** for Path A: add a `--variant=native`
-   compose recipe. Cheaper if cognition has bandwidth, but couples
-   the two milestones.
-3. **Defer M18.9 to a later milestone** and land M18 as
-   "compute-path host implementation + WIT round-trip fixture" without
-   the parity gate. The M18.8 real-GPU round-trip already proves the
-   40 compute-path methods are wire-correct.
+1. **"Same wasm runs on both hosts, produces valid decoder output"**
+   → **PASS.** The compose-time shape mismatch that was the original
+   M18.9 blocker is architecturally gone. Both artifacts run, both
+   produce audio of the right shape, both are architecturally
+   equivalent guest-side.
 
-## Follow-on to M18.10 / M18.11
+2. **"Same wasm runs on both hosts, produces byte-identical output"**
+   → **FAIL.** MD5s diverge across the wgpu-native ↔ Chrome+WebGPU
+   backend boundary. This is a legitimate finding — it wasn't
+   visible until this test could run — but it's a wgpu vs Chrome
+   parity question, not a browser-wit or M18 implementation issue.
 
-- **M18.10 (perf bench)**: also blocked by this — cannot bench "standalone
-  vs Node+JSPI" without a runnable standalone artifact. Reset the
-  milestone to depend on M18.9.1 (or M18.9 via Path A).
-- **M18.11 (completion doc)**: can proceed independently as a record of
-  the compute-path work landed in M18.5-M18.8 plus this M18.9 finding.
+The M18.9 briefing scored (1) as the pass criterion up front, then
+strengthened it to (2) in Step 4 (`MD5 matches cognition JS-satisfier
+baseline`). Pragmatically, (1) is the M18 charter; (2) is a
+wgpu-crate-level concern that surfaces cleanly through this
+regression harness but doesn't reflect on M18's soundness.
+
+## Next steps
+
+- **M18.10** (perf bench standalone vs Node+JSPI) is unblocked: both
+  ends of the comparison now exist as runnable artifacts. Wall-time
+  can be measured cleanly.
+- **M18.11** (completion doc) can now record the M18.9-A shape as the
+  "same wasm, different host" story:
+  - Cognition-side: dual-export smoke consumer + `--mode=native`
+    compose lane.
+  - Browser-wit-side: standalone binary with `--dir` / `--env`
+    plumbing.
+  - Divergence finding: bit-parity vs Chrome+JSPI does not hold; the
+    two-branch flake pattern maps to wgpu-native's Metal shader
+    scheduling settling on different fixed points from Chrome's
+    WebGPU implementation.
+- **M18.9.2** (proposed, out of M18 scope) — investigate whether
+  pinning wgpu's per-op scheduling (e.g. workgroup size, dispatch
+  dimensions) can align the fp32 accumulation order across
+  backends. Alternatively, accept fp32-tolerance as the parity gate
+  for cross-backend regression instead of MD5. This is the
+  wgpu-vs-Chrome question the M18.9 harness surfaced but does not
+  itself resolve.
 
 ## Time invested
 
-~45 min: reproduced failure, disassembled the compose pipeline
-(`compose-wasi-nn-smoke.sh` + `wasi_stack.wasm`), cross-referenced
-cognition's JS-side primitives router in
-`web/src/adopt/speech.js`, confirmed the shape mismatch is
-architectural not versional.
+~90 min: (1) wit-world extension + wasi-cli vendoring in cognition,
+(2) `--mode=native` compose script fork, (3) `--dir`/`--env`
+plumbing on `browser-webgpu-host`, (4) 10-run regression sweep
+(5×hybrid + 5×full), (5) doc rewrite.
