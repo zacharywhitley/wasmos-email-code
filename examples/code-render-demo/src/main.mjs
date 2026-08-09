@@ -14,7 +14,7 @@
 // so the word-diff highlights the operator + delimiter changes
 // intra-line, not a whole-line replacement.
 
-import { diff, highlight } from "@vela/code-render";
+import { diff, highlight, preloadLanguages, preloadThemes } from "@vela/code-render";
 
 const before = `export function greet(name: string): string {
     if (!name) {
@@ -42,6 +42,18 @@ function setStatus(msg) {
 
 async function boot() {
     setStatus("loading Shiki grammars…");
+
+    // Warm the cache for the languages + themes this demo actually
+    // uses. Both are known at boot; the preload runs the dynamic
+    // imports in parallel with the first `highlight()` /  `diff()`
+    // call rather than serializing them behind it. New in this
+    // landing — the fine-grained-bundle rewrite of `@vela/code-render`
+    // exposes the loader cache through `preloadLanguages` /
+    // `preloadThemes` for consumers who know their surface up front.
+    await Promise.all([
+        preloadLanguages(["typescript"]),
+        preloadThemes(["github-dark"]),
+    ]);
 
     const [codeHtml, diffHtml] = await Promise.all([
         highlight(after, {

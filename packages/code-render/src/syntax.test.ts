@@ -3,6 +3,8 @@
 import { describe, expect, it, beforeEach } from "vitest";
 import {
     highlight,
+    preloadLanguages,
+    preloadThemes,
     isBundledLanguage,
     isBundledTheme,
     escapeHtml,
@@ -215,3 +217,44 @@ describe("lazy loading", () => {
     });
 });
 
+describe("preloadLanguages / preloadThemes", () => {
+    it("populates the language cache without a subsequent highlight call", async () => {
+        expect(_getCachedLanguages()).toEqual([]);
+        await preloadLanguages(["typescript", "json"]);
+        expect(_getCachedLanguages()).toEqual(expect.arrayContaining(["typescript", "json"]));
+    });
+
+    it("populates the theme cache without a subsequent highlight call", async () => {
+        expect(_getCachedThemes()).toEqual([]);
+        await preloadThemes(["github-dark", "github-light"]);
+        expect(_getCachedThemes()).toEqual(
+            expect.arrayContaining(["github-dark", "github-light"]),
+        );
+    });
+
+    it("silently ignores unknown language ids (no throw)", async () => {
+        await expect(
+            preloadLanguages(["typescript", "not-a-real-language-xyz"]),
+        ).resolves.toBeUndefined();
+        expect(_getCachedLanguages()).toContain("typescript");
+        expect(_getCachedLanguages()).not.toContain("not-a-real-language-xyz");
+    });
+
+    it("makes a subsequent highlight() call a cache hit rather than a load", async () => {
+        await preloadLanguages(["typescript"]);
+        await preloadThemes(["github-dark"]);
+        const langsBefore = [..._getCachedLanguages()].sort();
+        const themesBefore = [..._getCachedThemes()].sort();
+
+        const html = await highlight("const x = 1", {
+            language: "typescript",
+            theme: "github-dark",
+        });
+        expect(html).toContain('<pre class="shiki');
+
+        const langsAfter = [..._getCachedLanguages()].sort();
+        const themesAfter = [..._getCachedThemes()].sort();
+        expect(langsAfter).toEqual(langsBefore);
+        expect(themesAfter).toEqual(themesBefore);
+    });
+});

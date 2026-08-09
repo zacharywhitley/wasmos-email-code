@@ -26,8 +26,17 @@
 // chunking existed there too, but the shell path dragged in the
 // `createHighlighter` + `codeToHtml` singleton-shorthand wrappers
 // on top of the core. The `shiki/core` entry drops those
-// wrappers and lets this module own the highlighter lifecycle
-// end-to-end.
+// wrappers. The `preloadLanguages` / `preloadThemes` escape
+// hatches ride on the same load-promise cache so consumers who
+// know their needs can warm the cache at boot.
+//
+// Consumers who want a smaller first-paint delivery (at the cost
+// of ~18 KB gzip added to the shell) can swap to the JavaScript
+// regex engine: `import { createJavaScriptRegexEngine } from
+// "shiki/engine/javascript"` — it compiles each grammar's
+// Oniguruma patterns to native JS regexes at load time via
+// `oniguruma-to-es`, avoiding the WASM lazy chunk entirely. See
+// `docs/vela-rich-text-editor.md` for the trade-off measurements.
 //
 // Unknown languages fall back to a plain-text `<pre><code>` shell
 // without throwing. Callers pointing at an obscure language see a
@@ -150,6 +159,49 @@ function loadTheme(theme: string): Promise<void> | null {
         themeLoads.set(theme, p);
     }
     return p;
+}
+
+// -----------------------------------------------------------------
+// Preloading escape hatches
+// -----------------------------------------------------------------
+
+/**
+ * Preload one or more Shiki language grammars into the highlighter
+ * cache. A caller that knows its language set up front (a docs site
+ * that only renders TypeScript + Rust, a code-review tool with a
+ * fixed language ladder) can warm the cache at boot so the first
+ * `highlight()` call for one of those languages does not pay for a
+ * dynamic-import round trip.
+ *
+ * Unknown language ids are silently ignored — a preload never
+ * throws, matching `highlight`'s never-fail contract.
+ *
+ * ```ts
+ * import { preloadLanguages } from "@vela/code-render";
+ * await preloadLanguages(["typescript", "json"]);
+ * // Later:
+ * const html = await highlight(src, { language: "typescript" });
+ * ```
+ */
+export async function preloadLanguages(
+    langs: readonly string[],
+): Promise<void> {
+    await Promise.all(langs.map((l) => loadLanguage(l) ?? Promise.resolve()));
+}
+
+/**
+ * Preload one or more Shiki themes into the highlighter cache.
+ * Mirror of `preloadLanguages`.
+ *
+ * ```ts
+ * import { preloadThemes } from "@vela/code-render";
+ * await preloadThemes(["github-dark", "github-light"]);
+ * ```
+ */
+export async function preloadThemes(
+    themes: readonly string[],
+): Promise<void> {
+    await Promise.all(themes.map((t) => loadTheme(t) ?? Promise.resolve()));
 }
 
 // -----------------------------------------------------------------
