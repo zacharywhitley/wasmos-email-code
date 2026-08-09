@@ -13,14 +13,16 @@
         "typecheck": "echo 'vela-notion example has no typescript sources'"
     },
     "dependencies": {
-        "@vela/rich-text": "workspace:*",
         "@vela/reactive": "workspace:*",
+        "@vela/rich-text": "workspace:*",
         "@vela/router": "workspace:*",
         "@wasmos/rich-text-doc": "workspace:*",
         "@wasmos/rich-text-doc-loro": "workspace:*",
         "lexical": "^0.24.0"
     },
     "devDependencies": {
-        "vite": "^6.4.3"
+        "vite": "^6.4.3",
+        "vite-plugin-top-level-await": "^1.6.0",
+        "vite-plugin-wasm": "^3.6.0"
     }
 }

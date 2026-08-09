@@ -16,12 +16,25 @@
 import { defineConfig } from "vite";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import wasm from "vite-plugin-wasm";
+import topLevelAwait from "vite-plugin-top-level-await";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
 
+// loro-crdt's default entry uses the ESM wasm proposal — vite dev
+// refuses to load it without `vite-plugin-wasm` (see the pre-transform
+// error "ESM integration proposal for Wasm is not supported currently").
+// The plugin handles both the `?init` shape and top-level-await
+// invocation the loro bundler build relies on.
+//
+// vite-plugin-top-level-await is required because loro-crdt awaits
+// the wasm instantiation at module scope; without it, the transform
+// injects a top-level `await` into a chunk that targets a runtime
+// which doesn't support it.
 export default defineConfig({
     root: HERE,
+    plugins: [wasm(), topLevelAwait()],
     server: {
         port: 5320,
         strictPort: true,
@@ -33,11 +46,5 @@ export default defineConfig({
         target: "esnext",
         outDir: "dist",
         emptyOutDir: true,
-    },
-    // loro-crdt ships a wasm blob via ESM. Vite's optimizeDeps
-    // sometimes chokes on wasm-shaped deps; excluding it forces the
-    // native ESM path.
-    optimizeDeps: {
-        exclude: ["loro-crdt"],
     },
 });

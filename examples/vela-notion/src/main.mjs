@@ -347,57 +347,29 @@ async function openPage(pageId) {
         currentEditor = null;
     }
 
-    // Ensure a document exists for this docId. On the FIRST open in
-    // any tab we seed it with the initial Lexical JSON so the demo
-    // has visible content. On subsequent opens (or in a peer tab
-    // that receives the snapshot-request reply), the store already
-    // holds the current state and the seed step is skipped.
-    let meta;
-    const listed = await store.listDocuments();
-    const existing = listed.find((m) => m.id === page.doc_id);
-    if (existing) {
-        meta = existing;
-    } else {
-        // Attempt to open — this issues a snapshot-request across the
-        // channel so an already-live peer replies with its current
-        // state. Give the reply a beat to land before we decide to
-        // prime the seed content ourselves.
-        const preOpen = store.document(page.doc_id);
-        await preOpen.load(); // triggers ensure-entry + snapshot-request
-        await new Promise((r) => setTimeout(r, 60));
-        const nowListed = await store.listDocuments();
-        const rediscovered = nowListed.find((m) => m.id === page.doc_id);
-        if (rediscovered && rediscovered.version > 0n) {
-            meta = rediscovered;
-        } else {
-            // No peer had it — this tab primes the seed content.
-            const created = await store.createDocument(page.title);
-            // The store minted a fresh id; we want to use the
-            // seed doc_id so cross-tab sharing keys off it. Since
-            // the store has no rename verb, we simulate the intent
-            // by working with the freshly-created id. In practice
-            // for the demo we OVERRIDE the store's id generator on
-            // rebuild so the first-created doc lands on doc_id.
-            // For this landing keep it simple: work with the store
-            // as-is, which means the demo's cross-tab keying uses
-            // the store's id, not the seed doc_id. The seed
-            // permission gate already read from `page`; the doc id
-            // is an internal detail.
-            currentDocId = created.id;
-            meta = created;
-        }
-    }
-
-    const doc = store.document(meta.id);
-    // Seed the initial content on first-ever creation.
-    if (meta.version === 0n && !seedPrimed.has(meta.id)) {
+    // Ensure a document exists for `page.doc_id`. `store.document(id)`
+    // lazily opens the entry (via the ensureEntry snapshot-request
+    // path in the Loro store) and returns a handle keyed on the seed
+    // doc_id so cross-tab peers converge on the same key.
+    //
+    // Opening triggers a snapshot-request on the BroadcastChannel;
+    // give any live peer a beat to reply before deciding whether
+    // this tab primes the seed content. If a peer had the doc, its
+    // snapshot-reply landed in the ~100ms wait; otherwise we seed
+    // the initial content ourselves.
+    const doc = store.document(page.doc_id);
+    await doc.load(); // touch to trigger ensureEntry
+    await new Promise((r) => setTimeout(r, 120));
+    const meta = await doc.getMetadata();
+    if (meta.version === 0n && !seedPrimed.has(page.doc_id)) {
         const initial = seed.documents.get(page.doc_id);
         if (initial) {
             const bytes = new TextEncoder().encode(JSON.stringify(initial));
             await doc.applyPatch(bytes);
         }
-        seedPrimed.add(meta.id);
+        seedPrimed.add(page.doc_id);
     }
+    currentDocId = page.doc_id;
 
     // Create the editor. Policy-gated: non-editors get a read-only
     // editor and the toolbar (if any) hidden.
@@ -542,6 +514,14 @@ window.__velaNotion = {
     getSeed: () => seed,
     async flushWrite() {
         if (currentBinding) await currentBinding.flush();
+    },
+    async signInAndOpen(userId, pageId) {
+        // Test hook: awaits BOTH the login rebuild AND the openPage
+        // in one call so Playwright doesn't race the click handler.
+        // See tests/browser/vela-notion.spec.ts for the callers.
+        await loginAs(userId);
+        await router.navigate(`/page/${pageId}`);
+        await new Promise((r) => setTimeout(r, 200));
     },
     async setEditorText(text) {
         // Test hook: replace the editor state with a single
