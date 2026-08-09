@@ -1,163 +1,87 @@
-# wasmos browser runtime — architectural plan
+# wasmos browser runtime — elena-wasm consumer plan
 
-**Status:** planning, 2026-08-09
-**Blocks:** retiring `@bytecodealliance/jco` from every Tegmentum-side consumer; retiring `@tegmentum/wasi-polyfill` entirely.
+**Status:** planning, 2026-08-09 (rewritten after discovering the shipped Tegmentum runtime stack)
+**Blocks:** retiring `@bytecodealliance/jco` from every elena-wasm-side consumer; retiring `@tegmentum/wasi-polyfill` entirely.
 **Depends on:** [D-002](./decisions.md#d-002), [D-013](./decisions.md#d-013), [D-015](./decisions.md#d-015), [D-019](./decisions.md#d-019)
 
-## Preamble
+## What we're NOT building
 
-Today, elena-wasm's browser-side story loads WIT-typed components through a two-tool chain:
+**The wasmos browser runtime already exists.** The Tegmentum stack ships:
 
-1. **`wit-js-bindgen`** emits the typed JS binding surface for a component's world.
-2. **`@bytecodealliance/jco`** (transitively via `@tegmentum/wasi-polyfill`) does the actual component-model **unbundling** — extracting core modules from the wasip2-component wrapper, wiring canonical-ABI adapters, wrapping resource handles.
-3. **`@tegmentum/wasi-polyfill`** provides implementations of `wasi:cli` / `wasi:filesystem` / `wasi:io` etc that browser-executed components import.
+- **`~/git/wasmos`** — the runtime layer. `wasmos:runtime@0.1.0` WIT contract, `adapter-js.wasm` for the browser/V8/workerd backend, plus `adapter-wasmtime` for native + `adapter-wamr` for WAMR.
+- **`~/git/wasmos-host-js`** = `@tegmentum/wasmos-host-js` — the JS-side implementation of `host:js@0.1.0`. Ships `Engine` / `Store` / `Component` / `ComponentLinker` / `ComponentInstance` / `ComponentFunc` resource classes, `configureHostJs`, `makeHostJsImports`, cap gating (`ACCEPTED_CAPS`, `CapGrant`, `buildImportsFromCaps`), component-val arena marshalling (`unwrapArgs`, `wrapResults`), **WASI plumbing** (`DEFAULT_WASI_INTERFACES` — 10-entry baseline, `buildDefaultPolyfill` — 13-plugin default, `buildFreshWasi` — per-consumer version-strip + camelCase pipeline). Subpath exports include `./browser`, `./browser/continuity-only`, `./node`.
+- **`@tegmentum/wasmos-browser`** (in `~/git/wit-js-bindgen/examples/wasmos-browser/`) — the boot scaffold. Fetches `wasmcm_runtime_guest.wasm`, wires host-side WIT interfaces (`wasmos:host/transport@0.1.0` + `wasmos:host/embedder-callbacks@0.1.0`) via wit-js-bindgen's runtime-guest pattern, returns a driver that speaks the runtime-guest's raw C-ABI (`wasmcm_parse_v2`, `wasmcm_register_host_provider`, `wasmcm_instantiate_with_imports_v2`, `wasmcm_call_export_v2`).
 
-That's three tools where one runtime should be. Two of them (jco + wasi-polyfill) exist because there was no wasmos runtime in the browser. **This plan puts one there.**
+**Component unbundling, WASI provisioning, capability gating, marshalling — every job the previous version of this plan proposed to build IS already shipped by that stack.** The prior draft's proposed `wasmos-component-unbundler` + `wasmos-runtime-browser` packages were duplicating what already exists.
 
-The end state: `packages/wasmos-runtime-browser/` (working name — final name land at first commit) provides a browser-side wasmos runtime that:
+## What this landing actually is
 
-- Loads any wasip2 component from a URL or `Uint8Array` and hosts it.
-- Provides implementations of the standard WASI 0.2 interfaces from its own capability offering — no separate polyfill.
-- Provides implementations of wasmos-native interfaces (`wasmos:auth`, `wasmos:dataset`, `wasmos:blob-store`, `wasmos:notifications`, etc) by routing through the shipped elena-wasm JS packages.
-- Composes with D-013 mount-time capabilities, D-015 auth, D-017 policy DSL — the browser runtime enforces the same capability boundary the Rust `wasmos-ui-runtime` does natively.
+**Wire elena-wasm's browser-side consumers to consume `@tegmentum/wasmos-browser` + `@tegmentum/wasmos-host-js` instead of `@bytecodealliance/jco` + `@tegmentum/wasi-polyfill`.**
 
-Once shipped, every browser-side WIT-typed component in the Tegmentum stack (ducklink_core, future portable-wasm JS host components from D-019 Phase-3, componentized wasm plugins) loads through this one runtime. jco + wasi-polyfill retire.
+Concretely: replace elena-wasm's ad-hoc jco+polyfill boot paths with the Tegmentum-shipped scaffold + host protocol. When done, `git grep '@bytecodealliance/jco'` and `git grep '@tegmentum/wasi-polyfill'` in elena-wasm both return zero hits.
 
-## Non-goals of this plan
+## The consumers that need rewiring
 
-- **Not a rewrite of `wasmtime`.** wasmtime is the native runtime; this is the browser runtime. Both host wasip2 components; they satisfy the same WIT contracts; their internals are entirely different because their execution substrates are entirely different.
-- **Not a general-purpose wasm host beyond the component model.** We host wasip2 components (`.wasm` files produced by `wit-component new`); raw core wasm modules aren't the audience.
-- **Not a compatibility promise with jco's transpile output.** The wasmos runtime unbundles components at load time; it doesn't consume jco-transpiled JS output. Consumers migrate to loading raw components.
-- **Not an animation** — no "kernel scheduler," no "process model," no fantasy microkernel semantics. It's a runtime that instantiates + wires component-model bindings. WasmOS the platform is the composed capability set + policy layer; this runtime is just the browser-side executor.
-
-## The three jobs the runtime does
-
-### Job 1 — Component unbundling
-
-A wasip2 component (`.wasm`) is a bundled artifact: a Component Model binary containing one or more core wasm modules, a component-type description, adapter modules, and canonical-ABI glue. To instantiate it, the runtime must:
-
-1. Parse the component binary (parse component-model sections, extract each core module, extract type + import + export descriptions).
-2. Resolve each imported interface (map "you asked for `wasi:cli/stdout`" to a concrete implementation).
-3. Instantiate core modules in dependency order.
-4. Wire the canonical-ABI adapter shims to lower/lift values across the core-module → JS boundary.
-5. Return typed export handles the caller can invoke.
-
-**Today, jco does this.** The wasmos runtime absorbs it.
-
-Implementation paths:
-
-- **(A) Rust unbundler compiled to wasm.** Use `wit-parser` + `wit-component` + `wasmparser` (Bytecode Alliance crates that already know component-model shape). Compile to a `wasmos_component_unbundler.wasm` module the runtime loads once at boot. Fastest path — leverages existing well-maintained tooling. Cost: the runtime itself carries a ~500KB wasm dependency for its unbundler.
-- **(B) Hand-rolled TypeScript unbundler.** Implement the component-model spec directly in TS. Most work; smallest bundle; no wasm dep for the runtime itself.
-- **(C) Fork jco's `js-component-bindgen`.** Vendor jco's Rust source; strip the parts we don't need (transpile-to-JS emission); use only the unbundling + instantiation path. Middle-ground effort; retains a fork we own.
-
-**Recommendation: (A) initially, evaluate (B) once the runtime is stable.** Rust + `wit-parser` + `wit-component` is the shortest path to a working unbundler; the ~500KB payload is amortized across every component loaded (browser cache-friendly). The TS reimplementation is a follow-up landing that removes even the wasm cost.
-
-### Job 2 — Capability provisioning
-
-Every wasip2 component declares its imports. The runtime satisfies them from its capability offering. Interfaces the runtime provides out of the box:
-
-**WASI 0.2 (replaces wasi-polyfill's role):**
-
-- `wasi:cli/environment` — env vars from a caller-configurable map.
-- `wasi:cli/stdout` / `stderr` — writes to console (or a caller-provided sink).
-- `wasi:cli/stdin` — no-op EOF, or caller-provided stream.
-- `wasi:filesystem/preopens` — an in-memory FS by default; caller can swap for `wasmos:blob-store`-backed FS.
-- `wasi:io/streams` — pipe implementations backed by JS async iterables.
-- `wasi:clocks/monotonic-clock` / `wall-clock` — `performance.now()` + `Date.now()`.
-- `wasi:random/random` — `crypto.getRandomValues`.
-
-**Native wasmos interfaces (routes to shipped elena-wasm JS packages):**
-
-- `wasmos:log` — routes to `console.log`-style sink or a caller-provided logger.
-- `wasmos:dataset` — routes to a caller-supplied `Dataset` provider.
-- `wasmos:blob-store` — routes to a caller-supplied `BlobStore` provider.
-- `wasmos:notifications` — routes to a caller-supplied `Notifications` provider.
-- `wasmos:rich-text-doc` — routes to a caller-supplied `RichTextDocStore`.
-- `wasmos:auth/identity` — routes to a caller-supplied `AuthRuntime`.
-- `wasmos:crdt` — routes to a `wasmos-crdt`-shaped provider.
-
-**Extensibility.** Consumers can register their own capability providers via `runtime.registerCapability(interfaceId, impl)`. This mirrors the Rust `wasmos-ui-runtime`'s `ProviderRegistry` pattern.
-
-### Job 3 — Policy + auth + capability-graph enforcement
-
-Same enforcement layer the Rust `wasmos-ui-runtime` provides natively:
-
-- **D-013 mount-time capability check.** Every component load runs through a `CapabilityChecker` that inspects the component's imports vs the caller's grant set + policy. Denials fail-closed with a structured `MountRefused` event.
-- **D-013 revocation channel.** A running component whose grant is revoked mid-execution tears down cleanly via the `RevocationChannel` broadcast.
-- **D-017 policy DSL.** The `wasmos-policy` compiled Authority records are the source of truth for what a component's imports are allowed to satisfy against.
-- **D-015 identity.** The current principal is injected into the runtime's dispatch context; `wasmos:auth/identity`-importing components see it.
-
-This is the layer that makes wasmos more than "another wasm runtime" — it's the capability model, enforced at the ABI boundary.
-
-## Component surface
-
-### `packages/wasmos-runtime-browser/`
-
-- `createWasmosRuntime(options?): WasmosRuntime` — factory.
-- `runtime.loadComponent(source: URL | Uint8Array, options?): Promise<ComponentInstance>` — parse + validate + instantiate.
-- `runtime.registerCapability(interfaceId: string, impl: object): void` — plug in a custom provider.
-- `runtime.mountView(component, viewOptions): ViewHandle` — for UI components that export `wasmos:ui/reactive-view` (parity with the Rust `wasmos-ui-runtime`'s API).
-- `runtime.callExport(component, exportPath: string, args: unknown[]): Promise<unknown>` — invoke a non-view export.
-- `runtime.dispose(): void` — teardown all components + capability handles.
-
-### Interop with existing packages
-
-- **`@wasmos/host-component`** (JS host components) — becomes a wasmos-runtime consumer instead of its own boot path. `HostComponent.jspi` / `Worker` / portable-wasm modes route through `wasmos-runtime-browser` under the hood.
-- **`@wasmos/dataset-ducklink`** — the ducklink core wasm loads through `runtime.loadComponent()`; the dataset adapter wires the typed bindings against `runtime.callExport(...)` (or a typed-export handle if wit-js-bindgen's bindings register with the runtime).
-- **wit-js-bindgen** — the generated bindings register export/import contracts with the runtime instead of instantiating directly. The runtime does the actual wire-up.
-- **Vela component demos** (`counter*`, `form-workspace`, `terminal`, etc) — the existing `@wasmos/sdk` boot layer that mounts them today gets rewritten as a thin shim on top of `wasmos-runtime-browser`.
+| Consumer | Current shape | New shape |
+|---|---|---|
+| `@wasmos/dataset-ducklink` | Loads `ducklink_core.wasm` via `@tegmentum/wasi-polyfill`'s `RuntimeBindgen` (which transitively uses jco's `js-component-bindgen`). | Loads via `@tegmentum/wasmos-browser` boot scaffold + `@tegmentum/wasmos-host-js` host protocol. Bindings via `wit-js-bindgen` (unchanged from prior landing). |
+| `@wasmos/host-component` (Phase-3 portable-wasm mode) | Loads componentize-js output via `@bytecodealliance/componentize-js` (build-time) + jco (runtime instantiation). | Runtime instantiation goes through `wasmos-browser` + `wasmos-host-js`. componentize-js stays as the build-time authoring tool (that's not what we're retiring — it's the JS → wasm compiler; jco was doing the browser-side instantiation, which is what shifts). |
+| `@wasmos/sdk` | Boots the wasm-cm runtime-guest via internal machinery. | Boots via `@tegmentum/wasmos-browser` (which IS the wasm-cm runtime-guest boot scaffold — same layer, just extracted into a shared package). |
+| Vela component demos (`counter*`, `form-workspace`, `terminal`, etc) | Route through `@wasmos/sdk`. | Unchanged surface; benefit inherited from `@wasmos/sdk` rewire. |
 
 ## Landing sequence
 
-Ordered by dependency. Each row is one focused landing.
+Ordered by dependency. Each row is a focused landing.
 
 | # | Landing | Depends on | Rough size |
 |---|---|---|---|
-| A1 | Rust unbundler crate `wasmos-component-unbundler` (`wit-parser` + `wit-component` + `wasmparser` composed into a wasm module) | shipped Rust workspace | large — Rust crate + wasm build |
-| A2 | `packages/wasmos-runtime-browser/` skeleton — factory, `loadComponent` bootstrapping via A1's wasm, minimal WASI provider set (stdout/stderr/env/clock) | A1 | large — new package + tests + wasm-import layer |
-| A3 | Capability providers for `wasi:filesystem`, `wasi:io/streams`, `wasi:random` | A2 | medium |
-| A4 | Native-wasmos capability providers (`wasmos:log`, `wasmos:dataset`, `wasmos:blob-store`, `wasmos:notifications`, `wasmos:rich-text-doc`, `wasmos:auth`, `wasmos:crdt`) | A2 + shipped JS packages | medium — mostly plumbing |
-| A5 | D-013 mount-time capability check + revocation channel wiring on the browser side | A2 + A4 + D-013 shipped | medium |
-| A6 | `@wasmos/dataset-ducklink` rewire to use `wasmos-runtime-browser` instead of wasi-polyfill; DuckLink dashboard demo swap | A2 + A4 | medium |
-| A7 | `@wasmos/host-component` rewire — three isolation modes route through `wasmos-runtime-browser` for portable-wasm | A2 + A4 | medium |
-| A8 | `@wasmos/sdk` shim over `wasmos-runtime-browser` for the existing counter / form-workspace / terminal / data-table demos | A2 + A4 | medium |
-| B1 | Retire `@tegmentum/wasi-polyfill` — nothing in the Tegmentum stack depends on it after A6-A8 | A6 + A7 + A8 | small |
-| B2 | Retire `@bytecodealliance/jco` — no direct or transitive dep in the Tegmentum stack after B1 | B1 | small |
-| C1 | Hand-rolled TypeScript unbundler replacing A1's Rust-compiled-to-wasm approach (optional; A1's wasm dep is not blocking) | A2 | large — pure-TS component-model spec impl |
+| W1 | `@wasmos/dataset-ducklink` rewire — swap `@tegmentum/wasi-polyfill` boot for `@tegmentum/wasmos-browser` + `@tegmentum/wasmos-host-js`. Dashboard demo verifies end-to-end. | shipped Tegmentum stack | medium — a package rewire + demo probe |
+| W2 | `@wasmos/host-component` portable-wasm mode rewire — runtime instantiation shifts from jco to `wasmos-host-js`. componentize-js stays for build-time. | shipped Tegmentum stack | medium |
+| W3 | `@wasmos/sdk` rewire — internal machinery consolidates onto `@tegmentum/wasmos-browser`. All Vela component demos inherit the change. | W1 for interface consistency | medium-large |
+| W4 | Retire `@tegmentum/wasi-polyfill` from elena-wasm (drop the dep from any lingering package.json). | W1 + W2 + W3 | small |
+| W5 | Retire `@bytecodealliance/jco` from elena-wasm (drop from any lingering package.json — including transitive holdouts). | W4 | small |
+| W6 | Update DuckLink's `wasmos-wjs-bindgen` branch (in the sibling repo) to also use the Tegmentum runtime stack instead of wasi-polyfill. Cross-repo. | W1 shape learned | small |
 
-Cadence: A1 → A2 → A3+A4 in parallel → A5 → A6+A7+A8 in parallel → B1 → B2. Estimated 12-18 focused agent runs. C1 is a follow-up quality landing that removes wasmos-runtime-browser's own wasm dep; not on the critical path for jco/polyfill retirement.
+Cadence: W1 first as the proof-of-concept + shape-finder. W2 + W3 parallel after W1's rewire pattern is established. W4 + W5 are cleanup passes. W6 is a cross-repo commit in `~/git/ducklink/`.
+
+Roughly 4-7 focused agent runs to full retirement — significantly less than the previous 12-18 estimate, because the runtime already exists.
 
 ## Success criteria
 
-**Runtime is done when:**
+1. `@wasmos/dataset-ducklink` boots ducklink_core.wasm in the browser via `@tegmentum/wasmos-browser` + `@tegmentum/wasmos-host-js`. Dashboard demo runs end-to-end.
+2. `@wasmos/host-component` portable-wasm mode instantiates componentize-js output through the same stack.
+3. `git grep '@tegmentum/wasi-polyfill'` in elena-wasm returns zero hits.
+4. `git grep '@bytecodealliance/jco'` in elena-wasm returns zero hits (including transitive checks; if wasmos-host-js has jco as a transitive dep for its component-model unbundling, that's THEIR concern, not ours — we don't use jco directly and don't force our consumers to).
+5. DuckLink's `wasmos-wjs-bindgen` branch gets a follow-up commit (W6) using the same rewire pattern.
 
-1. `createWasmosRuntime()` boots in a browser tab in under 500ms cold (with A1's Rust unbundler wasm cached).
-2. `runtime.loadComponent(ducklink_core_wasm_bytes)` succeeds; the returned instance's `execute` call returns rows for `SELECT 42`.
-3. `runtime.loadComponent(any_wasip2_component)` — anything jco can transpile, wasmos can load. Verify by round-tripping the existing test components (`wasmos-ui-test-components`, DuckLink core, portable-wasm output from D-019 Phase-3).
-4. Bundle size for the runtime + unbundler wasm + capability providers: ≤ 200 KB gzipped for the JS shell + ≤ 600 KB gzipped for the unbundler wasm (streamed + cached separately).
-5. Every Phase-3 demo continues to run end-to-end after the A8 rewire — no behavioral regression.
+## Explicit non-goals
 
-**Retirement is done when:**
+- **Not building a wasmos runtime.** It exists (`~/git/wasmos` + `~/git/wasmos-host-js`). We consume it.
+- **Not extracting a `packages/wasmos-runtime-browser/`.** The shipped `@tegmentum/wasmos-browser` + `@tegmentum/wasmos-host-js` are the packages. Consuming them from elena-wasm doesn't require re-wrapping them.
+- **Not building a component unbundler.** `wasmos-host-js` handles component-model instantiation via its `Component` / `ComponentInstance` resource classes; unbundling is under-the-hood.
+- **Not shipping our own WASI polyfill.** `wasmos-host-js`'s `buildDefaultPolyfill` + `DEFAULT_WASI_INTERFACES` cover it.
+- **Not touching wit-js-bindgen for this landing.** wit-js-bindgen continues to emit typed JS bindings; those bindings get instantiated via wasmos-host-js instead of via wasi-polyfill.
 
-6. `git grep '@bytecodealliance/jco'` in the elena-wasm workspace returns zero hits.
-7. `git grep '@tegmentum/wasi-polyfill'` in the elena-wasm workspace returns zero hits.
-8. DuckLink's `wasmos-wjs-bindgen` branch (in the sibling repo, shipped 2026-08-09) gets a follow-up that removes its jco devDep + drops `@tegmentum/wasi-polyfill` — the browser boot goes through `wasmos-runtime-browser` directly.
+## What still lives in elena-wasm
 
-## Explicit non-goals for the first landing
+Even after retiring jco + wasi-polyfill, elena-wasm continues to own:
 
-- **Wasm engine tuning / streaming compilation optimization.** Baseline WebAssembly.instantiate is fine; optimization is a Phase-D pass.
-- **Ahead-of-time compilation.** Runtime does no AOT; consumers who need it use wasmtime natively.
-- **Multi-threading via SharedArrayBuffer.** Later landing when a specific consumer needs it.
-- **WASI 0.3 / preview3.** WASI 0.2 is what today's ecosystem produces; 0.3 support lands when the ecosystem does.
-- **A visual devtools inspector for the runtime.** Text `runtime.dump()` for now; the browser-devtools panel is Phase-E.
+- **Application-shape packages** — `@vela/reactive`, `@vela/router`, `@vela/dashboard`, `@vela/rich-text`, `@wasmos/dataset`, `@wasmos/blob-store`, `@wasmos/notifications`, `@wasmos/rich-text-doc`, `@wasmos/host-component`, `@wasmos/dataset-ducklink`, `@wasmos/dataset-duckdb-wasm` — the Vela framework.
+- **WIT interfaces** — `wasmos:dataset`, `wasmos:blob-store`, `wasmos:notifications`, `wasmos:rich-text-doc`, `wasmos:auth/*`, `wasmos:viz`, `wasmos:log`, `browser-ui`. These are elena-wasm's contribution.
+- **Vela components** — `wasmos-ui-*`, `counter*` guests, `form-workspace-component`, `terminal-component`, `data-table-component`, `settings-pane-component`, `task-list-component`.
+- **Rust runtime crates** — `wasmos-ui-runtime`, `wasmos-ui-runtime-core`, `wasmos-ui-provider`, `wasmos-ui-ssr` (native execution, wasmtime-backed; parallel to `adapter-wasmtime` in `~/git/wasmos`).
+- **Decisions D-001..D-019 + plan docs** — architectural work.
+
+**Only the browser-side wasm-execution machinery moves out.** That's the layer that wasmos ships; we were mistakenly reinventing it.
 
 ## Cross-links
 
-- [D-002 Vela component on-disk shape](./decisions.md#d-002) — the WIT wire this runtime hosts.
-- [D-013 Mount-time capability check](./decisions.md#d-013) — the enforcement contract.
-- [D-015 Auth](./decisions.md#d-015) — identity injection.
-- [D-017 Policy DSL](./decisions.md#d-017) — capability policy source.
-- [D-019 JavaScript host components](./decisions.md#d-019) — the three-mode deployment story `wasmos-runtime-browser` unifies.
-- [`~/git/wit-js-bindgen`](../../wit-js-bindgen/README.md) — the JS binding emitter this runtime composes with.
-- [`~/git/ducklink`](../../ducklink/README.md) — the first non-elena-wasm component this runtime hosts end-to-end.
-- [`PLAN.md §14.21`](../PLAN.md) — the ducklink landing that surfaced the wasi-polyfill / jco retirement question.
+- [D-019 JavaScript host components](./decisions.md#d-019) — the "WIT is the contract" thesis these rewires strengthen.
+- [`~/git/wasmos`](../../wasmos/README.md) — the runtime layer + `adapter-js.wasm`.
+- [`~/git/wasmos-host-js`](../../wasmos-host-js/README.md) — `@tegmentum/wasmos-host-js` shared host protocol.
+- [`~/git/wit-js-bindgen/examples/wasmos-browser`](../../wit-js-bindgen/examples/wasmos-browser/README.md) — `@tegmentum/wasmos-browser` boot scaffold.
+- [`PLAN.md §14.21`](../PLAN.md) — the ducklink landing that surfaced the retirement question.
+
+## Historical note
+
+An earlier draft of this doc (committed as `5807418` then rewritten to this version) proposed building `packages/wasmos-runtime-browser/` + `crates/wasmos-component-unbundler/` inside elena-wasm. That was wrong on both counts — the runtime and the unbundler both live in the Tegmentum stack already. The rewrite reflects the shipped reality: we consume, we don't reimplement.
