@@ -1,0 +1,21 @@
+{
+    "name": "@wasmos/example-notifications-demo",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Worked example for @wasmos/notifications - a two-panel demo mounting an in-memory `createInMemoryNotifications` store: left is a compose-a-notification form (severity + title + body + target-principal); right is a live notification list subscribed to a chosen principal plus an unread-count badge. Demonstrates directed posts AND broadcasts (target-principal empty), the six-verb store surface, and the subscribe pull loop with per-notification mark-read + delete controls.",
+    "license": "(MIT OR Apache-2.0)",
+    "type": "module",
+    "scripts": {
+        "start": "vite --host --port 5321 --strictPort",
+        "dev": "vite --host --port 5321 --strictPort",
+        "build": "vite build",
+        "preview": "vite preview --port 5321 --strictPort",
+        "typecheck": "echo 'notifications-demo has no typescript sources'"
+    },
+    "dependencies": {
+        "@wasmos/notifications": "workspace:*"
+    },
+    "devDependencies": {
+        "vite": "^6.4.3"
+    }
+}

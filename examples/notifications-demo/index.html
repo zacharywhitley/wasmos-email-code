@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>@wasmos/notifications demo</title>
+        <style>
+            :root {
+                color-scheme: dark;
+                font-family: system-ui, -apple-system, sans-serif;
+                --bg: #0d1117;
+                --fg: #c9d1d9;
+                --muted: #8b949e;
+                --panel: #161b22;
+                --border: #30363d;
+                --accent: #58a6ff;
+                --success: #3fb950;
+                --warning: #d29922;
+                --error: #f85149;
+                --unread-bg: rgba(88, 166, 255, 0.08);
+                --unread-border: rgba(88, 166, 255, 0.5);
+            }
+
+            body {
+                background: var(--bg);
+                color: var(--fg);
+                margin: 0;
+                min-height: 100vh;
+                display: grid;
+                grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+                gap: 1rem;
+                padding: 1rem;
+            }
+
+            @media (max-width: 60rem) {
+                body {
+                    grid-template-columns: 1fr;
+                }
+            }
+
+            header {
+                grid-column: 1 / -1;
+                border-bottom: 1px solid var(--border);
+                padding-bottom: 0.5rem;
+                display: flex;
+                justify-content: space-between;
+                align-items: baseline;
+                gap: 1rem;
+            }
+
+            h1 {
+                font-size: 1.25rem;
+                margin: 0;
+            }
+
+            .subtitle {
+                color: var(--muted);
+                font-size: 0.85rem;
+            }
+
+            section.panel {
+                background: var(--panel);
+                border: 1px solid var(--border);
+                border-radius: 8px;
+                padding: 1rem;
+                display: flex;
+                flex-direction: column;
+                gap: 0.75rem;
+            }
+
+            section.panel h2 {
+                margin: 0;
+                font-size: 1rem;
+                display: flex;
+                justify-content: space-between;
+                align-items: baseline;
+                gap: 0.5rem;
+            }
+
+            .badge {
+                display: inline-block;
+                background: var(--accent);
+                color: #0d1117;
+                font-weight: 600;
+                font-size: 0.75rem;
+                padding: 2px 8px;
+                border-radius: 999px;
+                min-width: 1.25rem;
+                text-align: center;
+            }
+
+            .badge[data-count="0"] {
+                display: none;
+            }
+
+            form label {
+                display: flex;
+                flex-direction: column;
+                gap: 0.25rem;
+                font-size: 0.85rem;
+                color: var(--muted);
+                margin-bottom: 0.6rem;
+            }
+
+            form input,
+            form select,
+            form textarea {
+                background: #0d1117;
+                color: var(--fg);
+                border: 1px solid var(--border);
+                border-radius: 4px;
+                padding: 0.5rem;
+                font: inherit;
+            }
+
+            form textarea {
+                resize: vertical;
+                min-height: 3rem;
+            }
+
+            form button[type="submit"] {
+                background: var(--accent);
+                color: #0d1117;
+                border: none;
+                border-radius: 4px;
+                padding: 0.5rem 1rem;
+                font-weight: 600;
+                cursor: pointer;
+            }
+
+            form button[type="submit"]:hover {
+                background: #79b8ff;
+            }
+
+            .subscribe-controls {
+                display: flex;
+                gap: 0.5rem;
+                align-items: baseline;
+            }
+
+            .subscribe-controls label {
+                font-size: 0.85rem;
+                color: var(--muted);
+            }
+
+            .subscribe-controls select,
+            .subscribe-controls button {
+                background: #0d1117;
+                color: var(--fg);
+                border: 1px solid var(--border);
+                border-radius: 4px;
+                padding: 0.35rem 0.5rem;
+                font: inherit;
+                cursor: pointer;
+            }
+
+            #inbox {
+                display: flex;
+                flex-direction: column;
+                gap: 0.5rem;
+                max-height: 60vh;
+                overflow-y: auto;
+            }
+
+            #inbox:empty::before {
+                content: "No notifications yet — post one on the left.";
+                color: var(--muted);
+                font-style: italic;
+            }
+
+            article.notification {
+                border: 1px solid var(--border);
+                border-left-width: 3px;
+                border-radius: 4px;
+                padding: 0.5rem 0.75rem;
+                display: flex;
+                flex-direction: column;
+                gap: 0.25rem;
+                background: transparent;
+            }
+
+            article.notification.unread {
+                background: var(--unread-bg);
+                border-left-color: var(--unread-border);
+            }
+
+            article.notification[data-severity="success"] {
+                border-left-color: var(--success);
+            }
+
+            article.notification[data-severity="warning"] {
+                border-left-color: var(--warning);
+            }
+
+            article.notification[data-severity="error"] {
+                border-left-color: var(--error);
+            }
+
+            article.notification[data-severity="info"] {
+                border-left-color: var(--accent);
+            }
+
+            .notification-header {
+                display: flex;
+                justify-content: space-between;
+                gap: 0.5rem;
+                align-items: baseline;
+            }
+
+            .notification-title {
+                font-weight: 600;
+                font-size: 0.95rem;
+            }
+
+            .notification-meta {
+                color: var(--muted);
+                font-size: 0.75rem;
+                white-space: nowrap;
+            }
+
+            .notification-body {
+                color: var(--fg);
+                font-size: 0.85rem;
+                white-space: pre-wrap;
+            }
+
+            .notification-actions {
+                display: flex;
+                gap: 0.35rem;
+                margin-top: 0.35rem;
+            }
+
+            .notification-actions button {
+                background: transparent;
+                color: var(--muted);
+                border: 1px solid var(--border);
+                border-radius: 4px;
+                padding: 0.15rem 0.4rem;
+                cursor: pointer;
+                font-size: 0.75rem;
+            }
+
+            .notification-actions button:hover {
+                color: var(--fg);
+                border-color: var(--fg);
+            }
+
+            .notification-actions a {
+                color: var(--accent);
+                text-decoration: none;
+                border: 1px solid var(--border);
+                border-radius: 4px;
+                padding: 0.15rem 0.4rem;
+                font-size: 0.75rem;
+            }
+
+            .notification-actions a:hover {
+                border-color: var(--accent);
+            }
+
+            details.log {
+                font-size: 0.75rem;
+                color: var(--muted);
+                grid-column: 1 / -1;
+                border-top: 1px solid var(--border);
+                padding-top: 0.5rem;
+            }
+
+            details.log pre {
+                background: #0d1117;
+                padding: 0.5rem;
+                overflow-x: auto;
+                margin: 0.5rem 0 0;
+            }
+        </style>
+    </head>
+    <body>
+        <header>
+            <div>
+                <h1>@wasmos/notifications — worked example</h1>
+                <p class="subtitle">
+                    In-memory store + subscribe pull loop. Post a
+                    directed notification, target a specific principal,
+                    or leave the target field blank for a broadcast.
+                </p>
+            </div>
+            <div class="subtitle">
+                on <code>:5321</code>
+            </div>
+        </header>
+
+        <section class="panel">
+            <h2>Post a notification</h2>
+            <form id="post-form">
+                <label>
+                    Severity
+                    <select name="severity">
+                        <option value="info" selected>info</option>
+                        <option value="success">success</option>
+                        <option value="warning">warning</option>
+                        <option value="error">error</option>
+                    </select>
+                </label>
+                <label>
+                    Title
+                    <input name="title" type="text" required
+                        placeholder="What happened?" />
+                </label>
+                <label>
+                    Body (optional)
+                    <textarea name="body" rows="3"
+                        placeholder="A longer description..."></textarea>
+                </label>
+                <label>
+                    Source
+                    <input name="source" type="text" value="demo" />
+                </label>
+                <label>
+                    Target principal (blank = broadcast to every subscriber)
+                    <input name="target" type="text"
+                        placeholder="alice — or leave blank" />
+                </label>
+                <label>
+                    Action URL (optional)
+                    <input name="actionUrl" type="text"
+                        placeholder="/deploys/latest" />
+                </label>
+                <button type="submit">Post</button>
+            </form>
+        </section>
+
+        <section class="panel">
+            <h2>
+                <span>Inbox for <code id="current-principal">alice</code></span>
+                <span class="badge" id="unread-badge" data-count="0">0</span>
+            </h2>
+
+            <div class="subscribe-controls">
+                <label for="principal-picker">Watch principal:</label>
+                <select id="principal-picker">
+                    <option value="alice">alice</option>
+                    <option value="bob">bob</option>
+                    <option value="carol">carol</option>
+                </select>
+                <button type="button" id="mark-all-read">Mark all read</button>
+            </div>
+
+            <div id="inbox"></div>
+        </section>
+
+        <details class="log">
+            <summary>Event log</summary>
+            <pre id="log"></pre>
+        </details>
+
+        <script type="module" src="./src/main.mjs"></script>
+    </body>
+</html>
