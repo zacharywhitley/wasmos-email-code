@@ -77,6 +77,31 @@ The whole point of `@vela/code-render` is the pure `(text, options)
    inlines a background colour. Swapping the CSS custom properties
    in `index.html`'s `:root` block is a full theme swap.
 
+## Bundle size
+
+Two panels + fine-grained lazy Shiki. Measured with `pnpm build`
+under Vite 6.4 as of 2026-08-09:
+
+| chunk                                       |     raw |    gzip |
+|:--------------------------------------------|--------:|--------:|
+| `index-*.js` (shell — Shiki core + jsdiff + demo)| 157.3 KB | **50.8 KB** |
+| `typescript-*.js` (grammar — lazy, first `highlight()`)| 209.0 KB | 17.2 KB |
+| `github-dark-*.js` (theme — lazy, first `highlight()`)|  11.4 KB |  2.6 KB |
+| `wasm-*.js` (Oniguruma WASM — lazy, first `highlight()`)| 622.3 KB | 231.2 KB |
+| **first-paint total (shell only)**          |         | **~50.8 KB** |
+| **total after first `highlight()`**         |         | **~301.8 KB** |
+
+Every other Shiki grammar + theme is also emitted as an
+individual lazy chunk under `dist/assets/`; none of them download
+at runtime unless a caller passes their language / theme id to
+`highlight()`.
+
+The demo pre-warms the cache with `preloadLanguages(['typescript'])`
++ `preloadThemes(['github-dark'])` at boot, so the two panels
+paint on the first frame after the grammar downloads. Without
+those preloads, first-paint waits on the dynamic imports (a
+few tens of ms on a warm cache, several hundred on a cold cache).
+
 ## Where this fits
 
 Lowest tier of the Vela stack — a JS utility package. A higher-level

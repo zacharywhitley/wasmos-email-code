@@ -44,6 +44,17 @@ Options:
 | `theme` | `string?` | `'github-dark'` | Shiki bundled theme name. Unknown themes fall back to the default. |
 | `lineNumbers` | `boolean?` | `false` | Adds `<span class="line-number">` inside each Shiki `.line` span for CSS-positionable gutter numbering. |
 
+### `preloadLanguages(langs: readonly string[]): Promise<void>`
+
+Warm the highlighter cache for a specific set of language ids
+without a subsequent `highlight()` call. Silently ignores ids
+that aren't in Shiki's `bundledLanguages` — never throws. See the
+[Lazy loading](#lazy-loading) section for the wiring rationale.
+
+### `preloadThemes(themes: readonly string[]): Promise<void>`
+
+Mirror of `preloadLanguages` for themes.
+
 ### `diff(before, after, options?): Promise<string>`
 
 Render a unified diff between two source strings using jsdiff (the
@@ -124,16 +135,79 @@ import { highlight } from "@vela/code-render/syntax";
 import { diff } from "@vela/code-render/diff";
 ```
 
-Shiki v1 ships each language grammar and theme as an individual
-lazy-loaded module. The highlighter cache in `syntax.ts` starts one
-Shiki instance per theme and calls `loadLanguage()` on first use of
-each language, so a page rendering three languages in one theme loads
-one theme + three grammars, once each.
+## Lazy loading
 
-For an even smaller bundle, a caller can import Shiki's fine-grained
-`bundledLanguages` / `bundledThemes` maps and pass a pre-loaded
-`Highlighter` in future revisions. Today the package handles the
-lazy loading itself.
+`@vela/code-render` consumes Shiki's [fine-grained bundle](https://shiki.style/guide/install#fine-grained-bundle):
+
+- Core runtime from `shiki/core`.
+- Oniguruma regex engine from `shiki/engine/oniguruma` with the
+  WASM binary streamed via `import('shiki/wasm')` — Rollup / Vite
+  code-splits it into a one-shot lazy chunk (~230 KB gzip) that
+  downloads on the first `highlight()` call.
+- Each language grammar via the `bundledLanguages` Record from
+  `shiki/langs` — every value is a static `() => import('@shikijs/langs/<name>')`
+  arrow, so Rollup / Vite emits one lazy chunk per grammar (~5-30
+  KB gzip per language, downloaded on first use).
+- Each theme via the parallel `bundledThemes` Record from
+  `shiki/themes` — one lazy chunk per theme (~3 KB gzip).
+
+A page highlighting only TypeScript with `github-dark` therefore
+downloads: the core shell (bundled with the app) + the Oniguruma
+WASM chunk + one TypeScript grammar chunk + one github-dark theme
+chunk — no other grammars materialise at runtime.
+
+### `preloadLanguages(langs)` / `preloadThemes(themes)`
+
+Escape hatches for consumers who know their language + theme set
+at boot. Both trigger the lazy dynamic imports without a
+subsequent `highlight()` call, warming the cache so the first user
+interaction hits an already-loaded grammar.
+
+```ts
+import { preloadLanguages, preloadThemes, highlight } from "@vela/code-render";
+
+// At app boot — kicks off the grammar + theme downloads in parallel.
+await Promise.all([
+    preloadLanguages(["typescript", "json"]),
+    preloadThemes(["github-dark", "github-light"]),
+]);
+
+// Later on — no dynamic-import round trip, cache hit.
+const html = await highlight(src, { language: "typescript" });
+```
+
+Unknown language / theme ids are silently ignored — a preload
+never throws, matching `highlight()`'s never-fail contract.
+
+Both `syntax.ts` and `diff.ts` share one loader cache. A page that
+already highlighted a TypeScript snippet re-uses the loaded
+grammar the next time `diff({ language: "typescript" })` is called
+— no re-download.
+
+### Engine choice — Oniguruma vs JavaScript
+
+The default engine is Oniguruma (via lazy WASM). Consumers who
+want a smaller first-paint total delivery can swap to the pure-JS
+regex engine at construction time:
+
+```ts
+// Not exposed publicly today — a future landing would add
+// `configure({ engine })` if a consumer needs this at scale.
+import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
+```
+
+Trade-off:
+
+|                        | Shell (gzip) | Lazy WASM chunk | First-paint total |
+|:-----------------------|-------------:|----------------:|-------------------:|
+| Oniguruma (default)    |     ~15 KB   |     ~230 KB     |     ~245 KB       |
+| JavaScript engine      |     ~33 KB   |         —       |      ~33 KB       |
+
+The Oniguruma shell is smaller — the current landing prefers it
+so the initial `index.js` stays lean. The JavaScript engine wins
+when the shell isn't the constraint and total-bytes-delivered is.
+`docs/vela-rich-text-editor.md` §Phase-A #5 tracks the measured
+demo shells against the ≤100 KB gzip budget under Oniguruma.
 
 ## SSR
 

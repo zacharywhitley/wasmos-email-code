@@ -62,3 +62,19 @@ BroadcastChannel is same-origin only. Real cross-machine collab requires a trans
 - `getCurrentPageId()` / `getCurrentDocId()` / `getSeed()`
 
 See [`../../tests/browser/vela-notion.spec.ts`](../../tests/browser/vela-notion.spec.ts) for the shipping spec.
+
+## Bundle size
+
+Vite production build (`pnpm build`) — measured 2026-08-09.
+
+| Asset | Size (raw) | Size (gzipped) |
+|-------|------------|----------------|
+| `dist/assets/index-*.js` (main entry) | 344 KB | **94 KB** |
+| `dist/assets/loro_wasm_bg-*.wasm` (Loro CRDT WASM) | 3.17 MB | 1.05 MB |
+
+Notion doesn't render code blocks in its default surface, so it
+doesn't pull `@vela/code-render` into the graph — the shell is
+Lexical + rich-text + the Loro-provider bridge, all under the
+100 KB gzip budget the plan doc sets. Loro's WASM binary is a
+lazy chunk fetched on first document open. Unchanged by the
+`@vela/code-render` fine-grained-bundle landing (2026-08-09).

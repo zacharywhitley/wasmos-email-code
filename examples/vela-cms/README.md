@@ -176,31 +176,37 @@ the `.policy` file becomes the sole authoring surface.
 
 ## Bundle size
 
-Vite production build (`pnpm build`) — measured 2026-08-09.
+Vite production build (`pnpm build`) — measured 2026-08-09 after
+the `@vela/code-render` fine-grained-bundle landing.
 
 | Asset | Size (raw) | Size (gzipped) |
 |-------|------------|----------------|
 | `dist/assets/index-*.js` (main entry) | 417 KB | **130 KB** |
 | `dist/index.html` (shell + inline CSS) | 10 KB | ~2.4 KB |
-| Per-language Shiki grammars | lazy-loaded | ~5-30 KB each |
+| `dist/assets/wasm-*.js` (Oniguruma WASM — lazy) | 622 KB | 231 KB |
+| Per-language Shiki grammars (lazy) | 60-800 KB each | 5-30 KB each |
+| Per-theme Shiki themes (lazy) | 10-15 KB each | 2-3 KB each |
 
 **Bundle budget: ≤180 KB gzipped** (plan-doc constraint). Actual
 measured: **130 KB gzipped** for the main entry chunk — under budget
 by ~50 KB. The main chunk carries the Lexical core + every Lexical
 plugin (`@lexical/rich-text` / `@lexical/list` / `@lexical/code` /
 `@lexical/markdown` / `@lexical/utils`) + the Vela block registry +
-the CMS shell + Shiki's base + demo-data + policy mirrors + auth
-adapter + router. Per-language Shiki grammar chunks (typescript /
-rust / etc.) lazy-load on first code-block render.
+the CMS shell + Shiki's core (`shiki/core` + `bundledLanguages` +
+`bundledThemes` stubs) + demo-data + policy mirrors + auth adapter
++ router. Per-language Shiki grammar chunks (typescript / rust /
+etc.), theme chunks, AND the Oniguruma WASM binary lazy-load on
+first code-block render — no shell budget for grammars, themes,
+or the regex engine's binary.
 
 The rich-text editor is by far the heaviest single dependency;
 kanban / chat / github-viewer's shells all sit under 100 KB
 gzipped because they don't compose Lexical. CMS's ratio matches
 what the A2 landing measured for `examples/vela-rich-text-demo/`
-(122 KB gzipped for a bare editor + Shiki base + one document).
-The +8 KB delta covers the article-list + read-view + edit-view
-scaffolding, the three-table dataset provider, the policy mirror
-functions, and the drag-drop upload handler.
+(122 KB gzipped for a bare editor + code-render core + one
+document). The +8 KB delta covers the article-list + read-view +
+edit-view scaffolding, the three-table dataset provider, the
+policy mirror functions, and the drag-drop upload handler.
 
 ## Non-goals for this landing
 

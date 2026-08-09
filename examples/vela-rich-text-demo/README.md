@@ -69,8 +69,31 @@ The default `@lexical/markdown` shortcut set is wired:
 
 ## Bundle size
 
-See the parent `docs/vela-rich-text-editor.md` §Success criteria #5
-(≤100 KB gzipped for shell + editor + one document).
+Measured with `pnpm build` under Vite 6.4 as of 2026-08-09,
+following the `@vela/code-render` lazy-loading landing:
+
+| chunk                                                             |     raw |    gzip |
+|:------------------------------------------------------------------|--------:|--------:|
+| `index-*.js` (shell — Lexical + @vela/rich-text + code-render core)| 387.6 KB | **122.0 KB** |
+| `typescript-*.js` (grammar — lazy, first code block paint)         | 209.0 KB |  17.2 KB |
+| `github-dark-*.js` (theme — lazy, first code block paint)          |  11.4 KB |   2.6 KB |
+| `wasm-*.js` (Oniguruma WASM — lazy, first code block paint)        | 622.3 KB | 231.2 KB |
+
+Every other Shiki grammar + theme is a distinct lazy chunk under
+`dist/assets/`. None download unless a rendered code block asks
+for its language.
+
+**Note on the ≤100 KB gzip budget.** The `docs/vela-rich-text-editor.md`
+§Success criteria #5 sets the shell target at ≤100 KB gzip. This
+demo shell sits at ~122 KB — the tail is Lexical core + its plugin
+suite (`@lexical/rich-text` / `@lexical/list` / `@lexical/code`,
+which pulls PrismJS with 15 pre-loaded language grammars) plus the
+`@vela/rich-text` wrapper. Shiki's contribution to the shell is
+~15-18 KB gzip (core + engine bootstrap + `bundledLanguages` +
+`bundledThemes` stubs). Further shell reduction requires trimming
+`@lexical/code` (drop the PrismJS-driven `NativeCodeNode` from the
+default block registry) or hoisting the Lexical plugins behind
+lazy routes — both are follow-up landings.
 
 ## Files
 

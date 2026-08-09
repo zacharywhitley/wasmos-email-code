@@ -4837,3 +4837,117 @@ entry — proof that wasm actually loads and executes.
 
 [D-016]: ./docs/decisions.md#d-016
 [D-017]: ./docs/decisions.md#d-017
+
+### 14.19 @vela/code-render fine-grained Shiki bundle + preload escape hatches — ✅ Shipped 2026-08-09
+
+Follow-up landing called out in §14.13's A2 shipped-note ("the
+tail is Shiki, and a dynamic-import wrapper for the code-block
+highlighter would drop the base under budget"). Migrates
+`@vela/code-render` off Shiki's default `bundle-full.mjs`
+shorthand and onto the [fine-grained bundle](https://shiki.style/guide/install#fine-grained-bundle)
+recommended entrypoint: `shiki/core` + `shiki/engine/oniguruma`
++ `bundledLanguages` from `shiki/langs` + `bundledThemes` from
+`shiki/themes`. Adds `preloadLanguages` / `preloadThemes` public
+API for consumers who know their language + theme set at boot
+and want to warm the lazy-import cache in one shot.
+
+**Landing.**
+
+- `packages/code-render/src/syntax.ts` — rewired from
+  `import { codeToHtml, createHighlighter, bundledLanguages, ... } from "shiki"`
+  (which pulled the `bundle-full.mjs` shim with its
+  `createSingletonShorthands` wrappers) to `createHighlighterCore`
+  from `shiki/core` + `createOnigurumaEngine` from
+  `shiki/engine/oniguruma` with a lazy
+  `import('shiki/wasm')` binary. `bundledLanguages` +
+  `bundledThemes` come from the `shiki/langs` + `shiki/themes`
+  subpath exports (same Record-of-lazy-imports shape the bundle-
+  full shim used, but without the shim). One shared
+  `HighlighterCore` promise; per-language + per-theme load-
+  promise caches so concurrent first-hit calls collapse to a
+  single dynamic import each.
+- `packages/code-render/src/diff.ts` — dropped its parallel
+  highlighter cache and routes through `syntax.ts`'s
+  `_getHighlighterWithLangTheme` package-private hook. A page
+  that already highlighted TypeScript reuses the loaded grammar
+  the next time `diff({ language: "typescript" })` runs — one
+  cache serves both entrypoints.
+- `packages/code-render/src/index.ts` — barrel gains
+  `preloadLanguages`, `preloadThemes`, `isBundledLanguage`,
+  `isBundledTheme` public exports.
+- `packages/code-render/package.json` — deps add `@shikijs/types`
+  (peer for the `HighlighterCore` + `ThemedToken` types) alongside
+  the existing `shiki` + `diff` deps. `shiki` stays because
+  `shiki/core`, `shiki/engine/oniguruma`, `shiki/langs`, `shiki/themes`
+  are all subpath exports of the `shiki` package.
+- Tests: **50** vitest cases (35 baseline + 15 new). New coverage:
+  cache is empty before first highlight; language cached after
+  first highlight; repeat calls don't re-import; distinct
+  languages load independently; theme cached on first use;
+  unknown language doesn't pollute cache; `preloadLanguages` /
+  `preloadThemes` populate the cache without a subsequent
+  highlight call; unknown ids in preloads are silently ignored;
+  `diff({ language })` populates the SHARED cache; `diff()`
+  without language doesn't touch the cache.
+- `examples/code-render-demo/src/main.mjs` — added
+  `await Promise.all([preloadLanguages(["typescript"]),
+  preloadThemes(["github-dark"])])` at boot to demonstrate the
+  new escape hatches + eliminate the "grammar downloading" flash
+  on first paint.
+- READMEs updated with measured bundle-size figures:
+  `packages/code-render/README.md` gains a **Lazy loading**
+  section documenting the `bundledLanguages`-driven chunk split
+  + the `preloadLanguages` / `preloadThemes` API + the
+  Oniguruma-vs-JavaScript-engine trade-off table.
+  `examples/{code-render-demo,vela-rich-text-demo,vela-cms,vela-notion}/README.md`
+  gain / update **Bundle size** sections with actual measured
+  chunks + gzip figures.
+- `docs/vela-rich-text-editor.md` — §14.13 A2 shipped-note +
+  §Success criteria #5 both updated with post-landing shell
+  measurements + the honest tail attribution (Lexical + PrismJS
+  via `@lexical/code`, not Shiki).
+
+**Measured shell deltas.** Baseline → post-landing (all Vite 6.4
+production builds, gzip via `gzip -c | wc -c`):
+
+| demo | baseline shell (gzip) | new shell (gzip) | delta |
+|:---|---:|---:|---:|
+| `code-render-demo` | 49.75 KB | 50.80 KB | +1.0 KB |
+| `vela-rich-text-demo` | 122.33 KB | 122.04 KB | -0.3 KB |
+| `vela-cms` | 130.37 KB | 130.31 KB | -0.1 KB |
+| `vela-notion` | 94.30 KB | 94.31 KB | 0 KB (no code-render dep) |
+
+**Bundle-size story is honest, not dramatic.** The plan-doc note
+that prompted this landing assumed Shiki bundled every registered
+grammar into the shell; that turned out to be inaccurate for
+Shiki 1.29+ — the default `bundledLanguages` Record is a Record
+of `() => import('@shikijs/langs/<name>')` arrow functions, so
+Rollup / Vite already code-splits each grammar into its own lazy
+chunk. Baseline `rich-text-demo` was already delivering per-
+language grammars on demand. Where the follow-up actually helps
+is architectural: the fine-grained-bundle idiom is what Shiki's
+docs recommend, the `preloadLanguages` / `preloadThemes` API
+gives consumers a cache-warm escape hatch, and the shared
+syntax + diff cache saves a re-download when both APIs render
+the same language. The remaining shell tail is Lexical + PrismJS
+(pulled by `@lexical/code`) — trimming those is the next
+landing after A3 / A2.
+
+**Design constraints held.**
+
+- **Public API stays backwards-compatible.** `highlight(code,
+  options)` + `diff(before, after, options)` signatures
+  unchanged. Only implementation changes.
+- **Lazy loading is per-language.** Loading TypeScript doesn't
+  trigger Rust download; loading github-dark doesn't trigger
+  nord download.
+- **Preload API is optional.** Not required for correct
+  behaviour — a page that never calls preload gets the same
+  lazy-load semantics with a first-paint dynamic-import wait.
+- **No engine swap in the public API.** `configure({ engine })`
+  is a follow-up if a consumer needs it. Today the package pins
+  Oniguruma with a lazy WASM chunk; the README documents the
+  Oniguruma-vs-JavaScript-engine trade-off table.
+- **Top-level `Cargo.toml` `exclude = []` untouched.**
+
+[fine-grained bundle]: https://shiki.style/guide/install#fine-grained-bundle
