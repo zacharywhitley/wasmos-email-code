@@ -997,54 +997,145 @@ pub extern "C" fn wasmcm_call_export_v2(
     ptr as u32
 }
 
-/// Trap-recovery: force-release this instance's entry on the
-/// runtime-scoped MAY_ENTER reentrancy guard.
+/// Trap-recovery: reset every guest-side transient per-call state on
+/// this runtime so a host can retry after catching a hard trap.
 ///
-/// [`wasmcm_call_export_v2`] wraps the inner `RuntimeInstance::call_export`
-/// in an [`reentrancy::EntryTicket`] whose RAII `Drop` releases the
-/// entry on any normal or `?`-propagated return. On this target
-/// (`wasm32-unknown-unknown`) a wasm trap or a Rust panic — both
-/// lower to `unreachable` — unwinds the wasm stack WITHOUT running
-/// Rust destructors, so a call interrupted by a trap leaves the
-/// instance's owner in the guard's active set forever. Every
-/// subsequent `wasmcm_call_export_v2` on that instance is then
-/// rejected with `RuntimeError::ReentryIntoInstance` even though no
-/// live Rust frame holds the entry.
+/// # Background
 ///
-/// The JS-side loader wraps its `wasmcm_call_export_v2` invocation
-/// in a `try/catch`; on any caught error it invokes this extern with
-/// the same `instance_handle` before rethrowing so the next call can
-/// proceed. Recovery is safe in that scope: a rejected promise from
-/// the promising-wrapped export means the wasm stack unwound (trap /
-/// abort — the ticket definitely leaked); a soft error returned via
-/// `out_err_ptr` returned normally through Rust `?` (the ticket
-/// already dropped, so this call is a no-op).
+/// [`wasmcm_call_export_v2`], [`wasmcm_dispatch_host_func`], and every
+/// other export that pushes a scope onto the runtime's transient
+/// state (reentry guard entry, dispatch-scratch bump, ...) relies on
+/// RAII / LIFO-free discipline to unwind that scope on normal return.
+/// On the `wasm32-unknown-unknown` target a wasm trap or a Rust panic
+/// (both lower to `unreachable`) unwinds the wasm stack WITHOUT
+/// running Rust destructors, and without executing the paired
+/// `wasmcm_free`/`dispatch_free` pops. Every one of those transient
+/// scopes then stays "held" forever, and subsequent calls see stale
+/// state:
 ///
-/// Returns `1` iff a stale entry was actually cleared, `0` otherwise
-/// (bogus handle, or no leaked entry — including the normal-return
-/// case above where the ticket dropped cleanly).
+/// * The reentrancy guard's active set retains the owner of the
+///   trapped call — the next `call_export` on that instance fails
+///   with `RuntimeError::ReentryIntoInstance` (surfaces as guest err
+///   tag=2 "reentry into instance #N rejected").
+/// * The dispatch-scratch bump watermark stays wherever the last
+///   `cabi_import_realloc` / `write_err` / value-frame encoder
+///   pushed it. Subsequent allocations start above the used region,
+///   burning through the arena, and eventually a
+///   dispatch-scratch-write reads a NEIGHBOUR field that a prior
+///   aborted call left as a stale pointer + length — the host sees
+///   this as "value frame truncated: need N got M" garbage return-
+///   frame decode.
+///
+/// # Usage
+///
+/// The host's `callExport` / `dispatchHostCallback` wrapper should
+/// wrap the raw call in a `try/catch`; on any caught error, invoke
+/// this extern with the same `instance_handle` before rethrowing so
+/// the next call can proceed. Recovery is safe in that scope: a
+/// rejected promise from the promising-wrapped export means the wasm
+/// stack unwound (trap / abort — the transient state definitely
+/// leaked); a soft error returned via `out_err_ptr` returned
+/// normally through Rust `?` (the state already unwound, so this
+/// call is a no-op on each individual scope).
+///
+/// The `instance_handle` is used only for the reentry-guard clear —
+/// the dispatch-scratch reset is process-wide, since the scratch
+/// stack is a single module-scoped `static` shared by every export.
+/// Passing a bogus handle (or `0`) still resets the scratch and
+/// still returns cleanly; only the reentry-guard clear is skipped.
+///
+/// Returns a bitmask summarising what was cleared:
+///
+/// * bit 0 (`1`) — reentry-guard entry for this instance was cleared.
+/// * bit 1 (`2`) — additional reentry-guard entries were also
+///   cleared (deep-trap case where an outer→delegate→callback chain
+///   leaked more than one).
+/// * bit 2 (`4`) — the dispatch-scratch cursor was pushed forward by
+///   some aborted call and has now been reset to zero.
+///
+/// A return of `0` means the runtime was already clean — no leaked
+/// state. Safe to ignore the return value; the bitmask exists for
+/// tests + host telemetry that want to observe whether recovery
+/// actually fired.
+///
+/// # When NOT to call this
+///
+/// Never call this while a legitimate `call_export` is JSPI-parked
+/// on the wasm stack — the parked frame still holds pointers into
+/// the dispatch scratch and its resume would use them. Recovery
+/// callers rely on JS-side try/catch to distinguish: a rejected
+/// promise means the wasm stack unwound (trap / abort — safe to
+/// reset), a resolved promise means the parked frame returned
+/// normally (nothing to reset).
 ///
 /// # Safety
 ///
 /// Trivial: reads only the handle and mutates the guard's active set
-/// under its own internal lock. No user-supplied pointers.
+/// (under its own internal lock) plus the module-scoped scratch
+/// cursor. No user-supplied pointers dereferenced.
 #[no_mangle]
-pub extern "C" fn wasmcm_reentry_release_after_trap(instance_handle: u32) -> u32 {
-    // ADR-015 INV-5: single with_state borrow, released before return.
-    with_state(|state| {
-        let Some((_, instance)) = state
+pub extern "C" fn wasmcm_reset_after_trap(instance_handle: u32) -> u32 {
+    // Bit 0/1: reentry guard reset. Try the per-instance clear first —
+    // when the caller knows the instance, this is the minimum-blast-
+    // radius option and avoids stripping owners for other in-flight
+    // instances the caller doesn't know about. If additional owners
+    // were left over from a deep trap that unwound multiple frames,
+    // record that in bit 1.
+    let mut bits = with_state(|state| {
+        let mut acc: u32 = 0;
+        if let Some((_, instance)) = state
             .instances
             .get(instance_handle as usize)
             .and_then(Option::as_ref)
-        else {
-            return 0;
-        };
-        if instance.force_release_reentry_entry_for_recovery() {
-            1
-        } else {
-            0
+        {
+            if instance.force_release_reentry_entry_for_recovery() {
+                acc |= 1;
+            }
         }
-    })
+        // Sweep any residual entries (from a deeper unwind). Bit 1
+        // fires only if the per-instance clear above did NOT already
+        // account for them.
+        let extra = state.runtime.force_release_all_reentry_entries_for_recovery();
+        if extra > 0 {
+            acc |= 2;
+        }
+        acc
+    });
+
+    // Bit 2: dispatch-scratch reset. Independent of the instance
+    // handle — the scratch is process-wide.
+    // SAFETY: single-threaded target; the reset writes a static usize.
+    let reclaimed = unsafe { crate::allocator::dispatch_reset() };
+    if reclaimed > 0 {
+        bits |= 4;
+    }
+
+    bits
+}
+
+/// Legacy alias for [`wasmcm_reset_after_trap`].
+///
+/// Kept so hosts pinned to the earlier extern name continue to work
+/// without a wire-level change. The extended reset behaviour applies
+/// through this entry point too — every host benefits from the
+/// broader recovery, and the old name is source-compat.
+///
+/// Prefer [`wasmcm_reset_after_trap`] in new code — its return
+/// bitmask carries strictly more information than the old
+/// "0 vs 1" boolean.
+///
+/// # Safety
+///
+/// See [`wasmcm_reset_after_trap`].
+#[no_mangle]
+pub extern "C" fn wasmcm_reentry_release_after_trap(instance_handle: u32) -> u32 {
+    // Preserve the historical return contract: 0 or 1, gated on
+    // whether THIS instance's reentry entry was released. New
+    // callers get the extra recovery for free (scratch reset + deep
+    // sweep still happen) but the boolean shape they read from the
+    // return is unchanged.
+    let bits = wasmcm_reset_after_trap(instance_handle);
+    u32::from((bits & 1) != 0)
 }
 
 // -----------------------------------------------------------------------------

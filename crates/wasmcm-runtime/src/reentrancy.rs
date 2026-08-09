@@ -326,6 +326,31 @@ impl ReentrancyGuard {
         self.inner.lock().active.remove(&owner)
     }
 
+    /// Trap-recovery: clear EVERY active entry.
+    ///
+    /// Complements [`Self::force_release_stale`] for the case where a
+    /// deep trap unwound not just one instance's ticket but multiple —
+    /// e.g. an outer→delegate→callback-into-outer chain that entered
+    /// three owners, then all three tickets leaked when the innermost
+    /// call trapped. The single-owner recovery is insufficient because
+    /// the caller doesn't necessarily know which owners are stale.
+    ///
+    /// Returns the number of owners cleared.
+    ///
+    /// # When NOT to call this
+    ///
+    /// See [`Self::force_release_stale`]. Same discipline: only after
+    /// the outer promising-wrapped call visibly rejected. If any
+    /// legitimate `call_export` is still JSPI-parked, do not call this
+    /// — it will clear that owner's live entry and let the resumed
+    /// frame violate its own MAY_ENTER contract silently.
+    pub fn force_release_all_stale(&self) -> usize {
+        let mut state = self.inner.lock();
+        let n = state.active.len();
+        state.active.clear();
+        n
+    }
+
     /// Test-only accessor: how many owners are currently active. The
     /// D-009 tests use this to confirm a preempt call did not leak an
     /// entry after return. Not part of the stable API — kept
@@ -475,6 +500,41 @@ mod tests {
         let _t2 = g
             .try_enter(owner, "recovered", PreemptClass::Normal)
             .expect("recovers after force_release_stale");
+    }
+
+    /// Deep-trap recovery: multiple owners were entered before the
+    /// trap and all their tickets leaked. `force_release_all_stale`
+    /// clears everything in one call.
+    #[test]
+    fn force_release_all_stale_clears_deep_leak() {
+        let g = ReentrancyGuard::new();
+        // Simulate an outer→delegate→nested chain where all three
+        // tickets leaked.
+        for id in [10, 11, 12] {
+            let t = g
+                .try_enter(InstanceOwner::new(id), "leak", PreemptClass::Normal)
+                .expect("enters");
+            core::mem::forget(t);
+        }
+        assert_eq!(g.active_len(), 3, "all three entries leaked");
+        assert_eq!(g.force_release_all_stale(), 3, "cleared count matches");
+        assert_eq!(g.active_len(), 0);
+        // Post-recovery, fresh entries succeed.
+        for id in [10, 11, 12] {
+            let _t = g
+                .try_enter(InstanceOwner::new(id), "recovered", PreemptClass::Normal)
+                .expect("recovers");
+        }
+    }
+
+    /// `force_release_all_stale` on an already-empty guard returns 0
+    /// and leaves it clean — safe to call unconditionally at
+    /// recovery time.
+    #[test]
+    fn force_release_all_stale_is_noop_on_empty_guard() {
+        let g = ReentrancyGuard::new();
+        assert_eq!(g.force_release_all_stale(), 0);
+        assert_eq!(g.active_len(), 0);
     }
 
     /// `force_release_stale` on an owner that is not present returns

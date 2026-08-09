@@ -2231,6 +2231,25 @@ impl<E: HostEngine> Runtime<E> {
             .try_enter(owner, "__reentrancy_test_enter", class)
     }
 
+    /// Trap-recovery: clear EVERY entry on the runtime-scoped
+    /// MAY_ENTER guard. Complements
+    /// [`RuntimeInstance::force_release_reentry_entry_for_recovery`]
+    /// for the case where a deep trap unwound tickets for multiple
+    /// instances (outer→delegate→inner chain), and the caller doesn't
+    /// hold every relevant instance handle.
+    ///
+    /// Returns the number of entries cleared. Zero on a clean guard —
+    /// safe to call unconditionally at recovery time.
+    ///
+    /// # When NOT to call this
+    ///
+    /// See [`reentrancy::ReentrancyGuard::force_release_all_stale`] —
+    /// same discipline as the per-instance variant. Do not call while
+    /// any legitimate `call_export` is JSPI-parked.
+    pub fn force_release_all_reentry_entries_for_recovery(&self) -> usize {
+        self.reentrancy.force_release_all_stale()
+    }
+
     /// Mint the next [`InstanceOwner`] ordinal, wrapping at
     /// `u32::MAX`. Called once per top-level or nested
     /// [`Self::instantiate_with_ref_imports`] invocation so every

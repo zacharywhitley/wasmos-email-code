@@ -141,3 +141,42 @@ pub unsafe fn dispatch_free(ptr: *mut u8, size: usize) {
     DISPATCH_CURSOR = new_cursor;
     let _ = size; // acknowledged; only used by debug-mode canary later
 }
+
+/// Trap-recovery: force the dispatch cursor back to zero.
+///
+/// The scratch stack is LIFO — every `dispatch_alloc` is paired with a
+/// `dispatch_free` on normal return. When a wasm trap or Rust panic
+/// unwinds the guest's stack mid-call, those `dispatch_free`s never
+/// fire and the cursor stays wherever the traps left it. Subsequent
+/// calls then allocate from the "used" end of the scratch instead of
+/// from the start — burning through the arena and eventually reading
+/// stale pointer + length values that a prior aborted call left
+/// there, which surfaces to hosts as garbage return-frame decodes
+/// ("value frame truncated: need N got M").
+///
+/// A recovery caller (typically a JS-side `try/catch` on the outer
+/// promising-wrapped call) invokes [`crate::exports::wasmcm_reset_after_trap`]
+/// after observing a hard trap; that extern calls this. Returns the
+/// number of bytes reclaimed — non-zero means the cursor was actually
+/// pushed forward by some aborted call.
+///
+/// # When NOT to call this
+///
+/// Never call this while a legitimate `wasmcm_call_export_v2` /
+/// `wasmcm_dispatch_host_func` invocation is JSPI-parked on the wasm
+/// stack — the parked frame still holds pointers into the scratch
+/// and its resume would use them. Recovery callers rely on JS-side
+/// try/catch to distinguish: a rejected promise means the wasm stack
+/// unwound (trap / abort — safe to reset), a resolved promise means
+/// the parked frame returned normally (nothing to reset).
+///
+/// # Safety
+///
+/// Trivial — reads and writes the module-local `DISPATCH_CURSOR`. On
+/// wasm32-unknown-unknown the target is single-threaded so no
+/// synchronisation is needed.
+pub unsafe fn dispatch_reset() -> usize {
+    let reclaimed = DISPATCH_CURSOR;
+    DISPATCH_CURSOR = 0;
+    reclaimed
+}
