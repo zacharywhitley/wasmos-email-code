@@ -15,9 +15,24 @@ export {
     detectPayloadKind,
 } from "./loro-store.js";
 export type {
+    BroadcastChannelLike,
     LoroCrdtDocumentStore,
     LoroCrdtDocumentStoreOptions,
+    LoroDocument,
     LoroPresenceEntry,
     LoroPresenceMirror,
     PayloadKind,
 } from "./loro-store.js";
+export {
+    PEER_COLOR_COUNT,
+    PEER_COLOR_PALETTE,
+    createLoroEphemeralPresence,
+    createLoroEphemeralPresenceSync,
+    peerColor,
+} from "./ephemeral.js";
+export type {
+    EphemeralPosition,
+    EphemeralPresence,
+    LoroEphemeralPresenceHandle,
+    LoroEphemeralPresenceOptions,
+} from "./ephemeral.js";

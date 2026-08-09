@@ -95,9 +95,16 @@
 // under happy-dom / node uses `nodejs/index.js` which reads the
 // wasm via `fs.readFileSync` — works out of the box.
 import {
+    EphemeralStore as EphemeralStoreCtor,
     LoroDoc,
     type LoroMap as LoroMapT,
 } from "loro-crdt";
+
+import {
+    createLoroEphemeralPresenceSync,
+    type EphemeralPresence,
+    type LoroEphemeralPresenceHandle,
+} from "./ephemeral.js";
 
 import {
     MAX_TITLE_BYTES as MAX_TITLE_BYTES_SHARED,
@@ -226,6 +233,33 @@ export interface LoroCrdtDocumentStoreOptions {
      * to the store's own `peerId`.
      */
     updatedBy?: string;
+    /**
+     * Opt in to Loro `EphemeralStore`-backed cursor + selection
+     * presence per document. When `true`, each `store.document(id)`
+     * handle exposes `updateEphemeral` / `subscribeEphemeral` and
+     * the store fan-outs ephemeral bytes on the same channel used
+     * for doc updates (with `type: "ephemeral"`). Defaults to
+     * `false` so existing consumers of this store don't pay for the
+     * extra `EphemeralStore` construction cost.
+     *
+     * Ephemeral state is NOT persisted with the doc — it's live-only.
+     * A peer that closes its tab falls off remote peers' presence
+     * lists within `ephemeralTtlMs`.
+     */
+    enableEphemeral?: boolean;
+    /**
+     * Ephemeral state TTL in ms. Entries whose `lastActive` is
+     * older are pruned. Defaults to 15000. Ignored when
+     * `enableEphemeral` is `false`.
+     */
+    ephemeralTtlMs?: number;
+    /**
+     * Debounce interval for `updateEphemeral` calls. Defaults to
+     * 100ms. Callers wiring per-keystroke selection events should
+     * keep this at the default (or higher) to avoid flooding the
+     * channel. Ignored when `enableEphemeral` is `false`.
+     */
+    ephemeralDebounceMs?: number;
 }
 
 /**
@@ -260,15 +294,51 @@ export interface LoroPresenceMirror {
 
 /**
  * The extended store surface — a `RichTextDocStore` plus
- * `presence()` and `dispose()`.
+ * `presence()`, ephemeral hooks, and `dispose()`.
+ *
+ * `document(id)` is upcast to `LoroDocument` — a superset of the
+ * standard `Document` gaining `updateEphemeral` /
+ * `subscribeEphemeral` when `enableEphemeral` is `true`. Consumers
+ * that don't opt in ignore those methods (they are no-op stubs in
+ * that mode so existing callers stay compile-clean).
  */
 export interface LoroCrdtDocumentStore extends RichTextDocStore {
     /** The peer-id (string) this store advertises. */
     readonly peerId: string;
     /** Presence-mirror. Shared across every open document. */
     presence(): LoroPresenceMirror;
+    /** Widened document handle surface — see `LoroDocument`. */
+    document(id: DocumentId): LoroDocument;
     /** Tear down every listener + interval + channel. Idempotent. */
     dispose(): void;
+}
+
+/**
+ * The widened document handle. `updateEphemeral` /
+ * `subscribeEphemeral` are always present; when the parent store
+ * was constructed with `enableEphemeral: false` (the default),
+ * `updateEphemeral` is a no-op and `subscribeEphemeral` fires once
+ * with an empty peer set and never fires again.
+ *
+ * Callers gate on `store.hasEphemeral()` (or just always call —
+ * the no-op behaviour is safe).
+ */
+export interface LoroDocument extends Document {
+    /**
+     * Merge `local` into this peer's ephemeral entry for this
+     * document. Debounced by `ephemeralDebounceMs` (default 100ms).
+     * A store constructed without `enableEphemeral: true` no-ops.
+     */
+    updateEphemeral(local: Partial<EphemeralPresence>): void;
+    /**
+     * Subscribe to the current ephemeral peer set (own peer included).
+     * Fires immediately with the current snapshot; fires again on
+     * every observed change (remote update, TTL prune). Returns an
+     * unsubscribe fn.
+     */
+    subscribeEphemeral(
+        fn: (peers: EphemeralPresence[]) => void,
+    ): () => void;
 }
 
 /** Structural type — only the surface the store uses. */
@@ -336,12 +406,38 @@ interface DocumentSnapshotReplyMessage {
     bytes: Uint8Array | number[];
 }
 
+/**
+ * Ephemeral update from a peer — Loro `EphemeralStore.encodeAll()`
+ * / `subscribeLocalUpdates` bytes carrying that peer's cursor +
+ * selection + presence state for a specific document.
+ */
+interface EphemeralUpdateMessage {
+    type: "ephemeral";
+    docId: DocumentId;
+    /** Sender's string peer id — receivers drop self-echoes. */
+    from: string;
+    bytes: Uint8Array | number[];
+}
+
+/**
+ * A brand-new peer asks any live peer to broadcast their current
+ * ephemeral entry so the new peer's presence map is populated
+ * before its first `subscribeEphemeral` fires.
+ */
+interface EphemeralRequestMessage {
+    type: "ephemeral-request";
+    docId: DocumentId;
+    from: string;
+}
+
 type Message =
     | UpdateMessage
     | PresenceMessage
     | PresenceRequestMessage
     | DocumentSnapshotMessage
-    | DocumentSnapshotReplyMessage;
+    | DocumentSnapshotReplyMessage
+    | EphemeralUpdateMessage
+    | EphemeralRequestMessage;
 
 /** Metadata mirror the store keeps beside every LoroDoc. */
 interface DocEntry {
@@ -358,6 +454,11 @@ interface DocEntry {
      * ongoing convergence, but a fresh document needs to publish
      * its baseline to every peer). */
     hasBroadcastBaseline: boolean;
+    /** Lazy per-doc ephemeral presence handle. Only present when
+     * the parent store was constructed with `enableEphemeral: true`
+     * AND `document.updateEphemeral` / `subscribeEphemeral` was
+     * called at least once for this document. */
+    ephemeral: LoroEphemeralPresenceHandle | null;
 }
 
 interface InternalSubscription {
@@ -395,6 +496,10 @@ export function createLoroCrdtDocumentStore(
     let disposed = false;
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
+    const enableEphemeral = options.enableEphemeral === true;
+    const ephemeralTtlMs = options.ephemeralTtlMs ?? 15_000;
+    const ephemeralDebounceMs = options.ephemeralDebounceMs ?? 100;
+
     // ------------------------------------------------------------
     // Presence — seed BEFORE the channel setup so the initial
     // `broadcastOwnPresence()` on join has our entry to ship.
@@ -430,6 +535,12 @@ export function createLoroCrdtDocumentStore(
                     break;
                 case "snapshot-reply":
                     handleSnapshotReply(msg);
+                    break;
+                case "ephemeral":
+                    handleIncomingEphemeral(msg);
+                    break;
+                case "ephemeral-request":
+                    handleEphemeralRequest(msg);
                     break;
             }
         };
@@ -537,6 +648,7 @@ export function createLoroCrdtDocumentStore(
             subscriptions: new Set(),
             unsubscribeLocal: () => {},
             hasBroadcastBaseline: false,
+            ephemeral: null,
         };
         entry.unsubscribeLocal = doc.subscribeLocalUpdates((bytes: Uint8Array) => {
             if (disposed) return;
@@ -585,6 +697,69 @@ export function createLoroCrdtDocumentStore(
         // Touch presence: a remote update means we're actively
         // engaged in this workspace.
         touchOwnPresence();
+    }
+
+    function ensureEphemeralHandle(entry: DocEntry): LoroEphemeralPresenceHandle {
+        if (entry.ephemeral) return entry.ephemeral;
+        const docId = entry.metadata.id;
+        entry.ephemeral = createLoroEphemeralPresenceSync({
+            peerId,
+            displayName: currentDisplayName,
+            ttlMs: ephemeralTtlMs,
+            debounceMs: ephemeralDebounceMs,
+            now,
+            ephemeralStoreCtor: EphemeralStoreCtor,
+            // Bridge to the channel: local ephemeral bytes fan
+            // through as `type:"ephemeral"` messages tagged with
+            // this document's id + our peerId (for self-echo drop).
+            send: channel
+                ? (bytes: Uint8Array) => {
+                      postMessage({
+                          type: "ephemeral",
+                          docId,
+                          from: peerId,
+                          bytes: Array.from(bytes),
+                      });
+                  }
+                : undefined,
+        });
+        // Kick a request so any live peer holding a handle for
+        // this doc broadcasts its current ephemeral entry — the
+        // new handle's presence list populates before its first
+        // subscribeEphemeral fires.
+        if (channel) {
+            postMessage({
+                type: "ephemeral-request",
+                docId,
+                from: peerId,
+            });
+        }
+        return entry.ephemeral;
+    }
+
+    function handleIncomingEphemeral(msg: EphemeralUpdateMessage): void {
+        if (msg.from === peerId) return; // drop self-echo
+        const entry = docs.get(msg.docId);
+        if (!entry || !entry.ephemeral) {
+            // Nobody's listening on this side yet — drop. The
+            // sender's next update (or an ephemeral-request from
+            // our first `ensureEphemeralHandle` call) will refill.
+            return;
+        }
+        const bytes = toUint8Array(msg.bytes);
+        entry.ephemeral.applyRemote(bytes);
+    }
+
+    function handleEphemeralRequest(msg: EphemeralRequestMessage): void {
+        if (msg.from === peerId) return;
+        const entry = docs.get(msg.docId);
+        if (!entry || !entry.ephemeral) return;
+        // Re-broadcast our current entry by nudging the handle:
+        // `flush()` forces any pending debounce; if nothing's
+        // pending, we still push a fresh `updateEphemeral({})` to
+        // re-encode our current state.
+        entry.ephemeral.updateEphemeral({});
+        entry.ephemeral.flush();
     }
 
     function handleSnapshotRequest(msg: DocumentSnapshotMessage): void {
@@ -709,6 +884,14 @@ export function createLoroCrdtDocumentStore(
 
     function dropDocument(id: DocumentId, entry: DocEntry): void {
         entry.unsubscribeLocal();
+        if (entry.ephemeral) {
+            try {
+                entry.ephemeral.dispose();
+            } catch {
+                // ignore
+            }
+            entry.ephemeral = null;
+        }
         const err = toError({ tag: "not-found", val: id });
         for (const sub of entry.subscriptions) {
             if (sub.closed) continue;
@@ -805,7 +988,7 @@ export function createLoroCrdtDocumentStore(
             dropDocument(id, entry);
         },
 
-        document(id: DocumentId): Document {
+        document(id: DocumentId): LoroDocument {
             return buildDocumentHandle(id);
         },
 
@@ -836,9 +1019,46 @@ export function createLoroCrdtDocumentStore(
         },
     };
 
-    function buildDocumentHandle(id: DocumentId): Document {
+    function buildDocumentHandle(id: DocumentId): LoroDocument {
         return {
             id,
+
+            updateEphemeral(local: Partial<EphemeralPresence>): void {
+                if (!enableEphemeral) return; // no-op when disabled
+                const entry = ensureEntry(id) ?? docs.get(id);
+                if (!entry) return; // no such doc + no channel to fetch it
+                const ephem = ensureEphemeralHandle(entry);
+                ephem.updateEphemeral(local);
+            },
+
+            subscribeEphemeral(
+                fn: (peers: EphemeralPresence[]) => void,
+            ): () => void {
+                if (!enableEphemeral) {
+                    // No-op mode: fire once with an empty peer set
+                    // so callers don't need a separate "is ephemeral
+                    // enabled?" gate for first-paint rendering.
+                    try {
+                        fn([]);
+                    } catch {
+                        // ignore
+                    }
+                    return () => {};
+                }
+                const entry = ensureEntry(id) ?? docs.get(id);
+                if (!entry) {
+                    // No such doc + no channel to fetch it — fire
+                    // once with empty and unsubscribe is a no-op.
+                    try {
+                        fn([]);
+                    } catch {
+                        // ignore
+                    }
+                    return () => {};
+                }
+                const ephem = ensureEphemeralHandle(entry);
+                return ephem.subscribeEphemeral(fn);
+            },
 
             async getMetadata(): Promise<DocumentMetadata> {
                 const entry = ensureEntry(id) ?? requireEntry(id);
