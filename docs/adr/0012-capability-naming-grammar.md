@@ -7,7 +7,7 @@
 - **Related docs (this repo):**
   `src/procedures.rs` (the `ProcedureDefinition::required_capability: String` field this ADR types),
   `wit/deps/wasmos-sql-procedure/procedure.wit` (WIT origin of the field; also stringly-typed),
-  `docs/adr/0003-http-as-runtime-capability.md` (established `wasmos:runtime/http@0.2.0` shape),
+  `docs/adr/0003-http-as-runtime-capability.md` (established `wasmos:runtime/http@0.3.0` shape),
   `docs/adr/0007-websocket-capability.md` (same shape for websocket),
   `docs/adr/0009-zerofs-wasm-as-fs-backing.md` §Phase 6 (deferred `wasmos:runtime/object-store@0.1.0` — same shape),
   `docs/adr/0010-component-manager-procedures.md` *(planned; declares §17 CALLs for component-manager — will follow this grammar)*,
@@ -47,7 +47,7 @@ without being confused for either:
   CALL identifier). Making the capability grammar dotted too invites
   the exact bug where an operator types `wasmos.components.load` and
   can't tell whether it's the CALL or the cap.
-- **Capability WITs.** `wasmos:runtime/http@0.2.0` (ADR-0003),
+- **Capability WITs.** `wasmos:runtime/http@0.3.0` (ADR-0003),
   `wasmos:runtime/websocket@…` (ADR-0007), planned
   `wasmos:runtime/object-store@0.1.0` (ADR-0009 Phase 6) all name
   themselves in the standard WIT `<namespace>:<package>/<interface>@<version>`
@@ -106,7 +106,7 @@ Concrete examples, per subsystem:
 | capability-authority | `wasmos.capability-authority.recover` | `wasmos:capability-authority/recover` |
 | scheduler | `wasmos:scheduler/admin` | `wasmos:scheduler/admin` *(no rewrite — already compliant)* |
 | scheduler *(implied by procedures)* | *(add)* | `wasmos:scheduler/read` |
-| runtime (already-shipped WIT caps) | `wasmos:runtime/http@0.2.0` | `wasmos:runtime/http@0.2.0` *(no rewrite — grammar is ADR-0003's precedent)* |
+| runtime (already-shipped WIT caps) | `wasmos:runtime/http@0.3.0` | `wasmos:runtime/http@0.3.0` *(no rewrite — grammar is ADR-0003's precedent)* |
 | runtime | `wasmos:runtime/websocket@…` | *(unchanged; ADR-0007)* |
 | runtime *(planned)* | `wasmos:runtime/object-store@0.1.0` | *(unchanged; ADR-0009 Phase 6)* |
 
@@ -123,7 +123,7 @@ Three properties dominate the choice, in decreasing weight.
 ### 1. Aligns with the vocabulary the authority will already know
 
 Every capability the authority will hand out to *guests* is already
-WIT-named — `wasmos:runtime/http@0.2.0`, `wasmos:runtime/websocket@…`,
+WIT-named — `wasmos:runtime/http@0.3.0`, `wasmos:runtime/websocket@…`,
 `wasmcm:host/core-engine`, `wasip2:host/primitives`, and so on. When
 S7 flips, the authority's grant table becomes the single source of
 truth for both (a) which principal can invoke which CALL and (b)

@@ -21,7 +21,7 @@
 //!
 //! * `streaming_adapter_exports_http_streaming_interface` — loads the
 //!   componentized adapter-wasm-cm and asserts it exports
-//!   `wasmos:runtime/http-streaming@0.2.0`. Proves the un-gated
+//!   `wasmos:runtime/http-streaming@0.3.0`. Proves the un-gated
 //!   `HttpStreamingGuest` impl compiled and componentized cleanly with
 //!   the wit-bindgen 0.60 stream-return pattern
 //!   (docs/wit-bindgen-stream-returns.md).
@@ -133,15 +133,15 @@ async fn streaming_adapter_exports_http_streaming_interface() {
     assert!(
         exports
             .iter()
-            .any(|n| n == "wasmos:runtime/http-streaming@0.2.0"),
-        "adapter must export wasmos:runtime/http-streaming@0.2.0 \
+            .any(|n| n == "wasmos:runtime/http-streaming@0.3.0"),
+        "adapter must export wasmos:runtime/http-streaming@0.3.0 \
          (ADR-0003 §Streaming Layer-2 impl); got exports: {exports:?}"
     );
     // Sibling buffered interface still exported — the streaming
     // migration must NOT have dropped the buffered path.
     assert!(
-        exports.iter().any(|n| n == "wasmos:runtime/http@0.2.0"),
-        "adapter must still export the buffered wasmos:runtime/http@0.2.0; \
+        exports.iter().any(|n| n == "wasmos:runtime/http@0.3.0"),
+        "adapter must still export the buffered wasmos:runtime/http@0.3.0; \
          got exports: {exports:?}"
     );
 }
@@ -392,8 +392,8 @@ async fn streaming_sandwich_incremental_chunks() {
         .expect("instantiate adapter-wasm-cm");
 
     let http_streaming_idx = instance
-        .get_export_index(&mut store, None, "wasmos:runtime/http-streaming@0.2.0")
-        .expect("find wasmos:runtime/http-streaming@0.2.0 export");
+        .get_export_index(&mut store, None, "wasmos:runtime/http-streaming@0.3.0")
+        .expect("find wasmos:runtime/http-streaming@0.3.0 export");
     let fetch_idx = instance
         .get_export_index(&mut store, Some(&http_streaming_idx), "fetch")
         .expect("find fetch func");

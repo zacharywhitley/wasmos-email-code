@@ -353,8 +353,8 @@ async fn middle_layer_fetch_roundtrips_via_reqwest() {
 
     // Look up the wasmos:runtime/http instance export and its `fetch` func.
     let http_idx = instance
-        .get_export_index(&mut store, None, "wasmos:runtime/http@0.2.0")
-        .expect("find wasmos:runtime/http@0.2.0 export");
+        .get_export_index(&mut store, None, "wasmos:runtime/http@0.3.0")
+        .expect("find wasmos:runtime/http@0.3.0 export");
     let fetch_idx = instance
         .get_export_index(&mut store, Some(&http_idx), "fetch")
         .expect("find fetch func");

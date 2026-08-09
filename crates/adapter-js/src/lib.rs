@@ -24,7 +24,12 @@
 //!   accepted vocabulary).
 //! - `instance.invoke(name, args)` → wraps component-func.call.
 //!   Supports primitives (i32/i64/f32/f64), strings, bytes. Non-
-//!   primitive results return `invalid-argument`.
+//!   primitive results return `invalid-argument`. A new `v-canonical`
+//!   Value case (added in `wasmos:runtime@0.3.0`) is recognized at
+//!   the WIT layer but returns `unsupported` on translate — the
+//!   phase-2 rollout wires the byte-frame codec + flat-arena expansion
+//!   here, unblocking record / variant / enum / list<T> args + results
+//!   for the browser lane.
 //! - `http.fetch(req)` → ADR-0004 Layer-2 impl on top of the uniform
 //!   `wasmos:host/http` primitive (same shape as adapter-wasm-cm's
 //!   HttpGuest). Enforces the 16 MiB buffered-body cap and substitutes
@@ -272,8 +277,10 @@ impl GuestInstance for InstanceRes {
                 category: ErrorCategory::NotFound,
             })?;
 
-        let hb_args: Vec<hb::component::ComponentVal> =
-            args.into_iter().map(portable_val_to_component_val).collect();
+        let hb_args: Vec<hb::component::ComponentVal> = args
+            .into_iter()
+            .map(portable_val_to_component_val)
+            .collect::<Result<_, _>>()?;
         let hb_results = func.call(&self.store, &hb_args).map_err(map_host_err)?;
         hb_results.into_iter().map(component_val_to_portable_val).collect()
     }
@@ -450,8 +457,8 @@ fn map_host_err(e: hb::types::Error) -> Error {
     }
 }
 
-fn portable_val_to_component_val(v: Value) -> hb::component::ComponentVal {
-    match v {
+fn portable_val_to_component_val(v: Value) -> Result<hb::component::ComponentVal, Error> {
+    Ok(match v {
         Value::VI32(x) => hb::component::ComponentVal::CvS32(x),
         Value::VI64(x) => hb::component::ComponentVal::CvS64(x),
         Value::VF32(x) => hb::component::ComponentVal::CvF32(x),
@@ -459,7 +466,21 @@ fn portable_val_to_component_val(v: Value) -> hb::component::ComponentVal {
         Value::VString(s) => hb::component::ComponentVal::CvString(s),
         Value::VBytes(bs) => hb::component::ComponentVal::CvListU8(bs),
         Value::VNull => hb::component::ComponentVal::CvOption(None),
-    }
+        // v-canonical carries a canonical-ABI byte-frame that decodes
+        // to a structured ComponentVal (record / variant / enum /
+        // list<T> / …). See crate::canonical for the wire format and
+        // ROADMAP in that module for the phase-2 flat-arena expansion
+        // that unpacks nested containers into arena entries.
+        Value::VCanonical(_bytes) => {
+            return Err(Error {
+                category: ErrorCategory::Unsupported,
+                message: "adapter-js: v-canonical decode not yet implemented \
+                          (Phase 2 of the typed-invoke rollout — the WIT case \
+                          exists but the codec + arena expansion in this \
+                          adapter is still stub)".into(),
+            });
+        }
+    })
 }
 
 fn component_val_to_portable_val(v: hb::component::ComponentVal) -> Result<Value, Error> {

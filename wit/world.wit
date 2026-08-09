@@ -167,11 +167,11 @@ world control-plane-frontend {
     // adapter-wasm-cm's `WebsocketGuest` Layer-2 impl.
     import wasmos:host/websocket@0.1.0;
 
-    export wasmos:runtime/types@0.2.0;
-    export wasmos:runtime/info@0.2.0;
-    export wasmos:runtime/core@0.2.0;
-    export wasmos:runtime/component-model@0.2.0;
-    export wasmos:runtime/run@0.2.0;
+    export wasmos:runtime/types@0.3.0;
+    export wasmos:runtime/info@0.3.0;
+    export wasmos:runtime/core@0.3.0;
+    export wasmos:runtime/component-model@0.3.0;
+    export wasmos:runtime/run@0.3.0;
 }
 
 /// Import-only world that pulls in `wasip2:host/primitives` and
@@ -190,5 +190,5 @@ world control-plane-frontend {
 /// without needing the Endive JVM adapter path.
 world wasip2-host-native {
     import wasip2:host/primitives@0.1.0;
-    import wasmos:runtime/timers@0.2.0;
+    import wasmos:runtime/timers@0.3.0;
 }

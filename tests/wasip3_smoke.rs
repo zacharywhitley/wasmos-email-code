@@ -56,7 +56,7 @@ struct Case {
 }
 
 const HOST_PRIMITIVES: &str = "wasip2:host/primitives@0.1.0";
-const TIMERS_CAP: &str = "wasmos:runtime/timers@0.2.0";
+const TIMERS_CAP: &str = "wasmos:runtime/timers@0.3.0";
 
 const CASES: &[Case] = &[
     Case {

@@ -48,10 +48,10 @@ world adapter-endive {
 
     // === Layer-2 capability re-export ===
     //
-    // Guest code that imports `wasmos:runtime/websocket@0.2.0` runs
+    // Guest code that imports `wasmos:runtime/websocket@0.3.0` runs
     // uniformly across every backend; the adapter's body is a
     // field-forwarding copy over the Layer-1 primitive. Frame
     // variants (text / binary) and the error taxonomy are preserved
     // verbatim.
-    export wasmos:runtime/websocket@0.2.0;
+    export wasmos:runtime/websocket@0.3.0;
 }

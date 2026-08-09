@@ -108,7 +108,7 @@ implements against its native WebSocket surface.
 ### The Layer-3 WIT (capability, guest-facing)
 
 ```wit
-package wasmos:runtime@0.2.0;
+package wasmos:runtime@0.3.0;
 
 /// WebSocket client capability. OPTIONAL — hosts that lack a real
 /// WebSocket surface advertise `unsupported` via

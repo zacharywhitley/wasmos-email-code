@@ -52,7 +52,7 @@ gives up ADR-002.
 
 ## Decision
 
-Land HTTP as an **optional `wasmos:runtime/http@0.2.0` capability**,
+Land HTTP as an **optional `wasmos:runtime/http@0.3.0` capability**,
 not as a `wasip2:host/primitives` leaf.
 
 This is the same three-tier pattern that timers landed under after the
@@ -69,7 +69,7 @@ intended to live. HTTP joins timers as a capability, not a primitive.
 ### The WIT
 
 ```wit
-package wasmos:runtime@0.2.0;
+package wasmos:runtime@0.3.0;
 
 /// HTTP client capability. OPTIONAL — hosts that lack a real HTTP
 /// stack advertise `unsupported` via info.supports("http"), and

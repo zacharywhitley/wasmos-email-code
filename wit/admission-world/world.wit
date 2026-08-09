@@ -13,7 +13,7 @@ package wasmos:admission-world@0.1.0;
 ///
 /// See `src/admission.rs` for the loader that uses this.
 world fc-admission {
-    import wasmos:runtime/types@0.2.0;
+    import wasmos:runtime/types@0.3.0;
     import wasmos:admission/types@0.1.0;
     import fortunecookie:admission-config/config@0.1.0;
     import host:artifact-fetch/fetch@0.1.0;

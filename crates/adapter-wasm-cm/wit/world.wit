@@ -10,7 +10,7 @@ package adapter:wasm-cm;
 /// wasmcm-host-js later). adapter-wasm-cm no longer embeds runtime-guest.
 world adapter {
     // === Consumed from the host beneath us ===
-    import wasmos:runtime/core@0.2.0;
+    import wasmos:runtime/core@0.3.0;
     import wasmcm:host/component-runtime@0.1.0;
 
     // ADR-0004 Layer 1 — uniform per-host primitives for capability
@@ -30,15 +30,15 @@ world adapter {
     import wasmos:host/websocket@0.1.0;
 
     // === Provided to the portable control plane above us ===
-    export wasmos:runtime/component-model@0.2.0;
-    export wasmos:runtime/info@0.2.0;
-    export wasmos:runtime/timers@0.2.0;
-    export wasmos:runtime/http@0.2.0;
+    export wasmos:runtime/component-model@0.3.0;
+    export wasmos:runtime/info@0.3.0;
+    export wasmos:runtime/timers@0.3.0;
+    export wasmos:runtime/http@0.3.0;
     // ADR-0003 §Streaming — capability sibling of http, `stream<u8>`
     // bodies + eager headers. Wired through the Layer-1 primitive
     // imported above.
-    export wasmos:runtime/http-streaming@0.2.0;
+    export wasmos:runtime/http-streaming@0.3.0;
     // ADR-0007 — WebSocket capability, frame-buffered v1. Wired
     // through the `wasmos:host/websocket` Layer-1 primitive.
-    export wasmos:runtime/websocket@0.2.0;
+    export wasmos:runtime/websocket@0.3.0;
 }

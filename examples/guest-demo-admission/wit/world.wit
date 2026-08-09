@@ -11,7 +11,7 @@ package guest:demo-admission;
 /// its policy config) or `host:caps` (to check what it was granted),
 /// but a MVP demo can decide from hard-coded rules.
 world demo-admission {
-    import wasmos:runtime/types@0.2.0;
+    import wasmos:runtime/types@0.3.0;
     import wasmos:admission/types@0.1.0;
 
     export wasmos:admission/control@0.1.0;

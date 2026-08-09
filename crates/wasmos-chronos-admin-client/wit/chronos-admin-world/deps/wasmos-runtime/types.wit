@@ -1,4 +1,4 @@
-package wasmos:runtime@0.2.0;
+package wasmos:runtime@0.3.0;
 
 /// Portable value / capability / error types for the wasmos runtime
 /// API. Deliberately runtime-agnostic — nothing here leaks wasmtime,
@@ -20,9 +20,9 @@ interface types {
     /// invoke API. Structural, not backend-specific.
     ///
     /// Kept small and JSON-encodable on purpose. Richer types (records,
-    /// variants, GC refs) get encoded into `v-bytes` or `v-string` by
-    /// convention; the portable API does not try to reify the full
-    /// component-model type system.
+    /// variants, GC refs) get encoded into `v-bytes`, `v-string`, or
+    /// `v-canonical` by convention; the portable API does not try to
+    /// reify the full component-model type system.
     variant value {
         v-i32(s32),
         v-i64(s64),
@@ -31,6 +31,19 @@ interface types {
         v-string(string),
         v-bytes(list<u8>),
         v-null,
+        /// A structured component-model value encoded as a canonical-
+        /// ABI byte-frame, per `wasmcm-runtime-guest::codec`. Callers
+        /// producing typed record / variant / enum / list<T> values
+        /// serialize them into this byte-frame (the wire format is
+        /// self-describing via per-value TAG bytes) and pass the
+        /// wrapper case; adapters decode against the target function's
+        /// canonical-ABI signature at invoke time. Distinct from
+        /// `v-bytes` so an actual `list<u8>` parameter can never be
+        /// mis-interpreted as an encoded structured value.
+        ///
+        /// Introduced in 0.3.0. Adapters that predate this case must
+        /// treat it as `unsupported`.
+        v-canonical(list<u8>),
     }
 
     /// A named capability the adapter grants to an instance.

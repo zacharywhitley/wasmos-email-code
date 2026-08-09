@@ -48,10 +48,10 @@ optional is there — the interface doesn't yet reflect it.
 
 ## Proposed shape: split `control` into `core` + `component-model`
 
-`wasmos:runtime@0.2.0` (breaking bump; pre-1.0 permits it):
+`wasmos:runtime@0.3.0` (breaking bump; pre-1.0 permits it):
 
 ```wit
-package wasmos:runtime@0.2.0;
+package wasmos:runtime@0.3.0;
 
 interface types { ... }   // unchanged
 
@@ -158,7 +158,7 @@ Split `wit/deps/wasmos-runtime/control.wit` into:
 - `control.wit` — reduced to a compatibility shim that re-exports both;
   eventually removed at @0.3.0.
 
-Bump package to `wasmos:runtime@0.2.0`. Document the split in the
+Bump package to `wasmos:runtime@0.3.0`. Document the split in the
 package's README and in `docs/wasm-cm-integration.md`.
 
 Acceptance: `wit-parser` accepts the new package; existing
@@ -270,4 +270,4 @@ All of:
   interfaces).
 - Signoff on the adapter matrix.
 - Willingness to accept a breaking WIT bump to
-  `wasmos:runtime@0.2.0`.
+  `wasmos:runtime@0.3.0`.
