@@ -977,8 +977,11 @@ pub async fn init() -> Result<System, InitError> {
     // reaches CapabilityAuthority::check via the WasmCm arm. Cheap
     // (Arc-wraps the shared authority handle) and no runtime cost
     // on the caps-empty backward-compat path.
-    let capability_router: wasmcm_cm_host::SharedCapabilityRouter =
-        WasmosCapabilityRouter::shared(Arc::clone(&authority));
+    // ADR-0026 §Rollout F.7 — dispatcher takes the concrete Arc so
+    // it can call set_principal per invocation. Trait-object shape
+    // stays available via WasmosCapabilityRouter::shared for other
+    // consumers (e.g. CoreEngineView::capability_router).
+    let capability_router = WasmosCapabilityRouter::arc(Arc::clone(&authority));
     let component_manager = build_component_manager_with_metrics_and_audit_and_wasmcm(
         Some((
             Arc::clone(&denial_counter) as Arc<dyn DenialCounter>,
@@ -1288,7 +1291,7 @@ fn build_component_manager_with_metrics_and_audit_and_wasmcm(
     wasmcm_runtime_guest: Option<
         wasmcm_cm_host::component_runtime::RuntimeGuest,
     >,
-    capability_router: Option<wasmcm_cm_host::SharedCapabilityRouter>,
+    capability_router: Option<Arc<WasmosCapabilityRouter>>,
 ) -> Result<Arc<ComponentManager<HostState>>, InitError> {
     let builder = RuntimeLinkerBuilder::shared();
     // ADR-0026 §Rollout F.4c — assemble the dispatcher via the
@@ -1838,8 +1841,8 @@ fn recovery_system(
     // recovery_authority has an empty genesis (see above), so every
     // check denies — matches recovery mode's "no grants available"
     // posture without a special-case code path.
-    let recovery_capability_router: wasmcm_cm_host::SharedCapabilityRouter =
-        WasmosCapabilityRouter::shared(Arc::clone(&recovery_authority));
+    let recovery_capability_router =
+        WasmosCapabilityRouter::arc(Arc::clone(&recovery_authority));
     let recovery_component_manager = build_component_manager_with_metrics_and_audit_and_wasmcm(
         None,
         Some(Arc::clone(&recovery_component_manager_audit_sink)),

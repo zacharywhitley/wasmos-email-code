@@ -477,6 +477,7 @@ fn handle_instantiate<S: Send + 'static>(
         &source_envelope,
         cm.linker_builder.as_ref(),
         &caps,
+        &ctx.principal,
     ) {
         Ok(l) => l,
         Err(e) => {
@@ -872,6 +873,7 @@ fn handle_start<S: Send + 'static>(
         // preserves pre-F.4 behaviour on the start path. ADR-0026
         // §Rollout F.4 addresses only handle_instantiate.
         &[],
+        &ctx.principal,
     ) {
         Ok(l) => l,
         Err(e) => {
@@ -1915,6 +1917,7 @@ mod tests {
                 _source_envelope: &str,
                 builder: &dyn crate::LinkerBuilder<()>,
                 _caps: &[crate::RequestedCap],
+                _principal: &str,
             ) -> Result<crate::InstantiateResult<()>, crate::loader::LoaderError> {
                 crate::instantiate_component(engine, compiled, builder)
             }

@@ -319,20 +319,20 @@ pub struct RuntimeLaneDispatcher {
     wasmcm_runtime_guest:
         Option<wasmcm_cm_host::component_runtime::RuntimeGuest>,
     /// ADR-0026 §Rollout F.4b — optional
-    /// [`wasmcm_cm_host::SharedCapabilityRouter`] the WasmCm arm
-    /// consults when the caller-supplied `caps` list is non-empty.
-    /// Bootstrap wires `WasmosCapabilityRouter` in via
+    /// [`crate::capability_translation::WasmosCapabilityRouter`]
+    /// the WasmCm + Native arms consult when the caller-supplied
+    /// `caps` list is non-empty. Bootstrap wires one via
     /// [`Self::with_capability_router`].
     ///
-    /// When `None` and `caps` is non-empty, the arm falls through
-    /// to the empty-imports path exactly as pre-F.4 (documented
-    /// behaviour — the router is opt-in during the F.4 rollout so
-    /// bootstraps that have not yet wired an authority-backed
-    /// router keep working). When `Some` and `caps` is non-empty,
-    /// each cap is translated through the router and packed into
-    /// an imports frame passed to
-    /// [`wasmcm_cm_host::component_runtime::RuntimeGuest::instantiate_component_with_imports`].
-    capability_router: Option<wasmcm_cm_host::SharedCapabilityRouter>,
+    /// Stored as the concrete type (rather than the wasm-cm
+    /// trait-object shape) so F.7's per-invocation `set_principal`
+    /// can be called before translate. Trivially upcast to
+    /// [`wasmcm_cm_host::SharedCapabilityRouter`] for callers that
+    /// want to hand the same router to
+    /// `CoreEngineView::capability_router` for guest-driven
+    /// `component-runtime.instantiate` flows.
+    capability_router:
+        Option<std::sync::Arc<crate::capability_translation::WasmosCapabilityRouter>>,
 }
 
 impl std::fmt::Debug for RuntimeLaneDispatcher {
@@ -379,12 +379,12 @@ impl RuntimeLaneDispatcher {
         self
     }
 
-    /// ADR-0026 §Rollout F.4b — attach a
-    /// [`wasmcm_cm_host::SharedCapabilityRouter`] the WasmCm arm
-    /// consults for each caller-supplied cap. Typically wired to the
-    /// runtime's [`crate::capability_translation::WasmosCapabilityRouter`]
-    /// at bootstrap so the arm's cap translation flows through
-    /// `CapabilityAuthority::check`.
+    /// ADR-0026 §Rollout F.4b + F.7 — attach a
+    /// [`crate::capability_translation::WasmosCapabilityRouter`]
+    /// the WasmCm + Native arms consult for each caller-supplied
+    /// cap. F.7 uses the concrete type so `set_principal` can be
+    /// invoked before each translate; construct the router once at
+    /// bootstrap and reuse across every instantiate.
     ///
     /// Consumes + returns `Self` so a bootstrap can chain
     /// `RuntimeLaneDispatcher::new()`
@@ -394,7 +394,7 @@ impl RuntimeLaneDispatcher {
     #[must_use]
     pub fn with_capability_router(
         mut self,
-        router: wasmcm_cm_host::SharedCapabilityRouter,
+        router: std::sync::Arc<crate::capability_translation::WasmosCapabilityRouter>,
     ) -> Self {
         self.capability_router = Some(router);
         self
@@ -418,6 +418,34 @@ impl RuntimeLaneDispatcher {
     ) -> std::sync::Arc<dyn LaneDispatcher<HostState>> {
         std::sync::Arc::new(Self::new().with_wasmcm_runtime_guest(guest))
     }
+}
+
+/// ADR-0026 §Rollout F.7 — bind the invoking principal on the
+/// router before per-cap translate. `principal` arrives in the
+/// wire form `kind:id` from
+/// [`wasmos_sql_types::procedures::InvocationContext::principal`].
+///
+/// Empty string is a valid no-op (the router keeps its default
+/// principal, matching the pre-F.7 dispatcher behaviour that
+/// treated every caller as the boot-service). Unparseable strings
+/// fall back to the router's default too — matches ADR-0018
+/// §Fallback shape where unknown scope values collapse silently
+/// rather than fail the invocation.
+fn bind_router_principal(
+    router: &crate::capability_translation::WasmosCapabilityRouter,
+    principal: &str,
+) {
+    if principal.is_empty() {
+        return;
+    }
+    if let Some(p) = crate::capability_translation::parse_principal_str(principal) {
+        router.set_principal(p);
+    }
+    // Unparseable → keep the router's ambient principal. The check
+    // that follows will run under whichever identity the router
+    // held last, which — in the default-boot case — will surface
+    // as a deny (unless the caller was the boot-service). That's
+    // the safer failure mode than fabricating a principal here.
 }
 
 /// ADR-0026 §Rollout F.4b — translate a caller-supplied cap list
@@ -463,6 +491,7 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
         source_envelope: &str,
         builder: &dyn CmLinkerBuilder<HostState>,
         caps: &[wasmos_component_manager::RequestedCap],
+        principal: &str,
     ) -> Result<InstantiateResult<HostState>, cm_loader::LoaderError> {
         match lane {
             LaneHint::Native | LaneHint::Unresolved => {
@@ -500,6 +529,7 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
                             .into(),
                     ));
                 };
+                bind_router_principal(router.as_ref(), principal);
                 let translated = translate_caps(router.as_ref(), caps)?;
                 let allowed_names: Vec<String> = translated
                     .into_iter()
@@ -563,6 +593,7 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
                     if caps.is_empty() {
                         Vec::new()
                     } else if let Some(router) = self.capability_router.as_ref() {
+                        bind_router_principal(router.as_ref(), principal);
                         translate_caps(router.as_ref(), caps)?
                     } else {
                         return Err(cm_loader::LoaderError::Instantiate(
@@ -670,7 +701,7 @@ mod tests {
         let dispatcher = RuntimeLaneDispatcher::new();
         let builder = RuntimeLinkerBuilder::new();
         let result = dispatcher
-            .instantiate(LaneHint::Native, &e, &compiled, "", &builder, &[])
+            .instantiate(LaneHint::Native, &e, &compiled, "", &builder, &[], "")
             .expect("native arm must succeed on import-free fixture");
         // Live pair — store + instance both present. Drop closes cleanly.
         let _ = result;
@@ -689,7 +720,7 @@ mod tests {
         let dispatcher = RuntimeLaneDispatcher::new();
         let builder = RuntimeLinkerBuilder::new();
         let _ = dispatcher
-            .instantiate(LaneHint::Unresolved, &e, &compiled, "", &builder, &[])
+            .instantiate(LaneHint::Unresolved, &e, &compiled, "", &builder, &[], "")
             .expect("unresolved arm delegates to native");
     }
 
@@ -708,7 +739,7 @@ mod tests {
         let dispatcher = RuntimeLaneDispatcher::new();
         let builder = RuntimeLinkerBuilder::new();
         let err = dispatcher
-            .instantiate(LaneHint::WasmCm, &e, &compiled, "", &builder, &[])
+            .instantiate(LaneHint::WasmCm, &e, &compiled, "", &builder, &[], "")
             .expect_err("wasm-cm arm must error when RuntimeGuest is not attached");
         let msg = format!("{err}");
         assert!(
@@ -740,7 +771,7 @@ mod tests {
             None,
         )];
         let err = dispatcher
-            .instantiate(LaneHint::Native, &e, &compiled, "", &builder, &caps)
+            .instantiate(LaneHint::Native, &e, &compiled, "", &builder, &caps, "")
             .expect_err("native arm must reject caps without a router");
         let msg = format!("{err}");
         assert!(
@@ -749,14 +780,57 @@ mod tests {
         );
     }
 
+    fn empty_authority() -> std::sync::Arc<wasmos_capability_authority::CapabilityAuthority> {
+        let store: std::sync::Arc<dyn wasmos_capability_authority::GrantStore> =
+            std::sync::Arc::new(
+                wasmos_capability_authority::SqliteGrantStore::open_in_memory()
+                    .expect("store"),
+            );
+        std::sync::Arc::new(
+            wasmos_capability_authority::CapabilityAuthority::open(
+                store,
+                wasmos_capability_authority::GenesisPolicy::None,
+            )
+            .expect("authority"),
+        )
+    }
+
+    fn authority_granting_boot(
+        cap: &str,
+    ) -> std::sync::Arc<wasmos_capability_authority::CapabilityAuthority> {
+        use wasmos_capability_authority::{
+            CapabilityAuthority, CapabilityId, GenesisPolicy, Grant,
+            GrantStore, Principal, SqliteGrantStore, BOOTSTRAP_SERVICE_ID,
+        };
+        let seed = Grant {
+            grant_id: uuid::Uuid::now_v7(),
+            principal: Principal::service(BOOTSTRAP_SERVICE_ID),
+            capability: CapabilityId::new(cap).expect("valid cap"),
+            constraints: Vec::new(),
+            expires_at: None,
+            granted_by: Principal::boot("configuration://test"),
+            granted_at: 1,
+            revoked_at: None,
+            provenance: None,
+        };
+        let store: std::sync::Arc<dyn GrantStore> = std::sync::Arc::new(
+            SqliteGrantStore::open_in_memory().expect("store"),
+        );
+        std::sync::Arc::new(
+            CapabilityAuthority::open(store, GenesisPolicy::Config(vec![seed]))
+                .expect("authority"),
+        )
+    }
+
     #[test]
     fn native_arm_denies_when_router_denies_a_cap() {
         // Router says no → native arm surfaces LoaderError::Instantiate
-        // with the router's diagnostic. Uses RejectAllRouter directly
-        // (no authority round-trip needed to prove the gate fires).
-        use wasmcm_cm_host::RejectAllRouter;
-        let router: wasmcm_cm_host::SharedCapabilityRouter =
-            std::sync::Arc::new(RejectAllRouter::new());
+        // with the router's diagnostic. Empty-authority router denies
+        // every cap for every principal.
+        let router =
+            crate::capability_translation::WasmosCapabilityRouter::arc(
+                empty_authority(),
+            );
         let e = engine();
         let bytes =
             wat::parse_str("(component)").expect("wat parses empty component");
@@ -770,8 +844,16 @@ mod tests {
             None,
         )];
         let err = dispatcher
-            .instantiate(LaneHint::Native, &e, &compiled, "", &builder, &caps)
-            .expect_err("reject-all router must deny native-arm instantiate");
+            .instantiate(
+                LaneHint::Native,
+                &e,
+                &compiled,
+                "",
+                &builder,
+                &caps,
+                "service:wasmos-runtime",
+            )
+            .expect_err("no-grant authority must deny native-arm instantiate");
         let msg = format!("{err}");
         assert!(
             msg.contains("capability translation"),
@@ -781,12 +863,14 @@ mod tests {
 
     #[test]
     fn native_arm_permits_when_router_permits_all_caps() {
-        // AllowAll → native arm proceeds with the standard
-        // instantiate_component. The observable proof is: the call
-        // succeeds and yields a live InstantiateResult.
-        use wasmcm_cm_host::AllowAllRouterTestOnly;
-        let router: wasmcm_cm_host::SharedCapabilityRouter =
-            std::sync::Arc::new(AllowAllRouterTestOnly::new());
+        // Authority-backed router with a matching grant → native
+        // arm proceeds with the standard instantiate_component_scoped.
+        // The observable proof is: the call succeeds and yields a
+        // live InstantiateResult.
+        let router =
+            crate::capability_translation::WasmosCapabilityRouter::arc(
+                authority_granting_boot("wasmos:host/timers/now"),
+            );
         let e = engine();
         let bytes =
             wat::parse_str("(component)").expect("wat parses empty component");
@@ -800,7 +884,15 @@ mod tests {
             None,
         )];
         let _ = dispatcher
-            .instantiate(LaneHint::Native, &e, &compiled, "", &builder, &caps)
+            .instantiate(
+                LaneHint::Native,
+                &e,
+                &compiled,
+                "",
+                &builder,
+                &caps,
+                "service:wasmos-runtime",
+            )
             .expect("allow-all router must let native arm proceed");
     }
 
@@ -925,7 +1017,7 @@ mod tests {
         let dispatcher = RuntimeLaneDispatcher::new();
         let builder = RuntimeLinkerBuilder::new();
         let err = dispatcher
-            .instantiate(LaneHint::WasmCm, &e, &compiled, "", &builder, &caps)
+            .instantiate(LaneHint::WasmCm, &e, &compiled, "", &builder, &caps, "")
             .expect_err("must error");
         let msg = format!("{err}");
         // Guest-missing check runs first — that's the diagnostic
@@ -979,9 +1071,10 @@ mod tests {
 
     #[test]
     fn with_capability_router_records_the_router_on_the_dispatcher() {
-        use wasmcm_cm_host::AllowAllRouterTestOnly;
-        let router: wasmcm_cm_host::SharedCapabilityRouter =
-            std::sync::Arc::new(AllowAllRouterTestOnly::new());
+        let router =
+            crate::capability_translation::WasmosCapabilityRouter::arc(
+                empty_authority(),
+            );
         let dispatcher =
             RuntimeLaneDispatcher::new().with_capability_router(router);
         assert!(
@@ -1018,7 +1111,7 @@ mod tests {
             .expect("component compiles");
         let builder = RuntimeLinkerBuilder::new();
         let _ = b
-            .instantiate(LaneHint::Native, &e, &compiled, "", &builder, &[])
+            .instantiate(LaneHint::Native, &e, &compiled, "", &builder, &[], "")
             .expect("dyn dispatch on native arm");
     }
 }

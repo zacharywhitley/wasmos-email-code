@@ -88,7 +88,13 @@ fn empty_authority() -> Arc<CapabilityAuthority> {
 }
 
 fn authority_granting(cap_string: &str) -> Arc<CapabilityAuthority> {
-    let principal = Principal::service(BOOTSTRAP_SERVICE_ID);
+    authority_granting_to(Principal::service(BOOTSTRAP_SERVICE_ID), cap_string)
+}
+
+fn authority_granting_to(
+    principal: Principal,
+    cap_string: &str,
+) -> Arc<CapabilityAuthority> {
     let cap = CapabilityId::new(cap_string).expect("valid cap-string");
     let seed = Grant {
         grant_id: uuid::Uuid::now_v7(),
@@ -114,8 +120,7 @@ fn build_cm_with_router_and_guest(
     authority: Arc<CapabilityAuthority>,
     guest: wasmcm_cm_host::component_runtime::RuntimeGuest,
 ) -> Arc<ComponentManager<HostState>> {
-    let router: wasmcm_cm_host::SharedCapabilityRouter =
-        WasmosCapabilityRouter::shared(authority);
+    let router = WasmosCapabilityRouter::arc(authority);
     let dispatcher = RuntimeLaneDispatcher::new()
         .with_wasmcm_runtime_guest(guest)
         .with_capability_router(router);
@@ -170,8 +175,7 @@ fn load_wasmcm(cm: &ComponentManager<HostState>, name: &str) -> String {
 async fn caps_empty_stays_on_backward_compat_path() {
     // Router attached but no runtime-guest — the native arm doesn't
     // need one, so instantiate should succeed on empty caps.
-    let router: wasmcm_cm_host::SharedCapabilityRouter =
-        WasmosCapabilityRouter::shared(empty_authority());
+    let router = WasmosCapabilityRouter::arc(empty_authority());
     let dispatcher = RuntimeLaneDispatcher::new().with_capability_router(router);
     let dispatcher_arc: Arc<dyn LaneDispatcher<HostState>> = Arc::new(dispatcher);
     let builder: Arc<dyn LinkerBuilder<HostState>> = RuntimeLinkerBuilder::shared();
@@ -223,8 +227,7 @@ async fn caps_empty_stays_on_backward_compat_path() {
 /// tagged for at load time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_lane_instantiate_with_ungranted_cap_is_denied() {
-    let router: wasmcm_cm_host::SharedCapabilityRouter =
-        WasmosCapabilityRouter::shared(empty_authority());
+    let router = WasmosCapabilityRouter::arc(empty_authority());
     let dispatcher = RuntimeLaneDispatcher::new().with_capability_router(router);
     let dispatcher_arc: Arc<dyn LaneDispatcher<HostState>> = Arc::new(dispatcher);
     let builder: Arc<dyn LinkerBuilder<HostState>> = RuntimeLinkerBuilder::shared();
@@ -277,8 +280,7 @@ async fn native_lane_instantiate_with_ungranted_cap_is_denied() {
 /// above, but bypasses the runtime-guest fixture entirely.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_lane_instantiate_with_granted_cap_is_permitted() {
-    let router: wasmcm_cm_host::SharedCapabilityRouter =
-        WasmosCapabilityRouter::shared(authority_granting(
+    let router = WasmosCapabilityRouter::arc(authority_granting(
             "wasmos:host/timers/now",
         ));
     let dispatcher = RuntimeLaneDispatcher::new().with_capability_router(router);
@@ -328,6 +330,89 @@ async fn native_lane_instantiate_with_granted_cap_is_permitted() {
         panic!("expected string handle");
     };
     let _ = uuid::Uuid::parse_str(iid).expect("parseable uuid");
+}
+
+/// F.7 — per-invocation principal. Authority grants the cap to
+/// `user:alice`, not to the default boot-service. A call whose
+/// `ctx.principal` is `user:alice` succeeds; the same instantiate
+/// as `service:wasmos-runtime` denies. Proves the router's
+/// `set_principal` fires per-invocation from the dispatcher —
+/// pre-F.7 this test would have failed the alice call too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_lane_per_invocation_principal_gates_the_check() {
+    let alice = Principal::user("alice");
+    let router = WasmosCapabilityRouter::arc(authority_granting_to(
+        alice,
+        "wasmos:host/timers/now",
+    ));
+    let dispatcher = RuntimeLaneDispatcher::new().with_capability_router(router);
+    let dispatcher_arc: Arc<dyn LaneDispatcher<HostState>> = Arc::new(dispatcher);
+    let builder: Arc<dyn LinkerBuilder<HostState>> = RuntimeLinkerBuilder::shared();
+    let cm = ComponentManager::<HostState>::new_with_lane_dispatcher(
+        CmConfig::default(),
+        builder,
+        dispatcher_arc,
+    )
+    .expect("engine construction");
+
+    let load_out = cm
+        .invoke(
+            "load",
+            &[
+                Value::String("adr26-f7-fixture".into()),
+                Value::String(tiny_component_b64()),
+                Value::String("{}".into()),
+            ],
+            &ctx(),
+        )
+        .expect("load must succeed");
+    let ProcedureResult::Rows(rows) = load_out else {
+        panic!("expected Rows");
+    };
+    let Value::String(cid) = &rows[0] else {
+        panic!("expected string handle");
+    };
+
+    // Alice's invocation — permitted.
+    let alice_ctx = InvocationContext {
+        principal: "user:alice".into(),
+        ..ctx()
+    };
+    let out = cm
+        .invoke(
+            "instantiate",
+            &[
+                Value::String(cid.clone()),
+                Value::String(
+                    r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into(),
+                ),
+            ],
+            &alice_ctx,
+        )
+        .expect("alice must be permitted — the grant is hers");
+    let ProcedureResult::Rows(rows) = out else {
+        panic!("expected Rows");
+    };
+    assert!(matches!(&rows[0], Value::String(_)));
+
+    // Default boot-service invocation — denied on the same instantiate.
+    let err = cm
+        .invoke(
+            "instantiate",
+            &[
+                Value::String(cid.clone()),
+                Value::String(
+                    r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into(),
+                ),
+            ],
+            &ctx(),
+        )
+        .expect_err("service:wasmos-runtime must be denied — no grant for that principal");
+    let msg = format!("{err:?}");
+    assert!(
+        msg.contains("capability translation"),
+        "error must be tagged as translation failure; got: {msg}"
+    );
 }
 
 // -----------------------------------------------------------------

@@ -98,6 +98,17 @@ impl WasmosCapabilityRouter {
         Arc::new(Self::new(authority))
     }
 
+    /// ADR-0026 §Rollout F.7 — construct the concrete `Arc<Self>`
+    /// shape [`crate::component_manager_boot::RuntimeLaneDispatcher::
+    /// with_capability_router`] expects. Kept separate from
+    /// [`Self::shared`] because F.7 needs to call [`Self::set_principal`]
+    /// before per-cap check, which is not on the
+    /// [`SharedCapabilityRouter`] trait-object surface.
+    #[must_use]
+    pub fn arc(authority: Arc<CapabilityAuthority>) -> Arc<Self> {
+        Arc::new(Self::new(authority))
+    }
+
     /// Update the ambient principal the next [`Self::translate`]
     /// call will use. Bootstrap-side callers wire this at the start
     /// of each invocation that flows through the router.
@@ -229,6 +240,32 @@ fn format_principal(p: &Principal) -> String {
         PrincipalKind::User => "user",
     };
     format!("{kind}:{id}", id = p.id)
+}
+
+/// ADR-0026 §Rollout F.7 — parse a `kind:id` wire-form string into
+/// a [`Principal`]. Reverse of [`format_principal`]; matches the
+/// shape [`wasmos_sql_types::procedures::InvocationContext::
+/// principal`] carries.
+///
+/// Returns `None` when the input lacks the `:` separator or the
+/// `kind` prefix is not one of the known
+/// [`wasmos_capability_authority::PrincipalKind`] labels — callers
+/// should fall back to the default boot-service principal in that
+/// case, matching the fail-open shape ADR-0018 §Fallback picks for
+/// unknown scope values.
+#[must_use]
+pub fn parse_principal_str(s: &str) -> Option<Principal> {
+    use wasmos_capability_authority::PrincipalKind;
+    let (kind, id) = s.split_once(':')?;
+    let kind = match kind {
+        "boot" => PrincipalKind::Boot,
+        "component" => PrincipalKind::Component,
+        "session" => PrincipalKind::Session,
+        "service" => PrincipalKind::Service,
+        "user" => PrincipalKind::User,
+        _ => return None,
+    };
+    Some(Principal::new(kind, id))
 }
 
 #[cfg(test)]
@@ -386,5 +423,90 @@ mod tests {
             format_principal(&Principal::user("alice")),
             "user:alice"
         );
+    }
+
+    // ---- ADR-0026 §Rollout F.7 — parse_principal_str + set_principal ----
+
+    #[test]
+    fn parse_principal_str_round_trips_all_kinds() {
+        for kind in [
+            Principal::boot("configuration://x"),
+            Principal::service("wasmos-runtime"),
+            Principal::component("cid-abc"),
+            Principal::session("sess-1"),
+            Principal::user("alice"),
+        ] {
+            let wire = format_principal(&kind);
+            let parsed = parse_principal_str(&wire).expect("round-trip");
+            assert_eq!(parsed, kind, "round-trip failed for {kind:?}");
+        }
+    }
+
+    #[test]
+    fn parse_principal_str_rejects_missing_separator() {
+        assert!(parse_principal_str("no-colon-here").is_none());
+    }
+
+    #[test]
+    fn parse_principal_str_rejects_unknown_kind() {
+        assert!(parse_principal_str("robot:r2d2").is_none());
+    }
+
+    #[test]
+    fn parse_principal_str_ids_with_further_colons_survive() {
+        // Some ID shapes carry `:` themselves (e.g. component IDs
+        // like `tenant:app`). split_once('|') on the FIRST colon
+        // means the parser preserves the rest of the id verbatim.
+        let p = parse_principal_str("component:tenant:app").expect("parse");
+        assert_eq!(p.id, "tenant:app");
+    }
+
+    #[test]
+    fn set_principal_flips_who_is_checked() {
+        // F.7 core semantic: switching the principal changes which
+        // grant matches. Seed a grant for principal A; router with
+        // principal A permits; router with principal B denies.
+        let a = Principal::service("alice-svc");
+        let b = Principal::service("bob-svc");
+        let cap_id = CapabilityId::new("wasmos:host/timers/now").expect("valid");
+        let seed = wasmos_capability_authority::Grant {
+            grant_id: uuid::Uuid::now_v7(),
+            principal: a.clone(),
+            capability: cap_id.clone(),
+            constraints: Vec::new(),
+            expires_at: None,
+            granted_by: Principal::boot("configuration://test"),
+            granted_at: 1,
+            revoked_at: None,
+            provenance: None,
+        };
+        let store: Arc<dyn wasmos_capability_authority::GrantStore> =
+            Arc::new(
+                wasmos_capability_authority::SqliteGrantStore::open_in_memory()
+                    .expect("store"),
+            );
+        let authority = Arc::new(
+            CapabilityAuthority::open(
+                store,
+                wasmos_capability_authority::GenesisPolicy::Config(vec![seed]),
+            )
+            .expect("authority"),
+        );
+        let router = WasmosCapabilityRouter::new(authority);
+
+        // Router as principal A — Permit.
+        router.set_principal(a.clone());
+        let cap = crt::Capability {
+            name: "wasmos:host/timers/now".to_string(),
+            scope: None,
+        };
+        router.translate(&cap).expect("A must be permitted");
+
+        // Switch to principal B — Deny.
+        router.set_principal(b.clone());
+        let err = router
+            .translate(&cap)
+            .expect_err("B must be denied — different principal");
+        assert!(matches!(err, RouterError::Denied(_)));
     }
 }

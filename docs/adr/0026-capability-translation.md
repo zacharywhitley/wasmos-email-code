@@ -362,6 +362,21 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   filter already covers every host-attested surface an embedder
   would want to gate; the bundled surfaces are guest-facing wasi-
   shape imports that are already conservative.
+- **F.7 (landed)** — per-invocation principal on the router.
+  `LaneDispatcher::instantiate` grows a `principal: &str` param
+  (wire form `kind:id` matching
+  `InvocationContext::principal`); `handle_instantiate` +
+  `handle_start` thread `ctx.principal` through; the runtime-side
+  dispatcher calls `WasmosCapabilityRouter::set_principal` before
+  every `translate_caps` so `CapabilityAuthority::check` runs
+  against the actual caller instead of the router's default
+  boot-service principal. Empty / unparseable principal falls
+  back to the router's ambient identity, matching ADR-0018
+  §Fallback shape. Router storage on the dispatcher changed from
+  the trait-object `SharedCapabilityRouter` to the concrete
+  `Arc<WasmosCapabilityRouter>` so `set_principal` is callable
+  without a downcast; a new `WasmosCapabilityRouter::arc(...)`
+  constructor exposes the concrete shape.
 - **F.6 (deferred, cross-repo)** — new runtime-guest export
   (`wasmcm_instantiate_with_grants_v1` or similar) that consumes
   the `(resolved_name, frame_bytes)` grant frame the router

@@ -234,6 +234,14 @@ pub trait LaneDispatcher<S: Send + 'static>: Send + Sync + 'static {
     /// import LinkerBuilder gating is deferred per the ADR-0026
     /// §Consequences).
     ///
+    /// `principal` is the invoking principal in the wire form
+    /// `kind:id` — the same shape [`crate::procedures::InvocationContext::
+    /// principal`] carries. Dispatchers that consult an authority
+    /// (F.7: `WasmosCapabilityRouter::set_principal` sets it before
+    /// per-cap check) use this to route `check` against the actual
+    /// caller instead of the router's default principal. Pass empty
+    /// (`""`) to let the router fall back to its default.
+    ///
     /// # Errors
     ///
     /// - [`LoaderError::Instantiate`] wrapping the underlying
@@ -246,6 +254,7 @@ pub trait LaneDispatcher<S: Send + 'static>: Send + Sync + 'static {
         source_envelope: &str,
         builder: &dyn LinkerBuilder<S>,
         caps: &[RequestedCap],
+        principal: &str,
     ) -> Result<InstantiateResult<S>, LoaderError>;
 }
 
@@ -333,6 +342,7 @@ impl<S: Send + 'static> LaneDispatcher<S> for NullLaneDispatcher<S> {
         _source_envelope: &str,
         builder: &dyn LinkerBuilder<S>,
         _caps: &[RequestedCap],
+        _principal: &str,
     ) -> Result<InstantiateResult<S>, LoaderError> {
         match lane {
             crate::registry::LaneHint::Native | crate::registry::LaneHint::Unresolved => {
