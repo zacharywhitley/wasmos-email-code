@@ -364,12 +364,25 @@ is testable against the existing infrastructure.
    (wasm-cm `hosts/rust-cm/src/lib.rs:1331,1362`) when the
    selector or override picks that lane. Lane selection is
    deterministic per component after `load`.
-6. **Slice E — real `start` on the workflow substrate.** Wire
-   `start` to whichever ADR introduces the workflow service so
-   `ProcedureResult::WorkflowId` returns a real id and the
-   intermediate `load` / `instantiate` steps report progress.
-   Also lands a `wasmos.components` projection so `SELECT *` on
-   the same state does not require a CALL round-trip.
+6. **Slice E — real `start` on the workflow substrate.** **Landed.**
+   `start` returns `cm:<uuidv7>` per ADR-0014 §S3
+   (workflow-substrate consumer). Underlying pipeline routes
+   through the real `loader::load` (compile via
+   `wasmtime::component::Component::from_binary` + sha256/size +
+   `LaneHint` from provenance) and `cm.lane_dispatcher.instantiate`
+   (native lane produces a live sub-store; WasmCm lane produces a
+   `WasmCmInstance`). Substrate's step history walks the five
+   transitions `pending → running → loaded → instantiated →
+   completed` with per-step payloads carrying the component_id,
+   sha256, size, lane, and instance_id. On any failure, the
+   workflow transitions to Failed with an error payload but the
+   CALL still returns the workflow-id — workflow-class contract:
+   SQL returns the id immediately; caller polls for outcome.
+   Sync execution today (matches ADR-0014 §S3 sync-invoke shape);
+   a future slice that lifts a tokio worker (returning immediately
+   with Running while the work continues off-thread) can plug in
+   without changing the substrate-visible surface. The
+   `wasmos.components` projection ships alongside Slice C.
 7. **Slice F — capability wiring on `instantiate`.** Once the
    wasm-cm upstream lifts the non-empty-`caps` rejection, honour
    `instantiate`'s `policy-json` capability list on the WasmCM

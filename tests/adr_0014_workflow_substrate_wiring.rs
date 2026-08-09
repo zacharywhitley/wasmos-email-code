@@ -11,8 +11,18 @@
 //!   `SELECT * FROM "wasmos.workflows.workflows"` also returns zero
 //!   rows, because the projection provider walks the same substrate.
 
+use base64::Engine as _;
 use wasmos_runtime::bootstrap::init;
 use wasmos_runtime::projections::Value;
+
+/// Base64-encoded minimum-viable component fixture — the same
+/// `wat::parse_str("(component)")` bytes the CM's own tests use.
+/// Encoded fresh per call so the byte-shape stays visible at the
+/// call site rather than baked into a static string constant.
+fn tiny_component_b64() -> String {
+    let bytes = wat::parse_str("(component)").expect("wat parses");
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn bare_bootstrap_call_wasmos_workflow_list_returns_zero_rows() {
@@ -318,11 +328,13 @@ async fn cm_start_returns_cm_prefixed_workflow_id_and_records_completed() {
     //      `SELECT * FROM "wasmos.workflows.workflows"` surfaces the
     //      workflow row.
     let system = init().await.expect("init");
+    let start_call = format!(
+        "CALL wasmos.components.start('demo-workflow', '{}', '{{}}')",
+        tiny_component_b64()
+    );
     let start_out = system
         .sql()
-        .execute(
-            "CALL wasmos.components.start('demo-workflow', 'placeholder-source', '{}')",
-        )
+        .execute(&start_call)
         .expect("wasmos.components.start must dispatch");
     // start returns a workflow-id row.
     let Value::String(workflow_id) = &start_out.rows[0][0] else {
@@ -370,10 +382,14 @@ async fn cm_start_returns_cm_prefixed_workflow_id_and_records_completed() {
         .sql()
         .execute(&call)
         .expect("CALL wasmos.workflow.describe");
+    // ADR-0010 §Slice E — real load + instantiate produces five
+    // step rows: pending, running, loaded, instantiated, completed.
+    // The earlier §S3 scaffold produced three (pending, running,
+    // completed) because load_into_registry was a single stub call.
     assert_eq!(
         describe_out.rows.len(),
-        3,
-        "describe must return three step rows (pending, running, completed)"
+        5,
+        "describe must return five step rows (pending, running, loaded, instantiated, completed)"
     );
 
     // Projection surfaces the workflow after a refresh.
@@ -396,6 +412,117 @@ async fn cm_start_returns_cm_prefixed_workflow_id_and_records_completed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn cm_start_records_load_and_instantiate_steps() {
+    // ADR-0010 §Slice E — real start pipeline. The step history
+    // MUST include the loaded + instantiated intermediate steps
+    // that Slice E introduced (S3 shipped pending+running+completed
+    // only). The step payload carries the component_id + instance_id
+    // so operators can trace back from a workflow to the row it
+    // created in wasmos.components.components / instances.
+    let system = init().await.expect("init");
+    let start_call = format!(
+        "CALL wasmos.components.start('slice-e-steps', '{}', '{{}}')",
+        tiny_component_b64()
+    );
+    let start_out = system.sql().execute(&start_call).expect("start");
+    let Value::String(workflow_id) = &start_out.rows[0][0] else {
+        panic!("workflow-id");
+    };
+    let workflow_id = workflow_id.clone();
+
+    // Describe should return the five-step history.
+    let describe_call = format!("CALL wasmos.workflow.describe('{workflow_id}')");
+    let describe_out = system
+        .sql()
+        .execute(&describe_call)
+        .expect("describe");
+    assert_eq!(describe_out.rows.len(), 5);
+
+    // Walk the step kinds — must be exactly the Slice-E sequence.
+    let kinds: Vec<String> = describe_out
+        .rows
+        .iter()
+        .filter_map(|r| match &r[0] {
+            Value::Json(j) => {
+                // Extract "kind":"...". A brittle string parse is
+                // fine for a test — the row is emitted by our own
+                // step_row helper, so the shape is stable.
+                j.split("\"kind\":\"")
+                    .nth(1)
+                    .and_then(|s| s.split('"').next())
+                    .map(String::from)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec!["pending", "running", "loaded", "instantiated", "completed"],
+        "Slice E step sequence"
+    );
+
+    // Instance shows up in the CM's instances CALL — proves the
+    // instantiate step actually landed a row in the registry.
+    let instances_out = system
+        .sql()
+        .execute("CALL wasmos.components.instances()")
+        .expect("instances CALL");
+    assert!(
+        !instances_out.rows.is_empty(),
+        "start must register a live instance; instances=[]"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cm_start_with_invalid_source_transitions_to_failed_but_returns_workflow_id() {
+    // Workflow-class contract: SQL returns the workflow-id
+    // immediately even when the underlying work fails. Caller
+    // polls status to observe the Failed outcome.
+    let system = init().await.expect("init");
+    let start_out = system
+        .sql()
+        .execute(
+            "CALL wasmos.components.start('bad-source', 'not-valid-base64!', '{}')",
+        )
+        .expect("CALL must succeed — workflow-class returns id even on failed load");
+    let Value::String(workflow_id) = &start_out.rows[0][0] else {
+        panic!("workflow-id");
+    };
+    let workflow_id = workflow_id.clone();
+
+    let status_call = format!("CALL wasmos.workflow.status('{workflow_id}')");
+    let status_out = system
+        .sql()
+        .execute(&status_call)
+        .expect("status must dispatch");
+    let Value::Json(row_json) = &status_out.rows[0][0] else {
+        panic!("json row");
+    };
+    assert!(
+        row_json.contains("\"status\":\"failed\""),
+        "invalid source → workflow Failed; got: {row_json}"
+    );
+
+    // Describe must include the load-failed step recording the
+    // error so operators can see WHY it failed without a second
+    // CALL.
+    let describe_call = format!("CALL wasmos.workflow.describe('{workflow_id}')");
+    let describe_out = system
+        .sql()
+        .execute(&describe_call)
+        .expect("describe");
+    let has_load_failed = describe_out.rows.iter().any(|r| match &r[0] {
+        Value::Json(j) => j.contains("\"kind\":\"load-failed\""),
+        _ => false,
+    });
+    assert!(
+        has_load_failed,
+        "describe must include a load-failed step with the error payload; got rows={:?}",
+        describe_out.rows
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn cm_workflow_cancel_on_terminal_returns_already_terminal() {
     // Every S3 workflow completes synchronously inside handle_start
     // — cancel MUST report AlreadyTerminal, matching the honest
@@ -403,10 +530,11 @@ async fn cm_workflow_cancel_on_terminal_returns_already_terminal() {
     // this test surface flips: non-terminal cancels succeed and
     // transition the workflow to Cancelling.
     let system = init().await.expect("init");
-    let start_out = system
-        .sql()
-        .execute("CALL wasmos.components.start('cancel-terminal', 'placeholder', '{}')")
-        .expect("start");
+    let start_call = format!(
+        "CALL wasmos.components.start('cancel-terminal', '{}', '{{}}')",
+        tiny_component_b64()
+    );
+    let start_out = system.sql().execute(&start_call).expect("start");
     let Value::String(workflow_id) = &start_out.rows[0][0] else {
         panic!("start row 0 must be workflow-id string");
     };
@@ -595,10 +723,11 @@ async fn wasmos_workflow_wait_returns_immediately_on_terminal_workflow() {
     // S3 scaffold), then wait() must return the terminal descriptor
     // in less than one poll interval.
     let system = init().await.expect("init");
-    let start_out = system
-        .sql()
-        .execute("CALL wasmos.components.start('wait-terminal', 'src', '{}')")
-        .expect("start");
+    let start_call = format!(
+        "CALL wasmos.components.start('wait-terminal', '{}', '{{}}')",
+        tiny_component_b64()
+    );
+    let start_out = system.sql().execute(&start_call).expect("start");
     let Value::String(workflow_id) = &start_out.rows[0][0] else {
         panic!("workflow-id expected");
     };
@@ -630,10 +759,11 @@ async fn wasmos_workflow_wait_respects_default_timeout() {
     // synchronously, wait() returns immediately with the terminal
     // descriptor — same as the explicit-timeout case above.
     let system = init().await.expect("init");
-    let start_out = system
-        .sql()
-        .execute("CALL wasmos.components.start('wait-default', 'src', '{}')")
-        .expect("start");
+    let start_call = format!(
+        "CALL wasmos.components.start('wait-default', '{}', '{{}}')",
+        tiny_component_b64()
+    );
+    let start_out = system.sql().execute(&start_call).expect("start");
     let Value::String(workflow_id) = &start_out.rows[0][0] else {
         panic!("workflow-id expected");
     };

@@ -155,6 +155,38 @@ impl WorkflowState {
         true
     }
 
+    /// Append a step record to an existing workflow WITHOUT
+    /// transitioning its status. Bumps `updated_at_ns` to `now_ns`
+    /// so the substrate's status view reflects "something happened
+    /// recently" without prematurely claiming completion.
+    ///
+    /// Named `_at_running` for symmetry with future variants
+    /// (`_at_pending`, `_at_cancelling`) that might carry status
+    /// preconditions. Today the method is status-agnostic —
+    /// [`handle_start`]'s intermediate `loaded` / `instantiated`
+    /// steps use it while the workflow is Running.
+    ///
+    /// Returns `true` on success, `false` if the workflow-id is not
+    /// registered.
+    ///
+    /// [`handle_start`]: crate::procedures::handle_start
+    pub fn append_step_at_running(
+        &self,
+        id: Uuid,
+        now_ns: u64,
+        step: StepRecord,
+    ) -> bool {
+        let Ok(mut lock) = self.workflows.lock() else {
+            return false;
+        };
+        let Some(record) = lock.get_mut(&id) else {
+            return false;
+        };
+        record.updated_at_ns = now_ns;
+        record.steps.push(step);
+        true
+    }
+
     /// Snapshot every registered workflow-id — the substrate's
     /// `list_ids` fan-out consumes this.
     #[must_use]
