@@ -53,6 +53,13 @@ class GpuAdapter {
         jsDesc.requiredLimits = witLimitsToJs(desc.requiredLimits, { dropZero: true })
       }
       const device = await this._adapter.requestDevice(jsDesc)
+      // Task #48 diagnostic: surface any WebGPU validation error the
+      // guest triggers. Without this, invalid create-* / render pass
+      // configs silently produce zero output and the canvas stays
+      // black.
+      device.addEventListener("uncapturederror", (ev) => {
+        console.error("[WebGPU uncaptured]", ev.error?.message ?? ev.error ?? ev);
+      });
       return { tag: 'ok', val: new GpuDevice(device) }
     } catch (e) {
       return { tag: 'err', val: gpuErrorFromException(e) }
@@ -274,13 +281,26 @@ class GpuDevice {
   createTexture(desc) {
     if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
     try {
+      const format = textureFormatToJs(desc.format)
+      let usage = textureUsageFlagsToBits(desc.usage)
+      // WebGPU spec: STORAGE_BINDING requires the format's guaranteed
+      // capabilities to include "storage-binding". Common color formats
+      // like bgra8unorm / bgra8unorm-srgb / any non-STORAGE-tagged
+      // format WILL trap validation when created with STORAGE_BINDING.
+      // Dawn/emscripten workflows sometimes request all-usage-flags
+      // defensively; the browser is stricter. Drop STORAGE_BINDING
+      // silently for formats that don't allow it — that matches the
+      // Dawn behavior VTK's code expects.
+      if ((usage & 0x08) && !FORMATS_ALLOWING_STORAGE_BINDING.has(format)) {
+        usage &= ~0x08
+      }
       const t = this._device.createTexture({
         size: { width: desc.size.width, height: desc.size.height, depthOrArrayLayers: desc.size.depthOrArrayLayers },
         mipLevelCount: desc.mipLevelCount,
         sampleCount: desc.sampleCount,
         dimension: viewDimensionToJs(desc.dimension),
-        format: textureFormatToJs(desc.format),
-        usage: textureUsageFlagsToBits(desc.usage),
+        format,
+        usage,
         viewFormats: desc.viewFormats.map(textureFormatToJs),
       })
       return { tag: 'ok', val: new GpuTexture(t) }
@@ -1055,6 +1075,18 @@ const TEXTURE_USAGE_BITS = {
   storageBinding: 0x08,
   renderAttachment: 0x10,
 }
+
+// Formats whose baseline capability includes storage-binding. Dawn/
+// emscripten workflows often request usage=STORAGE_BINDING defensively
+// on the color attachment; the WebGPU spec is stricter than Dawn and
+// rejects the combination unless the format supports it. See createTexture.
+const FORMATS_ALLOWING_STORAGE_BINDING = new Set([
+  "r32uint","r32sint","r32float",
+  "rgba8unorm","rgba8snorm","rgba8uint","rgba8sint",
+  "rgba16uint","rgba16sint","rgba16float",
+  "rg32uint","rg32sint","rg32float",
+  "rgba32uint","rgba32sint","rgba32float",
+])
 function textureUsageFlagsToBits(flags) {
   let bits = 0
   for (const [name, bit] of Object.entries(TEXTURE_USAGE_BITS)) {
