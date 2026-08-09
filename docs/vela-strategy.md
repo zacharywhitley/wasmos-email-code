@@ -347,13 +347,13 @@ directly composes repository metadata, file tree, issues, commits, permissions �
 
 ### Example 5: CMS — later Phase-3
 
-Blocked by:
+**Shipped 2026-08-09** — see [`docs/vela-phase-3-cms.md`](./vela-phase-3-cms.md). The fifth Phase-3 rewrite; row A3 of [`docs/vela-rich-text-editor.md`](./vela-rich-text-editor.md). First Vela demo whose surface is content authoring rather than content viewing. Article list + block-based editor (`@vela/rich-text`) over an in-memory `wasmos:rich-text-doc` store + drag-drop image upload through `@wasmos/blob-store` + publish workflow gated by the D-017 policy DSL rule. First landing that composes ALL FOUR of the recent authoring-infrastructure landings in one shell (rich-text editor, rich-text-doc, blob-store, write-side dataset). See `examples/vela-cms/` on `:5319`.
 
-- Rich-text editor (shared with Notion).
+Blocked by (all resolved):
+
+- ~~Rich-text editor (shared with Notion).~~ **`@vela/rich-text` shipped 2026-08-09** (A2) — see [`docs/vela-rich-text-editor.md`](./vela-rich-text-editor.md).
 - ~~Blob / file upload interface.~~ **Blob-store WIT + in-memory reference shipped 2026-08-08** — see [`wit/deps/wasmos-blob-store/blob-store.wit`](../wit/deps/wasmos-blob-store/blob-store.wit). Media + file uploads for a CMS would consume the six-verb interface (put / put-strict / get / head / delete / list) behind a filesystem or S3-shaped provider; a preview-mode workflow layers a `preview/` key-prefix convention on top.
-- Preview / publish workflow modeling.
-
-Naturally the last Phase-3 landing, since it needs everything Notion needs plus a publishing state machine.
+- ~~Preview / publish workflow modeling.~~ **Publish workflow shipped 2026-08-09** — a `dataset.apply` update on `articles.status`; the JS mirror of `cms.policy`'s `article.publish` rule gates the button; the router navigates to the article's slug URL after the write commits. Preview mode is a documented non-goal for the initial landing (see the plan-doc §Non-goals) — no infrastructure gap prevents a follow-up.
 
 ---
 
@@ -532,7 +532,7 @@ Ordered by infrastructure readiness — the first two rewrites use only what's s
 * **chat / channel** — third rewrite; highest per-second write density of the three (message send + presence heartbeat + typing indicator + unread bookkeeping), same shipped infrastructure. **Shipped 2026-08-08** — see [`docs/vela-phase-3-chat.md`](./vela-phase-3-chat.md).
 * Notion clone — later; needs rich-text editor + blob-store WIT.
 * **GitHub viewer** — read-only scope; ~~needs diff-render + syntax-highlight components~~ **shared code-render components shipped 2026-08-08** as `@vela/code-render` (see [`packages/code-render/`](../packages/code-render/)); ~~still needs GitHub-shape data modelling~~ **shipped 2026-08-09** — see [`docs/vela-phase-3-github-viewer.md`](./vela-phase-3-github-viewer.md). Write-side (PR comments, review threads, issue authoring) deferred until the rich-text editor lands with Notion.
-* CMS — later; needs rich-text + blob-store + publish-workflow modeling.
+* **CMS** — fifth rewrite; first landing that composes rich-text + blob-store + write-side dataset + policy DSL in one shell. **Shipped 2026-08-09** — see [`docs/vela-phase-3-cms.md`](./vela-phase-3-cms.md).
 
 Hacker News was previously on this list; removed because its essence doesn't exercise anything Vela was built for. See §3's "Dropped from the roadmap" note.
 

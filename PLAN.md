@@ -4216,3 +4216,115 @@ instead of dataset-backed. Shape (2) — editor binds directly to
 `examples/vela-notion/`) requires A2 + B1 — A2's editor
 package + this landing's B1 provider. Row B2 wires the two
 together for the multi-user collab demo. Ships after A2.
+
+### 14.15 Phase-3 CMS rewrite (A3) — ✅ Shipped 2026-08-09
+
+**Row A3 shipped 2026-08-09.** `examples/vela-cms/` — the fifth
+Phase-3 rewrite per [`docs/vela-phase-3-cms.md`](./docs/vela-phase-3-cms.md).
+First Vela demo whose surface is content authoring rather than
+content viewing, and the first landing that composes ALL FOUR of
+the recent authoring-infrastructure landings in one shell:
+`@vela/rich-text` (A2, §14.13) + `@wasmos/rich-text-doc` (A1,
+§14.12) + `@wasmos/blob-store` (§14.9) + the D-018 write-side
+`@wasmos/dataset` `apply` verb (shipped 2026-08-08).
+
+- **`examples/vela-cms/` on `:5319`.** Vite-only — no backend,
+  no wasm blob. Four routes (`/` article list, `/articles/:slug`
+  read view, `/edit/:articleId` editor view, `/new` new-article
+  page). Article-list view splits into Drafts + Published
+  sections gated by the D-017 policy mirror. Edit view mounts
+  `@vela/rich-text` via `bindToDocument(editor, doc, { debounceMs:
+  500 })` with a save-indicator ticking past `v0` after each
+  accepted write. Drag-drop image uploads through `@wasmos/blob-store`
+  under `articles/<id>/<uuid>.<ext>` keys, inserting an `ImageNode`
+  referencing the returned key. Publish flushes pending edits
+  then `apply()`s an `update` on `articles.status`; the router
+  navigates to `/articles/:slug` immediately after the write
+  commits. Read view mounts the same editor with `editable: false`,
+  no `bindToDocument`, just `deserialize(state)` after
+  `document.load()`.
+- **Seed fixture.** 3 users (alice + bob authors, carol reader),
+  5 articles (2 published + 3 drafts spread across both authors),
+  3 categories, 5 canonical `SerializedEditorState` documents
+  (one per article; `doc-002` demonstrates every block type in
+  the registry — heading, paragraph, list, quote, code with
+  syntax highlighting, callout, image, horizontal-rule), 2 hero
+  PNG blobs referenced by the demonstration article.
+- **Policy.** `examples/vela-cms/policy/cms.policy` authors four
+  rules — `article.read` / `article.edit` / `article.create` /
+  `article.publish`. Same JS-mirror sanction the sibling
+  Phase-3 landings used; the file is the source of truth, the
+  JS check in `src/main.mjs` is diff-reviewable against it, and
+  the swap to a `@vela/policy` compiled-record consumer is
+  mechanical.
+- **Bundle: 130 KB gzipped** for the main index chunk. Under the
+  plan's ≤180 KB budget by ~50 KB. Composition: Lexical core +
+  every Lexical plugin (`@lexical/rich-text` / `@lexical/list`
+  / `@lexical/code` / `@lexical/markdown` / `@lexical/utils`) +
+  Vela block registry + Shiki base + CMS shell + three-table
+  dataset provider + policy mirror + drag-drop handler. Ratio
+  matches what A2's rich-text-demo measured (122 KB gzipped for
+  a bare editor + Shiki base + one document); the +8 KB delta
+  covers the CMS-specific scaffolding.
+- **Playwright.** `tests/browser/vela-cms.spec.ts` walks the
+  golden path per the plan-doc's four success criteria — mount
+  as alice → new-article → editor mount → insert heading +
+  paragraph → auto-save fires past `v1` → seed image via the
+  `__velaCms.putSeedImage` hook → publish → article visible at
+  `/articles/:slug` → sign in as carol → drafts section hidden
+  → click-through renders read-only content
+  (`editor.isEditable() === false`). Direct-drag-drop synthetic-
+  DataTransfer path is exercised by hand at `localhost:5319`;
+  the spec drives the same underlying `blobStore.put` +
+  `$createImageNode` insertion via the test hook per the
+  cross-engine standard caveat. Registered in
+  `playwright.config.ts` SPECS + `global-setup.ts`
+  NON_STANDARD_PORTS.
+
+**Design constraints held.**
+
+- **No new WIT interfaces.** Every dependency composes on
+  shipped interfaces — `wasmos:dataset` (read + write),
+  `wasmos:blob-store`, `wasmos:rich-text-doc`,
+  `wasmos:auth/identity`, `wasmos:auth/authorization-provider`.
+  Same discipline the prior Phase-3 landings committed to.
+- **No new packages.** All under `examples/vela-cms/` plus this
+  section + a docs sweep. The strategy commits to demonstrating
+  what the shipped surface can already do.
+- **Mock provider default.** Three `createMockDataset` handles
+  behind a `resolve(table)` seam; the swap to a real provider is
+  a caller-side change with no touch to render logic. Same
+  pattern the sibling demos committed to.
+- **Real image upload via `wasmos:blob-store`.** The whole point
+  of this demo — first landing that composes rich-text +
+  blob-store in one editing surface.
+- **JS-side policy mirror.** No JS-side `wasmos-policy` runtime
+  shipped yet; the JS check hard-codes the `.policy` file's
+  predicates with a `TODO` marker pointing at the file. Same
+  rationale kanban + chat + github-viewer + the sibling Phase-3
+  demos gave.
+- **Top-level `Cargo.toml` `exclude = []` untouched.** This is
+  a pure JS / examples-only landing; no Rust crate changes.
+
+**Success criteria met.** All four plan-doc §Success-criteria
+assertions verified end-to-end at `localhost:5319`: (1) create +
+edit + save + publish round-trip persists (the save-indicator
+ticks past `v0`; the publish button flips status; the router
+navigates to `/articles/:slug`; a reload lands on the same URL
+with the same content); (2) image drag-drop round-trip
+(`installImageDropHandler` in `src/main.mjs` reads file bytes,
+calls `blobStore.put(...)`, inserts an `ImageNode` referencing
+the returned key; the `SerializedEditorState` carries only the
+key, not the bytes; the ambient `imageLoader` re-hydrates on
+mount); (3) draft is invisible to non-authors (alice sees her
+own two drafts; bob sees his one draft; carol sees no Drafts
+section at all — the `evaluateArticleRead` mirror matches
+`cms.policy`'s `article.read` predicate exactly); (4) published
+article renders read-only for viewers (the read-view mount
+constructs the editor with `editable: false`, no
+`bindToDocument`, no writes possible).
+
+**Next.** Row B2 (Notion-shaped Phase-3 rewrite in
+`examples/vela-notion/`) requires A2 + B1 for the multi-user
+collab demo. This landing (A3) closes out the CMS gate; Phase
+A of the rich-text-editor plan is now shipped end-to-end.
