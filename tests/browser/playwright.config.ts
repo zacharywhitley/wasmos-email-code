@@ -270,6 +270,19 @@ const SPECS: Record<string, WebServerEntry[]> = {
     // packages/{dataset,blob-store,code-render,router,reactive,
     // auth-reactive,auth,identity-local} being built.
     "vela-github-viewer": [server("vela-github-viewer", 5317)],
+    // Phase-3 CMS end-to-end demo (fifth Phase-3 rewrite per
+    // docs/vela-phase-3-cms.md, row A3 of docs/vela-rich-text-editor.md).
+    // Vite-only — no backend, no wasm blob. The frontend on 5319
+    // mounts a CMS shell: article list (Drafts + Published sections
+    // gated by the D-017 policy mirror), a block-based editor
+    // (@vela/rich-text) mounted against an in-memory
+    // @wasmos/rich-text-doc store via bindToDocument(debounceMs:500),
+    // drag-drop image uploads through @wasmos/blob-store, and a
+    // publish workflow that fires @wasmos/dataset.apply against the
+    // articles table. Depends on
+    // packages/{rich-text,rich-text-doc,blob-store,code-render,dataset,
+    // router,reactive,auth-reactive,auth,identity-local} being built.
+    "vela-cms": [server("vela-cms", 5319)],
     // NB. Port 5200 (host-component-jspi-probe) sits above the
     // 5178–5199 contiguous block above; `global-setup.ts` extends
     // its port-sweep range to include 5200.

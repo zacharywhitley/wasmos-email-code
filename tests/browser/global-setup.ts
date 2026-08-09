@@ -65,7 +65,11 @@ const PORT_RANGE_END = 5200;
 //   • 5317       — vela-github-viewer (Phase-3 read-only GitHub-
 //                  viewer demo). Pure static Vite, no backend.
 //                  Port 5316 is reserved for a follow-up demo.
-const NON_STANDARD_PORTS = [5301, 5302, 5303, 5304, 5310, 5312, 5314, 5315, 5317];
+//   • 5318       — vela-rich-text-demo (@vela/rich-text A2 worked
+//                  example). Pure static Vite, no backend.
+//   • 5319       — vela-cms (Phase-3 CMS end-to-end demo, row A3).
+//                  Pure static Vite, no backend.
+const NON_STANDARD_PORTS = [5301, 5302, 5303, 5304, 5310, 5312, 5314, 5315, 5317, 5318, 5319];
 
 function pidsOnPort(port: number): number[] {
     try {
