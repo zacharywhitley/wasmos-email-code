@@ -31,3 +31,22 @@ export {
   runVersion,
   readCliVersion,
 } from "./commands/version.js";
+
+export {
+  runCreate,
+  create,
+  findPnpmWorkspaceRoot,
+  type CreateOptions,
+  type CreateResult,
+} from "./commands/create.js";
+
+export {
+  renderTemplate,
+  rangeFor,
+  ALL_TEMPLATES,
+  VITE_VERSION,
+  GITIGNORE,
+  type TemplateName,
+  type DepRange,
+  type TemplateRenderOptions,
+} from "./templates/index.js";

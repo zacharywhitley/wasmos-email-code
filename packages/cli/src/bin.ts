@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // `vela` CLI entry — the shape `bin` in package.json points at.
 //
-// Subcommands land incrementally in this landing. This commit sets
-// up the dispatcher scaffolding + version + legacy init; follow-up
-// commits wire `create`, `add`, `dev`, `inspect`.
+// Subcommands wire in as they land in the @vela/cli landing. This
+// commit adds `create`; follow-up commits wire `add`, `dev`,
+// `inspect`.
 //
 // The dispatch is intentionally exhaustive-switched so an unknown
 // subcommand produces a helpful message + non-zero exit rather than
@@ -11,6 +11,7 @@
 
 import { parseArgs, type ParsedArgs } from "./argparse.js";
 import { runInit } from "./init-cmd.js";
+import { runCreate } from "./commands/create.js";
 import { runVersion } from "./commands/version.js";
 
 /**
@@ -32,6 +33,8 @@ export async function dispatch(args: ParsedArgs): Promise<number> {
     return runVersion();
   }
   switch (args.subcommand) {
+    case "create":
+      return runCreate(args.positional, args.flags);
     case "init":
       return runInit(args);
     case "version":
@@ -49,12 +52,20 @@ function printHelp(): void {
   console.log(`vela — Vela project CLI.
 
 Usage:
-  vela init  [projectName] [flags]       Auth-showcase scaffold.
+  vela create <name> [--template <t>]    Scaffold a fresh Vela app.
+  vela init  [projectName] [flags]       Auth-showcase scaffold (legacy).
   vela version                           Print CLI version.
   vela --help                            This help.
 
-More subcommands (create, add, dev, inspect) land in follow-up
-commits of the @vela/cli landing — see PLAN.md §14.17.
+\`vela create\` templates:
+  minimal | kanban | dashboard | chat | github-viewer | cms | notion
+
+Examples:
+  vela create my-app --template kanban
+  vela create my-notes --template notion --dry-run
+
+More subcommands (add, dev, inspect) land in follow-up commits of
+the @vela/cli landing — see PLAN.md §14.17.
 `);
 }
 
