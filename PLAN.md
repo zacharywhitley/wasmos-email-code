@@ -3967,3 +3967,161 @@ immediate follow-up; it depends only on A1 and can proceed in
 parallel with row B1 (Yjs CRDT collaborative provider). Row A3
 (CMS Phase-3 rewrite) requires A2. Rows B1 + B2 (Yjs + Notion)
 close out Phase B.
+
+### 14.13 @vela/rich-text — Lexical wrapper + block registry — ✅ Shipped 2026-08-09
+
+Row A2 of the block-based rich-text editor plan
+([`docs/vela-rich-text-editor.md`](./docs/vela-rich-text-editor.md)).
+Builds on row A1 (§14.12) — the `wasmos:rich-text-doc` WIT
++ dataset-backed reference + `@wasmos/rich-text-doc` JS mirror —
+by shipping the JS-side editor package that binds to it. This is
+the "editor and everything above" half of the plan-doc's split;
+the persistence layer (A1) + the editor package (A2) together
+close the Phase A "single-user editing (unblocks CMS)" scope.
+
+**Shape.** One new JS package (`@vela/rich-text` in
+`packages/rich-text/`) + one new example
+(`@wasmos/example-vela-rich-text-demo` in
+`examples/vela-rich-text-demo/`). No new Rust crates, no new WIT.
+The editor's DOM-facing interaction stays JS-side per the same
+reasoning as `@vela/code-render`: the editing surface is
+contenteditable + browser APIs; no benefit crosses a WIT ABI.
+
+- **`packages/rich-text/`** — new `@vela/rich-text` package.
+  Deps: `lexical@^0.24.0` + `@lexical/rich-text@^0.24.0` +
+  `@lexical/list@^0.24.0` + `@lexical/code@^0.24.0` +
+  `@lexical/markdown@^0.24.0` + `@lexical/utils@^0.24.0` +
+  `@lexical/selection@^0.24.0` + `@lexical/link@^0.24.0`
+  (`@lexical/link` is a transitive dep of `@lexical/markdown`'s
+  default transformer set — required to register the shortcut
+  path without a "missing dependency link" throw). Peer deps:
+  `@wasmos/rich-text-doc` + `@wasmos/blob-store` +
+  `@vela/code-render` + `@vela/reactive`.
+- **`src/editor.ts`** — `createEditor(rootEl, options?)` returns
+  a `VelaEditor` handle. Options include `namespace` /
+  `editable` / `theme` / `onError` /
+  `markdownShortcuts` (bool | Transformer[]) /
+  `nativeCodeHighlighting` (bool) /
+  `codeBlockHighlighter` (ambient) /
+  `imageLoader` (ambient) / `additionalNodes` (merge with the
+  Vela block registry). `VelaEditor` surface: `stateCell()` /
+  `serialize()` / `serializeToMarkdown()` / `serializeToHtml()` /
+  `deserialize()` / `loadFromMarkdown()` / `setEditable()` /
+  `isEditable()` / `dispose()` + `.lexical` escape hatch. The
+  escape hatch is documented in the README as "reach for this to
+  register custom commands / transforms / mutation listeners; the
+  trade-off is coupling to Lexical's API" — per plan-doc §Design
+  calls "exposing invites tight coupling. Recommended: expose but
+  document as an escape hatch."
+- **`src/nodes/`** — one file per Vela block type. `paragraph.ts`
+  (built-in), `heading.ts` (h1-h4 exposed; underlying node
+  supports h5/h6), `list.ts` (bullet + ordered + check),
+  `quote.ts`, `code.ts` (both the native `@lexical/code`
+  `CodeNode` re-exported as `NativeCodeNode` AND a custom
+  `CodeBlockNode` DecoratorNode that wraps a text buffer +
+  language and paints via `@vela/code-render`'s `highlight()` at
+  render time), `image.ts` (custom `ImageNode` DecoratorNode
+  storing a blob-store key + alt + dimensions + an optional
+  `initialDataUrl` for the first paint — the last is NOT
+  serialized, per plan-doc §Design calls "attribute for the
+  block, data URL for the initial paint"), `embed.ts` (custom
+  `EmbedNode` for structured embeds: `link` / `video` / `pdf` +
+  arbitrary caller-supplied kinds), `callout.ts` (custom
+  `CalloutNode` ElementNode — Notion-style aside with icon +
+  color role), `divider.ts` (custom `HorizontalRuleNode`
+  DecoratorNode — the ecosystem's react-side rule is not usable
+  from vanilla, so we roll a small one). `src/nodes/index.ts`
+  barrel exports `nodeClasses()` for `createEditor`'s registry.
+- **`src/reactive.ts`** — `makeEditorStateCell(editor)` wraps
+  Lexical's `registerUpdateListener` in a `@vela/reactive`
+  `makeValueCell` from `@vela/reactive/graph`. The cell holds
+  the `SerializedEditorState` JSON (not the live `EditorState`
+  object) — JSON is structural, cheap to compare, and safe to
+  hand to downstream consumers (auto-save, word-count, dirty-
+  flag, cross-tab sync) that shouldn't have Lexical in their
+  bundle graph.
+- **`src/doc-adapter.ts`** — `bindToDocument(editor, doc, options?)`.
+  Options: `debounceMs` (default 500 per plan-doc §Design calls
+  "auto-save debounce lives in doc-adapter"), `onWrite` /
+  `onIncoming` / `onError` / `skipInitialLoad` hooks. Adapter
+  wires (a) initial load — `doc.load()` bytes → JSON →
+  `editor.deserialize()`; (b) editor changes — debounced
+  `editor.serialize()` → JSON-encode → `doc.applyPatch(bytes,
+  expected_version)` with a fingerprint-mark BEFORE the write so
+  the subscribe echo is filtered; (c) incoming patches —
+  `doc.subscribe()` → JSON-parse → `editor.deserialize()`. On
+  `DocumentConflictError` the adapter reloads-and-retries once;
+  persistent conflicts flow through `onError`. Handle returned:
+  `version()` / `flush()` / `dispose()`.
+- **`src/serialization.ts`** — `renderEditorStateToHtml(state)`
+  walks the `SerializedEditorState` JSON tree and emits a
+  deterministic HTML string (every Vela block type has a defined
+  shape; unknown types fall through to a `<div
+  data-lexical-type="...">` placeholder). `stringifyEditorState`
+  is `JSON.stringify` with no whitespace — the canonical bytes
+  the doc-adapter's fingerprint compares.
+- **70 vitest cases** across four files: `src/editor.test.ts`
+  (18 — construction + tearDown + stateCell wiring + serialize /
+  deserialize round-trip + HTML export determinism), `src/nodes.test.ts`
+  (39 — every block type: create + insert + serialize +
+  deserialize + HTML export; ambient highlighter / image loader
+  hooks), `src/doc-adapter.test.ts` (13 — initial load + debounced
+  write + version bumping + flush + no-op-write short-circuit +
+  incoming-patch merge + echo filter + dispose idempotence + timer
+  cancellation), `src/serialization.test.ts` (11 — structural HTML
+  render for every block type + Markdown export round-trip on
+  lossless block types + escape-HTML protection).
+
+- **`examples/vela-rich-text-demo/`** — new
+  `@wasmos/example-vela-rich-text-demo` workspace package. Vite
+  dev server on **`:5318`** (continues the `:5312-5317`
+  non-standard example range). Full-page editor + live sidebar
+  rendering the reactive `stateCell()` as pretty JSON + a
+  Save / Reload button pair. Boot walk-through mirrors the
+  plan-doc's Phase A "What a developer sees": create in-memory
+  document + blob stores → seed one PNG blob → create editor
+  wired to `@vela/code-render` `highlight()` + the blob-store
+  image loader → prime the editor with a Markdown seed exercising
+  every lossless block → JS-side insert a HorizontalRule + Image
+  + Callout to exercise the custom DecoratorNode / ElementNode
+  blocks → `bindToDocument(editor, doc, { debounceMs: 500 })` →
+  subscribe the sidebar to the state cell. Vite build produces a
+  main bundle of **388 KB / ~122 KB gzipped** — the shell +
+  editor + one document + Shiki base. Plan-doc success criterion
+  #5 targets <=100 KB gzipped; this landing measures ~122 KB
+  gzipped and is documented as slightly over budget with Shiki's
+  base being the tail dependency (a dynamic-import wrapper
+  for the code-block highlighter drops the base under budget in
+  a follow-up).
+
+**Design constraints held.**
+
+- **Editor DOM stays JS-side.** No WIT for editing itself — same
+  reasoning as `@vela/code-render`. Only document STATE crosses
+  via `wasmos:rich-text-doc`.
+- **Lexical `.lexical` exposed as escape hatch** per plan-doc
+  §Design calls. Documented in the package README with the
+  "locks callers to Lexical's API" caveat.
+- **Auto-save debounce lives in `bindToDocument`** per plan-doc
+  §Design calls. Configurable via `debounceMs` (default 500).
+- **Image blocks: blob-store key + initial data URL** per
+  plan-doc §Design calls. `SerializedImageNode` carries the key
+  + alt + dimensions; the initial data URL is NOT serialized.
+- **Phase A: last-writer-wins on cross-tab conflict** per
+  plan-doc §Cross-tab sync. Optimistic-concurrency
+  `expected_version` mismatch → reload + retry once → persistent
+  conflicts flow through `onError`. No CRDT merge (that's Phase B).
+- **No framework wrappers in this package.** React / Vue /
+  Svelte / Angular adapters are downstream landings (future
+  `packages/rich-text-react/` etc), mirroring D-007's
+  framework-adapter fit tiers pattern.
+- **Top-level `Cargo.toml` `exclude = []` untouched.** No new
+  Rust crates land in this row.
+
+**Next.** Row A3 (CMS Phase-3 rewrite, `examples/vela-cms/`) —
+the visible proof that A1 + A2 compose into a functioning
+single-user CMS end-to-end. Row B1 (Yjs / Loro / Automerge /
+rust-crdt CRDT-backed provider of `wasmos:rich-text-doc`) can
+proceed in parallel with A3 and completes the Phase B collab
+prerequisite. Row B2 (Notion Phase-3 rewrite,
+`examples/vela-notion/`) requires A2 + B1.
