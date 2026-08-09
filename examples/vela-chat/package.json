@@ -18,7 +18,8 @@
         "@vela/reactive": "workspace:*",
         "@vela/router": "workspace:*",
         "@wasmos/auth": "workspace:*",
-        "@wasmos/dataset": "workspace:*"
+        "@wasmos/dataset": "workspace:*",
+        "@wasmos/notifications": "workspace:*"
     },
     "devDependencies": {
         "vite": "^6.4.3"

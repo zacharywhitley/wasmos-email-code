@@ -25,6 +25,12 @@
 import { subscribeWithCallbacks } from "@wasmos/dataset";
 import { Router, installBrowserHistory } from "@vela/router";
 import { eventCell } from "@vela/reactive/event-input";
+import { createInMemoryNotifications } from "@wasmos/notifications";
+import {
+    notificationCell,
+    resetUnreadCount,
+    unreadCountCell,
+} from "@wasmos/notifications/reactive-adapter";
 import {
     buildMessageInsertSpec,
     buildPresenceUpsertSpec,
@@ -50,6 +56,10 @@ const typingEl = document.getElementById("typing");
 const toastEl = document.getElementById("toast");
 const badgePrincipal = document.getElementById("badge-principal");
 const badgeRole = document.getElementById("badge-role");
+const notifBellEl = document.getElementById("notif-bell");
+const notifBadgeEl = document.getElementById("notif-badge");
+const notifPanelEl = document.getElementById("notif-panel");
+const notifListEl = document.getElementById("notif-list");
 
 function setStatus(msg) {
     if (statusEl) statusEl.textContent = msg;
@@ -108,6 +118,9 @@ function renderAuthBadge() {
     // visible), unread badges (per-channel last-seen). Trigger a
     // full render on principal change.
     scheduleRender();
+    // Re-target the notifications badge at the new principal.
+    attachNotifCells(p?.id);
+    closeNotifPanel();
 }
 authRuntime.subscribe(renderAuthBadge);
 
@@ -175,6 +188,179 @@ if (typeof location !== "undefined" && !location.pathname.startsWith("/channels/
 
 const seed = await loadChatSeed();
 const provider = createChatProvider(seed);
+
+// ---------------------------------------------------------------------------
+// Notifications — @wasmos/notifications wired for @-mentions. On send,
+// message.body is scanned for `@username` tokens; each match resolves to
+// a user id and receives a directed notification. Cross-tab BroadcastChannel
+// so a mention posted in tab A appears in tab B (a different signed-in
+// principal viewing the same origin) without a page refresh. The header
+// bell + dropdown are powered by the reactive-adapter cells.
+// ---------------------------------------------------------------------------
+const notifications = createInMemoryNotifications({
+    enableCrossTab: true,
+    channelName: "wasmos-vela-chat-notifications",
+});
+
+var notifCells = null;
+function attachNotifCells(principalId) {
+    if (notifCells) {
+        try { notifCells.unsubUnread(); } catch {}
+        try { notifCells.unsubLatest(); } catch {}
+        try { notifCells.unreadHandle.dispose(); } catch {}
+        try { notifCells.latestHandle.dispose(); } catch {}
+        notifCells = null;
+    }
+    if (!principalId) {
+        renderNotifBadge(0);
+        return;
+    }
+    const unreadHandle = unreadCountCell(notifications, principalId);
+    const latestHandle = notificationCell(notifications, principalId);
+    const unsubUnread = unreadHandle.subscribe(() => {
+        renderNotifBadge(unreadHandle.get());
+    });
+    const unsubLatest = latestHandle.subscribe(() => {
+        if (notifPanelEl?.dataset.open === "true") void renderNotifList(principalId);
+    });
+    notifCells = { unreadHandle, latestHandle, unsubUnread, unsubLatest, principalId };
+    renderNotifBadge(unreadHandle.get());
+}
+
+function renderNotifBadge(n) {
+    if (!notifBadgeEl) return;
+    notifBadgeEl.textContent = n > 99 ? "99+" : String(n);
+    notifBadgeEl.dataset.count = String(n);
+}
+
+async function renderNotifList(principalId) {
+    if (!notifListEl) return;
+    notifListEl.textContent = "";
+    if (!principalId) {
+        const empty = document.createElement("p");
+        empty.className = "notif-empty";
+        empty.textContent = "Sign in to see mentions.";
+        notifListEl.appendChild(empty);
+        return;
+    }
+    const rows = await notifications.listNotifications(principalId, {
+        onlyUnread: false,
+        limit: 20,
+        sinceMs: undefined,
+    });
+    if (rows.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "notif-empty";
+        empty.textContent = "No mentions yet.";
+        notifListEl.appendChild(empty);
+        return;
+    }
+    rows.reverse();
+    for (const n of rows) {
+        notifListEl.appendChild(renderNotifRow(n, principalId));
+    }
+}
+
+function renderNotifRow(n, principalId) {
+    const row = document.createElement("article");
+    row.className = "notif-row" + (n.read ? "" : " unread");
+    row.dataset.testid = `notif-${n.id}`;
+
+    const title = document.createElement("div");
+    title.className = "notif-title";
+    title.textContent = n.title;
+    row.appendChild(title);
+
+    if (n.body) {
+        const body = document.createElement("div");
+        body.className = "notif-body";
+        body.textContent = n.body;
+        row.appendChild(body);
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "notif-meta";
+    const ts = new Date(Number(n.createdAtMs));
+    meta.textContent = `${n.source} · ${ts.toISOString().slice(11, 19)}`;
+    row.appendChild(meta);
+
+    if (n.actionUrl) {
+        const actions = document.createElement("div");
+        actions.className = "notif-actions";
+        const link = document.createElement("a");
+        link.href = n.actionUrl;
+        link.dataset.testid = `notif-action-${n.id}`;
+        link.textContent = "Jump to message";
+        link.addEventListener("click", async (ev) => {
+            ev.preventDefault();
+            try { await notifications.markRead(n.id); } catch {}
+            await resetUnreadCount(notifications, principalId);
+            // Strip query for router.navigate — the router only knows the
+            // path pattern; the message-id query is a link decoration.
+            const pathOnly = n.actionUrl.split("?")[0];
+            void router.navigate(pathOnly);
+            closeNotifPanel();
+        });
+        actions.appendChild(link);
+        row.appendChild(actions);
+    }
+    return row;
+}
+
+function openNotifPanel() {
+    if (!notifPanelEl) return;
+    notifPanelEl.dataset.open = "true";
+    notifBellEl?.setAttribute("aria-expanded", "true");
+    void renderNotifList(authRuntime.getPrincipal()?.id);
+}
+function closeNotifPanel() {
+    if (!notifPanelEl) return;
+    notifPanelEl.dataset.open = "false";
+    notifBellEl?.setAttribute("aria-expanded", "false");
+}
+function toggleNotifPanel() {
+    if (!notifPanelEl) return;
+    if (notifPanelEl.dataset.open === "true") closeNotifPanel();
+    else openNotifPanel();
+}
+notifBellEl?.addEventListener("click", async () => {
+    toggleNotifPanel();
+    const principalId = authRuntime.getPrincipal()?.id;
+    if (notifPanelEl?.dataset.open === "true" && principalId) {
+        await notifications.markAllRead(principalId);
+        await resetUnreadCount(notifications, principalId);
+    }
+});
+document.addEventListener("click", (ev) => {
+    if (notifPanelEl?.dataset.open !== "true") return;
+    if (notifBellEl?.contains(ev.target)) return;
+    if (notifPanelEl.contains(ev.target)) return;
+    closeNotifPanel();
+});
+
+// Parse `@username` tokens out of a message body. Matches the LOWERCASED
+// user id (`alice` / `bob` / `carol`) OR the LOWERCASED display name; the
+// resolved target is the user's principal id. Deduplicated so `@alice
+// @alice` produces one notification. Case-insensitive on the token; the
+// user table is read from mirrored state so a rename lands automatically.
+const MENTION_RE = /@([a-zA-Z0-9_.-]+)/g;
+function extractMentions(body) {
+    const tokens = new Set();
+    for (const m of body.matchAll(MENTION_RE)) {
+        tokens.add(m[1].toLowerCase());
+    }
+    return tokens;
+}
+function resolveMentionsToUserIds(body) {
+    const tokens = extractMentions(body);
+    if (tokens.size === 0) return [];
+    const out = new Set();
+    for (const u of usersById.values()) {
+        if (tokens.has(u.id.toLowerCase())) out.add(u.id);
+        else if (u.display_name && tokens.has(u.display_name.toLowerCase())) out.add(u.id);
+    }
+    return Array.from(out);
+}
 
 // Mirrors of the tables — updated by the subscribe callbacks. Render
 // reads exclusively from these mirrors so there's no async work in
@@ -695,6 +881,29 @@ async function handleSend() {
         const nowTs = Date.now();
         lastSeenByChannel.set(currentChannelId, nowTs);
         scheduleRender({ scrollToBottom: true });
+        // Post one notification per resolved mention, skipping the
+        // author (`@self` mentions are noise). Fire-and-forget — a
+        // send should never fail because a mention couldn't be posted.
+        const mentionedIds = resolveMentionsToUserIds(body).filter(
+            (uid) => uid !== principal.id,
+        );
+        if (mentionedIds.length > 0) {
+            const author = usersById.get(principal.id);
+            const authorLabel = author?.display_name ?? principal.id;
+            const actionUrl = `/channels/${currentChannelId}?message=${id}`;
+            for (const targetId of mentionedIds) {
+                void notifications.post({
+                    severity: "info",
+                    title: `${authorLabel} mentioned you in #${currentChannelId}`,
+                    body,
+                    source: "chat",
+                    targetPrincipal: targetId,
+                    actionUrl,
+                }).catch((err) => {
+                    console.warn("[chat] mention notification failed", err);
+                });
+            }
+        }
     } catch (err) {
         console.error("[chat] message send failed", err);
         showToast(`Send failed: ${err?.message ?? String(err)}`);
@@ -822,6 +1031,8 @@ window.__velaChat = {
     authRuntime,
     router,
     provider,
+    notifications,
+    resolveMentionsToUserIds,
     principalFor,
     handleSend,
     evaluateMessageSend,

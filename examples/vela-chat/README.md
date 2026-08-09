@@ -152,22 +152,58 @@ compiled-record consumer lands, the JS function becomes a two-line
 call into it and the `.policy` file becomes the sole authoring
 surface.
 
+## Notifications
+
+The header carries a **Mentions** bell (`data-testid=notif-bell`)
+with an unread count badge. On every send, `message.body` is scanned
+for `@username` tokens; each match resolves to a user id (matched
+against `id` OR `display_name`, case-insensitive) and receives a
+directed notification through `@wasmos/notifications`:
+
+```js
+notifications.post({
+    severity: "info",
+    title: `${author.display_name} mentioned you in #${channel_id}`,
+    body: message.body,
+    source: "chat",
+    targetPrincipal: mentionedUser.id,
+    actionUrl: `/channels/${channel_id}?message=${message.id}`,
+});
+```
+
+- **Self-mention filtered.** `@alice` sent by alice does NOT ping
+  alice.
+- **Deduplicated.** `@bob @bob` in one message produces ONE
+  notification for bob.
+- **Cross-tab.** The store is constructed with
+  `{ enableCrossTab: true, channelName: "wasmos-vela-chat-notifications" }`
+  so a mention sent by alice in tab A appears in bob's bell (tab B,
+  same origin, bob signed-in) without a page refresh.
+- **Header badge** consumes `unreadCountCell(store, principal.id)`
+  from `@wasmos/notifications/reactive-adapter`. Clicking the
+  bell opens a dropdown listing recent mentions with a
+  "Jump to message" link; the click marks all read and resets
+  the badge.
+
+The store is in-memory (no persistence across refresh); a
+persistence-backed provider is a follow-up.
+
 ## Bundle size
 
 Vite production build (`pnpm build`):
 
 | Asset | Raw | Gzipped |
 |-------|-----|---------|
-| `dist/index.html` | ~11.5 KB | ~2.4 KB |
-| `dist/assets/index-*.js` (whole app) | ~32.5 KB | ~10.5 KB |
+| `dist/index.html` | ~16.5 KB | ~3.0 KB |
+| `dist/assets/index-*.js` (whole app) | ~41.5 KB | ~13.2 KB |
 | `dist/assets/messages-*.js` (seed JSON) | ~2.6 KB | ~1.0 KB |
 | `dist/assets/{users,channels,channel-members}-*.js` (seed JSON) | ~0.65 KB | ~0.37 KB |
 
-Well under the plan's ≤20 KB gzipped target — the runtime shell is
-~10.5 KB gzipped, close to kanban's ~10 KB despite carrying six
-tables (kanban carries four) and the extra `eventCell` typing-
-indicator wire. Adding message editing / reactions would nudge it
-up but stay under 20 KB.
+Under the plan's ≤20 KB gzipped target — the runtime shell is
+~13.2 KB gzipped (baseline was ~10.5 KB; +2.7 KB gzipped covers
+`@wasmos/notifications` + reactive-adapter + `@vela/reactive/graph`
+sub-entry + the header bell chrome). Still well below the target
+budget with room for message editing / reactions.
 
 ## Non-goals for this landing
 
