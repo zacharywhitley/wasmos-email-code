@@ -13,27 +13,37 @@
  *   returning native JS values that match the WIT signature.
  *
  * - The emitter's `registerHostProviders(driver, impls)` looks up
- *   `impls[iface][safeIdent(fnName)]` from within a byte-frame router
- *   that already handles all wire encoding/decoding. It only ever
- *   forwards native JS values through, and it dispatches by WIT
- *   function index (not by name) — the emitter statically knows the
- *   WIT function list at bindings-generation time.
+ *   `impls[iface][key]` from within a byte-frame router that handles
+ *   all wire encoding/decoding, and dispatches by WIT function index
+ *   (not by name) — the emitter statically knows the WIT function
+ *   list at bindings-generation time. Two key shapes coexist:
+ *   freestanding funcs sit under their `safeIdent` name
+ *   (`getEnvironment`); resource-op funcs sit under their WIT flat
+ *   form verbatim (`"[method]input-stream.read"`,
+ *   `"[constructor]session"`, `"[static]counter.reset-all"`) — 1:1
+ *   with what the polyfill returns.
  *
  * Bridging is therefore a shape shuffle: fetch imports from the
- * polyfill, rekey the function names from kebab-case to
- * `safeIdent`-style lowerCamelCase, and hand the result to
- * `registerHostProviders`. The wire encoding is entirely inlined into
- * the generated `.mjs` — this package deliberately does not ship its
- * own copy of the codec.
+ * polyfill, rekey freestanding names from kebab-case to
+ * `safeIdent`-style lowerCamelCase, pass resource-op names through
+ * verbatim, and hand the result to `registerHostProviders`. The wire
+ * encoding is entirely inlined into the generated `.mjs` — this
+ * package deliberately does not ship its own copy of the codec.
+ *
+ * # Resource-drop
+ *
+ * `[resource-drop]<res>` entries the polyfill exposes are NOT wired
+ * into the router: the runtime-guest handles `resource.drop`
+ * internally via `synthesize_resource_drop_trampoline`, so the drop
+ * never reaches the host-provider dispatch. Polyfill-side reference
+ * counting therefore has to be driven by whatever mechanism the
+ * polyfill's own resource-context uses; the runtime-guest bridge
+ * records dropped drops in {@link BuildWasiImplsResult.droppedResourceOps}
+ * as an audit trail so a callsite can see what the polyfill exposed
+ * but the router did not consume.
  *
  * Not included in v0.1:
  *
- * - Resource-scoped functions on imported interfaces
- *   (`[method]…`, `[resource-drop]…`). The runtime-guest emitter's
- *   `emit_provider_block` filters these out (`!is_resource_op(f)`),
- *   so they are dropped from the output {@link WasiImpls} regardless
- *   of whether the polyfill exposes them. This surfaces as a
- *   {@link BuildWasiImplsResult.droppedResourceOps} audit trail.
  * - `async` polyfill implementations (the sync driver awaits a
  *   synchronous frame back from the router; JSPI-mode drivers accept
  *   Promises but the emitter is sync-shaped in v0.1).
@@ -49,7 +59,10 @@ import { parseWitFlatName, safeIdent } from "./naming.js";
  * The `impls` argument shape expected by the emitter's
  * `registerHostProviders(driver, impls)`. Outer key is a full WIT
  * interface name with version (`wasi:cli/environment@0.2.6`); inner
- * key is a `safeIdent`-cased function name (`getEnvironment`).
+ * key is either a `safeIdent`-cased function name (`getEnvironment`)
+ * for freestanding funcs, or the WIT flat form verbatim for
+ * resource ops (`"[method]input-stream.read"`,
+ * `"[constructor]session"`, `"[static]counter.reset-all"`).
  */
 export type WasiImpls = Record<string, Record<string, (...args: unknown[]) => unknown>>;
 
@@ -68,12 +81,14 @@ export interface BuildWasiImplsResult {
   /** Interface strings denied by the polyfill's active policy. */
   denied: string[];
   /**
-   * WIT-flat function names that were skipped because they are
-   * resource-shaped (`[method]…`, `[resource-drop]…`,
-   * `[resource-new]…`, `[static]…`, `[constructor]…`). The v0.1
-   * runtime-guest emitter's `registerHostProviders` does not route
-   * these, so wiring them into `impls` would only make the caller
-   * think they are covered when they are not. Each entry is
+   * `[resource-drop]<res>` entries the polyfill exposed but the
+   * router did not consume. The runtime-guest handles canonical
+   * `resource.drop` internally via
+   * `synthesize_resource_drop_trampoline`, so drops never reach the
+   * host provider; the polyfill's own resource-context tracks its
+   * side. `[method]…`, `[constructor]…`, and `[static]…` entries no
+   * longer land here — the emitter routes them through the provider
+   * router as of the resource-op dispatch landing. Each entry is
    * `"<interface>::<flatName>"` for grep-friendliness.
    */
   droppedResourceOps: string[];
@@ -142,17 +157,46 @@ export async function buildWasiImpls(
   const droppedResourceOps: string[] = [];
 
   for (const [rawKey, flatFns] of Object.entries(result.imports)) {
-    const camelFns: Record<string, (...args: unknown[]) => unknown> = {};
+    const routedFns: Record<string, (...args: unknown[]) => unknown> = {};
     for (const [flatName, fn] of Object.entries(flatFns)) {
       if (typeof fn !== "function") continue;
       const shape = parseWitFlatName(flatName);
-      if (shape.kind !== "free") {
-        droppedResourceOps.push(`${rawKey}::${flatName}`);
-        continue;
+      switch (shape.kind) {
+        case "free":
+          // Freestanding: rekey kebab-case → lowerCamelCase to match
+          // the emitter's `safe_ident`-keyed `_impl.<name>(…)` router
+          // dispatch on freestanding cases.
+          routedFns[safeIdent(shape.witName)] =
+            fn as (...args: unknown[]) => unknown;
+          break;
+        case "method":
+        case "static":
+        case "constructor":
+          // Resource ops: pass through under their WIT flat name
+          // verbatim (`[method]input-stream.read`,
+          // `[constructor]session`, `[static]counter.reset-all`).
+          // The emitter's router looks these up under the same
+          // bracket-quoted key.
+          routedFns[flatName] = fn as (...args: unknown[]) => unknown;
+          break;
+        case "resource-drop":
+          // Not routed through the provider — the runtime handles
+          // `resource.drop` via `synthesize_resource_drop_trampoline`.
+          // Audit trail only; the polyfill's own resource-context
+          // still runs its per-plugin drop logic.
+          droppedResourceOps.push(`${rawKey}::${flatName}`);
+          break;
+        case "resource-new":
+        case "resource-rep":
+          // Extremely rare on the import side; not part of any
+          // known DuckLink / wasi:io / wasi:filesystem surface today.
+          // Record for audit; if a plugin exposes them the caller
+          // sees the entry and can decide.
+          droppedResourceOps.push(`${rawKey}::${flatName}`);
+          break;
       }
-      camelFns[safeIdent(shape.witName)] = fn as (...args: unknown[]) => unknown;
     }
-    impls[rawKey] = camelFns;
+    impls[rawKey] = routedFns;
   }
 
   return {

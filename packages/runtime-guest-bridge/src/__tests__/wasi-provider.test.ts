@@ -52,16 +52,19 @@ describe("buildWasiImpls", () => {
     expect((cli["getEnvironment"] as () => unknown)()).toEqual([["FOO", "bar"]]);
   });
 
-  it("drops resource-shaped functions and records them for the audit trail", async () => {
+  it("routes resource ops under their WIT flat name, drops only [resource-drop] as audit-only", async () => {
     // Filesystem-like plugin — the polyfill's OPFS/IDB plugins expose
-    // resource methods, but the v0.1 emitter does not route them.
+    // resource methods; the router must dispatch them by wire ordinal
+    // so any component that lowers `descriptor.read-via-stream` boots.
     const polyfill = stubPolyfill(async (ifaces) => {
       const imports: Record<string, Record<string, unknown>> = {};
       for (const iface of ifaces) {
         const key = `${iface.package}/${iface.name}@${iface.version}`;
         imports[key] = {
           "filesystem-error-code": () => "access",
-          "[method]descriptor.read-via-stream": () => 0,
+          "[method]descriptor.read-via-stream": (handle: number) => handle,
+          "[constructor]descriptor": (path: string) => path.length,
+          "[static]descriptor.metadata": () => ({}),
           "[resource-drop]descriptor": () => undefined,
         };
       }
@@ -72,11 +75,13 @@ describe("buildWasiImpls", () => {
       "wasi:filesystem/types@0.2.6",
     ]);
 
-    expect(Object.keys(impls["wasi:filesystem/types@0.2.6"]!)).toEqual([
+    expect(Object.keys(impls["wasi:filesystem/types@0.2.6"]!).sort()).toEqual([
+      "[constructor]descriptor",
+      "[method]descriptor.read-via-stream",
+      "[static]descriptor.metadata",
       "filesystemErrorCode",
     ]);
-    expect(droppedResourceOps.sort()).toEqual([
-      "wasi:filesystem/types@0.2.6::[method]descriptor.read-via-stream",
+    expect(droppedResourceOps).toEqual([
       "wasi:filesystem/types@0.2.6::[resource-drop]descriptor",
     ]);
   });
