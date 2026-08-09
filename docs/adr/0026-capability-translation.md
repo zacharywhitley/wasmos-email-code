@@ -383,12 +383,26 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   `Arc<WasmosCapabilityRouter>` so `set_principal` is callable
   without a downcast; a new `WasmosCapabilityRouter::arc(...)`
   constructor exposes the concrete shape.
-- **F.6 (deferred, cross-repo)** — new runtime-guest export
-  (`wasmcm_instantiate_with_grants_v1` or similar) that consumes
-  the `(resolved_name, frame_bytes)` grant frame the router
-  produces. Unblocks passing resolved grant metadata into the
-  guest so guest-side introspection (`what caps did I get?`) is
-  answerable without a second CALL.
+- **F.6a (landed, cross-repo)** — runtime-guest gains
+  `wasmcm_instantiate_with_grants_v1(component_handle, grants_ptr,
+  grants_len, out_err_ptr)` export whose frame layout matches
+  `wasmcm_cm_host::encode_translated_caps_frame` verbatim.
+  Grant records land on a per-instance `Vec<GrantRecord>` in the
+  runtime-guest's `RuntimeState.instance_grants` (parallel to the
+  existing `instances` vec so pre-F.6a register call sites don't
+  synthesize empty entries). Host-side
+  `RuntimeGuest::instantiate_component_with_grants(handle, frame)`
+  mirrors the existing `instantiate_component_with_imports` shape.
+  `RuntimeLaneDispatcher`'s WasmCm arm switches from plain
+  `instantiate_component` on Permit to the new `_with_grants`
+  path so resolved records reach the guest instead of being
+  discarded. ABI version stays at 1 (additive export, no encoding
+  change on existing primitives). Guest-facing enumeration —
+  a WIT interface the ultimate workload calls to read its own
+  grants — is deferred as **F.6b**: it needs a new
+  `wasmos:host/grants-introspect` interface routed through the
+  runtime-guest's host-callback dispatch, and the design isn't
+  urgent while grants are only consumed by the host-side gate.
 
 Slice F.1 + F.2 are wasm-cm-only and can land in one commit each.
 F.3 through F.4c are wasmos-runtime and depend on F.2 being present in

@@ -462,6 +462,27 @@ fn bind_router_principal(
     // the safer failure mode than fabricating a principal here.
 }
 
+/// Build the [`InstantiateResult::WasmCm`] tail shared by both the
+/// no-caps fast path and the F.6a caps path. Preserves the ADR-0021
+/// §Slice D invariant — `builder.build_store_state()` runs even on
+/// the WasmCm arm so the LinkerBuilder remains authoritative for
+/// `S`.
+fn build_wasmcm_result(
+    runtime_guest: &wasmcm_cm_host::component_runtime::RuntimeGuest,
+    _component_handle: u32,
+    instance_handle: u32,
+    builder: &dyn CmLinkerBuilder<HostState>,
+) -> Result<InstantiateResult<HostState>, cm_loader::LoaderError> {
+    let _state = builder.build_store_state();
+    Ok(InstantiateResult::WasmCm {
+        instance_handle,
+        invoker: std::sync::Arc::new(WasmCmInstanceImpl::new(
+            runtime_guest.clone(),
+            instance_handle,
+        )),
+    })
+}
+
 /// ADR-0026 §Rollout F.4b — translate a caller-supplied cap list
 /// through the router. Deny/Unknown from any cap aborts the whole
 /// instantiate with the router's diagnostic string, per ADR-0026
@@ -583,72 +604,66 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
                             "wasmcm: RuntimeGuest::parse_component: {e:#}"
                         ))
                     })?;
-                // ADR-0026 §Rollout F.4b — consult the router for each
-                // caller-supplied cap. Deny/Unknown aborts instantiate
-                // with the router's diagnostic; Permit falls through
-                // to the standard no-imports instantiate path.
+                // ADR-0026 §Rollout F.4b + F.6a — consult the router
+                // for each caller-supplied cap; Deny/Unknown aborts
+                // with the router's diagnostic. On Permit F.6a threads
+                // the resolved grant frame through
+                // `RuntimeGuest::instantiate_component_with_grants`
+                // so the runtime-guest attaches the grants to the
+                // per-instance state (guest-facing enumeration lands
+                // with the F.6b WIT surface).
                 //
-                // Guest-side grant plumbing is deferred: the runtime-
-                // guest's `wasmcm_instantiate_with_imports_v2` ABI
-                // consumes `(name_ptr, name_len, provider_handle)`
-                // rows for component-provider imports, not the
-                // `(resolved_name, frame_bytes)` grant records the
-                // router produces. Threading grants through to the
-                // guest requires a matching runtime-guest export
-                // (tracked as a wasm-cm follow-up). Until that ships,
-                // the router-consultation contract still holds — the
-                // authority gate runs on every Permit; the guest just
-                // does not yet see the resolved grant record.
-                //
-                // Empty cap list preserves the pre-F.4 no-imports
-                // path exactly. No router attached but caller passed
-                // caps → fail fast rather than silently skip the gate.
-                let translated: Vec<wasmcm_cm_host::TranslatedCap> =
-                    if caps.is_empty() {
-                        Vec::new()
-                    } else if let Some(router) = self.capability_router.as_ref() {
-                        bind_router_principal(router.as_ref(), principal);
-                        translate_caps(router.as_ref(), caps)?
-                    } else {
-                        return Err(cm_loader::LoaderError::Instantiate(
-                            "wasmos.components.instantiate: non-empty caps in \
-                             policy-json but no capability router attached to \
-                             RuntimeLaneDispatcher — bootstrap must call \
-                             RuntimeLaneDispatcher::with_capability_router with \
-                             a WasmosCapabilityRouter (or drop the caps field \
-                             to fall back to the empty-imports path). See \
-                             ADR-0026 §Rollout F.4b."
-                                .into(),
-                        ));
-                    };
-                // `translated` is currently informational — the
-                // authority gate has already run above. Bind to `_`
-                // to name the intent + suppress the unused warning
-                // without dropping the value early.
-                let _ = translated;
+                // Empty caps preserves the pre-F.4 no-imports fast
+                // path. Non-empty caps + no router attached is the
+                // same fail-fast as the Native arm — silent skipping
+                // would defeat the gate.
+                if caps.is_empty() {
+                    let instance_handle = runtime_guest
+                        .instantiate_component(component_handle)
+                        .map_err(|e| {
+                            cm_loader::LoaderError::Instantiate(format!(
+                                "wasmcm: RuntimeGuest::instantiate_component: {e:#}"
+                            ))
+                        })?;
+                    return build_wasmcm_result(
+                        runtime_guest,
+                        component_handle,
+                        instance_handle,
+                        builder,
+                    );
+                }
+                let Some(router) = self.capability_router.as_ref() else {
+                    return Err(cm_loader::LoaderError::Instantiate(
+                        "wasmos.components.instantiate: non-empty caps in \
+                         policy-json but no capability router attached to \
+                         RuntimeLaneDispatcher — bootstrap must call \
+                         RuntimeLaneDispatcher::with_capability_router with \
+                         a WasmosCapabilityRouter (or drop the caps field \
+                         to fall back to the empty-imports path). See \
+                         ADR-0026 §Rollout F.4b."
+                            .into(),
+                    ));
+                };
+                bind_router_principal(router.as_ref(), principal);
+                let translated = translate_caps(router.as_ref(), caps)?;
+                let grants_frame =
+                    wasmcm_cm_host::encode_translated_caps_frame(&translated);
                 let instance_handle = runtime_guest
-                    .instantiate_component(component_handle)
+                    .instantiate_component_with_grants(
+                        component_handle,
+                        &grants_frame,
+                    )
                     .map_err(|e| {
                         cm_loader::LoaderError::Instantiate(format!(
-                            "wasmcm: RuntimeGuest::instantiate_component: {e:#}"
+                            "wasmcm: RuntimeGuest::instantiate_component_with_grants: {e:#}"
                         ))
                     })?;
-                // ADR-0021 §Slice D invariant — build_store_state
-                // MUST run even on the WasmCm arm so the LinkerBuilder
-                // remains authoritative for `S`. WasmCm instances
-                // don't own a wasmtime store today, so we discard the
-                // result — but calling it preserves the contract that
-                // a downstream `caps::*` initialiser might rely on
-                // (audit-scope stamping, principal binding, etc.).
-                // The `_state` binding names the intent.
-                let _state = builder.build_store_state();
-                Ok(InstantiateResult::WasmCm {
+                build_wasmcm_result(
+                    runtime_guest,
+                    component_handle,
                     instance_handle,
-                    invoker: std::sync::Arc::new(WasmCmInstanceImpl::new(
-                        runtime_guest.clone(),
-                        instance_handle,
-                    )),
-                })
+                    builder,
+                )
             }
         }
     }
