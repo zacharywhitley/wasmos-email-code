@@ -1,0 +1,88 @@
+package wasmos:host@0.1.0;
+
+/// Guest-facing capability-grant introspection for wasm workloads
+/// instantiated via `wasmos.components.instantiate(caps: [...])`.
+///
+/// Every ADR-0026 wasmos host binds the grants the authority
+/// permitted to the store state before the guest runs; this
+/// interface lets the workload enumerate its own grants from inside
+/// the sandbox. Load-bearing use is any workload that needs
+/// identity-aware behaviour without hardcoding a cap list at build
+/// time — e.g. a Layer-2 adapter that adapts its shape based on
+/// whether `wasmos:host/kv` was granted vs. `wasmos:host/network`.
+///
+/// # Trust model
+///
+/// Same as `invocation-context` / `audit-scope` — the host is the
+/// single source of truth. Every value the guest sees was placed
+/// there by the runtime after the router ran; the guest cannot
+/// influence what `list-grants()` or `has-grant()` returns.
+///
+/// # `grant`
+///
+/// - `name` — ADR-0012 cap-string the router resolved to.
+///   Non-empty; matches the string the caller passed in the
+///   `caps: [{name: ..., scope: ...}]` list to
+///   `wasmos.components.instantiate` after the router's translate
+///   step. Router-side scope narrowing is an F.4-scope-narrowing
+///   follow-up; today the resolved name equals the requested name.
+/// - `body` — router-emitted opaque bytes (embedder-defined
+///   payload). The wasmos runtime uses a JSON object with
+///   `{cap_string, scope, grant_id, principal}` fields; other
+///   embedders may pick a different encoding. Guests SHOULD treat
+///   the body as opaque and consume the parts they know how to
+///   decode; unknown-body-shape callers get `body` as-is.
+///
+/// # Non-goals in v0.1
+///
+/// - No parent-instance / caller-chain grants — only THIS
+///   instance's grants are visible. Cross-instance visibility is a
+///   future dispatch concern.
+/// - No mutation surface — a guest cannot grant itself more caps.
+///   Granting flows through the wasmos-runtime authority CALLs
+///   (`wasmos.capabilities.grant`), not this interface.
+/// - No scope-narrowing at query time. `has-grant(name)` matches
+///   the resolved cap-string verbatim; downstream scope checks
+///   happen at the primitive site.
+///
+/// # Producers
+///
+/// A wasmos-runtime host binds per-instance grants at instantiate
+/// time (see `RuntimeLinkerBuilder::build_store_state_with_grants`
+/// in wasmos-runtime). Instances created without a `caps` list see
+/// an empty vector — the interface is always live so guests can
+/// enumerate defensively.
+interface grants-introspect {
+    /// One capability grant the router resolved for this instance
+    /// at instantiate time.
+    record grant {
+        /// ADR-0012 cap-string.
+        name: string,
+        /// Router-emitted opaque body. Embedder-defined encoding;
+        /// see the interface docs for the wasmos-runtime shape.
+        body: list<u8>,
+    }
+
+    /// Enumerate every grant the authority permitted for this
+    /// instance. Returns an empty vector if the instance was
+    /// created without a `caps` list, or if every requested cap
+    /// was denied (in which case instantiate would have failed —
+    /// so a running instance seeing an empty list means it was
+    /// instantiated via the caps-free backward-compat path).
+    ///
+    /// Guest-visible ordering matches the resolved order of the
+    /// caller's `caps: [...]` list at instantiate time; hosts MUST
+    /// NOT reshuffle.
+    list-grants: func() -> list<grant>;
+
+    /// Convenience predicate — true iff `name` appears in the
+    /// grants list. Equivalent to walking `list-grants()` and
+    /// matching on the `name` field, but avoids the allocation
+    /// when the guest only needs a boolean.
+    ///
+    /// Comparison is a string equality on the router-resolved
+    /// cap-string, not a prefix match. A guest that wants
+    /// prefix-scoped queries (e.g. "any `wasmos:host/kv/*` grant")
+    /// walks `list-grants()` and does its own matching.
+    has-grant: func(name: string) -> bool;
+}

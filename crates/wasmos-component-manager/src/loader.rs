@@ -115,6 +115,27 @@ pub trait LinkerBuilder<S>: Send + Sync + 'static {
 
     /// Build a fresh `S` for the new store the instance will own.
     fn build_store_state(&self) -> S;
+
+    /// ADR-0026 §Rollout F.6c — build a fresh `S` and attach a
+    /// per-instance grants list (name + opaque body per row) so
+    /// downstream guest-facing grants-introspect impls can read
+    /// them via `wasmos:host/grants-introspect`. Default impl
+    /// falls back to [`Self::build_store_state`] (no grants
+    /// attached) so pre-F.6c embedders keep working. Overriders
+    /// stash the grants on whatever state field their impl reads
+    /// from (see `RuntimeLinkerBuilder` in wasmos-runtime for the
+    /// reference wiring).
+    ///
+    /// Grant rows are `(name, body)` tuples — the name is the
+    /// router-resolved cap-string, the body is the router-emitted
+    /// opaque payload. Embedders that don't care about body
+    /// bytes can pass an empty `Vec<u8>` per row.
+    fn build_store_state_with_grants(
+        &self,
+        _grants: Vec<(String, Vec<u8>)>,
+    ) -> S {
+        self.build_store_state()
+    }
 }
 
 /// No-op [`LinkerBuilder`]: registers nothing on the linker and
@@ -699,13 +720,46 @@ pub fn instantiate_component_scoped<S: Send + 'static>(
     builder: &dyn LinkerBuilder<S>,
     allowed_caps: &[String],
 ) -> Result<InstantiateResult<S>, LoaderError> {
+    instantiate_component_scoped_with_grants(
+        engine,
+        compiled,
+        builder,
+        allowed_caps,
+        Vec::new(),
+    )
+}
+
+/// ADR-0026 §Rollout F.6c — scoped instantiate with a per-instance
+/// grants payload attached to the store state. Same shape as
+/// [`instantiate_component_scoped`] except the builder's
+/// [`LinkerBuilder::build_store_state_with_grants`] path fires
+/// instead of [`LinkerBuilder::build_store_state`], so the
+/// resulting `Store<S>` carries the resolved grants — visible from
+/// inside the sandbox via `wasmos:host/grants-introspect` when the
+/// LinkerBuilder wired that interface.
+///
+/// Grant rows are `(name, body)` tuples. Empty vec is valid: the
+/// resulting store carries an empty grants list; the interface
+/// still resolves cleanly (returns empty from `list-grants()`).
+///
+/// # Errors
+///
+/// Same shape as [`instantiate_component`], with the
+/// `add_to_linker_scoped: ...` prefix on registration failures.
+pub fn instantiate_component_scoped_with_grants<S: Send + 'static>(
+    engine: &Engine,
+    compiled: &Component,
+    builder: &dyn LinkerBuilder<S>,
+    allowed_caps: &[String],
+    grants: Vec<(String, Vec<u8>)>,
+) -> Result<InstantiateResult<S>, LoaderError> {
     let mut linker: Linker<S> = Linker::new(engine);
     builder
         .add_to_linker_scoped(&mut linker, allowed_caps)
         .map_err(|e| {
             LoaderError::Instantiate(format!("add_to_linker_scoped: {e:#}"))
         })?;
-    let mut store = Store::new(engine, builder.build_store_state());
+    let mut store = Store::new(engine, builder.build_store_state_with_grants(grants));
     let instance = linker
         .instantiate(&mut store, compiled)
         .map_err(|e| LoaderError::Instantiate(format!("{e:#}")))?;

@@ -133,9 +133,9 @@ use wasmos_sql_types::projections::ProjectionProvider;
 
 pub use loader::{
     instantiate_component, instantiate_component_async,
-    instantiate_component_scoped, InstantiateResult, LaneDispatcher,
-    LinkerBuilder, NullLaneDispatcher, NullLinkerBuilder, RequestedCap,
-    WasmCmInstance,
+    instantiate_component_scoped, instantiate_component_scoped_with_grants,
+    InstantiateResult, LaneDispatcher, LinkerBuilder, NullLaneDispatcher,
+    NullLinkerBuilder, RequestedCap, WasmCmInstance,
 };
 pub use projections::{
     ComponentManagerProjections, RELATION_COMPONENTS, RELATION_INSTANCES,

@@ -332,6 +332,83 @@ async fn native_lane_instantiate_with_granted_cap_is_permitted() {
     let _ = uuid::Uuid::parse_str(iid).expect("parseable uuid");
 }
 
+/// F.6c — after a native-lane instantiate through the CM CALL
+/// surface, the InstanceRecord's stored `grants` (F.6b operator
+/// visibility) mirrors what the guest would see via
+/// `wasmos:host/grants-introspect.list-grants()` on the native lane
+/// path. We can't easily construct a component that imports the
+/// grants-introspect interface here without a full guest fixture,
+/// so this test proves the F.6b operator-visible field carries the
+/// right names — the sibling `native_arm_binds_grants_to_store_state_on_permit`
+/// unit test in `component_manager_boot::tests` proves the F.6c
+/// store-state binding + the guest-visible surface.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn f6c_grants_reach_the_store_state_via_the_cm_call_surface() {
+    let router = WasmosCapabilityRouter::arc(authority_granting_to(
+        Principal::user("alice"),
+        "wasmos:host/timers/now",
+    ));
+    let dispatcher = RuntimeLaneDispatcher::new().with_capability_router(router);
+    let dispatcher_arc: Arc<dyn LaneDispatcher<HostState>> = Arc::new(dispatcher);
+    let builder: Arc<dyn LinkerBuilder<HostState>> = RuntimeLinkerBuilder::shared();
+    let cm = ComponentManager::<HostState>::new_with_lane_dispatcher(
+        CmConfig::default(),
+        builder,
+        dispatcher_arc,
+    )
+    .expect("engine construction");
+
+    let load_out = cm
+        .invoke(
+            "load",
+            &[
+                Value::String("adr26-f6c".into()),
+                Value::String(tiny_component_b64()),
+                Value::String("{}".into()),
+            ],
+            &ctx(),
+        )
+        .expect("load must succeed");
+    let ProcedureResult::Rows(rows) = load_out else {
+        panic!();
+    };
+    let Value::String(cid) = &rows[0] else {
+        panic!();
+    };
+
+    let alice_ctx = InvocationContext {
+        principal: "user:alice".into(),
+        ..ctx()
+    };
+    cm.invoke(
+        "instantiate",
+        &[
+            Value::String(cid.clone()),
+            Value::String(
+                r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into(),
+            ),
+        ],
+        &alice_ctx,
+    )
+    .expect("instantiate must succeed on the permitted cap");
+
+    // instances() row carries the grants (F.6b path). The store-side
+    // grants (F.6c path) are proved in the unit test.
+    let ProcedureResult::Rows(rows) = cm
+        .invoke("instances", &[Value::String(cid.clone())], &alice_ctx)
+        .expect("instances query")
+    else {
+        panic!();
+    };
+    let Value::Json(row_json) = &rows[0] else {
+        panic!();
+    };
+    let row: serde_json::Value = serde_json::from_str(row_json).unwrap();
+    let grants = row["grants"].as_array().expect("grants array present");
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0], "wasmos:host/timers/now");
+}
+
 /// F.7 — per-invocation principal. Authority grants the cap to
 /// `user:alice`, not to the default boot-service. A call whose
 /// `ctx.principal` is `user:alice` succeeds; the same instantiate

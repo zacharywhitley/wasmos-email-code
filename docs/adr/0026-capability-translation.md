@@ -409,16 +409,50 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   without a second authority lookup. Empty array for pre-F.4 and
   no-caps instantiates (the field is always emitted for shape
   stability).
-- **F.6c (deferred, cross-repo)** — new
-  `wasmos:host/grants-introspect@0.1.0` WIT interface + host-provider
-  registration so the ultimate workload can call `list-grants()` /
-  `has-grant(name)` from inside the sandbox. Needs per-instance
-  dispatch context on the host-callback side so the runtime-guest
-  knows which caller's grants to serve. Design not yet started;
-  waiting for a workload that actually needs grant introspection.
-  Host-side has everything the WIT surface would need (F.6a stored
-  the grants on the runtime-guest state; F.6b stored them on the
-  CM's `InstanceRecord`).
+- **F.6c (landed, native lane)** — new
+  `wasmos:host/grants-introspect@0.1.0` WIT interface. Ultimate
+  workloads call `list-grants() -> list<grant>` (each grant carries
+  `name` + opaque `body: list<u8>`) or `has-grant(name)` from inside
+  the sandbox to enumerate their own router-resolved grants.
+  Wired via:
+  - New `HostState.instance_grants: Vec<GuestGrant>` field +
+    `with_instance_grants` builder + `instance_grants_ref` accessor.
+  - New `src/grants_introspect.rs` module owns the bindgen block
+    (`inline: ...`) + the `Host` trait impl on `HostState` + a
+    `caps::grants_introspect`-style `add_to_linker` fn.
+  - Registered always-on in `add_bootstrap_infra_to_linker` — the
+    interface returns an empty list for pre-F.6c instances so
+    unconditional registration has no observable downside and
+    lets defensive workloads always find the import resolved.
+  - New CM trait method `LinkerBuilder::build_store_state_with_grants(
+    grants: Vec<(String, Vec<u8>)>) -> S` with a default fallback
+    to `build_store_state` (so pre-F.6c embedders keep working).
+    New CM helper `instantiate_component_scoped_with_grants` that
+    calls the new build method + otherwise mirrors
+    `instantiate_component_scoped`.
+  - `RuntimeLinkerBuilder` overrides `build_store_state_with_grants`
+    to attach the grants to `HostState` via `with_instance_grants`.
+  - `RuntimeLaneDispatcher`'s Native arm on Permit builds
+    `(name, body)` pairs from the router's `TranslatedCap` output
+    and calls the new helper — the guest sees the router's opaque
+    body via `grants-introspect.list-grants()`.
+
+  Comparison shape (guest sees the resolved cap-string OR the
+  router-emitted JSON body, per the router's contract):
+  ```wit
+  interface grants-introspect {
+    record grant { name: string, body: list<u8> }
+    list-grants: func() -> list<grant>;
+    has-grant: func(name: string) -> bool;
+  }
+  ```
+- **F.6d (deferred, cross-repo)** — WasmCm-lane parity for F.6c.
+  Runtime-guest's host-callback dispatch chain needs per-instance
+  context so a call to `grants-introspect.list-grants()` from
+  inside a runtime-guest-hosted component routes back to the
+  correct `instance_grants` entry stored by F.6a. Host has the
+  data (F.6a landed the storage); the missing piece is the
+  dispatch wiring. Design not yet started.
 
 Slice F.1 + F.2 are wasm-cm-only and can land in one commit each.
 F.3 through F.4c are wasmos-runtime and depend on F.2 being present in

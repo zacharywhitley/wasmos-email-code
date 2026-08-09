@@ -206,6 +206,22 @@ impl LinkerBuilder<HostState> for RuntimeLinkerBuilder {
     fn build_store_state(&self) -> HostState {
         HostState::new()
     }
+
+    /// ADR-0026 §Rollout F.6c — fresh `HostState` with a per-instance
+    /// grants list attached. Reached from the dispatcher's Native
+    /// arm on Permit so the `wasmos:host/grants-introspect` impl
+    /// on `HostState` returns the router-resolved grants to the
+    /// guest via `list-grants()` / `has-grant()`.
+    fn build_store_state_with_grants(
+        &self,
+        grants: Vec<(String, Vec<u8>)>,
+    ) -> HostState {
+        let guest_grants = grants
+            .into_iter()
+            .map(|(name, body)| crate::grants_introspect::GuestGrant { name, body })
+            .collect();
+        HostState::new().with_instance_grants(guest_grants)
+    }
 }
 
 // -----------------------------------------------------------------
@@ -228,7 +244,8 @@ impl LinkerBuilder<HostState> for RuntimeLinkerBuilder {
 // -----------------------------------------------------------------
 
 use wasmos_component_manager::{
-    instantiate_component, instantiate_component_scoped, loader as cm_loader,
+    instantiate_component, instantiate_component_scoped,
+    instantiate_component_scoped_with_grants, loader as cm_loader,
     InstantiateResult, LaneDispatcher, LaneHint,
     LinkerBuilder as CmLinkerBuilder, WasmCmInstance,
 };
@@ -566,15 +583,24 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
                 };
                 bind_router_principal(router.as_ref(), principal);
                 let translated = translate_caps(router.as_ref(), caps)?;
+                // ADR-0026 §Rollout F.6c — thread the resolved
+                // (name, body) pairs through to the store state via
+                // `build_store_state_with_grants` so the guest sees
+                // them via `wasmos:host/grants-introspect`.
                 let allowed_names: Vec<String> = translated
-                    .into_iter()
-                    .map(|t| t.resolved_name)
+                    .iter()
+                    .map(|t| t.resolved_name.clone())
                     .collect();
-                instantiate_component_scoped(
+                let grant_pairs: Vec<(String, Vec<u8>)> = translated
+                    .into_iter()
+                    .map(|t| (t.resolved_name, t.frame_bytes))
+                    .collect();
+                instantiate_component_scoped_with_grants(
                     engine,
                     compiled,
                     builder,
                     &allowed_names,
+                    grant_pairs,
                 )
             }
             LaneHint::WasmCm => {
@@ -888,6 +914,60 @@ mod tests {
             msg.contains("capability translation"),
             "error must be tagged as translation failure; got: {msg}"
         );
+    }
+
+    #[test]
+    fn native_arm_binds_grants_to_store_state_on_permit() {
+        // ADR-0026 §Rollout F.6c — on a Permit the resolved grants
+        // land on the store state's `instance_grants` field so a
+        // guest can read them via `wasmos:host/grants-introspect`.
+        let router =
+            crate::capability_translation::WasmosCapabilityRouter::arc(
+                authority_granting_boot("wasmos:host/timers/now"),
+            );
+        let e = engine();
+        let bytes =
+            wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
+            .expect("component compiles");
+        let dispatcher =
+            RuntimeLaneDispatcher::new().with_capability_router(router);
+        let builder = RuntimeLinkerBuilder::new();
+        let caps = vec![wasmos_component_manager::RequestedCap::new(
+            "wasmos:host/timers/now",
+            None,
+        )];
+        let result = dispatcher
+            .instantiate(
+                LaneHint::Native,
+                &e,
+                &compiled,
+                "",
+                &builder,
+                &caps,
+                "service:wasmos-runtime",
+            )
+            .expect("Permit path must succeed");
+        // Reach into the store state to confirm grants landed.
+        match result {
+            InstantiateResult::Native { store, .. } => {
+                let s = store.lock().expect("store lock");
+                let grants = s.data().instance_grants_ref();
+                assert_eq!(
+                    grants.len(),
+                    1,
+                    "one grant must have been threaded through F.6c"
+                );
+                assert_eq!(grants[0].name, "wasmos:host/timers/now");
+                // Body is JSON emitted by WasmosCapabilityRouter —
+                // verify it decodes and carries the cap-string.
+                let body: serde_json::Value =
+                    serde_json::from_slice(&grants[0].body)
+                        .expect("router body parses as JSON");
+                assert_eq!(body["cap_string"], "wasmos:host/timers/now");
+            }
+            other => panic!("expected Native, got {other:?}"),
+        }
     }
 
     #[test]

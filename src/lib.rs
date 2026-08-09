@@ -164,6 +164,17 @@ pub mod sql_extensions;
 /// deferrals.
 pub mod capability_authority_boot;
 
+/// ADR-0026 §Rollout F.6c — [`grants_introspect`]: guest-facing
+/// grants introspection interface (`wasmos:host/grants-introspect`).
+/// Ultimate workloads instantiated via
+/// `wasmos.components.instantiate(caps: [...])` import this to
+/// enumerate their own router-resolved grants from inside the
+/// sandbox. Populated per instance by the runtime linker builder;
+/// empty for pre-F.6c / no-caps instances (the interface still
+/// resolves cleanly). Native lane only today — WasmCm lane
+/// deferred as F.6d (needs runtime-guest host-callback dispatch).
+pub mod grants_introspect;
+
 /// ADR-0026 §S3 — [`capability_translation::WasmosCapabilityRouter`]:
 /// wasmos-runtime's impl of `wasmcm_cm_host::CapabilityRouter`.
 /// Translates WIT `capability{name, scope}` records into ADR-0012
@@ -785,6 +796,19 @@ pub struct HostState {
     /// still takes `tenant` explicitly for embedders who override
     /// per invocation.
     pub audit_tenant: String,
+    /// ADR-0026 §Rollout F.6c — per-instance grants the router
+    /// resolved at instantiate time. Populated by
+    /// [`Self::with_instance_grants`] (via the runtime linker
+    /// builder's `build_store_state_with_grants` path); empty
+    /// vector for instances created via the pre-F.6c backward-compat
+    /// path. Consumed by the `wasmos:host/grants-introspect` impl
+    /// (see [`crate::grants_introspect`]).
+    ///
+    /// Distinct from the sibling [`Self::grants`] field which
+    /// carries the `host:grants/grants` (query-side) context — that
+    /// interface pre-dates ADR-0026 and speaks per-workload cap
+    /// admission, not authority-resolved grant introspection.
+    pub instance_grants: Vec<grants_introspect::GuestGrant>,
 }
 
 /// State backing the `host:bootstrap` interface. Zero-value default:
@@ -928,6 +952,10 @@ impl HostState {
             // `HostState::with_audit_tenant` after reading
             // `AuditWiring::tenant` at boot.
             audit_tenant: crate::audit_boot::DEFAULT_AUDIT_TENANT.to_string(),
+            // ADR-0026 §Rollout F.6c — empty grants list by
+            // default; the F.6c native-lane wiring populates via
+            // `HostState::with_instance_grants` at instantiate.
+            instance_grants: Vec::new(),
         }
     }
 
@@ -1266,6 +1294,11 @@ pub fn add_bootstrap_infra_to_linker<T: Send + 'static>(
     caps::gc_heap(linker, getter)?;
     caps::threads(linker, getter)?;
     caps::interrupt(linker, getter)?;
+    // ADR-0026 §Rollout F.6c — always-on. Interface returns an
+    // empty list for pre-F.6c instances, so registering it
+    // unconditionally has no observable downside and lets
+    // defensive workloads always find the import resolved.
+    grants_introspect::add_to_linker(linker, getter)?;
     Ok(())
 }
 
