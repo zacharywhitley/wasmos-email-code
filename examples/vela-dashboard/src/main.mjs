@@ -10,11 +10,14 @@
 //                                     compiled JSON manifest
 //   - @wasmos/dataset-ducklink     — the DuckLink wasip2 component
 //                                     (`ducklink_core.wasm`) hosted
-//                                     in-browser via @tegmentum/wasi-
-//                                     polyfill. The SAME wasm binary
-//                                     runs native under wasmtime.
-//                                     Runs the panel SQL in-browser
-//                                     through the WIT-typed
+//                                     in-browser through the wasm-cm
+//                                     runtime-guest driver
+//                                     (@tegmentum/wasmos-browser) —
+//                                     no jco, no wasi-polyfill. The
+//                                     SAME wasm binary runs native
+//                                     under wasmtime. Runs the panel
+//                                     SQL in-browser through the
+//                                     WIT-typed
 //                                     `duckdb:component/database`
 //                                     interface. D-019's "WIT is the
 //                                     contract; wasm is one
@@ -43,17 +46,6 @@ import { loadDashboard } from "@wasmos/visualization-ir";
 import { defineVelaChart } from "@wasmos/visualization/vela-chart";
 import { Router, installBrowserHistory } from "@vela/router";
 import { createDuckLinkDataset } from "@wasmos/dataset-ducklink";
-// Warm-up static import — forces Vite's dep discovery to include
-// `@bytecodealliance/jco` (which wasi-polyfill's `RuntimeBindgen`
-// dynamically imports at runtime to transpile the wasip2 component
-// under the hood). Without this, Vite doesn't know jco is needed
-// from a dynamic-import-chain and the dev server serves it only
-// on-demand — but the on-demand resolve of a package with subpath
-// exports can fail silently. The warm-up ensures the module URL is
-// live before the runtime asks for it. The static import is a
-// no-op at runtime (`_jcoWarmup` is unused).
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-import * as _jcoWarmup from "@bytecodealliance/jco/component";
 import { createInMemoryNotifications } from "@wasmos/notifications";
 // Vite transforms JSON imports into ES modules automatically —
 // no `with { type: "json" }` assertion (Vite would then serve the
@@ -223,7 +215,8 @@ router.navigate(history.location(), { replace: true });
 // browser-only DuckDB npm wrapper); today the demo composes
 // `@wasmos/dataset-ducklink` — the DuckLink wasip2 component
 // (`ducklink_core.wasm`) served from `public/` and instantiated
-// in-browser via `@tegmentum/wasi-polyfill`. The build script
+// in-browser through the wasm-cm runtime-guest driver
+// (`@tegmentum/wasmos-browser`). The build script
 // (`scripts/build-dashboard.mjs`) copies the wasm from a sibling
 // DuckLink checkout at build time; see the package README for the
 // prerequisite. The `dataset-duckdb-wasm` provider remains

@@ -2,7 +2,7 @@
   "name": "@wasmos/example-vela-dashboard",
   "version": "0.1.0",
   "private": true,
-  "description": "Phase-3 analytics-dashboard end-to-end demo — landing sequence row 5 for docs/vela-phase-3-analytics-dashboard.md. Four .viz panel files + one .dashboard.viz composed via @vela/dashboard, mounted on a Vite dev server (5312) with a fake in-page identity provider and a real browser-hosted DuckDB via @wasmos/dataset-ducklink — the DuckLink wasip2 component running in-browser via @tegmentum/wasi-polyfill. Same wasm binary runs native under wasmtime; D-019's 'WIT is the contract; wasm is one implementation strategy' thesis in production. Seed rows are hand-authored (200 sales + 500 metrics); the dataset engine loads through the WIT-typed duckdb:component/database interface. Same Dataset interface as every other provider — the swap is one line in src/main.mjs.",
+  "description": "Phase-3 analytics-dashboard end-to-end demo — landing sequence row 5 for docs/vela-phase-3-analytics-dashboard.md. Four .viz panel files + one .dashboard.viz composed via @vela/dashboard, mounted on a Vite dev server (5312) with a fake in-page identity provider and a real browser-hosted DuckDB via @wasmos/dataset-ducklink — the DuckLink wasip2 component running in-browser through the wasm-cm runtime-guest driver (@tegmentum/wasmos-browser). Same wasm binary runs native under wasmtime; D-019's 'WIT is the contract; wasm is one implementation strategy' thesis in production. Seed rows are hand-authored (200 sales + 500 metrics); the dataset engine loads through the WIT-typed duckdb:component/database interface. Same Dataset interface as every other provider — the swap is one line in src/main.mjs.",
   "license": "(MIT OR Apache-2.0)",
   "type": "module",
   "scripts": {
@@ -17,7 +17,6 @@
     "test": "node scripts/build-dashboard.mjs && vitest run"
   },
   "dependencies": {
-    "@bytecodealliance/jco": "^1.23.0",
     "@vela/dashboard": "workspace:*",
     "@vela/reactive": "workspace:*",
     "@vela/router": "workspace:*",

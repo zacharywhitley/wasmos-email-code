@@ -1,30 +1,27 @@
 // Vite config for the vela-dashboard example.
 //
 // The dashboard boots `@wasmos/dataset-ducklink` which lazy-loads
-// `@tegmentum/wasi-polyfill` and fetches the DuckLink core wasip2
-// component (`ducklink_core.wasm`) from `public/`. Vite ends up
-// serving:
+// the wasm-cm runtime-guest driver (`@tegmentum/wasmos-browser`)
+// + emitted runtime-guest bindings + the WASI byte-frame provider
+// bridge (`@wasmos/runtime-guest-bridge`), then fetches the
+// DuckLink core wasip2 component (`ducklink_core.wasm`) from
+// `public/`. Vite ends up serving:
 //
 //   1. The shell + panels + <vela-chart> runtime — the "index" chunk.
 //   2. The dataset-ducklink adapter — a code-split chunk (dynamic
 //      `import()` from `main.mjs`).
-//   3. `@tegmentum/wasi-polyfill` — dynamically imported by the
-//      adapter on first `createDuckLinkDataset` call.
+//   3. The runtime-guest interpreter wasm
+//      (`@tegmentum/wasmos-browser/runtime-guest.wasm`) —
+//      dynamically imported by the adapter on first
+//      `createDuckLinkDataset` call.
 //   4. `public/ducklink_core.wasm` — 43 MB wasip2 component; the
 //      build script (`scripts/build-dashboard.mjs`) copies this
 //      from a sibling `~/git/ducklink` checkout at build time.
 //
-// `optimizeDeps.exclude` for `@tegmentum/wasi-polyfill` mirrors the
-// DuckLink web demo's `vite.config.js`: jco's generated bindgen
-// (transitively pulled by wasi-polyfill's RuntimeBindgen) has a
-// runtime-only `const offset = …; offset = …` reassignment that
-// vite's esbuild pre-bundler rejects statically. Serving it as
-// native ESM is fine — that branch isn't hit — so the module must
-// skip dep pre-bundling.
-//
-// `@duckdb/duckdb-wasm` also excluded for the sibling
-// `@wasmos/dataset-duckdb-wasm` provider, kept installable as a
-// fallback path per its README's "Comparison" section.
+// `@duckdb/duckdb-wasm` remains excluded so the sibling
+// `@wasmos/dataset-duckdb-wasm` provider (kept as the
+// shorter-path fallback per its README's "Comparison" section)
+// can boot when a caller opts into that path instead.
 //
 // Pure client-side otherwise — no backend, no server-side WasmOS.
 
@@ -102,10 +99,10 @@ export default defineConfig({
         port: 5312,
         strictPort: true,
         fs: {
-            // `fs.strict: false` matches DuckLink's own vite.config.js —
-            // jco loads its own `.core.wasm` helpers from the linked
-            // wasi-polyfill checkout, which sits outside the project
-            // root under pnpm's `.pnpm/` symlink farm.
+            // Allow serving files from the whole repo — the
+            // runtime-guest interpreter wasm ships under
+            // `@tegmentum/wasmos-browser`'s file: link, which sits
+            // outside `node_modules` when resolved through pnpm.
             strict: false,
             allow: [REPO_ROOT],
         },
@@ -121,42 +118,30 @@ export default defineConfig({
         // the <vela-chart> element's own module graph loads through
         // pnpm's workspace-linked node_modules unchanged.
         //
-        // `@tegmentum/wasi-polyfill` excluded — jco's generated
-        // bindgen (transitively pulled by RuntimeBindgen) has a
-        // runtime-only `const offset = …; offset = …` reassignment
-        // that esbuild's pre-bundler rejects statically. Serving it
-        // as native ESM is fine (that branch isn't hit at runtime).
-        // Mirrors the DuckLink web demo's `vite.config.js`.
-        //
-        // `@duckdb/duckdb-wasm` also excluded so the sibling
+        // `@duckdb/duckdb-wasm` excluded so the sibling
         // `@wasmos/dataset-duckdb-wasm` provider (kept as the
         // shorter-path fallback per its README's "Comparison"
         // section) can boot when a caller opts into that path
         // instead — its `duckdb-browser-*.worker.js` + `duckdb-*.wasm`
         // assets resolve at the pnpm-linked `node_modules` path
         // duckdb-wasm itself uses internally.
+        //
+        // `@tegmentum/wasmos-browser` excluded so its
+        // `runtime-guest.wasm?url` subpath — resolved via the
+        // native Vite `?url` suffix — is not pre-bundled into a
+        // JS blob (esbuild has no notion of the `?url` query, so
+        // pre-bundling would strip the URL semantics).
         exclude: [
             "@wasmos/visualization",
-            "@tegmentum/wasi-polyfill",
-            "@bytecodealliance/jco",
             "@duckdb/duckdb-wasm",
-        ],
-        // Force Vite to know about jco's `./component` subpath +
-        // its `js-component-bindgen-component.js` vendor helper up
-        // front — wasi-polyfill's `RuntimeBindgen` dynamically
-        // `import()`s these at runtime, and Vite in dev only
-        // resolves-on-demand for entries it has seen in the module
-        // graph. Excluding them from pre-bundling (above) and also
-        // listing them here as `include` gives Vite the URL alias
-        // resolution WITHOUT pre-bundling the module content.
-        include: [
-            "@bytecodealliance/jco",
+            "@tegmentum/wasmos-browser",
         ],
     },
-    // Vite needs to know the `.wasm` files (both the DuckLink core
-    // component in `public/` and the sibling duckdb-wasm's assets)
-    // are copied verbatim rather than transformed. The runtime
-    // `fetch`es them by URL.
+    // Vite needs to know the `.wasm` files (the DuckLink core
+    // component in `public/`, the runtime-guest interpreter wasm
+    // shipped via `@tegmentum/wasmos-browser`, and the sibling
+    // duckdb-wasm's assets) are copied verbatim rather than
+    // transformed. The runtime `fetch`es them by URL.
     assetsInclude: ["**/*.wasm"],
     worker: {
         // duckdb-wasm ships its Workers as ES modules; the default
