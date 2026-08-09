@@ -4710,5 +4710,130 @@ would swap its bespoke DOM writes for the shared store. Deferred
 here per the "one landing at a time" discipline; the follow-up
 is mechanical.
 
+### 14.19 `@wasmos/dataset-duckdb-wasm` — browser-side DuckDB via wasm sidecar — ✅ Shipped 2026-08-09
+
+The deferred `duckdb-wasm` follow-up called out in
+[`docs/vela-phase-3-analytics-dashboard.md`](./docs/vela-phase-3-analytics-dashboard.md)'s
+Landing sequence and the D-018 "Phase-3 analytics-dashboard
+first-rewrite runnable end-to-end 2026-08-08" consequence. The
+initial dashboard landing shipped with a JS-in-page mock
+DatasetProvider running aggregations over hand-authored seed
+rows; this follow-up replaces it with a real DuckDB engine,
+compiled to a Worker-hosted wasm module, running the panel SQL
+in-browser. First Phase-3 demo that genuinely loads wasm at
+runtime — proves the D-018 promise that a provider is swappable
+behind the shipped `Dataset` interface with zero consumer change.
+
+**Shape.**
+
+- New JS package `@wasmos/dataset-duckdb-wasm` at
+  `packages/dataset-duckdb-wasm/`. `sideEffects: false`;
+  `@duckdb/duckdb-wasm@^1.32` as a direct dep; `@wasmos/dataset`
+  + `@wasmos/protocol` as peers.
+- `createDuckDbWasmDataset({sqlSeed?, bundle?, pollIntervalMs?,
+  logger?})` — boots AsyncDuckDB on a fresh dedicated Worker,
+  seeds it from a caller-supplied array of SQL statements, and
+  returns a JS-side `Dataset` handle implementing the shipped
+  `query` / `subscribe` / `apply` interface. `sqlSeed` runs at
+  boot; failure fails fast. `bundle` overrides the default
+  jsDelivr bundle selection (for offline / self-hosted /
+  variant-pinning). `pollIntervalMs` defaults to 250 (matches
+  the Rust reference's `DEFAULT_POLL_INTERVAL`).
+- `subscribe(spec)` runs the same poll+diff pattern
+  `crates/wasmos-dataset-duckdb` (Rust) uses — execute at
+  construction; every 250ms re-execute; diff full-row structural
+  equality; emit DBSP-shaped delta only when non-empty. Same
+  wire shape a subscriber against the DuckDB Rust reference sees.
+- Named-param `$name` binding is preprocessed into positional
+  `?` (the duckdb-wasm prepared-statement API accepts positional
+  only). The SQL scanner respects string literals + line/block
+  comments so a `$` inside a `'...'` literal is NOT rewritten.
+  Rich Phase-3 cell types (list / blob / decimal) marshal
+  through DuckDB's own JS bindings.
+- `apply(spec)` lowers `insert` / `upsert` / `update` / `delete`
+  ops to DuckDB SQL and computes the returned delta by
+  snapshotting the target table before + after the mutation. Same
+  shape a `subscribe` on that table would observe.
+- Worker constructed via a same-origin Blob URL that
+  `importScripts` the real worker at runtime — bundler-agnostic
+  workaround for the browser's cross-origin `new Worker(url)`
+  refusal (jsDelivr is cross-origin; the Blob-wrap trick is what
+  the duckdb-wasm docs recommend for CDN-hosted bundles).
+- Pure-adapter surface (`makeDuckDbWasmDatasetFromConnection`)
+  exposed so tests can inject a mock connection and exercise
+  parameter lowering, Arrow → wire-type conversion, diff, and
+  subscription lifecycle without booting the real wasm module.
+  happy-dom does not ship a real `Worker` capable of hosting
+  duckdb-wasm.
+
+**Demo wiring.**
+
+- `examples/vela-dashboard/package.json` — new dep on
+  `@wasmos/dataset-duckdb-wasm`.
+- `examples/vela-dashboard/src/demo-data.mjs` — rewritten.
+  `buildSqlSeed({sales, metrics})` emits `CREATE TABLE` + batched
+  `INSERT INTO` statements (100 rows per statement) from the seed
+  JSONs. `createDatasetProvider({dataset, nowMs})` wraps the
+  shipped `Dataset` into the dashboard-shape `DatasetProvider`,
+  translating the dashboard's opaque filter + selection params
+  into the SQL-bindable `$start` / `$end` / `$sel_start` /
+  `$sel_end` named bindings the panel SQL expects.
+- `examples/vela-dashboard/src/demo-data-mock.mjs` — the
+  pre-duckdb-wasm mock provider preserved verbatim. Same
+  `DatasetProvider` shape; a caller who wants the JS-only path
+  imports from here instead.
+- `examples/vela-dashboard/src/main.mjs` — the one-line swap.
+  The pre-swap line
+  `const datasetProvider = createDatasetProvider({sales, metrics, nowMs})`
+  becomes
+  `const dataset = await createDuckDbWasmDataset({sqlSeed: ...}); const datasetProvider = createDatasetProvider({dataset, nowMs})`.
+  Explicit call-site comment notes that the entire dashboard
+  shell, filter cells, selection linking, policy gates, and
+  router-sync are unaware of the swap.
+- `examples/vela-dashboard/vite.config.mjs` — `optimizeDeps.exclude`
+  on `@duckdb/duckdb-wasm` (pre-bundling would collapse the
+  Worker + wasm URLs); `worker.format: "es"` (duckdb-wasm ships
+  its worker as an ES module); `assetsInclude` on `.wasm`.
+
+**Bundle delta.** Shell (HTML + main JS) grew from ~33 KB
+gzipped to ~45 KB gzipped (+12 KB — the `sqlSeed` builder + the
+adapter wrapper). Vite code-splits the duckdb-wasm JS glue into
+a lazy chunk (~46 KB gzipped) that only downloads when
+`createDuckDbWasmDataset` fires. The wasm module (`duckdb-eh.wasm`,
+~34 MB raw / ~7.6 MB gzipped) streams from jsDelivr at runtime;
+self-hosting is a one-line change via the `bundle` option.
+
+**Tests.** 16 vitest cases in
+`packages/dataset-duckdb-wasm/src/duckdb-wasm-store.test.ts`
+covering `lowerParameters` (5 cases), `resultToDataset` (3),
+`diffDatasets` (2), adapter query (2), adapter subscribe (3),
+and close-cascades (1). All green.
+
+**Direct chromium probe.** A headless Playwright script boots
+the Vite dev server, navigates to `http://127.0.0.1:5312`, waits
+for the `data-vela-dashboard-ready` sentinel, and asserts all
+three role-visible panels paint marks from the DuckDB query. The
+captured request log includes a
+`https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.32.0/dist/duckdb-eh.wasm`
+entry — proof that wasm actually loads and executes.
+
+**Not attempted.**
+
+- DBSP-native push subscription — remains upstream-blocked
+  (called out in the dashboard plan's Explicit non-goals).
+- Bundling the wasm module locally instead of streaming from
+  jsDelivr — a one-line change via `bundle` option; the demo
+  keeps the CDN default to keep the Vite output small.
+- SSR (`curl … → SSR HTML`) — still deferred per the dashboard
+  plan doc's success criterion #2.
+
+**Cross-links.**
+
+- [`packages/dataset-duckdb-wasm/README.md`](./packages/dataset-duckdb-wasm/README.md)
+- [`examples/vela-dashboard/README.md`](./examples/vela-dashboard/README.md)
+- [`docs/vela-phase-3-analytics-dashboard.md`](./docs/vela-phase-3-analytics-dashboard.md)
+- [D-018 §Consequences](./docs/decisions.md#d-018) — the
+  swap-without-consumer-change property this landing proves.
+
 [D-016]: ./docs/decisions.md#d-016
 [D-017]: ./docs/decisions.md#d-017

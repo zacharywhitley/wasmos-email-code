@@ -183,6 +183,17 @@ Ordered by dependency. Each row is one PR-shape landing (may be one commit or a 
 | 4 | `@vela/dashboard` runtime package — **shipped 2026-08-08** ([`packages/dashboard/README.md`](../packages/dashboard/README.md)) | 1 + 2 + 3 | medium — runtime + tests |
 | 5 | `examples/vela-dashboard/` end-to-end demo — **shipped 2026-08-08** ([`examples/vela-dashboard/README.md`](../examples/vela-dashboard/README.md)) | 4 | medium — demo app + fixture + Playwright |
 
+**Follow-up shipped 2026-08-09:** the deferred `duckdb-wasm`
+swap-in landed as `@wasmos/dataset-duckdb-wasm` — a full DuckDB
+engine compiled to a Worker-hosted wasm module. The vela-dashboard
+demo now boots a real DuckDB engine at runtime instead of running
+JS aggregations over pre-computed rows. First Phase-3 demo to load
+wasm at runtime. The swap was one line in `src/main.mjs` plus a
+supporting `sqlSeed` builder; the dashboard shell, filter cells,
+selection linking, policy gates, and router-sync are completely
+unaware which provider is under the hood. See
+[`packages/dataset-duckdb-wasm/README.md`](../packages/dataset-duckdb-wasm/README.md).
+
 Cadence: land 1 + 2 + 3 in parallel (three-agent fan-out; disjoint files). Land 4 after 3. Land 5 after 4. Estimated 5-8 focused agent runs to a runnable end-to-end demo.
 
 Between each landing the workspace stays green; the demo package is not created until landing 5, so earlier landings ship without a broken example.
@@ -203,7 +214,7 @@ The Phase-3 dashboard rewrite is done when:
 - **#2 — SSR (`curl http://localhost:5312/engineering-metrics`).** **Deferred.** The Vite dev server is client-render only in this landing. Wiring `wasmos-ui-ssr` into the demo is tracked as a follow-up (see the README's "SSR follow-up" section).
 - **#3 — one-`.viz`-file-per-panel authoring.** Passes. The demo's four `.viz` files + one `.dashboard.viz` file are the entire surface a developer edits; `pnpm dev` recompiles the manifest and hot-reloads. The README shows the pattern.
 - **#4 — bundle size.** Passes. Shell + all four panels ships in ~33 KB gzipped (Vite production build); comfortably under the 75 KB budget for shell + one panel.
-- **#5 — tier ladder.** Composes dataset (mock provider, ready to swap for DuckDB / DBSP) + visualization (`<vela-chart>`) + IR (`.viz` → `CompiledDashboard`) + selection linking + policy (D-017-shape `require role in (...)` gates) + progressive reactivity (`@vela/reactive` cells) + auth (`AuthRuntime` interface); SSR is the only tier still open per #2.
+- **#5 — tier ladder.** Composes dataset (real DuckDB via `@wasmos/dataset-duckdb-wasm` as of the 2026-08-09 follow-up; the mock provider is preserved at `src/demo-data-mock.mjs` for tests that want to skip a wasm boot) + visualization (`<vela-chart>`) + IR (`.viz` → `CompiledDashboard`) + selection linking + policy (D-017-shape `require role in (...)` gates) + progressive reactivity (`@vela/reactive` cells) + auth (`AuthRuntime` interface); SSR is the only tier still open per #2.
 
 ## Explicit non-goals for the first landing
 
