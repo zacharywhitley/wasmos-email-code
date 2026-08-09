@@ -5025,3 +5025,133 @@ landing after A3 / A2.
 - **Top-level `Cargo.toml` `exclude = []` untouched.**
 
 [fine-grained bundle]: https://shiki.style/guide/install#fine-grained-bundle
+
+### 14.20 vela-dashboard SSR + notifications follow-ups — ✅ Shipped 2026-08-09
+
+Two combined follow-ups on the shipped
+[`examples/vela-dashboard/`](./examples/vela-dashboard/README.md)
+demo. Landing in one worktree (both halves touch the same
+example package). Neither half is a new architectural decision —
+half A is the mechanical follow-up called out on §14.18's
+"Cross-cuts" note ("dashboard panel alerts consume
+`@wasmos/notifications` when they wire in"); half B closes
+[`docs/vela-phase-3-analytics-dashboard.md`](./docs/vela-phase-3-analytics-dashboard.md)
+success criterion #2 (SSR).
+
+**Half A — panel alerts wired into `@wasmos/notifications`.**
+
+- `examples/vela-dashboard/src/panel-alerts.mjs` — new module
+  exporting three primitives:
+  - `wrapDatasetProviderWithSniff(provider, onErrorRateRows)` —
+    a small proxy around the shipped `DatasetProvider` that
+    identifies the Error-rate panel's query by its
+    `avg(CAST(value_bool AS INT))` SQL fragment (from
+    `viz/error-rate.viz`) and tees the subscription's initial
+    rows into a caller callback. Every other panel's
+    subscription passes through untouched.
+  - `wireErrorRateAlerts({ notifications, threshold, cooldownMs,
+    now, source, actionUrl })` — returns an `onRows` callback
+    that evaluates a threshold predicate on the maximum
+    per-service error_rate; on a crossing it posts a
+    `warning`-severity broadcast notification through
+    `notifications.post({...})`. Debounces via a `hasFired` flag
+    (resets on drop below threshold) + a `cooldownMs` window
+    (60 s in the demo) throttling posts while the condition
+    persists. **Opt-in** — `threshold: null` turns the callback
+    into a no-op.
+  - `renderNotificationBadge({ store, principal, toggleEl,
+    countEl, dropdownEl })` — subscribes
+    `@wasmos/notifications/reactive-adapter`'s `unreadCountCell`
+    to the header badge + renders a dropdown listing the last
+    20 notifications on click. Calls `resetUnreadCount` after
+    `markAllRead` so the count drops to 0.
+- `examples/vela-dashboard/src/main.mjs` — boot creates the
+  store with `enableCrossTab: true` (two tabs of the dashboard
+  share the badge count via BroadcastChannel), wraps the
+  duckdb-wasm-backed `DatasetProvider` with the sniff proxy,
+  and mounts the badge into the header chrome.
+- `examples/vela-dashboard/index.html` — header gains a small
+  "Alerts" button + notification-count pill + hidden dropdown
+  container next to the auth badge. New styles are theme-aware
+  (uses `Canvas` / `CanvasText`).
+- `examples/vela-dashboard/src/panel-alerts.test.mjs` — 9 new
+  vitest cases: `maxErrorRate` picks max across rows / ignores
+  malformed rows; `wireErrorRateAlerts` is a no-op when
+  threshold is null / fires exactly once on cross / debounces
+  within cooldown / resets on drop below threshold / doesn't
+  fire when every row is below; `wrapDatasetProviderWithSniff`
+  identifies the error-rate query by SQL fragment + passes
+  every other query through untouched.
+
+**Half B — SSR entry + Vite middleware.**
+
+- `examples/vela-dashboard/src/ssr.mjs` — new Node ESM entry
+  exporting `renderInitialPayload`, `renderDashboardHtml`,
+  `injectIntoShell`, `renderFullPage`, plus a
+  `PUBLIC_READER_PRINCIPAL` default (engineer-role, matches the
+  client's default boot). Reuses the shipped
+  `demo-data-mock.mjs` `DatasetProvider` to compute each visible
+  panel's first-frame rows (SSR runs in Node — the
+  browser-hosted duckdb-wasm can't run there). Emits each
+  panel as a `<div class="vela-dashboard-ssr-panel">` with title
+  + first-frame table + a `<script type="application/json"
+  id="vela-dashboard-ssr">` hydration payload carrying the
+  SSR-time snapshot for the client hydrator.
+- `examples/vela-dashboard/vite.config.mjs` — added
+  `dashboardSsrMiddleware()` Vite plugin. `configureServer` hook
+  intercepts `GET /` and `GET /engineering-metrics`, calls
+  `renderFullPage()`, runs the output through
+  `server.transformIndexHtml` (so `/@vite/client` HMR still
+  injects), returns the composed shell. Failure returns HTTP 500
+  with the error stack in the body.
+- `examples/vela-dashboard/src/ssr.test.mjs` — 10 new vitest
+  cases: role-gate filtering (Revenue omitted for engineer,
+  included for manager, dashboard invisible for guest); panel-
+  title emission; row-count nonzero for each visible panel;
+  end-to-end HTML contains panel titles + well-formed JSON
+  hydration script + preserved shell chrome + `</script>`
+  escaping + SSR subtree injected INSIDE `#dashboard`.
+- **CLI shape** — `node src/ssr.mjs [outfile]` writes the SSR
+  shell to a file (or stdout). Documented in the README's SSR
+  section as the alternative static-file path — a caller who
+  prefers static hosting swaps `dist/prerendered.html` in for
+  the client-rendered `index.html`; hydration works the same
+  way.
+
+**Why not `wasmos-ui-ssr-render-cli`?** That crate renders WIT
+component-hosted UI (the same shape `examples/task-list` uses).
+The dashboard shell is pure JS today — `@vela/dashboard` is a JS
+runtime; the D-018 visualization IR compiles to JSON, not wasm.
+Wiring the shell through `wasmos-ui-ssr` would require
+componentising the shell, a larger lift than this SSR proof
+needs. When a future landing runs the dashboard inside a
+WIT-shaped host, the SSR path composes on top of `wasmos-ui-
+ssr-render-cli` unchanged. Documented in the D-008 §Consequences
+follow-up bullet.
+
+**Verification.**
+
+- `curl -sS http://127.0.0.1:5312/engineering-metrics` returns
+  HTML with `Latency p99` / `Error rate` / `Top errors` panel
+  titles visible in the pre-hydration payload. Revenue is
+  absent — the SSR default principal is engineer-role, matching
+  the client-side "hidden panel" semantics.
+- Bundle: shell 44.11 KB → 47.46 KB gzipped (+3.35 KB, notifs
+  wiring — under the ~5-10 KB budget the follow-up note called
+  out). Client bundle unchanged by the SSR half.
+- Test counts unchanged for the shipped packages: `@wasmos/
+  notifications` 55, `@vela/dashboard` 62, `@wasmos/dataset` 41.
+  `@wasmos/example-vela-dashboard` now runs 19 vitest cases
+  (9 alert + 10 SSR) — the demo's first test suite.
+
+**Design constraints held.**
+
+- **No new architectural decisions.** Both halves are follow-ups.
+- **Notifications wiring is opt-in.** `threshold: null` = no
+  posts.
+- **SSR uses mock provider on server, duckdb-wasm on client.**
+  Hydration payload carries the SSR-time snapshot so the client
+  hydrates on the same rows the SSR rendered from.
+- **Alert threshold is configurable.** Hard-coded default (5%)
+  in the demo, documented as tunable in the README.
+- **Top-level `Cargo.toml` `exclude = []` untouched.**
