@@ -256,8 +256,30 @@ export type DuckLinkResult<T> =
   | { tag: "ok"; val: T }
   | { tag: "err"; val: DuckLinkDuckerror | string };
 
+/**
+ * The normalised `{message}`-shaped error the adapter consumes. The
+ * emitted wit-js-bindgen output surfaces DuckDB failures as a
+ * `variant duckerror { invalidargument(string), unsupported(string),
+ * invalidstate(string), io(string), internal(string) }`; the shim in
+ * `wrapEmittedDatabase` folds that into this record so downstream
+ * error-mapping (`DuckLinkQueryError`, seed-failure surfacing) speaks
+ * one shape.
+ *
+ * `kind` preserves the original variant arm tag so callers who care
+ * about the failure class (e.g. distinguishing a user-visible SQL
+ * `invalidargument` from an `internal` bug) can `switch (err.kind)`
+ * without parsing the `message` prefix. `message` is the concatenated
+ * `"<kind>: <arm-payload>"` string — kept as the human-readable
+ * default for logs + `Error` construction.
+ *
+ * A subset of the emitted err arms (`database.open`, `register-
+ * extension`) return `result<_, string>` rather than
+ * `result<_, duckerror>` — those flow through unchanged as bare
+ * strings, hence the `DuckLinkDuckerror | string` union on the
+ * result-err arm.
+ */
 export interface DuckLinkDuckerror {
-  code?: number;
+  kind?: string;
   message: string;
 }
 
@@ -625,9 +647,51 @@ type EmittedDuckError =
  * Convert the emitted-binding `database` interface into a shape
  * matching the test-facing `DuckLinkDatabase` interface — same
  * `{tag:'ok'|'err', val}` result shape as before, with the
- * runtime-guest `duckerror` variant normalised into
- * `{code?: number; message: string}` so the adapter's error
- * handling continues to work unchanged.
+ * runtime-guest `duckerror` variant folded into `DuckLinkDuckerror`
+ * (`{kind?, message}`) so the adapter's error handling continues to
+ * work unchanged.
+ *
+ * ## Design choice (B3, 2026-08-08)
+ *
+ * The emitted `.d.mts` surfaces `duckerror` as a WIT variant with
+ * five string-payload arms (`invalidargument | unsupported |
+ * invalidstate | io | internal`). Three long-term shapes were on the
+ * table:
+ *
+ *   (A) Shim at the package boundary — this function. Downstream
+ *       adapter code sees the `{message}` shape it was originally
+ *       written against; ~30 LOC + regression tests here, no
+ *       cross-repo churn.
+ *
+ *   (B) Special-case error-shaped variants inside wit-js-bindgen so
+ *       every `--role runtime-guest` consumer sees `Error`-like
+ *       objects. Rejected: a shape-based heuristic ("variants whose
+ *       arms all carry a single `string`") is opaque + surprising
+ *       (the emitted `libduckdb.runtime-guest.d.mts` has five
+ *       distinct variants with string arms — `Duckerror`,
+ *       `Configerror`, `StreamError`, plus mixed-shape `TvmError` —
+ *       so a general rule would misfire), and a name-based heuristic
+ *       ("types matching `/.*error$/i`") couples the emitter to WIT
+ *       naming conventions it should not know about. A future
+ *       opt-in convention (WIT `@js-error` attribute or similar) is
+ *       plausible but not implemented in wit-js-bindgen today, and
+ *       even then would carry the entire runtime-guest consumer
+ *       fleet along with any behavioural change.
+ *
+ *   (C) Change DuckLink WIT `duckerror` to `result<T, string>` (or a
+ *       simple `record { kind: string; message: string }`).
+ *       Rejected: strips the arm tag from the WIT contract; every
+ *       native Rust consumer of DuckLink today matches on the
+ *       variant tags directly, and demolishing that costs more than
+ *       the shim.
+ *
+ * (A) wins on cost + blast-radius: the shim is localised, the WIT
+ * contract stays honest, and downstream JS keeps a single ergonomic
+ * error shape. If future runtime-guest consumers (W2 `@wasmos/host-
+ * component` portable-wasm mode; W3 `@wasmos/sdk`) grow their own
+ * variant-of-strings error surfaces, each package writes its own
+ * 5-line shim in the same shape as this one — the pattern is
+ * duplicated but each duplication is small and self-documenting.
  *
  * Exported so future landings (e.g. a Node-lane variant using a
  * different transport) can reuse the mapping.
@@ -686,8 +750,10 @@ export function wrapEmittedDatabase(
 
 function duckErrorToDucklinkError(v: EmittedDuckError): DuckLinkDuckerror {
   // The WIT duckerror variant carries only a string payload per
-  // arm; the tag itself is the "code" the caller may switch on.
-  return { message: `${v.tag}: ${v.val}` };
+  // arm; the tag itself is the "kind" a caller may switch on. Both
+  // `kind` (machine) and `message` ("<kind>: <payload>", human) are
+  // preserved so consumers pick whichever suits their surface.
+  return { kind: v.tag, message: `${v.tag}: ${v.val}` };
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {

@@ -515,7 +515,7 @@ describe("wrapEmittedDatabase", () => {
     expect(execR.val.rows).toHaveLength(1);
   });
 
-  it("normalises the runtime-guest duckerror variant into {message} on the err arm", () => {
+  it("normalises the runtime-guest duckerror variant into {kind, message} on the err arm", () => {
     const emitted = {
       open: () => ({ tag: "ok" as const, val: {} }),
       close: () => { /* no-op */ },
@@ -533,12 +533,48 @@ describe("wrapEmittedDatabase", () => {
     if (r.tag !== "err") throw new Error("expected err");
     const err = r.val;
     if (typeof err === "string") throw new Error("expected object err");
+    expect(err.kind).toBe("invalidargument");
     expect(err.message).toBe("invalidargument: bad SQL near token");
     const p = db.prepare({}, "SELECT x FROM t WHERE x = $1");
     if (p.tag !== "err") throw new Error("expected err");
     const perr = p.val;
     if (typeof perr === "string") throw new Error("expected object err");
+    expect(perr.kind).toBe("invalidstate");
     expect(perr.message).toBe("invalidstate: no connection");
+  });
+
+  // Regression coverage — every arm of the WIT `variant duckerror`
+  // (invalidargument | unsupported | invalidstate | io | internal)
+  // must round-trip through the shim into a `{kind, message}` record.
+  // If the WIT variant grows a new arm upstream, the shim's
+  // `EmittedDuckError` type will fail to compile against the emitted
+  // bindings — this test then documents the expected mapping shape
+  // for the newcomer.
+  it.each([
+    ["invalidargument", "bad SQL near token"],
+    ["unsupported", "SELECT ... FOR UPDATE not supported"],
+    ["invalidstate", "connection closed"],
+    ["io", "disk full"],
+    ["internal", "assertion failed at duckdb/src/foo.cpp:42"],
+  ] as const)("maps duckerror arm %s → kind=%s / message='%s: <payload>'", (arm, payload) => {
+    const emitted = {
+      open: () => ({ tag: "ok" as const, val: {} }),
+      close: () => { /* no-op */ },
+      execute: () => ({
+        tag: "err" as const,
+        val: { tag: arm, val: payload } as unknown as { tag: typeof arm; val: string },
+      }),
+      prepare: () => { throw new Error("not used"); },
+    };
+    const db = wrapEmittedDatabase(
+      emitted as unknown as Parameters<typeof wrapEmittedDatabase>[0],
+    );
+    const r = db.execute({}, "SELECT x");
+    if (r.tag !== "err") throw new Error("expected err");
+    const err = r.val;
+    if (typeof err === "string") throw new Error("expected object err");
+    expect(err.kind).toBe(arm);
+    expect(err.message).toBe(`${arm}: ${payload}`);
   });
 
   it("wraps prepared-statement.execute error arms + delegates drop to Symbol.dispose", () => {
