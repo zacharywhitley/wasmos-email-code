@@ -29,15 +29,20 @@ wit-js-bindgen <WIT_PATH> [--world <NAME>] [--role <ROLES>] \
 
 `WIT_PATH` is a `.wit` file or a WIT package directory. `--world`
 defaults to the sole world in the package. `--role` accepts
-`consumer` (default), `implementer`, or a comma-separated combination.
-`--async-imports` (see below) opts individual imports into a
-`WebAssembly.Suspending` wrap for JSPI hosts. Output goes under
-`<OUT_DIR>`:
+`consumer` (default), `implementer`, `runtime-guest`, or a
+comma-separated combination. `--async-imports` (see below) opts
+individual imports into a `WebAssembly.Suspending` wrap for JSPI
+hosts. Output goes under `<OUT_DIR>`:
 
 - Consumer: `<world>.mjs` + `<world>.d.ts` — call a wasm module that
   exports the WIT.
 - Implementer: `<world>.impl.mjs` + `<world>.impl.d.ts` — satisfy a
   WIT that a wasm module imports.
+- Runtime-guest: `<world>.runtime-guest.mjs` +
+  `<world>.runtime-guest.d.ts` — drive a component through the
+  `@tegmentum/wasmos-browser` runtime-guest driver, speaking the
+  wasm-cm runtime-guest byte-frame codec directly (no jco needed).
+  See [`docs/runtime-guest-role.md`](docs/runtime-guest-role.md).
 
 The consumer-role emitted module exposes one entry point:
 
@@ -76,6 +81,51 @@ box.instance = (await WebAssembly.instantiate(module, { ...bag })).instance;
 Runtime canonical-ABI helpers (string transcode, list marshal,
 record layout, variant discriminant, flags pack) are inlined into
 each generated `.mjs` — no companion npm package to install.
+
+### `--role runtime-guest` (byte-frame codec, no jco)
+
+The runtime-guest role emits bindings that drive a component
+through `@tegmentum/wasmos-browser`'s runtime-guest driver — a
+portable executor that speaks the wasm-cm `wasmcm-runtime-guest`
+crate's tagged byte-frame codec (25 tags, self-describing wire
+format). The emitted module inlines its own
+`encodeFrame`/`decodeFrame` pair mirroring
+`wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs`, so there is
+no runtime dependency on `@bytecodealliance/jco`,
+`@tegmentum/wasi-polyfill`, or any external codec npm package.
+
+```js
+import { bindRuntimeGuest, registerHostProviders } from "./w.runtime-guest.mjs";
+
+// A driver from @tegmentum/wasmos-browser: registerHostProvider,
+// registerRouter, parseComponent, instantiateWithImports, callExport.
+const handles = registerHostProviders(driver, {
+  "wasi:cli/environment@0.2.6": {
+    getEnvironment() { return [["FOO", "bar"]]; },
+  },
+});
+const componentHandle = driver.parseComponent(workloadBytes);
+const instanceHandle = driver.instantiateWithImports(
+  componentHandle,
+  Object.entries(handles).map(([interfaceName, providerHandle]) =>
+    ({ interfaceName, providerHandle })),
+);
+const api = bindRuntimeGuest(driver, instanceHandle);
+api.translate({ x: 1.5, y: -2.25 });  // typed call, marshalled via the codec
+```
+
+Full deep-dive with worked example and DuckLink acceptance shape:
+[`docs/runtime-guest-role.md`](docs/runtime-guest-role.md).
+
+Type-constructor coverage matches the codec-gap investigation
+(`elena-wasm/docs/investigations/runtime-guest-codec-vs-ducklink.md`):
+every primitive, record, tuple, variant, enum, flags, option,
+result, list, and own<T>/borrow<T> handle. `stream<T>` /
+`future<T>` (Path-B minimal codec) and `error-context` are
+deferred; async imports are sync-only for v0.1. `--typed-client`
+does not compose with `--role runtime-guest` (rejected up front)
+because the runtime-guest emitter already produces a typed
+factory (`bindRuntimeGuest`).
 
 ### `--async-imports` (JSPI opt-in)
 
