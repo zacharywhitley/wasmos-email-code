@@ -1,0 +1,42 @@
+# Vela policy DSL — Notion collaborative demo.
+#
+# This file is the SOURCE OF TRUTH for the per-page read + edit rules
+# the examples/vela-notion demo enforces. Because there is no shipped
+# JS-side policy runtime yet (D-017 policy DSL runs client-side in
+# Rust; the JS-side compiled-record consumer is a follow-up), the
+# demo hardcodes the equivalent JS evaluation in `src/main.mjs` with
+# a comment pointing back at this file. When a `@vela/policy` package
+# lands with a `compileToJs(source)` seam, this file becomes the sole
+# authoring surface and the JS runtime loads the compiled record.
+#
+# Grammar summary — see the wasmos-policy crate's README + D-017:
+#
+#   policy    ::= 'policy' STRING ('version' STRING)? '{' rule* '}'
+#   rule      ::= effect action_spec ('if' expr)?
+#   effect    ::= 'allow' | 'deny'
+#   action_spec ::= (IDENT | '*') '.' IDENT '(' IDENT ')'
+#
+# Deny overrides allow; unmatched requests are denied (fail-closed).
+
+policy "notion" version "0.1.0" {
+    # Anyone in the page's viewer list, or an admin, can read.
+    #
+    # `principal.role` is the caller's role from the users table.
+    # `page.viewers` is a caller-populated list facet materialized
+    # from the page_permissions table at sign-in / on membership
+    # change — every user in the page's permission set (any role,
+    # editor or viewer) counts as a viewer.
+    allow page.read(page)
+        if principal.id in page.viewers
+        or principal.role == "admin"
+
+    # Only listed editors, or admins, can edit.
+    #
+    # `page.editors` is a caller-populated list facet: users whose
+    # page_permissions role is "editor". A user in `page.viewers`
+    # but not `page.editors` sees a read-only editor (toolbar
+    # hidden, contenteditable off).
+    allow page.edit(page)
+        if principal.id in page.editors
+        or principal.role == "admin"
+}

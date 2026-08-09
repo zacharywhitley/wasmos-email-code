@@ -1,0 +1,13 @@
+[
+    { "page_id": "general-intro",      "user_id": "alice", "role": "editor" },
+    { "page_id": "general-intro",      "user_id": "bob",   "role": "editor" },
+    { "page_id": "general-intro",      "user_id": "carol", "role": "editor" },
+
+    { "page_id": "q3-planning",        "user_id": "alice", "role": "editor" },
+    { "page_id": "q3-planning",        "user_id": "bob",   "role": "editor" },
+    { "page_id": "q3-planning",        "user_id": "carol", "role": "viewer" },
+
+    { "page_id": "runbook-onboarding", "user_id": "carol", "role": "editor" },
+
+    { "page_id": "notes-carol",        "user_id": "carol", "role": "editor" }
+]
