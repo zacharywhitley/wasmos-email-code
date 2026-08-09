@@ -1,0 +1,302 @@
+// Node-based smoke boot for the DuckLink runtime-guest wire path.
+//
+// Boots the ducklink core wasip2 component through the runtime-guest
+// interpreter — no browser, no vite, no jco. Registers WASI providers
+// (from `@wasmos/runtime-guest-bridge`) + duckdb:extension host stubs,
+// then calls `open(':memory:')` and executes a trivial `SELECT 1`
+// through the emitted bindings.
+//
+// Runs from the elena-wasm repo root against the sibling ducklink
+// build (`$DUCKLINK_CORE` / default `~/git/ducklink/web/public/…`)
+// and the runtime-guest interpreter shipped by
+// `@tegmentum/wasmos-browser` (`$RUNTIME_GUEST_WASM` / default
+// `~/git/wit-js-bindgen/…`).
+//
+// The bindings under `packages/dataset-ducklink/src/bindings-runtime-
+// guest/` are generated from the ACTUAL wasm binary rather than from
+// ducklink's WIT source — see the `gen-ducklink` justfile recipe —
+// so the interface set below moves with the shipped ducklink build.
+//
+// Success = the script prints `SELECT 1 -> ok` and exits 0.
+
+import { readFile } from "node:fs/promises";
+import { pathToFileURL, fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const PKG_ROOT = resolve(HERE, "..");
+const REPO_ROOT = resolve(PKG_ROOT, "..", "..");
+
+const RUNTIME_GUEST_WASM =
+  process.env.RUNTIME_GUEST_WASM ??
+  "/Users/zacharywhitley/git/wit-js-bindgen/examples/wasmos-browser/runtime-guest/wasmcm_runtime_guest.wasm";
+const DUCKLINK_CORE =
+  process.env.DUCKLINK_CORE ??
+  "/Users/zacharywhitley/git/ducklink/web/public/ducklink_core.wasm";
+
+const wasmosBrowser = await import(
+  pathToFileURL(
+    resolve(
+      REPO_ROOT,
+      "packages/dataset-ducklink/node_modules/@tegmentum/wasmos-browser/src/index.mjs",
+    ),
+  ).href
+);
+const bridge = await import(
+  pathToFileURL(
+    resolve(REPO_ROOT, "packages/runtime-guest-bridge/dist/index.js"),
+  ).href
+);
+const bindings = await import(
+  pathToFileURL(
+    resolve(
+      REPO_ROOT,
+      "packages/dataset-ducklink/dist/bindings-runtime-guest/libduckdb.runtime-guest.mjs",
+    ),
+  ).href
+);
+
+console.log("[smoke] loaded modules");
+
+const rgBytes = await readFile(RUNTIME_GUEST_WASM);
+console.log(`[smoke] runtime-guest wasm ${rgBytes.length} bytes`);
+// JSPI unlocks the sync/async bridge that lets wasm-cm resume
+// interpretation across async provider callbacks. `auto` picks it
+// when available; Node 26+ enables it by default.
+const boot = await wasmosBrowser.bootRuntimeGuest(rgBytes, {
+  jspi: process.env.RUNTIME_GUEST_JSPI === "off" ? false : "auto",
+});
+const driver = Object.assign(boot.driver, {
+  registerRouter: wasmosBrowser.registerRouter,
+});
+console.log(
+  "[smoke] runtime-guest booted (has registerRouter=" +
+    (typeof driver.registerRouter === "function") +
+    ")",
+);
+
+const componentBytes = await readFile(DUCKLINK_CORE);
+console.log(`[smoke] component ${componentBytes.length} bytes`);
+
+// Wasi interface set the built `ducklink_core.wasm` currently
+// imports — tagged @0.2.9. The polyfill's version-agnostic
+// resolver satisfies these from @0.2.0-registered plugins.
+const wasiInterfaces = [
+  "wasi:cli/environment@0.2.9",
+  "wasi:cli/exit@0.2.9",
+  "wasi:cli/stdin@0.2.9",
+  "wasi:cli/stdout@0.2.9",
+  "wasi:cli/stderr@0.2.9",
+  "wasi:cli/terminal-input@0.2.9",
+  "wasi:cli/terminal-output@0.2.9",
+  "wasi:cli/terminal-stdin@0.2.9",
+  "wasi:cli/terminal-stdout@0.2.9",
+  "wasi:cli/terminal-stderr@0.2.9",
+  "wasi:clocks/monotonic-clock@0.2.9",
+  "wasi:clocks/wall-clock@0.2.9",
+  "wasi:filesystem/preopens@0.2.9",
+  "wasi:filesystem/types@0.2.9",
+  "wasi:io/error@0.2.9",
+  "wasi:io/poll@0.2.9",
+  "wasi:io/streams@0.2.9",
+  "wasi:random/random@0.2.9",
+  "wasi:random/insecure-seed@0.2.9",
+];
+
+const polyfill = await bridge.createStandardPolyfill({
+  filesystem: {
+    preopens: [{ path: "/" }],
+    mkdirs: ["/.duckdb"],
+  },
+});
+const wasiImpls = await bridge.createWasiProviders({
+  polyfill,
+  interfaces: wasiInterfaces,
+});
+console.log(
+  `[smoke] wasi impls: ${Object.keys(wasiImpls).length} interfaces`,
+);
+
+const duckdbStubImpls = {
+  "duckdb:component/host-extension-loader": { requestLoad: () => false },
+  "duckdb:component/extension-loader-hooks": {
+    getPendingRegistrations: () => ({
+      scalars: [],
+      tables: [],
+      aggregates: [],
+      macros: [],
+      replacementScans: [],
+      logicalTypes: [],
+      casts: [],
+    }),
+  },
+  "duckdb:extension/types@4.0.0": {},
+  "duckdb:extension/column-types@4.0.0": {},
+  "duckdb:extension/callback-dispatch@4.0.0": {
+    callScalarBatchCol: () => { throw new Error("callbacks unavailable"); },
+    callAggregateCol: () => { throw new Error("callbacks unavailable"); },
+    callCastCol: () => { throw new Error("callbacks unavailable"); },
+    callScalar: () => { throw new Error("callbacks unavailable"); },
+    callTable: () => { throw new Error("callbacks unavailable"); },
+    callPragma: () => { throw new Error("callbacks unavailable"); },
+  },
+  "duckdb:extension/collation-host@4.0.0": {
+    collationList: () => [],
+  },
+  "duckdb:extension/files-host@4.0.0": {
+    fileOpen: () => ({ tag: "err", val: "files-host not wired" }),
+    fileRead: () => ({ tag: "err", val: "files-host not wired" }),
+    fileClose: () => ({ tag: "err", val: "files-host not wired" }),
+  },
+  "duckdb:extension/index-host@4.0.0": {
+    indexTypeList: () => [],
+    indexCreate: () => ({ tag: "err", val: { tag: "internal", val: "index-host not wired" } }),
+    indexAppend: () => ({ tag: "err", val: { tag: "internal", val: "index-host not wired" } }),
+    indexBuild: () => ({ tag: "err", val: { tag: "internal", val: "index-host not wired" } }),
+    indexSearch: () => ({ tag: "err", val: { tag: "internal", val: "index-host not wired" } }),
+    indexDrop: () => ({ tag: "err", val: { tag: "internal", val: "index-host not wired" } }),
+  },
+  "duckdb:extension/optimizer-host@4.0.0": {
+    optimizerList: () => [],
+    callOptimize: () => ({ tag: "err", val: { tag: "internal", val: "optimizer-host not wired" } }),
+  },
+  "duckdb:extension/parser-host@4.0.0": {
+    parserList: () => [],
+    callParse: () => ({ tag: "err", val: { tag: "internal", val: "parser-host not wired" } }),
+  },
+  "duckdb:extension/pragma-host@4.0.0": {
+    pragmaList: () => [],
+  },
+  "duckdb:extension/storage-host@4.0.0": {},
+  "duckdb:extension/table-stream-host@4.0.0": {},
+  "tvm:memory/types@0.1.0": {},
+  "tvm:memory/bytes@0.1.0": {
+    read: () => { throw new Error("tvm:memory/bytes not wired"); },
+    write: () => { throw new Error("tvm:memory/bytes not wired"); },
+  },
+  "tvm:memory/manager@0.1.0": {
+    createRegion: () => { throw new Error("tvm:memory/manager not wired"); },
+    destroyRegion: () => { throw new Error("tvm:memory/manager not wired"); },
+    alloc: () => { throw new Error("tvm:memory/manager not wired"); },
+    dealloc: () => { throw new Error("tvm:memory/manager not wired"); },
+    describeRegion: () => { throw new Error("tvm:memory/manager not wired"); },
+  },
+};
+
+const impls = { ...wasiImpls, ...duckdbStubImpls };
+
+console.log("[smoke] parseComponent…");
+const componentHandle = driver.parseComponent(componentBytes);
+console.log(`[smoke] componentHandle=${componentHandle}`);
+
+console.log("[smoke] registerHostProviders…");
+const providerHandles = bindings.registerHostProviders(driver, impls);
+console.log(
+  `[smoke] registered ${Object.keys(providerHandles).length} providers`,
+);
+
+// Typedef- / resource-only interfaces still show up in the
+// component's declared import list, but the emitted
+// `registerHostProviders` skips them (nothing to route). Fill the
+// gap with empty-router provider handles so
+// `instantiateWithImports` sees every declared import satisfied.
+const emptyShimIfaces = [
+  "duckdb:extension/types@4.0.0",
+  "duckdb:extension/column-types@4.0.0",
+  "tvm:memory/types@0.1.0",
+  "wasi:cli/terminal-input@0.2.9",
+  "wasi:cli/terminal-output@0.2.9",
+  "wasi:filesystem/types@0.2.9",
+  "wasi:io/error@0.2.9",
+  "wasi:io/streams@0.2.9",
+];
+let addedShims = 0;
+const alreadyBound = new Set(Object.keys(providerHandles));
+for (const name of emptyShimIfaces) {
+  if (alreadyBound.has(name)) continue;
+  // Register with a generous funcCount ceiling — the runtime
+  // validates `funcIdx < num_funcs` at canon-lower time, before
+  // any router callback runs. Typedef-only interfaces mostly have
+  // 0 functions, but some (e.g. `wasi:io/streams` in the current
+  // ducklink build) declare methods on resource types the wasm
+  // exposes. 64 is safely above every wasi/duckdb typedef-only
+  // interface's function count today.
+  const handle = driver.registerHostProvider(name, 64);
+  driver.registerRouter(handle, (funcIdx) => {
+    throw new Error(
+      `[smoke shim] ${name} funcIdx=${funcIdx} — typedef-only iface stub reached (unexpected)`,
+    );
+  });
+  providerHandles[name] = handle;
+  addedShims += 1;
+}
+console.log(`[smoke] added ${addedShims} typedef-only shim providers`);
+
+console.log(
+  `[smoke] instantiateWithImports (${Object.keys(providerHandles).length} providers)…`,
+);
+const importList = Object.entries(providerHandles).map(
+  ([interfaceName, providerHandle]) => ({ interfaceName, providerHandle }),
+);
+let instanceHandle;
+try {
+  instanceHandle = await driver.instantiateWithImports(
+    componentHandle,
+    importList,
+  );
+} catch (err) {
+  // F1 landing: name-side of instantiate is unblocked (every
+  // declared import is now satisfied). The next wall is a
+  // wasm-cm runtime-guest interpreter stack overflow while
+  // interpreting ducklink's init sequence — a genuine
+  // interpreter limitation with a 43 MB component. The dashboard
+  // browser boot may or may not hit it (V8 stack ergonomics
+  // differ), but the Node smoke path currently traps on
+  // `wasm-function[3881]` recursion in `wasmcm_runtime_guest.wasm`.
+  // Left as F2's problem — the assertion here surfaces the
+  // handoff precisely.
+  if (err && String(err.message).includes("Maximum call stack size")) {
+    console.error(
+      "[smoke] BLOCKED at instantiateWithImports — wasm-cm runtime-guest " +
+        "interpreter overflowed the JS stack while interpreting ducklink init. " +
+        "This is F2's problem: the interpreter's recursive dispatch loop " +
+        "cannot handle a 43 MB component's deep init chain. Every declared " +
+        "import IS satisfied (F1 done) — see the resolved provider list above.",
+    );
+    process.exit(2);
+  }
+  throw err;
+}
+console.log(`[smoke] instanceHandle=${instanceHandle}`);
+
+console.log("[smoke] bindRuntimeGuest…");
+const api = bindings.bindRuntimeGuest(driver, instanceHandle);
+console.log(`[smoke] api keys:`, Object.keys(api));
+
+const dbIface = api["duckdb:component/database"];
+if (!dbIface || typeof dbIface.open !== "function") {
+  throw new Error("no duckdb:component/database.open on the api");
+}
+
+console.log("[smoke] db.open(':memory:')…");
+const openResult = dbIface.open(":memory:");
+console.log(`[smoke] openResult tag=${openResult.tag}`);
+if (openResult.tag === "err") {
+  console.error("[smoke] open err:", openResult);
+  process.exit(1);
+}
+const conn = openResult.val;
+
+console.log("[smoke] db.execute('SELECT 1')…");
+const execResult = dbIface.execute(conn, "SELECT 1");
+console.log(`[smoke] execResult tag=${execResult.tag}`);
+if (execResult.tag === "err") {
+  console.error("[smoke] execute err:", execResult);
+  process.exit(1);
+}
+const qr = execResult.val;
+const firstRow = qr.rows?.[0];
+console.log(`[smoke] SELECT 1 -> row=${JSON.stringify(firstRow)}`);
+
+console.log("[smoke] SELECT 1 -> ok");
+console.log("[smoke] OK");

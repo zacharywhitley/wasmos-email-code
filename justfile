@@ -83,39 +83,54 @@ gen-protocol:
 
 # Regenerate the runtime-guest JS bindings for
 # @wasmos/dataset-ducklink from the sibling ducklink checkout's
-# `duckdb:component` WIT world. Emits the byte-frame-codec-speaking
-# runtime-guest module pair (`libduckdb.runtime-guest.mjs` +
-# `libduckdb.runtime-guest.d.mts`) that drives the DuckLink core
+# built `ducklink_core.wasm` component. Emits the byte-frame-codec-
+# speaking runtime-guest module pair (`libduckdb.runtime-guest.mjs`
+# + `libduckdb.runtime-guest.d.mts`) that drives the DuckLink core
 # through `@tegmentum/wasmos-browser`'s runtime-guest driver
 # (`bindRuntimeGuest` + `registerHostProviders`), no jco needed.
 #
-# Runs against ducklink's own nested wit/ tree — this pulls in
-# duckdb:extension, tvm:memory, and the WASI 0.2.6 packages the
-# core imports without vendoring them into elena-wasm's wit/deps.
+# Deriving the bindings from the wasm binary (rather than
+# `${DUCKLINK_DIR}/wit/core/wit`) keeps the emitted interface names
+# in lockstep with whatever ducklink build is shipped in `web/public/`.
+# The source WIT tree occasionally races ahead of the built wasm
+# (e.g. a WIT `use duckdb:extension/*@5.0.0` while the binary still
+# imports `@4.0.0`), which shows up as an `UnsatisfiedImport` at
+# `instantiateWithImports` time. Regenerating from the wasm avoids
+# that trap — whenever ducklink rebuilds, re-run `just gen-ducklink`
+# and both sides move together.
+#
 # `--role runtime-guest` produces a self-contained module with the
 # codec inlined; the emitted surface is `bindRuntimeGuest(driver,
 # instanceHandle) -> api` for the world exports (interface-scoped
 # under `api["duckdb:component/database"]` and friends), plus
 # `registerHostProviders(driver, impls)` for the world imports.
 # See W1a docs: docs/runtime-guest-role.md in wit-js-bindgen.
+DUCKLINK_CORE_WASM := env_var_or_default("DUCKLINK_CORE_WASM", DUCKLINK_DIR + "/web/public/ducklink_core.wasm")
+
 gen-ducklink:
     @test -x {{WIT_JS_BINDGEN}} || { \
         echo "error: wit-js-bindgen not built. Run 'cargo build --release' in ~/git/wit-js-bindgen." >&2; \
         exit 1; \
     }
-    @test -d {{DUCKLINK_DIR}}/wit/core/wit || { \
-        echo "error: DUCKLINK_DIR={{DUCKLINK_DIR}} does not contain wit/core/wit." >&2; \
-        echo "Clone https://github.com/tegmentum/ducklink or set DUCKLINK_DIR." >&2; \
+    @test -f {{DUCKLINK_CORE_WASM}} || { \
+        echo "error: DUCKLINK_CORE_WASM={{DUCKLINK_CORE_WASM}} does not exist." >&2; \
+        echo "Clone https://github.com/tegmentum/ducklink and build, or set DUCKLINK_CORE_WASM." >&2; \
         exit 1; \
     }
     rm -rf packages/dataset-ducklink/src/bindings-runtime-guest
     mkdir -p packages/dataset-ducklink/src/bindings-runtime-guest
-    {{WIT_JS_BINDGEN}} {{DUCKLINK_DIR}}/wit/core/wit \
-        --world libduckdb --role runtime-guest \
+    {{WIT_JS_BINDGEN}} {{DUCKLINK_CORE_WASM}} \
+        --world root --role runtime-guest \
         --out packages/dataset-ducklink/src/bindings-runtime-guest
-    for f in packages/dataset-ducklink/src/bindings-runtime-guest/*.d.ts; do \
-        mv "$f" "${f%.d.ts}.d.mts"; \
-    done
+    # Extracted WIT names the world `root`; rename to `libduckdb` so
+    # the consumer's import path (`bindings-runtime-guest/libduckdb.runtime-guest.mjs`)
+    # stays stable across wasm rebuilds.
+    mv packages/dataset-ducklink/src/bindings-runtime-guest/root.runtime-guest.mjs \
+       packages/dataset-ducklink/src/bindings-runtime-guest/libduckdb.runtime-guest.mjs
+    cp packages/dataset-ducklink/src/bindings-runtime-guest/root.runtime-guest.d.ts \
+       packages/dataset-ducklink/src/bindings-runtime-guest/libduckdb.runtime-guest.d.mts
+    mv packages/dataset-ducklink/src/bindings-runtime-guest/root.runtime-guest.d.ts \
+       packages/dataset-ducklink/src/bindings-runtime-guest/libduckdb.runtime-guest.d.ts
 
 # Run every JS package's build.
 js-build:

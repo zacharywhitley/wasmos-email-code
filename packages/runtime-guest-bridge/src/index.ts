@@ -57,6 +57,7 @@ export {
 export {
   type BuildWasiImplsOptions,
   type BuildWasiImplsResult,
+  type CreateStandardPolyfillOptions,
   type CreateWasiProvidersLifecycle,
   type CreateWasiProvidersOptions,
   type DisposeAllResult,
@@ -64,6 +65,7 @@ export {
   type LiveImportedHandles,
   type WasiImpls,
   buildWasiImpls,
+  createStandardPolyfill,
   createWasiProviders,
   createWasiProvidersWithLifecycle,
   disposeAllImportedResources,
