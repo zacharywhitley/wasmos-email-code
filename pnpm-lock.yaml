@@ -773,6 +773,9 @@ importers:
       '@vela/dashboard':
         specifier: workspace:*
         version: link:../../packages/dashboard
+      '@vela/reactive':
+        specifier: workspace:*
+        version: link:../../packages/reactive
       '@vela/router':
         specifier: workspace:*
         version: link:../../packages/router
@@ -782,6 +785,9 @@ importers:
       '@wasmos/dataset-duckdb-wasm':
         specifier: workspace:*
         version: link:../../packages/dataset-duckdb-wasm
+      '@wasmos/notifications':
+        specifier: workspace:*
+        version: link:../../packages/notifications
       '@wasmos/visualization':
         specifier: workspace:*
         version: link:../../packages/visualization
@@ -792,6 +798,9 @@ importers:
       vite:
         specifier: ^6.4.3
         version: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11))
 
   examples/vela-github-viewer:
     dependencies:
@@ -5767,6 +5776,14 @@ snapshots:
       chai: 6.2.2
       tinyrainbow: 3.1.1
 
+  '@vitest/mocker@4.1.10(vite@6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11))':
+    dependencies:
+      '@vitest/spy': 4.1.10
+      estree-walker: 3.0.3
+      magic-string: 0.30.21
+    optionalDependencies:
+      vite: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
+
   '@vitest/mocker@4.1.10(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11))':
     dependencies:
       '@vitest/spy': 4.1.10
@@ -7077,6 +7094,34 @@ snapshots:
   vitefu@1.1.3(vite@6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)):
     optionalDependencies:
       vite: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
+
+  vitest@4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)):
+    dependencies:
+      '@vitest/expect': 4.1.10
+      '@vitest/mocker': 4.1.10(vite@6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11))
+      '@vitest/pretty-format': 4.1.10
+      '@vitest/runner': 4.1.10
+      '@vitest/snapshot': 4.1.10
+      '@vitest/spy': 4.1.10
+      '@vitest/utils': 4.1.10
+      es-module-lexer: 2.3.1
+      expect-type: 1.4.0
+      magic-string: 0.30.21
+      obug: 2.1.4
+      pathe: 2.0.3
+      picomatch: 4.0.5
+      std-env: 4.2.0
+      tinybench: 2.9.0
+      tinyexec: 1.3.0
+      tinyglobby: 0.2.17
+      tinyrainbow: 3.1.1
+      vite: 6.4.3(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)
+      why-is-node-running: 2.3.0
+    optionalDependencies:
+      '@types/node': 22.20.1
+      happy-dom: 20.11.1
+    transitivePeerDependencies:
+      - msw
 
   vitest@4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11)):
     dependencies:

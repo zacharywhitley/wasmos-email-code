@@ -71,7 +71,7 @@ absent from the DOM entirely (not `display: none`) because Alice's
 role doesn't satisfy the panel's `require role in ("manager",
 "admin")` gate — devtools inspection can't reveal it.
 
-Four flows exercise the whole stack end-to-end:
+Five flows exercise the whole stack end-to-end:
 
 ### (a) View as engineer → hidden Revenue panel
 
@@ -111,7 +111,49 @@ D3 renderer ships click-on-bar selection today); the programmatic
 `publishSelection` path is the same seam the brush handler will
 call.
 
-### (d) Share URL → filter + selection state preserved
+### (d) Error rate crosses threshold → alert badge
+
+The `Error rate` panel's live rows are teed into an in-page
+`@wasmos/notifications` store (see `src/panel-alerts.mjs`). When
+the maximum per-service hourly rate crosses a configurable
+threshold — hard-coded to 5% in the demo (`ERROR_RATE_THRESHOLD =
+0.05` in `src/main.mjs`) — the wiring posts a `warning`-severity
+notification via `notifications.post({...})` as a **broadcast**
+(`targetPrincipal: undefined`) so every viewer's badge lights up.
+
+The header badge (`Alerts` next to the auth chip) shows the unread
+count via the `@wasmos/notifications/reactive-adapter`
+`unreadCountCell(store, "*")` cell — the `"*"` principal is just a
+subscribe key; broadcasts land in every subscriber's inbox.
+Clicking the badge drops down the most recent 20 rows; a
+`Mark all read` button clears the count.
+
+**Debounce.** Two guards keep the alert from spamming:
+
+- A `hasFired` flag prevents re-posting until the value drops back
+  below the threshold — one crossing = at most one post per
+  crossing episode.
+- Additionally, a `cooldownMs` window (60 s in the demo) throttles
+  posts while the condition persists across multiple polls of the
+  same value.
+
+**Cross-tab sync.** The store is constructed with
+`{ enableCrossTab: true }`, so opening two tabs of the dashboard
+shares the badge count + notification list across both tabs via a
+`BroadcastChannel("wasmos-notifications-sync")`. An alert firing in
+tab A lights the badge in tab B.
+
+**Opt-in.** Passing `threshold: null` to `wireErrorRateAlerts`
+turns the alert into a no-op — a caller who configures no
+threshold pays for nothing.
+
+The wiring uses a small `wrapDatasetProviderWithSniff` proxy in
+`src/panel-alerts.mjs` that identifies the Error rate query by its
+`avg(CAST(value_bool AS INT))` SQL fragment and tees off the rows
+into the alert evaluator; every other panel's subscription passes
+through the underlying `DatasetProvider` untouched.
+
+### (e) Share URL → filter + selection state preserved
 
 Flip the **time-range** filter to `last-7d`. `installRouterSync`
 writes `?time-range=last-7d` into the URL within a microtask.
@@ -284,7 +326,11 @@ examples/vela-dashboard/
 ├── src/
 │   ├── main.mjs                 ← boot: mount, wire auth + router + filters
 │   ├── demo-data.mjs            ← duckdb-wasm DatasetProvider + sqlSeed builder
-│   └── demo-data-mock.mjs       ← pre-duckdb-wasm mock provider (preserved for tests)
+│   ├── demo-data-mock.mjs       ← pre-duckdb-wasm mock provider (preserved for tests + SSR)
+│   ├── panel-alerts.mjs         ← Error-rate threshold → @wasmos/notifications wiring
+│   ├── panel-alerts.test.mjs    ← vitest coverage for the alert wiring
+│   ├── ssr.mjs                  ← Node SSR entry — panels' first-frame HTML + hydration payload
+│   └── ssr.test.mjs             ← vitest coverage for the SSR entry
 ├── scripts/
 │   ├── generate-seed.mjs        ← regenerate seed/*.json deterministically
 │   └── build-dashboard.mjs      ← .viz + .dashboard.viz → dist/*.compiled.json

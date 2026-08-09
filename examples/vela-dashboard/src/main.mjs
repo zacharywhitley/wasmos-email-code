@@ -34,6 +34,7 @@ import { loadDashboard } from "@wasmos/visualization-ir";
 import { defineVelaChart } from "@wasmos/visualization/vela-chart";
 import { Router, installBrowserHistory } from "@vela/router";
 import { createDuckDbWasmDataset } from "@wasmos/dataset-duckdb-wasm";
+import { createInMemoryNotifications } from "@wasmos/notifications";
 // Vite transforms JSON imports into ES modules automatically —
 // no `with { type: "json" }` assertion (Vite would then serve the
 // file with a text/javascript MIME type that strict JSON-module
@@ -46,6 +47,25 @@ import {
     resolveTimeRange,
     DEMO_NOW_MS,
 } from "./demo-data.mjs";
+import {
+    renderNotificationBadge,
+    wireErrorRateAlerts,
+    wrapDatasetProviderWithSniff,
+} from "./panel-alerts.mjs";
+
+// ---------------------------------------------------------------------------
+// Notification store — one per-tab, wired for cross-tab sync so two
+// open dashboard tabs share the same badge count + fire-once
+// deduplication. Threshold + cooldown are tunable at boot; see the
+// README's "Panel alerts" section.
+// ---------------------------------------------------------------------------
+const ERROR_RATE_THRESHOLD = 0.05; // 5% — fires when max hourly rate exceeds this
+const ALERT_COOLDOWN_MS = 60 * 1000; // one post per minute while above threshold
+const ALERT_PRINCIPAL = "*"; // subscribe key; notifications post as broadcasts
+
+const notifications = createInMemoryNotifications({
+    enableCrossTab: true,
+});
 
 const statusEl = document.getElementById("status");
 const badgePrincipal = document.getElementById("badge-principal");
@@ -191,10 +211,24 @@ const { sales, metrics } = await loadDemoSeed();
 const dataset = await createDuckDbWasmDataset({
     sqlSeed: buildSqlSeed({ sales, metrics }),
 });
-const datasetProvider = createDatasetProvider({
+const baseDatasetProvider = createDatasetProvider({
     dataset,
     nowMs: DEMO_NOW_MS,
 });
+
+// Wrap the DatasetProvider so the Error-rate panel's rows are teed off
+// into the notifications wiring. Every other panel's subscription
+// passes through untouched — see `wrapDatasetProviderWithSniff` for
+// the SQL-fragment identification of the error-rate query.
+const onErrorRateRows = wireErrorRateAlerts({
+    notifications,
+    threshold: ERROR_RATE_THRESHOLD,
+    cooldownMs: ALERT_COOLDOWN_MS,
+});
+const datasetProvider = wrapDatasetProviderWithSniff(
+    baseDatasetProvider,
+    onErrorRateRows,
+);
 setStatus("duckdb-wasm ready");
 
 // Mount!
@@ -216,6 +250,24 @@ const handle = host.mount(dashboardEl, compiled, {
 // don't tear it down until the page unloads.
 const filterBar = document.getElementById("filter-bar");
 renderFilterSelects(filterBar, handle);
+
+// Notification badge — reads `unreadCountCell(notifications, "*")`
+// (the wildcard principal matches broadcast posts fired by the
+// alert wiring) and drops down a small list on toggle click. The
+// badge shows unread count; clicking a "Mark all read" button in
+// the dropdown clears the count.
+const notifToggle = document.getElementById("notif-toggle");
+const notifCount = notifToggle?.querySelector(".notif-count");
+const notifDropdown = document.getElementById("notif-dropdown");
+if (notifToggle && notifCount && notifDropdown) {
+    renderNotificationBadge({
+        store: notifications,
+        principal: ALERT_PRINCIPAL,
+        toggleEl: notifToggle,
+        countEl: notifCount,
+        dropdownEl: notifDropdown,
+    });
+}
 
 // URL ↔ filter sync (opt-in per @vela/dashboard/router-sync).
 installRouterSync(handle, router);
@@ -282,6 +334,12 @@ window.__velaDashboard = {
     resolveTimeRange,
     demoNowMs: DEMO_NOW_MS,
     users: USERS,
+    notifications,
+    alertConfig: {
+        threshold: ERROR_RATE_THRESHOLD,
+        cooldownMs: ALERT_COOLDOWN_MS,
+        principal: ALERT_PRINCIPAL,
+    },
 };
 
 // Sign in as engineer by default so the demo lands on the

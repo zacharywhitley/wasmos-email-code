@@ -12,17 +12,22 @@
     "dev": "node scripts/build-dashboard.mjs && vite --host --port 5312 --strictPort",
     "preview": "vite preview --port 5312 --strictPort",
     "typecheck": "echo 'vela-dashboard example has no typescript sources'",
-    "regenerate-seed": "node scripts/generate-seed.mjs"
+    "regenerate-seed": "node scripts/generate-seed.mjs",
+    "ssr": "node scripts/build-dashboard.mjs && node src/ssr.mjs",
+    "test": "node scripts/build-dashboard.mjs && vitest run"
   },
   "dependencies": {
     "@vela/dashboard": "workspace:*",
+    "@vela/reactive": "workspace:*",
     "@vela/router": "workspace:*",
     "@wasmos/dataset": "workspace:*",
     "@wasmos/dataset-duckdb-wasm": "workspace:*",
+    "@wasmos/notifications": "workspace:*",
     "@wasmos/visualization": "workspace:*",
     "@wasmos/visualization-ir": "workspace:*"
   },
   "devDependencies": {
-    "vite": "^6.4.3"
+    "vite": "^6.4.3",
+    "vitest": "^4.1.10"
   }
 }
