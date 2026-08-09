@@ -23,6 +23,12 @@
 
 import { subscribeWithCallbacks } from "@wasmos/dataset";
 import { Router, installBrowserHistory } from "@vela/router";
+import { createInMemoryNotifications } from "@wasmos/notifications";
+import {
+    notificationCell,
+    resetUnreadCount,
+    unreadCountCell,
+} from "@wasmos/notifications/reactive-adapter";
 import {
     buildCardMoveSpec,
     createKanbanProvider,
@@ -37,6 +43,10 @@ const boardEl = document.getElementById("board");
 const toastEl = document.getElementById("toast");
 const badgePrincipal = document.getElementById("badge-principal");
 const badgeRole = document.getElementById("badge-role");
+const notifBellEl = document.getElementById("notif-bell");
+const notifBadgeEl = document.getElementById("notif-badge");
+const notifPanelEl = document.getElementById("notif-panel");
+const notifListEl = document.getElementById("notif-list");
 
 function setStatus(msg) {
     if (statusEl) statusEl.textContent = msg;
@@ -92,6 +102,9 @@ function renderAuthBadge() {
     badgeRole.textContent = roleOf(p) || "no role";
     // Re-render the board too — column drop-targets are role-gated.
     scheduleRender();
+    // Re-target the notifications badge at the new principal.
+    attachNotifCells(p?.id);
+    closeNotifPanel();
 }
 authRuntime.subscribe(renderAuthBadge);
 
@@ -149,6 +162,154 @@ router.navigate("/boards/engineering-q3", { replace: true });
 
 const seed = await loadKanbanSeed();
 const provider = createKanbanProvider(seed);
+
+// ---------------------------------------------------------------------------
+// Notifications — @wasmos/notifications wired for card-moved events. On
+// a successful drop, the card's `assigned_to` receives a directed
+// notification unless they moved the card themselves. Cross-tab
+// BroadcastChannel so a move in tab A (alice) appears in tab B (bob) —
+// the same origin, a different signed-in principal — without a page
+// refresh. The header bell + dropdown are powered by the reactive-adapter.
+// ---------------------------------------------------------------------------
+const notifications = createInMemoryNotifications({
+    enableCrossTab: true,
+    channelName: "wasmos-vela-kanban-notifications",
+});
+
+// `var` on notifCells — same TDZ-hoist rationale as renderQueued above:
+// the attachNotifCells / renderNotifBadge helpers are invoked from
+// renderAuthBadge before the file's textual bottom is reached.
+var notifCells = null;
+function attachNotifCells(principalId) {
+    if (notifCells) {
+        try { notifCells.unsubUnread(); } catch {}
+        try { notifCells.unsubLatest(); } catch {}
+        try { notifCells.unreadHandle.dispose(); } catch {}
+        try { notifCells.latestHandle.dispose(); } catch {}
+        notifCells = null;
+    }
+    if (!principalId) {
+        renderNotifBadge(0);
+        return;
+    }
+    const unreadHandle = unreadCountCell(notifications, principalId);
+    const latestHandle = notificationCell(notifications, principalId);
+    const unsubUnread = unreadHandle.subscribe(() => {
+        renderNotifBadge(unreadHandle.get());
+    });
+    const unsubLatest = latestHandle.subscribe(() => {
+        if (notifPanelEl?.dataset.open === "true") void renderNotifList(principalId);
+    });
+    notifCells = { unreadHandle, latestHandle, unsubUnread, unsubLatest, principalId };
+    renderNotifBadge(unreadHandle.get());
+}
+
+function renderNotifBadge(n) {
+    if (!notifBadgeEl) return;
+    notifBadgeEl.textContent = n > 99 ? "99+" : String(n);
+    notifBadgeEl.dataset.count = String(n);
+}
+
+async function renderNotifList(principalId) {
+    if (!notifListEl) return;
+    notifListEl.textContent = "";
+    if (!principalId) {
+        const empty = document.createElement("p");
+        empty.className = "notif-empty";
+        empty.textContent = "Sign in to see notifications.";
+        notifListEl.appendChild(empty);
+        return;
+    }
+    const rows = await notifications.listNotifications(principalId, {
+        onlyUnread: false,
+        limit: 20,
+        sinceMs: undefined,
+    });
+    if (rows.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "notif-empty";
+        empty.textContent = "No card-moved pings yet.";
+        notifListEl.appendChild(empty);
+        return;
+    }
+    rows.reverse();
+    for (const n of rows) {
+        notifListEl.appendChild(renderNotifRow(n, principalId));
+    }
+}
+
+function renderNotifRow(n, principalId) {
+    const row = document.createElement("article");
+    row.className = "notif-row" + (n.read ? "" : " unread");
+    row.dataset.testid = `notif-${n.id}`;
+
+    const title = document.createElement("div");
+    title.className = "notif-title";
+    title.textContent = n.title;
+    row.appendChild(title);
+
+    if (n.body) {
+        const body = document.createElement("div");
+        body.className = "notif-body";
+        body.textContent = n.body;
+        row.appendChild(body);
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "notif-meta";
+    const ts = new Date(Number(n.createdAtMs));
+    meta.textContent = `${n.source} · ${ts.toISOString().slice(11, 19)}`;
+    row.appendChild(meta);
+
+    if (n.actionUrl) {
+        const actions = document.createElement("div");
+        actions.className = "notif-actions";
+        const link = document.createElement("a");
+        link.href = n.actionUrl;
+        link.dataset.testid = `notif-action-${n.id}`;
+        link.textContent = "View card";
+        link.addEventListener("click", async (ev) => {
+            ev.preventDefault();
+            try { await notifications.markRead(n.id); } catch {}
+            await resetUnreadCount(notifications, principalId);
+            closeNotifPanel();
+        });
+        actions.appendChild(link);
+        row.appendChild(actions);
+    }
+    return row;
+}
+
+function openNotifPanel() {
+    if (!notifPanelEl) return;
+    notifPanelEl.dataset.open = "true";
+    notifBellEl?.setAttribute("aria-expanded", "true");
+    void renderNotifList(authRuntime.getPrincipal()?.id);
+}
+function closeNotifPanel() {
+    if (!notifPanelEl) return;
+    notifPanelEl.dataset.open = "false";
+    notifBellEl?.setAttribute("aria-expanded", "false");
+}
+function toggleNotifPanel() {
+    if (!notifPanelEl) return;
+    if (notifPanelEl.dataset.open === "true") closeNotifPanel();
+    else openNotifPanel();
+}
+notifBellEl?.addEventListener("click", async () => {
+    toggleNotifPanel();
+    const principalId = authRuntime.getPrincipal()?.id;
+    if (notifPanelEl?.dataset.open === "true" && principalId) {
+        await notifications.markAllRead(principalId);
+        await resetUnreadCount(notifications, principalId);
+    }
+});
+document.addEventListener("click", (ev) => {
+    if (notifPanelEl?.dataset.open !== "true") return;
+    if (notifBellEl?.contains(ev.target)) return;
+    if (notifPanelEl.contains(ev.target)) return;
+    closeNotifPanel();
+});
 
 // Local mirrors of the tables — updated by the subscribe callbacks
 // below. The render function reads exclusively from these mirrors so
@@ -426,6 +587,11 @@ async function handleDrop({ cardId, targetColumnId }) {
         return;
     }
 
+    // Capture the source column BEFORE the mutation lands so the
+    // notification body can render the "from → to" narrative.
+    const srcColumn = columnsById.get(card.column_id);
+    const dstColumn = columnsById.get(targetColumnId);
+
     // Compute the drop position — end of the target column's card
     // list. Positions are sparse integers; picking `maxPos + 1`
     // avoids re-numbering neighbors.
@@ -450,10 +616,42 @@ async function handleDrop({ cardId, targetColumnId }) {
         // more to do here — writes and cross-tab-mirrored writes
         // travel the same code path (the D-018 write-side invariant
         // this demo exercises for real).
+        // Post a ping to the card's assignee unless they're the one
+        // doing the moving (self-pings are noise). Fire-and-forget —
+        // a notification failure should never abort a successful move.
+        void postCardMovedNotification({
+            card,
+            srcColumn,
+            dstColumn,
+            principal,
+        }).catch((err) => {
+            console.warn("[kanban] card-moved notification failed", err);
+        });
     } catch (err) {
         console.error("[kanban] card move failed", err);
         showToast(`Move failed: ${err?.message ?? String(err)}`);
     }
+}
+
+// Post a card-moved notification targeting the card's assignee. Skips
+// self (the person moving) and no-op if the card is unassigned. Board
+// id is hard-coded to the demo's single board in the action-url.
+async function postCardMovedNotification({ card, srcColumn, dstColumn, principal }) {
+    if (!card.assigned_to) return; // no target
+    if (principal && card.assigned_to === principal.id) return; // self
+    const moverLabel = principal
+        ? (usersById.get(principal.id)?.display_name ?? principal.id)
+        : "someone";
+    const srcTitle = srcColumn?.title ?? card.column_id;
+    const dstTitle = dstColumn?.title ?? dstColumn?.id ?? "another column";
+    return notifications.post({
+        severity: "info",
+        title: `Card moved: ${card.title}`,
+        body: `${card.title} moved from ${srcTitle} to ${dstTitle} by ${moverLabel}`,
+        source: "kanban",
+        targetPrincipal: card.assigned_to,
+        actionUrl: `/boards/${boardId}?card=${card.id}`,
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -498,6 +696,7 @@ window.__velaKanban = {
     authRuntime,
     router,
     provider,
+    notifications,
     principalFor,
     handleDrop,
     evaluateCardMove,

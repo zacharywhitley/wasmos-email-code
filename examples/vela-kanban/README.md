@@ -131,19 +131,56 @@ board. Because this landing ships one board, sharing is trivial —
 the value here is that the same seam extends to N boards without
 changing the runtime.
 
+## Notifications
+
+The header carries a **Notifications** bell (`data-testid=notif-bell`)
+with an unread count badge. On every successful card move, the card's
+`assigned_to` receives a directed notification through
+`@wasmos/notifications`:
+
+```js
+notifications.post({
+    severity: "info",
+    title: `Card moved: ${card.title}`,
+    body: `${card.title} moved from ${srcColumn.title} to ${dstColumn.title} by ${principal.display_name}`,
+    source: "kanban",
+    targetPrincipal: card.assigned_to,
+    actionUrl: `/boards/${boardId}?card=${card.id}`,
+});
+```
+
+- **Self-move filtered.** Alice moving her own card does NOT ping
+  herself.
+- **Unassigned card.** A move with no `assigned_to` posts no
+  notification.
+- **Cross-tab.** The store is constructed with
+  `{ enableCrossTab: true, channelName: "wasmos-vela-kanban-notifications" }`
+  so a move in tab A (alice) appears in tab B's bell (bob, same
+  origin, bob is the card's assignee) without a page refresh.
+- **Header badge** consumes `unreadCountCell(store, principal.id)`
+  from `@wasmos/notifications/reactive-adapter`. Clicking the
+  bell opens a dropdown listing recent card-moved pings and
+  calls `markAllRead` so the count resets.
+
+The store is in-memory (no persistence across refresh); a
+persistence-backed provider is a follow-up.
+
 ## Bundle size
 
 Vite production build (`pnpm build`):
 
 | Asset | Raw | Gzipped |
 |-------|-----|---------|
-| `dist/index.html` | ~4.9 KB | ~1.6 KB |
-| `dist/assets/index-*.js` (whole app) | ~35 KB | ~10 KB |
+| `dist/index.html` | ~12.0 KB | ~2.5 KB |
+| `dist/assets/index-*.js` (whole app) | ~35.6 KB | ~11.6 KB |
 
-Well under any reasonable budget for a single-board demo. Adding a
-second board or a card-detail modal grows the app JS by a couple
-KB; the runtime deps (`@wasmos/dataset`, `@vela/router`) are the
-dominant per-app fixed cost.
+Under any reasonable budget for a single-board demo. Baseline (pre-
+notifications) was ~10 KB gzipped; +2.7 KB gzipped covers
+`@wasmos/notifications` + reactive-adapter + `@vela/reactive/graph`
+sub-entry + the header bell chrome. Adding a second board or a
+card-detail modal grows the app JS by a couple KB; the runtime deps
+(`@wasmos/dataset`, `@vela/router`, `@wasmos/notifications`) are
+the dominant per-app fixed cost.
 
 ## Non-goals for this landing
 
