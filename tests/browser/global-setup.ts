@@ -69,7 +69,10 @@ const PORT_RANGE_END = 5200;
 //                  example). Pure static Vite, no backend.
 //   • 5319       — vela-cms (Phase-3 CMS end-to-end demo, row A3).
 //                  Pure static Vite, no backend.
-const NON_STANDARD_PORTS = [5301, 5302, 5303, 5304, 5310, 5312, 5314, 5315, 5317, 5318, 5319];
+//   • 5320       — vela-notion (Phase-3 Notion collab end-to-end
+//                  demo; row B2 of the rich-text plan). Pure static
+//                  Vite, no backend.
+const NON_STANDARD_PORTS = [5301, 5302, 5303, 5304, 5310, 5312, 5314, 5315, 5317, 5318, 5319, 5320];
 
 function pidsOnPort(port: number): number[] {
     try {

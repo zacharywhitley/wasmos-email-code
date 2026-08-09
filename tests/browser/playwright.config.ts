@@ -283,6 +283,17 @@ const SPECS: Record<string, WebServerEntry[]> = {
     // packages/{rich-text,rich-text-doc,blob-store,code-render,dataset,
     // router,reactive,auth-reactive,auth,identity-local} being built.
     "vela-cms": [server("vela-cms", 5319)],
+    // Phase-3 Notion collab end-to-end demo (sixth Phase-3 rewrite
+    // per docs/vela-phase-3-notion.md; row B2 of the rich-text plan).
+    // Vite-only — no backend. The frontend on 5320 mounts the A2
+    // editor bound to @wasmos/rich-text-doc-loro (browser-side
+    // Loro-backed provider of wasmos:rich-text-doc). Real CRDT
+    // semantics via loro-crdt's wasm binding; cross-tab peer
+    // transport via BroadcastChannel. Cross-node peer transport
+    // (WebRTC / WebTransport per D-010) is a future landing. Depends
+    // on packages/{rich-text,rich-text-doc,rich-text-doc-loro,router,
+    // reactive,protocol,code-render,blob-store} being built.
+    "vela-notion": [server("vela-notion", 5320, 180_000)],
     // NB. Port 5200 (host-component-jspi-probe) sits above the
     // 5178–5199 contiguous block above; `global-setup.ts` extends
     // its port-sweep range to include 5200.
