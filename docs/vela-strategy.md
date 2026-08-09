@@ -384,6 +384,26 @@ vela deploy
 vela inspect
 ```
 
+**Shipped 2026-08-09** — as `@vela/cli` (see `packages/cli/`,
+PLAN.md §14.17). Five of the six sketch subcommands land in v0.1:
+
+```
+vela create <name> --template <t>   # scaffold from one of seven templates
+vela dev                            # thin wrapper around vite dev
+vela add <name>                     # append canonical Vela deps
+vela inspect                        # text ASCII component graph
+vela version
+vela init                           # legacy auth-showcase scaffold (§14.4.B)
+```
+
+`vela deploy` intentionally didn't land in v0.1 — no deployment
+target has stabilised in the ecosystem yet; a future landing will
+plug it into Cloudflare Workers / a bare Vite-build S3 upload / etc.
+
+Templates: `minimal | kanban | dashboard | chat | github-viewer |
+cms | notion` — each mirrors the shape of the corresponding
+`examples/vela-*/` reference implementation.
+
 ---
 
 ### Component registry
@@ -402,6 +422,21 @@ vela add datatable
 vela add terminal
 vela add postgres
 ```
+
+**Shipped 2026-08-09 as an in-repo catalog.** `@vela/cli`'s
+`vela add` reads a compiled-in `CATALOG` (see
+`packages/cli/src/catalog.ts`) covering `auth`, `passkeys`, `oidc`,
+`enterprise-sso`, `dataset`, `datatable`, `router`, `rich-text`,
+`rich-text-collab`, `dashboard`, `visualization`, `blob-store`,
+`terminal`, `code-render`. Each entry declares the transitive Vela
+deps to append to the project's `package.json`. `--install` shells
+out to `pnpm install` for the network round-trip; without the flag
+it's pure package.json mutation.
+
+`postgres` ships as a documented stub — the DB provider hasn't
+landed yet. A real "npm + Docker Hub + WASM component registry"
+(fetched manifests, semver ranges, WASM-component-shaped entries) is
+future work; v0.1 seeds the shape with a hand-authored catalog.
 
 ---
 
@@ -427,6 +462,26 @@ Dashboard
 ```
 
 That would immediately communicate the architecture.
+
+**Text `vela inspect` shipped 2026-08-09** as the first step:
+
+```
+$ cd examples/vela-kanban && vela inspect
+@wasmos/example-vela-kanban
++-- @wasmos/auth  (auth runtime)
+|   `-- @vela/identity-local  (identity provider)
++-- @wasmos/dataset  (data primitive)
++-- @vela/auth-reactive  (reactive runtime)
++-- @vela/reactive  (reactive runtime)
+`-- @vela/router  (URL binding)
+```
+
+The browser-devtools shape sketched above is a separate landing —
+same underlying data (dep graph over `@vela/*` + `@wasmos/*`), a
+richer projection (component instances + capabilities + open
+subscriptions per view). v0.1 delivers the CLI-side text renderer
+so the shape of the graph is committed to now; the browser view
+plugs in on the same source of truth.
 
 ---
 

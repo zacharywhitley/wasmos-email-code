@@ -4417,3 +4417,99 @@ overlay via the `channel` option. Editor-cursor presence via
 `LoroEphemeralStore`. Comments / suggestions / threaded replies as
 a layer on the block registry. Version history / time-travel via
 `doc.checkout(frontiers)` under a history pane.
+
+### 14.17 `@vela/cli` — developer-tooling on-ramp — ✅ Shipped 2026-08-09
+
+**Landing.** Six Phase-3 rewrites (14.11 dashboard, 14.12 kanban,
+14.13 chat, 14.14 github-viewer, 14.15 CMS, 14.16 Notion collab)
+proved the composed programming model end-to-end, but the on-ramp
+for a new user was still "hand-copy from `examples/*` into your own
+repo." §14.17 ships `@vela/cli` — the developer-tooling on-ramp
+per docs/vela-strategy.md §4.
+
+**Deliverables.**
+
+- **`packages/cli/`** (`@vela/cli`) — Node.js CLI. Six subcommands
+  (`create`, `add`, `dev`, `inspect`, `version`, legacy `init`).
+  Bin entry `dist/bin.js`. Dependencies: `@clack/prompts` for the
+  interactive path; hand-rolled `~70 LOC` arg parser
+  (`src/argparse.ts`); no commander/yargs/chalk.
+- **`vela create <name> --template <t>`** — scaffolds a project
+  from one of seven templates: `minimal`, `kanban`, `dashboard`,
+  `chat`, `github-viewer`, `cms`, `notion`. Each template mirrors
+  the shape of the corresponding `examples/vela-*/` reference
+  implementation. Interactive prompts fill in name + template when
+  omitted from flags. Dep-range detection: `workspace:*` when the
+  target sits inside a pnpm workspace; `latest` otherwise (with a
+  README note that publishing is future work).
+- **`vela add <name>`** — appends canonical Vela deps to the
+  current project's `package.json` from an in-repo catalog
+  (`src/catalog.ts`) covering 15 entries. `--list` prints the
+  catalog; `--install` shells out to `pnpm install`; `--dry-run`
+  returns the mutation plan without writing.
+- **`vela dev`** — thin wrapper around `vite dev`. Prefers the
+  local `node_modules/.bin/vite`; falls back to `pnpm exec vite`
+  (with `--config.verify-deps-before-run=false` so pnpm 10+
+  doesn't trigger a re-install as a side effect) then `npx
+  --no-install vite`. Injectable `runner` for tests.
+- **`vela inspect`** — text ASCII component graph of the current
+  project. Walks `package.json`, filters for `@wasmos/*` +
+  `@vela/*` deps, groups identity providers under `@wasmos/auth`,
+  and prints an indented tree. Matches the strategy doc §4
+  "Visual inspector" sketch shape. The browser-devtools inspector
+  is a separate landing.
+- **`vela version`** — prints `vela <version> (node <v>, <plat>)`.
+- **`vela init`** — the legacy §14.4.B auth-showcase scaffold,
+  preserved so existing scripts keep working.
+- **`examples/cli-scaffold-smoke/`** — committed fixture
+  reflecting `vela create --template minimal cli-scaffold-smoke`
+  output; `create.test.ts` compares byte-for-byte against it so
+  template drift surfaces as a failing test.
+- **70 vitest cases** across seven test files:
+  `argparse.test.ts` (13), `create.test.ts` (16),
+  `add.test.ts` (12), `inspect.test.ts` (8),
+  `dev.test.ts` (5), `version.test.ts` (2),
+  and the pre-existing `init.test.ts` (14).
+
+**Design commitments held.**
+
+- **No new WIT interfaces.** Pure JS tooling. `crates/` untouched.
+- **No new architectural decisions.** The CLI is glue over the
+  shipped packages — the D-series decisions all pre-date it.
+- **`vela dev` is a thin Vite wrapper.** No custom dev-server
+  logic; flag pass-through via `--`.
+- **`vela add` is package.json manipulation only.** Never touches
+  the network unless `--install` is passed.
+- **`vela inspect` is text-only.** Browser-devtools shape is
+  future work; the CLI-side renderer commits to the graph shape
+  now.
+- **The catalog is in-crate.** A real registry (fetched
+  manifests) is future work; v0.1 seeds the shape with a
+  hand-authored constant.
+- **The CLI itself is private (workspace only).** Real npm
+  publish story is a follow-up. Documented in the README.
+- **Bundle discipline.** Node.js CLI. Compiled TS output ~40 KB
+  across dist/. Only runtime dep is `@clack/prompts`.
+- **Top-level `Cargo.toml` `exclude = []` untouched.**
+
+**Success criteria.** All met.
+
+- `pnpm -F @vela/cli build` clean tsc.
+- `pnpm -F @vela/cli test` — 70/70 green.
+- `node packages/cli/dist/bin.js create /tmp/test-app --template
+  minimal` — produces a working project; `cd /tmp/test-app &&
+  pnpm install && pnpm dev` boots Vite on `:5180` (HTTP 200
+  verified via curl).
+- `node packages/cli/dist/bin.js inspect` from inside
+  `examples/vela-kanban/` — produces the expected ASCII graph.
+- `--list` prints the catalog; `--help` prints usage; unknown
+  subcommand exits 1 with a helpful message.
+
+**Next.** `vela deploy` (blocked on a deployment target
+stabilising in the ecosystem — Cloudflare Workers / an S3 bare
+build / a self-hosted target). Real component registry (fetched
+manifests + semver + WASM-component entries). Browser-devtools
+visual inspector plugging into the same dep-graph source. npm
+publish story once the packages are ready to leave the
+workspace.
+

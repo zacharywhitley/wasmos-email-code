@@ -106,10 +106,44 @@ pnpm -F @wasmos-examples/auth-passkeys dev        # :5302
 pnpm -F @wasmos-examples/auth-oidc dev            # :5303
 pnpm -F @wasmos-examples/auth-enterprise-sso dev  # :5304
 
-# scaffold a fresh app from the same shape:
+# scaffold a fresh app from the auth-showcase shape (legacy `init` cmd):
 pnpm -F @vela/cli build
-node packages/cli/dist/cli.js init my-app --provider local --authz dev
+node packages/cli/dist/bin.js init my-app --provider local --authz dev
 ```
+
+## Quick start with the Vela CLI
+
+`@vela/cli` (PLAN.md §14.17) is the developer-tooling on-ramp — the
+`vela create → vela dev → vela add → vela inspect` flow from
+docs/vela-strategy.md §4. From inside this workspace:
+
+```
+pnpm install
+pnpm -F @vela/cli build
+alias vela="node $(pwd)/packages/cli/dist/bin.js"
+
+# Scaffold a new project from one of seven templates:
+vela create my-app --template minimal
+vela create my-board --template kanban
+vela create my-docs --template notion
+
+# Append canonical Vela deps (in-workspace uses `workspace:*`):
+cd my-app
+vela add auth               # @wasmos/auth + @vela/identity-local + @vela/authz-dev + @vela/auth-reactive
+vela add dataset router
+vela add --list             # see the catalog
+
+# Run the dev server (thin wrapper around `vite dev`):
+vela dev
+
+# Text ASCII component graph of the current project:
+vela inspect
+```
+
+Templates: `minimal`, `kanban`, `dashboard`, `chat`, `github-viewer`,
+`cms`, `notion` — each mirrors the shape of the corresponding
+`examples/vela-*/` reference implementation. See
+`packages/cli/README.md` for the full command reference.
 
 Try a specific counter / component example:
 
