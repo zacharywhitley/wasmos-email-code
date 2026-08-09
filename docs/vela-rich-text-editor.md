@@ -1,6 +1,6 @@
 # Rich-text editor — architectural plan
 
-**Status:** planning, 2026-08-08
+**Status:** planning, 2026-08-08. Row A1 shipped 2026-08-09.
 **Blocks:** [vela-strategy.md §3 Example 3 Notion](./vela-strategy.md#example-3-notion--linear--jira-style-application--later-phase-3), [Example 5 CMS](./vela-strategy.md#example-5-cms--later-phase-3)
 **Depends on:** [D-013](./decisions.md#d-013), [D-014](./decisions.md#d-014), [D-015](./decisions.md#d-015), [D-016](./decisions.md#d-016), [D-017](./decisions.md#d-017), [D-018](./decisions.md#d-018), [D-019](./decisions.md#d-019)
 
@@ -153,15 +153,17 @@ Nothing on the critical path requires new infrastructure beyond `wasmos:rich-tex
 
 ## Landing sequence
 
-| # | Landing | Depends on | Rough size |
-|---|---|---|---|
-| A1 | `wasmos:rich-text-doc` WIT + `crates/wasmos-rich-text-doc` reference (dataset-backed) + `@wasmos/rich-text-doc` JS mock | shipped dataset + blob-store | large — WIT + Rust + JS + tests |
-| A2 | `@vela/rich-text` package (Lexical wrapper + block registry + serialization + doc-persistence adapter) | A1 | large — new package + tests |
-| A3 | CMS Phase-3 rewrite (`examples/vela-cms/`) — the visible proof | A1 + A2 | medium — demo app + Playwright |
-| B1 | Yjs CRDT sync provider + `wasmos:rich-text-doc` collaborative reference impl | A1 | large — CRDT integration |
-| B2 | Notion-shaped Phase-3 rewrite (`examples/vela-notion/`) — multi-user collab demo | A1 + A2 + B1 | medium — demo app + Playwright |
+| # | Landing | Depends on | Rough size | Status |
+|---|---|---|---|---|
+| A1 | `wasmos:rich-text-doc` WIT + `crates/wasmos-rich-text-doc` reference (dataset-backed) + `@wasmos/rich-text-doc` JS mock | shipped dataset + blob-store | large — WIT + Rust + JS + tests | **Shipped 2026-08-09** (31 Rust tests, 39 vitest cases; see [PLAN.md §14.11](../PLAN.md)) |
+| A2 | `@vela/rich-text` package (Lexical wrapper + block registry + serialization + doc-persistence adapter) | A1 | large — new package + tests | pending |
+| A3 | CMS Phase-3 rewrite (`examples/vela-cms/`) — the visible proof | A1 + A2 | medium — demo app + Playwright | pending |
+| B1 | Yjs CRDT sync provider + `wasmos:rich-text-doc` collaborative reference impl | A1 | large — CRDT integration | pending |
+| B2 | Notion-shaped Phase-3 rewrite (`examples/vela-notion/`) — multi-user collab demo | A1 + A2 + B1 | medium — demo app + Playwright | pending |
 
 Cadence: land A1 first (unblocks both A2 and B1). A2 in parallel with B1 possible. A3 requires A2; B2 requires A2 + B1.
+
+**Row A1 shipped 2026-08-09.** `wit/deps/wasmos-rich-text-doc/rich-text-doc.wit` defines the `wasmos:rich-text-doc@0.1.0/rich-text-doc` interface (two resources — `document` + `subscription` — plus `list-documents` / `create-document` / `delete-document`). Sibling top-level world in `elena-wasm:worlds@0.1.0/rich-text-doc`. `crates/wasmos-rich-text-doc/` provides the `RichTextDoc` trait + `DatasetBackedStore` reference wrapping `wasmos_dataset_duckdb::DuckDbDataset`; documents live as rows in a `rich_text_documents` DuckDB table with an optimistic-concurrency `version` column and per-document `tokio::sync::broadcast` fan-out. `packages/rich-text-doc/` provides the `@wasmos/rich-text-doc` JS package with a `RichTextDocStore` interface, an in-memory reference (`createInMemoryDocumentStore`), and a `subscribeWithCallbacks` adapter. `list-documents` (not `list`) mirrors the blob-store `list-blobs` precedent — `list` is a WIT reserved keyword. Patch bytes are opaque at the WIT layer so a Phase B CRDT-backed provider can carry Yjs update bytes over the same wire.
 
 Roughly 5-8 focused agent runs for Phase A + CMS demo. Another 3-5 for Phase B + Notion demo.
 

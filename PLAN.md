@@ -3875,3 +3875,95 @@ and first-composition-of-blob-store-plus-code-render annotations.
 [D-016]: ./docs/decisions.md#d-016
 [D-017]: ./docs/decisions.md#d-017
 [D-018]: ./docs/decisions.md#d-018
+
+### 14.12 wasmos:rich-text-doc WIT + reference — ✅ Shipped 2026-08-09
+
+Row A1 of the block-based rich-text editor plan
+([`docs/vela-rich-text-editor.md`](./docs/vela-rich-text-editor.md)).
+The plan doc picks Lexical as the JS-side editor library and
+designs a `wasmos:rich-text-doc` WIT boundary between the editor
+and the document persistence provider; this landing implements the
+WIT boundary + a DuckDB-dataset-backed Rust reference + a JS
+mirror. The editor package itself (`@vela/rich-text`, row A2) is a
+separate landing; the CRDT-collaborative provider (row B1), the
+CMS Phase-3 rewrite (row A3), and the Notion Phase-3 rewrite (row
+B2) are follow-up landings that all sit on top of what shipped
+here.
+
+**Shape.** One WIT interface (two resources + three store-level
+verbs) + one Rust reference crate (dataset-backed) + one JS package
+(in-memory reference + callback adapter). The editor's DOM-facing
+interaction stays JS-side — no benefit crosses a WIT ABI for the
+editing surface itself (same reasoning as `@vela/code-render`).
+
+- **`wit/deps/wasmos-rich-text-doc/rich-text-doc.wit`** — new
+  `wasmos:rich-text-doc@0.1.0` package. Two resources
+  (`document` + `subscription`) mirror the block-editor's need to
+  read + patch + subscribe against a document; three store-level
+  verbs (`list-documents` + `create-document` + `delete-document`)
+  cover the shell that the CMS + Notion demos wire around per-doc
+  editing. `list-documents` (not `list`) mirrors the blob-store
+  `list-blobs` precedent — `list` is a WIT reserved keyword. Patch
+  bytes are opaque at the WIT layer — Phase A carries Lexical
+  `SerializedEditorState` deltas; Phase B carries Yjs update bytes
+  over the same wire.
+- **Top-level `wit/rich-text-doc.wit`** — sibling world declaration
+  in `elena-wasm:worlds@0.1.0` (peer of `browser-ui` / `auth` /
+  `viz` / `dataset` / `log` / `blob-store`). `justfile`
+  `gen-protocol` recipe extended.
+- **`crates/wasmos-rich-text-doc/`** — new Rust crate with a
+  `RichTextDoc` trait + `DatasetBackedStore` reference wrapping
+  `wasmos_dataset_duckdb::DuckDbDataset`. Documents live as rows
+  in a `rich_text_documents` table
+  (`id TEXT PK, title TEXT, serialized_state BLOB, version BIGINT,
+   created_at_ms BIGINT, updated_at_ms BIGINT, updated_by TEXT`);
+  writes flow through `Dataset::apply`; reads flow through
+  `Dataset::query`; schema DDL through `DuckDbDataset::execute_batch`.
+  Optimistic concurrency via `expected_version` — `UPDATE ... WHERE
+  id = ? AND version = ?` preserves CAS even against a concurrent
+  writer past the per-store `write_guard`. Per-document
+  `tokio::sync::broadcast` for subscribe fan-out; `delete_document`
+  sends a terminal `Deleted` signal + prunes the sender. Builder
+  config for deterministic testing (`with_fixed_clock` /
+  `with_sequential_ids` / `with_updated_by`). 31 integration tests.
+- **`packages/rich-text-doc/`** — new `@wasmos/rich-text-doc` JS
+  package. `RichTextDocStore` interface mirrors the WIT verb shape;
+  `createInMemoryDocumentStore(options?)` factory mirrors the Rust
+  reference behaviour (title validation, monotonic versions,
+  optimistic concurrency, per-document fan-out, copy-on-write
+  bytes, copy-on-fan bytes so subscribers can't corrupt each
+  other's buffers). `subscribeWithCallbacks(subscription,
+  callbacks, doc?)` adapts the pull-based `Subscription` into an
+  `onInitial` (loads current state) + `onPatch` + `onError`
+  callback stream — mirrors `@wasmos/dataset`'s same-named wrapper.
+  `toError(err)` lift for structured error variants. 39 vitest
+  cases across all shapes.
+
+**Design constraints held.**
+
+- **Patches are opaque at the WIT layer.** `patch = list<u8>` is
+  bytes; the WIT interface doesn't know they're Lexical
+  `SerializedEditorState` deltas. This is deliberate — a future
+  CRDT-backed implementation (Phase B) uses the same interface
+  with Yjs update bytes instead of Lexical deltas.
+- **Optimistic concurrency via `expected-version`.** `none` =
+  force. `some(v)` = CAS check.
+- **Subscriptions are per-document.** No global subscribe.
+  Cross-tab sync happens at the store layer (via a BroadcastChannel
+  wrapper the demo can add), not at the WIT layer.
+- **No authz at this layer.** `permission-denied` in the error
+  enum for wrapping providers only.
+- **No history / undo across sessions.** The `version` counter is
+  monotonic; the row is overwritten. Time-travel is a Phase C
+  landing.
+- **Empty-title + oversize-title rejection at the store surface.**
+  ≤256 UTF-8 bytes.
+- **Top-level `Cargo.toml` `exclude = []` untouched.** The
+  `crates/*` wildcard auto-picks up the new crate.
+
+**Next.** Row A2 (`@vela/rich-text` — Lexical wrapper + block
+registry + serialization + doc-persistence adapter) is the
+immediate follow-up; it depends only on A1 and can proceed in
+parallel with row B1 (Yjs CRDT collaborative provider). Row A3
+(CMS Phase-3 rewrite) requires A2. Rows B1 + B2 (Yjs + Notion)
+close out Phase B.
