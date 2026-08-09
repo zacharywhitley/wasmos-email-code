@@ -304,12 +304,16 @@ Chat stays as small on the outside as kanban does; the internal reactive density
 
 ### Example 3: Notion / Linear / Jira style application — later Phase-3
 
-Probably the strongest final demonstration, but blocked by rich-text editor + real-time collaborative editing infrastructure that has not shipped. Deferred until:
+**Shipped 2026-08-09 — see [`docs/vela-phase-3-notion.md`](./vela-phase-3-notion.md).**
 
-- A rich-text / block-based editor component lands (probably CRDT-backed for the collaborative half).
-- ~~A blob-store WIT interface lands (attachments, embedded images).~~ **Shipped 2026-08-08** — see [`wit/deps/wasmos-blob-store/blob-store.wit`](../wit/deps/wasmos-blob-store/blob-store.wit) + `crates/wasmos-blob-store/` in-memory reference + `@wasmos/blob-store` JS package. This Phase-3 rewrite still needs the rich-text editor to unblock.
+The sixth Phase-3 rewrite. Composes the rich-text editor (A2, shipped 2026-08-09) with a new browser-side Loro-backed provider of `wasmos:rich-text-doc` (`@wasmos/rich-text-doc-loro`, shipped 2026-08-09 as part of this landing) for real-time collaborative editing. The Loro-backed browser provider IS honest CRDT semantics — same Loro library the sibling `wasmos-crdt` Rust registry's default provider wraps; bytes would sync across the WIT boundary if a transport bridged them. Same-origin cross-tab transport via BroadcastChannel; cross-node peer transport (WebRTC / WebTransport per D-010) is a future landing.
 
-Once those land, the composition is:
+Both single-user (via the CMS rewrite that composes the same A2 editor) AND collaborative (via this landing) paths are covered. Original blockers:
+
+- ~~A rich-text / block-based editor component lands.~~ **Shipped 2026-08-09** as [`@vela/rich-text`](../packages/rich-text/) (A2) + [`crates/wasmos-rich-text-doc-crdt`](../crates/wasmos-rich-text-doc-crdt/) (B1). See [`docs/vela-rich-text-editor.md`](./vela-rich-text-editor.md).
+- ~~A blob-store WIT interface lands (attachments, embedded images).~~ **Shipped 2026-08-08** — see [`wit/deps/wasmos-blob-store/blob-store.wit`](../wit/deps/wasmos-blob-store/blob-store.wit) + `crates/wasmos-blob-store/` in-memory reference + `@wasmos/blob-store` JS package.
+
+The composition is:
 
 ```
 <Workspace/>
@@ -530,7 +534,7 @@ Ordered by infrastructure readiness — the first two rewrites use only what's s
 * **analytics / observability dashboard** — first rewrite; needs write-side dataset + routing + full-text search enabler landings, then the app itself. **Shipped 2026-08-08** — see [`docs/vela-phase-3-analytics-dashboard.md`](./vela-phase-3-analytics-dashboard.md).
 * **kanban board** — second rewrite; same enablers minus full-text search. **Shipped 2026-08-08** — see [`docs/vela-phase-3-kanban.md`](./vela-phase-3-kanban.md).
 * **chat / channel** — third rewrite; highest per-second write density of the three (message send + presence heartbeat + typing indicator + unread bookkeeping), same shipped infrastructure. **Shipped 2026-08-08** — see [`docs/vela-phase-3-chat.md`](./vela-phase-3-chat.md).
-* Notion clone — later; needs rich-text editor + blob-store WIT.
+* **Notion clone** — ~~later; needs rich-text editor + blob-store WIT.~~ **Shipped 2026-08-09** — see [`docs/vela-phase-3-notion.md`](./vela-phase-3-notion.md). Sixth Phase-3 rewrite. Both single-user (via the CMS Phase-3 rewrite composing the same A2 editor) AND collaborative (via this Notion rewrite composing A2 + a new browser-side Loro-backed provider) paths are covered. Same-origin cross-tab collab via BroadcastChannel; cross-node peer transport (WebRTC / WebTransport per D-010) is a future landing.
 * **GitHub viewer** — read-only scope; ~~needs diff-render + syntax-highlight components~~ **shared code-render components shipped 2026-08-08** as `@vela/code-render` (see [`packages/code-render/`](../packages/code-render/)); ~~still needs GitHub-shape data modelling~~ **shipped 2026-08-09** — see [`docs/vela-phase-3-github-viewer.md`](./vela-phase-3-github-viewer.md). Write-side (PR comments, review threads, issue authoring) deferred until the rich-text editor lands with Notion.
 * **CMS** — fifth rewrite; first landing that composes rich-text + blob-store + write-side dataset + policy DSL in one shell. **Shipped 2026-08-09** — see [`docs/vela-phase-3-cms.md`](./vela-phase-3-cms.md).
 
