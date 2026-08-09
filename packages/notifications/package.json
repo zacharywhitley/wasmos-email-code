@@ -1,0 +1,48 @@
+{
+  "name": "@wasmos/notifications",
+  "version": "0.1.0",
+  "private": true,
+  "description": "JS runtime for the wasmos:notifications WIT ABI (wasmos:notifications@0.1.0/notifications). Ships the JS-side `Notifications` interface matching the WIT (post / mark-read / mark-all-read / list-notifications / delete-notification / subscribe), an in-memory reference provider (`createInMemoryNotifications`) mirroring the Rust reference in `crates/wasmos-notifications`, a BroadcastChannel-fronted cross-tab fan-out so multiple browser tabs share one logical store, an optional `@vela/reactive` adapter (`notificationCell` + `unreadCountCell` — imported from `@wasmos/notifications/reactive-adapter`) that ref-counts the underlying subscription so N consumers pay for one subscribe, and a `toError` lift for structured error variants.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./reactive-adapter": {
+      "types": "./dist/reactive-adapter.d.ts",
+      "default": "./dist/reactive-adapter.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "peerDependencies": {
+    "@vela/reactive": "workspace:*",
+    "@wasmos/protocol": "workspace:*"
+  },
+  "peerDependenciesMeta": {
+    "@vela/reactive": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@vela/reactive": "workspace:*",
+    "@wasmos/protocol": "workspace:*",
+    "happy-dom": "^20.11.1",
+    "tsx": "^4.20.7",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.10"
+  }
+}
