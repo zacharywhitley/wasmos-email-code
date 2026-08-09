@@ -717,6 +717,9 @@ importers:
       '@wasmos/dataset':
         specifier: workspace:*
         version: link:../../packages/dataset
+      '@wasmos/notifications':
+        specifier: workspace:*
+        version: link:../../packages/notifications
     devDependencies:
       vite:
         specifier: ^6.4.3
@@ -751,6 +754,9 @@ importers:
       '@wasmos/dataset':
         specifier: workspace:*
         version: link:../../packages/dataset
+      '@wasmos/notifications':
+        specifier: workspace:*
+        version: link:../../packages/notifications
       '@wasmos/rich-text-doc':
         specifier: workspace:*
         version: link:../../packages/rich-text-doc
@@ -838,6 +844,9 @@ importers:
       '@wasmos/dataset':
         specifier: workspace:*
         version: link:../../packages/dataset
+      '@wasmos/notifications':
+        specifier: workspace:*
+        version: link:../../packages/notifications
     devDependencies:
       vite:
         specifier: ^6.4.3

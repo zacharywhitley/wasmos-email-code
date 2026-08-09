@@ -38,6 +38,12 @@ import { createEditor, bindToDocument } from "@vela/rich-text";
 import { $createImageNode } from "@vela/rich-text/nodes";
 import { $getRoot, $getSelection, $isRangeSelection } from "lexical";
 import { highlight } from "@vela/code-render";
+import { createInMemoryNotifications } from "@wasmos/notifications";
+import {
+    notificationCell,
+    resetUnreadCount,
+    unreadCountCell,
+} from "@wasmos/notifications/reactive-adapter";
 
 import {
     createCmsProvider,
@@ -57,6 +63,10 @@ const statusEl = document.getElementById("status");
 const mainEl = document.getElementById("main");
 const badgePrincipal = document.getElementById("badge-principal");
 const badgeRole = document.getElementById("badge-role");
+const notifBellEl = document.getElementById("notif-bell");
+const notifBadgeEl = document.getElementById("notif-badge");
+const notifPanelEl = document.getElementById("notif-panel");
+const notifListEl = document.getElementById("notif-list");
 
 function setStatus(msg) {
     if (statusEl) statusEl.textContent = msg;
@@ -113,6 +123,12 @@ function renderAuthBadge() {
     // The composed views depend on the principal — article-list
     // visibility gates on author + role, so re-render on flip.
     scheduleRender();
+    // Re-target the notifications badge at the new principal (or clear
+    // it on sign-out). A directed post targeted at a different principal
+    // is invisible to the current signed-in user, matching the store's
+    // subscribe fan-out semantics.
+    attachNotifCells(p?.id);
+    closeNotifPanel();
 }
 authRuntime.subscribe(renderAuthBadge);
 
@@ -184,6 +200,161 @@ const seed = await loadCmsSeed();
 const provider = createCmsProvider(seed);
 const blobStore = await createSeededBlobStore(seed.blobs);
 const docStore = await createSeededDocumentStore(seed.documents);
+
+// ---------------------------------------------------------------------------
+// Notifications — @wasmos/notifications wired for publish events. Publish
+// fires a broadcast notification (targetPrincipal: undefined) so every
+// signed-in reader sees the announcement. Cross-tab fan-out is enabled
+// so a publish in tab A appears in tab B's bell without a page refresh.
+// The reactive-adapter's unreadCountCell + notificationCell power the
+// header badge + dropdown.
+// ---------------------------------------------------------------------------
+const notifications = createInMemoryNotifications({
+    enableCrossTab: true,
+    channelName: "wasmos-vela-cms-notifications",
+});
+
+// Per-principal cell handles; disposed + re-created on principal flip so
+// the badge always reflects the signed-in user's directed + broadcast
+// notifications (a broadcast is directed at everyone by design).
+var notifCells = null;
+function attachNotifCells(principalId) {
+    if (notifCells) {
+        try { notifCells.unsubUnread(); } catch {}
+        try { notifCells.unsubLatest(); } catch {}
+        try { notifCells.unreadHandle.dispose(); } catch {}
+        try { notifCells.latestHandle.dispose(); } catch {}
+        notifCells = null;
+    }
+    if (!principalId) {
+        renderNotifBadge(0);
+        return;
+    }
+    const unreadHandle = unreadCountCell(notifications, principalId);
+    const latestHandle = notificationCell(notifications, principalId);
+    const unsubUnread = unreadHandle.subscribe(() => {
+        renderNotifBadge(unreadHandle.get());
+    });
+    const unsubLatest = latestHandle.subscribe(() => {
+        if (notifPanelEl?.dataset.open === "true") void renderNotifList(principalId);
+    });
+    notifCells = { unreadHandle, latestHandle, unsubUnread, unsubLatest, principalId };
+    renderNotifBadge(unreadHandle.get());
+}
+
+function renderNotifBadge(n) {
+    if (!notifBadgeEl) return;
+    notifBadgeEl.textContent = n > 99 ? "99+" : String(n);
+    notifBadgeEl.dataset.count = String(n);
+}
+
+async function renderNotifList(principalId) {
+    if (!notifListEl) return;
+    notifListEl.textContent = "";
+    if (!principalId) {
+        const empty = document.createElement("p");
+        empty.className = "empty";
+        empty.textContent = "Sign in to see notifications.";
+        notifListEl.appendChild(empty);
+        return;
+    }
+    const rows = await notifications.listNotifications(principalId, {
+        onlyUnread: false,
+        limit: 20,
+        sinceMs: undefined,
+    });
+    if (rows.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "empty";
+        empty.textContent = "No notifications yet.";
+        notifListEl.appendChild(empty);
+        return;
+    }
+    // Newest-first for the dropdown; store returns ascending.
+    rows.reverse();
+    for (const n of rows) {
+        notifListEl.appendChild(renderNotifRow(n, principalId));
+    }
+}
+
+function renderNotifRow(n, principalId) {
+    const row = document.createElement("article");
+    row.className = "notif-row" + (n.read ? "" : " unread");
+    row.dataset.testid = `notif-${n.id}`;
+    row.dataset.severity = n.severity;
+
+    const title = document.createElement("div");
+    title.className = "notif-title";
+    title.textContent = n.title;
+    row.appendChild(title);
+
+    if (n.body) {
+        const body = document.createElement("div");
+        body.className = "notif-body";
+        body.textContent = n.body;
+        row.appendChild(body);
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "notif-meta";
+    const ts = new Date(Number(n.createdAtMs));
+    meta.textContent = `${n.source} · ${ts.toISOString().slice(11, 19)}`;
+    row.appendChild(meta);
+
+    if (n.actionUrl) {
+        const actions = document.createElement("div");
+        actions.className = "notif-actions";
+        const link = document.createElement("a");
+        link.href = n.actionUrl;
+        link.dataset.testid = `notif-action-${n.id}`;
+        link.textContent = "Open";
+        link.addEventListener("click", async (ev) => {
+            ev.preventDefault();
+            try { await notifications.markRead(n.id); } catch {}
+            await resetUnreadCount(notifications, principalId);
+            void router.navigate(n.actionUrl);
+            closeNotifPanel();
+        });
+        actions.appendChild(link);
+        row.appendChild(actions);
+    }
+    return row;
+}
+
+function openNotifPanel() {
+    if (!notifPanelEl) return;
+    notifPanelEl.dataset.open = "true";
+    notifBellEl?.setAttribute("aria-expanded", "true");
+    void renderNotifList(authRuntime.getPrincipal()?.id);
+}
+function closeNotifPanel() {
+    if (!notifPanelEl) return;
+    notifPanelEl.dataset.open = "false";
+    notifBellEl?.setAttribute("aria-expanded", "false");
+}
+function toggleNotifPanel() {
+    if (!notifPanelEl) return;
+    if (notifPanelEl.dataset.open === "true") closeNotifPanel();
+    else openNotifPanel();
+}
+notifBellEl?.addEventListener("click", async () => {
+    toggleNotifPanel();
+    const principalId = authRuntime.getPrincipal()?.id;
+    if (notifPanelEl?.dataset.open === "true" && principalId) {
+        // Mark-all-read on open — the badge should drop to zero once
+        // the user has actually seen the list. resetUnreadCount refreshes
+        // the reactive cell so subsequent posts still ping.
+        await notifications.markAllRead(principalId);
+        await resetUnreadCount(notifications, principalId);
+    }
+});
+// Close on outside click so the dropdown doesn't stick.
+document.addEventListener("click", (ev) => {
+    if (notifPanelEl?.dataset.open !== "true") return;
+    if (notifBellEl?.contains(ev.target)) return;
+    if (notifPanelEl.contains(ev.target)) return;
+    closeNotifPanel();
+});
 
 // Mirrors of the tables — updated by the subscribe callbacks. Render
 // reads exclusively from these mirrors so there's no async work in
@@ -691,6 +862,7 @@ async function renderEditView({ articleId }) {
             // reflects the current buffer.
             await binding.flush();
             const nowMs = Date.now();
+            const wasAlreadyPublished = cur.status === "published";
             await provider.get("articles").apply(
                 buildArticlePublishSpec({ articleId, publishedAtMs: nowMs }),
             );
@@ -698,6 +870,15 @@ async function renderEditView({ articleId }) {
             // status='published' + a fresh published_at_ms.
             const updated = articlesById.get(articleId);
             if (updated) {
+                // Post a notification for the draft → published transition
+                // (a republish of an already-published article is not a
+                // fresh event and shouldn't spam readers). Broadcast so
+                // every signed-in reader across every open tab sees it.
+                if (!wasAlreadyPublished) {
+                    void postPublishNotification(updated).catch((err) => {
+                        console.warn("[cms] publish notification failed", err);
+                    });
+                }
                 void router.navigate(`/articles/${updated.slug}`);
             }
         } catch (err) {
@@ -745,6 +926,22 @@ async function renderNewArticle() {
     }
     setStatus(`created ${id}; navigating to editor`);
     void router.navigate(`/edit/${id}`);
+}
+
+// Post a publish notification. Broadcast (`targetPrincipal: undefined`)
+// so every signed-in reader — regardless of role — sees the new-article
+// announcement in their header bell across every open tab.
+async function postPublishNotification(article) {
+    const author = usersById.get(article.author_id);
+    const authorLabel = author?.display_name ?? article.author_id;
+    return notifications.post({
+        severity: "info",
+        title: `New article: ${article.title}`,
+        body: `${authorLabel} published "${article.title}".`,
+        source: "cms",
+        targetPrincipal: undefined, // broadcast
+        actionUrl: `/articles/${article.slug}`,
+    });
 }
 
 function mintArticleId() {
@@ -929,6 +1126,7 @@ window.__velaCms = {
     provider,
     blobStore,
     docStore,
+    notifications,
     principalFor,
     evaluateArticleRead,
     evaluateArticleEdit,

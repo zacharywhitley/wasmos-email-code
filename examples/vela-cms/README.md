@@ -174,6 +174,42 @@ chat + github-viewer sanction. When a `@vela/policy` compiled-record
 consumer lands, the JS functions become two-line calls into it and
 the `.policy` file becomes the sole authoring surface.
 
+## Notifications
+
+The header carries a **Notifications** bell (`data-testid=notif-bell`)
+with an unread count badge. When an article transitions from **draft
+→ published** (the Publish button in the edit view), the demo posts a
+broadcast notification through `@wasmos/notifications`:
+
+```js
+notifications.post({
+    severity: "info",
+    title: `New article: ${article.title}`,
+    body: `${authorLabel} published "${article.title}".`,
+    source: "cms",
+    targetPrincipal: undefined,  // broadcast to all readers
+    actionUrl: `/articles/${article.slug}`,
+});
+```
+
+- **Broadcast (`targetPrincipal: undefined`)** so every signed-in
+  reader — regardless of role — sees the announcement in their
+  bell dropdown.
+- **Republish (already-published article)** does NOT re-post; the
+  notification fires only on the draft→published transition so
+  readers aren't spammed on subsequent edits.
+- **Cross-tab.** The store is constructed with
+  `{ enableCrossTab: true, channelName: "wasmos-vela-cms-notifications" }`
+  so a publish in tab A appears in tab B's bell without a page
+  refresh via `BroadcastChannel`.
+- **Header badge** consumes `unreadCountCell(store, principal.id)`
+  from `@wasmos/notifications/reactive-adapter`. Clicking the
+  bell opens a dropdown listing the 20 most-recent notifications
+  and calls `markAllRead` so the count resets.
+
+The store is in-memory (no persistence across refresh); a
+persistence-backed provider is a follow-up.
+
 ## Bundle size
 
 Vite production build (`pnpm build`) — measured 2026-08-09 after
@@ -181,15 +217,17 @@ the `@vela/code-render` fine-grained-bundle landing.
 
 | Asset | Size (raw) | Size (gzipped) |
 |-------|------------|----------------|
-| `dist/assets/index-*.js` (main entry) | 417 KB | **130 KB** |
+| `dist/assets/index-*.js` (main entry) | 425 KB | **133 KB** |
 | `dist/index.html` (shell + inline CSS) | 10 KB | ~2.4 KB |
 | `dist/assets/wasm-*.js` (Oniguruma WASM — lazy) | 622 KB | 231 KB |
 | Per-language Shiki grammars (lazy) | 60-800 KB each | 5-30 KB each |
 | Per-theme Shiki themes (lazy) | 10-15 KB each | 2-3 KB each |
 
 **Bundle budget: ≤180 KB gzipped** (plan-doc constraint). Actual
-measured: **130 KB gzipped** for the main entry chunk — under budget
-by ~50 KB. The main chunk carries the Lexical core + every Lexical
+measured: **133 KB gzipped** for the main entry chunk — under budget
+by ~47 KB. (+2.4 KB gzipped over the pre-notifications-wiring
+baseline of 130 KB; that covers `@wasmos/notifications` +
+`@wasmos/notifications/reactive-adapter` + the header bell chrome.) The main chunk carries the Lexical core + every Lexical
 plugin (`@lexical/rich-text` / `@lexical/list` / `@lexical/code` /
 `@lexical/markdown` / `@lexical/utils`) + the Vela block registry +
 the CMS shell + Shiki's core (`shiki/core` + `bundledLanguages` +

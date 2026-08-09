@@ -22,6 +22,7 @@
         "@wasmos/auth": "workspace:*",
         "@wasmos/blob-store": "workspace:*",
         "@wasmos/dataset": "workspace:*",
+        "@wasmos/notifications": "workspace:*",
         "@wasmos/rich-text-doc": "workspace:*",
         "lexical": "^0.24.0"
     },
