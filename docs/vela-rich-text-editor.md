@@ -32,9 +32,18 @@ Ships a working editor with document state, block types, serialization, and pers
 
 ### Phase B — real-time collaboration (unblocks multi-user Notion)
 
-Adds a CRDT overlay (Yjs) so multiple viewers can edit the same document concurrently. Phase A's persistence interface stays the same; Phase B injects a CRDT sync layer between the editor and the WIT-shape document store.
+Adds a CRDT-backed provider of `wasmos:rich-text-doc` so multiple viewers can edit the same document concurrently. Phase A's WIT interface stays the same; Phase B ships a new provider that satisfies the same contract by delegating persistence to the WasmOS-side CRDT service.
 
-The two phases share the same `wasmos:rich-text-doc` WIT interface — Phase B doesn't rewrite Phase A, it adds a synchronization implementation of the same contract.
+**The CRDT service is `wasmos:crdt@0.1.0`, shipped by [`~/git/wasmos-crdt`](../../wasmos-crdt/README.md)** — a provider-neutral capability with four registered backends (Loro / yrs / Automerge / rust-crdt) picked at runtime by the host `ProviderRegistry`. It exposes a `doc` resource with `apply-delta` / `export-state` / `export-delta-since` / `state-vector` / `take-pending-changes` — exactly the sync-engine primitives Phase B needs. Provider-neutral WIT means we don't pin Vela to any one CRDT library; consumers pick per-document via `doc-config.provider-id` or let the resolver pick.
+
+The two phases share the same `wasmos:rich-text-doc` WIT interface — Phase B doesn't rewrite Phase A, it ships an alternative provider whose `apply-patch` opaque bytes carry `wasmos:crdt` `export-delta-since` output rather than Lexical `SerializedEditorState` deltas. The A1 landing's design commitment to opaque `patch = list<u8>` at the WIT layer was chosen for exactly this reason.
+
+Two provider shapes are viable for B1; the design call happens at landing time:
+
+- **(1) `wasmos:crdt`-backed provider of `wasmos:rich-text-doc`.** The editor keeps binding to `wasmos:rich-text-doc` in both single-user and collab modes. In collab mode the provider is CRDT-backed instead of dataset-backed; the editor is unaware. Simpler; keeps A2 unchanged. Loses the character-level operation semantics `wasmos:crdt`'s `text-ops` sub-interface exposes (patches remain opaque).
+- **(2) Editor binds directly to `wasmos:crdt/doc` in collab mode.** Lexical's node tree maps onto `wasmos:crdt`'s `tree-ops` + `text-ops` sub-interfaces; the editor gets character-level merge semantics for text runs and structural merge semantics for the block tree. Richer; couples the editor to CRDT-shape thinking. A2 gains a second mount adapter for the direct binding.
+
+Recommendation lands at B1 based on how much the CMS demo's editing feel benefits from character-level ops. If shipping the simpler (1) first proves out the composition, (2) can layer on later as a `wasmos:rich-text/editor-collab` sub-package.
 
 ## The WIT boundary — `wasmos:rich-text-doc`
 
@@ -127,9 +136,11 @@ Editor mount
   ├── wasmos:blob-store.put | get — for image blocks
   |     └── D-013 grant: blob-store-write on the document's blob namespace
   |
-  └── (Phase B) Yjs sync provider — real-time collaboration
-        └── Every peer's edits arrive as CRDT ops → editor state merge
-        └── D-015 identity attaches an author id to each op
+  └── (Phase B) wasmos:crdt/doc — real-time collaboration
+        └── D-013 grant: crdt-doc on the document's CRDT namespace
+        └── ProviderRegistry picks backend (Loro / yrs / Automerge / rust-crdt) or manifest pins one
+        └── Every peer's edits arrive via take-pending-changes → editor state merge
+        └── D-015 identity attaches doc-config.peer-id (persistent per-user)
 ```
 
 A viewer whose grant is revoked mid-session ([D-013 revocation channel](./decisions.md#d-013), shipped 2026-08-08) sees the editor drop to view-only or unmount cleanly.
@@ -140,16 +151,17 @@ Every dependency is already shipped:
 
 - **`wasmos:dataset` writes** (shipped 2026-08-08) — documents are dataset rows; patches are `update` calls with optimistic concurrency via the `version` column.
 - **`wasmos:blob-store`** (shipped 2026-08-08) — image + embed + attachment persistence.
+- **`wasmos:crdt@0.1.0`** (sibling repo [`~/git/wasmos-crdt`](../../wasmos-crdt/README.md)) — provider-neutral CRDT capability with four registered backends (Loro / yrs / Automerge / rust-crdt); host `ProviderRegistry` picks per document. Design commits: doc + typed sub-interfaces + change-event subscription + state-vector-based sync + explicit provider-mismatch typing across backends. Composes with the [D-010](./decisions.md#d-010) continuity substrate via `export-state`.
 - **D-017 policy DSL** — per-document permissions (`allow document.edit(doc) if principal.id == doc.owner_id or principal.role == "admin"`).
 - **`@vela/reactive`** — `editor.stateCell()`, `derive` word-count / dirty-flag / etc.
-- **`@vela/reactive/cross-doc`** — cross-tab sync for the "same doc open in two tabs" case (Phase A). Phase B replaces this with a CRDT sync provider.
+- **`@vela/reactive/cross-doc`** — cross-tab sync for the "same doc open in two tabs" case (Phase A). Phase B replaces this with the WasmOS `wasmos:crdt` sync path.
 - **`@vela/router`** — per-document URLs (`/docs/:id`).
 - **`@vela/auth-reactive`** — principal cell for the "who's editing" byline + policy-gated view/edit mode.
 - **`@vela/code-render`** (shipped 2026-08-09) — the `code` block delegates rendering to `highlight()`.
 - **[D-008 SSR](./decisions.md#d-008)** — server render initial document state; hydrate on the client. Editor's node-tree serialization is SSR-safe (Lexical's core exposes the render pipeline).
 - **D-013 mount-time capabilities + revocation channel** — enforce edit grants; revoke mid-session tears down cleanly.
 
-Nothing on the critical path requires new infrastructure beyond `wasmos:rich-text-doc` + the editor package itself.
+Nothing on the critical path requires new infrastructure beyond `wasmos:rich-text-doc` + the editor package itself. The Phase-B collab provider composes existing `wasmos:crdt` — no new CRDT algorithm work in this project.
 
 ## Landing sequence
 
@@ -158,12 +170,12 @@ Nothing on the critical path requires new infrastructure beyond `wasmos:rich-tex
 | A1 | `wasmos:rich-text-doc` WIT + `crates/wasmos-rich-text-doc` reference (dataset-backed) + `@wasmos/rich-text-doc` JS mock | shipped dataset + blob-store | large — WIT + Rust + JS + tests | **Shipped 2026-08-09** (31 Rust tests, 39 vitest cases; see [PLAN.md §14.11](../PLAN.md)) |
 | A2 | `@vela/rich-text` package (Lexical wrapper + block registry + serialization + doc-persistence adapter) | A1 | large — new package + tests | pending |
 | A3 | CMS Phase-3 rewrite (`examples/vela-cms/`) — the visible proof | A1 + A2 | medium — demo app + Playwright | pending |
-| B1 | Yjs CRDT sync provider + `wasmos:rich-text-doc` collaborative reference impl | A1 | large — CRDT integration | pending |
+| B1 | `wasmos:crdt`-backed provider of `wasmos:rich-text-doc` + guest bindings to the sibling [`wasmos-crdt`](../../wasmos-crdt/README.md) capability | A1 | large — sibling-capability integration + provider crate + JS side | pending |
 | B2 | Notion-shaped Phase-3 rewrite (`examples/vela-notion/`) — multi-user collab demo | A1 + A2 + B1 | medium — demo app + Playwright | pending |
 
 Cadence: land A1 first (unblocks both A2 and B1). A2 in parallel with B1 possible. A3 requires A2; B2 requires A2 + B1.
 
-**Row A1 shipped 2026-08-09.** `wit/deps/wasmos-rich-text-doc/rich-text-doc.wit` defines the `wasmos:rich-text-doc@0.1.0/rich-text-doc` interface (two resources — `document` + `subscription` — plus `list-documents` / `create-document` / `delete-document`). Sibling top-level world in `elena-wasm:worlds@0.1.0/rich-text-doc`. `crates/wasmos-rich-text-doc/` provides the `RichTextDoc` trait + `DatasetBackedStore` reference wrapping `wasmos_dataset_duckdb::DuckDbDataset`; documents live as rows in a `rich_text_documents` DuckDB table with an optimistic-concurrency `version` column and per-document `tokio::sync::broadcast` fan-out. `packages/rich-text-doc/` provides the `@wasmos/rich-text-doc` JS package with a `RichTextDocStore` interface, an in-memory reference (`createInMemoryDocumentStore`), and a `subscribeWithCallbacks` adapter. `list-documents` (not `list`) mirrors the blob-store `list-blobs` precedent — `list` is a WIT reserved keyword. Patch bytes are opaque at the WIT layer so a Phase B CRDT-backed provider can carry Yjs update bytes over the same wire.
+**Row A1 shipped 2026-08-09.** `wit/deps/wasmos-rich-text-doc/rich-text-doc.wit` defines the `wasmos:rich-text-doc@0.1.0/rich-text-doc` interface (two resources — `document` + `subscription` — plus `list-documents` / `create-document` / `delete-document`). Sibling top-level world in `elena-wasm:worlds@0.1.0/rich-text-doc`. `crates/wasmos-rich-text-doc/` provides the `RichTextDoc` trait + `DatasetBackedStore` reference wrapping `wasmos_dataset_duckdb::DuckDbDataset`; documents live as rows in a `rich_text_documents` DuckDB table with an optimistic-concurrency `version` column and per-document `tokio::sync::broadcast` fan-out. `packages/rich-text-doc/` provides the `@wasmos/rich-text-doc` JS package with a `RichTextDocStore` interface, an in-memory reference (`createInMemoryDocumentStore`), and a `subscribeWithCallbacks` adapter. `list-documents` (not `list`) mirrors the blob-store `list-blobs` precedent — `list` is a WIT reserved keyword. Patch bytes are opaque at the WIT layer so a Phase B CRDT-backed provider can carry `wasmos:crdt` `export-delta-since` bytes over the same wire (see "Two-phase scope split §Phase B" for the sibling-capability composition).
 
 Roughly 5-8 focused agent runs for Phase A + CMS demo. Another 3-5 for Phase B + Notion demo.
 
@@ -197,6 +209,8 @@ Roughly 5-8 focused agent runs for Phase A + CMS demo. Another 3-5 for Phase B +
 - Whether to expose Lexical's `NodeMap` shape at the Vela package's public surface or hide it entirely behind a Vela-shaped abstraction. Hiding is more Vela-shaped but locks out consumers who want to extend with custom Lexical nodes; exposing invites tight coupling. Recommended: expose but document as an escape hatch.
 - Whether image blocks embed the blob-store key as a data attribute or resolve to a data URL at render time. First is share-safe; second is offline-safe. Probably: attribute for the block, data URL for the initial paint.
 - Where the auto-save debounce lives (editor package? doc-adapter? consumer?). Recommended: doc-adapter, configurable via `bindToDocument(editor, doc, { debounceMs: 500 })`.
+- **Phase B provider shape (see §Phase B "Two provider shapes are viable"):** (1) `wasmos:crdt`-backed provider of `wasmos:rich-text-doc` (opaque patches; simpler) vs (2) editor binds directly to `wasmos:crdt/doc` in collab mode (character-level ops via `text-ops`; richer). Recommended: land (1) first; layer (2) as a `wasmos:rich-text/editor-collab` sub-package if the CMS demo's editing feel benefits from character-level merge semantics.
+- **Which `wasmos:crdt` backend to pick as the collab default.** Loro has the richest sub-cap surface (map + array + text + counter + set + tree + movable-list). yrs is the most battle-tested. Automerge has strong offline-first ergonomics. rust-crdt is the composable primitive kit. Recommended: manifest defaults to Loro for Phase-B collab (widest sub-cap coverage for a Lexical-shaped tree editor); let per-doc `doc-config.provider-id` override for use cases that need Automerge's history story.
 
 ## Cross-links
 
@@ -204,7 +218,9 @@ Roughly 5-8 focused agent runs for Phase A + CMS demo. Another 3-5 for Phase B +
 - [D-017 policy DSL](./decisions.md#d-017) — per-document permissions.
 - [D-018 dataset](./decisions.md#d-018) — document persistence layer.
 - [wasmos:blob-store WIT](../wit/deps/wasmos-blob-store/blob-store.wit) — image + attachment storage.
+- [`~/git/wasmos-crdt`](../../wasmos-crdt/README.md) + [`wasmos-crdt.wit`](../../wasmos-crdt/wit/wasmos-crdt.wit) — the Phase-B collab-provider capability (provider-neutral: Loro / yrs / Automerge / rust-crdt).
 - [`@vela/code-render`](../packages/code-render/) — code-block rendering (shipped 2026-08-09).
 - [D-014 progressive reactivity](./decisions.md#d-014) — editor state as a reactive cell.
 - [D-013 mount-time capabilities](./decisions.md#d-013) + revocation — edit-grant enforcement.
+- [D-010 substrate](./decisions.md#d-010) — `wasmos:crdt`'s `export-state` composes with continuity for persistence.
 - [D-008 SSR](./decisions.md#d-008) — server render of initial document.
