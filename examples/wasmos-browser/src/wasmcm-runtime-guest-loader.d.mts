@@ -81,6 +81,20 @@ interface RuntimeGuestDriverBase {
   registerHostProvider(interfaceName: string, numFuncs: number): number;
 
   /**
+   * Register a dispatch callback for a provider handle previously
+   * returned by {@link registerHostProvider}. Delegates to the
+   * module-level `registerRouter` in `./embedder-callbacks-impl.mjs` —
+   * exposed as a method here so tools that expect a single object
+   * carrying both `registerHostProvider` and `registerRouter` (notably
+   * `wit-js-bindgen --role runtime-guest`'s emitted
+   * `registerHostProviders(driver, impls)`) can pass a bare driver.
+   */
+  registerRouter(
+    providerHandle: number,
+    router: (funcIdx: number, args: Uint8Array) => Uint8Array | Promise<Uint8Array>,
+  ): void;
+
+  /**
    * Parse a raw component `.wasm` blob and register it with the
    * runtime-guest. Handles the 64 KiB dispatch-scratch cap by falling
    * back to `cabi_realloc` transparently.

@@ -1700,6 +1700,23 @@ class RuntimeGuestDriver {
   }
 
   /**
+   * Register a dispatch callback for a provider handle previously
+   * returned by {@link registerHostProvider}. Delegates to the
+   * module-level `registerRouter` in `./embedder-callbacks-impl.mjs` —
+   * exposed as a method here so tools that expect a single object
+   * carrying both `registerHostProvider` and `registerRouter` (notably
+   * `wit-js-bindgen --role runtime-guest`'s emitted
+   * `registerHostProviders(driver, impls)`) can pass a bare driver
+   * without having to wrap it in a shim.
+   *
+   * @param {number} providerHandle
+   * @param {(funcIdx: number, args: Uint8Array) => Uint8Array | Promise<Uint8Array>} router
+   */
+  registerRouter(providerHandle, router) {
+    cb.registerRouter(providerHandle, router);
+  }
+
+  /**
    * Drive wasmcm_instantiate_with_imports_v2.
    *
    * In JSPI mode returns a Promise (the underlying export is wrapped in
