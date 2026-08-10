@@ -56,6 +56,18 @@ corosensei = { version = "0.2", default-features = false, features = ["default-s
 default = ["scheduler-fiber"]
 scheduler-fiber = ["dep:corosensei"]
 
+# Optional diagnostic feature — when enabled, the marshal walker's
+# `RefVisited` recursion-guard produces a verbose error message that
+# includes the full visited-set path and the shape of the resolved
+# TypeDef at the collision site. Meant strictly for investigating
+# cross-scope `Alias::InstanceExport` false-positive cycles (see the
+# doc-comment on `RefVisited` in `marshal.rs`); off by default so the
+# hot path pays nothing.
+#
+# Enable with `cargo build --features runtime-guest-diag-recursion`
+# on the runtime-guest cdylib to see which projection is colliding.
+runtime-guest-diag-recursion = []
+
 [dev-dependencies]
 # `wasmcm-parser` was promoted to a real dep so `ComponentRuntime::compile`
 # on `Runtime<E>` can decode component blobs. Kept here as a redundant

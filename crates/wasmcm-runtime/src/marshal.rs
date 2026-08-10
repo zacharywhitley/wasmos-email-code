@@ -3693,7 +3693,7 @@ const FLATTEN_RECURSION_DEPTH_CAP: usize = 512;
 /// slot 3 and the outer's slot 3 both appear on the walk stack — a
 /// completely legal shape. Threading a scope tag alongside the index
 /// keeps the guard precise while still catching every real cycle.
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum RefScope {
     /// Resolved via the outer component's `types_by_idx`.
     Outer,
@@ -3719,6 +3719,40 @@ fn recursion_error(idx: TypeIdx) -> RuntimeError {
          cross-scope projection may have substituted an outer Ref \
          that loops back to itself",
         idx.0
+    ))
+}
+
+/// Diagnostic variant — includes the full visited-set path, the resolved
+/// TypeDef shape summary, and the (scope, idx) that collided. Used only
+/// on the second-invocation cycle detection so we can distinguish a
+/// genuine self-referential type from a cross-scope false-positive.
+///
+/// Enabled by the `runtime-guest-diag-recursion` crate feature so the
+/// hot path stays clean on the release runtime-guest ship.
+#[cfg(feature = "runtime-guest-diag-recursion")]
+fn recursion_error_diag(
+    idx: TypeIdx,
+    scope: RefScope,
+    visited: &RefVisited,
+    resolved_kind: &'static str,
+) -> RuntimeError {
+    let mut path: alloc::vec::Vec<alloc::string::String> = visited
+        .iter()
+        .map(|(s, n)| alloc::format!("({:?},{})", s, n))
+        .collect();
+    path.sort();
+    RuntimeError::Unsupported(alloc::format!(
+        "recursive value type at TypeIdx({}) scope={:?} kind={} \
+         visited=[{}] — the walker re-entered the same (scope, idx). If \
+         `kind` is `Defined` and the source WIT has no self-reference, \
+         this is the cross-scope InstanceExport false-positive documented \
+         at marshal.rs RefVisited (2026-08-08 DuckLink); the projection \
+         helper substituted an outer Ref that numerically collides with a \
+         Ref already on the walker's path.",
+        idx.0,
+        scope,
+        resolved_kind,
+        path.join(",")
     ))
 }
 
@@ -3800,6 +3834,21 @@ fn flatten_vt_local_guarded(
                 RefScope::Outer
             };
             if !visited.insert((scope, idx.0)) {
+                #[cfg(feature = "runtime-guest-diag-recursion")]
+                {
+                    let resolved_kind = match resolve_local_or_outer(component, local_types, *idx) {
+                        Ok(cow) => match cow.as_ref() {
+                            TypeDef::Defined(_) => "Defined",
+                            TypeDef::Resource(_) => "Resource",
+                            TypeDef::Func(_) => "Func",
+                            TypeDef::Component(_) => "Component",
+                            TypeDef::Instance(_) => "Instance",
+                        },
+                        Err(_) => "resolve-failed",
+                    };
+                    return Err(recursion_error_diag(*idx, scope, visited, resolved_kind));
+                }
+                #[cfg(not(feature = "runtime-guest-diag-recursion"))]
                 return Err(recursion_error(*idx));
             }
             let resolved = resolve_local_or_outer(component, local_types, *idx)?;
