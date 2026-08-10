@@ -200,12 +200,15 @@ WasmOS-native wasip2 component — `@wasmos/dataset-ducklink` loads
 the [DuckLink](https://github.com/tegmentum/ducklink) core
 component (`ducklink_core.wasm`) via the `@tegmentum/wasmos-browser`
 runtime-guest driver + `@wasmos/runtime-guest-bridge` scaffolding
-(W1c/W4 rewire — see
+(W1c/W4/W5 rewire — see
 [`docs/vela-wasmos-browser-runtime.md`](./vela-wasmos-browser-runtime.md);
 the original 2026-08-09 landing routed through
 `@tegmentum/wasi-polyfill`'s `RuntimeBindgen` with jco as a runtime
-peer, but the direct wasi-polyfill dep is retired as of 2026-08-10
-and jco follows in W5). The SAME wasm binary runs native under
+peer, but both direct deps are retired from the consumer surface as
+of 2026-08-10 — wasi-polyfill remains only inside
+`@wasmos/runtime-guest-bridge` as its plugin-implementation source,
+and jco is transitive lockfile noise pulled in by wasi-polyfill's
+own transpile helper). The SAME wasm binary runs native under
 wasmtime; D-019's "WIT is the contract; wasm is one implementation
 strategy" thesis in production. Same
 one-line-swap payoff — `createDuckDbWasmDataset(...)` →

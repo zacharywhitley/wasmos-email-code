@@ -262,11 +262,11 @@ Chrome 71+ / Safari 12.1+ for Elena; ES2022 clears that bar).
 - Bootstrap + host bridge. Boots wasmos in-browser via
   `@tegmentum/wasmos-browser`'s runtime-guest driver + the local
   `@wasmos/runtime-guest-bridge` scaffolding — no direct
-  `@tegmentum/wasi-polyfill` dep on the consumer surface (W3
-  rewire + W4 retirement, shipped 2026-08-10; the bridge internally
-  hosts polyfill plugin implementations, but consumers of
-  `@wasmos/sdk` never import wasi-polyfill directly). `jco` is
-  retired as a direct consumer dep by the same rewire (see W5). See
+  `@tegmentum/wasi-polyfill` or `@bytecodealliance/jco` deps on the
+  consumer surface (W3 rewire + W4/W5 retirement, shipped 2026-08-10;
+  the bridge internally hosts polyfill plugin implementations, but
+  consumers of `@wasmos/sdk` never import wasi-polyfill or jco
+  directly). See
   [`docs/vela-wasmos-browser-runtime.md`](./docs/vela-wasmos-browser-runtime.md).
 - Exposes the `WasmOSBrowser`/`WasmOSHandle` API from spec §6.3.
 - Owns command dispatch, patch stream consumption, view-session teardown.
