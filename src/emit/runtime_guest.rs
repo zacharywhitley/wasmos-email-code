@@ -1309,7 +1309,10 @@ fn emit_resource_constructor(
     let mut sig = vec!["driver".to_string(), "instanceHandle".to_string()];
     sig.extend(param_names.iter().cloned());
     writeln!(out, "    /** Construct a fresh `{wit}` on the guest. */")?;
-    writeln!(out, "    static attach({}) {{", sig.join(", "))?;
+    // async so the caller can await when the driver runs in JSPI mode
+    // (`driver.callExport` returns a Promise there). In sync mode await
+    // on a bare value is a no-op, so this works universally.
+    writeln!(out, "    static async attach({}) {{", sig.join(", "))?;
     writeln!(out, "        const _args = encodeFrame([")?;
     for (p, jsname) in ctor.params.iter().zip(param_names.iter()) {
         let e = encode_expr(ctx, &p.ty, jsname)?;
@@ -1318,7 +1321,7 @@ fn emit_resource_constructor(
     writeln!(out, "        ]);")?;
     writeln!(
         out,
-        "        const _raw = driver.callExport(instanceHandle, {}, _args);",
+        "        const _raw = await driver.callExport(instanceHandle, {}, _args);",
         js_string(&export_name)
     )?;
     writeln!(out, "        const _vs = decodeFrame(_raw);")?;
@@ -1350,7 +1353,8 @@ fn emit_resource_method(
     let wit = &r.wit_name;
     let export_name = format!("{iface_prefix}[method]{wit}.{short}");
     let param_names = fn_param_names(m, 1); // skip self
-    writeln!(out, "    {js_name}({}) {{", param_names.join(", "))?;
+    // async — see the note on `static async attach` in emit_resource_new.
+    writeln!(out, "    async {js_name}({}) {{", param_names.join(", "))?;
     writeln!(out, "        const _args = encodeFrame([")?;
     writeln!(out, "            _encBorrow(this.#handle),")?;
     for (p, jsname) in m.params.iter().skip(1).zip(param_names.iter()) {
@@ -1360,7 +1364,7 @@ fn emit_resource_method(
     writeln!(out, "        ]);")?;
     writeln!(
         out,
-        "        const _raw = this.#driver.callExport(this.#instanceHandle, {}, _args);",
+        "        const _raw = await this.#driver.callExport(this.#instanceHandle, {}, _args);",
         js_string(&export_name)
     )?;
     match &m.result {
@@ -1390,7 +1394,8 @@ fn emit_resource_static(
     let param_names = fn_param_names(s, 0);
     let mut sig = vec!["driver".to_string(), "instanceHandle".to_string()];
     sig.extend(param_names.iter().cloned());
-    writeln!(out, "    static {js_name}({}) {{", sig.join(", "))?;
+    // async — see the note on `static async attach` in emit_resource_new.
+    writeln!(out, "    static async {js_name}({}) {{", sig.join(", "))?;
     writeln!(out, "        const _args = encodeFrame([")?;
     for (p, jsname) in s.params.iter().zip(param_names.iter()) {
         let e = encode_expr(ctx, &p.ty, jsname)?;
@@ -1399,7 +1404,7 @@ fn emit_resource_static(
     writeln!(out, "        ]);")?;
     writeln!(
         out,
-        "        const _raw = driver.callExport(instanceHandle, {}, _args);",
+        "        const _raw = await driver.callExport(instanceHandle, {}, _args);",
         js_string(&export_name)
     )?;
     match &s.result {
@@ -1693,7 +1698,8 @@ fn emit_bind_export_fn(
         None => name.to_string(),
     };
     let params = fn_param_names(f, 0);
-    writeln!(out, "    _api[{}] = function {}({}) {{", js_string(&js_name), js_name, params.join(", "))?;
+    // async — see the note on `static async attach` in emit_resource_new.
+    writeln!(out, "    _api[{}] = async function {}({}) {{", js_string(&js_name), js_name, params.join(", "))?;
     writeln!(out, "        const _args = encodeFrame([")?;
     for (p, jsname) in f.params.iter().zip(params.iter()) {
         let e = encode_expr(ctx, &p.ty, jsname)?;
@@ -1702,7 +1708,7 @@ fn emit_bind_export_fn(
     writeln!(out, "        ]);")?;
     writeln!(
         out,
-        "        const _raw = driver.callExport(instanceHandle, {}, _args);",
+        "        const _raw = await driver.callExport(instanceHandle, {}, _args);",
         js_string(&export_name)
     )?;
     match &f.result {
@@ -1730,7 +1736,8 @@ fn emit_bind_export_fn_inline(
         None => name.to_string(),
     };
     let params = fn_param_names(f, 0);
-    writeln!(out, "        {}({}) {{", js_name, params.join(", "))?;
+    // async — see the note on `static async attach` in emit_resource_new.
+    writeln!(out, "        async {}({}) {{", js_name, params.join(", "))?;
     writeln!(out, "            const _args = encodeFrame([")?;
     for (p, jsname) in f.params.iter().zip(params.iter()) {
         let e = encode_expr(ctx, &p.ty, jsname)?;
@@ -1739,7 +1746,7 @@ fn emit_bind_export_fn_inline(
     writeln!(out, "            ]);")?;
     writeln!(
         out,
-        "            const _raw = driver.callExport(instanceHandle, {}, _args);",
+        "            const _raw = await driver.callExport(instanceHandle, {}, _args);",
         js_string(&export_name)
     )?;
     match &f.result {
