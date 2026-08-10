@@ -1848,10 +1848,17 @@ fn emit_register_host_providers(
         .filter(|(_, f)| !is_resource_op(f))
         .map(|(n, f)| RouterFunc { key: n.clone(), impl_key: safe_ident(n), func: *f })
         .collect();
+    // Keep types-only interfaces (funcs.is_empty()) instead of dropping
+    // them here — types interfaces still appear as imports on the
+    // composed component and need a `registerHostProvider(name, 0)` so
+    // the runtime-guest's linker treats them as satisfied. wasmtime and
+    // jco resolve these implicitly; the wasmos runtime-guest doesn't,
+    // and forcing every downstream to hand-maintain a "0-function
+    // imports" list is a footgun. `emit_provider_block` special-cases
+    // an empty function list below and skips the router registration.
     let iface_router_funcs: Vec<(&IfaceGroup<'_>, Vec<RouterFunc<'_>>)> = ifaces
         .iter()
         .map(|g| (*g, collect_router_funcs_for_iface(ctx, g)))
-        .filter(|(_, funcs)| !funcs.is_empty())
         .collect();
     if iface_router_funcs.is_empty() && world_funcs.is_empty() {
         return Ok(());
@@ -1989,6 +1996,24 @@ fn emit_provider_block(
     out: &mut String,
 ) -> Result<()> {
     let count = funcs.len();
+    // Types-only interfaces (no functions the guest calls into) still
+    // need a `registerHostProvider(name, 0)` so the component-level
+    // linker treats them as satisfied — but they have nothing to
+    // dispatch, so skip the router registration and impl lookup.
+    if count == 0 {
+        writeln!(out, "    {{")?;
+        writeln!(out, "        const _iface = {};", js_string(iface_ns))?;
+        writeln!(
+            out,
+            "        // types-only interface — no functions to dispatch, register a 0-func provider"
+        )?;
+        writeln!(
+            out,
+            "        _handles[_iface] = driver.registerHostProvider(_iface, 0);"
+        )?;
+        writeln!(out, "    }}")?;
+        return Ok(());
+    }
     writeln!(out, "    {{")?;
     writeln!(out, "        const _iface = {};", js_string(iface_ns))?;
     writeln!(
