@@ -52,6 +52,19 @@ spin = { workspace = true }
 # uses for its wasi-p2-*-cm componentization crates.
 wit-bindgen = "0.36"
 
+# ADR-017 TRAMPOLINE-INLINE (Option C): raw-extern seam that lets the
+# host-callback hot path skip the wit-bindings shim by calling a JS-side
+# `env.wasmcm_host_call_v2` extern directly. Off by default — enabling
+# it requires the embedder loader to bind the extern (JS loader in
+# `wit-js-bindgen` does when it sees the import). Every embedder that
+# does not bind the extern keeps working through the fallback shim path
+# when the feature is off.
+#
+# See `docs/decisions/ADR-017-trampoline-inline-per-import-seam.md`.
+[features]
+default = []
+trampoline-inline = []
+
 # The workspace-level lints deny `unsafe_code`. This crate exists to
 # translate C ABI extern imports into HostEngine calls and to publish
 # C ABI extern exports for the dispatcher-frame v1 wire format —

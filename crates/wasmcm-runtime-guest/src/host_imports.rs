@@ -816,6 +816,38 @@ mod wasm32_wrappers {
     const _: u32 = HOST_ERR_TRAP;
     #[allow(dead_code)]
     const _: u32 = HOST_OK;
+
+    // -----------------------------------------------------------------
+    // ADR-017 TRAMPOLINE-INLINE fast-path seam (Option C).
+    //
+    // Direct `env.wasmcm_host_call_v2` extern with the same 7-arg
+    // C-ABI shape as the pre-Phase-2A `wasmcm_host_call`. Behind the
+    // `trampoline-inline` feature so the extern is only linked when
+    // an adopting embedder (JS via wit-js-bindgen loader) binds it.
+    // See `docs/decisions/ADR-017-trampoline-inline-per-import-seam.md`.
+    //
+    // Wire (identical to the retired `wasmcm_host_call`):
+    //   provider_handle:      u32
+    //   func_idx:             u32
+    //   args_frame_ptr:       u32   (guest linear-memory pointer)
+    //   args_frame_len:       u32
+    //   out_results_ptr:      u32   (guest ptr to u32 out-slot; host writes buf ptr)
+    //   out_results_len_ptr:  u32   (guest ptr to u32 out-slot; host writes buf len)
+    //   out_err_ptr:          u32   (guest ptr to 16-byte err slot; HOST_OK on success)
+    // -> u32                          (reserved; always 0 today)
+    #[cfg(feature = "trampoline-inline")]
+    #[link(wasm_import_module = "env")]
+    unsafe extern "C" {
+        pub fn wasmcm_host_call_v2(
+            provider_handle: u32,
+            func_idx: u32,
+            args_frame_ptr: u32,
+            args_frame_len: u32,
+            out_results_ptr: u32,
+            out_results_len_ptr: u32,
+            out_err_ptr: u32,
+        ) -> u32;
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -894,6 +926,19 @@ mod host_stubs {
         fn host_module_import_at(module_handle: u64, index: u32, out_ptr: u32, out_cap: u32) -> u32;
         fn host_module_export_at(module_handle: u64, index: u32, out_ptr: u32, out_cap: u32) -> u32;
         fn wasmcm_host_call(
+            provider_handle: u32,
+            func_idx: u32,
+            args_frame_ptr: u32,
+            args_frame_len: u32,
+            out_results_ptr: u32,
+            out_results_len_ptr: u32,
+            out_err_ptr: u32,
+        ) -> u32;
+        // ADR-017 TRAMPOLINE-INLINE fast-path seam. Kept name-visible
+        // off-wasm32 regardless of the `trampoline-inline` feature so
+        // the exports.rs fast-path body always compiles under
+        // `cargo check` / native `cargo test`.
+        fn wasmcm_host_call_v2(
             provider_handle: u32,
             func_idx: u32,
             args_frame_ptr: u32,

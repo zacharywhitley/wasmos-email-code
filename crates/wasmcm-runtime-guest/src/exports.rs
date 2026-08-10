@@ -2013,17 +2013,51 @@ fn host_callback_dispatch(
     }
     // SAFETY: extern call; slot pointers are all valid, args frame
     // is inside guest memory per `dispatch_alloc` contract.
+    //
+    // ADR-017 TRAMPOLINE-INLINE fast path (Option C): when the
+    // `trampoline-inline` feature is on, call the raw
+    // `env.wasmcm_host_call_v2` extern directly, bypassing the
+    // `wasm32_wrappers::wasmcm_host_call` shim (which itself routes
+    // through the wit-bindgen-generated
+    // `wasmos::host::embedder_callbacks::host_call`). Both paths
+    // speak the identical 7-arg C-ABI wire — args in guest linear
+    // memory, out-ptr / out-len / err slots the host writes into —
+    // so the surrounding encode/copy/decode logic is unchanged.
+    //
+    // Wall-27 invariant (see ADR-017 §"Wall-27 JSPI re-entry safety"):
+    // this function is a *leaf* — it must not directly or transitively
+    // touch `with_state`, borrow `GLOBAL.inner`, or invoke any
+    // function that does. `dispatch_alloc` / `dispatch_free` and the
+    // two host_call externs are the only calls permitted. Preserved
+    // on the fast path because `h::wasmcm_host_call_v2` is a raw
+    // extern the host implements; the guest side is exhaustively the
+    // code you can read above.
     #[allow(clippy::cast_possible_truncation)]
     let _ = unsafe {
-        h::wasmcm_host_call(
-            provider_handle,
-            func_idx,
-            args_ptr as u32,
-            args_frame.len() as u32,
-            out_ptr_slot as u32,
-            out_len_slot as u32,
-            err_slot as u32,
-        )
+        #[cfg(feature = "trampoline-inline")]
+        {
+            h::wasmcm_host_call_v2(
+                provider_handle,
+                func_idx,
+                args_ptr as u32,
+                args_frame.len() as u32,
+                out_ptr_slot as u32,
+                out_len_slot as u32,
+                err_slot as u32,
+            )
+        }
+        #[cfg(not(feature = "trampoline-inline"))]
+        {
+            h::wasmcm_host_call(
+                provider_handle,
+                func_idx,
+                args_ptr as u32,
+                args_frame.len() as u32,
+                out_ptr_slot as u32,
+                out_len_slot as u32,
+                err_slot as u32,
+            )
+        }
     };
     // Read the tag; on any non-OK tag surface a diagnostic and bail.
     let tag = unsafe { core::ptr::read_unaligned(err_slot.cast::<u32>()) };
