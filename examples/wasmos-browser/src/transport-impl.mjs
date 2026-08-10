@@ -94,6 +94,30 @@ const HOST_EBK_MEMORY = 2;
 const HOST_EBK_TABLE = 3;
 const HOST_EBK_GLOBAL = 4;
 
+// -----------------------------------------------------------------
+// Debug print gate.
+//
+// The transport lane sits on the CM-internal callable trampoline hot
+// path — every `callExport` traversal reaches `hostCall` /
+// `invokeViaRawDispatch`. Unconditional `console.error` in that path
+// costs 5-10 µs per crossing on V8 (host-console format-string cost
+// dominates because every printed frame allocates a formatted string
+// even when the console sink is muted). Gate the debug prints behind
+// an opt-in flag so consumers pay zero cost by default; investigators
+// set `WASMOS_BROWSER_DEBUG=1` in env (Node) or
+// `globalThis.WASMOS_BROWSER_DEBUG = true` (browsers) to re-enable.
+//
+// The flag is captured once at module load — the hot-path check is a
+// single `if (DEBUG)` V8 can hoist / inline as a dead-code branch when
+// unset, matching the "no-op when muted" contract the mitigation plan
+// (`docs/perf-mitigation-plan.md` QW-GATE) budgets against.
+const DEBUG = (typeof globalThis !== "undefined"
+  && globalThis.process
+  && globalThis.process.env
+  && globalThis.process.env.WASMOS_BROWSER_DEBUG === "1")
+  || (typeof globalThis !== "undefined"
+    && globalThis.WASMOS_BROWSER_DEBUG === true);
+
 // Bitmask matching wasmtime + Endive lanes: multi-value + ref-types +
 // bulk-memory (Node's WebAssembly always supports all three).
 const ENGINE_CAPABILITIES = 0b111n;
@@ -898,7 +922,7 @@ export function hostFuncTypeSize(funcHandle) {
 export function hostCall(funcHandle, argsFrame) {
   const rec = funcs.get(funcHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-call: invalid func handle");
-  console.error(`[JS hostCall] fh=${funcHandle} kind=${rec.kind} cbId=${rec.callbackId} name=${rec.name ?? '(?)'} argsLen=${argsFrame?.length} bytes=[${argsFrame ? Array.from(argsFrame).slice(0, 64).map((b)=>b.toString(16).padStart(2,'0')).join(' ') : ''}]`);
+  if (DEBUG) console.error(`[JS hostCall] fh=${funcHandle} kind=${rec.kind} cbId=${rec.callbackId} name=${rec.name ?? '(?)'} argsLen=${argsFrame?.length} bytes=[${argsFrame ? Array.from(argsFrame).slice(0, 64).map((b)=>b.toString(16).padStart(2,'0')).join(' ') : ''}]`);
   const args = decodeValueFrame(
     argsFrame instanceof Uint8Array ? argsFrame : new Uint8Array(argsFrame),
   );
@@ -943,11 +967,13 @@ export function hostCall(funcHandle, argsFrame) {
   try {
     result = rec.callable(...jsArgs);
   } catch (e) {
-    console.error(`[JS hostCall] fh=${funcHandle} callable threw:`, e);
-    if (e && e.stack) console.error(e.stack);
+    if (DEBUG) {
+      console.error(`[JS hostCall] fh=${funcHandle} callable threw:`, e);
+      if (e && e.stack) console.error(e.stack);
+    }
     throw wrapCallError(e);
   }
-  console.error(`[JS hostCall] fh=${funcHandle} callable returned:`, typeof result, result instanceof Promise ? '(Promise)' : result);
+  if (DEBUG) console.error(`[JS hostCall] fh=${funcHandle} callable returned:`, typeof result, result instanceof Promise ? '(Promise)' : result);
   // JSPI path: `rec.callable` (the shim minted by `hostCreateHostFunc`)
   // routes through the promising-wrapped CM `dispatch-host-callback`
   // and therefore returns a `Promise<...>`. Await it and encode when it
@@ -1154,7 +1180,7 @@ function invokeViaRawDispatch(callbackId, argsFrame, resultTags) {
   const outResultPtrSlot = scratchPtr;
   const outResultLenSlot = scratchPtr + 4;
   const outErrPtr = scratchPtr + 8;
-  console.error(`[JS invokeViaRawDispatch] cbId=${callbackId} argsLen=${argsLen}`);
+  if (DEBUG) console.error(`[JS invokeViaRawDispatch] cbId=${callbackId} argsLen=${argsLen}`);
   try {
     guestDispatchHostFunc(
       BigInt.asUintN(64, callbackId),
@@ -1164,9 +1190,9 @@ function invokeViaRawDispatch(callbackId, argsFrame, resultTags) {
       outResultLenSlot,
       outErrPtr,
     );
-    console.error(`[JS invokeViaRawDispatch] cbId=${callbackId} dispatchHostFunc returned`);
+    if (DEBUG) console.error(`[JS invokeViaRawDispatch] cbId=${callbackId} dispatchHostFunc returned`);
   } catch (e) {
-    console.error(`[JS invokeViaRawDispatch] cbId=${callbackId} dispatchHostFunc threw:`, e);
+    if (DEBUG) console.error(`[JS invokeViaRawDispatch] cbId=${callbackId} dispatchHostFunc threw:`, e);
     throw new Error(
       `host-create-host-func trampoline: wasmcm_dispatch_host_func trap: ${e && e.message ? e.message : e}`,
     );
