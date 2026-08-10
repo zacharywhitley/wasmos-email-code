@@ -9812,35 +9812,73 @@ fn val_shape_of(
 /// canonical wire for `error-context` involves the runtime's
 /// component-scoped context table, which the memory-mode walkers
 /// do not touch (see M12a for the separate follow-up).
+/// Same cycle-guard rationale as [`crate::marshal::flatten_vt_local`]:
+/// the pre-fix walker would blow the guest stack when a cross-scope
+/// `Alias::InstanceExport` projection substituted an outer Ref that
+/// looped back to itself, so every entry to a `ValType::Ref` records
+/// the resolved slot in a per-call visited set and refuses on a
+/// duplicate. See [`crate::marshal::recursion_error`] for the shape
+/// of the error surface. `contains_error_context` runs at synthesis
+/// time so a `RangeError` here is diagnosed under
+/// `resolve_canon_opts`, not just at value dispatch.
 fn contains_error_context(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     vt: &ValType,
 ) -> Result<bool, RuntimeError> {
+    let mut visited: alloc::collections::BTreeSet<(bool, u32)> =
+        alloc::collections::BTreeSet::new();
+    contains_error_context_guarded(component, local_types, vt, &mut visited)
+}
+
+fn contains_error_context_guarded(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    vt: &ValType,
+    visited: &mut alloc::collections::BTreeSet<(bool, u32)>,
+) -> Result<bool, RuntimeError> {
+    if visited.len() > TYPE_WALK_RECURSION_DEPTH_CAP {
+        return Err(type_walk_depth_error());
+    }
     match vt {
         ValType::Prim(PrimValType::ErrorContext) => Ok(true),
         ValType::Prim(_) => Ok(false),
         ValType::Ref(idx) => {
-            let td = marshal::resolve_local_or_outer_public(component, local_types, *idx)?;
-            match td.as_ref() {
-                TypeDef::Defined(dvt) => contains_error_context_def(component, local_types, dvt),
-                _ => Ok(false),
+            let is_local = local_types
+                .and_then(|lts| lts.get(idx.0 as usize))
+                .and_then(Option::as_ref)
+                .is_some();
+            if !visited.insert((is_local, idx.0)) {
+                return Err(type_walk_recursion_error(*idx));
             }
+            let td = marshal::resolve_local_or_outer_public(component, local_types, *idx)?;
+            let out = match td.as_ref() {
+                TypeDef::Defined(dvt) => {
+                    contains_error_context_def_guarded(component, local_types, dvt, visited)
+                }
+                _ => Ok(false),
+            };
+            visited.remove(&(is_local, idx.0));
+            out
         }
     }
 }
 
-fn contains_error_context_def(
+fn contains_error_context_def_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     dvt: &DefValType,
+    visited: &mut alloc::collections::BTreeSet<(bool, u32)>,
 ) -> Result<bool, RuntimeError> {
+    if visited.len() > TYPE_WALK_RECURSION_DEPTH_CAP {
+        return Err(type_walk_depth_error());
+    }
     match dvt {
         DefValType::Prim(PrimValType::ErrorContext) => Ok(true),
         DefValType::Prim(_) => Ok(false),
         DefValType::Record(fields) => {
             for f in fields {
-                if contains_error_context(component, local_types, &f.ty)? {
+                if contains_error_context_guarded(component, local_types, &f.ty, visited)? {
                     return Ok(true);
                 }
             }
@@ -9848,7 +9886,7 @@ fn contains_error_context_def(
         }
         DefValType::Tuple(elements) => {
             for e in elements {
-                if contains_error_context(component, local_types, e)? {
+                if contains_error_context_guarded(component, local_types, e, visited)? {
                     return Ok(true);
                 }
             }
@@ -9857,28 +9895,32 @@ fn contains_error_context_def(
         DefValType::Variant(cases) => {
             for c in cases {
                 if let Some(p) = &c.ty {
-                    if contains_error_context(component, local_types, p)? {
+                    if contains_error_context_guarded(component, local_types, p, visited)? {
                         return Ok(true);
                     }
                 }
             }
             Ok(false)
         }
-        DefValType::Option(inner) => contains_error_context(component, local_types, inner),
+        DefValType::Option(inner) => {
+            contains_error_context_guarded(component, local_types, inner, visited)
+        }
         DefValType::Result { ok, err } => {
             if let Some(v) = ok {
-                if contains_error_context(component, local_types, v)? {
+                if contains_error_context_guarded(component, local_types, v, visited)? {
                     return Ok(true);
                 }
             }
             if let Some(v) = err {
-                if contains_error_context(component, local_types, v)? {
+                if contains_error_context_guarded(component, local_types, v, visited)? {
                     return Ok(true);
                 }
             }
             Ok(false)
         }
-        DefValType::List(inner) => contains_error_context(component, local_types, inner),
+        DefValType::List(inner) => {
+            contains_error_context_guarded(component, local_types, inner, visited)
+        }
         _ => Ok(false),
     }
 }
@@ -11329,105 +11371,166 @@ fn func_params_need_realloc(component: &Component, ty: &FuncType) -> Result<bool
     Ok(false)
 }
 
+/// Hard cap on cycle-guarded type-walker recursion depth. Matches
+/// [`crate::marshal::FLATTEN_RECURSION_DEPTH_CAP`]. Real corpora don't
+/// stack aggregate types this deep; hitting it means the visited-set
+/// probably missed a projection cycle (e.g. an outer TypeIdx
+/// substitution that landed on a structurally-different-but-recursive
+/// slot). Surfaces as `RuntimeError::Unsupported`.
+const TYPE_WALK_RECURSION_DEPTH_CAP: usize = 512;
+
+fn type_walk_recursion_error(idx: TypeIdx) -> RuntimeError {
+    RuntimeError::Unsupported(alloc::format!(
+        "recursive value type at TypeIdx({}) — synthesis-time walker \
+         re-entered the same type on a single resolution chain; \
+         cross-scope Ref rewriting may have looped through an \
+         `Alias::InstanceExport` projection",
+        idx.0
+    ))
+}
+
+fn type_walk_depth_error() -> RuntimeError {
+    RuntimeError::Unsupported(alloc::format!(
+        "value type walker recursion depth exceeded {} — refusing to \
+         blow the guest stack; the type graph is too deep or a \
+         projection cycle escaped the visited-set",
+        TYPE_WALK_RECURSION_DEPTH_CAP
+    ))
+}
+
 /// Recursive: does this type shape ever need memory (via a string /
 /// list) even when it rides flat?
+///
+/// **Cycle-guarded.** See [`type_walk_recursion_error`] for the
+/// mechanism — the pre-fix walker matched the marshal-side flatten
+/// bug where a cross-scope InstanceExport projection substituted an
+/// outer Ref that looped through this walker on synthesis-time
+/// `resolve_canon_opts`, blowing the guest wasm stack with a
+/// `RangeError` instead of surfacing a diagnosable error.
 fn type_needs_memory(component: &Component, vt: &ValType) -> Result<bool, RuntimeError> {
+    let mut visited: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
+    type_needs_memory_guarded(component, vt, &mut visited)
+}
+
+fn type_needs_memory_guarded(
+    component: &Component,
+    vt: &ValType,
+    visited: &mut alloc::collections::BTreeSet<u32>,
+) -> Result<bool, RuntimeError> {
+    if visited.len() > TYPE_WALK_RECURSION_DEPTH_CAP {
+        return Err(type_walk_depth_error());
+    }
     match vt {
         ValType::Prim(PrimValType::String | PrimValType::ErrorContext) => Ok(true),
         ValType::Prim(_) => Ok(false),
         ValType::Ref(idx) => {
-            // Route the typeidx through `types_by_idx` — an aggregate
-            // that lives in a re-projected component-level export slot
-            // has no direct entry in the producer-keyed `component.types`
-            // vector. Same rationale as `resolve_type_def`.
-            //
-            // Wall 8: when the direct Origin::Definition lookup misses,
-            // chase through `resolve_type_def_through_aliases` which
-            // walks BOTH `Alias::Outer { sort: Type, count: 0, index }`
-            // chains AND `Alias::InstanceExport { sort: Type, instance,
-            // name }` chains (via
-            // `project_instance_body_type_export`). Wit-bindgen's
-            // WAC-composed shim shape mints alias-only type slots
-            // (both flavours) for signatures that transitively `use
-            // pkg:iface.{some-type}` at the enclosing component scope;
-            // the bind-time canon-opts check (via `resolve_canon_opts`
-            // → `func_signature_needs_memory`) needs to see through
-            // those aliases without changing Origin::Definition
-            // semantics for direct-definition slots. The alias-chased
-            // path returns an owned `TypeDef` (the projection helper
-            // may inline instance-body Refs), so we bind it locally
-            // and match on the borrow.
-            let owned_td: Option<TypeDef> = if resolve_type_def(component, *idx).is_none() {
-                resolve_type_def_through_aliases(component, *idx)
-            } else {
-                None
-            };
-            let td_ref: &TypeDef = if let Some(ref o) = owned_td {
-                o
-            } else {
-                resolve_type_def(component, *idx).ok_or_else(|| {
-                    RuntimeError::Unsupported(alloc::format!(
-                        "value type references type index {} which is outside the type space",
-                        idx.0
-                    ))
-                })?
-            };
-            match td_ref {
-                TypeDef::Defined(dvt) => match dvt {
-                    wasmcm_ir::DefValType::Prim(p) => {
-                        Ok(matches!(p, PrimValType::String | PrimValType::ErrorContext))
-                    }
-                    wasmcm_ir::DefValType::List(_) => Ok(true),
-                    wasmcm_ir::DefValType::Record(fields) => {
-                        for f in fields {
-                            if type_needs_memory(component, &f.ty)? {
-                                return Ok(true);
-                            }
-                        }
-                        Ok(false)
-                    }
-                    wasmcm_ir::DefValType::Tuple(elements) => {
-                        for e in elements {
-                            if type_needs_memory(component, e)? {
-                                return Ok(true);
-                            }
-                        }
-                        Ok(false)
-                    }
-                    wasmcm_ir::DefValType::Variant(cases) => {
-                        for c in cases {
-                            if let Some(ct) = &c.ty {
-                                if type_needs_memory(component, ct)? {
-                                    return Ok(true);
-                                }
-                            }
-                        }
-                        Ok(false)
-                    }
-                    wasmcm_ir::DefValType::Option(inner) => type_needs_memory(component, inner),
-                    wasmcm_ir::DefValType::Result { ok, err } => {
-                        if let Some(o) = ok {
-                            if type_needs_memory(component, o)? {
-                                return Ok(true);
-                            }
-                        }
-                        if let Some(e) = err {
-                            if type_needs_memory(component, e)? {
-                                return Ok(true);
-                            }
-                        }
-                        Ok(false)
-                    }
-                    // Flags / Enum / Own / Borrow / Stream / Future / Map /
-                    // FixedLengthList / ErrorContext arms either fit inside
-                    // flat slots or are outside M4 (surfaced later at first
-                    // touch); none of them independently forces the memory
-                    // convention here.
-                    _ => Ok(false),
-                },
-                _ => Ok(false),
+            if !visited.insert(idx.0) {
+                return Err(type_walk_recursion_error(*idx));
             }
+            let out = type_needs_memory_ref(component, *idx, visited);
+            visited.remove(&idx.0);
+            out
         }
+    }
+}
+
+fn type_needs_memory_ref(
+    component: &Component,
+    idx: TypeIdx,
+    visited: &mut alloc::collections::BTreeSet<u32>,
+) -> Result<bool, RuntimeError> {
+    // Route the typeidx through `types_by_idx` — an aggregate
+    // that lives in a re-projected component-level export slot
+    // has no direct entry in the producer-keyed `component.types`
+    // vector. Same rationale as `resolve_type_def`.
+    //
+    // Wall 8: when the direct Origin::Definition lookup misses,
+    // chase through `resolve_type_def_through_aliases` which
+    // walks BOTH `Alias::Outer { sort: Type, count: 0, index }`
+    // chains AND `Alias::InstanceExport { sort: Type, instance,
+    // name }` chains (via
+    // `project_instance_body_type_export`). Wit-bindgen's
+    // WAC-composed shim shape mints alias-only type slots
+    // (both flavours) for signatures that transitively `use
+    // pkg:iface.{some-type}` at the enclosing component scope;
+    // the bind-time canon-opts check (via `resolve_canon_opts`
+    // → `func_signature_needs_memory`) needs to see through
+    // those aliases without changing Origin::Definition
+    // semantics for direct-definition slots. The alias-chased
+    // path returns an owned `TypeDef` (the projection helper
+    // may inline instance-body Refs), so we bind it locally
+    // and match on the borrow.
+    let owned_td: Option<TypeDef> = if resolve_type_def(component, idx).is_none() {
+        resolve_type_def_through_aliases(component, idx)
+    } else {
+        None
+    };
+    let td_ref: &TypeDef = if let Some(ref o) = owned_td {
+        o
+    } else {
+        resolve_type_def(component, idx).ok_or_else(|| {
+            RuntimeError::Unsupported(alloc::format!(
+                "value type references type index {} which is outside the type space",
+                idx.0
+            ))
+        })?
+    };
+    match td_ref {
+        TypeDef::Defined(dvt) => match dvt {
+            wasmcm_ir::DefValType::Prim(p) => {
+                Ok(matches!(p, PrimValType::String | PrimValType::ErrorContext))
+            }
+            wasmcm_ir::DefValType::List(_) => Ok(true),
+            wasmcm_ir::DefValType::Record(fields) => {
+                for f in fields {
+                    if type_needs_memory_guarded(component, &f.ty, visited)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            wasmcm_ir::DefValType::Tuple(elements) => {
+                for e in elements {
+                    if type_needs_memory_guarded(component, e, visited)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            wasmcm_ir::DefValType::Variant(cases) => {
+                for c in cases {
+                    if let Some(ct) = &c.ty {
+                        if type_needs_memory_guarded(component, ct, visited)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            wasmcm_ir::DefValType::Option(inner) => {
+                type_needs_memory_guarded(component, inner, visited)
+            }
+            wasmcm_ir::DefValType::Result { ok, err } => {
+                if let Some(o) = ok {
+                    if type_needs_memory_guarded(component, o, visited)? {
+                        return Ok(true);
+                    }
+                }
+                if let Some(e) = err {
+                    if type_needs_memory_guarded(component, e, visited)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            // Flags / Enum / Own / Borrow / Stream / Future / Map /
+            // FixedLengthList / ErrorContext arms either fit inside
+            // flat slots or are outside M4 (surfaced later at first
+            // touch); none of them independently forces the memory
+            // convention here.
+            _ => Ok(false),
+        },
+        _ => Ok(false),
     }
 }
 

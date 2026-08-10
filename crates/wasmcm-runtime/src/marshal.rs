@@ -3375,14 +3375,42 @@ pub(crate) fn is_flat_only_type(
     local_types: Option<&[Option<TypeDef>]>,
     vt: &ValType,
 ) -> Result<bool, RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    is_flat_only_type_guarded(component, local_types, vt, &mut visited)
+}
+
+fn is_flat_only_type_guarded(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    vt: &ValType,
+    visited: &mut RefVisited,
+) -> Result<bool, RuntimeError> {
+    if visited.len() > FLATTEN_RECURSION_DEPTH_CAP {
+        return Err(depth_error());
+    }
     match vt {
         ValType::Prim(p) => Ok(is_flat_only_prim(*p)),
         ValType::Ref(idx) => {
-            let td = resolve_local_or_outer(component, local_types, *idx)?;
-            match td.as_ref() {
-                TypeDef::Defined(dvt) => is_flat_only_def(component, local_types, dvt),
-                _ => Ok(false),
+            let local_hit = local_types
+                .and_then(|lts| lts.get(idx.0 as usize))
+                .and_then(Option::as_ref);
+            let scope = if local_hit.is_some() {
+                RefScope::Local
+            } else {
+                RefScope::Outer
+            };
+            if !visited.insert((scope, idx.0)) {
+                return Err(recursion_error(*idx));
             }
+            let td = resolve_local_or_outer(component, local_types, *idx)?;
+            let out = match td.as_ref() {
+                TypeDef::Defined(dvt) => {
+                    is_flat_only_def_guarded(component, local_types, dvt, visited)
+                }
+                _ => Ok(false),
+            };
+            visited.remove(&(scope, idx.0));
+            out
         }
     }
 }
@@ -3568,16 +3596,20 @@ const fn is_flat_only_prim(p: PrimValType) -> bool {
     )
 }
 
-fn is_flat_only_def(
+fn is_flat_only_def_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     dvt: &DefValType,
+    visited: &mut RefVisited,
 ) -> Result<bool, RuntimeError> {
+    if visited.len() > FLATTEN_RECURSION_DEPTH_CAP {
+        return Err(depth_error());
+    }
     match dvt {
         DefValType::Prim(p) => Ok(is_flat_only_prim(*p)),
         DefValType::Record(fields) => {
             for f in fields {
-                if !is_flat_only_type(component, local_types, &f.ty)? {
+                if !is_flat_only_type_guarded(component, local_types, &f.ty, visited)? {
                     return Ok(false);
                 }
             }
@@ -3585,7 +3617,7 @@ fn is_flat_only_def(
         }
         DefValType::Tuple(elements) => {
             for e in elements {
-                if !is_flat_only_type(component, local_types, e)? {
+                if !is_flat_only_type_guarded(component, local_types, e, visited)? {
                     return Ok(false);
                 }
             }
@@ -3594,22 +3626,24 @@ fn is_flat_only_def(
         DefValType::Variant(cases) => {
             for c in cases {
                 if let Some(payload) = &c.ty {
-                    if !is_flat_only_type(component, local_types, payload)? {
+                    if !is_flat_only_type_guarded(component, local_types, payload, visited)? {
                         return Ok(false);
                     }
                 }
             }
             Ok(true)
         }
-        DefValType::Option(inner) => is_flat_only_type(component, local_types, inner),
+        DefValType::Option(inner) => {
+            is_flat_only_type_guarded(component, local_types, inner, visited)
+        }
         DefValType::Result { ok, err } => {
             if let Some(v) = ok {
-                if !is_flat_only_type(component, local_types, v)? {
+                if !is_flat_only_type_guarded(component, local_types, v, visited)? {
                     return Ok(false);
                 }
             }
             if let Some(v) = err {
-                if !is_flat_only_type(component, local_types, v)? {
+                if !is_flat_only_type_guarded(component, local_types, v, visited)? {
                     return Ok(false);
                 }
             }
@@ -3624,15 +3658,95 @@ fn is_flat_only_def(
     }
 }
 
+/// Hard cap on cross-scope Ref-resolution depth. Real corpora don't
+/// stack more than a handful of aggregate levels; hitting this cap is
+/// a proxy for "the type graph looped around in a way the visited-set
+/// couldn't catch" (e.g. the projection substituted an outer TypeIdx
+/// that landed on a different-but-structurally-identical slot).
+/// Surfaces as `RuntimeError::Unsupported` so callers get an
+/// actionable diagnostic rather than a wasm stack-overflow trap
+/// (`RangeError` on the JS side / SIGSEGV via wasmtime).
+const FLATTEN_RECURSION_DEPTH_CAP: usize = 512;
+/// Scope discriminator paired with a `TypeIdx` value inside the
+/// [`RefVisited`] set. Interface-local Refs live in a different index
+/// space from the outer component's `types_by_idx`, so a naïve
+/// `BTreeSet<u32>` would false-positive when an interface's local
+/// slot 3 and the outer's slot 3 both appear on the walk stack — a
+/// completely legal shape. Threading a scope tag alongside the index
+/// keeps the guard precise while still catching every real cycle.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum RefScope {
+    /// Resolved via the outer component's `types_by_idx`.
+    Outer,
+    /// Resolved via the caller's `local_types` interface-local override.
+    Local,
+}
+
+/// Cycle-guarded visited-set threaded through the flatten walker.
+///
+/// Populated at each `ValType::Ref` descent with the `(scope, idx.0)`
+/// pair that resolved. A duplicate insertion surfaces
+/// `RuntimeError::Unsupported("recursive value type at TypeIdx N")`
+/// which is finite and diagnosable, unlike the `RangeError` /
+/// `wasm-function[…] stack overflow` the un-guarded walker used to
+/// produce when a cross-scope InstanceExport projection re-entered
+/// itself across a fresh `resolve_local_or_outer` call boundary.
+type RefVisited = BTreeSet<(RefScope, u32)>;
+
+fn recursion_error(idx: TypeIdx) -> RuntimeError {
+    RuntimeError::Unsupported(format!(
+        "recursive value type at TypeIdx({}) — the marshal walker \
+         re-entered the same type on a single resolution chain; \
+         cross-scope projection may have substituted an outer Ref \
+         that loops back to itself",
+        idx.0
+    ))
+}
+
+fn depth_error() -> RuntimeError {
+    RuntimeError::Unsupported(format!(
+        "value type recursion depth exceeded {} — refusing to blow \
+         the wasm stack; the type graph is too deep or the scope \
+         threading missed a projection cycle",
+        FLATTEN_RECURSION_DEPTH_CAP
+    ))
+}
+
 /// Local-space-aware [`flatten_vt`] used by the memory-free walkers.
 ///
 /// `local_types` (optional) is consulted before falling back to the
 /// outer component's `types_by_idx` for `ValType::Ref` resolution.
+///
+/// **Cycle-guarded.** The public entry point mints an empty
+/// [`RefVisited`] set and delegates to
+/// [`flatten_vt_local_guarded`]. Every `ValType::Ref` descent inserts
+/// `(scope, idx.0)` before recursing and removes it after; a duplicate
+/// hit surfaces [`recursion_error`] rather than blowing the guest
+/// wasm stack. This is the safety-net the pre-fix walker lacked when
+/// cross-scope `Alias::InstanceExport` projection substituted an
+/// outer TypeIdx that landed on a slot whose body re-projected back
+/// through the same alias — each projection call had its own visited
+/// set, so the loop only surfaced as
+/// `RangeError: Maximum call stack size exceeded` on V8 (DuckLink
+/// smoke-boot, 2026-08-08).
 pub(crate) fn flatten_vt_local(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     vt: &ValType,
 ) -> Result<Vec<CoreFlatType>, RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    flatten_vt_local_guarded(component, local_types, vt, &mut visited)
+}
+
+fn flatten_vt_local_guarded(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    vt: &ValType,
+    visited: &mut RefVisited,
+) -> Result<Vec<CoreFlatType>, RuntimeError> {
+    if visited.len() > FLATTEN_RECURSION_DEPTH_CAP {
+        return Err(depth_error());
+    }
     match vt {
         ValType::Prim(p) => Ok(wasmcm_canonical::flatten(p)),
         ValType::Ref(idx) => {
@@ -3661,9 +3775,19 @@ pub(crate) fn flatten_vt_local(
             {
                 return Ok(vec![CoreFlatType::I32]);
             }
+            let scope = if local_hit.is_some() {
+                RefScope::Local
+            } else {
+                RefScope::Outer
+            };
+            if !visited.insert((scope, idx.0)) {
+                return Err(recursion_error(*idx));
+            }
             let resolved = resolve_local_or_outer(component, local_types, *idx)?;
-            match resolved.as_ref() {
-                TypeDef::Defined(dvt) => flatten_def_local(component, local_types, dvt),
+            let flat = match resolved.as_ref() {
+                TypeDef::Defined(dvt) => {
+                    flatten_def_local_guarded(component, local_types, dvt, visited)
+                }
                 TypeDef::Resource(_) => Ok(vec![CoreFlatType::I32]),
                 TypeDef::Func(_) => Err(RuntimeError::Unsupported(format!(
                     "type index {} resolves to a functype in value position (local)",
@@ -3677,33 +3801,39 @@ pub(crate) fn flatten_vt_local(
                     "type index {} resolves to an instancetype in value position (local)",
                     idx.0
                 ))),
-            }
+            };
+            visited.remove(&(scope, idx.0));
+            flat
         }
     }
 }
 
-fn flatten_def_local(
+fn flatten_def_local_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     dvt: &DefValType,
+    visited: &mut RefVisited,
 ) -> Result<Vec<CoreFlatType>, RuntimeError> {
     use wasmcm_canonical::{
         flatten_enum, flatten_flags, flatten_list, flatten_record, flatten_tuple,
         flatten_variant,
     };
+    if visited.len() > FLATTEN_RECURSION_DEPTH_CAP {
+        return Err(depth_error());
+    }
     match dvt {
         DefValType::Prim(p) => Ok(wasmcm_canonical::flatten(p)),
         DefValType::Record(fields) => {
             let mut flats: Vec<Vec<CoreFlatType>> = Vec::with_capacity(fields.len());
             for f in fields {
-                flats.push(flatten_vt_local(component, local_types, &f.ty)?);
+                flats.push(flatten_vt_local_guarded(component, local_types, &f.ty, visited)?);
             }
             Ok(flatten_record(flats.iter().map(Vec::as_slice)))
         }
         DefValType::Tuple(elements) => {
             let mut flats: Vec<Vec<CoreFlatType>> = Vec::with_capacity(elements.len());
             for e in elements {
-                flats.push(flatten_vt_local(component, local_types, e)?);
+                flats.push(flatten_vt_local_guarded(component, local_types, e, visited)?);
             }
             Ok(flatten_tuple(flats.iter().map(Vec::as_slice)))
         }
@@ -3719,7 +3849,12 @@ fn flatten_def_local(
                 match &c.ty {
                     None => case_flats.push(None),
                     Some(vt) => {
-                        case_flats.push(Some(flatten_vt_local(component, local_types, vt)?));
+                        case_flats.push(Some(flatten_vt_local_guarded(
+                            component,
+                            local_types,
+                            vt,
+                            visited,
+                        )?));
                     }
                 }
             }
@@ -3728,18 +3863,18 @@ fn flatten_def_local(
             Ok(flatten_variant(&borrowed))
         }
         DefValType::Option(inner) => {
-            let some_flat = flatten_vt_local(component, local_types, inner)?;
+            let some_flat = flatten_vt_local_guarded(component, local_types, inner, visited)?;
             let borrowed: [Option<&[CoreFlatType]>; 2] = [None, Some(&some_flat)];
             Ok(flatten_variant(&borrowed))
         }
         DefValType::Result { ok, err } => {
             let ok_flat = match ok {
                 None => None,
-                Some(v) => Some(flatten_vt_local(component, local_types, v)?),
+                Some(v) => Some(flatten_vt_local_guarded(component, local_types, v, visited)?),
             };
             let err_flat = match err {
                 None => None,
-                Some(v) => Some(flatten_vt_local(component, local_types, v)?),
+                Some(v) => Some(flatten_vt_local_guarded(component, local_types, v, visited)?),
             };
             let borrowed: [Option<&[CoreFlatType]>; 2] =
                 [ok_flat.as_deref(), err_flat.as_deref()];
@@ -6180,5 +6315,139 @@ mod wall_12_layout_tests {
             id, id2,
             "M15.7f: distinct local TypeIdxes must synthesize distinct ids"
         );
+    }
+}
+
+#[cfg(test)]
+mod marshal_cycle_guard_tests {
+    //! Cycle-guard regression coverage for `flatten_vt_local` /
+    //! `flatten_def_local` and their `is_flat_only_*` companions.
+    //!
+    //! Repro shape: an outer type table whose slot 0 is a `Record`
+    //! whose only field is `Ref(TypeIdx(1))`, and slot 1 is a
+    //! `Variant` whose sole payload is `Ref(TypeIdx(0))`. Structurally
+    //! this alternates Record → Variant → Record → … forever. That's
+    //! the exact shape that used to blow the guest wasm stack with
+    //! `RangeError: Maximum call stack size exceeded` at DuckLink's
+    //! `open(':memory:')` boot on V8 (7,868 frames, alternating
+    //! Record / Variant) — see the design note on
+    //! [`crate::project_instance_body_type_export_inlined`] and the
+    //! task briefing for the fault-tree diagnosis. Post-fix the
+    //! walker inserts each outer TypeIdx into a per-call visited set
+    //! before descending; a duplicate hit surfaces
+    //! [`super::recursion_error`] rather than recursing to death.
+    //!
+    //! The fixture doesn't require the full DuckLink shape (with its
+    //! Alias::InstanceExport cross-scope projection) — the
+    //! self-referential Record ↔ Variant pair is the minimum-viable
+    //! repro for the walker-side loop the safety-net catches.
+    use super::*;
+    use alloc::boxed::Box;
+    use wasmcm_ir::instances::{Origin, ResolvedRef};
+    use wasmcm_ir::{
+        Component, DefValType, RecordField, TypeDef, TypeIdx, ValType, VariantCase,
+    };
+
+    fn build_recursive_record_variant() -> Component {
+        let mut comp = Component::empty(0);
+        let case_name = comp.strings.intern("v");
+        let field_name = comp.strings.intern("head");
+        // TypeIdx(0): Record { head: Ref(1) }
+        comp.types.push(TypeDef::Defined(DefValType::Record(Box::from([
+            RecordField {
+                name: field_name,
+                ty: ValType::Ref(TypeIdx(1)),
+            },
+        ]))));
+        comp.types_by_idx
+            .push(ResolvedRef::new(Origin::Definition(0)));
+        // TypeIdx(1): Variant { v(Ref(0)) }
+        comp.types
+            .push(TypeDef::Defined(DefValType::Variant(Box::from([
+                VariantCase {
+                    name: case_name,
+                    ty: Some(ValType::Ref(TypeIdx(0))),
+                    refines: None,
+                },
+            ]))));
+        comp.types_by_idx
+            .push(ResolvedRef::new(Origin::Definition(1)));
+        comp
+    }
+
+    #[test]
+    fn flatten_vt_local_bails_on_record_variant_cycle_with_recursion_error() {
+        let comp = build_recursive_record_variant();
+        let vt = ValType::Ref(TypeIdx(0));
+        let err = flatten_vt_local(&comp, None, &vt).expect_err(
+            "cycle-guard: flatten_vt_local against a Record→Variant→Record cycle \
+             must surface an Unsupported diagnostic rather than blowing the stack",
+        );
+        match err {
+            RuntimeError::Unsupported(msg) => {
+                assert!(
+                    msg.contains("recursive value type at TypeIdx"),
+                    "expected 'recursive value type at TypeIdx' in diagnostic, got {msg:?}"
+                );
+            }
+            other => panic!(
+                "cycle-guard: expected RuntimeError::Unsupported; got {other:?}"
+            ),
+        }
+    }
+
+    #[test]
+    fn is_flat_only_type_bails_on_record_variant_cycle_with_recursion_error() {
+        let comp = build_recursive_record_variant();
+        let vt = ValType::Ref(TypeIdx(0));
+        let err = is_flat_only_type(&comp, None, &vt).expect_err(
+            "cycle-guard: is_flat_only_type against a Record→Variant→Record cycle \
+             must refuse cleanly rather than recursing",
+        );
+        match err {
+            RuntimeError::Unsupported(msg) => {
+                assert!(
+                    msg.contains("recursive value type at TypeIdx"),
+                    "expected the recursive-type diagnostic, got {msg:?}"
+                );
+            }
+            other => panic!("expected Unsupported diagnostic; got {other:?}"),
+        }
+    }
+
+    /// Sanity check: the guard is *precise* — it does not false-positive
+    /// on a legitimately shaped type graph where two different aggregate
+    /// slots each reference the same leaf `Prim` slot on independent
+    /// resolution paths. `Record { a: Ref(2), b: Ref(2) }` where
+    /// `Ref(2) = Prim(U32)` should flatten to `[i32, i32]`, not trip the
+    /// cycle guard.
+    #[test]
+    fn flatten_vt_local_does_not_false_positive_on_diamond_share() {
+        let mut comp = Component::empty(0);
+        let name_a = comp.strings.intern("a");
+        let name_b = comp.strings.intern("b");
+        // TypeIdx(0): Record { a: Ref(1), b: Ref(1) }
+        comp.types.push(TypeDef::Defined(DefValType::Record(Box::from([
+            RecordField {
+                name: name_a,
+                ty: ValType::Ref(TypeIdx(1)),
+            },
+            RecordField {
+                name: name_b,
+                ty: ValType::Ref(TypeIdx(1)),
+            },
+        ]))));
+        comp.types_by_idx
+            .push(ResolvedRef::new(Origin::Definition(0)));
+        // TypeIdx(1): u32 leaf.
+        comp.types
+            .push(TypeDef::Defined(DefValType::Prim(wasmcm_ir::PrimValType::U32)));
+        comp.types_by_idx
+            .push(ResolvedRef::new(Origin::Definition(1)));
+        let vt = ValType::Ref(TypeIdx(0));
+        let flat = flatten_vt_local(&comp, None, &vt).expect(
+            "cycle-guard: sibling-branch shares of the same leaf must flatten cleanly",
+        );
+        assert_eq!(flat.len(), 2, "record {{ u32, u32 }} flattens to 2 slots");
     }
 }
