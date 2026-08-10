@@ -292,8 +292,14 @@ fn component_blob_is_deterministic() {
 // the guest a graceful teardown pass instead of dropping refs and
 // hoping for GC. The extra export table row + code body shift the
 // deterministic SHA.
+//
+// list<u8> fast-path refresh (2026-08-10): added TAG_LIST_U8_VIEW (tag
+// 25) to the wire codec — encode collapses a homogeneous non-empty
+// `List(U8)` to `[tag][u32 len][len bytes]`, cutting `list<u8>` wire
+// traffic from `8 + 5*N` down to `8 + N`. New encode/decode arms plus
+// the extra tag constant shift the deterministic SHA.
 const EXPECTED_TASK36_SHA: &str =
-    "31c13b2a7994d0b9257a6845f4e483f8202ad60949121bc2fd460e45c179f69d";
+    "559cfe7463cb6b215a0b8211205752e7096aeefceca10b9f4dbab903a6267ae6";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest

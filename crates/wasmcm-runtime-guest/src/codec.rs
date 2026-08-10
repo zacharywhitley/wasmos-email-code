@@ -47,12 +47,26 @@
 //! | 20 Enum    | `enum`     | `u32 case_index LE, u32 name_len, name_bytes` |
 //! | 21 Own     | `own<T>`   | `u32 handle LE` |
 //! | 22 Borrow  | `borrow<T>`| `u32 handle LE` |
+//! | 25 ListU8  | `list<u8>` | `u32 byte_len LE, u8 * byte_len` (inline fast path) |
 //!
 //! The encoding is intentionally verbose (labels + indices for enum /
 //! variant, name-tagged record fields): the guest cannot consult the
 //! host's parsed component type table when servicing an export call,
 //! so the wire format must carry enough information for round-trip
 //! reconstruction on its own.
+//!
+//! # Fast path for `list<u8>` — [`TAG_LIST_U8_VIEW`]
+//!
+//! The default per-element encoding for a `list<u8>` costs 5 wire bytes
+//! per data byte (4-byte `u32 tag` + 1-byte `u8` payload) and one
+//! `ComponentValue::U8` allocation per byte on both sides. On the
+//! ORT-wasm hot path (MobileNetV2 upload ≈ 14 MB) that dominated wire
+//! traffic and OOM'd V8 on the JS consumer. Tag 25 encodes a
+//! homogeneous byte list inline as `[u32 tag][u32 len][len bytes]`,
+//! cutting the frame to `8 + len` bytes and eliminating per-byte
+//! allocation on the encode side. Decoders MUST recognise both TAG_LIST
+//! (with per-`TAG_U8` element boxing) and TAG_LIST_U8_VIEW so peers on
+//! either side of a rolling upgrade round-trip identically.
 
 extern crate alloc;
 
@@ -113,6 +127,13 @@ pub const TAG_BORROW: u32 = 22;
 pub const TAG_STREAM: u32 = 23;
 /// Tag: [`ComponentValue::Future`]. Same shape as [`TAG_STREAM`].
 pub const TAG_FUTURE: u32 = 24;
+/// Tag: fast path for `list<u8>`. Payload is `[u32 byte_len LE, u8 *
+/// byte_len]` inline in the frame — same shape as [`TAG_STRING`] but
+/// carrying arbitrary bytes rather than UTF-8. Decodes to
+/// [`ComponentValue::List`] of [`ComponentValue::U8`] for shape parity
+/// with the slow path; encoders emit this tag automatically for any
+/// non-empty homogeneous `List(U8)` (see [`encode_value`]).
+pub const TAG_LIST_U8_VIEW: u32 = 25;
 
 /// Codec error surfaced when a frame is malformed or truncated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +254,27 @@ pub fn encode_value(buf: &mut Vec<u8>, v: &ComponentValue) {
             put_bytes(buf, s.as_bytes());
         }
         ComponentValue::List(items) => {
+            // Fast path: a homogeneous non-empty `list<u8>` collapses to
+            // TAG_LIST_U8_VIEW with an inline byte payload. WIT typing
+            // guarantees element uniformity so peeking the first
+            // discriminant is sufficient; the empty list stays on the
+            // slow path since it has no discriminant to peek and the
+            // wire savings are moot at len=0.
+            if matches!(items.first(), Some(ComponentValue::U8(_))) {
+                put_u32(buf, TAG_LIST_U8_VIEW);
+                put_len(buf, items.len());
+                for item in items {
+                    match item {
+                        ComponentValue::U8(b) => buf.push(*b),
+                        // Homogeneity broken — fill with zero so the
+                        // frame stays well-formed rather than truncating
+                        // mid-payload. Validator layer should have
+                        // rejected the mixed list upstream.
+                        _ => buf.push(0),
+                    }
+                }
+                return;
+            }
             put_u32(buf, TAG_LIST);
             put_len(buf, items.len());
             for item in items {
@@ -415,6 +457,22 @@ pub fn decode_value(bytes: &[u8], cur: &mut usize) -> Result<ComponentValue, Cod
             for _ in 0..count {
                 items.push(decode_value(bytes, cur)?);
             }
+            ComponentValue::List(items)
+        }
+        TAG_LIST_U8_VIEW => {
+            // Inline byte payload — see the module docstring's fast-path
+            // note. Decodes back to `List(Vec<U8>)` so downstream
+            // pattern-matchers stay agnostic of which wire form the
+            // producer picked.
+            let count = get_u32(bytes, cur)? as usize;
+            if *cur + count > bytes.len() {
+                return Err(CodecError::Truncated);
+            }
+            let mut items = Vec::with_capacity(count);
+            for i in 0..count {
+                items.push(ComponentValue::U8(bytes[*cur + i]));
+            }
+            *cur += count;
             ComponentValue::List(items)
         }
         TAG_RECORD => {
@@ -713,6 +771,104 @@ mod tests {
             decode_value(&buf, &mut 0).unwrap_err(),
             CodecError::UnknownTag(_)
         ));
+    }
+
+    #[test]
+    fn list_u8_view_encode_emits_inline_payload() {
+        // Non-empty homogeneous `list<u8>` MUST take the fast path: tag
+        // 25, then `u32 len`, then the raw bytes inline. Total = 8 + N
+        // (vs 8 + 5*N on the slow path).
+        let v = ComponentValue::List(vec![
+            ComponentValue::U8(0xDE),
+            ComponentValue::U8(0xAD),
+            ComponentValue::U8(0xBE),
+            ComponentValue::U8(0xEF),
+        ]);
+        let mut buf = Vec::new();
+        encode_value(&mut buf, &v);
+        assert_eq!(buf.len(), 4 + 4 + 4, "8-byte header + 4 bytes payload");
+        assert_eq!(
+            u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+            TAG_LIST_U8_VIEW,
+            "fast-path tag",
+        );
+        assert_eq!(
+            u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]),
+            4,
+            "byte-length header",
+        );
+        assert_eq!(&buf[8..], &[0xDE, 0xAD, 0xBE, 0xEF]);
+    }
+
+    #[test]
+    fn list_u8_view_round_trip() {
+        // Encode picks the fast path, decode must still land back on
+        // `List(Vec<U8>)` so downstream consumers do not have to learn
+        // a new arm.
+        let v = ComponentValue::List(vec![
+            ComponentValue::U8(1),
+            ComponentValue::U8(2),
+            ComponentValue::U8(3),
+            ComponentValue::U8(u8::MAX),
+        ]);
+        roundtrip(&v);
+    }
+
+    #[test]
+    fn list_u8_view_decodes_slow_path_wire() {
+        // A producer that still emits TAG_LIST + per-element TAG_U8 must
+        // remain decodable — the fast-path tag is additive. Hand-craft
+        // the slow wire and confirm we get the same `List(Vec<U8>)`.
+        let mut buf = Vec::new();
+        put_u32(&mut buf, TAG_LIST);
+        put_len(&mut buf, 3);
+        for b in [7u8, 8, 9] {
+            put_u32(&mut buf, TAG_U8);
+            buf.push(b);
+        }
+        let mut cur = 0;
+        let v = decode_value(&buf, &mut cur).expect("decode slow-path list<u8>");
+        assert_eq!(cur, buf.len(), "consumed all bytes");
+        assert_eq!(
+            v,
+            ComponentValue::List(vec![
+                ComponentValue::U8(7),
+                ComponentValue::U8(8),
+                ComponentValue::U8(9),
+            ]),
+        );
+    }
+
+    #[test]
+    fn list_u8_view_empty_takes_slow_path() {
+        // Empty lists have no first-element discriminant to peek, so
+        // encode falls through to the slow path. Payload is just
+        // `[TAG_LIST][u32 count=0]`.
+        let v = ComponentValue::List(Vec::new());
+        let mut buf = Vec::new();
+        encode_value(&mut buf, &v);
+        assert_eq!(
+            u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+            TAG_LIST,
+            "empty list stays on TAG_LIST",
+        );
+        assert_eq!(buf.len(), 8);
+        roundtrip(&v);
+    }
+
+    #[test]
+    fn list_u8_view_decode_rejects_truncated_payload() {
+        // Header claims 5 bytes, payload delivers 2 — decoder must
+        // report Truncated rather than reading past end.
+        let mut buf = Vec::new();
+        put_u32(&mut buf, TAG_LIST_U8_VIEW);
+        put_len(&mut buf, 5);
+        buf.push(0xAA);
+        buf.push(0xBB);
+        assert_eq!(
+            decode_value(&buf, &mut 0).unwrap_err(),
+            CodecError::Truncated,
+        );
     }
 
     #[test]
