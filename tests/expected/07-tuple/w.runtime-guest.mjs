@@ -35,6 +35,12 @@ const TAG_OWN = 21;
 const TAG_BORROW = 22;
 const TAG_STREAM = 23;
 const TAG_FUTURE = 24;
+// Fast path for `list<u8>` — wire is `[u32 tag][u32 len][len raw
+// bytes inline]` (8 + N bytes) rather than
+// `[u32 tag][u32 len][(TAG_U8 + u8) * N]` (8 + 5*N). Encoder emits it
+// when `.items` is a Uint8Array; decoder unpacks it back into a
+// Uint8Array. Mirrors wasm-cm/wasmcm-runtime-guest/src/codec.rs tag 25.
+const TAG_LIST_U8_VIEW = 25;
 
 const _te = new TextEncoder();
 const _td = new TextDecoder("utf-8", { fatal: true });
@@ -150,6 +156,17 @@ function _encodeValue(chunks, v) {
         case "char":   chunks.push(_u32Buf(TAG_CHAR));   chunks.push(_u32Buf(typeof v.val === "string" ? v.val.codePointAt(0) : v.val)); return;
         case "string": chunks.push(_u32Buf(TAG_STRING)); chunks.push(_lenPrefixed(_te.encode(v.val))); return;
         case "list": {
+            // Fast path: `.items` is a Uint8Array → emit
+            // TAG_LIST_U8_VIEW with the bytes inline. Cuts the wire
+            // from 8 + 5*N to 8 + N (5x on the byte channel) and
+            // sidesteps the per-byte writer chunk that OOM'd V8 on the
+            // 14 MB MobileNetV2 upload frame.
+            if (v.items instanceof Uint8Array) {
+                chunks.push(_u32Buf(TAG_LIST_U8_VIEW));
+                chunks.push(_u32Buf(v.items.length));
+                chunks.push(v.items);
+                return;
+            }
             chunks.push(_u32Buf(TAG_LIST));
             chunks.push(_u32Buf(v.items.length));
             for (const it of v.items) _encodeValue(chunks, it);
@@ -270,6 +287,25 @@ function _decodeValue(bytes, dv, pos) {
                 items[i] = r.value; pos = r.next;
             }
             return { value: { tag: "list", items }, next: pos };
+        }
+        case TAG_LIST_U8_VIEW: {
+            // Inline byte payload from the producer's fast path. We
+            // still unpack into `[{tag:"u8", val: b}, ...]` here so
+            // downstream consumers of `_asList(v).map(_asU8)` keep
+            // working unchanged — the perf win lands on the wire (5x
+            // smaller frame → 5x less wasm-memory traffic) rather
+            // than on the JS decode allocation. A future opt would
+            // add an `_asBytes` helper + specialize list<u8> decode
+            // to hand out a Uint8Array view directly.
+            const len = dv.getUint32(pos, true); pos += 4;
+            if (pos + len > bytes.length) {
+                throw new RangeError("runtime-guest codec: TAG_LIST_U8_VIEW truncated");
+            }
+            const items = new Array(len);
+            for (let i = 0; i < len; i++) {
+                items[i] = { tag: "u8", val: bytes[pos + i] };
+            }
+            return { value: { tag: "list", items }, next: pos + len };
         }
         case TAG_RECORD: {
             const count = dv.getUint32(pos, true); pos += 4;
