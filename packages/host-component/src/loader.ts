@@ -1,5 +1,5 @@
 import { parseManifest, ManifestError } from "./manifest.js";
-import { createHostAdapter, AdapterError, type HostAdapter } from "./adapter.js";
+import { createHostAdapter, AdapterError, getWorldDescriptor, type HostAdapter } from "./adapter.js";
 import {
   createJspiAdapter,
   JspiUnavailableError,
@@ -21,6 +21,70 @@ import type {
   ComponentImplementation,
   WasmosExtensionManifest,
 } from "./types.js";
+
+/**
+ * Minimal shape the runtime-guest boot path expects from the driver
+ * `@tegmentum/wasmos-browser` returns. Mirrors the subset the
+ * `@wasmos/runtime-guest-bridge` package's `RuntimeGuestDriver`
+ * interface declares; kept structural here so the loader typechecks
+ * without a hard dep on either package (both are dynamic-imported at
+ * runtime so a caller who never opts into portable-wasm pays no
+ * bundle cost).
+ */
+export interface PortableWasmDriver {
+  parseComponent(bytes: Uint8Array | ArrayBuffer): number;
+  registerHostProvider(interfaceName: string, funcCount: number): number;
+  registerRouter(
+    providerHandle: number,
+    callback: (funcIdx: number, args: Uint8Array) => Uint8Array | Promise<Uint8Array>,
+  ): void;
+  instantiateWithImports(
+    componentHandle: number,
+    imports: readonly { interfaceName: string; providerHandle: number }[],
+  ): number;
+  callExport(
+    instanceHandle: number,
+    exportName: string,
+    argFrame: Uint8Array | ArrayBuffer,
+  ): Uint8Array;
+}
+
+/**
+ * The shape a runtime-guest bindings module MUST export. The pack
+ * script (`scripts/pack-portable.mjs`) generates this module by
+ * running `wit-js-bindgen --role runtime-guest` against the built
+ * `.wasm` component; the loader dynamic-imports the module and
+ * invokes both functions during boot.
+ */
+export interface PortableWasmBindingsModule {
+  registerHostProviders(
+    driver: PortableWasmDriver,
+    impls: Record<string, Record<string, unknown>>,
+  ): Record<string, number>;
+  bindRuntimeGuest(
+    driver: PortableWasmDriver,
+    instanceHandle: number,
+  ): Record<string, unknown>;
+}
+
+/**
+ * Structured failure surfaced from the portable-wasm real-instantiation
+ * path (fetch / parse / registerHostProviders / instantiate /
+ * bindRuntimeGuest). Distinct from `AdapterError` so a caller can
+ * `switch (err instanceof PortableWasmBootError)` to distinguish a
+ * boot-time wasm failure from a per-call adapter shape violation.
+ */
+export class PortableWasmBootError extends Error {
+  public override readonly name = "PortableWasmBootError";
+  public readonly world: string;
+  public readonly detail: string;
+
+  public constructor(world: string, detail: string) {
+    super(`PortableWasmBootError(${world}): ${detail}`);
+    this.world = world;
+    this.detail = detail;
+  }
+}
 
 /**
  * Structured failure kept for backwards-compatible exports. Phase-1
@@ -268,7 +332,176 @@ export interface LoadHostComponentOptions {
    * the application's log stream.
    */
   readonly logMessage?: (message: string) => void;
+  /**
+   * W2 (2026-08-10) portable-wasm real-instantiation options. Only
+   * consulted when the manifest declares `isolation: "portable-wasm"`
+   * AND both `portable.artifact` + `portable.bindings` are populated
+   * (typically the output of `scripts/pack-portable.mjs`). Fields are
+   * optional; the loader supplies bridge-default values via
+   * `@wasmos/runtime-guest-bridge`'s `createStandardPolyfill` +
+   * `createWasiProviders` when omitted.
+   *
+   * See `docs/vela-wasmos-browser-runtime.md` (row W2) for the
+   * broader landing plan and the reference W1c implementation in
+   * `packages/dataset-ducklink/src/ducklink-store.ts`.
+   */
+  readonly portable?: PortableWasmLoadOptions;
 }
+
+/**
+ * Options that only apply when the manifest triggers the runtime-
+ * guest portable-wasm boot path.
+ */
+export interface PortableWasmLoadOptions {
+  /**
+   * Override for the runtime-guest interpreter wasm URL. Defaults to
+   * the URL exported by `@tegmentum/wasmos-browser/runtime-guest.wasm`
+   * (which the browser bundler surfaces as a static asset). Node
+   * callers or bundlers with a non-standard asset pipeline pass a
+   * `file://` / `http(s)://` URL explicitly.
+   */
+  readonly runtimeGuestUrl?: URL | string;
+  /**
+   * Full WASI interface list the wasm's component-level imports
+   * declare. Defaults to `DEFAULT_PORTABLE_WASI_INTERFACES` — the
+   * minimal componentize-js baseline (10-ish `wasi:cli/*` +
+   * `wasi:clocks/*` + `wasi:io/*` + `wasi:random/*` +
+   * `wasi:filesystem/*` at `@0.2.9`). Callers whose extensions
+   * import a different set (e.g. a version-shifted componentize-js
+   * output) override here — the bridge's version-agnostic resolver
+   * satisfies the imports from registered plugins.
+   */
+  readonly wasiInterfaces?: readonly string[];
+  /**
+   * Additional host provider implementations (interface-string keyed)
+   * merged in on top of the WASI provider set. A componentize-js
+   * output that imports beyond the WASI baseline (a custom capability
+   * interface a caller wants to grant) drops its impl object in here.
+   * The keys use the wit-js-bindgen runtime-guest convention: outer
+   * key is the full interface identifier (`pkg:ns/iface@ver`), inner
+   * key is a `safeIdent`-cased function name.
+   */
+  readonly hostImpls?: Record<string, Record<string, unknown>>;
+  /**
+   * Additional interface identifiers to satisfy with throwing-router
+   * empty-provider shims. The loader always creates shims for every
+   * interface in `wasiInterfaces` that `registerHostProviders`
+   * skipped (typedef-only interfaces the wasm still declares as
+   * imports); this option extends the shim list with caller-supplied
+   * names — a componentize-js output that declares a typedef-only
+   * `wasi:sockets/*` import the WASI baseline doesn't cover, for
+   * instance. If the wasm actually calls a function on a shimmed
+   * interface, the router throws with a diagnostic pointing at the
+   * interface + function index.
+   */
+  readonly emptyProviderShims?: readonly string[];
+  /**
+   * Filesystem preopens + mkdirs threaded to the standard polyfill.
+   * Rarely needed — componentize-js output usually doesn't touch the
+   * filesystem — but retained for the general case (a caller who
+   * componentizes a script that reads config from a virtual FS).
+   */
+  readonly filesystem?: {
+    readonly preopens?: readonly { path: string }[];
+    readonly mkdirs?: readonly string[];
+  };
+  /**
+   * Optional environment variables threaded to the standard polyfill.
+   */
+  readonly environment?: Readonly<Record<string, string>>;
+  /**
+   * Best-effort upper bound on the runtime-guest boot + instantiate
+   * step. Default 60 000 ms — long enough for a cold-start on a slow
+   * client, short enough that a misconfiguration surfaces as a
+   * bounded failure rather than a hang.
+   */
+  readonly instantiationTimeoutMs?: number;
+  /**
+   * Test hook: pre-loaded runtime-guest bindings module. When
+   * provided, the loader uses it verbatim instead of dynamic-
+   * importing `portable.bindings` from the manifest. Lets a unit
+   * test inject a stub-driven bindings module without touching the
+   * real filesystem / fetch pipeline.
+   */
+  readonly bindingsModule?: PortableWasmBindingsModule;
+  /**
+   * Test hook: pre-booted driver. When provided, the loader skips
+   * the `@tegmentum/wasmos-browser` boot chain entirely and drives
+   * the supplied driver directly through parseComponent →
+   * registerHostProviders → instantiateWithImports → callExport.
+   * Compose with `bindingsModule` for a fully in-process boot.
+   */
+  readonly driver?: PortableWasmDriver;
+  /**
+   * Test hook: pre-fetched component bytes. When provided, the
+   * loader uses these instead of issuing a `fetch(portable.artifact)`.
+   * Lets a unit test avoid staging a real wasm file.
+   */
+  readonly componentBytes?: Uint8Array;
+}
+
+/**
+ * Default WASI interface set the componentize-js 0.22.x output
+ * imports. Tagged `@0.2.10` to match — the runtime-guest's import-
+ * name matching is exact, unlike wasi-polyfill's version-agnostic
+ * plugin resolver, so the interface tag on the impl side must match
+ * the wasm's declared import tag verbatim. If componentize-js bumps
+ * its baseline (unlikely without prior notice), override via
+ * `options.portable.wasiInterfaces` and regenerate the bindings.
+ *
+ * `wasi:http/*@0.2.10` is included because componentize-js's built-
+ * in `fetch` implementation compiles into the wasm regardless of
+ * whether the extension uses it — the interface has to be satisfied
+ * even if the JS never calls out. Consumers pass no-op impls for
+ * these (see `options.portable.hostImpls`) when they want an
+ * outbound-fetch-denied stance.
+ */
+/**
+ * Interfaces the componentize-js output currently imports but that
+ * the `wit-js-bindgen --role runtime-guest` `registerHostProviders`
+ * skips (typedef-only — no functions, just resource types the wasm
+ * hands out). The loader still has to satisfy them at instantiate
+ * time, so it registers throwing-router shims per name. Callers with
+ * a componentize-js baseline that shifts extend the list via
+ * `options.portable.emptyProviderShims`.
+ *
+ * Keep this list narrow: the runtime rejects providers for
+ * interfaces the wasm does NOT import ("caller supplied an
+ * ImportedInstance under name '<iface>' but the component declares
+ * no matching import"), so speculative shims for interfaces the
+ * baseline doesn't use will BREAK a boot rather than help.
+ */
+export const DEFAULT_PORTABLE_TYPEDEF_ONLY_INTERFACES: readonly string[] =
+  Object.freeze([
+    "wasi:io/error@0.2.10",
+    "wasi:cli/terminal-input@0.2.10",
+    "wasi:cli/terminal-output@0.2.10",
+  ]);
+
+export const DEFAULT_PORTABLE_WASI_INTERFACES: readonly string[] =
+  Object.freeze([
+    "wasi:cli/environment@0.2.10",
+    "wasi:cli/exit@0.2.10",
+    "wasi:cli/stdin@0.2.10",
+    "wasi:cli/stdout@0.2.10",
+    "wasi:cli/stderr@0.2.10",
+    "wasi:cli/terminal-input@0.2.10",
+    "wasi:cli/terminal-output@0.2.10",
+    "wasi:cli/terminal-stdin@0.2.10",
+    "wasi:cli/terminal-stdout@0.2.10",
+    "wasi:cli/terminal-stderr@0.2.10",
+    "wasi:clocks/monotonic-clock@0.2.10",
+    "wasi:clocks/wall-clock@0.2.10",
+    "wasi:filesystem/preopens@0.2.10",
+    "wasi:filesystem/types@0.2.10",
+    "wasi:io/error@0.2.10",
+    "wasi:io/poll@0.2.10",
+    "wasi:io/streams@0.2.10",
+    "wasi:random/random@0.2.10",
+    "wasi:random/insecure-seed@0.2.10",
+    "wasi:http/outgoing-handler@0.2.10",
+    "wasi:http/types@0.2.10",
+  ]);
 
 /**
  * D-019 loader — fetches the manifest, dispatches on
@@ -397,14 +630,47 @@ async function loadTrustedRealmHostComponent(
 }
 
 /**
- * Portable-wasm dispatch. The `.wasm` component the pack script
- * produces via `componentize-js` is bundled alongside the JS
- * source; on non-browser hosts a sibling loader consumes it. In
- * the browser realm — which is what this loader runs in — the JS
- * source runs directly, so we fall back to trusted-realm (or
- * worker if the manifest opts in). The `wasmArtifact` field on the
- * returned `HostComponent` surfaces the artefact URL so downstream
- * deployment tooling can locate it without re-parsing the manifest.
+ * Portable-wasm dispatch — W2 rewire, 2026-08-10. Two lanes:
+ *
+ * 1. **Real runtime-guest instantiation.** When the manifest carries
+ *    both `portable.artifact` (the componentize-js-produced
+ *    `.wasm`) AND `portable.bindings` (the `wit-js-bindgen --role
+ *    runtime-guest` output), OR when the caller supplies the same
+ *    pair via `options.portable`, the loader takes the runtime-guest
+ *    path:
+ *
+ *      - fetch component bytes (or use `options.portable.componentBytes`)
+ *      - boot the wasm-cm runtime-guest interpreter via
+ *        `@tegmentum/wasmos-browser`'s `bootRuntimeGuestFromUrl`
+ *        (or use `options.portable.driver`)
+ *      - build the WASI providers via
+ *        `@wasmos/runtime-guest-bridge`'s `createStandardPolyfill`
+ *        + `createWasiProviders`
+ *      - dynamic-import (or use `options.portable.bindingsModule`)
+ *        the bindings module and call `registerHostProviders`
+ *      - `parseComponent` → `instantiateWithImports` →
+ *        `bindRuntimeGuest`
+ *      - wrap the exported interface as a `HostAdapter`
+ *
+ *    This is the "componentize-js output actually runs in the
+ *    browser as wasm" story — the JS goes through the JS→wasm
+ *    build pipeline, and the wasm runs through the shared
+ *    runtime-guest driver. No jco. No wasi-polyfill on the boot
+ *    surface (the bridge wraps it internally).
+ *
+ * 2. **Legacy browser-fallback.** When either `portable.artifact`
+ *    or `portable.bindings` is missing (a manifest that hasn't been
+ *    packed yet), the loader falls back to
+ *    `manifest.portable.browserFallback` (defaults to
+ *    `trusted-realm`) — dynamic-imports the JS entrypoint, wraps
+ *    it. Backwards-compatible with the pre-W2 behaviour so a
+ *    manifest still loads while the pack script catches up.
+ *
+ * Per D-019 Phase-4 constraint: `jspi: true` is IGNORED under
+ * `isolation: "portable-wasm"` for either lane. componentize-js's
+ * output has its own async model via its embedded JS engine's
+ * promising boundary; JSPI applies to the trusted-realm + worker
+ * paths only.
  */
 async function loadPortableHostComponent(
   manifest: WasmosExtensionManifest,
@@ -412,14 +678,8 @@ async function loadPortableHostComponent(
   options: LoadHostComponentOptions,
 ): Promise<HostComponent> {
   const wasmArtifact = resolvePortableArtifact(manifest, entrypointBase);
-  // Per D-019 Phase-4 constraint: portable-wasm mode does NOT get
-  // JSPI wrapping. componentize-js's output has its own async model
-  // via its embedded JS engine's promising boundary; the browser-
-  // fallback path here is either trusted-realm (JS runs directly)
-  // or worker — both of which WOULD normally accept `jspi: true`,
-  // but under a portable-wasm manifest the caller's intent is a
-  // portable path, and the JSPI wrap silently violates that. Drop
-  // the option before dispatching to the fallback path.
+  // Drop `jspi:true` before dispatching either lane — the wrap
+  // would silently violate the portable-wasm contract in both.
   const portableOptions: LoadHostComponentOptions =
     options.jspi === true
       ? (() => {
@@ -433,6 +693,27 @@ async function loadPortableHostComponent(
           return rest;
         })()
       : options;
+
+  // Runtime-guest real-instantiation lane — trigger when the
+  // manifest is packed (artifact + bindings) OR when the caller
+  // supplied explicit test hooks that stand in for both.
+  const canRealInstantiate =
+    (manifest.portable?.artifact !== undefined &&
+      manifest.portable?.bindings !== undefined) ||
+    portableOptions.portable?.bindingsModule !== undefined ||
+    portableOptions.portable?.driver !== undefined;
+  if (canRealInstantiate) {
+    return loadPortableRuntimeGuestHostComponent(
+      manifest,
+      entrypointBase,
+      wasmArtifact,
+      portableOptions,
+    );
+  }
+
+  // Legacy browser-fallback lane — reach for the JS entrypoint via
+  // trusted-realm or worker. Retained for manifests that haven't
+  // been through `pack-portable.mjs` yet.
   const fallback = manifest.portable?.browserFallback ?? "trusted-realm";
   if (fallback === "worker") {
     const inner = await loadWorkerHostComponent(
@@ -455,6 +736,537 @@ async function loadPortableHostComponent(
     wasmArtifact,
     portableOptions,
   );
+}
+
+/**
+ * Real portable-wasm instantiation via the runtime-guest stack. See
+ * `loadPortableHostComponent`'s docstring for the lane split and
+ * `docs/vela-wasmos-browser-runtime.md` for the wider W2 landing
+ * plan. Mirrors the reference implementation shipped in
+ * `packages/dataset-ducklink/src/ducklink-store.ts` (W1c).
+ */
+async function loadPortableRuntimeGuestHostComponent(
+  manifest: WasmosExtensionManifest,
+  entrypointBase: string,
+  wasmArtifact: URL | undefined,
+  options: LoadHostComponentOptions,
+): Promise<HostComponent> {
+  const portableOptions = options.portable ?? {};
+  const timeoutMs = portableOptions.instantiationTimeoutMs ?? 60_000;
+
+  // ---------- 1. Obtain component bytes ----------
+  let componentBytes: Uint8Array;
+  if (portableOptions.componentBytes !== undefined) {
+    componentBytes = portableOptions.componentBytes;
+  } else {
+    if (wasmArtifact === undefined) {
+      throw new PortableWasmBootError(
+        manifest.world,
+        "portable-wasm manifest requires portable.artifact (with a URL-shaped entrypointBase) " +
+          "or options.portable.componentBytes to locate the wasm binary",
+      );
+    }
+    componentBytes = await fetchComponentBytes(manifest.world, wasmArtifact);
+  }
+
+  // ---------- 2. Obtain the runtime-guest driver ----------
+  let driver: PortableWasmDriver;
+  if (portableOptions.driver !== undefined) {
+    driver = portableOptions.driver;
+  } else {
+    driver = await bootDefaultRuntimeGuestDriver(
+      manifest.world,
+      portableOptions.runtimeGuestUrl,
+      timeoutMs,
+    );
+  }
+
+  // ---------- 3. Build the host-provider impls ----------
+  const wasiInterfaces =
+    portableOptions.wasiInterfaces ?? DEFAULT_PORTABLE_WASI_INTERFACES;
+  const wasiImpls = await buildDefaultWasiImpls(
+    manifest.world,
+    wasiInterfaces,
+    portableOptions.filesystem,
+    portableOptions.environment,
+    portableOptions.driver !== undefined,
+  );
+  const impls: Record<string, Record<string, unknown>> = {
+    ...wasiImpls,
+    ...(portableOptions.hostImpls ?? {}),
+  };
+
+  // ---------- 4. Load the runtime-guest bindings module ----------
+  const bindingsModule =
+    portableOptions.bindingsModule ??
+    (await loadPortableBindingsModule(manifest, entrypointBase));
+
+  // ---------- 5. parseComponent → registerHostProviders → instantiate ----------
+  let instanceHandle: number;
+  try {
+    const componentHandle = driver.parseComponent(componentBytes);
+    const providerHandles = bindingsModule.registerHostProviders(driver, impls);
+    // The bindings' `registerHostProviders` skips typedef-only
+    // interfaces (interfaces with no functions — `wasi:io/error`,
+    // `wasi:cli/terminal-input`, etc. carry only resource typedefs).
+    // The runtime-guest still needs those provider slots filled at
+    // instantiate time or it aborts with `component-level import
+    // '<iface>' was not satisfied by the caller`. Register throwing-
+    // router shims for the CALLER-DECLARED typedef-only interfaces
+    // (`options.portable.emptyProviderShims`) plus the known
+    // componentize-js baseline
+    // (`DEFAULT_PORTABLE_TYPEDEF_ONLY_INTERFACES`). Do NOT default
+    // to the full WASI list — the runtime rejects providers for
+    // interfaces the wasm did NOT declare as imports, so a shim for
+    // an unimported interface breaks the boot.
+    const shimList = new Set([
+      ...DEFAULT_PORTABLE_TYPEDEF_ONLY_INTERFACES,
+      ...(portableOptions.emptyProviderShims ?? []),
+    ]);
+    for (const iface of shimList) {
+      if (iface in providerHandles) continue;
+      const handle = driver.registerHostProvider(iface, 64);
+      driver.registerRouter(handle, (funcIdx: number) => {
+        throw new Error(
+          `@wasmos/host-component: typedef-only iface shim reached for ${iface} funcIdx=${funcIdx} — the wasm called a function on an interface the loader assumed was typedef-only`,
+        );
+      });
+      providerHandles[iface] = handle;
+    }
+    const importList = Object.entries(providerHandles).map(
+      ([interfaceName, providerHandle]) => ({ interfaceName, providerHandle }),
+    );
+    instanceHandle = driver.instantiateWithImports(componentHandle, importList);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new PortableWasmBootError(
+      manifest.world,
+      `runtime-guest instantiate failed: ${msg}`,
+    );
+  }
+
+  // ---------- 6. bindRuntimeGuest → HostAdapter facade ----------
+  const api = bindingsModule.bindRuntimeGuest(driver, instanceHandle);
+  const adapter = buildPortableAdapter(manifest.world, api);
+
+  const implementation: ComponentImplementation = {
+    kind: "host",
+    execution: "portable-wasm",
+    world: manifest.world,
+  };
+
+  return Object.freeze({
+    manifest,
+    adapter,
+    implementation,
+    jspi: false,
+    ...(wasmArtifact !== undefined ? { wasmArtifact } : {}),
+  });
+}
+
+/**
+ * Fetch the wasm bytes at `wasmArtifact`. Accepts both `http(s)://`
+ * and `file://` URLs — the latter lets a Node-side smoke test drive
+ * the same code path without a running HTTP server.
+ */
+async function fetchComponentBytes(
+  world: string,
+  wasmArtifact: URL,
+): Promise<Uint8Array> {
+  if (wasmArtifact.protocol === "file:") {
+    try {
+      const { readFile } = await import("node:fs/promises");
+      const { fileURLToPath } = await import("node:url");
+      const buf = await readFile(fileURLToPath(wasmArtifact));
+      return new Uint8Array(buf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new PortableWasmBootError(
+        world,
+        `failed to read wasm artifact from ${wasmArtifact.href}: ${msg}`,
+      );
+    }
+  }
+  const resp = await fetch(wasmArtifact.href);
+  if (!resp.ok) {
+    throw new PortableWasmBootError(
+      world,
+      `failed to fetch wasm artifact ${wasmArtifact.href} (status ${resp.status} ${resp.statusText})`,
+    );
+  }
+  return new Uint8Array(await resp.arrayBuffer());
+}
+
+/**
+ * Dynamic-import `@tegmentum/wasmos-browser` + boot the runtime-
+ * guest interpreter. Kept as a variable-held-specifier dynamic import
+ * so a bundler treats it as "unknown dynamic" and skips static
+ * resolution — the trusted-realm + worker consumers of this package
+ * pay no cost.
+ *
+ * The runtime-guest wasm URL is resolved via three lanes, in order:
+ *
+ *   1. Caller-supplied `runtimeGuestUrl` — an explicit URL / string
+ *      the caller knows how to fetch. Node consumers prefer a
+ *      `file://` URL; browser consumers usually go through a
+ *      bundler-shaped path.
+ *   2. `import.meta.resolve("@tegmentum/wasmos-browser/runtime-guest.wasm")`
+ *      — works in Node 20+ AND in bundlers that pass through
+ *      `import.meta.resolve`. The package.json subpath export at
+ *      `./runtime-guest.wasm` maps to the bundled wasm file. This is
+ *      the portable default and the reason this landing does not
+ *      depend on Vite's `?url` import syntax.
+ *   3. `import("@tegmentum/wasmos-browser/runtime-guest.wasm?url")`
+ *      — Vite / esbuild-shaped asset-URL fallback. Only reached when
+ *      `import.meta.resolve` is unavailable and the caller did not
+ *      supply a URL.
+ *
+ * After resolution the bytes are read once and passed to
+ * `bootRuntimeGuest(bytes)`. Using the byte-shaped entrypoint (rather
+ * than `bootRuntimeGuestFromUrl`) keeps the code portable across Node
+ * (`file://` URLs are read via `fs`) and browser (`http(s)://` URLs
+ * via `fetch`) without the wasmos-browser side having to know which
+ * environment it's in.
+ */
+async function bootDefaultRuntimeGuestDriver(
+  world: string,
+  runtimeGuestUrl: URL | string | undefined,
+  timeoutMs: number,
+): Promise<PortableWasmDriver> {
+  const specWasmosBrowser: string = "@tegmentum/wasmos-browser";
+  let wasmosBrowserMod: unknown;
+  try {
+    wasmosBrowserMod = await import(specWasmosBrowser);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new PortableWasmBootError(
+      world,
+      `failed to load @tegmentum/wasmos-browser: ${msg}`,
+    );
+  }
+  const resolvedUrl = await resolveRuntimeGuestUrl(world, runtimeGuestUrl);
+  const bytes = await readRuntimeGuestBytes(world, resolvedUrl);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const bootRuntimeGuest = (wasmosBrowserMod as any).bootRuntimeGuest as
+    | ((bytes: Uint8Array, opts?: { jspi?: boolean | "auto" }) => Promise<{ driver: PortableWasmDriver }>)
+    | undefined;
+  if (typeof bootRuntimeGuest !== "function") {
+    throw new PortableWasmBootError(
+      world,
+      "@tegmentum/wasmos-browser does not export bootRuntimeGuest — upgrade required",
+    );
+  }
+  try {
+    // Force sync mode. The `wit-js-bindgen --role runtime-guest`
+    // v0.1 emitter's `bindRuntimeGuest` assumes `callExport` returns
+    // a `Uint8Array` synchronously; under JSPI (Node 26+ default,
+    // Chrome 137+) the driver would return a Promise instead and
+    // the bindings would break. Async JSPI-shaped bindings are a
+    // future emitter landing; until then the loader pins the driver
+    // to sync mode. Callers with JSPI-shaped bindings can override
+    // by supplying `options.portable.driver` directly.
+    const boot = await withTimeout(
+      bootRuntimeGuest(bytes, { jspi: false }),
+      timeoutMs,
+      `runtime-guest boot exceeded ${timeoutMs} ms`,
+    );
+    let driver = boot.driver;
+    // Some wasmos-browser builds expose `registerRouter` as a module-
+    // level export rather than a driver instance method. Splice it on
+    // if the driver doesn't already carry one.
+    if (typeof (driver as { registerRouter?: unknown }).registerRouter !== "function") {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const moduleRegisterRouter = (wasmosBrowserMod as any).registerRouter;
+      if (typeof moduleRegisterRouter === "function") {
+        driver = Object.assign(driver, { registerRouter: moduleRegisterRouter });
+      } else {
+        throw new PortableWasmBootError(
+          world,
+          "@tegmentum/wasmos-browser boot did not return a driver with registerRouter — " +
+            "upgrade wasmos-browser to a build that exposes registerRouter " +
+            "(see wit-js-bindgen@f3-driver-registerrouter).",
+        );
+      }
+    }
+    return driver;
+  } catch (err) {
+    if (err instanceof PortableWasmBootError) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new PortableWasmBootError(world, `runtime-guest boot failed: ${msg}`);
+  }
+}
+
+/**
+ * Resolve the runtime-guest wasm URL. See `bootDefaultRuntimeGuestDriver`
+ * for the three-lane resolution order.
+ */
+async function resolveRuntimeGuestUrl(
+  world: string,
+  runtimeGuestUrl: URL | string | undefined,
+): Promise<URL> {
+  if (runtimeGuestUrl !== undefined) {
+    if (runtimeGuestUrl instanceof URL) return runtimeGuestUrl;
+    try {
+      return new URL(runtimeGuestUrl);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new PortableWasmBootError(
+        world,
+        `runtimeGuestUrl is not a valid URL: ${msg}`,
+      );
+    }
+  }
+  // Try import.meta.resolve — the portable path across Node + bundlers.
+  // `import.meta.resolve` returns a URL string synchronously in Node 20+.
+  const meta = import.meta as { resolve?: (specifier: string) => string };
+  if (typeof meta.resolve === "function") {
+    try {
+      const resolved = meta.resolve(
+        "@tegmentum/wasmos-browser/runtime-guest.wasm",
+      );
+      return new URL(resolved);
+    } catch (err) {
+      // Fall through to the ?url asset-import fallback.
+      void err;
+    }
+  }
+  // Vite / esbuild fallback — `?url` asset import returns the string
+  // URL as the default export.
+  const specUrl: string = "@tegmentum/wasmos-browser/runtime-guest.wasm?url";
+  try {
+    const mod = (await import(specUrl)) as { default: string };
+    return new URL(mod.default);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new PortableWasmBootError(
+      world,
+      `could not resolve @tegmentum/wasmos-browser/runtime-guest.wasm — ` +
+        `pass options.portable.runtimeGuestUrl explicitly. Underlying: ${msg}`,
+    );
+  }
+}
+
+/**
+ * Fetch the runtime-guest wasm bytes from the resolved URL. Handles
+ * both `http(s)://` (via `fetch`) and `file://` (via `fs`) — Node's
+ * built-in `fetch` refuses `file://`, so the file path is handled
+ * explicitly here.
+ */
+async function readRuntimeGuestBytes(world: string, url: URL): Promise<Uint8Array> {
+  if (url.protocol === "file:") {
+    try {
+      const { readFile } = await import("node:fs/promises");
+      const { fileURLToPath } = await import("node:url");
+      const buf = await readFile(fileURLToPath(url));
+      return new Uint8Array(buf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new PortableWasmBootError(
+        world,
+        `failed to read runtime-guest wasm from ${url.href}: ${msg}`,
+      );
+    }
+  }
+  const resp = await fetch(url.href);
+  if (!resp.ok) {
+    throw new PortableWasmBootError(
+      world,
+      `failed to fetch runtime-guest wasm ${url.href} (status ${resp.status} ${resp.statusText})`,
+    );
+  }
+  return new Uint8Array(await resp.arrayBuffer());
+}
+
+/**
+ * Build the standard WASI impls set the componentize-js output
+ * typically imports. Consumes `@wasmos/runtime-guest-bridge`'s
+ * `createStandardPolyfill` + `createWasiProviders` — the same pair
+ * `@wasmos/dataset-ducklink` uses in W1c. Kept as a runtime-only
+ * shape so a test that stubs out the driver can also stub out the
+ * bridge (via the `driver` test hook — the WASI plumbing is
+ * unreachable when the caller drives a fully stubbed instance).
+ *
+ * When the caller supplied a `driver` test hook we DEFAULT to
+ * empty impls (the stub doesn't need real WASI) — a caller who
+ * genuinely wants WASI wired into a stub driver can still pass
+ * `hostImpls` explicitly.
+ */
+async function buildDefaultWasiImpls(
+  world: string,
+  wasiInterfaces: readonly string[],
+  filesystem:
+    | { readonly preopens?: readonly { path: string }[]; readonly mkdirs?: readonly string[] }
+    | undefined,
+  environment: Readonly<Record<string, string>> | undefined,
+  driverIsStub: boolean,
+): Promise<Record<string, Record<string, unknown>>> {
+  if (driverIsStub) return {};
+  const specBridge: string = "@wasmos/runtime-guest-bridge";
+  let bridgeMod: unknown;
+  try {
+    bridgeMod = await import(specBridge);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new PortableWasmBootError(
+      world,
+      `failed to load @wasmos/runtime-guest-bridge: ${msg}`,
+    );
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const createStandardPolyfill = (bridgeMod as any).createStandardPolyfill as
+    | ((opts: {
+        filesystem?: { preopens?: Array<{ path: string }>; mkdirs?: string[] };
+        environment?: Record<string, string>;
+      }) => Promise<unknown>)
+    | undefined;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const createWasiProviders = (bridgeMod as any).createWasiProviders as
+    | ((opts: {
+        polyfill?: unknown;
+        interfaces?: readonly string[];
+      }) => Promise<Record<string, Record<string, unknown>>>)
+    | undefined;
+  if (
+    typeof createStandardPolyfill !== "function" ||
+    typeof createWasiProviders !== "function"
+  ) {
+    throw new PortableWasmBootError(
+      world,
+      "@wasmos/runtime-guest-bridge does not export createStandardPolyfill / createWasiProviders",
+    );
+  }
+  const polyfill = await createStandardPolyfill({
+    filesystem: filesystem
+      ? {
+          preopens: filesystem.preopens ? [...filesystem.preopens] : undefined,
+          mkdirs: filesystem.mkdirs ? [...filesystem.mkdirs] : undefined,
+        }
+      : undefined,
+    environment: environment ? { ...environment } : undefined,
+  });
+  return await createWasiProviders({ polyfill, interfaces: wasiInterfaces });
+}
+
+/**
+ * Dynamic-import the runtime-guest bindings module referenced by
+ * `manifest.portable.bindings`. Resolved against `entrypointBase`
+ * the same way `manifest.entrypoint` is (see `resolveEntrypoint`).
+ * Variable-held-specifier dynamic import so bundlers treat it as
+ * "unknown dynamic" (matches the W1c ducklink pattern).
+ */
+async function loadPortableBindingsModule(
+  manifest: WasmosExtensionManifest,
+  entrypointBase: string,
+): Promise<PortableWasmBindingsModule> {
+  const rel = manifest.portable?.bindings;
+  if (rel === undefined) {
+    throw new PortableWasmBootError(
+      manifest.world,
+      "runtime-guest instantiation requires portable.bindings — pass options.portable.bindingsModule as an override",
+    );
+  }
+  const specifier: string = resolveEntrypoint(rel, entrypointBase);
+  let mod: unknown;
+  try {
+    mod = await import(specifier);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new PortableWasmBootError(
+      manifest.world,
+      `failed to load runtime-guest bindings ${specifier}: ${msg}`,
+    );
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const registerHostProviders = (mod as any).registerHostProviders as
+    | PortableWasmBindingsModule["registerHostProviders"]
+    | undefined;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const bindRuntimeGuest = (mod as any).bindRuntimeGuest as
+    | PortableWasmBindingsModule["bindRuntimeGuest"]
+    | undefined;
+  if (
+    typeof registerHostProviders !== "function" ||
+    typeof bindRuntimeGuest !== "function"
+  ) {
+    throw new PortableWasmBootError(
+      manifest.world,
+      `${specifier} is missing registerHostProviders / bindRuntimeGuest exports — re-run wit-js-bindgen --role runtime-guest`,
+    );
+  }
+  return { registerHostProviders, bindRuntimeGuest };
+}
+
+/**
+ * Wrap the `bindRuntimeGuest` return value as a `HostAdapter`. The
+ * emitter organises its return under `api[<interface-id>]` keys —
+ * we look up the world's exported interface id (via the world
+ * descriptor if registered, otherwise via the first key on the api
+ * object) and expose the interface's methods 1:1 on the adapter.
+ * Method names come straight from the emitter; the caller invokes
+ * them through the same `HostAdapter.invoke(name, args)` / direct
+ * `methods[name](...)` shape as trusted-realm / worker execution.
+ */
+function buildPortableAdapter(
+  world: string,
+  api: Record<string, unknown>,
+): HostAdapter {
+  const descriptor = getWorldDescriptor(world);
+  const apiKeys = Object.keys(api);
+  const interfaceId = descriptor?.interfaceId ?? apiKeys[0];
+  if (interfaceId === undefined) {
+    throw new PortableWasmBootError(
+      world,
+      "bindRuntimeGuest returned an empty api — no interface exports found",
+    );
+  }
+  const iface = api[interfaceId];
+  if (typeof iface !== "object" || iface === null) {
+    throw new PortableWasmBootError(
+      world,
+      `bindRuntimeGuest api is missing the "${interfaceId}" interface — got keys: ${apiKeys.join(", ")}`,
+    );
+  }
+  const methods: Record<string, (...args: unknown[]) => unknown> = {};
+  for (const [name, value] of Object.entries(iface as Record<string, unknown>)) {
+    if (typeof value !== "function") continue;
+    methods[name] = value.bind(iface) as (...args: unknown[]) => unknown;
+  }
+  const frozenMethods = Object.freeze(methods);
+  return Object.freeze({
+    world,
+    interfaceId,
+    methods: frozenMethods,
+    invoke(name: string, args: readonly unknown[]): unknown {
+      const method = frozenMethods[name];
+      if (method === undefined) {
+        throw new AdapterError(
+          world,
+          `invoke: no such method: ${name} on "${interfaceId}"`,
+        );
+      }
+      return method(...args);
+    },
+  });
+}
+
+/**
+ * Timeout helper — mirrors the W1c ducklink implementation. Bounds
+ * a Promise; on timeout, rejects with an Error containing `msg`.
+ */
+function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(msg)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
 }
 
 function resolvePortableArtifact(

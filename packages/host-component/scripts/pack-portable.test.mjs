@@ -20,6 +20,8 @@ import { join } from "node:path";
 import {
     extractWorldName,
     loadComponentizeJs,
+    locateWitJsBindgen,
+    maybeEmitRuntimeGuestBindings,
     main,
 } from "./pack-portable.mjs";
 
@@ -154,5 +156,53 @@ describe("main — manifest validation failures", () => {
         const { exitCodes, consoleErrors } = await runAndCaptureExit([path]);
         expect(exitCodes).toEqual([2]);
         expect(consoleErrors.join("\n")).toMatch(/portable\.wit/);
+    });
+});
+
+// W2: wit-js-bindgen integration — the pack script emits runtime-
+// guest bindings alongside the wasm when the binary is available.
+describe("locateWitJsBindgen", () => {
+    it("returns undefined when WIT_JS_BINDGEN=''", async () => {
+        const prev = process.env.WIT_JS_BINDGEN;
+        process.env.WIT_JS_BINDGEN = "";
+        try {
+            const path = await locateWitJsBindgen();
+            expect(path).toBeUndefined();
+        } finally {
+            if (prev === undefined) delete process.env.WIT_JS_BINDGEN;
+            else process.env.WIT_JS_BINDGEN = prev;
+        }
+    });
+
+    it("returns undefined when WIT_JS_BINDGEN points at a nonexistent path", async () => {
+        const prev = process.env.WIT_JS_BINDGEN;
+        process.env.WIT_JS_BINDGEN = "/nonexistent/path/to/wit-js-bindgen";
+        try {
+            const path = await locateWitJsBindgen();
+            expect(path).toBeUndefined();
+        } finally {
+            if (prev === undefined) delete process.env.WIT_JS_BINDGEN;
+            else process.env.WIT_JS_BINDGEN = prev;
+        }
+    });
+});
+
+describe("maybeEmitRuntimeGuestBindings", () => {
+    it("returns undefined (soft skip) when the bindgen binary is unavailable", async () => {
+        const prev = process.env.WIT_JS_BINDGEN;
+        // Force the soft-skip branch — no bindgen anywhere.
+        process.env.WIT_JS_BINDGEN = "";
+        try {
+            const outputPath = join(tmp, "dist/ext.component.wasm");
+            const rel = await maybeEmitRuntimeGuestBindings({
+                outputPath,
+                manifestDir: tmp,
+                worldName: "log-implementer",
+            });
+            expect(rel).toBeUndefined();
+        } finally {
+            if (prev === undefined) delete process.env.WIT_JS_BINDGEN;
+            else process.env.WIT_JS_BINDGEN = prev;
+        }
     });
 });

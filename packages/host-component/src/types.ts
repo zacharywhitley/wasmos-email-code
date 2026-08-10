@@ -57,6 +57,18 @@ export interface RemoteTransport {
  *       parent MUST NOT reach a JS reference into the worker's
  *       realm; every interaction crosses the `postMessage`
  *       boundary. See `worker/proxy.ts`.
+ *     - `execution: "portable-wasm"` — W2 (2026-08-10). The extension
+ *       runs as a `componentize-js`-produced `.wasm` component,
+ *       instantiated via the wasm-cm runtime-guest driver from
+ *       `@tegmentum/wasmos-browser` and bound through
+ *       `wit-js-bindgen --role runtime-guest`-emitted bindings —
+ *       no jco, no wasi-polyfill. The extension's exported WIT
+ *       interface is surfaced through the HostAdapter shape so
+ *       consumers see the same call surface as trusted-realm /
+ *       worker execution. `module` is deliberately absent — the
+ *       backing implementation is the wasm instance, not a JS
+ *       module object; the adapter is the only handle the parent
+ *       keeps into the extension.
  * - `remote` — a remote-transport adapter. Placeholder — no
  *   codepath constructs the variant yet.
  *
@@ -88,6 +100,11 @@ export type ComponentImplementation =
   | {
       readonly kind: "host";
       readonly execution: "worker";
+      readonly world: string;
+    }
+  | {
+      readonly kind: "host";
+      readonly execution: "portable-wasm";
       readonly world: string;
     }
   | { readonly kind: "remote"; readonly transport: RemoteTransport };
@@ -194,10 +211,34 @@ export interface WasmosExtensionManifest {
      */
     readonly artifact?: string;
     /**
+     * Path (relative to the manifest) pointing at the runtime-guest
+     * bindings module — the ESM emitted by `wit-js-bindgen --role
+     * runtime-guest` against the `portable.artifact` wasm binary.
+     * The module exports `bindRuntimeGuest(driver, instanceHandle)`
+     * + `registerHostProviders(driver, impls)` — the loader consumes
+     * both to wire the wasm through the wasm-cm runtime-guest driver
+     * in `@tegmentum/wasmos-browser`.
+     *
+     * When both `artifact` AND `bindings` are populated (typically by
+     * the pack script), a browser-realm loader takes the real
+     * runtime-guest path — parseComponent → registerHostProviders →
+     * instantiateWithImports → bindRuntimeGuest — and surfaces the
+     * exported interface as a HostAdapter. When one or both are
+     * absent, the loader falls back to the `browserFallback` mode
+     * (trusted-realm or worker) so a manifest that hasn't been
+     * packed yet still loads. See W2 in
+     * `docs/vela-wasmos-browser-runtime.md`.
+     */
+    readonly bindings?: string;
+    /**
      * Which isolation the browser realm should fall back to when
-     * loading a `portable-wasm` manifest. `trusted-realm` (the
+     * loading a `portable-wasm` manifest that does NOT have both
+     * `artifact` + `bindings` populated. `trusted-realm` (the
      * default) dynamic-imports the JS entrypoint in-realm; `worker`
-     * routes through the Phase-2 worker harness.
+     * routes through the Phase-2 worker harness. When the manifest
+     * IS packed (artifact + bindings both present), this field is
+     * ignored — the loader instantiates the wasm via the runtime-
+     * guest driver instead.
      */
     readonly browserFallback?: "trusted-realm" | "worker";
   };

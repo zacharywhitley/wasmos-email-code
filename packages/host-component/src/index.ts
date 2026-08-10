@@ -29,10 +29,16 @@ export {
 export {
   fetchManifest,
   loadHostComponent,
+  DEFAULT_PORTABLE_TYPEDEF_ONLY_INTERFACES,
+  DEFAULT_PORTABLE_WASI_INTERFACES,
+  PortableWasmBootError,
   UnsupportedIsolationError,
   WorkerBootstrapTimeoutError,
   type HostComponent,
   type LoadHostComponentOptions,
+  type PortableWasmBindingsModule,
+  type PortableWasmDriver,
+  type PortableWasmLoadOptions,
 } from "./loader.js";
 
 export {

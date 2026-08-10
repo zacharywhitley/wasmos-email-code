@@ -2,7 +2,7 @@
   "name": "@wasmos/host-component",
   "version": "0.1.0",
   "private": true,
-  "description": "D-019 Phase-1+2+3+4 JavaScript host-component runtime. Ships parseManifest() for the wasmos-extension.json schema, createHostAdapter() for WIT-shape validation over a plain ES module, loadHostComponent() for manifest-driven dynamic-import wiring, HostComponentRegistry for polymorphic ComponentImplementation lookup (Wasm | Host trusted-realm | Host worker | Remote), a worker-isolation harness (envelope + dispatcher + proxy + bootstrap) that runs marketplace-shaped extensions inside a Worker with every WIT call crossing postMessage, a portable-wasm loader that falls back to trusted-realm / worker in the browser realm and surfaces the componentize-js sidecar URL for downstream deployment, and a JSPI adapter (`./jspi`) that wraps a trusted-realm or worker HostAdapter in `WebAssembly.Suspending`-shaped import values so a synchronous-shaped Wasm caller can invoke an async JS host method without explicit future/pollable plumbing when the browser exposes JSPI.",
+  "description": "D-019 Phase-1+2+3+4 + W2 JavaScript host-component runtime. Ships parseManifest() for the wasmos-extension.json schema, createHostAdapter() for WIT-shape validation over a plain ES module, loadHostComponent() for manifest-driven dynamic-import wiring, HostComponentRegistry for polymorphic ComponentImplementation lookup (Wasm | Host trusted-realm | Host worker | Host portable-wasm | Remote), a worker-isolation harness (envelope + dispatcher + proxy + bootstrap) that runs marketplace-shaped extensions inside a Worker with every WIT call crossing postMessage, a portable-wasm loader that either instantiates a componentize-js .wasm via the wasm-cm runtime-guest driver from @tegmentum/wasmos-browser + @wasmos/runtime-guest-bridge when the manifest is packed (artifact + bindings both populated) or falls back to trusted-realm / worker in the browser realm when unpacked, a JSPI adapter (./jspi) that wraps a trusted-realm or worker HostAdapter in WebAssembly.Suspending-shaped import values so a synchronous-shaped Wasm caller can invoke an async JS host method without explicit future/pollable plumbing when the browser exposes JSPI, and a pack-portable script (scripts/pack-portable.mjs) that composes @bytecodealliance/componentize-js (build-time JS→wasm compiler) with wit-js-bindgen --role runtime-guest to emit the packed manifest.",
   "license": "(MIT OR Apache-2.0)",
   "type": "module",
   "sideEffects": false,
@@ -59,6 +59,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "file:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/runtime-guest-bridge": "workspace:*"
   },
   "peerDependencies": {
     "@wasmos/protocol": "workspace:*"

@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  DEFAULT_PORTABLE_WASI_INTERFACES,
   fetchManifest,
   loadHostComponent,
+  PortableWasmBootError,
   UnsupportedIsolationError,
   WorkerBootstrapTimeoutError,
+  type PortableWasmBindingsModule,
+  type PortableWasmDriver,
 } from "./loader.js";
 import { ManifestError } from "./manifest.js";
 import { AdapterError } from "./adapter.js";
@@ -835,5 +839,359 @@ describe("loadHostComponent — jspi: true opt-in", () => {
     expect(messages.length).toBeGreaterThan(0);
     // The warning mentions the portable-wasm rationale.
     expect(messages.some((m) => /portable-wasm/.test(m))).toBe(true);
+  });
+});
+
+// W2 (2026-08-10) — real portable-wasm instantiation via the
+// runtime-guest driver. The loader takes this lane when the manifest
+// carries both `portable.artifact` + `portable.bindings` OR when the
+// caller supplies test hooks (`options.portable.driver` and/or
+// `options.portable.bindingsModule`). These tests exercise the whole
+// pipeline against a stub driver + a fake bindings module so no real
+// wasm binary is needed — the shape of the lane is what matters.
+describe("loadHostComponent — portable-wasm runtime-guest lane (W2)", () => {
+  // Track every driver call so assertions can walk the pipeline.
+  interface RecordedCall {
+    kind: "parseComponent" | "registerHostProvider" | "registerRouter" | "instantiateWithImports" | "callExport";
+    data: unknown;
+  }
+
+  function makeRecordingDriver(
+    exportHandler?: (name: string, argFrame: Uint8Array) => Uint8Array,
+  ): PortableWasmDriver & { calls: RecordedCall[]; providers: Map<string, number> } {
+    const calls: RecordedCall[] = [];
+    const providers = new Map<string, number>();
+    let nextComponentHandle = 100;
+    let nextProviderHandle = 1;
+    let nextInstanceHandle = 500;
+    return {
+      calls,
+      providers,
+      parseComponent(bytes) {
+        calls.push({
+          kind: "parseComponent",
+          data: { byteLength: (bytes as Uint8Array).byteLength },
+        });
+        return nextComponentHandle++;
+      },
+      registerHostProvider(interfaceName, funcCount) {
+        const handle = nextProviderHandle++;
+        providers.set(interfaceName, handle);
+        calls.push({
+          kind: "registerHostProvider",
+          data: { interfaceName, funcCount, handle },
+        });
+        return handle;
+      },
+      registerRouter(providerHandle, _callback) {
+        calls.push({ kind: "registerRouter", data: { providerHandle } });
+      },
+      instantiateWithImports(componentHandle, imports) {
+        const handle = nextInstanceHandle++;
+        calls.push({
+          kind: "instantiateWithImports",
+          data: { componentHandle, imports: [...imports], handle },
+        });
+        return handle;
+      },
+      callExport(instanceHandle, exportName, argFrame) {
+        const frame =
+          argFrame instanceof Uint8Array ? argFrame : new Uint8Array(argFrame);
+        calls.push({
+          kind: "callExport",
+          data: { instanceHandle, exportName, argFrameLen: frame.byteLength },
+        });
+        return exportHandler ? exportHandler(exportName, frame) : new Uint8Array(0);
+      },
+    };
+  }
+
+  // A fake bindings module that satisfies PortableWasmBindingsModule
+  // by registering a single provider per interface and returning a
+  // hand-crafted api object with a `write(level, message)` method
+  // matching the `wasmos:log/log@0.1.0` shape. Records every write
+  // through the shared `sink` array so the test asserts on it.
+  function makeLogBindingsModule(sink: Array<{ level: string; message: string }>): PortableWasmBindingsModule {
+    return {
+      registerHostProviders(driver, impls) {
+        const handles: Record<string, number> = {};
+        for (const iface of Object.keys(impls)) {
+          handles[iface] = driver.registerHostProvider(iface, 0);
+        }
+        return handles;
+      },
+      bindRuntimeGuest(_driver, _instanceHandle) {
+        return {
+          "wasmos:log/log@0.1.0": {
+            write(level: string, message: string): void {
+              sink.push({ level, message });
+            },
+          },
+        };
+      },
+    };
+  }
+
+  it("boots via the runtime-guest driver when driver+bindings are supplied", async () => {
+    stubFetch({
+      ...validManifest,
+      isolation: "portable-wasm",
+      portable: { wit: "./wit", artifact: "./ext.wasm", bindings: "./ext.mjs" },
+    });
+    const sink: Array<{ level: string; message: string }> = [];
+    const driver = makeRecordingDriver();
+    const bindings = makeLogBindingsModule(sink);
+    const component = await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      pathToFileURL(`${tmp}/`).href,
+      {
+        portable: {
+          driver,
+          bindingsModule: bindings,
+          componentBytes: new Uint8Array([0x00, 0x61, 0x73, 0x6d]),
+        },
+      },
+    );
+    // The implementation carries the new W2 execution mode.
+    expect(component.implementation.kind).toBe("host");
+    if (component.implementation.kind === "host") {
+      expect(component.implementation.execution).toBe("portable-wasm");
+      expect(component.implementation.world).toBe(
+        "wasmos:log/log-implementer@0.1.0",
+      );
+    }
+    // Adapter surface reflects the emitted interface (log-implementer
+    // exports `wasmos:log/log@0.1.0`) — the world-descriptor lookup
+    // steered us to the right key on the api object.
+    expect(component.adapter.interfaceId).toBe("wasmos:log/log@0.1.0");
+    expect(Object.keys(component.adapter.methods)).toEqual(["write"]);
+    component.adapter.invoke("write", ["info", "hello via runtime-guest"]);
+    expect(sink).toEqual([{ level: "info", message: "hello via runtime-guest" }]);
+    // The driver saw the expected pipeline calls in order.
+    const kinds = driver.calls.map((c) => c.kind);
+    expect(kinds[0]).toBe("parseComponent");
+    expect(kinds).toContain("instantiateWithImports");
+    // jspi wrapping is explicitly disabled for portable-wasm.
+    expect(component.jspi).toBe(false);
+  });
+
+  it("triggers real-instantiation via manifest artifact+bindings alone", async () => {
+    // Write a bindings module ES module to the tmp dir so the loader
+    // resolves it against entrypointBase. Also fake the wasm artifact
+    // so the componentBytes fetch succeeds through the file:// path.
+    const wasmPath = join(tmp, "ext.wasm");
+    writeFileSync(wasmPath, new Uint8Array([0x00, 0x61, 0x73, 0x6d]));
+    const bindingsPath = join(tmp, "ext-bindings.mjs");
+    // The bindings module records into a global so the test can read
+    // it back after the loader finishes. Keeps the module truly
+    // side-effect free from a static-analysis point of view.
+    writeFileSync(
+      bindingsPath,
+      `globalThis.__W2_SINK__ = [];
+export function registerHostProviders(driver, impls) {
+  const handles = {};
+  for (const iface of Object.keys(impls)) {
+    handles[iface] = driver.registerHostProvider(iface, 0);
+  }
+  return handles;
+}
+export function bindRuntimeGuest(_driver, _instanceHandle) {
+  return {
+    "wasmos:log/log@0.1.0": {
+      write(level, message) { globalThis.__W2_SINK__.push({ level, message }); },
+    },
+  };
+}
+`,
+      "utf-8",
+    );
+    stubFetch({
+      ...validManifest,
+      isolation: "portable-wasm",
+      portable: { wit: "./wit", artifact: "./ext.wasm", bindings: "./ext-bindings.mjs" },
+    });
+    const driver = makeRecordingDriver();
+    const g = globalThis as unknown as { __W2_SINK__?: Array<{ level: string; message: string }> };
+    g.__W2_SINK__ = [];
+    const baseUrl = pathToFileURL(`${tmp}/`).href;
+    const component = await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      baseUrl,
+      { portable: { driver } },
+    );
+    // The wasm artifact URL bubbled through untouched.
+    expect(component.wasmArtifact?.href).toBe(`${baseUrl}ext.wasm`);
+    // The driver received the file:// bytes.
+    const parse = driver.calls.find((c) => c.kind === "parseComponent");
+    expect(parse).toBeDefined();
+    expect((parse!.data as { byteLength: number }).byteLength).toBe(4);
+    component.adapter.invoke("write", ["error", "wired end-to-end"]);
+    expect(g.__W2_SINK__).toEqual([{ level: "error", message: "wired end-to-end" }]);
+    delete g.__W2_SINK__;
+  });
+
+  it("throws PortableWasmBootError if bindings module lacks required exports", async () => {
+    stubFetch({
+      ...validManifest,
+      isolation: "portable-wasm",
+      portable: { wit: "./wit", artifact: "./ext.wasm", bindings: "./ext.mjs" },
+    });
+    const driver = makeRecordingDriver();
+    // Cast so we can hand in an object that violates the type.
+    const badBindings = {
+      registerHostProviders: undefined,
+      bindRuntimeGuest: undefined,
+    } as unknown as PortableWasmBindingsModule;
+    await expect(
+      loadHostComponent(
+        "https://example.test/wasmos-extension.json",
+        pathToFileURL(`${tmp}/`).href,
+        {
+          portable: {
+            driver,
+            bindingsModule: badBindings,
+            componentBytes: new Uint8Array([0x00, 0x61, 0x73, 0x6d]),
+          },
+        },
+      ),
+    ).rejects.toBeInstanceOf(PortableWasmBootError);
+  });
+
+  it("falls back to trusted-realm when manifest lacks artifact+bindings", async () => {
+    // Same shape as the pre-W2 fall-through test — this proves the
+    // legacy lane still works when the manifest is unpacked.
+    const extPath = join(tmp, "fixture-ext.mjs");
+    writeFileSync(
+      extPath,
+      `export function write(level, message) { void level; void message; }\n`,
+      "utf-8",
+    );
+    stubFetch({
+      ...validManifest,
+      isolation: "portable-wasm",
+      portable: { wit: "./wit" },
+    });
+    const baseUrl = pathToFileURL(`${tmp}/`).href;
+    const component = await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      baseUrl,
+    );
+    expect(component.implementation.kind).toBe("host");
+    if (component.implementation.kind === "host") {
+      // Legacy fallback → trusted-realm.
+      expect(component.implementation.execution).toBe("trusted-realm");
+    }
+  });
+
+  it("wraps a runtime-guest failure at instantiate in a PortableWasmBootError", async () => {
+    stubFetch({
+      ...validManifest,
+      isolation: "portable-wasm",
+      portable: { wit: "./wit", artifact: "./ext.wasm", bindings: "./ext.mjs" },
+    });
+    const driver: PortableWasmDriver = {
+      parseComponent: () => 42,
+      registerHostProvider: () => 1,
+      registerRouter: () => {},
+      instantiateWithImports: () => {
+        throw new Error("instantiate blew up");
+      },
+      callExport: () => new Uint8Array(0),
+    };
+    const sink: Array<{ level: string; message: string }> = [];
+    const bindings = makeLogBindingsModule(sink);
+    await expect(
+      loadHostComponent(
+        "https://example.test/wasmos-extension.json",
+        pathToFileURL(`${tmp}/`).href,
+        {
+          portable: {
+            driver,
+            bindingsModule: bindings,
+            componentBytes: new Uint8Array([0x00, 0x61, 0x73, 0x6d]),
+          },
+        },
+      ),
+    ).rejects.toBeInstanceOf(PortableWasmBootError);
+  });
+
+  it("wraps a bindRuntimeGuest api missing the expected interface", async () => {
+    stubFetch({
+      ...validManifest,
+      isolation: "portable-wasm",
+      portable: { wit: "./wit", artifact: "./ext.wasm", bindings: "./ext.mjs" },
+    });
+    const driver = makeRecordingDriver();
+    const bindings: PortableWasmBindingsModule = {
+      registerHostProviders: () => ({}),
+      bindRuntimeGuest: () => ({}),
+    };
+    await expect(
+      loadHostComponent(
+        "https://example.test/wasmos-extension.json",
+        pathToFileURL(`${tmp}/`).href,
+        {
+          portable: {
+            driver,
+            bindingsModule: bindings,
+            componentBytes: new Uint8Array([0x00, 0x61, 0x73, 0x6d]),
+          },
+        },
+      ),
+    ).rejects.toBeInstanceOf(PortableWasmBootError);
+  });
+
+  it("routes host impls through registerHostProviders", async () => {
+    stubFetch({
+      ...validManifest,
+      isolation: "portable-wasm",
+      portable: { wit: "./wit", artifact: "./ext.wasm", bindings: "./ext.mjs" },
+    });
+    const driver = makeRecordingDriver();
+    const sink: Array<{ level: string; message: string }> = [];
+    const bindings = makeLogBindingsModule(sink);
+    await loadHostComponent(
+      "https://example.test/wasmos-extension.json",
+      pathToFileURL(`${tmp}/`).href,
+      {
+        portable: {
+          driver,
+          bindingsModule: bindings,
+          componentBytes: new Uint8Array([0x00, 0x61, 0x73, 0x6d]),
+          hostImpls: {
+            "wasmos:log/audit-sink@0.1.0": { sink: () => undefined },
+          },
+        },
+      },
+    );
+    // The recording driver saw one host provider registered — the
+    // caller-supplied audit-sink — since the stub driver hook
+    // suppresses the default WASI set.
+    const providers = driver.calls.filter(
+      (c) => c.kind === "registerHostProvider",
+    );
+    const registered = providers.map(
+      (c) => (c.data as { interfaceName: string }).interfaceName,
+    );
+    expect(registered).toContain("wasmos:log/audit-sink@0.1.0");
+  });
+
+  it("exports a stable default WASI interface list", () => {
+    // Documented default surface consumers can pin against.
+    expect(DEFAULT_PORTABLE_WASI_INTERFACES.length).toBeGreaterThan(10);
+    // Frozen so callers can't mutate the shared list.
+    expect(Object.isFrozen(DEFAULT_PORTABLE_WASI_INTERFACES)).toBe(true);
+    // Tag matches the current componentize-js 0.22 baseline. Update
+    // in lockstep with a componentize-js version bump; consumers who
+    // override via `options.portable.wasiInterfaces` are not
+    // affected either way.
+    expect(
+      DEFAULT_PORTABLE_WASI_INTERFACES.every((iface) => iface.endsWith("@0.2.10")),
+    ).toBe(true);
+    // wasi:http/* is intentionally included even for extensions that
+    // don't fetch — componentize-js compiles it in regardless.
+    expect(
+      DEFAULT_PORTABLE_WASI_INTERFACES.some((iface) => iface.startsWith("wasi:http/")),
+    ).toBe(true);
   });
 });

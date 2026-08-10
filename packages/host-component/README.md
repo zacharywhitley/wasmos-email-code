@@ -56,8 +56,26 @@ vitest fixture that runs the full pipeline hermetically under Node.
   `UnsupportedIsolationError`. Ships in Phase-2 with the
   worker-dispatcher harness.
 - **`componentize-js` fallback.** `isolation: "portable-wasm"`
-  throws the same error. Ships in Phase-3 when the two-target build
-  tooling lands.
+  now has two lanes (W2, 2026-08-10):
+  - **Runtime-guest lane.** When the manifest is packed
+    (`portable.artifact` + `portable.bindings` both populated by
+    `scripts/pack-portable.mjs`), the loader instantiates the wasm
+    via `@tegmentum/wasmos-browser`'s runtime-guest driver — no jco,
+    no wasi-polyfill on the boot surface (the bridge wraps it
+    internally). See `docs/vela-wasmos-browser-runtime.md` for the
+    plan and `packages/dataset-ducklink/src/ducklink-store.ts` for
+    the reference implementation.
+  - **Browser-fallback lane.** When the manifest is unpacked, the
+    loader dynamic-imports the JS entrypoint through
+    `manifest.portable.browserFallback` (`trusted-realm` or
+    `worker`). Backwards-compatible with the pre-W2 behaviour.
+
+  End-to-end boot of a real componentize-js output is currently
+  BLOCKED by a wasm-cm cross-scope Ref walker bug (`lib.rs:11573`
+  `type_needs_memory_ref` — separate landing). The rewire itself is
+  proven by the vitest suite driving the full runtime-guest pipeline
+  against a stub driver + fake bindings module. `scripts/smoke-boot.mjs`
+  reproduces the wasm-cm trap and fingerprints it on stderr.
 - **JSPI adapter.** All Phase-1 example WIT surfaces are
   synchronous. Async surfaces + JSPI plumbing are Phase-4+ per
   PLAN §14.7.

@@ -95,10 +95,16 @@ export const WASMOS_EXTENSION_MANIFEST_SCHEMA = {
           description:
             "URL / relative path pointing at the produced .wasm artifact — populated by the pack script.",
         },
+        bindings: {
+          type: "string",
+          minLength: 1,
+          description:
+            "Path (relative to the manifest) to the runtime-guest bindings module — populated by the pack script alongside the artifact.",
+        },
         browserFallback: {
           enum: ["trusted-realm", "worker"],
           description:
-            "Which isolation the browser realm should fall back to when loading a portable-wasm manifest.",
+            "Which isolation the browser realm should fall back to when loading a portable-wasm manifest that lacks the artifact+bindings pair.",
         },
       },
     },
@@ -245,6 +251,7 @@ export function parseManifest(json: unknown): WasmosExtensionManifest {
         key !== "wit" &&
         key !== "output" &&
         key !== "artifact" &&
+        key !== "bindings" &&
         key !== "browserFallback"
       ) {
         throw new ManifestError(`portable.${key}`, "unknown portable field");
@@ -258,6 +265,10 @@ export function parseManifest(json: unknown): WasmosExtensionManifest {
     const artifact =
       "artifact" in portableRaw
         ? requireString(portableRaw, "artifact", "portable.artifact")
+        : undefined;
+    const bindings =
+      "bindings" in portableRaw
+        ? requireString(portableRaw, "bindings", "portable.bindings")
         : undefined;
     let browserFallback: "trusted-realm" | "worker" | undefined;
     if ("browserFallback" in portableRaw) {
@@ -276,10 +287,12 @@ export function parseManifest(json: unknown): WasmosExtensionManifest {
       wit: string;
       output?: string;
       artifact?: string;
+      bindings?: string;
       browserFallback?: "trusted-realm" | "worker";
     } = { wit };
     if (output !== undefined) built.output = output;
     if (artifact !== undefined) built.artifact = artifact;
+    if (bindings !== undefined) built.bindings = bindings;
     if (browserFallback !== undefined) built.browserFallback = browserFallback;
     portable = built;
   }

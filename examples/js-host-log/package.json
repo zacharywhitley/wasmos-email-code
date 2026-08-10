@@ -21,6 +21,7 @@
     "@wasmos/protocol": "workspace:*"
   },
   "devDependencies": {
+    "@bytecodealliance/componentize-js": "^0.22.0",
     "vitest": "^4.1.10"
   }
 }
