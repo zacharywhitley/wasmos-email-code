@@ -120,6 +120,13 @@ export { hostRegisterPrecompiledModule } from "./transport-impl.mjs";
 
 const HOST_OK = 0;
 const HOST_ERR_INVALID = 2;
+// Numbered per `wasmcm-runtime-guest/src/host_imports.rs::HOST_ERR_IO`
+// / `wasmos:host/transport@0.1.0::error.tag`. Used by the ADR-017
+// trampoline-inline `env.wasmcm_host_call_v2` fast-path handler to
+// surface an embedder-callback failure through the guest's 16-byte
+// err slot — matches what `wasm32_wrappers::wasmcm_host_call` writes
+// on the fallback shim path.
+const HOST_ERR_IO = 9;
 
 // -----------------------------------------------------------------
 // Small memory helpers keyed on the guest instance's exports.
@@ -1039,6 +1046,79 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     return out;
   }
 
+  // --------- ADR-017 TRAMPOLINE-INLINE: env.wasmcm_host_call_v2 -------
+  //
+  // Same as the wasmos-browser loader — when the guest is built with
+  // `--features trampoline-inline`, it imports the raw 7-arg extern
+  // `env.wasmcm_host_call_v2` alongside the WIT
+  // `embedder-callbacks::host-call` binding above. On the JSPI hot path
+  // the guest calls this extern directly, bypassing the wit-bindings
+  // shim. See wasm-cm ADR-017 for the wire, error-slot layout, and
+  // Wall-27 discipline. Bind only when the guest declares the import
+  // (feature-off builds do not) so unadopted embedders stay zero-cost.
+  const envImports = {};
+  const wantsHostCallV2 =
+    need.get("env") && need.get("env").has("wasmcm_host_call_v2");
+  if (wantsHostCallV2) {
+    if (!jspi) {
+      throw new Error(
+        "wasmcm-runtime-guest-loader: guest imports " +
+          "`env.wasmcm_host_call_v2` (ADR-017 trampoline-inline) but " +
+          "this loader is not running in JSPI mode. The fast path is " +
+          "JSPI-only — either enable JSPI on the driver or rebuild the " +
+          "guest without `--features trampoline-inline`.",
+      );
+    }
+    const hostCallV2Async = async (
+      providerHandle,
+      funcIdx,
+      argsPtr,
+      argsLen,
+      outPtrSlot,
+      outLenSlot,
+      errPtr,
+    ) => {
+      try {
+        const argBytes = mem.readBytes(argsPtr, argsLen >>> 0);
+        const value = await cb.hostCall(
+          providerHandle >>> 0,
+          funcIdx >>> 0,
+          argBytes,
+        );
+        const src = value instanceof Uint8Array
+          ? value
+          : new Uint8Array(value ?? 0);
+        const ptr = mem.copyIntoGuest(src, 1);
+        const dv = mem.view();
+        dv.setUint32(outPtrSlot >>> 0, ptr, true);
+        dv.setUint32(outLenSlot >>> 0, src.length, true);
+        dv.setUint32(errPtr >>> 0, HOST_OK, true);
+        // Zero the remaining 12 bytes of the err slot (Wall-27c
+        // mirror — the JSPI-suspended path can clobber scratch
+        // between the guest's initial zero and the read).
+        dv.setUint32((errPtr >>> 0) + 4, 0, true);
+        dv.setUint32((errPtr >>> 0) + 8, 0, true);
+        dv.setUint32((errPtr >>> 0) + 12, 0, true);
+        return 0;
+      } catch (err) {
+        const msgStr = (err && err.message)
+          ? String(err.message)
+          : String(err ?? "");
+        const [msgPtr, msgLen] = mem.writeString(msgStr);
+        const dv = mem.view();
+        dv.setUint32(outPtrSlot >>> 0, 0, true);
+        dv.setUint32(outLenSlot >>> 0, 0, true);
+        dv.setUint32(errPtr >>> 0, HOST_ERR_IO, true);
+        dv.setUint32((errPtr >>> 0) + 4, msgLen, true);
+        dv.setUint32((errPtr >>> 0) + 8, msgPtr, true);
+        dv.setUint32((errPtr >>> 0) + 12, 0, true);
+        return 0;
+      }
+    };
+    envImports["wasmcm_host_call_v2"] =
+      new WebAssembly.Suspending(hostCallV2Async);
+  }
+
   const importsObject = {
     "wasmos:host/transport@0.1.0": pickDeclared("wasmos:host/transport@0.1.0", transport),
     "wasmos:host/embedder-callbacks@0.1.0": pickDeclared(
@@ -1055,6 +1135,9 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
       "[resource-drop]runtime-instance": (handle) => runtimeInstanceTable.drop(handle >>> 0),
     },
   };
+  if (wantsHostCallV2) {
+    importsObject["env"] = pickDeclared("env", envImports);
+  }
 
   const instance = new WebAssembly.Instance(module, importsObject);
   const ex = instance.exports;

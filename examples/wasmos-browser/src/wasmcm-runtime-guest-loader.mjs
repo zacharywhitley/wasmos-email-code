@@ -120,6 +120,13 @@ export { hostRegisterPrecompiledModule } from "./transport-impl.mjs";
 
 const HOST_OK = 0;
 const HOST_ERR_INVALID = 2;
+// Numbered per `wasmcm-runtime-guest/src/host_imports.rs::HOST_ERR_IO`
+// / `wasmos:host/transport@0.1.0::error.tag`. Used by the ADR-017
+// trampoline-inline `env.wasmcm_host_call_v2` fast-path handler to
+// surface an embedder-callback failure through the guest's 16-byte
+// err slot — matches what `wasm32_wrappers::wasmcm_host_call` writes
+// on the fallback shim path.
+const HOST_ERR_IO = 9;
 
 // -----------------------------------------------------------------
 // Small memory helpers keyed on the guest instance's exports.
@@ -1097,6 +1104,101 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     return out;
   }
 
+  // --------- ADR-017 TRAMPOLINE-INLINE: env.wasmcm_host_call_v2 -------
+  //
+  // When the guest is built with `--features trampoline-inline`, it
+  // imports the raw `env.wasmcm_host_call_v2` extern alongside the WIT
+  // `embedder-callbacks::host-call` binding above. On the JSPI hot path
+  // the guest calls this extern directly, bypassing the wit-bindings
+  // shim. See wasm-cm ADR-017.
+  //
+  // Wire (identical to the retired `wasmcm_host_call`, 7-arg C-ABI):
+  //   provider_handle:      u32
+  //   func_idx:             u32
+  //   args_frame_ptr:       u32
+  //   args_frame_len:       u32
+  //   out_results_ptr:      u32   (guest ptr to u32 out-slot for buf ptr)
+  //   out_results_len_ptr:  u32   (guest ptr to u32 out-slot for buf len)
+  //   out_err_ptr:          u32   (guest ptr to 16-byte err slot)
+  // -> u32                          (reserved; always 0 today)
+  //
+  // The 16-byte err slot layout is
+  //   u32 tag | u32 payload_len | u32 payload_ptr | u32 trap_subtag
+  // matching `wasmos:host/transport@0.1.0::error`. Bind the extern only
+  // if the guest actually imports it (feature-off builds do not);
+  // this keeps zero-cost regression for unadopted embedders.
+  const envImports = {};
+  const wantsHostCallV2 =
+    need.get("env") && need.get("env").has("wasmcm_host_call_v2");
+  if (wantsHostCallV2) {
+    if (!jspi) {
+      throw new Error(
+        "wasmcm-runtime-guest-loader: guest imports " +
+          "`env.wasmcm_host_call_v2` (ADR-017 trampoline-inline) but " +
+          "this loader is not running in JSPI mode. The fast path is " +
+          "JSPI-only — either enable JSPI on the driver or rebuild the " +
+          "guest without `--features trampoline-inline`.",
+      );
+    }
+    const hostCallV2Async = async (
+      providerHandle,
+      funcIdx,
+      argsPtr,
+      argsLen,
+      outPtrSlot,
+      outLenSlot,
+      errPtr,
+    ) => {
+      try {
+        const argBytes = mem.readBytes(argsPtr, argsLen >>> 0);
+        const value = await cb.hostCall(
+          providerHandle >>> 0,
+          funcIdx >>> 0,
+          argBytes,
+        );
+        const src = value instanceof Uint8Array
+          ? value
+          : new Uint8Array(value ?? 0);
+        // Copy into guest FIRST (may grow memory), then re-view so the
+        // slot writes land in the current buffer. Same discipline as
+        // the shim `hostCallAsync` above.
+        const ptr = mem.copyIntoGuest(src, 1);
+        const dv = mem.view();
+        dv.setUint32(outPtrSlot >>> 0, ptr, true);
+        dv.setUint32(outLenSlot >>> 0, src.length, true);
+        dv.setUint32(errPtr >>> 0, HOST_OK, true);
+        // The guest also expects the remaining 12 bytes of the err
+        // slot to be zeroed on success — the guest zeroes them before
+        // the call, but under JSPI the scratch can be clobbered
+        // between the zero and the read (Wall-27c fix mirrored from
+        // wasm32_wrappers::wasmcm_host_call). Explicit zero here.
+        dv.setUint32((errPtr >>> 0) + 4, 0, true);
+        dv.setUint32((errPtr >>> 0) + 8, 0, true);
+        dv.setUint32((errPtr >>> 0) + 12, 0, true);
+        return 0;
+      } catch (err) {
+        const msgStr = (err && err.message)
+          ? String(err.message)
+          : String(err ?? "");
+        const [msgPtr, msgLen] = mem.writeString(msgStr);
+        const dv = mem.view();
+        dv.setUint32(outPtrSlot >>> 0, 0, true);
+        dv.setUint32(outLenSlot >>> 0, 0, true);
+        // 16-byte err slot: tag | payload_len | payload_ptr | trap_subtag
+        // HOST_ERR_IO (=9) is the closest match for an embedder-callback
+        // failure — mirrors what wasm32_wrappers::wasmcm_host_call
+        // writes on the shim path.
+        dv.setUint32(errPtr >>> 0, HOST_ERR_IO, true);
+        dv.setUint32((errPtr >>> 0) + 4, msgLen, true);
+        dv.setUint32((errPtr >>> 0) + 8, msgPtr, true);
+        dv.setUint32((errPtr >>> 0) + 12, 0, true);
+        return 0;
+      }
+    };
+    envImports["wasmcm_host_call_v2"] =
+      new WebAssembly.Suspending(hostCallV2Async);
+  }
+
   const importsObject = {
     "wasmos:host/transport@0.1.0": pickDeclared("wasmos:host/transport@0.1.0", transport),
     "wasmos:host/embedder-callbacks@0.1.0": pickDeclared(
@@ -1113,6 +1215,12 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
       "[resource-drop]runtime-instance": (handle) => runtimeInstanceTable.drop(handle >>> 0),
     },
   };
+  // Only attach the `env` namespace when the guest actually imports
+  // something from it — an empty namespace would still be honoured by
+  // the WebAssembly instantiate contract but adds noise.
+  if (wantsHostCallV2) {
+    importsObject["env"] = pickDeclared("env", envImports);
+  }
 
   const instance = new WebAssembly.Instance(module, importsObject);
   const ex = instance.exports;
