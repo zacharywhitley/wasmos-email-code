@@ -198,10 +198,16 @@ unaware which provider is under the hood. See
 the browser-only DuckDB npm wrapper (`@duckdb/duckdb-wasm`) to a
 WasmOS-native wasip2 component — `@wasmos/dataset-ducklink` loads
 the [DuckLink](https://github.com/tegmentum/ducklink) core
-component (`ducklink_core.wasm`) via `@tegmentum/wasi-polyfill` +
-[jco](https://github.com/bytecodealliance/jco). The SAME wasm
-binary runs native under wasmtime; D-019's "WIT is the contract;
-wasm is one implementation strategy" thesis in production. Same
+component (`ducklink_core.wasm`) via the `@tegmentum/wasmos-browser`
+runtime-guest driver + `@wasmos/runtime-guest-bridge` scaffolding
+(W1c/W4 rewire — see
+[`docs/vela-wasmos-browser-runtime.md`](./vela-wasmos-browser-runtime.md);
+the original 2026-08-09 landing routed through
+`@tegmentum/wasi-polyfill`'s `RuntimeBindgen` with jco as a runtime
+peer, but the direct wasi-polyfill dep is retired as of 2026-08-10
+and jco follows in W5). The SAME wasm binary runs native under
+wasmtime; D-019's "WIT is the contract; wasm is one implementation
+strategy" thesis in production. Same
 one-line-swap payoff — `createDuckDbWasmDataset(...)` →
 `createDuckLinkDataset(...)`. The dashboard shell + filter cells
 + selection linking + policy gates + notifications + SSR are all

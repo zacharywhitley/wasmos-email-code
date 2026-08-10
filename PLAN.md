@@ -259,12 +259,19 @@ Chrome 71+ / Safari 12.1+ for Elena; ES2022 clears that bar).
   future plain-custom-element adapter.
 
 **`@wasmos/sdk`**
-- Bootstrap + host bridge. Boots wasmos in-browser using the same path
-  wasmos's own `examples/guest-demo-loader-browser` uses:
-  `@tegmentum/wasi-polyfill` + `jco`-generated bindings.
+- Bootstrap + host bridge. Boots wasmos in-browser via
+  `@tegmentum/wasmos-browser`'s runtime-guest driver + the local
+  `@wasmos/runtime-guest-bridge` scaffolding — no direct
+  `@tegmentum/wasi-polyfill` dep on the consumer surface (W3
+  rewire + W4 retirement, shipped 2026-08-10; the bridge internally
+  hosts polyfill plugin implementations, but consumers of
+  `@wasmos/sdk` never import wasi-polyfill directly). `jco` is
+  retired as a direct consumer dep by the same rewire (see W5). See
+  [`docs/vela-wasmos-browser-runtime.md`](./docs/vela-wasmos-browser-runtime.md).
 - Exposes the `WasmOSBrowser`/`WasmOSHandle` API from spec §6.3.
 - Owns command dispatch, patch stream consumption, view-session teardown.
-- Deps: `@tegmentum/wasi-polyfill`, `wit-js-bindgen`-generated bindings for `wasmos:ui`.
+- Deps: `@tegmentum/wasmos-browser`, `@wasmos/runtime-guest-bridge`,
+  `wit-js-bindgen`-generated bindings for `wasmos:ui`.
 
 **`@wasmos/elena`**
 - The Elena mixin: `WasmOSView(Elena(HTMLElement))`.

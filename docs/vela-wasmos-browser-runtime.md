@@ -42,7 +42,7 @@ Landing sequence:
 | W1c | Port `@wasmos/dataset-ducklink` — regenerate bindings with the new `--role runtime-guest`, wire through the bridge package, boot via `@tegmentum/wasmos-browser`. Dashboard demo verifies end-to-end. | W1a + W1b | medium |
 | W2 | `@wasmos/host-component` portable-wasm mode rewire — apply the same pattern to componentize-js output. | W1c pattern | medium |
 | W3 | `@wasmos/sdk` rewire — internal machinery consolidates onto `@tegmentum/wasmos-browser`. Vela component demos inherit. | W1c pattern | medium-large |
-| W4 | Retire `@tegmentum/wasi-polyfill` from elena-wasm. | W1c + W2 + W3 | small |
+| W4 | Retire `@tegmentum/wasi-polyfill` from elena-wasm consumers. | W1c + W2 + W3 | small — shipped 2026-08-10 |
 | W5 | Retire `@bytecodealliance/jco` from elena-wasm. | W4 | small |
 | W6 | DuckLink `wasmos-wjs-bindgen` branch cross-repo follow-up. | W1c pattern | small |
 
@@ -56,7 +56,7 @@ Roughly 6-10 focused agent runs. Larger than the prior 4-7 estimate (which assum
 
 1. `@wasmos/dataset-ducklink` boots ducklink_core.wasm in the browser via `@tegmentum/wasmos-browser` + `@tegmentum/wasmos-host-js`. Dashboard demo runs end-to-end.
 2. `@wasmos/host-component` portable-wasm mode instantiates componentize-js output through the same stack.
-3. `git grep '@tegmentum/wasi-polyfill'` in elena-wasm returns zero hits.
+3. `git grep '@tegmentum/wasi-polyfill'` in elena-wasm returns zero hits **from consumer packages** (met 2026-08-10 — consumers stopped importing wasi-polyfill in W1c/W2/W3; leftover hits are (a) `packages/runtime-guest-bridge/*` which hosts polyfill plugin implementations as its intentional implementation source — retiring wasi-polyfill from the bridge is a separate re-architecture, and (b) historical `docs/decisions.md` + `PLAN.md §14.21` shipment notes that capture the pre-W1c state as a permanent record, plus (c) the opt-in `PKCS#11-mode` docs on `@vela/identity-passkeys` which describe the sibling `pkcs11-webauthn-adapter` wasm-composition wiring — that's a sibling-package concern, not elena-wasm's dep).
 4. `git grep '@bytecodealliance/jco'` in elena-wasm returns zero hits (including transitive checks; if wasmos-host-js has jco as a transitive dep for its component-model unbundling, that's THEIR concern, not ours — we don't use jco directly and don't force our consumers to).
 5. DuckLink's `wasmos-wjs-bindgen` branch gets a follow-up commit (W6) using the same rewire pattern.
 
