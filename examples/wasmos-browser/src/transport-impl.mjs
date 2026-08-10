@@ -408,6 +408,34 @@ export function hostCompile(bytes) {
 }
 
 /**
+ * Async variant of {@link hostCompile} — uses `WebAssembly.compile()`
+ * instead of `new WebAssembly.Module()`. The sync path throws
+ * `RangeError: WebAssembly.Compile is disallowed on the main thread`
+ * on V8 (Chrome, Node) for modules ≥ 8 MB; the async path has no such
+ * cap. Wired into the runtime-guest transport table as a
+ * `WebAssembly.Suspending` wrapper in `bootRuntimeGuest`'s JSPI branch
+ * so the guest can suspend across the compile promise; the sync
+ * `hostCompile` stays in place for the non-JSPI path (Node's sync
+ * `new WebAssembly.Module` has no 8 MB cap; older browsers without
+ * JSPI trip on it but that's the same as today).
+ *
+ * @param {Uint8Array} bytes
+ * @returns {Promise<bigint>} host module handle
+ */
+export async function hostCompileAsync(bytes) {
+  let mod;
+  try {
+    mod = await WebAssembly.compile(bytes);
+  } catch (e) {
+    const msg = e && e.message ? String(e.message) : String(e);
+    throw err(HOST_ERR_COMPILE, `host-compile: ${msg}`);
+  }
+  const imports = WebAssembly.Module.imports(mod);
+  const exports = WebAssembly.Module.exports(mod);
+  return modules.insert({ module: mod, imports, exports });
+}
+
+/**
  * Register an already-compiled `WebAssembly.Module` in the same handle
  * table `hostCompile` populates, returning a host module handle in the
  * shape `HostEngineWasm::compile` speaks to on the guest side. Same

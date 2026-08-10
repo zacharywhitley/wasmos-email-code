@@ -1007,6 +1007,32 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     };
     transport["host-instantiate-with-imports"] =
       new WebAssembly.Suspending(hostInstantiateWithImportsAsync);
+
+    // Async host-compile — mirrors host-instantiate-with-imports. The
+    // sync path in transport (line 725) uses `new WebAssembly.Module`
+    // which V8 refuses on the main thread for modules ≥ 8 MB. In JSPI
+    // mode we can suspend across `WebAssembly.compile()`, which has no
+    // such cap. Snapshot bytes BEFORE suspending — the guest memory
+    // might grow while we're awaiting and any pointer we captured
+    // would land on stale data.
+    const hostCompileAsync = async (bytesPtr, bytesLen, retPtr) => {
+      let bytesSnapshot;
+      try {
+        bytesSnapshot = mem.readBytes(bytesPtr, bytesLen >>> 0);
+      } catch (e) {
+        writeErrDisc(mem, retPtr, 8, e);
+        return;
+      }
+      try {
+        const handle = await t.hostCompileAsync(bytesSnapshot);
+        const dv = mem.view();
+        dv.setUint32(retPtr, 0, true);
+        dv.setBigUint64(retPtr + 8, BigInt.asUintN(64, handle), true);
+      } catch (e) {
+        writeErrDisc(mem, retPtr, 8, e);
+      }
+    };
+    transport["host-compile"] = new WebAssembly.Suspending(hostCompileAsync);
   }
 
   // --------- wasmos:host/embedder-callbacks@0.1.0 --------
