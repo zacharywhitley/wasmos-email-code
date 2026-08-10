@@ -206,8 +206,8 @@ async fn adapter_js_websocket_sandwich_roundtrips_text_and_binary_frames() {
     // Look up the wasmos:runtime/websocket instance export and its
     // resource functions via the dynamic component API.
     let ws_iface_idx = instance
-        .get_export_index(&mut store, None, "wasmos:runtime/websocket@0.2.0")
-        .expect("find wasmos:runtime/websocket@0.2.0 export");
+        .get_export_index(&mut store, None, "wasmos:runtime/websocket@0.3.0")
+        .expect("find wasmos:runtime/websocket@0.3.0 export");
     let open_idx = instance
         .get_export_index(&mut store, Some(&ws_iface_idx), "[static]connection.open")
         .expect("find [static]connection.open");

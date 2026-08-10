@@ -19,7 +19,7 @@ package wasmos:host@0.1.0;
 /// executors (wasi-p3-async) wrap in async facades matching
 /// Pillar 2.
 interface timers {
-    use wasmos:runtime/types@0.2.0.{error};
+    use wasmos:runtime/types@0.3.0.{error};
 
     /// Block for at least `nanos` nanoseconds. Returns when the
     /// host clock has advanced by at least that amount.

@@ -15,7 +15,7 @@
 //! ## What this crate does
 //!
 //! A single WIT world: `import wasmos:host/websocket@0.1.0;
-//! export wasmos:runtime/websocket@0.2.0;`. The body is a bindings-only
+//! export wasmos:runtime/websocket@0.3.0;`. The body is a bindings-only
 //! field copy that preserves frame variants (text / binary) and the
 //! error taxonomy verbatim across the boundary — same shape as
 //! `adapter-wamr`'s WebsocketGuest impl (commit b66de6c) and

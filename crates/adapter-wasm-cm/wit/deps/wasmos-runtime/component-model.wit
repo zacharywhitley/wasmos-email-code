@@ -1,4 +1,4 @@
-package wasmos:runtime@0.2.0;
+package wasmos:runtime@0.3.0;
 
 /// Component Model surface. OPTIONAL — engines that lack native CM
 /// support can either omit this interface entirely OR provide it via

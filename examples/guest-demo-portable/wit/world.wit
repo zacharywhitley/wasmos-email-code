@@ -11,8 +11,8 @@ package guest:demo-portable;
 /// exports it — `wasmtime-adapter.wasm` today, `wamr-adapter.wasm`
 /// tomorrow. The guest doesn't know or care which.
 world demo-portable {
-    import wasmos:runtime/types@0.2.0;
-    import wasmos:runtime/component-model@0.2.0;
+    import wasmos:runtime/types@0.3.0;
+    import wasmos:runtime/component-model@0.3.0;
 
     /// Runs the demo: creates a runtime, compiles a small inner
     /// component (also portable-shaped), instantiates + invokes it,

@@ -56,23 +56,23 @@ world adapter {
     // also export core. Phase 1 implements only `runtime`; the other
     // core resources (module, core-instance) return `unsupported`
     // until Phase 2 adds core-Wasm module handling.
-    export wasmos:runtime/types@0.2.0;
-    export wasmos:runtime/info@0.2.0;
-    export wasmos:runtime/core@0.2.0;
-    export wasmos:runtime/component-model@0.2.0;
-    export wasmos:runtime/run@0.2.0;
-    export wasmos:runtime/timers@0.2.0;
+    export wasmos:runtime/types@0.3.0;
+    export wasmos:runtime/info@0.3.0;
+    export wasmos:runtime/core@0.3.0;
+    export wasmos:runtime/component-model@0.3.0;
+    export wasmos:runtime/run@0.3.0;
+    export wasmos:runtime/timers@0.3.0;
     // Buffered HTTP capability per ADR-0003. Layer-2 impl bridges
     // through `wasmos:host/http` (imported above), same pattern as
     // adapter-wasm-cm — the JS host owns the sync-to-async edge
     // (SAB-worker proxy in Node/browser, JSPI on Workers) and this
     // adapter owns the marshaling + body-cap + timeout defaults.
-    export wasmos:runtime/http@0.2.0;
+    export wasmos:runtime/http@0.3.0;
     // ADR-0007 — WebSocket capability, frame-buffered v1. Wired
     // through the `wasmos:host/websocket` Layer-1 primitive imported
     // above. Environments whose JS host lacks the transport surface
     // (browser main thread without an SAB proxy, Workers without the
     // native `WebSocket` binding) receive `error-category::unsupported`
     // from `open` per the sentinel-phrase policy.
-    export wasmos:runtime/websocket@0.2.0;
+    export wasmos:runtime/websocket@0.3.0;
 }

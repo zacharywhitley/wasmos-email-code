@@ -1,4 +1,4 @@
-package wasmos:runtime@0.2.0;
+package wasmos:runtime@0.3.0;
 
 /// CapabilitySet — the inert data structure Layer 1 (Bootstrap) emits
 /// and Layer 3 (Resolver) consumes. Encodes what the underlying

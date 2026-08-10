@@ -24,7 +24,12 @@
 //!   accepted vocabulary).
 //! - `instance.invoke(name, args)` → wraps component-func.call.
 //!   Supports primitives (i32/i64/f32/f64), strings, bytes. Non-
-//!   primitive results return `invalid-argument`.
+//!   primitive results return `invalid-argument`. A new `v-canonical`
+//!   Value case (added in `wasmos:runtime@0.3.0`) is recognized at
+//!   the WIT layer but returns `unsupported` on translate — the
+//!   phase-2 rollout wires the byte-frame codec + flat-arena expansion
+//!   here, unblocking record / variant / enum / list<T> args + results
+//!   for the browser lane.
 //! - `http.fetch(req)` → ADR-0004 Layer-2 impl on top of the uniform
 //!   `wasmos:host/http` primitive (same shape as adapter-wasm-cm's
 //!   HttpGuest). Enforces the 16 MiB buffered-body cap and substitutes
@@ -71,6 +76,12 @@ mod bindings {
     // `src/component/` isn't a real directory on disk.
     include!("bindings.rs");
 }
+
+// Canonical value-frame codec — decodes / encodes structured values
+// wrapped in `Value::VCanonical(list<u8>)`. See
+// `src/component/canonical.rs` for the wire format and flat-arena
+// expansion rules.
+mod canonical;
 
 use bindings::exports::wasmos::runtime::component_model::{
     self as export_component_model, Guest as ComponentModelGuest, GuestComponent, GuestInstance,
@@ -272,10 +283,72 @@ impl GuestInstance for InstanceRes {
                 category: ErrorCategory::NotFound,
             })?;
 
-        let hb_args: Vec<hb::component::ComponentVal> =
-            args.into_iter().map(portable_val_to_component_val).collect();
+        // Expand args into the host:js flat-arena convention:
+        //   first N entries are roots (one per caller-supplied Value),
+        //   remaining entries are sub-nodes referenced by u32 index.
+        //
+        // Primitive Values map 1:1 to a root ComponentVal in place;
+        // Value::VCanonical(bytes) decodes into (root, sub-nodes) whose
+        // internal indices point into the arena tail we're accumulating.
+        let n = args.len();
+        let mut hb_args: Vec<hb::component::ComponentVal> = (0..n)
+            .map(|_| hb::component::ComponentVal::CvBool(false)) // root placeholders
+            .collect();
+        for (i, arg) in args.into_iter().enumerate() {
+            match arg {
+                Value::VCanonical(bytes) => {
+                    // decode_to_arena's `offset` is the ROOT's arena
+                    // index — its child indices come out as offset+1,
+                    // offset+2, …, and since we place the root at
+                    // slot `i` while the children land at the current
+                    // tail (hb_args.len()), we need offset such that
+                    // offset+1 == hb_args.len() at expansion start.
+                    let offset = hb_args.len().saturating_sub(1) as u32;
+                    let expanded =
+                        canonical::decode_to_arena(&bytes, offset).map_err(|e| Error {
+                            category: ErrorCategory::InvalidArgument,
+                            message: format!("v-canonical decode failed for arg {i}: {e}"),
+                        })?;
+                    hb_args[i] = expanded[0].clone();
+                    hb_args.extend_from_slice(&expanded[1..]);
+                }
+                v => {
+                    hb_args[i] = portable_val_to_component_val_scalar(v)?;
+                }
+            }
+        }
+
         let hb_results = func.call(&self.store, &hb_args).map_err(map_host_err)?;
-        hb_results.into_iter().map(component_val_to_portable_val).collect()
+
+        // Collapse results into wasmos:runtime's Vec<Value>.
+        //
+        // MVP invariant: exactly one root — every wasmos:runtime-driven
+        // workload today returns 0 or 1 typed value. If host:js returned
+        // additional entries, treat them as the root's arena. When the
+        // root is a container (record / variant / enum / list<T> / …)
+        // we serialize root+arena back to a canonical byte-frame and
+        // wrap in Value::VCanonical. Primitive-only single-result and
+        // the (still-allowed) all-primitives multi-result case fall
+        // through to the legacy 1-to-1 map.
+        if hb_results.is_empty() {
+            return Ok(Vec::new());
+        }
+        if hb_results.len() > 1 && !hb_results.iter().any(canonical::is_container) {
+            return hb_results
+                .into_iter()
+                .map(component_val_to_portable_val)
+                .collect();
+        }
+        let root = &hb_results[0];
+        if canonical::is_container(root) {
+            let bytes = canonical::encode_from_arena(root, &hb_results);
+            Ok(vec![Value::VCanonical(bytes)])
+        } else {
+            // Single primitive result — round-trip through the scalar
+            // translator for the existing narrow-integer widening.
+            let v = component_val_to_portable_val(hb_results.into_iter().next().unwrap())?;
+            Ok(vec![v])
+        }
     }
 }
 
@@ -450,8 +523,14 @@ fn map_host_err(e: hb::types::Error) -> Error {
     }
 }
 
-fn portable_val_to_component_val(v: Value) -> hb::component::ComponentVal {
-    match v {
+/// Scalar-only translation from portable `Value` to host:js
+/// `ComponentVal`. `Value::VCanonical` is NOT handled here — the
+/// caller (`invoke`) unpacks it via `canonical::decode_to_arena`
+/// because a single VCanonical can expand into a root ComponentVal
+/// PLUS a variable number of arena sub-nodes, which does not fit
+/// the 1:1 shape this helper models.
+fn portable_val_to_component_val_scalar(v: Value) -> Result<hb::component::ComponentVal, Error> {
+    Ok(match v {
         Value::VI32(x) => hb::component::ComponentVal::CvS32(x),
         Value::VI64(x) => hb::component::ComponentVal::CvS64(x),
         Value::VF32(x) => hb::component::ComponentVal::CvF32(x),
@@ -459,7 +538,16 @@ fn portable_val_to_component_val(v: Value) -> hb::component::ComponentVal {
         Value::VString(s) => hb::component::ComponentVal::CvString(s),
         Value::VBytes(bs) => hb::component::ComponentVal::CvListU8(bs),
         Value::VNull => hb::component::ComponentVal::CvOption(None),
-    }
+        Value::VCanonical(_) => {
+            return Err(Error {
+                category: ErrorCategory::Internal,
+                message:
+                    "portable_val_to_component_val_scalar received VCanonical — \
+                     invoke should have unpacked it via canonical::decode_to_arena \
+                     before reaching this helper (bug in caller)".into(),
+            });
+        }
+    })
 }
 
 fn component_val_to_portable_val(v: hb::component::ComponentVal) -> Result<Value, Error> {

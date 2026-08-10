@@ -1,4 +1,4 @@
-package wasmos:runtime@0.2.0;
+package wasmos:runtime@0.3.0;
 
 /// HTTP client capability — streaming-body variant. Sibling of
 /// `wasmos:runtime/http` (buffered) per ADR-0003 §Streaming.

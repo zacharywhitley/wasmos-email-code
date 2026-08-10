@@ -20,7 +20,7 @@ package wasmos:host@0.1.0;
 /// Hosts without a real HTTP stack return an error with
 /// `error-category::unsupported`.
 interface http {
-    use wasmos:runtime/types@0.2.0.{error};
+    use wasmos:runtime/types@0.3.0.{error};
 
     /// A single outbound HTTP request. `url` (scheme + authority
     /// + path + query) and `headers` are opaque to this primitive

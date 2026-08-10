@@ -321,8 +321,8 @@ async fn perf_http_sandwich_vs_native() {
         .expect("instantiate adapter-wasm-cm");
 
     let http_idx = instance
-        .get_export_index(&mut store, None, "wasmos:runtime/http@0.2.0")
-        .expect("find wasmos:runtime/http@0.2.0");
+        .get_export_index(&mut store, None, "wasmos:runtime/http@0.3.0")
+        .expect("find wasmos:runtime/http@0.3.0");
     let fetch_idx = instance
         .get_export_index(&mut store, Some(&http_idx), "fetch")
         .expect("find fetch");

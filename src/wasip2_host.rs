@@ -268,7 +268,7 @@ wasmtime::component::bindgen!({
     // (which needs `AsContextMut`). Same shape wasmtime-wasi's p3
     // bindgen uses for `wasi:sockets/types.[method]tcp-socket.send`.
     imports: {
-        "wasmos:runtime/timers@0.2.0": async,
+        "wasmos:runtime/timers@0.3.0": async,
         "wasip2:host/primitives.net-wait": store | trappable,
     },
 });

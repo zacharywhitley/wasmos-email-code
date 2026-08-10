@@ -55,7 +55,7 @@ fn boot_log_names_default_version_pinnings() {
         proc("wasmos.components", "load", "wasmos:component-manager/load"),
         proc("wasmos.components", "read", "wasmos:component-manager/read"),
         proc("wasmos.scheduler", "admin", "wasmos:scheduler/admin"),
-        proc("wasmos.runtime", "http", "wasmos:runtime/http@0.2.0"),
+        proc("wasmos.runtime", "http", "wasmos:runtime/http@0.3.0"),
         proc("wasmcm.host", "invoke", "wasmcm:host/invoke@0.1.0"),
         proc("wasmos.system", "refresh", "wasmos.system.admin"),
     ];

@@ -48,7 +48,7 @@ package wasmos:host@0.1.0;
 /// with `error-category::unsupported`. Callers may fall back to the
 /// buffered sibling `wasmos:host/http` where applicable.
 interface http-streaming {
-    use wasmos:runtime/types@0.2.0.{error};
+    use wasmos:runtime/types@0.3.0.{error};
 
     /// A single outbound HTTP request. `url` and `headers` are opaque
     /// to this primitive layer; hosts may reject malformed URLs or

@@ -19,7 +19,7 @@ package wasmos:host@0.1.0;
 /// Hosts without a real WebSocket stack return an error with
 /// `error-category::unsupported` from `open`.
 interface websocket {
-    use wasmos:runtime/types@0.2.0.{error};
+    use wasmos:runtime/types@0.3.0.{error};
 
     /// One WebSocket frame. Text carries a validated UTF-8 string;
     /// binary carries an opaque byte vector.
