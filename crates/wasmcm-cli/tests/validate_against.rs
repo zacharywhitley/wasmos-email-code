@@ -31,8 +31,15 @@
 use std::path::Path;
 use std::process::Command;
 
+// wasi-rs renamed the componentized clocks crate `wasi-p2-clocks` →
+// `wasi-p2-clocks-cm` mid-2026-08 which shifted the shipped artifact
+// from `wasi_p2_clocks.component.wasm` (unrebuilt, stuck at @0.2.3
+// against the current @0.2.6 wit tree) to
+// `wasi_p2_clocks_cm.component.wasm` (rebuilt on every `just
+// build-components`). Point at the live artifact so `just
+// build-components` in wasi-rs refreshes what this test validates.
 const CLOCKS_COMPONENT: &str =
-    "/Users/zacharywhitley/git/wasi-rs/dist/wasi_p2_clocks.component.wasm";
+    "/Users/zacharywhitley/git/wasi-rs/dist/wasi_p2_clocks_cm.component.wasm";
 const CLOCKS_WIT_TREE: &str =
     "/Users/zacharywhitley/git/wasi-rs/crates/wasi-p2-clocks-cm/wit";
 

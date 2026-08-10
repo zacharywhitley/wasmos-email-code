@@ -181,6 +181,63 @@ pub struct Component {
     /// String table for label vocabulary — record field names, variant
     /// case names, flags labels, enum labels, func param names.
     pub strings: StringTable,
+
+    /// wasmos ADR-0026 F.6 marshal-fix arc (2026-08-10) — sidecar
+    /// for [`crate::index::TypeIdx::synthetic`] entries produced by
+    /// the projection walker.
+    ///
+    /// # Design
+    ///
+    /// Always present (no lazy attach) so every Component — freshly
+    /// parsed OR shared across many Arc handles — has a consistent
+    /// mint/resolve surface. Interior-mutable via `spin::Mutex`
+    /// because `&Component` resolvers need to append synthetic
+    /// entries mid-walk without `&mut Component` (unreachable
+    /// through `Arc<Component>` runtime handles).
+    ///
+    /// # Send + Sync
+    ///
+    /// `Arc<spin::Mutex<T>>` is `Send + Sync` when `T: Send`.
+    /// `Vec<TypeDef>` satisfies that (`TypeDef` derives Clone and
+    /// contains no interior-mutable state). Preserves the ambient
+    /// `Component: Send + Sync` posture every runtime crate relies
+    /// on.
+    ///
+    /// # Not wire-serialised
+    ///
+    /// Rebuilt per Component instance; empty at parse time. Cache
+    /// round-tripping is unaffected — the sidecar is only ever
+    /// populated by the marshal-side walker.
+    ///
+    /// Callers reach it through [`Self::mint_synthetic`] +
+    /// [`Self::resolve_synthetic`].
+    pub synthetic_type_store: Arc<spin::Mutex<Vec<TypeDef>>>,
+}
+
+impl Component {
+    /// wasmos ADR-0026 F.6 (2026-08-10) — append a fresh entry to the
+    /// synthetic sidecar and return a
+    /// [`crate::index::TypeIdx::synthetic`]-marked TypeIdx pointing
+    /// at it. Append-only: entries are stable for the Component's
+    /// lifetime.
+    pub fn mint_synthetic(&self, td: TypeDef) -> crate::index::TypeIdx {
+        let mut guard = self.synthetic_type_store.lock();
+        let slot = guard.len();
+        guard.push(td);
+        #[allow(clippy::cast_possible_truncation)]
+        crate::index::TypeIdx::synthetic(slot as u32)
+    }
+
+    /// wasmos ADR-0026 F.6 (2026-08-10) — look up a synthetic entry
+    /// by its marked TypeIdx. Returns `None` for non-synthetic
+    /// indices (no marker bit) or for slots outside the sidecar's
+    /// current range. Clones the entry (the sidecar is Mutex-guarded
+    /// so we can't hand back a borrow).
+    #[must_use]
+    pub fn resolve_synthetic(&self, idx: crate::index::TypeIdx) -> Option<TypeDef> {
+        let slot = idx.synthetic_slot()?;
+        self.synthetic_type_store.lock().get(slot as usize).cloned()
+    }
 }
 
 impl Component {
@@ -217,6 +274,9 @@ impl Component {
             core_modules_by_idx: Vec::new(),
             core_instances_by_idx: Vec::new(),
             strings: StringTable::new(),
+            // ADR-0026 F.6 (2026-08-10): always-present sidecar,
+            // starts empty. Interior-mutable via spin::Mutex.
+            synthetic_type_store: Arc::new(spin::Mutex::new(Vec::new())),
         }
     }
 }

@@ -83,6 +83,7 @@ fn view_without_runtime_guest_surfaces_unsupported() {
     let mut view = ComponentRuntimeHostView {
         table: &mut state.table,
         runtime_guest: state.runtime_guest.clone(),
+        capability_router: None,
     };
     let err = view
         .compile(b"anything".to_vec())
@@ -102,6 +103,7 @@ fn compile_real_component_via_runtime_guest_returns_handle() {
     let mut view = ComponentRuntimeHostView {
         table: &mut state.table,
         runtime_guest: state.runtime_guest.clone(),
+        capability_router: None,
     };
     let handle = view
         .compile(RECORD_COMPONENT.to_vec())

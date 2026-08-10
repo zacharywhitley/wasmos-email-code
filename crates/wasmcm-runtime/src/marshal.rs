@@ -3447,6 +3447,25 @@ fn resolve_local_or_outer<'a>(
     local_types: Option<&'a [Option<TypeDef>]>,
     idx: TypeIdx,
 ) -> Result<Cow<'a, TypeDef>, RuntimeError> {
+    // wasmos ADR-0026 F.6 (2026-08-10): synthetic-marker check comes
+    // FIRST, before the local_types lookup — synthetic TypeIdx values
+    // never overlap the wire-parsed idx space (their high bit is set,
+    // real wire idx values are well under 2^31), so they can't
+    // legitimately match a local_types slot either. Dispatch to the
+    // Component's synthetic sidecar; return the cloned entry as
+    // `Cow::Owned`.
+    if idx.is_synthetic() {
+        if let Some(td) = component.resolve_synthetic(idx) {
+            return Ok(Cow::Owned(td));
+        }
+        return Err(RuntimeError::Unsupported(alloc::format!(
+            "synthetic TypeIdx({:#x}) has no matching entry in the \
+             Component's synthetic_type_store — a projection produced \
+             a synthetic idx that the store has since forgotten (or a \
+             stale idx crossed Component boundaries)",
+            idx.0
+        )));
+    }
     if let Some(lts) = local_types {
         if let Some(slot) = lts.get(idx.0 as usize) {
             if let Some(td) = slot.as_ref() {

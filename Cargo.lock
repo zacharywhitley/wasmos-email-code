@@ -1805,6 +1805,9 @@ dependencies = [
 [[package]]
 name = "wasmcm-ir"
 version = "0.0.1"
+dependencies = [
+ "spin",
+]
 
 [[package]]
 name = "wasmcm-linker"
@@ -1818,6 +1821,7 @@ version = "0.0.1"
 name = "wasmcm-parser"
 version = "0.0.1"
 dependencies = [
+ "spin",
  "thiserror",
  "wasmcm-ir",
  "wasmcm-loc",

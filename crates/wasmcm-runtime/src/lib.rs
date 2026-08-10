@@ -1314,18 +1314,155 @@ fn inline_source_local_ref_in_val(
             let slot = source_local.get(idx.0 as usize)?.as_ref()?;
             match slot {
                 TypeDef::Defined(DefValType::Prim(p)) => Some(ValType::Prim(*p)),
-                // Aliased-to another Def in the same source scope — try
-                // recursively inlining its body inline. That produces a
-                // fresh DefValType, which we cannot embed in a ValType
-                // arm (ValType is Prim | Ref only) without minting a
-                // fresh outer TypeIdx (which we don't do). Refuse.
-                TypeDef::Defined(_) => None,
+                // wasmos ADR-0026 F.6 (2026-08-10): source-local Ref
+                // to an aggregate `TypeDef::Defined` — mint a fresh
+                // outer TypeIdx into the Component's synthetic type
+                // store. The lifted body is the source-local Def with
+                // its inner Refs recursively rewritten to outer /
+                // Prim leaves — WITHOUT that recursive rewrite the
+                // synthetic entry would still reference source-local
+                // Refs the outer walker can't resolve.
+                //
+                // Refuse (return `None`, matching pre-fix behaviour)
+                // when:
+                // - No synthetic store is attached (caller didn't run
+                //   attach_synthetic_type_store_if_missing yet), OR
+                // - The inner rewrite couldn't complete for one of the
+                //   sub-refs (e.g. a resource-typed field, an inner
+                //   cross-scope projection that itself refused).
+                //
+                // The refusal falls through to the caller's existing
+                // `Unsupported` diagnostic surface unchanged, so
+                // pre-fix callers without a store see identical
+                // behaviour.
+                TypeDef::Defined(def) => {
+                    let lifted = rewrite_def_val_source_local_to_outer(
+                        component,
+                        source_local,
+                        source_local_to_outer,
+                        def,
+                        visited,
+                    )?;
+                    let synth_idx = component.mint_synthetic(TypeDef::Defined(lifted));
+                    Some(ValType::Ref(synth_idx))
+                }
                 // Non-Defined slot — resource / func / component /
                 // instance. Refuse; the caller drops back to the
                 // existing Unsupported diagnostic.
                 _ => None,
             }
         }
+    }
+}
+
+/// wasmos ADR-0026 F.6 (2026-08-10) — walk a source-local
+/// [`DefValType`] and rewrite every embedded source-local `Ref` to
+/// its outer preimage (or inlined Prim leaf), producing a fully-
+/// self-contained `DefValType` the caller can mint into a synthetic
+/// outer TypeIdx.
+///
+/// Returns `None` (which the caller propagates as the pre-fix
+/// refusal) when any inner Ref can't be resolved. That preserves the
+/// pre-fix "we refused" shape rather than silently producing a
+/// half-lifted body that would later trip a downstream resolver on
+/// an unresolvable inner Ref.
+///
+/// Cycle detection: reuses the caller's `visited` set. If a Ref
+/// resolves to an aggregate that then references itself (or the
+/// original starting slot), the recursive call re-enters and the
+/// projection walker's own cycle guard trips (returns `None` from
+/// `inline_source_local_ref_in_val`).
+fn rewrite_def_val_source_local_to_outer(
+    component: &Component,
+    source_local: &[Option<TypeDef>],
+    source_local_to_outer: &[Option<TypeIdx>],
+    def: &DefValType,
+    visited: &mut BTreeSet<(u32, wasmcm_ir::StringId)>,
+) -> Option<DefValType> {
+    use alloc::boxed::Box;
+    use wasmcm_ir::{RecordField, VariantCase};
+    let rewrite = |vt: &ValType,
+                   visited: &mut BTreeSet<(u32, wasmcm_ir::StringId)>|
+     -> Option<ValType> {
+        inline_source_local_ref_in_val(
+            component,
+            source_local,
+            source_local_to_outer,
+            vt,
+            visited,
+        )
+    };
+    match def {
+        // Prim / bare cases pass through — no inner Refs to rewrite.
+        DefValType::Prim(p) => Some(DefValType::Prim(*p)),
+        DefValType::Enum(labels) => Some(DefValType::Enum(labels.clone())),
+        DefValType::Flags(labels) => Some(DefValType::Flags(labels.clone())),
+
+        // Homogeneous element types — walk the element.
+        DefValType::List(inner) => {
+            let inner_out = rewrite(inner, visited)?;
+            Some(DefValType::List(Box::new(inner_out)))
+        }
+        DefValType::Option(inner) => {
+            let inner_out = rewrite(inner, visited)?;
+            Some(DefValType::Option(Box::new(inner_out)))
+        }
+
+        // Tuple / Record / Variant / Result — walk every field/case.
+        DefValType::Tuple(types) => {
+            let mut out = Vec::with_capacity(types.len());
+            for t in types.iter() {
+                out.push(rewrite(t, visited)?);
+            }
+            Some(DefValType::Tuple(out.into_boxed_slice()))
+        }
+        DefValType::Record(fields) => {
+            let mut out = Vec::with_capacity(fields.len());
+            for f in fields.iter() {
+                out.push(RecordField {
+                    name: f.name,
+                    ty: rewrite(&f.ty, visited)?,
+                });
+            }
+            Some(DefValType::Record(out.into_boxed_slice()))
+        }
+        DefValType::Variant(cases) => {
+            let mut out = Vec::with_capacity(cases.len());
+            for c in cases.iter() {
+                let ty_out = match &c.ty {
+                    Some(t) => Some(rewrite(t, visited)?),
+                    None => None,
+                };
+                out.push(VariantCase {
+                    name: c.name,
+                    ty: ty_out,
+                    refines: c.refines,
+                });
+            }
+            Some(DefValType::Variant(out.into_boxed_slice()))
+        }
+        DefValType::Result { ok, err } => {
+            let ok_out = match ok {
+                Some(t) => Some(rewrite(t, visited)?),
+                None => None,
+            };
+            let err_out = match err {
+                Some(t) => Some(rewrite(t, visited)?),
+                None => None,
+            };
+            Some(DefValType::Result {
+                ok: ok_out.map(Box::new),
+                err: err_out.map(Box::new),
+            })
+        }
+
+        // Own / Borrow / Stream / Future / ErrorContext — resource-
+        // family arms. Refuse: rewriting resource identity across
+        // scope boundaries needs the resource-table machinery
+        // (Wall 12) that this helper doesn't wire. Falling back to
+        // the pre-fix refusal is correct — the caller's Unsupported
+        // diagnostic shape is preserved.
+        _ => None,
     }
 }
 
@@ -2402,6 +2539,34 @@ impl<E: HostEngine> Runtime<E> {
         self.instantiate_with_imports(component, BTreeMap::new())
     }
 
+}
+
+/// Test-only probe: drive `resolve_local_or_outer` on an outer
+/// TypeIdx to observe the marshal-side projection walker's outcome.
+/// Exists so out-of-workspace fixture-driven repros (e.g. the
+/// opencv F.6 marshal repro) can observe the walker without going
+/// through Runtime::instantiate. Not part of the public API.
+#[doc(hidden)]
+pub fn __marshal_probe_resolve_local_or_outer(
+    component: &Component,
+    idx: TypeIdx,
+) -> Result<TypeDef, RuntimeError> {
+    marshal::resolve_local_or_outer_public(component, None, idx)
+        .map(|cow| cow.into_owned())
+}
+
+/// Test-only probe: run flatten_vt on a ValType through the same
+/// path resolve_canon_opts exercises.  Complement to
+/// [`__marshal_probe_resolve_local_or_outer`].
+#[doc(hidden)]
+pub fn __marshal_probe_flatten_vt(
+    component: &Component,
+    vt: &wasmcm_ir::ValType,
+) -> Result<alloc::vec::Vec<wasmcm_canonical::CoreFlatType>, RuntimeError> {
+    marshal::flatten_vt(component, vt)
+}
+
+impl<E: HostEngine> Runtime<E> {
     /// Instantiate a parsed component, supplying satisfying instances
     /// for each component-level import (M7 composition entry point).
     ///
@@ -2445,6 +2610,10 @@ impl<E: HostEngine> Runtime<E> {
         component: Arc<Component>,
         imports: BTreeMap<String, ImportedInstance<'_>>,
     ) -> Result<RuntimeInstance, RuntimeError> {
+        // ADR-0026 F.6 (2026-08-10): Component now always carries an
+        // always-present `synthetic_type_store: Arc<spin::Mutex<...>>`
+        // (populated by the projection walker on first use). No attach
+        // step needed — the sidecar is there from parse time.
         // Convert the public enum into the crate-private
         // [`RefImportSource`] shape; the M7 API surface still asks
         // for `&mut` on the `Instance` variant for future-proofing

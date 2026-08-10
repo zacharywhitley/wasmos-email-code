@@ -157,6 +157,10 @@ impl ComponentBuilder {
             core_modules_by_idx: self.core_modules_by_idx,
             core_instances_by_idx: self.core_instances_by_idx,
             strings: self.strings,
+            // ADR-0026 F.6 (2026-08-10): always-present sidecar.
+            synthetic_type_store: alloc::sync::Arc::new(spin::Mutex::new(
+                alloc::vec::Vec::new(),
+            )),
         }
     }
 }
@@ -723,6 +727,12 @@ impl ShallowClone for Component {
             core_modules_by_idx: self.core_modules_by_idx.clone(),
             core_instances_by_idx: self.core_instances_by_idx.clone(),
             strings: rebuild_string_table(&self.strings),
+            // Shallow-clone shares the sidecar via Arc — cloned
+            // Components see the same synthetic entries. Correct
+            // because sidecars are Component-scoped, not
+            // clone-scoped, and shallow-clone is used for cache
+            // round-tripping / diagnostic snapshotting.
+            synthetic_type_store: self.synthetic_type_store.clone(),
         }
     }
 }

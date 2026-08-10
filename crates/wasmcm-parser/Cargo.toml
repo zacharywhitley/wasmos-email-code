@@ -14,6 +14,10 @@ wasmparser = { workspace = true, features = ["features"] }
 thiserror = { workspace = true }
 wasmcm-loc = { workspace = true }
 wasmcm-ir = { workspace = true }
+# wasmos ADR-0026 F.6 (2026-08-10): Component's `synthetic_type_store`
+# field is `Arc<spin::Mutex<Vec<TypeDef>>>`; the parser constructs it
+# empty at finish() and clone_shallow() shares the Arc.
+spin = { workspace = true }
 
 [features]
 default = []
