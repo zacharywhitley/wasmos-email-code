@@ -828,7 +828,20 @@ fn project_instance_body_type_export_inlined_inner(
                         count: 1,
                         index,
                     } => (
-                        resolve_type_def_through_aliases(component, TypeIdx(*index)),
+                        // Route through the scope-safe helper: if the
+                        // outer TypeIdx traces through
+                        // `Alias::InstanceExport { sort: Type, ... }`,
+                        // its raw body carries source-instance-local
+                        // Refs whose numerals silently collide with
+                        // unrelated slots when stored into
+                        // `source_local`. See the doc-comment on
+                        // [`resolve_outer_type_for_local_scope`] for
+                        // the DuckLink surface this closes.
+                        resolve_outer_type_for_local_scope(
+                            component,
+                            TypeIdx(*index),
+                            visited,
+                        ),
                         Some(TypeIdx(*index)),
                     ),
                     Alias::Outer {
@@ -1162,6 +1175,88 @@ fn inline_source_local_refs_in_def_val(
         | DefValType::FixedLengthList { .. }
         | DefValType::ErrorContext => None,
     }
+}
+
+/// Resolve an outer-scope `TypeIdx` into a [`TypeDef`] whose inner
+/// `Ref` arms are safe to consume when the body will be stored into a
+/// downstream local scope (an interface's `local_types` for
+/// [`resolve_interface_func_slot`], or the source instance's
+/// `source_local` for
+/// [`project_instance_body_type_export_inlined_inner`]).
+///
+/// **Why not just [`resolve_type_def_through_aliases`]?** — that walker
+/// resolves `Alias::InstanceExport { sort: Type, ... }` by handing back
+/// the source-instance's raw `TypeDef` body via
+/// [`project_instance_body_type_export`]. The body's inner
+/// `Ref(TypeIdx(N))` arms are source-instance-local — `N` counts into
+/// the source instance's type space. When that body lands in the
+/// destination scope's `local_types` slot, the marshal walker's
+/// [`marshal::resolve_local_or_outer`] resolves inner Refs against the
+/// destination `local_types` FIRST — and a source-local `N` numerically
+/// colliding with an unrelated destination slot silently walks the
+/// wrong body (produces the "spurious cycle" fingerprint that Wall
+/// 13's cycle guard trips on).
+///
+/// This helper detects the `Alias::InstanceExport` case and routes
+/// through [`project_instance_body_type_export_inlined`] instead —
+/// that inliner rewrites every source-local Ref to an outer-scope Ref
+/// (via the source-local → outer preimage map) or a `Prim` leaf. The
+/// returned body is scope-safe for the destination.  Non-InstanceExport
+/// chains fall back to [`resolve_type_def_through_aliases`] unchanged —
+/// those are pure outer-scope chains whose inner Refs are already
+/// outer-scope.
+///
+/// The `visited` set is threaded so the caller's projection stack
+/// (when a `project_instance_body_type_export_inlined_inner` frame
+/// invokes this helper) still guards against `(instance, name)`
+/// re-entry across the inlining hop.
+///
+/// # Concrete surface (2026-08-10, DuckLink smoke)
+///
+/// `duckdb:extension/storage-host@4.0.0` imports the shared `types`
+/// interface and re-projects its `duckvalue` type via
+/// `Alias::Outer { count: 1, index: N }` inside the storage-host
+/// interface body. Outer TypeIdx `N` is `Alias::InstanceExport
+/// { sort: Type, instance: types_instance, name: "duckvalue" }`. The
+/// `duckvalue` variant's `blob` case payload is `Ref(TypeIdx(10))`
+/// meaning "types-instance-local slot 10 = `list<u8>`". Storage-host's
+/// own local slot 10 is `scan-filter` (unrelated). Without this
+/// helper the walker's `resolve_local_or_outer` chased `scan-filter`
+/// via storage-host's local slot and Wall 13's cycle guard tripped
+/// on the manufactured recursion. With this helper the inliner
+/// substitutes source-local `Ref(10)` for the outer projection of
+/// `list<u8>` BEFORE storage into `local_types` — the walker sees
+/// an outer-scope Ref that resolves cleanly to `list<u8>`, and the
+/// chain flattens.
+fn resolve_outer_type_for_local_scope(
+    component: &Component,
+    outer_idx: TypeIdx,
+    visited: &mut BTreeSet<(u32, wasmcm_ir::StringId)>,
+) -> Option<TypeDef> {
+    if let Some(resolved) = component.types_by_idx.get(outer_idx.0 as usize) {
+        if let Origin::Alias(k) = resolved.origin {
+            if let Some(Alias::InstanceExport {
+                sort: SortTag::Type,
+                instance,
+                name,
+            }) = component.aliases.get(k as usize)
+            {
+                if let Some(td) = project_instance_body_type_export_inlined(
+                    component, *instance, *name, visited,
+                ) {
+                    return Some(td);
+                }
+                // Projection refused (an inner Ref had no outer
+                // preimage / Prim leaf, or the projection walked into
+                // a cycle its visited set caught). Fall through to
+                // the raw alias-chase below — still returns the
+                // pre-fix (potentially source-local-Ref) body, so the
+                // caller's downstream diagnostic surface matches the
+                // pre-fix shape rather than silently regressing.
+            }
+        }
+    }
+    resolve_type_def_through_aliases(component, outer_idx)
 }
 
 /// Recursive Ref rewriter for [`ValType`]. See
@@ -10560,10 +10655,25 @@ fn resolve_interface_func_slot(
                         sort: wasmcm_ir::OuterSortTag::Type,
                         count: 1,
                         index,
-                    } => (
-                        resolve_type_def_through_aliases(component, TypeIdx(*index)),
-                        Some(TypeIdx(*index)),
-                    ),
+                    } => {
+                        // Route through the scope-safe helper. Fresh
+                        // `visited` set — this is a top-level entry
+                        // (not nested inside another projection stack).
+                        // See the doc-comment on
+                        // [`resolve_outer_type_for_local_scope`] for
+                        // the DuckLink cross-scope-Ref surface this
+                        // closes.
+                        let mut visited: BTreeSet<(u32, wasmcm_ir::StringId)> =
+                            BTreeSet::new();
+                        (
+                            resolve_outer_type_for_local_scope(
+                                component,
+                                TypeIdx(*index),
+                                &mut visited,
+                            ),
+                            Some(TypeIdx(*index)),
+                        )
+                    }
                     Alias::Outer {
                         sort: wasmcm_ir::OuterSortTag::Type,
                         count: 0,
