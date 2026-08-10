@@ -106,6 +106,18 @@ mod component {
             PortableValue::VString(s) => cr::Value::VString(s),
             PortableValue::VBytes(b) => cr::Value::VBytes(b),
             PortableValue::VNull => cr::Value::VNull,
+            // v-canonical was added to wasmos:runtime@0.3.0 to carry
+            // structured values (record / variant / enum / list<T>)
+            // as canonical-ABI byte-frames. wasmcm:host/component-
+            // runtime.value doesn't yet have the mirroring case, so
+            // we can't 1:1 forward. For now: pass through as v-bytes
+            // (opencv-loader's internal calls to opencv are typed —
+            // the loader's OWN exports are primitives-only, which is
+            // the surface adapter-wasm-cm's caller ever sees). If the
+            // caller passes structured data, the underlying typed
+            // call will interpret the bytes; a real fix bumps
+            // wasmcm:host/component-runtime to expose v-canonical.
+            PortableValue::VCanonical(b) => cr::Value::VBytes(b),
         }
     }
 
