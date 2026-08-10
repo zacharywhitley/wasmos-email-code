@@ -1,7 +1,7 @@
 // wit-bindgen world for the wasi-p2-clocks componentization pass.
 //
-// Exports the real wasi:clocks/monotonic-clock@0.2.3 and
-// wasi:clocks/wall-clock@0.2.3 interfaces, implemented on top of the
+// Exports the real wasi:clocks/monotonic-clock@0.2.6 and
+// wasi:clocks/wall-clock@0.2.6 interfaces, implemented on top of the
 // wasip2:host/primitives leaf-op boundary.
 //
 // Because monotonic-clock's subscribe-instant / subscribe-duration
@@ -19,6 +19,6 @@ package tegmentum:wasi-p2-clocks-cm;
 world adapter {
     import wasip2:host/primitives@0.1.0;
 
-    export wasi:clocks/monotonic-clock@0.2.3;
-    export wasi:clocks/wall-clock@0.2.3;
+    export wasi:clocks/monotonic-clock@0.2.6;
+    export wasi:clocks/wall-clock@0.2.6;
 }

@@ -25,7 +25,7 @@
 #![allow(missing_docs, unsafe_op_in_unsafe_fn, clippy::all, clippy::pedantic)]
 
 // The wit-bindgen generated glue references symbols
-// (`_wasi:random/random@0.2.3`, cabi-post shims, ...) that only exist
+// (`_wasi:random/random@0.2.6`, cabi-post shims, ...) that only exist
 // when compiling to wasm32-*. On the host, the cdylib link step tries
 // to resolve them and fails. Compile the body only for wasm targets;
 // `cargo check` on the host still walks the whole workspace but

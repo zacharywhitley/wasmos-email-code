@@ -1,7 +1,7 @@
 // wit-bindgen world for the wasi-p2-io componentization pass.
 //
-// Exports the real wasi:io/streams@0.2.3, wasi:io/error@0.2.3, and
-// wasi:io/poll@0.2.3 interfaces on top of the wasip2:host/primitives
+// Exports the real wasi:io/streams@0.2.6, wasi:io/error@0.2.6, and
+// wasi:io/poll@0.2.6 interfaces on top of the wasip2:host/primitives
 // leaf-op boundary. Produced by `wasm-tools component new` from the
 // core cdylib built here.
 //
@@ -28,7 +28,7 @@
 package tegmentum:wasi-p2-io-cm;
 
 interface stdio-factory {
-    use wasi:io/streams@0.2.3.{input-stream, output-stream};
+    use wasi:io/streams@0.2.6.{input-stream, output-stream};
 
     /// Return an owned input-stream resource bound to host stdin.
     stdio-input: func() -> input-stream;
@@ -53,7 +53,7 @@ interface stdio-factory {
 ///     the fd's host-side position is NOT touched (POSIX pread /
 ///     pwrite semantics).
 interface file-stream-factory {
-    use wasi:io/streams@0.2.3.{input-stream, output-stream};
+    use wasi:io/streams@0.2.6.{input-stream, output-stream};
 
     /// Return an owned input-stream resource that reads from `fd`
     /// starting at `offset`. See interface-level docs for offset
@@ -68,9 +68,9 @@ interface file-stream-factory {
 world streams {
     import wasip2:host/primitives@0.1.0;
 
-    export wasi:io/error@0.2.3;
-    export wasi:io/poll@0.2.3;
-    export wasi:io/streams@0.2.3;
+    export wasi:io/error@0.2.6;
+    export wasi:io/poll@0.2.6;
+    export wasi:io/streams@0.2.6;
     export stdio-factory;
     export file-stream-factory;
 }

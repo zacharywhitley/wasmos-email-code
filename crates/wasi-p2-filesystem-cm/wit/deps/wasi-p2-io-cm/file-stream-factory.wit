@@ -14,7 +14,7 @@
 package tegmentum:wasi-p2-io-cm;
 
 interface file-stream-factory {
-    use wasi:io/streams@0.2.3.{input-stream, output-stream};
+    use wasi:io/streams@0.2.6.{input-stream, output-stream};
 
     /// Return an owned input-stream resource that reads from `fd`
     /// starting at `offset`.

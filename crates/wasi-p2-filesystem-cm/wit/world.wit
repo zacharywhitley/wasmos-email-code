@@ -1,7 +1,7 @@
 // wit-bindgen world for the wasi-p2-filesystem componentization pass.
 //
-// Exports the real wasi:filesystem/types@0.2.3 and
-// wasi:filesystem/preopens@0.2.3 interfaces, implemented on top of
+// Exports the real wasi:filesystem/types@0.2.6 and
+// wasi:filesystem/preopens@0.2.6 interfaces, implemented on top of
 // the wasip2:host/primitives leaf-op boundary.
 //
 // wasi:filesystem/types transitively imports wasi:io/streams (its
@@ -25,6 +25,6 @@ world filesystem {
     // `wac` composition wires this to the io shim's export.
     import tegmentum:wasi-p2-io-cm/file-stream-factory;
 
-    export wasi:filesystem/types@0.2.3;
-    export wasi:filesystem/preopens@0.2.3;
+    export wasi:filesystem/types@0.2.6;
+    export wasi:filesystem/preopens@0.2.6;
 }

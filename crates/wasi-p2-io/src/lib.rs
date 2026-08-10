@@ -1,4 +1,4 @@
-//! `wasi:io/streams@0.2.3` + `wasi:io/error@0.2.3` implemented over
+//! `wasi:io/streams@0.2.6` + `wasi:io/error@0.2.6` implemented over
 //! `wasip2:host/primitives`.
 //!
 //! ## Shape

@@ -7,7 +7,7 @@
 
 ## Context
 
-`wasi-p2-cli-cm` exports `wasi:cli/stdin@0.2.3`, `stdout`, and `stderr`.
+`wasi-p2-cli-cm` exports `wasi:cli/stdin@0.2.6`, `stdout`, and `stderr`.
 Each of the three `get-*` functions must return an owned handle typed
 against the imported `wasi:io/streams` resource — `input-stream` for
 `get-stdin`, `output-stream` for the other two. The current bodies trap
@@ -82,7 +82,7 @@ non-standard extension" reading obvious.
 - `wasi-p2-io-cm`'s WIT world grows one exported interface
   (`tegmentum:wasi-p2-io-cm/stdio-factory`). Existing `wasi:io/*`
   exports are unchanged.
-- `wasi-p2-cli-cm`'s WIT world drops `import wasi:io/streams@0.2.3`
+- `wasi-p2-cli-cm`'s WIT world drops `import wasi:io/streams@0.2.6`
   in favour of `import tegmentum:wasi-p2-io-cm/stdio-factory` — the
   factory `use`s the `wasi:io/streams` resource types so the transitive
   import stays as a `use`. The exported `wasi:cli/{stdin,stdout,stderr}`

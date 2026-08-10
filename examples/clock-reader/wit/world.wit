@@ -1,6 +1,6 @@
 // Application-component fixture for the full-sandwich end-to-end test.
 //
-// Imports only `wasi:clocks/monotonic-clock@0.2.3` — the smallest possible
+// Imports only `wasi:clocks/monotonic-clock@0.2.6` — the smallest possible
 // dependency for a real Component Model app that must be satisfied by a
 // separate capability-provider component (in the sandwich, this is
 // `wasi_p2_clocks.component.wasm`).
@@ -13,7 +13,7 @@
 package tegmentum:clock-reader;
 
 world app {
-    import wasi:clocks/monotonic-clock@0.2.3;
+    import wasi:clocks/monotonic-clock@0.2.6;
 
     /// Return `now() - base` in nanoseconds. Passing `0` returns the
     /// raw monotonic-now value; passing a previously-observed value

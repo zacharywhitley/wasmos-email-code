@@ -1,6 +1,6 @@
 //! `clock-reader` — app-component fixture for the full-sandwich e2e test.
 //!
-//! Imports `wasi:clocks/monotonic-clock@0.2.3` and exports a scalar
+//! Imports `wasi:clocks/monotonic-clock@0.2.6` and exports a scalar
 //! `elapsed(base: u64) -> u64` that reads the monotonic clock and
 //! returns `now - base`. Passing `0` returns the raw monotonic-now.
 //!

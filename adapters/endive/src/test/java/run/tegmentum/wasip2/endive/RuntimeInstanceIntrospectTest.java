@@ -68,7 +68,7 @@ final class RuntimeInstanceIntrospectTest {
           connector.registerProvider("wasip2:host/primitives@0.1.0", 3);
       callbacks.bind(
           (int) primitivesProvider.handle(), new WasmcmFullSandwichTest.HostPrimitivesRouter(host));
-      HostProvider pollProvider = connector.registerProvider("wasi:io/poll@0.2.3", 0);
+      HostProvider pollProvider = connector.registerProvider("wasi:io/poll@0.2.6", 0);
 
       Path composed = app.getParent().resolve("sandwich.component.wasm");
       byte[] componentBytes = Files.readAllBytes(composed);
@@ -77,7 +77,7 @@ final class RuntimeInstanceIntrospectTest {
               componentBytes,
               Arrays.asList(
                   new ImportSatisfaction("wasip2:host/primitives@0.1.0", primitivesProvider),
-                  new ImportSatisfaction("wasi:io/poll@0.2.3", pollProvider)));
+                  new ImportSatisfaction("wasi:io/poll@0.2.6", pollProvider)));
       assertNotNull(instance, "connector.instantiate must return a live RuntimeInstance");
 
       String json = instance.introspect();

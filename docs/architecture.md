@@ -166,12 +166,12 @@ To close that gap the workspace now also builds *real* Component
 Model components:
 
 - `crates/wasi-p2-cli-cm/` — cdylib whose wit-bindgen-generated
-  world exports `wasi:cli/environment@0.2.3` +
-  `wasi:cli/exit@0.2.3` and imports `wasip2:host/primitives@0.1.0`.
+  world exports `wasi:cli/environment@0.2.6` +
+  `wasi:cli/exit@0.2.6` and imports `wasip2:host/primitives@0.1.0`.
 - `crates/wasi-p2-clocks-cm/` — same shape for
-  `wasi:clocks/monotonic-clock@0.2.3` + `wasi:clocks/wall-clock@0.2.3`.
+  `wasi:clocks/monotonic-clock@0.2.6` + `wasi:clocks/wall-clock@0.2.6`.
 - `crates/wasi-p2-random-cm/` — same shape for
-  `wasi:random/random@0.2.3`.
+  `wasi:random/random@0.2.6`.
 
 Each `-cm` crate is compiled to a wasm core module and then wrapped
 by `wasm-tools component new`, landing under `dist/`:

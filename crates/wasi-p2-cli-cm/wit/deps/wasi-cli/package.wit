@@ -5,4 +5,4 @@
 // from a single wasi-p2-cli-cm composition. Terminal-* interfaces
 // remain out of scope until the host primitives grow tty-shaped
 // leaves.
-package wasi:cli@0.2.3;
+package wasi:cli@0.2.6;
