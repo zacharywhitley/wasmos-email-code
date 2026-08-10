@@ -1,0 +1,448 @@
+# ADR-017 — TRAMPOLINE-INLINE: per-import host-callback seam bypassing the wit-bindings shim
+
+- Status: **Proposed** (design; implementation not yet landed)
+- Date: 2026-08-10
+- Depends on: [ADR-006](ADR-006-wasmos-embedder-wit-surface.md) (the
+  `wasmos:host/embedder-callbacks` WIT surface this bypasses on the hot
+  path), [ADR-008](ADR-008-runtime-guest-wit-canonical-export.md) (the
+  raw-C-ABI + WIT-canonical split — this ADR extends the raw-extern
+  surface), [ADR-009](ADR-009-compiler-executor-split.md) (the "one
+  runtime binary" bet PC-1 explicitly preserves; contrast RAD-1b which
+  would violate it), [ADR-015](ADR-015-reentrancy-invariants.md) (the
+  Wall-27 JSPI re-entry discipline this ADR is constrained by).
+- Sourced from:
+  [`docs/per-crossing-overhead-investigation.md`](../per-crossing-overhead-investigation.md)
+  §3.1 PC-1 (top-ranked per-crossing mitigation) and §6.3 (Wall-27
+  guard-rail note).
+- Related: `crates/wasmcm-runtime-guest/src/exports.rs`
+  (`host_callback_dispatch` at ~L1966; `wasmcm_instantiate_with_imports_v2`
+  mint at ~L1905),
+  `crates/wasmcm-runtime-guest/src/host_imports.rs`
+  (`wasm32_wrappers::wasmcm_host_call` at ~L757; retired-doc-comment
+  ~L743–755),
+  `crates/wasmcm-runtime-guest/src/wit_bindings.rs`
+  (`wasmos::host::embedder_callbacks::host_call` — auto-generated shim
+  that this ADR bypasses on the hot path),
+  `wit-js-bindgen/src/emit/runtime_guest.rs` (~L1920 —
+  `registerHostProviders` emitter; the consumer-side registration
+  changes here),
+  `wit-js-bindgen/examples/wasmos-browser/src/wasmcm-runtime-guest-loader.mjs`
+  (~L1049 — `embedderCallbacks["host-call"]` Suspending binding that
+  this ADR complements with a raw-extern direct binding).
+
+## Summary
+
+On the current JSPI host-callback path each canon-lower crossing pays
+~1.5–1.7 µs of floor overhead per
+[per-crossing-overhead-investigation.md §1.4](../per-crossing-overhead-investigation.md).
+Of that floor, ~200–400 ns is the auto-generated `wit-bindings` shim
+lifting/lowering the `embedder-callbacks::host-call` signature on top
+of the codec-encoded wire the runtime-guest already carries, and
+another ~50–100 ns is the Vec→scratch copy inside
+`host_callback_dispatch`. Both are structurally redundant: the shim's
+Canonical-ABI marshalling of `(u32, u32, list<u8>) → result<list<u8>,
+string>` recomputes on every crossing a shape that never changes; the
+codec frame that flows through the shim is already the wire the JS
+handler consumes.
+
+This ADR introduces a **raw-extern seam alongside** the WIT surface:
+
+- **New raw extern** `env.wasmcm_host_call_v2` on the runtime-guest
+  imports side, with the same 7-arg (`provider, func, args_ptr,
+  args_len, out_ptr_slot, out_len_slot, err_slot`) shape as the
+  legacy `wasmcm_host_call` that host_imports.rs L743–755 documents as
+  retired. On the hot path `host_callback_dispatch` calls this extern
+  **directly**, skipping the
+  `wit_bindings::wasmos::host::embedder_callbacks::host_call` shim
+  entirely.
+- **wit-js-bindgen loader binds `wasmcm_host_call_v2` as a
+  first-class JSPI Suspending import**, alongside the existing
+  `embedder-callbacks#host-call` WIT binding. The direct binding
+  reads the args slice, invokes the driver's `registerRouter`-installed
+  callback, and writes the (`out_ptr`, `out_len`, `err`) slots the
+  same way the JVM host does today.
+- The generic `embedder-callbacks::host-call` WIT import stays wired
+  as **fallback** so any embedder that has not adopted the new seam
+  (or any component whose imports are not registered against it) keeps
+  working unchanged.
+- `wasmcm_instantiate_with_imports_v2` **remains the mint site** for
+  `HostCallbackDispatch` closures but grows a compile-time-gated
+  variant that resolves canon-lower to the direct-extern path. Behind
+  a feature flag until measurement confirms the win.
+
+Expected reward per §3.1 PC-1: **~200–400 ns per crossing** for the
+shim bypass, plus **~50–100 ns** if landed alongside PC-3
+(ENCODE-INTO-SCRATCH), for a combined ~250–500 ns / crossing (roughly
+20–30 % of the current 1.5 µs per-crossing floor). At the ORT
+audit's ~2600 crossings per inference (`cognition/docs/thirty-second-gap-investigation.md`
+§10.3), that is **~0.7–1.3 ms per inference**. The reference
+investigation's "~800 ns / 40–50 %" figure assumes the full
+specialised-per-import trampoline shape (Option B below) plus PC-3;
+this ADR lands the incremental fraction (Option C) and defers the
+truly-per-import specialisation to a follow-on ADR if measurements
+justify it.
+
+## Context
+
+The runtime-guest's canon-lower host-callback path today is:
+
+```
+CM interpreter (wasmcm-runtime lib.rs)
+  → HostCallbackDispatch Arc closure (minted at exports.rs:1907)
+    → host_callback_dispatch (exports.rs:1966)
+      → codec::encode_frame(&args)                          [encode pass, Vec]
+      → dispatch_alloc + copy_nonoverlapping                [copy #1 into scratch]
+      → dispatch_alloc × 3 (out_ptr, out_len, err)
+      → h::wasmcm_host_call                                 [wrapper]
+        → wasm32_wrappers::wasmcm_host_call (host_imports.rs:757)
+          → wit_bindings::wasmos::host::embedder_callbacks::host_call
+            [WIT shim: lower (u32,u32,list<u8>), lift result<list<u8>,string>]
+            → JS: embedderCallbacks["host-call"] Suspending wrapper
+              → cb.hostCall(providerHandle, funcIdx, argBytes)    [user cb]
+            [WIT shim: lift result — Vec alloc + copy #2]
+          [wrapper: dispatch_alloc + copy #3 into scratch]
+      → codec::decode_frame                                 [decode pass]
+      → LIFO dispatch_free × 4
+```
+
+Three separate copies happen inside the shim + wrapper chain (steps
+labelled #1–#3 above), each ~30–80 ns. The wit-bindings shim itself
+adds ~50–100 ns of function-call + Canonical-ABI marshalling overhead
+per crossing. All of that is redundant work: the (provider, func,
+args_ptr, args_len, out_ptr, out_len, err_ptr) tuple that
+`h::wasmcm_host_call` speaks is already the exact shape the JS side
+needs. The shim exists purely because the JS embedder was moved to
+the WIT-canonical `embedder-callbacks` binding in transport.wit
+Phase 2A and the raw-extern was retired for the JS host (the JVM
+host still binds it directly — see host_imports.rs L743–755's
+retired-doc-comment).
+
+The recent ORT-parity audit (`cognition/docs/thirty-second-gap-investigation.md`
+§10.3) established the ORT adopt-host path is per-crossing dominated
+(~30 s wall / ~2600 crossings), which shifts PC-1's leverage from
+"~2 ms on TVM" to "seconds of wall on ORT" — the mitigation is
+higher-priority than it was at design time.
+
+## Design
+
+### The seam: raw extern `wasmcm_host_call_v2`
+
+**Rationale for a raw extern over a new WIT function.** The
+generation-per-call cost of the wit-bindings shim IS the thing we're
+trying to skip. Adding another WIT function would still route through
+the shim; we would have removed one shim only to add another. A raw
+extern is the same shape the JVM Endive host has always used and the
+runtime-guest already synthesises stubs for on non-wasm32 (see
+`host_imports.rs::host_stubs::wasmcm_host_call`). The extern is
+`env`-namespaced, not `wasmos:host/*`-namespaced, so it does not
+appear in the WIT world at all — it lives in the core-wasm import
+surface only. Adopters who consume the WIT world via bindgen (JVM
+today) are unaffected; adopters who care about the seam (JS via
+wit-js-bindgen) bind the extern in the loader.
+
+**Wire signature.** Identical to the retired `wasmcm_host_call`:
+
+```
+extern "C" fn wasmcm_host_call_v2(
+    provider_handle:    u32,
+    func_idx:           u32,
+    args_frame_ptr:     u32,   // guest linear-memory pointer
+    args_frame_len:     u32,
+    out_results_ptr:    u32,   // guest ptr to u32 out-slot; host writes result buffer ptr
+    out_results_len_ptr: u32,  // guest ptr to u32 out-slot; host writes result buffer len
+    out_err_ptr:        u32,   // guest ptr to 16-byte err slot; HOST_OK on success
+) -> u32;                       // always 0 today — reserved for future use
+```
+
+`_v2` suffix is deliberate — this is a fresh symbol, not a
+resurrection of the retired one. Hosts that never bind it see the
+usual link error at instantiate time and know exactly what is
+missing. Adopters that DO bind it opt in.
+
+### Guest-side change (wasm-cm)
+
+Two conditionally-compiled paths in `host_callback_dispatch`:
+
+- **Fast path**: when a compile-time feature flag `trampoline-inline`
+  is enabled AND (design-decision below) the eventual per-import
+  registration table says this `(provider, func_idx)` is registered
+  against the direct extern, call `h::wasmcm_host_call_v2` directly.
+  Skip the `wasm32_wrappers::wasmcm_host_call` wrapper entirely.
+- **Fallback path**: otherwise, the existing shim path. Bit-for-bit
+  identical to today.
+
+**Feature flag.** `wasmcm-runtime-guest/Cargo.toml` gains a
+`trampoline-inline` feature (default off initially). When off, the
+new extern is not declared; the guest wasm has zero references to
+`wasmcm_host_call_v2` and instantiation succeeds against a host that
+does not bind it. When on, the extern is declared and the fast path
+is compiled; instantiation on a host that does not bind it fails at
+link with an obvious missing-import diagnostic.
+
+**Per-import registration** (deferred). The reference doc calls for a
+per-import mint-time registration that says "this (provider, func)
+routes through the direct extern". In the incremental landing this
+ADR proposes, ALL host-callback crossings go through the direct
+extern when the feature flag is on — no per-import gating. This is
+strictly simpler and lets us measure the incremental win first.
+Per-import gating (Option A/B below) can layer on later if measurement
+justifies the additional complexity.
+
+**PC-3 companion** (ENCODE-INTO-SCRATCH). Recommended to land in the
+same commit-series: replace the `codec::encode_frame` Vec + copy with
+a size-estimate + `dispatch_alloc` + `encode_frame_into(scratch, args)`.
+Saves ~50–100 ns per crossing. Purely wasm-internal, no wire change.
+
+### Consumer-side change (wit-js-bindgen)
+
+The `runtime-guest-loader.mjs` grows a second `hostCallAsync`-shape
+handler bound to `env.wasmcm_host_call_v2` (JSPI path only — sync
+callers keep the shim path since the win is proportional to the
+JSPI-suspend cost, not present in the sync case):
+
+```js
+if (jspi) {
+  const hostCallV2Async = async (
+      providerHandle, funcIdx,
+      argsPtr, argsLen,
+      outPtrSlot, outLenSlot, errPtr,
+  ) => {
+    try {
+      const argBytes = mem.readBytes(argsPtr, argsLen >>> 0);
+      const value = await cb.hostCall(
+          providerHandle >>> 0, funcIdx >>> 0, argBytes);
+      const src = value instanceof Uint8Array
+        ? value : new Uint8Array(value ?? 0);
+      const ptr = mem.copyIntoGuest(src, 1);
+      const dv = mem.view();
+      dv.setUint32(outPtrSlot, ptr, true);
+      dv.setUint32(outLenSlot, src.length, true);
+      dv.setUint32(errPtr, HOST_OK, true);  // 0
+      return 0;
+    } catch (err) {
+      const msgStr = String(err?.message ?? err ?? "");
+      const [ptr, len] = mem.writeString(msgStr);
+      const dv = mem.view();
+      dv.setUint32(outPtrSlot, 0, true);
+      dv.setUint32(outLenSlot, 0, true);
+      // Layout matches guest's HOST_ERR err-slot decoder:
+      // (tag: u32, len: u32, ptr: u32, ...)
+      dv.setUint32(errPtr, HOST_ERR_IO, true);
+      dv.setUint32(errPtr + 4, len, true);
+      dv.setUint32(errPtr + 8, ptr, true);
+      return 0;
+    }
+  };
+  envImports["wasmcm_host_call_v2"] =
+      new WebAssembly.Suspending(hostCallV2Async);
+}
+```
+
+`envImports` is the `env` namespace of the imports object — same
+namespace `wasmcm_alloc` / `wasmcm_free` are already in. The
+`registerRouter` map on the driver stays unchanged; the `cb.hostCall`
+lookup on the driver side (Map.get) is preserved. No new emitter
+change on the wit-js-bindgen `runtime_guest.rs` side — the
+registration seam stays as it is; only the loader's `bootRuntimeGuest`
+gains the new binding.
+
+**Snapshot impact.** Zero. The emitter output is unchanged. Only the
+hand-maintained loader `.mjs` files (two of them:
+`examples/wasmos-browser/src/` and `examples/wasmos-embedder/src/`)
+get the new binding.
+
+### Backward compatibility
+
+- Feature flag off (default): guest wasm has zero references to
+  `wasmcm_host_call_v2`. Every embedder (JVM, JS, Rust CLI) keeps
+  working exactly as before. Zero-cost regression.
+- Feature flag on, embedder does not bind the extern: instantiation
+  fails at link with a clear "missing import env.wasmcm_host_call_v2"
+  diagnostic. Adopter knows exactly what to wire.
+- Feature flag on, embedder binds the extern: hot path uses it. The
+  wit-bindings shim stays compiled in the binary but becomes cold
+  (only reached from cold WIT-canonical `RuntimeInstanceImpl::instantiate`
+  path used by wasmtime hosts).
+
+### Wall-27 JSPI re-entry safety
+
+`host_callback_dispatch` today is a **leaf** — it does not touch
+`with_state` at all (verified: L1966–2084 uses only `dispatch_alloc`,
+`dispatch_free`, and the `h::wasmcm_host_call` extern). The direct
+`h::wasmcm_host_call_v2` extern is the same shape and the fast-path
+body will make the same leaf guarantee. Explicitly:
+
+> **Invariant (PC-1 fast path).** The `host_callback_dispatch` fast
+> path must not directly or transitively call `with_state`, borrow
+> `GLOBAL.inner`, or invoke any function that does. Only
+> `dispatch_alloc` / `dispatch_free` and the raw
+> `h::wasmcm_host_call_v2` extern are permitted.
+
+This is the same invariant the existing generic path already
+satisfies. A JSPI suspension inside the direct extern's Suspending
+wrapper can safely resume through another entry-point call reaching
+`with_state` because no borrow is held across the suspension.
+
+**Stress-test requirement.** A JSPI stress test must exercise:
+
+1. Component instantiated with PC-1 registrations (feature on).
+2. Guest export invokes a host-callback that suspends via JSPI.
+3. While suspended, JS fires a second `wasmcm_call_export_v2` on the
+   same guest → asserts no RefCell double-borrow trap in
+   `wasmcm-runtime-guest`.
+4. Second callback body itself invokes another host-callback that
+   suspends → verifies the re-entrant chain.
+
+Test lives in `crates/wasmcm-runtime-guest/tests/` (new file
+`tests/jspi_reentry_direct_extern.rs`, driven from a Node test
+harness that speaks the raw wire). If the stress test reveals ANY
+re-entry corner the leaf-invariant does not cover, this ADR is
+withdrawn and PC-1 falls back to the shim-path with only PC-3
+landing (which is wasm-internal and Wall-27-agnostic).
+
+### Rejected / deferred alternatives
+
+**Option A — JS-side Map-dispatched trampoline with new registration
+extern.** Introduce `wasmcm_register_import_trampoline(provider,
+func) → cb_id` and a `wasmcm_host_call_direct(cb_id, ...)` extern.
+JS side keeps a `Map<cb_id, cb>` and dispatches by cb_id. Slightly
+faster than the Map<providerHandle> lookup this ADR keeps (one
+Map.get instead of two), but adds a new registration surface and
+still doesn't get truly per-import specialisation. **Deferred** — the
+Map<providerHandle> lookup on JS side is already <20 ns; not worth a
+new extern.
+
+**Option B — funcref-table indirect dispatch.** Import a
+`WebAssembly.Table` of Suspending-wrapped funcrefs, one per
+`(provider, func_idx)`. Call `call_indirect` with cb_id.
+Truly-specialised: no dispatch on JS side. **Deferred** — Node 26's
+JSPI support for `WebAssembly.Function`-wrapped Suspending funcrefs
+in a Table is not verified to work; the shape needs a compatibility
+audit. Layer on later if the raw-extern shape shows the shim removal
+is the dominant win (as measurements should show).
+
+**Option C — this ADR.** Raw extern, one JS handler shared across
+providers, driver's existing Map<providerHandle> keeps working.
+Leanest change; captures the shim-removal win (the largest single
+contributor); leaves room for A / B if follow-up measurement
+justifies.
+
+**RAD-1b — jco-style per-component transpile.** Explicitly rejected
+in the per-crossing-overhead-investigation.md §3.3 (violates ADR-009's
+"one runtime binary, no per-component transpile step"). Not revisited
+here.
+
+## Rollout
+
+1. **Land wasm-cm producer side** with feature `trampoline-inline` off
+   by default. New `wasmcm_host_call_v2` extern declared behind the
+   feature, `host_callback_dispatch` fast/fallback split, unit tests
+   covering both paths, wire-level compatibility test asserting the
+   fast path produces byte-identical results to the fallback for
+   representative signatures.
+2. **Land wit-js-bindgen consumer side** — loader binds
+   `wasmcm_host_call_v2` when the guest exports declare it (probe by
+   attempting to read the import list; if the extern is required,
+   bind it; if not, skip). No snapshot impact.
+3. **Cognition local**: bump wasm-cm + wit-js-bindgen pins, rebuild
+   `wasmcm_runtime_guest.wasm` with the feature ON via a build-flag
+   in the vendored-binaries manifest, re-vendor the wasm blob at
+   `web/public/adopt/wasmcm_runtime_guest.wasm` (using the newly-landed
+   `web/scripts/vendored-binaries.json`), run the TVM adopt bench
+   (`scripts/bench-wasi-nn-tvm-webgpu.sh`) and (if it exists) the
+   ORT adopt bench. Document measurements in
+   `cognition/docs/perf-mitigation-plan.md`.
+4. **Promote to default-on** in wasm-cm only after cognition
+   measurements confirm ~200–400 ns / crossing reduction on the TVM
+   bench AND the JSPI stress test in §Wall-27 passes clean on Node
+   26 + arm64 Apple.
+5. **Follow-up ADR** (deferred, only if warranted): funcref-table
+   dispatch (Option B) for truly-per-import specialisation, if
+   measurement shows the JS-side Map<providerHandle> lookup is a
+   meaningful residual.
+
+## Consequences
+
+**Positive:**
+
+- Per-crossing floor drops ~200–500 ns (with PC-3 co-landed) on the
+  JSPI path. At 2600 crossings per ORT inference: **~0.7–1.3 ms of
+  wall time recovered per inference**. On TVM's 2500-crossing shape:
+  same order of magnitude.
+- The wit-bindings shim stays in the binary but becomes cold —
+  reachable only from the WIT-canonical `RuntimeInstanceImpl`
+  instantiation path used by wasmtime hosts. Cold code is not free
+  (binary size, code-cache pressure) but the wasm binary already
+  carries it and this ADR does not grow the surface.
+- The `wasmcm_host_call_v2` extern is a symmetrical clone of the
+  JVM host's binding surface — the two hot-path hosts (JVM Endive and
+  browser JSPI) now speak the same raw extern. Simplifies future
+  cross-host reasoning.
+- Feature flag lets adopters roll out at their own pace; the default
+  stays on the shim path until adopters measure.
+
+**Negative:**
+
+- Two host-callback code paths coexist in the guest binary (fast +
+  fallback). Additional test surface: any change to the wire needs to
+  keep both paths byte-compatible.
+- Wall-27 discipline gains a second leaf-only invariant to preserve.
+  Mechanical to check at code-review time (grep for `with_state` in
+  the fast path), but it is an invariant a future refactor could
+  accidentally break.
+- The `env.wasmcm_host_call_v2` name is a fresh reservation in the
+  `env` namespace on the runtime-guest imports side. Any adopter
+  building on the wasmos platform who already binds a symbol of that
+  name in `env` has to rename. No such adopter is known today.
+
+**Neutral:**
+
+- The WIT surface (`wasmos:host/embedder-callbacks`) does not change.
+  The world file, the generated shim, and the `RuntimeInstanceImpl`
+  path stay as-is. This ADR extends the raw-extern surface only.
+- Reward figure is a fraction of the per-crossing-overhead-investigation.md
+  §3.1 headline (~200–500 ns of the claimed ~800 ns). The remainder
+  requires per-import specialisation (Option A or B), which this ADR
+  defers. If measurement shows the ~200–500 ns win is enough, we
+  never revisit A/B; if measurement shows meaningful residual, the
+  ADR-017 follow-up scopes Option B.
+
+## Scope explicitly NOT in this ADR
+
+- Per-import trampoline specialisation via funcref tables (Option B).
+- Rebuilding the wit-bindings shim to speak the direct-extern wire
+  natively (would violate the wit-bindgen generator contract).
+- Any change to `embedder-callbacks::host-call`'s signature or the
+  `wasmos:host/embedder-callbacks` WIT world.
+- Removing the shim path — it stays as fallback.
+- Changes to the frame codec (`codec.rs`). PC-3 (encode-into-scratch)
+  is recommended as a companion but is its own ADR-worthy change if
+  the encode API grows a `_into` variant.
+
+## Deferred (explicitly not decided here)
+
+- Whether to eventually promote `trampoline-inline` to a
+  default-enabled feature or keep it opt-in indefinitely.
+- Whether the JVM Endive host should also migrate from the retired
+  `wasmcm_host_call` naming to `wasmcm_host_call_v2` for symmetry, or
+  keep the retired name because it already-works.
+- Whether the fast path should specialise on `args.is_empty()`
+  (PC-4 SKIP-CODEC-EMPTY) inline or leave that as its own change.
+- Cache-invalidation policy for the JSPI stress-test — how often we
+  re-run it and against which Node versions.
+
+## Verification checklist
+
+Before this ADR moves from Proposed to Accepted:
+
+- [ ] wasm-cm PR lands the feature-gated fast path with unit tests
+      (`cargo test -p wasmcm-runtime-guest --features trampoline-inline`)
+- [ ] wit-js-bindgen PR lands the loader binding change; existing
+      snapshot tests stay green (zero emitter output diff)
+- [ ] JSPI stress test in §Wall-27 passes clean on Node 26 arm64
+- [ ] cognition rebuild + TVM adopt bench shows the ~200–500 ns /
+      crossing improvement (± 30 % per §6.5's tolerance)
+- [ ] cognition ORT adopt bench (if landed) shows the proportional
+      wall-time improvement
+- [ ] `docs/per-crossing-overhead-investigation.md` §3.1 gets an
+      "Landed" note pointing to the ADR
