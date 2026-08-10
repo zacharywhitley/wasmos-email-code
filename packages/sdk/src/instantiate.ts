@@ -1,63 +1,53 @@
 // Bridge between the runtime-guest driver and our public surface.
 //
-// Boots @tegmentum/wasmos-browser's runtime-guest, fetches the counter
-// component (or any component ident the caller provides), parses it,
-// instantiates it, and returns a `LiveInstance` handle other modules
-// use to drive `wasmos:ui/reactive-view@0.1.0#*` exports.
+// Consolidates onto `@tegmentum/wasmos-browser` (the extracted
+// wasm-cm runtime-guest boot scaffold): the SDK no longer maintains
+// its own loader shim, jco path, or hand-rolled `WasmosBrowserModule`
+// facade — it consumes `bootComponentGuest` directly and layers only
+// the SDK-specific concerns (interface-name prefix, per-instance call
+// serialisation, pre-empt bypass, TRACE-ring diagnostic, shutdown
+// coordination) on top of the returned driver.
+//
+// See docs/vela-wasmos-browser-runtime.md for the landing plan.
 
-// @tegmentum/wasmos-browser ships no .d.ts; declare a minimal shape.
-// The .mjs exports are stable enough to bind loosely.
-type Driver = {
-  parseComponent(bytes: Uint8Array): number;
-  instantiateWithImports(
-    componentHandle: number,
-    imports: Array<{ interfaceName: string; providerHandle: number }>,
-  ): Promise<number> | number;
-  callExport(
-    instanceHandle: number,
-    name: string,
-    argFrame: Uint8Array,
-  ): Promise<Uint8Array> | Uint8Array;
-  registerHostProvider(interfaceName: string, numFuncs: number): number;
+import type {
+  AnyRuntimeGuestDriver,
+  ComponentGuestAnyBoot,
+} from "@tegmentum/wasmos-browser";
+import {
+  bootComponentGuest,
+  jspiAvailable,
+  readRuntimeGuestBytes,
+} from "@tegmentum/wasmos-browser";
+
+export { jspiAvailable };
+
+/**
+ * The runtime-guest driver surface {@link LiveInstance} consumes.
+ *
+ * Structurally identical to `@tegmentum/wasmos-browser`'s
+ * {@link AnyRuntimeGuestDriver} plus the `streamRead` / `streamIsClosed`
+ * helpers the loader's driver class implements at runtime but which
+ * predate the current wasmos-browser `.d.mts` publish — the type
+ * intersection here bridges that gap without waiting on an upstream
+ * declaration bump.
+ */
+export type Driver = AnyRuntimeGuestDriver & {
   streamRead(instanceHandle: number, streamHandle: number, max: number): Uint8Array;
   streamIsClosed(instanceHandle: number, streamHandle: number): boolean;
-  jspi: boolean;
 };
 
 /**
- * Result of `bootRuntimeGuest()`. The `shutdown()` method was added in
- * the wit-js-bindgen `feat/shutdown-boot-bundle` landing — a graceful
- * teardown pass that drives the runtime-guest's `wasmcm_shutdown`
- * export and poisons the driver so post-shutdown calls throw. Older
- * boot bundles that predate the addition set `shutdown` to `undefined`;
- * the SDK falls through cleanly.
+ * Result of {@link bootAndLoad}. Mirrors the wasmos-browser
+ * {@link ComponentGuestAnyBoot} shape (fresh runtime-guest boot bundle
+ * + parsed component + instance handle) plus the boot bundle's
+ * `shutdown()` hook — `wasmos-browser`'s `installShutdownOnBundle`
+ * bolts one on unconditionally, so the option-typed field here is a
+ * concession to older boot bundles rather than a live variant.
  */
-type BootResult = {
-  driver: Driver;
-  ex: WebAssembly.Exports;
-  instance: WebAssembly.Instance;
-  memory: WebAssembly.Memory;
+export type BootResult = ComponentGuestAnyBoot & {
   shutdown?: () => { ok: boolean; exportRc: number | null; trapped?: boolean };
 };
-
-type WasmosBrowserModule = {
-  bootRuntimeGuest(
-    bytes: Uint8Array,
-    options?: { jspi?: "auto" | boolean },
-  ): Promise<BootResult>;
-  bootRuntimeGuestFromUrl(
-    url: string,
-    options?: { jspi?: "auto" | boolean },
-  ): Promise<BootResult>;
-  jspiAvailable(): boolean;
-};
-
-// Cast the untyped module through `unknown` at the seam.
-// eslint-disable-next-line @typescript-eslint/consistent-type-imports
-import * as tegmentum from "@tegmentum/wasmos-browser";
-const wasmos = tegmentum as unknown as WasmosBrowserModule;
-
-export const { jspiAvailable } = wasmos;
 
 /**
  * Pre-empt call class (D-009 follow-up). Mirrors wasm-cm's
@@ -346,32 +336,38 @@ export type ComponentFetcher = (ident: string) => Promise<Uint8Array>;
 
 /**
  * Boot the runtime-guest and load one component under `interfaceName`.
- * The counter is `wasmos:ui/reactive-view@0.1.0`; other guests would
- * use different interface names in the same slot.
+ *
+ * Delegates to `@tegmentum/wasmos-browser`'s `bootComponentGuest`, which
+ * is the extracted wasm-cm runtime-guest boot scaffold — parsing +
+ * instantiating the component's imports (empty for the browser-ui
+ * world, which declares no host-side dependencies) is folded into that
+ * one call rather than reimplemented here. The returned {@link LiveInstance}
+ * wraps the driver with the SDK-specific interface prefix, dispatch
+ * serialisation, and diagnostic surface.
  */
 export async function bootAndLoad(opts: {
   runtimeGuestBytes: Uint8Array;
   componentBytes: Uint8Array;
   interfaceName: string;
 }): Promise<{ boot: BootResult; live: LiveInstance }> {
-  const boot = await wasmos.bootRuntimeGuest(opts.runtimeGuestBytes, {
+  const bundle = (await bootComponentGuest(opts.componentBytes, {
+    runtimeGuestBytes: opts.runtimeGuestBytes,
     jspi: "auto",
-  });
-  const componentHandle = boot.driver.parseComponent(opts.componentBytes);
-  const maybe = boot.driver.instantiateWithImports(componentHandle, []);
-  const instanceHandle =
-    typeof (maybe as Promise<number>).then === "function"
-      ? await (maybe as Promise<number>)
-      : (maybe as number);
+  })) as BootResult;
+  // The wasmos-browser driver class implements streamRead/streamIsClosed
+  // at runtime but its published `.d.mts` doesn't list them yet; the
+  // cast is the seam that lines the runtime shape up with our
+  // {@link Driver} type until the upstream declaration catches up.
+  const driver = bundle.driver as Driver;
   const live = new LiveInstance(
-    boot.driver,
-    instanceHandle,
+    driver,
+    bundle.instanceHandle,
     opts.interfaceName,
-    boot.ex,
-    boot.memory,
-    boot.shutdown,
+    bundle.ex,
+    bundle.memory,
+    bundle.shutdown,
   );
-  return { boot, live };
+  return { boot: bundle, live };
 }
 
 /**
@@ -401,41 +397,35 @@ export const DEFAULT_RUNTIME_GUEST_URL =
   "@tegmentum/wasmos-browser/runtime-guest.wasm";
 
 /**
- * Fetch the runtime-guest bytes from a URL (browser) or, in Node,
- * load them from the resolved package path if the URL is the default.
+ * Fetch the runtime-guest bytes from a URL.
+ *
+ * Browser path: delegates to `@tegmentum/wasmos-browser`'s
+ * `readRuntimeGuestBytes` — the same fetch shape the wasmos-browser
+ * boot scaffold uses internally, so behaviour stays lockstep with the
+ * shared package's own conventions.
+ *
+ * Node path: when `url` is the default package specifier
+ * ({@link DEFAULT_RUNTIME_GUEST_URL}) AND the runtime lacks `fetch`,
+ * resolves the wasm blob through Node's package-exports mechanism
+ * (`require.resolve`) so a Node-side smoke boot doesn't need a
+ * hand-authored absolute path. Callers preferring a specific location
+ * pass `runtimeGuestBytes` (or an alternate URL) directly to
+ * {@link WasmOSInitOptions}.
  */
 export async function fetchRuntimeGuestBytes(url: string): Promise<Uint8Array> {
   if (url === DEFAULT_RUNTIME_GUEST_URL && typeof fetch === "undefined") {
-    // Node path — resolve the package's own runtime-guest.wasm export
-    // via `require.resolve`-style semantics without pulling `require`.
+    // Node fallback — resolve the runtime-guest asset via the
+    // `@tegmentum/wasmos-browser/runtime-guest.wasm` package export.
+    // `createRequire(import.meta.url)` honours the package's
+    // `exports` field, so this works regardless of how the sibling
+    // repo is linked (file:, link:, or an installed copy).
     const { readFile } = await import("node:fs/promises");
-    const { fileURLToPath } = await import("node:url");
-    const { dirname, resolve } = await import("node:path");
-    // Best-effort: consumers wanting a specific location pass
-    // `runtimeGuestUrl` explicitly. The example vite configs
-    // (`examples/*/vite.config.mjs`) resolve the path themselves
-    // and serve the bytes over HTTP.
-    const here = dirname(fileURLToPath(import.meta.url));
-    const wasm = resolve(
-      here,
-      "..",
-      "..",
-      "..",
-      "..",
-      "git",
-      "wit-js-bindgen",
-      "examples",
-      "wasmos-browser",
-      "runtime-guest",
-      "wasmcm_runtime_guest.wasm",
+    const { createRequire } = await import("node:module");
+    const requireFn = createRequire(import.meta.url);
+    const wasmPath = requireFn.resolve(
+      "@tegmentum/wasmos-browser/runtime-guest.wasm",
     );
-    return new Uint8Array(await readFile(wasm));
+    return new Uint8Array(await readFile(wasmPath));
   }
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error(
-      `wasmos-browser: failed to fetch runtime-guest at ${url}: ${res.status}`,
-    );
-  }
-  return new Uint8Array(await res.arrayBuffer());
+  return await readRuntimeGuestBytes(url);
 }

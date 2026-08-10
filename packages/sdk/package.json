@@ -24,12 +24,16 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "echo 'no tests yet'",
+    "test": "vitest run",
+    "smoke:boot": "node scripts/smoke-boot.mjs",
     "lint": "echo 'no lint yet'"
   },
   "dependencies": {
     "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
     "@wasmos/codec": "workspace:*",
     "@wasmos/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "^4.1.10"
   }
 }
