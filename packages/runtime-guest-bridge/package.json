@@ -25,7 +25,7 @@
     "lint": "echo 'no lint yet'"
   },
   "dependencies": {
-    "@tegmentum/wasi-polyfill": "file:../../../../../../wasi-polyfill"
+    "@tegmentum/wasi-polyfill": "file:../../../wasi-polyfill"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

@@ -1505,8 +1505,8 @@ importers:
   packages/runtime-guest-bridge:
     dependencies:
       '@tegmentum/wasi-polyfill':
-        specifier: file:../../../../../../wasi-polyfill
-        version: file:../../../../wasi-polyfill(@bytecodealliance/jco@1.27.0)(ws@8.21.2)
+        specifier: file:../../../wasi-polyfill
+        version: file:../wasi-polyfill(@bytecodealliance/jco@1.27.0)(ws@8.21.2)
     devDependencies:
       typescript:
         specifier: ^5.9.3
@@ -3549,8 +3549,8 @@ packages:
   '@swc/wasm@1.15.47':
     resolution: {integrity: sha512-AdcxrBWz13mPnXxzxr5Lkxkgknwi0fAaArdehpYENB/iIds+WEWVcof3FJKfYAPP7TOeCsaSTKFTSsP3/YX7iw==}
 
-  '@tegmentum/wasi-polyfill@file:../../../../wasi-polyfill':
-    resolution: {directory: ../../../../wasi-polyfill, type: directory}
+  '@tegmentum/wasi-polyfill@file:../wasi-polyfill':
+    resolution: {directory: ../wasi-polyfill, type: directory}
     engines: {node: '>=22.0.0'}
     peerDependencies:
       '@bytecodealliance/jco': ^1.8.0
@@ -6902,7 +6902,7 @@ snapshots:
 
   '@swc/wasm@1.15.47': {}
 
-  '@tegmentum/wasi-polyfill@file:../../../../wasi-polyfill(@bytecodealliance/jco@1.27.0)(ws@8.21.2)':
+  '@tegmentum/wasi-polyfill@file:../wasi-polyfill(@bytecodealliance/jco@1.27.0)(ws@8.21.2)':
     optionalDependencies:
       '@bytecodealliance/jco': 1.27.0
       ws: 8.21.2
