@@ -9,8 +9,12 @@ package browser:webgpu@0.8.0;
 /// compute pipelines + render bundles (v0.7), and the **polish
 /// batch** (v0.8) — features/limits at device creation,
 /// adapter.info(), queue.on-submitted-work-done, present-mode on
-/// canvas configuration, and compressed texture formats. At v0.8,
-/// every major shape in VTK's `Rendering/WebGPU` (and every polish
+/// canvas configuration, compressed texture formats, and batched-async
+/// compute-pipeline creation
+/// (`device.create-compute-pipelines-async`, added late in v0.8 to
+/// collapse the O(N) per-crossing floor observed in TVM's decoder
+/// setup — see the method-level doc for the attribution investigation).
+/// At v0.8, every major shape in VTK's `Rendering/WebGPU` (and every polish
 /// item flagged in `docs/vtk-webgpu-delta.md`) has a WIT counterpart.
 /// Intentionally *not* a translation of the full spec — grows only as
 /// implementations hit real requirements, matching the growth
@@ -502,6 +506,41 @@ interface gpu {
         create-render-bundle-encoder: func(
             desc: render-bundle-encoder-descriptor,
         ) -> result<render-bundle-encoder, gpu-error>;
+
+        /// v0.8: batched-async compute-pipeline creation. Collapses N
+        /// per-kernel `create-compute-pipeline` host crossings into ONE
+        /// crossing carrying `N` descriptors, and drives the WebGPU
+        /// implementation with `createComputePipelineAsync` +
+        /// `Promise.all(...)` on the host side so kernel compiles run in
+        /// parallel instead of serialised through the guest→host lane.
+        ///
+        /// Motivating workload: TVM's `RelaxVirtualMachineCreate*` decoder
+        /// setup instantiates ~75 kernels back-to-back; each per-kernel
+        /// `create-compute-pipeline` crossing pays the wit-bindings shim
+        /// cost on both sides of the JSPI seam. Batching the descriptors
+        /// upfront turns the O(N) per-crossing floor into O(1). See
+        /// `cognition/docs/guest-wasm-bottleneck-investigation.md` §
+        /// "GUEST-VMCREATE-DECODER-PIPELINE-BATCH".
+        ///
+        /// Semantics:
+        ///   * Order-preserving: `result[i]` corresponds to `descs[i]`.
+        ///   * Per-item results: a compile failure on descriptor `i` does
+        ///     NOT abort compilation of descriptors `j != i`. Each slot
+        ///     carries its own `result<>` so partial batches can salvage
+        ///     the pipelines that did compile.
+        ///   * Host is expected to drive `createComputePipelineAsync` per
+        ///     descriptor and await them together (`Promise.all`); WIT
+        ///     hides the parallelism from the guest, which sees one
+        ///     synchronous return in JSPI mode.
+        ///   * Empty `descs` returns an empty list without touching the
+        ///     device.
+        ///
+        /// Not a replacement for `create-compute-pipeline` — callers who
+        /// build pipelines one at a time (interactive shader work,
+        /// hot-swap) keep the single-item entry point.
+        create-compute-pipelines-async: func(
+            descs: list<compute-pipeline-descriptor>,
+        ) -> list<result<compute-pipeline, gpu-error>>;
     }
 
     // ---- Shader / pipeline --------------------------------------------

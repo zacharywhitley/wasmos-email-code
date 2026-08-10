@@ -581,6 +581,30 @@ impl HostDevice for HostState {
         )))
     }
 
+    /// v0.8 batched-async compute-pipeline creation. Delegates to the
+    /// single-item path in a loop so per-descriptor validation errors
+    /// stay isolated to their slot in the result list (see WIT doc for
+    /// semantics). Wasmtime hosts don't get the JS `Promise.all` win —
+    /// the win is on browser hosts where the JS glue drives
+    /// `createComputePipelineAsync` in parallel. Hosting parity is the
+    /// goal here so guests can call the same method in both worlds
+    /// without a compile-time branch.
+    fn create_compute_pipelines_async(
+        &mut self,
+        self_: Resource<Device>,
+        descs: Vec<ComputePipelineDescriptor>,
+    ) -> Result<Vec<Result<Resource<ComputePipeline>, GpuError>>> {
+        let mut out = Vec::with_capacity(descs.len());
+        for desc in descs {
+            let borrow = Resource::<Device>::new_borrow(self_.rep());
+            match self.create_compute_pipeline(borrow, desc)? {
+                Ok(rep) => out.push(Ok(rep)),
+                Err(e) => out.push(Err(e)),
+            }
+        }
+        Ok(out)
+    }
+
     fn drop(&mut self, rep: Resource<Device>) -> Result<()> {
         let _ = self.gpu.table.delete(rep)?;
         Ok(())
