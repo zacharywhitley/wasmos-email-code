@@ -1901,18 +1901,34 @@ pub(crate) fn lower_flat_value(
                     .checked_mul(count)
                     .ok_or_else(|| unsupported_overflow("list payload size"))?;
                 let ptr = call_realloc(engine, realloc, elem_align, total)?;
-                for (i, item) in items.iter().enumerate() {
-                    #[allow(clippy::cast_possible_truncation)]
-                    let step = (i as u32)
-                        .checked_mul(elem_size)
-                        .ok_or_else(|| unsupported_overflow("list element step"))?;
-                    let addr = ptr
-                        .checked_add(step)
-                        .ok_or_else(|| unsupported_overflow("list element address"))?;
-                    store_value_at(
-                        component, elem_ty, item, engine, memory, addr, realloc, encoding,
-                        resources,
-                    )?;
+                // ADR-018 MARSHAL-LIST-U8-BULK: `list<u8>` fast path
+                // for the flat-lower path. Guest→guest crossings whose
+                // sender canon-lower emits into the receiver's memory
+                // via lower-flat-value + memfull lower go through this
+                // arm; the bulk memcpy applies identically.
+                if matches!(&**elem_ty, ValType::Prim(PrimValType::U8)) {
+                    let mut bytes = Vec::with_capacity(items.len());
+                    for item in items {
+                        let ComponentValue::U8(b) = item else {
+                            return Err(type_mismatch("u8", item));
+                        };
+                        bytes.push(*b);
+                    }
+                    engine.memory_write(memory, u64::from(ptr), &bytes)?;
+                } else {
+                    for (i, item) in items.iter().enumerate() {
+                        #[allow(clippy::cast_possible_truncation)]
+                        let step = (i as u32)
+                            .checked_mul(elem_size)
+                            .ok_or_else(|| unsupported_overflow("list element step"))?;
+                        let addr = ptr
+                            .checked_add(step)
+                            .ok_or_else(|| unsupported_overflow("list element address"))?;
+                        store_value_at(
+                            component, elem_ty, item, engine, memory, addr, realloc, encoding,
+                            resources,
+                        )?;
+                    }
                 }
                 ptr
             };
@@ -2663,18 +2679,34 @@ pub(crate) fn store_value_at(
                     .checked_mul(count)
                     .ok_or_else(|| unsupported_overflow("list payload size"))?;
                 let ptr = call_realloc(engine, realloc, elem_align, total)?;
-                for (i, item) in items.iter().enumerate() {
-                    #[allow(clippy::cast_possible_truncation)]
-                    let step = (i as u32)
-                        .checked_mul(elem_size)
-                        .ok_or_else(|| unsupported_overflow("list element step"))?;
-                    let addr = ptr
-                        .checked_add(step)
-                        .ok_or_else(|| unsupported_overflow("list element address"))?;
-                    store_value_at(
-                        component, elem_ty, item, engine, memory, addr, realloc, encoding,
-                        resources,
-                    )?;
+                // ADR-018 MARSHAL-LIST-U8-BULK: `list<u8>` fast path.
+                // Collect into a single `Vec<u8>` and issue one bulk
+                // `memory_write` — collapses N single-byte writes to
+                // one crossing. Wire-transparent, semantics identical
+                // to the byte-at-a-time loop below.
+                if matches!(&**elem_ty, ValType::Prim(PrimValType::U8)) {
+                    let mut bytes = Vec::with_capacity(items.len());
+                    for item in items {
+                        let ComponentValue::U8(b) = item else {
+                            return Err(type_mismatch("u8", item));
+                        };
+                        bytes.push(*b);
+                    }
+                    engine.memory_write(memory, u64::from(ptr), &bytes)?;
+                } else {
+                    for (i, item) in items.iter().enumerate() {
+                        #[allow(clippy::cast_possible_truncation)]
+                        let step = (i as u32)
+                            .checked_mul(elem_size)
+                            .ok_or_else(|| unsupported_overflow("list element step"))?;
+                        let addr = ptr
+                            .checked_add(step)
+                            .ok_or_else(|| unsupported_overflow("list element address"))?;
+                        store_value_at(
+                            component, elem_ty, item, engine, memory, addr, realloc, encoding,
+                            resources,
+                        )?;
+                    }
                 }
                 ptr
             };
@@ -3273,6 +3305,22 @@ fn load_list(
 ) -> Result<ComponentValue, RuntimeError> {
     if count == 0 {
         return Ok(ComponentValue::List(Vec::new()));
+    }
+    // ADR-018 MARSHAL-LIST-U8-BULK: `list<u8>` fast path. One bulk
+    // `memory_read` collapses N single-byte `memory_read_u8` crossings
+    // to a single dyn-dispatched call. Wire-transparent — still
+    // returns `ComponentValue::List(Vec<U8>)`. Small-list cost is a
+    // wash vs the loop (one bulk read vs `count` single-byte reads).
+    // Applies to guest→guest crossings carrying large `list<u8>`
+    // payloads (e.g. 14 MB `wasi:nn/graph.load` model bytes measured
+    // at 6836 ms in `cognition/docs/ort-104s-bench-investigation.md`).
+    if matches!(elem_ty, ValType::Prim(PrimValType::U8)) {
+        let bytes = engine.memory_read(memory, u64::from(ptr), u64::from(count))?;
+        let mut out = Vec::with_capacity(bytes.len());
+        for b in bytes {
+            out.push(ComponentValue::U8(b));
+        }
+        return Ok(ComponentValue::List(out));
     }
     let elem_size = size_of_vt(component, elem_ty)?;
     let mut out = Vec::with_capacity(count as usize);
@@ -4944,6 +4992,19 @@ fn load_list_dyn(
     if count == 0 {
         return Ok(ComponentValue::List(Vec::new()));
     }
+    // ADR-018 MARSHAL-LIST-U8-BULK: `list<u8>` fast path — dyn walker
+    // mirror of `load_list`'s fast path. See that fn's comment for
+    // rationale + the ORT bench attribution.
+    if matches!(elem_ty, ValType::Prim(PrimValType::U8)) {
+        let bytes = engine
+            .memory_read(memory, u64::from(ptr), u64::from(count))
+            .map_err(RuntimeError::Engine)?;
+        let mut out = Vec::with_capacity(bytes.len());
+        for b in bytes {
+            out.push(ComponentValue::U8(b));
+        }
+        return Ok(ComponentValue::List(out));
+    }
     let elem_size = size_of_vt_local(component, local_types, elem_ty)?;
     let mut out = Vec::with_capacity(count as usize);
     for i in 0..count {
@@ -5240,18 +5301,35 @@ pub(crate) fn store_value_at_dyn(
                 .ok_or_else(|| unsupported_overflow("list payload size"))?;
             let ptr = call_realloc_dyn(engine, realloc, elem_align, total)?;
             if count > 0 {
-                for (i, item) in items.iter().enumerate() {
-                    #[allow(clippy::cast_possible_truncation)]
-                    let step = (i as u32)
-                        .checked_mul(elem_size)
-                        .ok_or_else(|| unsupported_overflow("list element step"))?;
-                    let addr = ptr
-                        .checked_add(step)
-                        .ok_or_else(|| unsupported_overflow("list element address"))?;
-                    store_value_at_dyn(
-                        engine, component, local_types, elem_ty, item, memory, addr,
-                        realloc, encoding, resources,
-                    )?;
+                // ADR-018 MARSHAL-LIST-U8-BULK: `list<u8>` fast path —
+                // dyn walker mirror of `store_value_at`'s fast path.
+                // See that fn's comment for rationale; identical
+                // wire-transparent bulk memcpy shape.
+                if matches!(&**elem_ty, ValType::Prim(PrimValType::U8)) {
+                    let mut bytes = Vec::with_capacity(items.len());
+                    for item in items {
+                        let ComponentValue::U8(b) = item else {
+                            return Err(type_mismatch("u8", item));
+                        };
+                        bytes.push(*b);
+                    }
+                    engine
+                        .memory_write(memory, u64::from(ptr), &bytes)
+                        .map_err(RuntimeError::Engine)?;
+                } else {
+                    for (i, item) in items.iter().enumerate() {
+                        #[allow(clippy::cast_possible_truncation)]
+                        let step = (i as u32)
+                            .checked_mul(elem_size)
+                            .ok_or_else(|| unsupported_overflow("list element step"))?;
+                        let addr = ptr
+                            .checked_add(step)
+                            .ok_or_else(|| unsupported_overflow("list element address"))?;
+                        store_value_at_dyn(
+                            engine, component, local_types, elem_ty, item, memory, addr,
+                            realloc, encoding, resources,
+                        )?;
+                    }
                 }
             }
             let mut header = [0u8; 8];
@@ -5981,18 +6059,37 @@ pub(crate) fn lower_flat_component_value_memfull(
                     .checked_mul(count)
                     .ok_or_else(|| unsupported_overflow("list payload size"))?;
                 let ptr = call_realloc_dyn(engine, realloc, elem_align, total)?;
-                for (i, item) in items.iter().enumerate() {
-                    #[allow(clippy::cast_possible_truncation)]
-                    let step = (i as u32)
-                        .checked_mul(elem_size)
-                        .ok_or_else(|| unsupported_overflow("list element step"))?;
-                    let addr = ptr
-                        .checked_add(step)
-                        .ok_or_else(|| unsupported_overflow("list element address"))?;
-                    store_value_at_dyn(
-                        engine, component, local_types, elem_ty, item, memory, addr,
-                        realloc, encoding, resources,
-                    )?;
+                // ADR-018 MARSHAL-LIST-U8-BULK: `list<u8>` fast path
+                // for the memfull flat-lower path. Same wire-transparent
+                // bulk memcpy as the sibling sites; catches the
+                // guest→guest crossing whose canon-lower runs the
+                // memfull path (has local_types context) rather than
+                // the plain lower_flat_value.
+                if matches!(&**elem_ty, ValType::Prim(PrimValType::U8)) {
+                    let mut bytes = Vec::with_capacity(items.len());
+                    for item in items {
+                        let ComponentValue::U8(b) = item else {
+                            return Err(type_mismatch("u8", item));
+                        };
+                        bytes.push(*b);
+                    }
+                    engine
+                        .memory_write(memory, u64::from(ptr), &bytes)
+                        .map_err(RuntimeError::Engine)?;
+                } else {
+                    for (i, item) in items.iter().enumerate() {
+                        #[allow(clippy::cast_possible_truncation)]
+                        let step = (i as u32)
+                            .checked_mul(elem_size)
+                            .ok_or_else(|| unsupported_overflow("list element step"))?;
+                        let addr = ptr
+                            .checked_add(step)
+                            .ok_or_else(|| unsupported_overflow("list element address"))?;
+                        store_value_at_dyn(
+                            engine, component, local_types, elem_ty, item, memory, addr,
+                            realloc, encoding, resources,
+                        )?;
+                    }
                 }
                 ptr
             };
