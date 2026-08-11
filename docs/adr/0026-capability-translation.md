@@ -491,6 +491,56 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   library can code against it, and the wiring becomes a small
   slice the day either blocker clears.
 
+  **2026-08-11 update — reassessment after the marshal fix:** the
+  marshal fix (wasm-cm `7000309`, wasmos ADR-0026 F.6 marshal-fix
+  arc) advanced the aggregate side of canon-lower via the
+  synthetic-type-store sidecar on `Component`. Follow-up
+  investigation on `val_shape_of` (wasm-cm
+  `crates/wasmcm-runtime/src/lib.rs:10213`) confirmed the
+  memory-mode path (`ValShape::MemoryMode` → `mint_host_callback_handle_memfull`)
+  handles `string` params + `list<record>` returns end-to-end
+  through the retptr protocol — **when the caller supplies a
+  `HostCallbackMemory` context**. So Path 2 (host-provider via
+  `instantiate_with_imports_v2`) is now viable; the "refuses non-
+  scalar" note was referring to the scalar-only fast path
+  (`scalar_kind_of`), not the whole pipeline.
+
+  **F.6e step 1 landed (2026-08-11, wasm-cm `e3ca192`):** new
+  `RuntimeGuest::register_host_provider(interface_name, num_funcs)`
+  + `attach_host_provider_memory(handle, mem, realloc, encoding)`
+  methods on the cm-host wrapper. Foundation for the wasmos-side
+  `WasmosGrantsIntrospectProvider`.
+
+  **Architectural decision for step 3 (host-callback dispatcher)
+  — Option 2 picked:** fork `HostedLinker` from `hosts/rust` into
+  a `CmHostedLinker` (or similar) in `hosts/rust-cm`. `hosts/rust`
+  keeps its portable-CM validation role with the trap-stub
+  `wasmcm_host_call`; `hosts/rust-cm` gets a real dispatcher
+  wired to a shared callback registry on `HostState`. Larger
+  code change (~4-6h) but preserves architectural separation
+  and lets the two crates stay independently useful.
+
+  **Remaining F.6e wiring (steps 2-5, ordered):**
+  1. Fork `HostedLinker` into `hosts/rust-cm/src/hosted_linker.rs`
+     as `CmHostedLinker`; copy `install_primitives` from
+     `hosts/rust/src/primitives.rs` and repurpose the
+     `wasmcm_host_call` binding into a real dispatcher that
+     consults a per-instance callback registry on `HostState`.
+  2. Add `RuntimeGuest::register_provider_callback(handle, func_idx, closure)`
+     that registers a closure in the callback registry.
+  3. Wasmos-side `WasmosGrantsIntrospectProvider` — one provider
+     handle per instantiate; captures the instance's
+     `Vec<GuestGrant>` in its closure; serializes `list<grant>`
+     through the memfull retptr protocol.
+  4. Wire the F.4b WasmCm arm to register the provider + include
+     it in the imports frame passed to
+     `instantiate_component_with_grants` (may need a `_v2` sibling
+     accepting both grants + imports).
+  5. Test workload component (hand-rolled or wit-bindgen'd) that
+     imports `wasmcm:host/grants-introspect@0.1.0` and calls
+     `list-grants()` + `has-grant(name)` — proves the memfull
+     trampoline lifts a `list<grant>` return end-to-end.
+
 Slice F.1 + F.2 are wasm-cm-only and can land in one commit each.
 F.3 through F.4c are wasmos-runtime and depend on F.2 being present in
 the wasm-cm crate wasmos-runtime paths at (`Cargo.toml`:
