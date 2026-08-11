@@ -2104,6 +2104,118 @@ fn extern_from_wasmparser_import(
     Some((key, ext))
 }
 
+/// Recognise the `wasm-component-ld` reactor start-shim pattern in a
+/// core-module's raw bytes.
+///
+/// wasm-component-ld emits a fourth core module inside every reactor
+/// component whose sole purpose is to fire `_initialize` on the main
+/// workload via the wasm `(start)` section:
+///
+/// ```wasm
+/// (core module $start-shim-module
+///   (type (func))
+///   (import "" "" (func 0 (type 0)))
+///   (start 0)
+/// )
+/// ```
+///
+/// Under `WebAssembly.instantiate` the start section runs eagerly
+/// inside the instantiate call — but that call has no
+/// `WebAssembly.promising` frame surrounding it under JSPI, so any
+/// Suspending WASI import the start function transitively reaches
+/// (e.g. a C++ ctor calling `getenv`) traps mid-way with "trying to
+/// suspend without a promising frame". The `_initialize` guard flag
+/// gets set (partial success) but `__wasm_call_ctors` never
+/// completes, leaving `static const T FOO = f();` globals at BSS
+/// zero. See `docs/reactor-init.md` for the full trace.
+///
+/// The workaround: skip this shim's instantiation entirely, resolve
+/// its start-target import to a `FuncHandle`, and invoke that
+/// handle via `HostEngine::call` after the whole instantiate
+/// pipeline settles. `HostEngine::call` on the WIT-native lane
+/// routes through the host's Promising-wrapped export invocation
+/// path, so Suspending WASI imports have a boundary to yield to.
+///
+/// Returns `Some(start_func_import_idx)` if the module is exactly
+/// the shim shape: one import (any name — we don't lock in the
+/// convention that it's `("" "")`, since a future toolchain rev
+/// might pick something else), zero exports, one start section
+/// pointing at that import. Legitimate workloads with start
+/// sections don't match this shape (they have real exports).
+fn detect_wasi_reactor_start_shim(bytes: &[u8]) -> Option<u32> {
+    use wasmparser::{Parser, Payload};
+
+    let mut n_func_imports: u32 = 0;
+    let mut n_non_func_imports: u32 = 0;
+    let mut n_exports: u32 = 0;
+    let mut start_func: Option<u32> = None;
+
+    // wasmparser's ImportSectionReader yields `Imports` (an enum with
+    // Single/Compact1/Compact2 shapes for the various wasm binary
+    // encodings). Rather than duplicate that dispatch, walk each
+    // sub-form and count what kind of import it is.
+    let mut count_import_kind = |ty: wasmparser::TypeRef| {
+        match ty {
+            wasmparser::TypeRef::Func(_) => n_func_imports += 1,
+            _ => n_non_func_imports += 1,
+        }
+    };
+
+    for payload in Parser::new(0).parse_all(bytes) {
+        let payload = payload.ok()?;
+        match payload {
+            Payload::ImportSection(reader) => {
+                for group in reader {
+                    let group = group.ok()?;
+                    match group {
+                        wasmparser::Imports::Single(_, imp) => {
+                            count_import_kind(imp.ty);
+                        }
+                        wasmparser::Imports::Compact1 { items, .. } => {
+                            for item in items {
+                                let item = item.ok()?;
+                                count_import_kind(item.ty);
+                            }
+                        }
+                        wasmparser::Imports::Compact2 { ty, names, .. } => {
+                            // All entries under Compact2 share the
+                            // same TypeRef; multiply by the name count.
+                            let mut n_names: u32 = 0;
+                            for _ in names { n_names += 1; }
+                            for _ in 0..n_names { count_import_kind(ty); }
+                        }
+                    }
+                }
+            }
+            Payload::ExportSection(reader) => {
+                for _ in reader { n_exports += 1; }
+            }
+            Payload::StartSection { func, .. } => {
+                start_func = Some(func);
+            }
+            _ => { /* skip other sections */ }
+        }
+    }
+
+    // All conditions must hold:
+    //   - the module has a start section
+    //   - there is exactly one import and it's a func
+    //   - the module has NO exports (legitimate workloads that use
+    //     wasm-start for their own init still export things; the
+    //     shim is a pure driver with nothing to offer)
+    //   - the start function IS the imported one (index 0)
+    if let Some(fn_idx) = start_func {
+        if n_func_imports == 1
+            && n_non_func_imports == 0
+            && n_exports == 0
+            && fn_idx == 0
+        {
+            return Some(fn_idx);
+        }
+    }
+    None
+}
+
 /// Translate a `wasmparser::ValType` into the host-api's
 /// [`wasmcm_host_api::ValType`] discriminator, mirroring
 /// `wasmcm_parser::types::translate_core_valtype`. Non-scalar
@@ -2867,6 +2979,19 @@ impl<E: HostEngine> Runtime<E> {
         // instantiate-arg. See `resolve_core_func` for how the map is
         // consulted.
         let mut synthesized_canon_lower_cache: BTreeMap<u32, FuncHandle> = BTreeMap::new();
+
+        // Reactor init: functions we detect as
+        // wasm-component-ld start-shim invocation targets. They're
+        // captured during the core-instance loop and invoked at the
+        // end of instantiate, once every host-callback trampoline is
+        // wired, so a Suspending WASI import their ctors reach can
+        // yield through this call's Promising frame. See
+        // `detect_wasi_reactor_start_shim`. Kept in wire order so a
+        // multi-module reactor component's inits fire in the same
+        // sequence `WebAssembly.instantiate` would have used.
+        let mut deferred_reactor_init: alloc::vec::Vec<FuncHandle> =
+            alloc::vec::Vec::new();
+
         for (ci_idx, ci) in component.core_instances.iter().enumerate() {
             match ci {
                 CoreInstance::Instantiate { module, args } => {
@@ -3156,6 +3281,53 @@ impl<E: HostEngine> Runtime<E> {
                                 binding,
                             });
                         }
+
+                        // Reactor init shim intercept — if this
+                        // core-module IS the wasm-component-ld
+                        // start-shim (one func import, no exports,
+                        // wasm `(start 0)`), skip its instantiation
+                        // entirely: `WebAssembly.instantiate` would
+                        // eagerly fire the start section without a
+                        // `WebAssembly.promising` frame around it,
+                        // trapping any Suspending WASI import a
+                        // downstream ctor reaches. Instead capture
+                        // the import-bound FuncHandle (the
+                        // `_initialize` target the shim would have
+                        // called) and invoke it at the end of
+                        // instantiate via `engine.call`, which
+                        // routes through the host's Promising-
+                        // wrapped export path.
+                        if let Some(_start_idx) =
+                            detect_wasi_reactor_start_shim(core_module_bytes)
+                        {
+                            // Shim shape guarantees exactly one func
+                            // import — [0] is the start-target
+                            // binding. Anything else is a bug in the
+                            // detector or a caller shape change.
+                            let target = match ext_imports.first().map(|e| &e.binding) {
+                                Some(ExternBinding::CoreFunc(h)) => *h,
+                                other => {
+                                    return Err(RuntimeError::Unsupported(alloc::format!(
+                                        "core-instance #{ci_idx} matched reactor start-shim \
+                                         shape but binding [0] is not CoreFunc: {other:?}"
+                                    )));
+                                }
+                            };
+                            deferred_reactor_init.push(target);
+                            // Placeholder core-instance so index
+                            // numbering stays stable. The shim
+                            // publishes no exports, so an empty
+                            // Inline bag suffices — any downstream
+                            // resolve_core_* against it would fail
+                            // with MissingExport, but the shim is a
+                            // pure driver and nothing references
+                            // it.
+                            core_instances.push(RuntimeCoreInstance::Inline(
+                                InlineCoreInstance::default(),
+                            ));
+                            continue;
+                        }
+
                         self.engine.instantiate(module_handle, &ext_imports)?
                     };
                     core_instances.push(RuntimeCoreInstance::Engine(inst));
@@ -3536,6 +3708,27 @@ impl<E: HostEngine> Runtime<E> {
                 ty: imp.ty.clone(),
                 source,
             });
+        }
+
+        // Reactor init pass: with every host-callback trampoline
+        // now minted (create_host_func_* arms above) and every
+        // import satisfaction recorded, invoke each deferred
+        // reactor-init target. `engine.call` on the WIT-native lane
+        // routes through the host's Promising-wrapped export
+        // invocation path (see the JS loader's
+        // `hostInstanceExportFunc` → `WebAssembly.promising`
+        // wrapping under JSPI), so a Suspending WASI import a
+        // downstream C++ ctor reaches has a boundary to yield to.
+        // This is the actual point where opencv's
+        // `CV_IO_MAX_IMAGE_WIDTH = getConfigurationParameterSizeT(...)`
+        // initializer finally runs to completion. See
+        // `detect_wasi_reactor_start_shim` for the pattern that
+        // populated `deferred_reactor_init` during the core-
+        // instance loop, and `docs/reactor-init.md` in
+        // opencv-wasm for the two-repo diagnostic trail that led
+        // to this fix.
+        for init_func in &deferred_reactor_init {
+            self.engine.call(*init_func, &[])?;
         }
 
         let adapter_generated_count = exports
