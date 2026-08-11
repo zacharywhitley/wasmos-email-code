@@ -159,16 +159,19 @@ mod component {
             // pread). Sequential reads advance the offset host-side.
             //
             // Additional cap: the wasmcm-runtime-guest allocates a
-            // fixed-size dispatch scratch (64 KiB — see
+            // dispatch scratch (see
             // `crates/wasmcm-runtime-guest/src/allocator.rs
-            // ::DISPATCH_STACK_BYTES`) that the host-callback result
-            // frame must fit in. A `list<u8>` with the framing
-            // overhead needs (roughly) N + 32 bytes, so anything
-            // above ~60 KiB per read trips the "dispatch scratch
-            // exhausted" trap. The stream contract explicitly
-            // permits returning fewer than `len` bytes, so we chunk
-            // large reads to `FILE_READ_CHUNK` and let the caller
-            // loop until EOF (empty read).
+            // ::DISPATCH_STACK_BYTES`, currently 128 MiB) that the
+            // host-callback result frame must fit in. A `list<u8>`
+            // routed through the JS transport's TAG_LIST_U8_VIEW
+            // fast path (wasm-cm commit `6111804`; cognition
+            // callsite bd6845b) encodes at ~1 wire byte per payload
+            // byte, so 1 MiB payload = ~1 MiB frame — trivially
+            // safe under the 128 MiB dispatch scratch. The stream
+            // contract explicitly permits returning fewer than
+            // `len` bytes, so we chunk large reads to
+            // `FILE_READ_CHUNK` and let the caller loop until EOF
+            // (empty read).
             StdStream::File { fd } => {
                 let bounded = cap.min(FILE_READ_CHUNK);
                 host::fs_read(fd, bounded).map_err(host_err_to_stream_err)
@@ -176,24 +179,31 @@ mod component {
         }
     }
 
-    // Wall 18: per-call cap for `fs-read` bounces. Chosen so the
-    // encoded host-callback result frame (JS ⇢ runtime-guest ⇢ shim)
-    // fits inside the runtime-guest's 64 KiB dispatch scratch:
+    // Per-call cap for `fs-read` bounces.
     //
-    //   result<list<u8>, host-error>::ok(list<u8>) frame ≈
-    //     22 bytes envelope + 5 bytes per u8 element (per-element
-    //     tag + payload in the JS-side transport encoding — see
-    //     `web/src/adopt/codec.js` `encodeValue`).
+    // Historical (wall 18): capped at 8 KiB because the pre-
+    // TAG_LIST_U8_VIEW JS transport encoded `list<u8>` with a
+    // per-element 5-byte tag + payload frame, so an 8 KiB payload
+    // inflated to ~40 KiB — near the runtime-guest's then-64-KiB
+    // dispatch scratch ceiling.
     //
-    // At 5-bytes-per-byte inflation, 8 KiB payload = 40 KiB frame,
-    // leaving ~24 KiB headroom for any concurrent dispatch alloc
-    // on the LIFO scratch stack. Anything larger drives us into the
-    // "dispatch scratch exhausted encoding host-callback result"
-    // trap in `wasmcm-runtime-guest/src/host_imports.rs`. Follow-up
-    // (docs/holdout/adopt-bulk-bytes.md) would introduce a compact
-    // bulk-bytes tag on the JS transport codec so this cap can go
-    // back up to a real fs-read chunk (128 KiB+).
-    const FILE_READ_CHUNK: u32 = 8 * 1024;
+    // Current (perf/file-read-chunk-1m, 2026-08-10): raised to 1
+    // MiB after two changes lifted the ceiling:
+    //   * wasm-cm 6111804 landed TAG_LIST_U8_VIEW — inline byte
+    //     payload (`[u32 tag][u32 len][bytes]`, ~1 wire byte per
+    //     payload byte). cognition producer/consumer callsites
+    //     landed as `bd6845b` + `af4502e`.
+    //   * wasm-cm 2e9acdd grew DISPATCH_STACK_BYTES from 64 KiB to
+    //     128 MiB.
+    //
+    // At 1 wire-byte per payload byte, a 1 MiB fs-read chunk =
+    // ~1 MiB dispatch scratch frame, ~0.8% of the 128 MiB scratch.
+    // Real driver: cognition's wasi-nn-ORT adopt bench spent 9.9 s
+    // (16% of the 62-s inference wall) in a 14 MB `fs::read` at
+    // 8 KiB — 1792 crossings. At 1 MiB, the same read is 14
+    // crossings; see `docs/ort-104s-bench-investigation.md`
+    // §FS-READ-CHUNK-SIZE.
+    const FILE_READ_CHUNK: u32 = 1024 * 1024;
 
     // -----------------------------------------------------------------
     // Writes
