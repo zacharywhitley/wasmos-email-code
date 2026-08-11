@@ -90,6 +90,7 @@ impl IoError {
                     format!("wasi-p2-io: other: {msg}")
                 }
             }
+            HostError::WouldBlock => String::from("wasi-p2-io: would-block"),
         }
     }
 
