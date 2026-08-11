@@ -299,7 +299,7 @@ fn component_blob_is_deterministic() {
 // traffic from `8 + 5*N` down to `8 + N`. New encode/decode arms plus
 // the extra tag constant shift the deterministic SHA.
 const EXPECTED_TASK36_SHA: &str =
-    "48f963d4c0781faca4462e7c04a583a2a04457dc9a80413e0698d966be47b2d2";
+    "783fbc16c3bab7165f9fab3839a6b29e50d5c9802146c248b85c3d839ca510a1";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -312,7 +312,7 @@ const EXPECTED_TASK36_SHA: &str =
 // ADR-0026 delta since the fix branch's original build shifts the
 // deterministic bytes, so both receipts move together).
 const PRE_WASM_OPT_SHA: &str =
-    "bad0bf10ad3accafc05ab0cd1526cbfd4a55739a44eb549f2113753e28c1d01c";
+    "38013543facb21909111925a9703b3a3b99dcb0e8d917d6fed596f4fa3952381";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {

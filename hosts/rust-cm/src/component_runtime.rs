@@ -312,6 +312,153 @@ impl RuntimeGuest {
         Ok(handle)
     }
 
+    /// ADR-0026 (wasmos) §Rollout F.6e — register a host-implemented
+    /// WIT interface with the runtime-guest. Returns an opaque
+    /// [`HostProviderHandle`] the caller passes to
+    /// [`Self::instantiate_component_with_imports`] (or a `_v2`
+    /// sibling) inside the imports frame's `provider_handle` slot
+    /// to route a workload's WIT-interface import to this provider.
+    ///
+    /// `interface_name` MUST match the WIT import shape (e.g.
+    /// `"wasmos:host/grants-introspect@0.1.0"`). `num_funcs` is the
+    /// count of function slots the provider's dispatcher accepts —
+    /// each imported function in the interface corresponds to one
+    /// slot indexed by wire order.
+    ///
+    /// Callers that need memory-mode / retptr marshalling (any
+    /// `string` / `list<T>` / aggregate in the interface's function
+    /// signatures) MUST also call
+    /// [`Self::attach_host_provider_memory`] with a
+    /// [`wasmcm_host_api::MemoryHandle`] +
+    /// [`wasmcm_host_api::FuncHandle`] (the target workload's memory
+    /// + `cabi_realloc`) before the workload actually invokes any
+    /// such function.
+    ///
+    /// # Errors
+    /// Wasmtime error surfaced during the runtime-guest export call;
+    /// `HOST_ERR_INVALID` when the interface name is not valid
+    /// UTF-8 (should not happen for a Rust `&str`).
+    pub fn register_host_provider(
+        &self,
+        interface_name: &str,
+        num_funcs: u32,
+    ) -> wasmtime::Result<u32> {
+        let mut hl = self
+            .hosted
+            .lock()
+            .map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
+        let hl = &mut *hl;
+        let inst = hl
+            .store
+            .data()
+            .runtime_guest
+            .ok_or_else(|| msg("runtime-guest not instantiated"))?;
+        let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
+        let register = inst.get_typed_func::<(u32, u32, u32, u32), u32>(
+            &mut hl.store,
+            "wasmcm_register_host_provider",
+        )?;
+        let free = inst.get_typed_func::<(u32, u32), ()>(&mut hl.store, "wasmcm_free")?;
+        let memory = inst
+            .get_memory(&mut hl.store, "memory")
+            .ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
+
+        // Copy the name into runtime-guest memory.
+        let name_bytes = interface_name.as_bytes();
+        let name_len = u32::try_from(name_bytes.len()).unwrap_or(u32::MAX);
+        let name_ptr = alloc.call(&mut hl.store, (name_len, 1))?;
+        memory.write(&mut hl.store, name_ptr as usize, name_bytes)?;
+        let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
+
+        let handle = register
+            .call(&mut hl.store, (name_ptr, name_len, num_funcs, err_ptr))?;
+
+        let _ = free.call(&mut hl.store, (name_ptr, name_len));
+        if handle == 0 {
+            let mut tag_buf = [0u8; 4];
+            memory.read(&hl.store, err_ptr as usize, &mut tag_buf)?;
+            let _ = free.call(&mut hl.store, (err_ptr, 16));
+            return Err(msg(format!(
+                "wasmcm_register_host_provider failed with err_tag={}",
+                u32::from_le_bytes(tag_buf)
+            )));
+        }
+        let _ = free.call(&mut hl.store, (err_ptr, 16));
+        Ok(handle)
+    }
+
+    /// ADR-0026 (wasmos) §Rollout F.6e — attach a memory-mode context
+    /// to a previously registered host provider so its dispatcher can
+    /// marshal `string` / `list<T>` / aggregate params + results
+    /// through the target workload's memory + `cabi_realloc`.
+    ///
+    /// `memory_handle` and `realloc_handle` are the workload's own
+    /// wasmtime handles (as `u64`) — the caller obtains them by
+    /// resolving `"memory"` and `"cabi_realloc"` on the target's
+    /// linked instance table and encoding via
+    /// [`wasmcm_host_api::MemoryHandle::to_raw`] /
+    /// [`wasmcm_host_api::FuncHandle::to_raw`]. `string_encoding_tag`
+    /// is `0`=utf8, `1`=utf16, `2`=latin1+utf16.
+    ///
+    /// Additive: providers that only carry scalar-flat funcs don't
+    /// need this — leave them without a memory context and the
+    /// scalar-only trampoline path applies.
+    ///
+    /// # Errors
+    /// Wasmtime error surfaced during the runtime-guest export call;
+    /// synthesized error if `provider_handle` is stale or
+    /// `string_encoding_tag` is out of range.
+    pub fn attach_host_provider_memory(
+        &self,
+        provider_handle: u32,
+        memory_handle: u64,
+        realloc_handle: u64,
+        string_encoding_tag: u32,
+    ) -> wasmtime::Result<()> {
+        let mut hl = self
+            .hosted
+            .lock()
+            .map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
+        let hl = &mut *hl;
+        let inst = hl
+            .store
+            .data()
+            .runtime_guest
+            .ok_or_else(|| msg("runtime-guest not instantiated"))?;
+        let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
+        let attach = inst.get_typed_func::<(u32, u64, u64, u32, u32), u32>(
+            &mut hl.store,
+            "wasmcm_host_provider_attach_memory",
+        )?;
+        let free = inst.get_typed_func::<(u32, u32), ()>(&mut hl.store, "wasmcm_free")?;
+        let memory = inst
+            .get_memory(&mut hl.store, "memory")
+            .ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
+
+        let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
+        let ok = attach.call(
+            &mut hl.store,
+            (
+                provider_handle,
+                memory_handle,
+                realloc_handle,
+                string_encoding_tag,
+                err_ptr,
+            ),
+        )?;
+        if ok == 0 {
+            let mut tag_buf = [0u8; 4];
+            memory.read(&hl.store, err_ptr as usize, &mut tag_buf)?;
+            let _ = free.call(&mut hl.store, (err_ptr, 16));
+            return Err(msg(format!(
+                "wasmcm_host_provider_attach_memory failed with err_tag={}",
+                u32::from_le_bytes(tag_buf)
+            )));
+        }
+        let _ = free.call(&mut hl.store, (err_ptr, 16));
+        Ok(())
+    }
+
     /// ADR-0026 (wasmos) §Rollout F.6d — read back the per-instance
     /// grants table F.6a's
     /// [`Self::instantiate_component_with_grants`] populated. Wire
