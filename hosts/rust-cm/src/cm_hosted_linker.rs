@@ -448,7 +448,7 @@ fn dispatch(
 /// slots. Otherwise the semantics are identical: look up the
 /// callback keyed on `(provider, func)`, hand it the args-frame
 /// bytes verbatim, publish the result bytes back into runtime-guest
-/// memory (allocated via `wasmcm_alloc`).
+/// memory (allocated via `cabi_realloc`).
 ///
 /// Ret-area layout matches the hosts/rust `install_wit_embedder_callbacks`
 /// stub (line 1983-2020 in `primitives.rs`):
@@ -460,8 +460,36 @@ fn dispatch(
 /// ```
 ///
 /// Both list and string payloads live in runtime-guest memory; the
-/// runtime-guest reads + frees them. Diagnostic strings on the err
-/// arm are similarly allocated via the guest's `cabi_realloc`.
+/// runtime-guest reads + frees them.
+///
+/// # Allocator choice: `cabi_realloc`, NOT `wasmcm_alloc` (ADR-0026 §F.6e Gap 2)
+///
+/// The runtime-guest exports two distinct allocators, both routable
+/// through wasmtime `Caller::get_export`:
+///
+/// - `wasmcm_alloc` — the dispatch-scratch bump allocator in
+///   `crates/wasmcm-runtime-guest/src/allocator.rs`. Returns pointers
+///   into a static `DISPATCH_STACK` region. LIFO-only; disjoint from
+///   the Rust `#[global_allocator]` heap.
+/// - `cabi_realloc` — wit-bindgen's emitted realloc export. Routes to
+///   the Rust global allocator (dlmalloc on wasm32-unknown-unknown).
+///
+/// The `wasmos:host/embedder-callbacks@0.1.0::host-call` WIT signature
+/// returns `result<list<u8>, string>`. wit-bindgen on the runtime-guest
+/// side lifts the list bytes with `Vec::from_raw_parts(ptr, len, len)`
+/// — taking ownership. When the caller drops the `Vec`, its `Drop`
+/// impl invokes `dealloc(ptr, layout)` on the Rust global allocator.
+///
+/// If we hand back a `wasmcm_alloc` pointer, that `dealloc` runs
+/// against a heap the pointer never belonged to. On dlmalloc that
+/// trips a heap-invariant check and traps deep in the drop chain —
+/// roughly ten wasm frames past the callback closure, right in the
+/// memfull-trampoline's post-dispatch path. Matches the ADR-0026
+/// §F.6e Gap 2 symptom exactly.
+///
+/// Empty results still publish `(disc=0, ptr=0, len=0)` — no alloc
+/// needed, and wit-bindgen's `Vec::from_raw_parts` on a null pointer
+/// with `len=0` is a no-op drop.
 #[allow(clippy::too_many_arguments)]
 fn dispatch_wit(
     callbacks: &CallbackRegistry,
@@ -520,25 +548,15 @@ fn dispatch_wit(
         return;
     }
 
-    // Allocate a buffer in runtime-guest memory via wasmcm_alloc,
-    // copy result bytes in, publish (disc=0, ptr, len).
-    let alloc = match caller
-        .get_export("wasmcm_alloc")
-        .and_then(|e| e.into_func())
-        .and_then(|f| f.typed::<(u32, u32), u32>(&*caller).ok())
-    {
-        Some(f) => f,
-        None => {
-            write_wit_err(caller, ret_ptr, "dispatch_wit: runtime-guest missing wasmcm_alloc");
-            return;
-        }
-    };
+    // Allocate a buffer in runtime-guest memory via `cabi_realloc`
+    // (NOT `wasmcm_alloc`) — see the "Allocator choice" section in
+    // this function's docstring for the rationale. Copy result bytes
+    // in, publish (disc=0, ptr, len).
     let len = u32::try_from(result_bytes.len()).unwrap_or(u32::MAX);
-    let ptr = match alloc.call(&mut *caller, (len, 4)) {
-        Ok(p) => p,
-        Err(e) => {
-            let msg = format!("dispatch_wit: wasmcm_alloc failed: {e}");
-            write_wit_err(caller, ret_ptr, &msg);
+    let ptr = match guest_cabi_realloc(caller, len, 4) {
+        Some(p) => p,
+        None => {
+            write_wit_err(caller, ret_ptr, "dispatch_wit: cabi_realloc failed for result buffer");
             return;
         }
     };
@@ -555,11 +573,42 @@ fn dispatch_wit(
     let _ = memory.write(&mut *caller, (ret_ptr + 8) as usize, &len.to_le_bytes());
 }
 
+/// Grow a fresh buffer of `size` bytes at `align` inside the runtime-
+/// guest via `cabi_realloc(0, 0, align, size)`. Mirrors the private
+/// `guest_cabi_realloc` in `hosts/rust/src/primitives.rs` (see the
+/// "Allocator choice" note on [`dispatch_wit`]).
+///
+/// Returns `None` when the memory export is missing, `cabi_realloc`
+/// is missing, the call traps, or the alloc returns 0.
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+fn guest_cabi_realloc(
+    caller: &mut Caller<'_, wasmcm_host::HostState>,
+    size: u32,
+    align: u32,
+) -> Option<u32> {
+    if size == 0 {
+        return Some(0);
+    }
+    let realloc = caller
+        .get_export("cabi_realloc")
+        .and_then(|e| e.into_func())
+        .and_then(|f| f.typed::<(u32, u32, u32, u32), u32>(&*caller).ok())?;
+    let ptr = realloc.call(&mut *caller, (0, 0, align, size)).ok()?;
+    if ptr == 0 { None } else { Some(ptr) }
+}
+
 /// Write a `result<_, string>::err(msg)` into the WIT-wire ret area,
 /// allocating the string payload in runtime-guest memory via
-/// `wasmcm_alloc`. Silent-fails on any memory-write / alloc failure
+/// `cabi_realloc`. Silent-fails on any memory-write / alloc failure
 /// — mirrors the caller-doesn't-care policy the sibling
 /// [`write_err`] follows on the raw-extern err slot.
+///
+/// See [`dispatch_wit`]'s "Allocator choice" note for why the
+/// diagnostic payload MUST go through `cabi_realloc`: wit-bindgen's
+/// `String::from_raw_parts` drop on the runtime-guest side deallocs
+/// through the Rust global allocator, and a `wasmcm_alloc` pointer
+/// there would trip the same heap-invariant trap the result buffer
+/// does.
 fn write_wit_err(
     caller: &mut Caller<'_, wasmcm_host::HostState>,
     ret_ptr: u32,
@@ -571,14 +620,10 @@ fn write_wit_err(
     let msg_bytes = msg.as_bytes();
     let (str_ptr, str_len) = if msg_bytes.is_empty() {
         (0u32, 0u32)
-    } else if let Some(alloc) = caller
-        .get_export("wasmcm_alloc")
-        .and_then(|e| e.into_func())
-        .and_then(|f| f.typed::<(u32, u32), u32>(&*caller).ok())
-    {
+    } else {
         let len = u32::try_from(msg_bytes.len()).unwrap_or(u32::MAX);
-        match alloc.call(&mut *caller, (len, 1)) {
-            Ok(p) if p != 0 => {
+        match guest_cabi_realloc(caller, len, 1) {
+            Some(p) if p != 0 => {
                 if memory.write(&mut *caller, p as usize, msg_bytes).is_ok() {
                     (p, len)
                 } else {
@@ -587,8 +632,6 @@ fn write_wit_err(
             }
             _ => (0u32, 0u32),
         }
-    } else {
-        (0u32, 0u32)
     };
     // disc=1 (err), then (str_ptr, str_len).
     let _ = memory.write(&mut *caller, ret_ptr as usize, &1u32.to_le_bytes());
