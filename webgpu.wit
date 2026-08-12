@@ -18,10 +18,15 @@ package browser:webgpu@0.8.0;
 /// `adapter.get-features`, `adapter.has-feature`, `device.get-limits`
 /// — motivated by ExecuTorch's WebGPUDevice/WebGPUUtils requiring
 /// concrete workgroup-size limits + feature detection for the fp16
-/// and TimestampQuery negotiation paths), and query sets
+/// and TimestampQuery negotiation paths), query sets
 /// (`query-set` resource + `device.create-query-set` +
 /// `command-encoder.resolve-query-set`, motivated by ExecuTorch's
-/// WebGPUQueryPool bench mode for per-dispatch GPU timestamps).
+/// WebGPUQueryPool bench mode for per-dispatch GPU timestamps), and
+/// the `limits` record widened from the v0.7 13-field VTK subset to
+/// full 31-field `GPUSupportedLimits` parity (adds
+/// `max-compute-invocations-per-workgroup` load-bearing for
+/// SwiftShader-vs-real-GPU discrimination in
+/// `WebGPUUtils::clamp_workgroup_size`, plus the 17 other spec fields).
 /// At v0.8, every major shape in VTK's `Rendering/WebGPU` (and every polish
 /// item flagged in `docs/vtk-webgpu-delta.md`) has a WIT counterpart.
 /// Intentionally *not* a translation of the full spec — grows only as
@@ -407,14 +412,21 @@ interface gpu {
         required-limits: option<limits>,
     }
 
-    /// Subset of GPUSupportedLimits — the ones VTK actually reads /
-    /// requests. Full spec has ~30 entries; adding more here is
-    /// additive whenever a consumer needs one.
+    /// `GPUSupportedLimits`. Full spec (v0.8 batch widens coverage
+    /// from the original 13-field VTK subset to all 31 spec fields
+    /// including `max-compute-invocations-per-workgroup`, load-bearing
+    /// for ExecuTorch's `WebGPUUtils::clamp_workgroup_size` which
+    /// distinguishes SwiftShader (128 cap) from real GPUs (256+)).
+    ///
     /// Field names use the WIT-compatible spelling: spec's
     /// `maxTextureDimension1D` becomes `max-texture-dimension-d1`
     /// (bare-digit words aren't legal WIT identifiers). JS glue
     /// remaps at the record boundary.
+    ///
+    /// The v0.7 field set (first 13) is unchanged for backward
+    /// compatibility; the v0.8 widening adds 18 more fields.
     record limits {
+        // ---- v0.1-v0.7 fields (unchanged) ----
         max-texture-dimension-d1: u32,
         max-texture-dimension-d2: u32,
         max-texture-dimension-d3: u32,
@@ -428,6 +440,38 @@ interface gpu {
         max-compute-workgroup-size-y: u32,
         max-compute-workgroup-size-z: u32,
         max-compute-workgroups-per-dimension: u32,
+
+        // ---- v0.8 widening: full GPUSupportedLimits parity ----
+        //
+        // Bind-group + binding structure:
+        max-bind-groups-plus-vertex-buffers: u32,
+        max-bindings-per-bind-group: u32,
+        max-dynamic-uniform-buffers-per-pipeline-layout: u32,
+        max-dynamic-storage-buffers-per-pipeline-layout: u32,
+
+        // Per-shader-stage binding counts:
+        max-sampled-textures-per-shader-stage: u32,
+        max-samplers-per-shader-stage: u32,
+        max-storage-buffers-per-shader-stage: u32,
+        max-storage-textures-per-shader-stage: u32,
+        max-uniform-buffers-per-shader-stage: u32,
+
+        // Buffer alignment + size:
+        min-uniform-buffer-offset-alignment: u32,
+        min-storage-buffer-offset-alignment: u32,
+        max-buffer-size: u64,
+
+        // Vertex + inter-stage:
+        max-vertex-buffer-array-stride: u32,
+        max-inter-stage-shader-variables: u32,
+
+        // Color attachments:
+        max-color-attachments: u32,
+        max-color-attachment-bytes-per-sample: u32,
+
+        // Compute (load-bearing for ExecuTorch clamp_workgroup_size):
+        max-compute-workgroup-storage-size: u32,
+        max-compute-invocations-per-workgroup: u32,
     }
 
     record adapter-info {
