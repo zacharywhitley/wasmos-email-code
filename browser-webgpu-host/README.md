@@ -113,6 +113,78 @@ require the guest driver to hold its ORT session alive across
 `run()` calls; see cognition's `docs/perf-ort-vs-tvm.md` for the
 full workload-level treatment.
 
+## Cold-start mitigation: `--cache-dir PATH`
+
+`Component::from_file` on a 15-25 MB composed inference wasm parses
++ validates the whole component and cranelift-compiles every core
+module inside it. That cost sits between ~613 ms (quiet load-avg)
+and ~940 ms (heavy load-avg) on arm64-apple-darwin, and it is paid
+once per subprocess — so a subprocess-per-invocation bench pays it
+on every iteration, no matter how many `--repeat`s the second and
+subsequent processes cache internally.
+
+wasmtime 47 ships a built-in content-addressed code cache. When the
+caller opts in, `Component::from_file` transparently becomes a
+`load_code_bytes` + deserialize on a cache hit — the cranelift
+compile is skipped entirely. Enable it in either of two ways:
+
+```sh
+# Explicit path
+browser-webgpu-host --cache-dir /tmp/bwh-cache <wasm> ...
+
+# wasmtime's project-dirs default (~/Library/Caches/... on macOS,
+# ~/.cache/... on Linux)
+browser-webgpu-host --cache-dir default <wasm> ...
+
+# Env-var equivalent — flag wins if both set
+BROWSER_WEBGPU_HOST_CACHE_DIR=/tmp/bwh-cache browser-webgpu-host <wasm> ...
+BROWSER_WEBGPU_HOST_CACHE_DIR=default          browser-webgpu-host <wasm> ...
+
+# Empty env value = disabled (shell scripts can conditionally
+# disable without `unset`ing).
+BROWSER_WEBGPU_HOST_CACHE_DIR= browser-webgpu-host <wasm> ...
+```
+
+Off by default; leaving the flag / env unset preserves byte-for-byte
+the pre-mitigation behavior.
+
+### Measured impact — 15 MB ORT-wasm component, arm64-apple-darwin
+
+```
+TIMING: phase=component_from_file ms=887.083   # baseline (no cache)
+TIMING: phase=component_from_file ms=1001.251  # cold: parse + compile + serialize to cache
+TIMING: phase=component_from_file ms=64.143    # warm: cache hit -> deserialize
+TIMING: phase=component_from_file ms=65.111    # warm sanity
+```
+
+**13.8x speedup on cache hit** (887 -> 64 ms). Load-avg was elevated
+(~11-19) during this measurement; under the quiet load-avg that
+gives the ~613 ms baseline documented above, the warm-cache number
+lands proportionally at ~40-50 ms.
+
+### Cache invalidation
+
+The cache key is wasmtime's own `HashedEngineCompileEnv`: it
+includes the SHA of the input wasm plus a hash of every wasmtime
+compile setting (Cranelift opt level, feature flags, target ISA,
+wasmtime version string). A wasmtime upgrade, a `Config` change, or
+any change to the wasm bytes therefore invalidates entries
+automatically — there is no path where a stale artifact compiled
+by an older wasmtime silently reloads. See `wasmtime` source
+`src/compile/runtime.rs` for the exact hashing surface.
+
+### When to use
+
+- **Repeated bench iterations in cold-subprocess mode** — biggest
+  win. Point the flag at a temp directory that persists across the
+  bench script's iteration loop; iter 2..N run with a warm cache.
+- **Interactive dev loops** — pointing `--cache-dir default` at
+  wasmtime's project-dirs location makes every re-run reuse the
+  cache automatically, so long as the wasm hasn't changed.
+- **CI regression benches** — do NOT enable when the intent is to
+  measure the cold parse/compile cost; the cache would defeat the
+  measurement.
+
 The binary loads a wasm component that imports
 `browser:webgpu/gpu@0.8.0` (typically composed alongside a
 `wasi:cli/run` export), constructs a wgpu-backed host, links the
