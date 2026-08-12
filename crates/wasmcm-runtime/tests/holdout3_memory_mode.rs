@@ -124,16 +124,23 @@ fn list_u8_echo_roundtrip() {
     let mut rt = Runtime::new(engine);
     let (memory, realloc) = scratch_memory_and_realloc(&mut rt);
 
-    // Dispatch simply echoes the input list back.
+    // Dispatch simply echoes the input list back. ADR-018 Option B:
+    // the marshal load-list fast path emits `Bytes(Vec<u8>)` for
+    // list<u8>; the legacy `List(Vec<U8>)` shape is still accepted for
+    // producers that haven't switched.
     let dispatch: HostCallbackDispatch = Arc::new(|_func_idx, args| {
         assert_eq!(args.len(), 1);
-        let ComponentValue::List(items) = &args[0] else {
-            panic!("expected List arg, got {:?}", args[0]);
+        let echoed = match &args[0] {
+            ComponentValue::Bytes(bytes) => ComponentValue::Bytes(bytes.clone()),
+            ComponentValue::List(items) => {
+                for item in items {
+                    assert!(matches!(item, ComponentValue::U8(_)));
+                }
+                ComponentValue::List(items.clone())
+            }
+            other => panic!("expected List/Bytes arg, got {other:?}"),
         };
-        for item in items {
-            assert!(matches!(item, ComponentValue::U8(_)));
-        }
-        Ok(vec![ComponentValue::List(items.clone())])
+        Ok(vec![echoed])
     });
 
     let mut imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();

@@ -253,6 +253,17 @@ pub fn encode_value(buf: &mut Vec<u8>, v: &ComponentValue) {
             put_u32(buf, TAG_STRING);
             put_bytes(buf, s.as_bytes());
         }
+        // ADR-018 Option B: `Bytes` fast path — the payload is already
+        // a flat `Vec<u8>`. Emit the same TAG_LIST_U8_VIEW wire the
+        // Option A `List(Vec<U8>)` peek produces, minus the per-byte
+        // discriminant walk. Byte-identical to the `List(Vec<U8>)`
+        // encoding — external consumers cannot distinguish the two
+        // producers.
+        ComponentValue::Bytes(bytes) => {
+            put_u32(buf, TAG_LIST_U8_VIEW);
+            put_len(buf, bytes.len());
+            buf.extend_from_slice(bytes);
+        }
         ComponentValue::List(items) => {
             // Fast path: a homogeneous non-empty `list<u8>` collapses to
             // TAG_LIST_U8_VIEW with an inline byte payload. WIT typing
@@ -460,20 +471,20 @@ pub fn decode_value(bytes: &[u8], cur: &mut usize) -> Result<ComponentValue, Cod
             ComponentValue::List(items)
         }
         TAG_LIST_U8_VIEW => {
-            // Inline byte payload — see the module docstring's fast-path
-            // note. Decodes back to `List(Vec<U8>)` so downstream
-            // pattern-matchers stay agnostic of which wire form the
-            // producer picked.
+            // ADR-018 Option B: decode inline byte payload straight into
+            // `Bytes(Vec<u8>)`. Skips the 14M `ComponentValue::U8` heap
+            // allocations the old `List(Vec<U8>)` shape needed —
+            // attacks the top-1 (17.3%) `drop_glue<ComponentValue>` +
+            // top-6 (8.1%) `decode_value` shares of the ORT-adopt
+            // symbolicated profile.
             let count = get_u32(bytes, cur)? as usize;
             if *cur + count > bytes.len() {
                 return Err(CodecError::Truncated);
             }
-            let mut items = Vec::with_capacity(count);
-            for i in 0..count {
-                items.push(ComponentValue::U8(bytes[*cur + i]));
-            }
+            let mut out = Vec::with_capacity(count);
+            out.extend_from_slice(&bytes[*cur..*cur + count]);
             *cur += count;
-            ComponentValue::List(items)
+            ComponentValue::Bytes(out)
         }
         TAG_RECORD => {
             let count = get_u32(bytes, cur)? as usize;
@@ -802,16 +813,26 @@ mod tests {
 
     #[test]
     fn list_u8_view_round_trip() {
-        // Encode picks the fast path, decode must still land back on
-        // `List(Vec<U8>)` so downstream consumers do not have to learn
-        // a new arm.
-        let v = ComponentValue::List(vec![
+        // ADR-018 Option B: `List(Vec<U8>)` encodes as TAG_LIST_U8_VIEW
+        // and decodes as `Bytes`. The two shapes compare equal under
+        // `ComponentValue::PartialEq`'s cross-arm rule, so the shared
+        // `roundtrip` helper still asserts equality. `Bytes(bytes)`
+        // also round-trips through itself byte-for-byte.
+        let via_list = ComponentValue::List(vec![
             ComponentValue::U8(1),
             ComponentValue::U8(2),
             ComponentValue::U8(3),
             ComponentValue::U8(u8::MAX),
         ]);
-        roundtrip(&v);
+        let via_bytes = ComponentValue::Bytes(alloc::vec![1u8, 2, 3, u8::MAX]);
+        roundtrip(&via_list);
+        roundtrip(&via_bytes);
+        // Both encoders must produce byte-identical wire.
+        let mut buf_a = Vec::new();
+        encode_value(&mut buf_a, &via_list);
+        let mut buf_b = Vec::new();
+        encode_value(&mut buf_b, &via_bytes);
+        assert_eq!(buf_a, buf_b, "Bytes and List(Vec<U8>) wire must match");
     }
 
     #[test]

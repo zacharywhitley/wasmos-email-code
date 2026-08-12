@@ -1883,6 +1883,35 @@ pub(crate) fn lower_flat_value(
             Ok(wasmcm_canonical::flat_lower_enum(&borrowed, value)?)
         }
         DefValType::List(elem_ty) => {
+            // ADR-018 Option B: `Bytes` fast path — the payload arrives
+            // as a flat `Vec<u8>`, so we can skip the per-element
+            // walker/witness loop and hand the byte slice straight to
+            // `memory_write`. Only valid when the declared element
+            // type is `u8`; a type mismatch is a validator bug.
+            if let ComponentValue::Bytes(bytes) = value {
+                if !matches!(&**elem_ty, ValType::Prim(PrimValType::U8)) {
+                    return Err(type_mismatch("list", value));
+                }
+                let memory = memory
+                    .ok_or_else(|| unsupported_missing("list", "memory"))?;
+                let realloc = realloc
+                    .ok_or_else(|| unsupported_missing("list", "realloc"))?;
+                let elem_align = align_of_vt(component, elem_ty)?;
+                #[allow(clippy::cast_possible_truncation)]
+                let count = bytes.len() as u32;
+                let ptr = if count == 0 {
+                    0
+                } else {
+                    let ptr = call_realloc(engine, realloc, elem_align, count)?;
+                    engine.memory_write(memory, u64::from(ptr), bytes)?;
+                    ptr
+                };
+                #[allow(clippy::cast_possible_wrap)]
+                return Ok(vec![
+                    CoreValue::I32(ptr as i32),
+                    CoreValue::I32(count as i32),
+                ]);
+            }
             let ComponentValue::List(items) = value else {
                 return Err(type_mismatch("list", value));
             };
@@ -1902,10 +1931,9 @@ pub(crate) fn lower_flat_value(
                     .ok_or_else(|| unsupported_overflow("list payload size"))?;
                 let ptr = call_realloc(engine, realloc, elem_align, total)?;
                 // ADR-018 MARSHAL-LIST-U8-BULK: `list<u8>` fast path
-                // for the flat-lower path. Guest→guest crossings whose
-                // sender canon-lower emits into the receiver's memory
-                // via lower-flat-value + memfull lower go through this
-                // arm; the bulk memcpy applies identically.
+                // for the flat-lower path (Option A). Retained for
+                // producers still building `List(Vec<U8>)`; the Option B
+                // `Bytes` arm above skips even this witness loop.
                 if matches!(&**elem_ty, ValType::Prim(PrimValType::U8)) {
                     let mut bytes = Vec::with_capacity(items.len());
                     for item in items {
@@ -2665,6 +2693,29 @@ pub(crate) fn store_value_at(
             Ok(())
         }
         DefValType::List(elem_ty) => {
+            // ADR-018 Option B: `Bytes` fast path — memcpy without a
+            // per-element walker. Ships alongside the Option A
+            // `List(Vec<U8>)` path below for backward compat.
+            if let ComponentValue::Bytes(bytes) = value {
+                if !matches!(&**elem_ty, ValType::Prim(PrimValType::U8)) {
+                    return Err(type_mismatch("list", value));
+                }
+                let elem_align = align_of_vt(component, elem_ty)?;
+                #[allow(clippy::cast_possible_truncation)]
+                let count = bytes.len() as u32;
+                let ptr = if count == 0 {
+                    0
+                } else {
+                    let ptr = call_realloc(engine, realloc, elem_align, count)?;
+                    engine.memory_write(memory, u64::from(ptr), bytes)?;
+                    ptr
+                };
+                let mut header = [0u8; 8];
+                header[..4].copy_from_slice(&ptr.to_le_bytes());
+                header[4..].copy_from_slice(&count.to_le_bytes());
+                engine.memory_write(memory, u64::from(offset), &header)?;
+                return Ok(());
+            }
             let ComponentValue::List(items) = value else {
                 return Err(type_mismatch("list", value));
             };
@@ -2679,11 +2730,8 @@ pub(crate) fn store_value_at(
                     .checked_mul(count)
                     .ok_or_else(|| unsupported_overflow("list payload size"))?;
                 let ptr = call_realloc(engine, realloc, elem_align, total)?;
-                // ADR-018 MARSHAL-LIST-U8-BULK: `list<u8>` fast path.
-                // Collect into a single `Vec<u8>` and issue one bulk
-                // `memory_write` — collapses N single-byte writes to
-                // one crossing. Wire-transparent, semantics identical
-                // to the byte-at-a-time loop below.
+                // ADR-018 MARSHAL-LIST-U8-BULK (Option A): retained
+                // for producers that still hand us `List(Vec<U8>)`.
                 if matches!(&**elem_ty, ValType::Prim(PrimValType::U8)) {
                     let mut bytes = Vec::with_capacity(items.len());
                     for item in items {
@@ -3315,12 +3363,12 @@ fn load_list(
     // payloads (e.g. 14 MB `wasi:nn/graph.load` model bytes measured
     // at 6836 ms in `cognition/docs/ort-104s-bench-investigation.md`).
     if matches!(elem_ty, ValType::Prim(PrimValType::U8)) {
+        // ADR-018 Option B: emit `Bytes` instead of wrapping every
+        // byte in `ComponentValue::U8`. Skips ~14M enum-tagged heap
+        // allocations for a 14 MB payload and lets downstream fast
+        // paths (store_value_at, encode_value) memcpy directly.
         let bytes = engine.memory_read(memory, u64::from(ptr), u64::from(count))?;
-        let mut out = Vec::with_capacity(bytes.len());
-        for b in bytes {
-            out.push(ComponentValue::U8(b));
-        }
-        return Ok(ComponentValue::List(out));
+        return Ok(ComponentValue::Bytes(bytes));
     }
     let elem_size = size_of_vt(component, elem_ty)?;
     let mut out = Vec::with_capacity(count as usize);
@@ -4996,14 +5044,13 @@ fn load_list_dyn(
     // mirror of `load_list`'s fast path. See that fn's comment for
     // rationale + the ORT bench attribution.
     if matches!(elem_ty, ValType::Prim(PrimValType::U8)) {
+        // ADR-018 Option B: emit `Bytes` (see `load_list`'s sibling
+        // comment). Dominant hot path — 13.8% of the symbolicated
+        // ORT-adopt session.run profile.
         let bytes = engine
             .memory_read(memory, u64::from(ptr), u64::from(count))
             .map_err(RuntimeError::Engine)?;
-        let mut out = Vec::with_capacity(bytes.len());
-        for b in bytes {
-            out.push(ComponentValue::U8(b));
-        }
-        return Ok(ComponentValue::List(out));
+        return Ok(ComponentValue::Bytes(bytes));
     }
     let elem_size = size_of_vt_local(component, local_types, elem_ty)?;
     let mut out = Vec::with_capacity(count as usize);
@@ -5274,6 +5321,35 @@ pub(crate) fn store_value_at_dyn(
             Ok(())
         }
         DefValType::List(elem_ty) => {
+            // ADR-018 Option B: `Bytes` fast path — dyn walker
+            // mirror. Attacks 11.3% of the symbolicated ORT-adopt
+            // session.run profile (`store_value_at_dyn`) plus its
+            // Vec<ComponentValue> drop-glue tail (~17.3% share of
+            // total profile, prorated to the U8-heavy payloads).
+            if let ComponentValue::Bytes(bytes) = value {
+                if !matches!(&**elem_ty, ValType::Prim(PrimValType::U8)) {
+                    return Err(type_mismatch("list", value));
+                }
+                let elem_align =
+                    align_of_vt_local(component, local_types, elem_ty)?;
+                #[allow(clippy::cast_possible_truncation)]
+                let count = bytes.len() as u32;
+                // Same Wall-18 realloc-even-empty rule as the slow path
+                // below — see that comment block for the adapter contract.
+                let ptr = call_realloc_dyn(engine, realloc, elem_align, count)?;
+                if count > 0 {
+                    engine
+                        .memory_write(memory, u64::from(ptr), bytes)
+                        .map_err(RuntimeError::Engine)?;
+                }
+                let mut header = [0u8; 8];
+                header[..4].copy_from_slice(&ptr.to_le_bytes());
+                header[4..].copy_from_slice(&count.to_le_bytes());
+                engine
+                    .memory_write(memory, u64::from(offset), &header)
+                    .map_err(RuntimeError::Engine)?;
+                return Ok(());
+            }
             let ComponentValue::List(items) = value else {
                 return Err(type_mismatch("list", value));
             };
@@ -5301,10 +5377,8 @@ pub(crate) fn store_value_at_dyn(
                 .ok_or_else(|| unsupported_overflow("list payload size"))?;
             let ptr = call_realloc_dyn(engine, realloc, elem_align, total)?;
             if count > 0 {
-                // ADR-018 MARSHAL-LIST-U8-BULK: `list<u8>` fast path —
-                // dyn walker mirror of `store_value_at`'s fast path.
-                // See that fn's comment for rationale; identical
-                // wire-transparent bulk memcpy shape.
+                // ADR-018 MARSHAL-LIST-U8-BULK (Option A): retained
+                // for producers that still hand us `List(Vec<U8>)`.
                 if matches!(&**elem_ty, ValType::Prim(PrimValType::U8)) {
                     let mut bytes = Vec::with_capacity(items.len());
                     for item in items {
@@ -6045,6 +6119,31 @@ pub(crate) fn lower_flat_component_value_memfull(
             Ok(wasmcm_canonical::flat_lower_enum(&borrowed, value)?)
         }
         DefValType::List(elem_ty) => {
+            // ADR-018 Option B: `Bytes` fast path (memfull dyn walker).
+            if let ComponentValue::Bytes(bytes) = value {
+                if !matches!(&**elem_ty, ValType::Prim(PrimValType::U8)) {
+                    return Err(type_mismatch("list", value));
+                }
+                let elem_align =
+                    align_of_vt_local(component, local_types, elem_ty)?;
+                #[allow(clippy::cast_possible_truncation)]
+                let count = bytes.len() as u32;
+                let ptr = if count == 0 {
+                    0
+                } else {
+                    let ptr =
+                        call_realloc_dyn(engine, realloc, elem_align, count)?;
+                    engine
+                        .memory_write(memory, u64::from(ptr), bytes)
+                        .map_err(RuntimeError::Engine)?;
+                    ptr
+                };
+                #[allow(clippy::cast_possible_wrap)]
+                return Ok(vec![
+                    CoreValue::I32(ptr as i32),
+                    CoreValue::I32(count as i32),
+                ]);
+            }
             let ComponentValue::List(items) = value else {
                 return Err(type_mismatch("list", value));
             };
@@ -6059,12 +6158,8 @@ pub(crate) fn lower_flat_component_value_memfull(
                     .checked_mul(count)
                     .ok_or_else(|| unsupported_overflow("list payload size"))?;
                 let ptr = call_realloc_dyn(engine, realloc, elem_align, total)?;
-                // ADR-018 MARSHAL-LIST-U8-BULK: `list<u8>` fast path
-                // for the memfull flat-lower path. Same wire-transparent
-                // bulk memcpy as the sibling sites; catches the
-                // guest→guest crossing whose canon-lower runs the
-                // memfull path (has local_types context) rather than
-                // the plain lower_flat_value.
+                // ADR-018 MARSHAL-LIST-U8-BULK (Option A): retained
+                // for producers that still hand us `List(Vec<U8>)`.
                 if matches!(&**elem_ty, ValType::Prim(PrimValType::U8)) {
                     let mut bytes = Vec::with_capacity(items.len());
                     for item in items {

@@ -288,6 +288,19 @@ pub(crate) fn canonical_to_api(v: &CanonicalValue) -> Result<ComponentValue, &'s
             }
             ComponentValue::List(out)
         }
+        // ADR-018 Option B: canonical `Bytes(Vec<u8>)` is a flat
+        // `list<u8>` representation. The API-facing `ComponentValue`
+        // does not have a mirror arm (its wire is fixed by
+        // `wit/component-runtime.wit@0.2.0`), so materialise back to
+        // `List(Vec<U8>)` for the API boundary. Off the hot path — the
+        // ORT-adopt bench does not cross the ADR-014 provider trait.
+        CanonicalValue::Bytes(bytes) => {
+            let mut out = Vec::with_capacity(bytes.len());
+            for b in bytes {
+                out.push(ComponentValue::U8(*b));
+            }
+            ComponentValue::List(out)
+        }
         CanonicalValue::Record(fields) => {
             let mut out = Vec::with_capacity(fields.len());
             for (name, val) in fields {

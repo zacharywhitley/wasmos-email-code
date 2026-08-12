@@ -279,6 +279,7 @@ pub fn flat_lower(v: &ComponentValue) -> Vec<CoreValue> {
         // Aggregates require memory-mode marshalling — see doc above.
         ComponentValue::Str(_)
         | ComponentValue::List(_)
+        | ComponentValue::Bytes(_)
         | ComponentValue::Record(_)
         | ComponentValue::Tuple(_)
         | ComponentValue::Flags(_)

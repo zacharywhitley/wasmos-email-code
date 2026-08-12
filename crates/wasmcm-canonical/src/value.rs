@@ -93,6 +93,26 @@ pub enum ComponentValue {
     /// against the declared element type — the validator layer is
     /// expected to guarantee it before invoking the canonical helpers.
     List(Vec<ComponentValue>),
+    /// A `list<u8>` stored as a flat `Vec<u8>`, bypassing the
+    /// per-element [`Self::U8`] boxing that [`Self::List`] would
+    /// require. Semantically identical to
+    /// `List(Vec<ComponentValue::U8>)` — the marshal + codec fast
+    /// paths accept both forms and produce byte-identical wire output.
+    /// (ADR-018 Option B, follow-on to ADR-018 Option A's bulk memcpy.)
+    ///
+    /// Introduced to eliminate ~55% of the ORT-adopt session.run wall
+    /// attribution — see
+    /// `cognition/docs/ort-session-run-1.94s-investigation.md`
+    /// §Symbolicated attribution. `load_list_dyn`,
+    /// `store_value_at_dyn`, `encode_value`, `decode_value` and the
+    /// implicit `drop_glue<ComponentValue>` all shed their per-byte
+    /// dispatch cost when the payload lives in a `Vec<u8>` instead of
+    /// a `Vec<ComponentValue::U8>`.
+    ///
+    /// Wire compat: on the codec fast path this arm serialises to the
+    /// same `TAG_LIST_U8_VIEW` frame `List(Vec<U8>)` produces today —
+    /// external consumers cannot tell the two forms apart on the wire.
+    Bytes(Vec<u8>),
     /// `variant { case₁(t₁)?, .., caseₙ(tₙ)? }` — the selected case
     /// label plus its discriminant index, plus the payload value if the
     /// case has one. Payload is boxed so `ComponentValue`'s stack size
@@ -179,6 +199,7 @@ impl ComponentValue {
             Self::Enum { .. } => "enum",
             Self::Str(_) => "string",
             Self::List(_) => "list",
+            Self::Bytes(_) => "list<u8>",
             Self::Variant { .. } => "variant",
             Self::Option(_) => "option",
             Self::Result(_) => "result",
@@ -225,6 +246,19 @@ impl PartialEq for ComponentValue {
             ) => ac == bc && ai == bi,
             (Self::Str(a), Self::Str(b)) => a == b,
             (Self::List(a), Self::List(b)) => a == b,
+            (Self::Bytes(a), Self::Bytes(b)) => a == b,
+            // Cross-arm equality between the fast-path `Bytes` and the
+            // canonical `List(Vec<U8>)` — preserves the invariant that
+            // two values with identical semantic content compare equal
+            // regardless of which representation the producer chose.
+            // Transitivity holds because `List(Vec<non-U8>)` cannot
+            // reach either arm above.
+            (Self::Bytes(a), Self::List(b)) | (Self::List(b), Self::Bytes(a)) => {
+                b.len() == a.len()
+                    && b.iter().zip(a.iter()).all(|(item, byte)| {
+                        matches!(item, Self::U8(v) if v == byte)
+                    })
+            }
             (
                 Self::Variant {
                     case: ac,
