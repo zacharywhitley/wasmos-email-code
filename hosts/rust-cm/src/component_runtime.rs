@@ -577,6 +577,128 @@ impl RuntimeGuest {
         Ok(())
     }
 
+    /// ADR-0026 (wasmos) §F.6e step 4a (2026-08-12) — resolve a
+    /// core-export memory handle on a runtime-guest-registered
+    /// instance by name (typically `"memory"`).
+    ///
+    /// Wraps the runtime-guest `wasmcm_instance_get_memory_handle`
+    /// C-ABI export: walks every core instance of the workload
+    /// bound at `instance_handle`, returning the first
+    /// [`wasmcm_host_api::MemoryHandle`] (as its raw `u64`) that
+    /// matches `name`. The returned `u64` is the same wire shape
+    /// [`Self::attach_host_provider_memory`] accepts — pass it
+    /// verbatim.
+    ///
+    /// Enables an embedder to source a real workload memory
+    /// handle to feed a memory-mode host provider, closing the gap
+    /// between `attach_host_provider_memory` (already landed at
+    /// F.6e step 1) and having actual handles to pass it.
+    ///
+    /// # Errors
+    /// Wasmtime error surfaced during runtime-guest invocation;
+    /// synthesized error carrying the err-struct diagnostic if
+    /// the runtime-guest export returns `0` (unknown instance
+    /// handle, name not utf-8, no matching core export, or an
+    /// engine round-trip error).
+    pub fn get_instance_memory_handle(
+        &self,
+        instance_handle: u32,
+        name: &str,
+    ) -> wasmtime::Result<u64> {
+        self.get_instance_core_export_raw(
+            instance_handle,
+            name,
+            "wasmcm_instance_get_memory_handle",
+        )
+    }
+
+    /// ADR-0026 (wasmos) §F.6e step 4a (2026-08-12) — resolve a
+    /// core-export func handle on a runtime-guest-registered
+    /// instance by name (typically `"cabi_realloc"`).
+    ///
+    /// Twin of [`Self::get_instance_memory_handle`]; wraps the
+    /// runtime-guest `wasmcm_instance_get_export_func_handle`
+    /// C-ABI export. Returns the same `u64` wire shape
+    /// [`Self::attach_host_provider_memory`] accepts.
+    ///
+    /// # Errors
+    /// See [`Self::get_instance_memory_handle`].
+    pub fn get_instance_export_func_handle(
+        &self,
+        instance_handle: u32,
+        name: &str,
+    ) -> wasmtime::Result<u64> {
+        self.get_instance_core_export_raw(
+            instance_handle,
+            name,
+            "wasmcm_instance_get_export_func_handle",
+        )
+    }
+
+    /// Shared body for the two `get_instance_*_handle` wrappers —
+    /// both externs speak the same 4-arg / u64-return / err-slot
+    /// C-ABI shape.
+    fn get_instance_core_export_raw(
+        &self,
+        instance_handle: u32,
+        name: &str,
+        export_name: &'static str,
+    ) -> wasmtime::Result<u64> {
+        let mut hl = self
+            .hosted
+            .lock()
+            .map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
+        let hl = &mut *hl;
+        let inst = hl
+            .store
+            .data()
+            .runtime_guest
+            .ok_or_else(|| msg("runtime-guest not instantiated"))?;
+        let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
+        let getter = inst.get_typed_func::<(u32, u32, u32, u32), u64>(
+            &mut hl.store,
+            export_name,
+        )?;
+        let free = inst.get_typed_func::<(u32, u32), ()>(&mut hl.store, "wasmcm_free")?;
+        let memory = inst
+            .get_memory(&mut hl.store, "memory")
+            .ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
+
+        let name_bytes = name.as_bytes();
+        let name_len = u32::try_from(name_bytes.len()).unwrap_or(u32::MAX);
+        let name_ptr = alloc.call(&mut hl.store, (name_len, 1))?;
+        memory.write(&mut hl.store, name_ptr as usize, name_bytes)?;
+        let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
+
+        let raw = getter.call(
+            &mut hl.store,
+            (instance_handle, name_ptr, name_len, err_ptr),
+        )?;
+
+        let _ = free.call(&mut hl.store, (name_ptr, name_len));
+        if raw == 0 {
+            let mut err_buf = [0u8; 16];
+            memory.read(&hl.store, err_ptr as usize, &mut err_buf)?;
+            let tag = u32::from_le_bytes(err_buf[0..4].try_into().unwrap());
+            let payload_len = u32::from_le_bytes(err_buf[4..8].try_into().unwrap());
+            let payload_ptr = u32::from_le_bytes(err_buf[8..12].try_into().unwrap());
+            let payload = if payload_len > 0 && payload_ptr > 0 {
+                let mut buf = vec![0u8; payload_len as usize];
+                memory.read(&hl.store, payload_ptr as usize, &mut buf).ok();
+                let _ = free.call(&mut hl.store, (payload_ptr, payload_len));
+                String::from_utf8_lossy(&buf).into_owned()
+            } else {
+                String::new()
+            };
+            let _ = free.call(&mut hl.store, (err_ptr, 16));
+            return Err(msg(format!(
+                "{export_name} failed: tag={tag} msg={payload:?}"
+            )));
+        }
+        let _ = free.call(&mut hl.store, (err_ptr, 16));
+        Ok(raw)
+    }
+
     /// ADR-0026 (wasmos) §F.6e step 4 (2026-08-12) — build a
     /// runtime-guest-decoded imports frame from a list of
     /// `(interface_name, provider_handle)` pairs. Allocates each

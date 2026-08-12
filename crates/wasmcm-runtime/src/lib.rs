@@ -14223,6 +14223,100 @@ impl RuntimeInstance {
         None
     }
 
+    /// ADR-0026 (wasmos) §F.6e step 4a — walk this instance's core
+    /// instances and return the first [`MemoryHandle`] whose export
+    /// name matches `name`.
+    ///
+    /// Enables a caller (embedder) to source a real workload memory
+    /// handle to pass into
+    /// [`Runtime`]'s `wasmcm_host_provider_attach_memory` companion
+    /// export so a memory-mode host-provider can lift/lower
+    /// aggregate params/results through the workload's own linear
+    /// memory + `cabi_realloc`. Without this accessor, the only
+    /// available `u64`s are stub sentinels the runtime would
+    /// dispatch against — non-functional for anything beyond a
+    /// scalar-flat callback.
+    ///
+    /// The walk covers both [`RuntimeCoreInstance`] flavours:
+    /// - `Engine(InstanceHandle)` rows delegate to
+    ///   [`HostEngine::instance_export_memory`] against the host
+    ///   engine (may issue a host round-trip on some adapters).
+    /// - `Inline(InlineCoreInstance)` rows consult the
+    ///   already-resolved `mems: BTreeMap<String, MemoryHandle>`
+    ///   map directly.
+    ///
+    /// Returns `Ok(None)` if no core instance exports a memory of
+    /// this name (typical for a workload with only a "cabi" module
+    /// that doesn't re-export the primary memory under a lookup
+    /// name — passing the wrong name is a caller bug, not an
+    /// engine error).
+    ///
+    /// # Errors
+    ///
+    /// Propagates any [`wasmcm_host_api::Error`] the engine surfaces
+    /// on the `Engine` branch (typically only for stale handles).
+    pub fn find_core_export_memory<E: HostEngine>(
+        &self,
+        engine: &E,
+        name: &str,
+    ) -> Result<Option<MemoryHandle>, wasmcm_host_api::Error> {
+        for ci in &self.core_instances {
+            match ci {
+                RuntimeCoreInstance::Engine(inst) => {
+                    if let Some(m) = engine.instance_export_memory(*inst, name)? {
+                        return Ok(Some(m));
+                    }
+                }
+                RuntimeCoreInstance::Inline(inline) => {
+                    if let Some(m) = inline.mems.get(name).copied() {
+                        return Ok(Some(m));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// ADR-0026 (wasmos) §F.6e step 4a — walk this instance's core
+    /// instances and return the first [`FuncHandle`] whose export
+    /// name matches `name`.
+    ///
+    /// Companion to [`Self::find_core_export_memory`]; used to
+    /// source the workload's `cabi_realloc` handle for a
+    /// `wasmcm_host_provider_attach_memory` call.
+    ///
+    /// The walk covers both [`RuntimeCoreInstance`] flavours,
+    /// mirroring [`Self::find_core_export_memory`].
+    ///
+    /// Returns `Ok(None)` if no core instance exports a func of
+    /// this name.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any [`wasmcm_host_api::Error`] the engine surfaces
+    /// on the `Engine` branch.
+    pub fn find_core_export_func<E: HostEngine>(
+        &self,
+        engine: &E,
+        name: &str,
+    ) -> Result<Option<FuncHandle>, wasmcm_host_api::Error> {
+        for ci in &self.core_instances {
+            match ci {
+                RuntimeCoreInstance::Engine(inst) => {
+                    if let Some(f) = engine.instance_export_func(*inst, name)? {
+                        return Ok(Some(f));
+                    }
+                }
+                RuntimeCoreInstance::Inline(inline) => {
+                    if let Some(f) = inline.funcs.get(name).copied() {
+                        return Ok(Some(f));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Test-only probe returning a reference to the nested
     /// component-instance at ordinal `idx` (into this instance's
     /// [`Self::nested_instances`] vector, populated in wire order by

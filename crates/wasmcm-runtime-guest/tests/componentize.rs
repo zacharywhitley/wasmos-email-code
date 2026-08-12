@@ -298,8 +298,16 @@ fn component_blob_is_deterministic() {
 // `List(U8)` to `[tag][u32 len][len bytes]`, cutting `list<u8>` wire
 // traffic from `8 + 5*N` down to `8 + N`. New encode/decode arms plus
 // the extra tag constant shift the deterministic SHA.
+//
+// ADR-0026 §F.6e step 4a refresh (2026-08-12): added
+// `wasmcm_instance_get_memory_handle` +
+// `wasmcm_instance_get_export_func_handle` C-ABI exports so an
+// embedder can source real workload memory + `cabi_realloc`
+// handles to feed the pre-existing
+// `wasmcm_host_provider_attach_memory` export. Two new export
+// rows + associated code bodies shift the deterministic SHA.
 const EXPECTED_TASK36_SHA: &str =
-    "3da5a4e574c5b6377fa6036a0df77e8c6cea286354e7f207350f0cdd3a37faa5";
+    "8b853ae7ae689509ff923e1fed71aba0e8f5065068a0b76346ceab21d8120308";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -311,8 +319,9 @@ const EXPECTED_TASK36_SHA: &str =
 // H1 decoder cherry-picked onto post-ADR-0026 F.6a/F.6d main — every
 // ADR-0026 delta since the fix branch's original build shifts the
 // deterministic bytes, so both receipts move together).
+// Refreshed 2026-08-12 for ADR-0026 §F.6e step 4a exports.
 const PRE_WASM_OPT_SHA: &str =
-    "0fe2f2dddd6e54d4fa4ace37573240f0e330ec87744996ca4f2c71ccd2c5fef2";
+    "4ba59bb3a3fd5dcf44bf9e494403f605bd45d18eae7b5e9aa2e57106468d06d5";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {

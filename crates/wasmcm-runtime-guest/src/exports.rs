@@ -1696,6 +1696,173 @@ pub extern "C" fn wasmcm_host_provider_attach_memory(
     1
 }
 
+/// ADR-0026 (wasmos) §F.6e step 4a (2026-08-12) — source the raw
+/// `u64` [`wasmcm_host_api::MemoryHandle`] for a workload's core
+/// export named `name` (typically `"memory"`).
+///
+/// Pairs with [`wasmcm_instance_get_export_func_handle`] as the
+/// two input feeders for the pre-existing
+/// [`wasmcm_host_provider_attach_memory`] export: an embedder that
+/// wants to attach a memory-mode context to a registered host
+/// provider (so aggregate params/results lift/lower through the
+/// workload's own linear memory + `cabi_realloc`) can now source
+/// real handles rather than passing stub sentinels.
+///
+/// Walks every core instance registered against the resolved
+/// [`wasmcm_runtime::RuntimeInstance`] via
+/// [`wasmcm_runtime::RuntimeInstance::find_core_export_memory`] and
+/// returns the first matching handle. Returns `0` and writes to
+/// `out_err_ptr` when:
+///
+/// * `HOST_ERR_INVALID_HANDLE` — instance handle out of range.
+/// * `HOST_ERR_INVALID` — name is not valid UTF-8.
+/// * `HOST_ERR_INVALID` — no core instance exports a memory of
+///   this name (surfaces here rather than as a silent zero so a
+///   caller typo doesn't collapse into a mysterious downstream
+///   trap when the stub handle later dispatches).
+/// * Engine errors surface as the mapped
+///   [`h::HOST_ERR_*`] tag via [`err_of_engine`].
+///
+/// # Safety
+///
+/// `name_ptr..name_ptr+name_len` must be a valid guest-memory
+/// range. `out_err_ptr` mirrors the standard 16-byte err-slot
+/// protocol (or be zero to opt out of diagnostics).
+#[no_mangle]
+pub extern "C" fn wasmcm_instance_get_memory_handle(
+    instance_handle: u32,
+    name_ptr: u32,
+    name_len: u32,
+    out_err_ptr: u32,
+) -> u64 {
+    // SAFETY: caller warrants the name buffer.
+    let name_bytes = unsafe {
+        core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
+    };
+    let Ok(name) = core::str::from_utf8(name_bytes) else {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID,
+            "wasmcm_instance_get_memory_handle: export name is not valid utf-8",
+            0,
+        );
+        return 0;
+    };
+    // Copy the name to an owned buffer before dropping the guest
+    // memory slice — the engine round-trip below may reach back
+    // into with_state / host imports and we want the borrow of
+    // guest memory to end here.
+    let name_owned: String = name.to_string();
+    with_state(|state| {
+        let Some((_, instance)) = state
+            .instances
+            .get(instance_handle as usize)
+            .and_then(Option::as_ref)
+        else {
+            write_err(
+                out_err_ptr,
+                h::HOST_ERR_INVALID_HANDLE,
+                "wasmcm_instance_get_memory_handle: instance handle out of range",
+                0,
+            );
+            return 0;
+        };
+        let engine = state.runtime.engine_mut();
+        match instance.find_core_export_memory(engine, name_owned.as_str()) {
+            Ok(Some(handle)) => handle.to_raw(),
+            Ok(None) => {
+                write_err(
+                    out_err_ptr,
+                    h::HOST_ERR_INVALID,
+                    &alloc::format!(
+                        "wasmcm_instance_get_memory_handle: no core instance exports a memory named '{name_owned}'"
+                    ),
+                    0,
+                );
+                0
+            }
+            Err(e) => {
+                let (tag, msg, sub) = err_of_engine(&e);
+                write_err(out_err_ptr, tag, &msg, sub);
+                0
+            }
+        }
+    })
+}
+
+/// ADR-0026 (wasmos) §F.6e step 4a (2026-08-12) — source the raw
+/// `u64` [`wasmcm_host_api::FuncHandle`] for a workload's core
+/// export named `name` (typically `"cabi_realloc"`).
+///
+/// Twin of [`wasmcm_instance_get_memory_handle`] — see that
+/// export's docstring for the wider design + failure modes.
+///
+/// Walks every core instance via
+/// [`wasmcm_runtime::RuntimeInstance::find_core_export_func`] and
+/// returns the first matching handle. Returns `0` and writes to
+/// `out_err_ptr` on error (same tag palette as the memory twin).
+///
+/// # Safety
+///
+/// See [`wasmcm_instance_get_memory_handle`].
+#[no_mangle]
+pub extern "C" fn wasmcm_instance_get_export_func_handle(
+    instance_handle: u32,
+    name_ptr: u32,
+    name_len: u32,
+    out_err_ptr: u32,
+) -> u64 {
+    // SAFETY: caller warrants the name buffer.
+    let name_bytes = unsafe {
+        core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
+    };
+    let Ok(name) = core::str::from_utf8(name_bytes) else {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID,
+            "wasmcm_instance_get_export_func_handle: export name is not valid utf-8",
+            0,
+        );
+        return 0;
+    };
+    let name_owned: String = name.to_string();
+    with_state(|state| {
+        let Some((_, instance)) = state
+            .instances
+            .get(instance_handle as usize)
+            .and_then(Option::as_ref)
+        else {
+            write_err(
+                out_err_ptr,
+                h::HOST_ERR_INVALID_HANDLE,
+                "wasmcm_instance_get_export_func_handle: instance handle out of range",
+                0,
+            );
+            return 0;
+        };
+        let engine = state.runtime.engine_mut();
+        match instance.find_core_export_func(engine, name_owned.as_str()) {
+            Ok(Some(handle)) => handle.to_raw(),
+            Ok(None) => {
+                write_err(
+                    out_err_ptr,
+                    h::HOST_ERR_INVALID,
+                    &alloc::format!(
+                        "wasmcm_instance_get_export_func_handle: no core instance exports a func named '{name_owned}'"
+                    ),
+                    0,
+                );
+                0
+            }
+            Err(e) => {
+                let (tag, msg, sub) = err_of_engine(&e);
+                write_err(out_err_ptr, tag, &msg, sub);
+                0
+            }
+        }
+    })
+}
+
 /// Pre-register a host-compiled core module keyed by content SHA-256.
 ///
 /// Companion to the [`wasmcm-decompose`](../../wasmcm_decompose/index.html)

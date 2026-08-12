@@ -121,6 +121,94 @@ fn register_provider_callback_stores_closure_in_shared_registry() {
     assert!(callbacks.lookup(h + 100, 0).is_none());
 }
 
+/// ADR-0026 §F.6e step 4a (2026-08-12) — smoke test the two new
+/// core-export handle sourcing wrappers on `RuntimeGuest`. Uses a
+/// hand-rolled minimal component whose main core module exports
+/// `memory` and `cabi_realloc`; instantiates it through the
+/// runtime-guest and asserts both accessors return a non-zero
+/// `u64` handle. Companion `_negative` case asserts an unknown
+/// export name surfaces the diagnostic err-tag rather than
+/// silently returning zero.
+///
+/// This is the prerequisite plumbing for wiring a memory-mode
+/// host provider whose `attach_host_provider_memory` call now
+/// has real workload handles to consume — the wire the test
+/// asserts is the u64 shape that pre-existing export accepts.
+#[test]
+#[ignore = "requires wasmcm_runtime_guest.wasm; run `just build-runtime-guest` first"]
+fn get_instance_core_export_handles_return_non_zero_on_named_exports() {
+    let path = runtime_guest_path();
+    if !path.exists() {
+        eprintln!("skipping: runtime-guest.wasm not present at {}", path.display());
+        return;
+    }
+    let bytes = std::fs::read(&path).expect("read runtime-guest bytes");
+    let rt = RuntimeGuest::new(&bytes).expect("construct RuntimeGuest");
+
+    // Minimal component: one core module exporting `memory` and a
+    // `cabi_realloc`-shaped func (`(func (param i32 i32 i32 i32)
+    // (result i32))`). No canonical opts, no imports — just enough
+    // for the runtime-guest to instantiate an Engine core instance
+    // whose exports the two new accessors can walk.
+    let wat = r#"
+(component
+  (core module $M
+    (memory (export "memory") 1)
+    (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+      i32.const 0
+    )
+  )
+  (core instance (instantiate $M))
+)
+"#;
+    let component_bytes = wat::parse_str(wat).expect("wat parse");
+    let component_handle = rt
+        .parse_component(&component_bytes)
+        .expect("parse minimal component");
+    let instance_handle = rt
+        .instantiate_component(component_handle)
+        .expect("instantiate minimal component");
+
+    let mem_raw = rt
+        .get_instance_memory_handle(instance_handle, "memory")
+        .expect("memory export sourceable");
+    assert!(
+        mem_raw != 0,
+        "memory handle raw u64 must be non-zero on a real memory export; got {mem_raw:#x}"
+    );
+
+    let realloc_raw = rt
+        .get_instance_export_func_handle(instance_handle, "cabi_realloc")
+        .expect("cabi_realloc export sourceable");
+    assert!(
+        realloc_raw != 0,
+        "func handle raw u64 must be non-zero on a real func export; got {realloc_raw:#x}"
+    );
+
+    // Negative case: a name no core instance exports must surface
+    // as a diagnostic error, NOT a silent zero. This protects the
+    // downstream `attach_host_provider_memory` call from getting
+    // wired against a stub handle that would then trap on first
+    // dispatch.
+    let missing = rt.get_instance_memory_handle(instance_handle, "no-such-memory");
+    let err = missing.expect_err("unknown export must surface an error");
+    let s = format!("{err:?}");
+    assert!(
+        s.contains("wasmcm_instance_get_memory_handle failed"),
+        "diagnostic must name the failing export; got: {s}"
+    );
+
+    // Stale instance handle likewise surfaces as an error rather
+    // than a silent zero.
+    let stale = rt.get_instance_export_func_handle(9999, "cabi_realloc");
+    let err = stale.expect_err("stale instance handle must surface an error");
+    let s = format!("{err:?}");
+    assert!(
+        s.contains("wasmcm_instance_get_export_func_handle failed"),
+        "diagnostic must name the failing export; got: {s}"
+    );
+}
+
 #[test]
 #[ignore = "requires wasmcm_runtime_guest.wasm; run `just build-runtime-guest` first"]
 fn attach_host_provider_memory_rejects_invalid_string_encoding_tag() {
