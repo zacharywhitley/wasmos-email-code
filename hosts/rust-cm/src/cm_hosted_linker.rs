@@ -118,6 +118,15 @@ impl CallbackRegistry {
     pub fn is_empty(&self) -> bool {
         self.inner.lock().is_empty()
     }
+
+    /// Test-only: snapshot of all registered `(provider_handle, func_idx)`
+    /// keys. Used by ADR-0026 §F.6e end-to-end tests to identify the
+    /// provider handle a per-instantiate registration path minted
+    /// (which the caller does not observe directly).
+    #[must_use]
+    pub fn keys(&self) -> Vec<(u32, u32)> {
+        self.inner.lock().keys().copied().collect()
+    }
 }
 
 /// Extended [`HostedLinker`] with real `wasmcm_host_call_v2`

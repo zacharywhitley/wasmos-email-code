@@ -16,6 +16,12 @@ anyhow = "1"
 # on CmHostedLinker uses spin::Mutex to match the rest of the
 # wasm-cm crates' lock primitive.
 spin = { workspace = true }
+# wasmos ADR-0026 §F.6e step 5 (2026-08-12): the F.4b arm needs to
+# introspect a component's declared imports before wiring an
+# imports-frame row (the runtime's strict silent-typo guard
+# rejects extra names). wasmparser is already a transitive dep
+# via wasmtime; pin explicitly to match the workspace root.
+wasmparser = "0.253"
 
 [dev-dependencies]
 wat = "1"

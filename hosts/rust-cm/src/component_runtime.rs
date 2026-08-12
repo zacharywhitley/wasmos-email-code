@@ -18,6 +18,69 @@ use wasmtime::Error;
 
 use crate::bindings::wasmcm::host::core_engine as ce;
 
+/// Return the top-level (outer-component) declared import names of a
+/// wasm component's raw bytes, in wire order.
+///
+/// # Purpose
+///
+/// Callers of [`RuntimeGuest::instantiate_component_with_imports`]
+/// and [`RuntimeGuest::instantiate_component_with_grants_and_imports`]
+/// must supply an imports-map whose keys form a SUBSET of the
+/// component's declared imports — the wasmcm runtime rejects any
+/// caller-supplied name that the component doesn't declare (a
+/// deliberate silent-typo guard). This helper lets a caller
+/// conditionally wire an optional host provider (e.g. wasmos
+/// ADR-0026 §F.6e's `wasmcm:host/grants-introspect@0.1.0`) only
+/// when the component actually asks for it.
+///
+/// # Scope
+///
+/// Returns only the OUTER component's imports. Nested-component
+/// imports (materialised inside `Payload::ComponentSection`) are not
+/// enumerated: the wasmcm runtime's silent-typo guard fires against
+/// the outer component's declared imports table, so the outer
+/// namespace is what callers need to consult.
+///
+/// # Errors
+///
+/// Returns a wasmtime error if `bytes` are not a well-formed wasm
+/// binary that wasmparser can walk.
+pub fn component_top_level_import_names(
+    bytes: &[u8],
+) -> wasmtime::Result<Vec<String>> {
+    use wasmparser::{Parser, Payload};
+    let mut out = Vec::new();
+    // Track nested-component descent — every `ComponentSection { .. }`
+    // opens a nested component whose imports we skip; the matching
+    // `End` closes it. Depth 0 is the outer component.
+    let mut depth: u32 = 0;
+    for payload in Parser::new(0).parse_all(bytes) {
+        let payload = payload.map_err(|e| {
+            msg(format!("component_top_level_import_names: parse: {e}"))
+        })?;
+        match payload {
+            Payload::ComponentSection { .. } | Payload::ModuleSection { .. } => {
+                depth = depth.saturating_add(1);
+            }
+            Payload::End(_) if depth > 0 => {
+                depth = depth.saturating_sub(1);
+            }
+            Payload::ComponentImportSection(reader) if depth == 0 => {
+                for imp in reader {
+                    let imp = imp.map_err(|e| {
+                        msg(format!(
+                            "component_top_level_import_names: import row: {e}"
+                        ))
+                    })?;
+                    out.push(imp.name.name.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 /// Runtime-guest-side handle wrapper for a compiled Component.
 pub struct ComponentRes {
     /// Runtime-guest's opaque u32 handle for the compiled component.
