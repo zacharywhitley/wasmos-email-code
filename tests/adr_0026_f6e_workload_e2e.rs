@@ -4,53 +4,80 @@
 //! `wasmcm:host/grants-introspect@0.1.0` and calls `has-grant` +
 //! `list-grants` from inside the sandbox.
 //!
-//! # Current state: XFAIL (documented infra gap)
+//! # Current state: XFAIL (deeper runtime gap remaining)
 //!
 //! Investigation on 2026-08-12 (during this test's initial wiring)
-//! discovered a runtime plumbing gap that blocks the whole
-//! workload-visible dispatch chain — the wasmos rust host's
-//! `wasmos:host/transport@0.1.0::host-create-host-func-suspending`
-//! handler
-//! (`wasm-cm/hosts/rust/src/primitives.rs` around L1357) is a
-//! "MINIMAL reproducer" per its own docstring:
+//! surfaced TWO gaps in the wasmos rust host stack, of which one is
+//! now closed and the other remains:
 //!
-//! > actually invoking these callbacks isn't wired here; the goal
-//! > is to unblock instantiation so mount() can be called and the
-//! > trap we're chasing fires.
+//! ## Gap 1 (FIXED, wasm-cm `<pending>`) — CmHostedLinker also
+//! shadows the WIT-wire `wasmos:host/embedder-callbacks@0.1.0::
+//! host-call` binding
 //!
-//! The wasm-cm runtime's `mint_host_callback_handle_memfull` (called
-//! at canon-lower synthesis) routes through
-//! `host-create-host-func-suspending` to get a wasmtime FuncHandle
-//! for the workload's canon-lowered import. The Rust host mints a
-//! `FuncRec { instance_handle: 0, ... }` — usable enough for
-//! instantiate to complete, but the trailing
-//! `wasmos:host/transport@0.1.0::host-call` handler traps with
-//! "invalid handle" when the workload actually invokes it (slot 0 is
-//! the reserved sentinel in the funcs table).
+//! The runtime-guest's canon-lower memfull trampoline routes
+//! host-provider dispatch through
+//! `wasmos::host::embedder_callbacks::host_call(provider, func,
+//! args)` — the WIT-wire binding, NOT the raw-extern
+//! `wasmcm_host_call_v2` (which is only used when the runtime-guest
+//! is built with `--features trampoline-inline`, and our
+//! `just build-runtime-guest` recipe doesn't).
 //!
-//! The trap message the test observed at that point:
+//! The wasm-cm `hosts/rust` install_wit_embedder_callbacks handler
+//! (`primitives.rs` around L1979) is an always-error stub
+//! ("no HostCallbackDispatcher registered for provider_handle=N").
+//! F.6e step 2's `CmHostedLinker` initially only shadowed the raw-
+//! extern wire, so the WIT-wire path went straight to the stub.
+//!
+//! Fix: `CmHostedLinker::install_shadowing_dispatcher` now ALSO
+//! shadows `wasmos:host/embedder-callbacks@0.1.0::host-call` and
+//! routes it through the same `CallbackRegistry`. With that in
+//! place, the workload's `has-grant("wasmos:host/kv/get")` call
+//! reaches the wasmos-side provider closure end-to-end and the
+//! closure returns the correct bool=true result frame.
+//!
+//! ## Gap 2 (OPEN) — deeper trap in the runtime-guest's result
+//! encode/return path
+//!
+//! With Gap 1 fixed, the trap moves DEEPER — instead of "no
+//! HostCallbackDispatcher registered" at the dispatch boundary, we
+//! now observe a wasmtime `TrapCode::Other("host-call: error while
+//! executing")` with a ~12-frame backtrace INSIDE the runtime-guest
+//! wasm, firing AFTER the provider closure completed successfully.
 //!
 //! ```text
-//! TrapCode::Other("host-call: error while executing at wasm
-//!   backtrace:\n    0: 0x35 - <unknown>!<wasm function 0>
-//!   \n    1: 0x25f6 - wasmcm_grants_e2e_wasm_guest.wasm!
-//!   wasmcm-workload:grants-e2e/smoke@0.1.0#run\n    ...")
+//!   TrapCode::Other("host-call: error while executing at wasm
+//!     backtrace:
+//!       0: 0x1362ef - <unknown>!<wasm function 4592>
+//!       1: 0x13d05b - <unknown>!<wasm function 4672>
+//!       2: 0x139be3 - <unknown>!<wasm function 4665>
+//!       3: 0x1378eb - <unknown>!<wasm function 4597>
+//!       4:   0x709f - <unknown>!<wasm function 181>
+//!       5:  0x8e351 - <unknown>!<wasm function 1638>
+//!       6:  0x8d618 - <unknown>!<wasm function 1627>
+//!       7:  0x24fe8 - <unknown>!<wasm function 492>
+//!       8:  0x20095 - <unknown>!<wasm function 455>
+//!       9:  0x257f1 - <unknown>!<wasm function 500>
+//!      10:  0x46de9 - <unknown>!<wasm function 754>
+//!      11:     0x42 - <unknown>!<wasm function 0>
+//!      12:   0x2630 - wasmcm_grants_e2e_wasm_guest.wasm!
+//!              wasmcm-workload:grants-e2e/smoke@0.1.0#run
+//!      ...")
 //! ```
 //!
-//! `wasmcm_host_call_v2` (the ADR-0026 F.6e-native dispatch this
-//! ADR wired via the CmHostedLinker's shadowing bindings) is
-//! **never reached** — the runtime-guest's memfull trampoline uses
-//! the WIT-transport `host-call` path instead, which fails at
-//! `funcs.get(0)` inside `wit_host_call` before ever getting near
-//! the callback dispatch.
+//! Frames 0-10 are inside the runtime-guest's dispatch chain
+//! (memfull trampoline, result frame encode, canon-lift back to
+//! the workload's flat wasm signature). Frame 11 is the workload's
+//! `has-grant` shim (`call_indirect table[0]`), frame 12 is
+//! `smoke.run` (the caller).
 //!
-//! Closing this gap is a substantial runtime-side change to
-//! `hosts/rust/src/primitives.rs` — the Rust host needs a real
-//! `host-create-host-func` / `host-call` implementation that mints
-//! a wasmtime host func whose body dispatches through the runtime-
-//! guest's `wasmcm_dispatch_host_func` extern back to the
-//! per-callback closure. That's out of scope for the "workload
-//! E2E" milestone.
+//! Diagnosing further requires deep familiarity with the wasm-cm
+//! `mint_host_callback_handle_memfull` codepath and either
+//! (a) rebuilding runtime-guest with `--features trampoline-inline`
+//! + rerunning to see if the alternative wire is happier, or
+//! (b) instrumenting the memfull-trampoline's post-dispatch result-
+//! store path to identify which of `store_value_at_dyn`,
+//! `call_realloc_dyn`, or the flat-i32 return trap-fires.
+//! Deferred to a follow-up milestone.
 //!
 //! # What lives here now
 //!
@@ -198,19 +225,19 @@ async fn workload_actually_calls_grants_introspect_from_inside_the_sandbox() {
             Err(e) => {
                 let msg = format!("{e:?}");
                 assert!(
-                    msg.contains("host-call: error while executing")
-                        || msg.contains("host-call: invalid handle"),
-                    "expected the documented `wit_host_call` invalid- \
-                     handle trap (`host-call: error while executing` \
-                     or `host-call: invalid handle`), got a different \
-                     error — investigate whether the workload E2E infra \
-                     landed or a NEW regression surfaced. Full error: {msg}"
+                    msg.contains("host-call: error while executing"),
+                    "expected the documented `host-call: error while \
+                     executing` trap firing in the runtime-guest's \
+                     result-encode path (see the test docstring for \
+                     Gap 2), got a different error — investigate \
+                     whether the runtime-guest gap closed or a NEW \
+                     regression surfaced. Full error: {msg}"
                 );
                 eprintln!(
-                    "workload E2E XFAIL as expected — infra gap in \
-                     wasmos rust host's `host-create-host-func-suspending` \
-                     handler still present. See the test docstring for the \
-                     path forward."
+                    "workload E2E XFAIL as expected — Gap 1 (WIT-wire \
+                     dispatch to CallbackRegistry) closed, Gap 2 \
+                     (deeper runtime-guest result-encode trap) still \
+                     open. See the test docstring."
                 );
             }
         }
