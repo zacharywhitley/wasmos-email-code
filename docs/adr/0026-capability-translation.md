@@ -562,51 +562,64 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   well-formed result-frames the runtime-guest codec's inverse
   can decode.
 
-  **Remaining F.6e wiring (steps 4-5, ordered):**
+  **F.6e step 4 landed (2026-08-12, wasm-cm `718e85e` +
+  wasmos `a727e88`):** new runtime-guest export
+  `wasmcm_instantiate_with_grants_and_imports_v1` combines the
+  grants frame + imports frame into a single instantiate call
+  (three-phase JSPI-safe pattern from v2), cm-host adds
+  `RuntimeGuest::instantiate_component_with_grants_and_imports` +
+  `build_imports_frame` wrappers. The wasmos F.4b arm registers a
+  per-instance `WasmosGrantsIntrospectProvider` and threads its
+  handle through an imports frame naming
+  `wasmcm:host/grants-introspect@0.1.0`. Step 4a (task #81 —
+  exposing workload memory/realloc handles for a memfull provider
+  `attach_host_provider_memory` call) turned out to be OPTIONAL:
+  investigation confirmed `attach_host_provider_memory` is
+  additive per its docstring, and the runtime-guest derives the
+  memory context from the workload's canon-lift opts by default —
+  step 4 lands without step 4a.
 
-  1. **Step 4a (task #79 prerequisite):** Two new runtime-guest
-     exports + cm-host wrappers. Discovered mid-step-4
-     investigation (2026-08-12) that the current runtime-guest
-     surface has no way to hand out a workload's memory or
-     `cabi_realloc` handles as opaque u64s — required inputs to
-     `wasmcm_host_provider_attach_memory`. Missing exports:
-     - `wasmcm_instance_get_memory_handle(instance_handle,
-       out_err_ptr) -> u64`
-     - `wasmcm_instance_get_export_func_handle(instance_handle,
-       name_ptr, name_len, out_err_ptr) -> u64`
-     (Or a combined single export returning both.) Plus their
-     cm-host `RuntimeGuest::*` wrappers. Small scoped commit but
-     genuinely a new C-ABI surface.
+  **F.6e step 5 landed (2026-08-12, wasm-cm `1022be3` +
+  wasmos `342ef0c`):** two small cm-host surfaces
+  (`component_top_level_import_names` — walks a component's
+  declared imports via wasmparser; `CallbackRegistry::keys()` —
+  test-only snapshot for identifying freshly-minted provider
+  handles) unblock (a) a step-4 follow-up fix and (b) the
+  end-to-end test.
+  - Step-4 follow-up: the initial step-4 F.4b arm wiring named
+    grants-introspect in every imports frame unconditionally,
+    tripping the wasmcm runtime's silent-typo guard for any
+    component that doesn't declare the interface. Fix: F.4b arm
+    inspects the component's declared imports first and only
+    threads the provider when the workload asks for it —
+    components that don't declare it fall back to the F.6a
+    grants-only path.
+  - Prototype end-to-end test (`tests/adr_0026_f6e_step5_e2e.rs`,
+    `#[ignore]`-gated on runtime-guest fixture): instantiates a
+    minimal WAT component that declares grants-introspect as an
+    import through the full F.4b arm, observes that exactly
+    two callbacks (list-grants=0, has-grant=1) land under a
+    single fresh provider handle, and drives has-grant /
+    list-grants closures with synthetic arg frames to verify the
+    returned result frames match the router-permitted cap set.
 
-  2. **Step 4b (task #79):** Either (a) add a combined
-     `wasmcm_instantiate_with_grants_and_imports_v1` export or
-     (b) redirect F.4b arm from `instantiate_component_with_grants`
-     to `instantiate_component_with_imports` (deprecating F.6a's
-     runtime-guest storage + F.6d's readback as superseded by
-     F.6e). Then wire the F.4b arm to call
-     `grants_introspect_provider::register` at instantiate time,
-     build imports frame with the handle, instantiate, then use
-     the step-4a wrappers to source memory + realloc from the
-     resulting instance handle and `attach_host_provider_memory`.
+  What the step-5 test DOES NOT do: instantiate a workload that
+  actually canon-lifts the imports and calls them from inside
+  the sandbox. Doing so needs either a `wit-component`-built
+  guest or hand-rolled canon-lift/lower WAT covering
+  `list<grant>` + record types — an order-of-magnitude larger
+  scaffolding effort than the "prototype end-to-end" scope
+  warrants. Deferred to a follow-up milestone.
 
-  3. **Step 5 (task #80):** Test workload component (hand-rolled
-     or wit-bindgen'd) that imports
-     `wasmcm:host/grants-introspect@0.1.0` and calls
-     `list-grants()` + `has-grant(name)` — proves the memfull
-     trampoline lifts a `list<grant>` return end-to-end.
-
-  **Step 4 design question (defer for next session):** should
-  F.4b keep both F.6a runtime-guest grants storage AND F.6e
-  host-provider serving, or drop the former since it's now
-  superseded by the latter? Consequences:
-  - Drop F.6a: F.6d `read_grants` becomes dead (no current
-    production consumer), but the workload can still enumerate
-    via F.6e's `list-grants()`. Simpler flow, one less runtime-
-    guest ABI to maintain.
-  - Keep both: two parallel storage sites for the same data —
-    on the runtime-guest (F.6a) AND on the wasmos-side provider
-    closure (F.6e). Extra memory + code, but preserves the F.6d
-    debug/readback path.
+  **Step 4 design question (resolved via the step-5 fix):**
+  F.4b keeps BOTH F.6a runtime-guest grants storage AND F.6e
+  host-provider serving. The conditional wiring makes this
+  cheap: workloads that don't import grants-introspect skip the
+  provider entirely and stay on the F.6a-only path (preserves
+  F.6d readback for those instances too); workloads that DO
+  import the interface pay the small extra cost of a provider
+  registration but still get F.6a storage as a side effect. No
+  choice needs to be made between them.
 
 Slice F.1 + F.2 are wasm-cm-only and can land in one commit each.
 F.3 through F.4c are wasmos-runtime and depend on F.2 being present in
