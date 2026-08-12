@@ -579,6 +579,31 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   memory context from the workload's canon-lift opts by default —
   step 4 lands without step 4a.
 
+  **F.6e step 4a landed (2026-08-12, wasm-cm `51e588e`):**
+  even though the step-4 wiring works without it, the "no way
+  to source real workload handles" gap was still real — any
+  future path that wanted to call `attach_host_provider_memory`
+  with real (non-stub) handles had no accessor to reach into
+  the workload's core-instance memory / `cabi_realloc`. Two
+  new runtime-guest C-ABI exports close it:
+  `wasmcm_instance_get_memory_handle(instance, name, err) -> u64`
+  and `wasmcm_instance_get_export_func_handle(instance, name, err) -> u64`
+  walk the resolved `RuntimeInstance`'s core-instance list
+  via new `wasmcm-runtime` methods
+  `RuntimeInstance::find_core_export_memory` /
+  `find_core_export_func` (both flavours: engine-backed cores
+  round-trip through `HostEngine::instance_export_*`, inline
+  bag-of-exports cores read the map directly). Cm-host wrappers
+  `RuntimeGuest::get_instance_memory_handle` /
+  `get_instance_export_func_handle` mirror the wire. Unit
+  coverage in `hosts/rust-cm/tests/host_provider_registration.rs`
+  builds a hand-rolled minimal component exporting `memory` +
+  `cabi_realloc`, instantiates it, and asserts both accessors
+  return non-zero `u64`s; negative case asserts an unknown
+  export name surfaces the err-tag rather than silently
+  returning zero. This is prerequisite plumbing only; no
+  wasmos-side consumer wires it yet.
+
   **F.6e step 5 landed (2026-08-12, wasm-cm `1022be3` +
   wasmos `342ef0c`):** two small cm-host surfaces
   (`component_top_level_import_names` — walks a component's
