@@ -611,38 +611,54 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   scaffolding effort than the "prototype end-to-end" scope
   warrants. Follow-up landed as XFAIL below.
 
-  **F.6e workload E2E (XFAIL, 2026-08-12, wasmos `<pending>`):**
+  **F.6e workload E2E (POSITIVE on inline; XFAIL default, 2026-08-12,
+  wasm-cm `877f39e` + wasmos `e81ba21`, `<pending>`):**
   wit-bindgen'd wasm-guest that imports the interface (crate at
   `tests/e2e-grants-introspect-wasm/guest/`) + native driver at
   `tests/adr_0026_f6e_workload_e2e.rs` proving the whole
   runtime-guest → cm-host dispatcher → provider closure wire.
-  Investigation while wiring the test discovered a runtime
-  plumbing gap that blocks the sandbox-side dispatch entirely:
-  the wasmos rust host's
-  `wasmos:host/transport@0.1.0::host-create-host-func-suspending`
-  handler
-  (`wasm-cm/hosts/rust/src/primitives.rs` around L1357) is a
-  "MINIMAL reproducer" per its own docstring — it mints a
-  `FuncRec { instance_handle: 0, ... }` (good enough for
-  instantiate to complete) but the sibling `host-call` handler
-  traps with "invalid handle" on `funcs.get(0)` when the workload
-  actually invokes the canon-lowered import. `wasmcm_host_call_v2`
-  (F.6e's native dispatch, wired through the CmHostedLinker's
-  shadowing bindings) is never reached — the runtime-guest's
-  memfull trampoline routes through the WIT-transport `host-call`
-  path first.
+  Investigation surfaced TWO gaps in the wasmos rust host stack;
+  one is now closed and the other has a working workaround:
 
-  Closing the gap is a substantial rewrite of the Rust host's
-  `host-create-host-func` + `host-call` handlers (mint a real
-  wasmtime host func whose body dispatches through the runtime-
-  guest's `wasmcm_dispatch_host_func` extern back to the per-
-  callback closure). Out of scope for F.6e itself.
+  - **Gap 1 (FIXED, wasm-cm `877f39e`)**: the runtime-guest's
+    canon-lower memfull trampoline routes host-provider dispatch
+    through `wasmos::host::embedder_callbacks::host_call
+    (provider, func, args)` (WIT-wire binding), NOT the raw-extern
+    `wasmcm_host_call_v2` (which is only used with
+    `--features trampoline-inline`). `hosts/rust`'s
+    `install_wit_embedder_callbacks` handler was an always-error
+    stub. F.6e step 2's `CmHostedLinker` initially only shadowed
+    the raw-extern wire, so the WIT-wire path went straight to
+    the stub. Fix: `CmHostedLinker::install_shadowing_dispatcher`
+    now ALSO shadows the WIT-wire and routes through the same
+    `CallbackRegistry`. With that in place, the workload's
+    `has-grant(cap)` call reaches the wasmos-side provider closure
+    end-to-end and the closure returns the correct bool frame.
 
-  Test is `#[ignore]`-gated + XFAIL under
-  `const SKIP_UNTIL_INFRA_LANDS: bool = true;`. It asserts on
-  the SHAPE of the documented error so a partial-fix that
-  regresses differently surfaces loud. Flip the constant off +
-  remove the XFAIL branch when the runtime plumbing lands.
+  - **Gap 2 (OPEN on default build; WORKAROUND: build runtime-
+    guest with `--features trampoline-inline`)**: with Gap 1
+    fixed, the WIT-wire dispatch chain reaches the callback
+    closure but a deeper trap still fires ~10 wasm frames inside
+    the runtime-guest's post-dispatch result-encode path.
+    Diagnosing further requires deep familiarity with the wasm-
+    cm `mint_host_callback_handle_memfull` codepath.
+    **Verified working alternative:** rebuilding runtime-guest
+    with `--features trampoline-inline` routes through the raw-
+    extern wire the CmHostedLinker shadows, and the workload
+    E2E POSITIVELY passes with the expected summary string:
+    ```
+    has-kv=true,has-audit=false,list=wasmos:host/kv/get|wasmos:host/timers/now
+    ```
+    That's the full end-to-end proof: the workload actually
+    called `has-grant` and `list-grants` from inside the sandbox,
+    the sandbox reached the router-permitted grants, and the
+    returned answers matched the router's cap set exactly.
+
+  The workload E2E test is dual-mode: on the default runtime-
+  guest build it XFAILs against the documented Gap 2 trap shape;
+  on the trampoline-inline build it asserts the exact summary
+  string. Either outcome passes cleanly; a regression that fails
+  differently surfaces loud.
 
   **Step 4 design question (resolved via the step-5 fix):**
   F.4b keeps BOTH F.6a runtime-guest grants storage AND F.6e
