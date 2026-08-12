@@ -28,6 +28,7 @@
 !manifests/artifacts/*.wasm
 !tests/e2e-fixtures/*.wasm
 !tests/e2e-fixtures/*.wat
+!tests/e2e-grants-introspect-wasm/fixtures/*.wasm
 
 # IDE
 .vscode/

@@ -609,7 +609,40 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   guest or hand-rolled canon-lift/lower WAT covering
   `list<grant>` + record types — an order-of-magnitude larger
   scaffolding effort than the "prototype end-to-end" scope
-  warrants. Deferred to a follow-up milestone.
+  warrants. Follow-up landed as XFAIL below.
+
+  **F.6e workload E2E (XFAIL, 2026-08-12, wasmos `<pending>`):**
+  wit-bindgen'd wasm-guest that imports the interface (crate at
+  `tests/e2e-grants-introspect-wasm/guest/`) + native driver at
+  `tests/adr_0026_f6e_workload_e2e.rs` proving the whole
+  runtime-guest → cm-host dispatcher → provider closure wire.
+  Investigation while wiring the test discovered a runtime
+  plumbing gap that blocks the sandbox-side dispatch entirely:
+  the wasmos rust host's
+  `wasmos:host/transport@0.1.0::host-create-host-func-suspending`
+  handler
+  (`wasm-cm/hosts/rust/src/primitives.rs` around L1357) is a
+  "MINIMAL reproducer" per its own docstring — it mints a
+  `FuncRec { instance_handle: 0, ... }` (good enough for
+  instantiate to complete) but the sibling `host-call` handler
+  traps with "invalid handle" on `funcs.get(0)` when the workload
+  actually invokes the canon-lowered import. `wasmcm_host_call_v2`
+  (F.6e's native dispatch, wired through the CmHostedLinker's
+  shadowing bindings) is never reached — the runtime-guest's
+  memfull trampoline routes through the WIT-transport `host-call`
+  path first.
+
+  Closing the gap is a substantial rewrite of the Rust host's
+  `host-create-host-func` + `host-call` handlers (mint a real
+  wasmtime host func whose body dispatches through the runtime-
+  guest's `wasmcm_dispatch_host_func` extern back to the per-
+  callback closure). Out of scope for F.6e itself.
+
+  Test is `#[ignore]`-gated + XFAIL under
+  `const SKIP_UNTIL_INFRA_LANDS: bool = true;`. It asserts on
+  the SHAPE of the documented error so a partial-fix that
+  regresses differently surfaces loud. Flip the constant off +
+  remove the XFAIL branch when the runtime plumbing lands.
 
   **Step 4 design question (resolved via the step-5 fix):**
   F.4b keeps BOTH F.6a runtime-guest grants storage AND F.6e

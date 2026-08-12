@@ -1,0 +1,39 @@
+// Guest-side world for the ADR-0026 F.6e workload end-to-end test.
+//
+// EXPORTS a single `smoke.run() -> result<string, string>` function
+// that the native test in
+// `tests/adr_0026_f6e_workload_e2e.rs` calls. The guest itself
+// exercises the imported `wasmcm:host/grants-introspect@0.1.0`
+// interface from inside the sandbox:
+//
+//   1. `has-grant("wasmos:host/kv/get")` — expected true
+//   2. `has-grant("wasmos:host/audit/append")` — expected false
+//   3. `list-grants()` — expected to enumerate every router-permitted
+//      cap and return them as `list<grant>`
+//
+// Returns `ok("<summary>")` on success or `err("<step>: <why>")` on
+// failure. The failing string names the failing step so the test
+// harness can print a useful diagnostic without needing to walk the
+// runtime-guest state.
+//
+// # Why not use the smoke world for a wasi:cli export?
+//
+// The wasmos F.4b arm doesn't wire WASI. Keeping the world tiny
+// (one custom `smoke` export, one `grants-introspect` import) means
+// the compiled component has no incidental imports, so the F.4b
+// silent-typo guard fires against the exact minimal set the test
+// controls.
+
+package wasmcm-workload:grants-e2e@0.1.0;
+
+interface smoke {
+    /// Run the grants-introspect round-trip. Returns a short summary
+    /// string with the observed answers on success, or a `step: why`
+    /// error on failure. See the world docs for the exact steps.
+    run: func() -> result<string, string>;
+}
+
+world grants-e2e-world {
+    import wasmcm:host/grants-introspect@0.1.0;
+    export smoke;
+}

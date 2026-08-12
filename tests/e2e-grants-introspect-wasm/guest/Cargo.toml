@@ -1,0 +1,49 @@
+# ADR-0026 §F.6e workload end-to-end guest.
+#
+# This crate is its OWN workspace root — the `[workspace]` block
+# below stops cargo from walking up to the top-level wasmos workspace
+# when `cargo build -p <this> --target wasm32-wasip2` runs. Same
+# isolation pattern as `tests/e2e-audit-wasm/guest/Cargo.toml` and
+# `tests/e2e-wasm32/guest/Cargo.toml`.
+#
+# See `tests/e2e-grants-introspect-wasm/guest/wit/world.wit` for
+# the world declaration + step-by-step exercise plan.
+
+[workspace]
+
+[package]
+name = "wasmcm-grants-e2e-wasm-guest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Wasm-guest that imports `wasmcm:host/grants-introspect@0.1.0` via
+wit-bindgen and calls `has-grant` + `list-grants` from inside a
+WasmCm sandbox. Native test in
+`tests/adr_0026_f6e_workload_e2e.rs` instantiates it via the
+runtime-guest, wires the grants-introspect provider, calls
+`smoke.run()`, and asserts on the returned summary.
+"""
+license = "MIT OR Apache-2.0"
+
+[lib]
+# `cdylib` so `cargo build --target wasm32-wasip2 --release`
+# produces a core module `wasm-tools component new` can wrap.
+crate-type = ["cdylib"]
+
+[dependencies]
+# Pinned to the same wit-bindgen minor as the rest of the workspace
+# guests (tests/e2e-wasm32/guest, tests/e2e-audit-wasm/guest,
+# crates/wasmos-audit-provider) so the emitted component-type
+# custom section stays ABI-compatible.
+wit-bindgen    = { version = "0.44", features = ["macros"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

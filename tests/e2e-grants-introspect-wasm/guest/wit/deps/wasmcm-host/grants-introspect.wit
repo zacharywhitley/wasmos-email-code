@@ -1,0 +1,20 @@
+// Vendored from wasm-cm's wit/wasmcm-host/grants-introspect.wit — see
+// ADR-0026 §Rollout F.6e for why this interface is `wasmcm:host/*`
+// rather than `wasmos:host/*` (it belongs in the runtime-guest as a
+// wasm-cm-native interface every embedder can serve).
+//
+// Bit-exact copy of the WIT so wit-bindgen generates the same
+// canonical ABI the runtime-guest's canon-lower target expects.
+// Any drift here would produce a component whose imports don't
+// resolve against the F.4b arm's provider frame.
+
+package wasmcm:host@0.1.0;
+
+interface grants-introspect {
+    record grant {
+        name: string,
+        body: list<u8>,
+    }
+    list-grants: func() -> list<grant>;
+    has-grant: func(name: string) -> bool;
+}
