@@ -674,14 +674,61 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
                 let translated = translate_caps(router.as_ref(), caps)?;
                 let grants_frame =
                     wasmcm_cm_host::encode_translated_caps_frame(&translated);
+
+                // ADR-0026 §F.6e step 4 (2026-08-12): also register a
+                // WasmosGrantsIntrospectProvider so a workload that
+                // imports `wasmcm:host/grants-introspect@0.1.0` can
+                // call `list-grants()` / `has-grant(name)` from
+                // inside the sandbox and reach the same grants
+                // F.6a threads through to the runtime-guest state.
+                //
+                // Per-instance provider: each instantiate mints a
+                // fresh handle; the closure captures its own
+                // `Vec<GuestGrant>` snapshot converted from the
+                // router-resolved TranslatedCap set.
+                let guest_grants: Vec<crate::grants_introspect::GuestGrant> =
+                    translated
+                        .iter()
+                        .map(|t| crate::grants_introspect::GuestGrant {
+                            name: t.resolved_name.clone(),
+                            body: t.frame_bytes.clone(),
+                        })
+                        .collect();
+                let provider = crate::grants_introspect_provider::register(
+                    runtime_guest,
+                    guest_grants,
+                )
+                .map_err(|e| {
+                    cm_loader::LoaderError::Instantiate(format!(
+                        "wasmcm: grants_introspect_provider::register: {e:#}"
+                    ))
+                })?;
+
+                // Build imports frame naming the provider handle for
+                // wasmcm:host/grants-introspect@0.1.0. The cm-host
+                // helper allocates the name buffer inside runtime-
+                // guest memory + packs the pointer-based row layout
+                // the runtime-guest decoder expects.
+                let imports_frame = runtime_guest
+                    .build_imports_frame(&[(
+                        crate::grants_introspect_provider::INTERFACE_NAME,
+                        provider.0,
+                    )])
+                    .map_err(|e| {
+                        cm_loader::LoaderError::Instantiate(format!(
+                            "wasmcm: RuntimeGuest::build_imports_frame: {e:#}"
+                        ))
+                    })?;
+
                 let instance_handle = runtime_guest
-                    .instantiate_component_with_grants(
+                    .instantiate_component_with_grants_and_imports(
                         component_handle,
                         &grants_frame,
+                        &imports_frame,
                     )
                     .map_err(|e| {
                         cm_loader::LoaderError::Instantiate(format!(
-                            "wasmcm: RuntimeGuest::instantiate_component_with_grants: {e:#}"
+                            "wasmcm: RuntimeGuest::instantiate_component_with_grants_and_imports: {e:#}"
                         ))
                     })?;
                 build_wasmcm_result(
