@@ -277,8 +277,49 @@ fn install_shadowing_dispatcher(
             )
         },
     )?;
+    // WIT-wire counterpart. The runtime-guest's
+    // `host_callback_dispatch_wit` (in wit_bindings.rs) invokes
+    // `wasmos::host::embedder_callbacks::host_call(provider, func,
+    // args)` via wit-bindgen — which becomes a wasmtime import at
+    // `wasmos:host/embedder-callbacks@0.1.0::host-call`. Without the
+    // `trampoline-inline` feature, that is the ONLY path the mint's
+    // memfull-trampoline body reaches for host-provider dispatch;
+    // the raw-extern `wasmcm_host_call_v2` shadowed above never
+    // fires. hosts/rust ships an always-error stub for this WIT
+    // wire ("no HostCallbackDispatcher registered"), so we shadow it
+    // here to route to the same [`CallbackRegistry`].
+    let wit_cbs = callbacks.clone();
+    linker.func_wrap(
+        WIT_EMBEDDER_CALLBACKS_MODULE,
+        "host-call",
+        move |mut caller: Caller<'_, wasmcm_host::HostState>,
+              provider: u32,
+              func: u32,
+              args_ptr: u32,
+              args_len: u32,
+              ret_ptr: u32| {
+            dispatch_wit(
+                &wit_cbs,
+                &mut caller,
+                provider,
+                func,
+                args_ptr,
+                args_len,
+                ret_ptr,
+            );
+        },
+    )?;
     Ok(())
 }
+
+/// wit-bindgen module name that hosts/rust binds for the
+/// `wasmos:host/embedder-callbacks@0.1.0` interface — see the
+/// matching `WIT_EMBEDDER_CALLBACKS_MODULE` constant in
+/// `hosts/rust/src/primitives.rs`. Duplicated here so
+/// `CmHostedLinker` can shadow the binding without pulling the
+/// portable-lane's constant into scope.
+const WIT_EMBEDDER_CALLBACKS_MODULE: &str =
+    "wasmos:host/embedder-callbacks@0.1.0";
 
 /// Core dispatch routine — shared body between the v1 and v2
 /// shadowing bindings. Reads the args-frame out of guest memory,
@@ -398,6 +439,161 @@ fn dispatch(
     // Publish HOST_OK to the err slot.
     write_err(caller, out_err_ptr, HOST_OK);
     0
+}
+
+/// WIT-wire counterpart of [`dispatch`] — the result / err protocol
+/// differs from the raw-extern version because wit-bindgen writes a
+/// canonical `result<list<u8>, string>` into a 12-byte return area
+/// at `ret_ptr` rather than splitting result / err across separate
+/// slots. Otherwise the semantics are identical: look up the
+/// callback keyed on `(provider, func)`, hand it the args-frame
+/// bytes verbatim, publish the result bytes back into runtime-guest
+/// memory (allocated via `wasmcm_alloc`).
+///
+/// Ret-area layout matches the hosts/rust `install_wit_embedder_callbacks`
+/// stub (line 1983-2020 in `primitives.rs`):
+///
+/// ```text
+/// ret_ptr + 0: u32 disc     // 0 = ok, 1 = err
+/// ret_ptr + 4: u32 ptr      // list.data (ok arm) or str.data (err arm)
+/// ret_ptr + 8: u32 len      // list.len              str.len
+/// ```
+///
+/// Both list and string payloads live in runtime-guest memory; the
+/// runtime-guest reads + frees them. Diagnostic strings on the err
+/// arm are similarly allocated via the guest's `cabi_realloc`.
+#[allow(clippy::too_many_arguments)]
+fn dispatch_wit(
+    callbacks: &CallbackRegistry,
+    caller: &mut Caller<'_, wasmcm_host::HostState>,
+    provider: u32,
+    func: u32,
+    args_ptr: u32,
+    args_len: u32,
+    ret_ptr: u32,
+) {
+    let Some(memory) = caller.get_export("memory").and_then(|e| e.into_memory()) else {
+        write_wit_err(caller, ret_ptr, "dispatch_wit: no runtime-guest memory");
+        return;
+    };
+
+    // Read args-frame bytes out of guest memory.
+    let args_bytes = if args_len == 0 {
+        Vec::new()
+    } else {
+        let mut buf = vec![0u8; args_len as usize];
+        if memory
+            .read(&mut *caller, args_ptr as usize, &mut buf)
+            .is_err()
+        {
+            write_wit_err(caller, ret_ptr, "dispatch_wit: args-frame read out of bounds");
+            return;
+        }
+        buf
+    };
+
+    // Look up the registered callback for (provider, func).
+    let Some(cb) = callbacks.lookup(provider, func) else {
+        let msg = format!(
+            "dispatch_wit: no callback registered for provider_handle={provider} func_idx={func}"
+        );
+        write_wit_err(caller, ret_ptr, &msg);
+        return;
+    };
+
+    // Invoke the callback.
+    let result_bytes = match cb(&args_bytes) {
+        Ok(b) => b,
+        Err(diagnostic) => {
+            let msg = format!("dispatch_wit: callback returned err: {diagnostic}");
+            write_wit_err(caller, ret_ptr, &msg);
+            return;
+        }
+    };
+
+    // Empty result — publish (disc=0, ptr=0, len=0). The runtime-
+    // guest side of the WIT wire reads a zero-length list cleanly.
+    if result_bytes.is_empty() {
+        let _ = memory.write(&mut *caller, ret_ptr as usize, &0u32.to_le_bytes());
+        let _ = memory.write(&mut *caller, (ret_ptr + 4) as usize, &0u32.to_le_bytes());
+        let _ = memory.write(&mut *caller, (ret_ptr + 8) as usize, &0u32.to_le_bytes());
+        return;
+    }
+
+    // Allocate a buffer in runtime-guest memory via wasmcm_alloc,
+    // copy result bytes in, publish (disc=0, ptr, len).
+    let alloc = match caller
+        .get_export("wasmcm_alloc")
+        .and_then(|e| e.into_func())
+        .and_then(|f| f.typed::<(u32, u32), u32>(&*caller).ok())
+    {
+        Some(f) => f,
+        None => {
+            write_wit_err(caller, ret_ptr, "dispatch_wit: runtime-guest missing wasmcm_alloc");
+            return;
+        }
+    };
+    let len = u32::try_from(result_bytes.len()).unwrap_or(u32::MAX);
+    let ptr = match alloc.call(&mut *caller, (len, 4)) {
+        Ok(p) => p,
+        Err(e) => {
+            let msg = format!("dispatch_wit: wasmcm_alloc failed: {e}");
+            write_wit_err(caller, ret_ptr, &msg);
+            return;
+        }
+    };
+    if memory
+        .write(&mut *caller, ptr as usize, &result_bytes)
+        .is_err()
+    {
+        write_wit_err(caller, ret_ptr, "dispatch_wit: guest-memory result write failed");
+        return;
+    }
+    // disc=0 (ok), then (ptr, len).
+    let _ = memory.write(&mut *caller, ret_ptr as usize, &0u32.to_le_bytes());
+    let _ = memory.write(&mut *caller, (ret_ptr + 4) as usize, &ptr.to_le_bytes());
+    let _ = memory.write(&mut *caller, (ret_ptr + 8) as usize, &len.to_le_bytes());
+}
+
+/// Write a `result<_, string>::err(msg)` into the WIT-wire ret area,
+/// allocating the string payload in runtime-guest memory via
+/// `wasmcm_alloc`. Silent-fails on any memory-write / alloc failure
+/// — mirrors the caller-doesn't-care policy the sibling
+/// [`write_err`] follows on the raw-extern err slot.
+fn write_wit_err(
+    caller: &mut Caller<'_, wasmcm_host::HostState>,
+    ret_ptr: u32,
+    msg: &str,
+) {
+    let Some(memory) = caller.get_export("memory").and_then(|e| e.into_memory()) else {
+        return;
+    };
+    let msg_bytes = msg.as_bytes();
+    let (str_ptr, str_len) = if msg_bytes.is_empty() {
+        (0u32, 0u32)
+    } else if let Some(alloc) = caller
+        .get_export("wasmcm_alloc")
+        .and_then(|e| e.into_func())
+        .and_then(|f| f.typed::<(u32, u32), u32>(&*caller).ok())
+    {
+        let len = u32::try_from(msg_bytes.len()).unwrap_or(u32::MAX);
+        match alloc.call(&mut *caller, (len, 1)) {
+            Ok(p) if p != 0 => {
+                if memory.write(&mut *caller, p as usize, msg_bytes).is_ok() {
+                    (p, len)
+                } else {
+                    (0u32, 0u32)
+                }
+            }
+            _ => (0u32, 0u32),
+        }
+    } else {
+        (0u32, 0u32)
+    };
+    // disc=1 (err), then (str_ptr, str_len).
+    let _ = memory.write(&mut *caller, ret_ptr as usize, &1u32.to_le_bytes());
+    let _ = memory.write(&mut *caller, (ret_ptr + 4) as usize, &str_ptr.to_le_bytes());
+    let _ = memory.write(&mut *caller, (ret_ptr + 8) as usize, &str_len.to_le_bytes());
 }
 
 /// Write the given tag as the first 4 bytes of the caller's
