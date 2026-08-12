@@ -1708,6 +1708,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "rand",
+ "spin",
  "tempfile",
  "wasmcm-host-rust",
  "wasmtime",

@@ -12,6 +12,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::cm_hosted_linker::{CallbackRegistry, CmHostedLinker, ProviderCallback};
 use wasmcm_host::HostedLinker;
 use wasmtime::Error;
 
@@ -36,8 +37,13 @@ pub struct InstanceRes {
 /// `add_component_runtime_to_linker`'s closure; cloned into every
 /// view construction.
 #[derive(Clone)]
+/// Host-side wrapper around a `wasmcm-runtime-guest` wasm instance.
+/// Wraps a [`CmHostedLinker`] (which itself wraps
+/// [`HostedLinker`]) — the CmHostedLinker's shadowing bindings for
+/// `wasmcm_host_call_v2` are what enable real host-provider
+/// dispatch on the Rust lane.
 pub struct RuntimeGuest {
-    hosted: Arc<Mutex<HostedLinker>>,
+    hosted: Arc<Mutex<CmHostedLinker>>,
 }
 
 fn msg(m: impl Into<String>) -> Error {
@@ -102,9 +108,58 @@ impl RuntimeGuest {
     /// Returns any wasmtime error surfaced during setup or
     /// instantiation of runtime-guest.
     pub fn new(runtime_guest_bytes: &[u8]) -> wasmtime::Result<Self> {
-        let mut hl = HostedLinker::new()?;
+        let mut hl = CmHostedLinker::new()?;
         hl.instantiate_runtime_guest(runtime_guest_bytes)?;
         Ok(Self { hosted: Arc::new(Mutex::new(hl)) })
+    }
+
+    /// ADR-0026 §F.6e step 2 (2026-08-12) — register a host-side
+    /// callback for a `(provider_handle, func_idx)` pair. When the
+    /// hosted workload invokes an import routed to
+    /// `provider_handle`'s WIT interface at function index
+    /// `func_idx`, the runtime-guest's `wasmcm_host_call_v2` extern
+    /// dispatches through [`CmHostedLinker`]'s shadowing binding
+    /// into the registered closure.
+    ///
+    /// `callback` takes the args-frame bytes (verbatim from guest
+    /// memory) and returns either the result-frame bytes or an
+    /// error-diagnostic string. The dispatcher handles all guest-
+    /// memory I/O + `wasmcm_alloc` for the result buffer; the
+    /// closure sees pure bytes.
+    ///
+    /// Callers typically register callbacks immediately after
+    /// [`Self::register_host_provider`] (F.6e step 1) — the pair
+    /// of calls establishes both the runtime-guest-side name/slots
+    /// mapping AND the host-side dispatch closure. Registering a
+    /// callback for an unknown `(provider_handle, func_idx)` is
+    /// legal but useless — the runtime-guest's provider table has
+    /// no entry pointing at it, so it will never be invoked.
+    ///
+    /// # Errors
+    /// Returns an error only if the host lock is poisoned
+    /// (should not happen under normal use).
+    pub fn register_provider_callback(
+        &self,
+        provider_handle: u32,
+        func_idx: u32,
+        callback: ProviderCallback,
+    ) -> wasmtime::Result<()> {
+        let hl = self
+            .hosted
+            .lock()
+            .map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
+        hl.callbacks.register(provider_handle, func_idx, callback);
+        Ok(())
+    }
+
+    /// ADR-0026 §F.6e step 2 (2026-08-12) — reach through to the
+    /// shared [`CallbackRegistry`] on the underlying
+    /// [`CmHostedLinker`]. Useful for tests that want to observe
+    /// the registration without invoking a workload.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __callbacks(&self) -> CallbackRegistry {
+        self.hosted.lock().expect("hosted lock").callbacks.clone()
     }
 
     /// Call `wasmcm_parse_v2(bytes) -> component_handle`.

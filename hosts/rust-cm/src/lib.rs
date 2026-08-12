@@ -32,6 +32,10 @@ use wasmtime::component::{Linker, Resource, ResourceTable};
 use wasmtime::{AsContextMut, Caller, Val};
 
 pub mod capability_router;
+/// wasmos ADR-0026 §F.6e step 2 (2026-08-12) — CmHostedLinker with
+/// real `wasmcm_host_call_v2` dispatch. Foundation for the wasmos-
+/// side WasmosGrantsIntrospectProvider (step 3).
+pub mod cm_hosted_linker;
 pub mod codec;
 pub mod component_runtime;
 pub mod embedder;

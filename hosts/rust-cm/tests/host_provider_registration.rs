@@ -15,6 +15,9 @@
 
 #![allow(deprecated)]
 
+use std::sync::Arc;
+
+use wasmcm_cm_host::cm_hosted_linker::ProviderCallback;
 use wasmcm_cm_host::component_runtime::RuntimeGuest;
 
 fn runtime_guest_path() -> std::path::PathBuf {
@@ -78,6 +81,44 @@ fn attach_host_provider_memory_accepts_stub_context_on_valid_handle() {
         /*string_encoding_tag=*/ 0, // utf-8
     )
     .expect("attach must succeed on a valid handle + valid encoding tag");
+}
+
+#[test]
+#[ignore = "requires wasmcm_runtime_guest.wasm; run `just build-runtime-guest` first"]
+fn register_provider_callback_stores_closure_in_shared_registry() {
+    // F.6e step 2 — RuntimeGuest::register_provider_callback
+    // stores the closure in the CmHostedLinker's shared
+    // CallbackRegistry. The `__callbacks()` accessor exposes the
+    // registry for observation without needing to trigger a
+    // runtime-guest export call.
+    let path = runtime_guest_path();
+    if !path.exists() {
+        eprintln!("skipping: runtime-guest.wasm not present at {}", path.display());
+        return;
+    }
+    let bytes = std::fs::read(&path).expect("read runtime-guest bytes");
+    let rt = RuntimeGuest::new(&bytes).expect("construct RuntimeGuest");
+
+    let h = rt
+        .register_host_provider("wasmos:host/grants-introspect@0.1.0", 2)
+        .expect("register provider");
+
+    // Register two callbacks: func_idx 0 for `list-grants`, 1 for
+    // `has-grant`. Sentinel body values so we can distinguish.
+    let list_grants: ProviderCallback = Arc::new(|_args| Ok(vec![0xAA]));
+    let has_grant: ProviderCallback = Arc::new(|_args| Ok(vec![0xBB]));
+    rt.register_provider_callback(h, 0, list_grants).expect("register 0");
+    rt.register_provider_callback(h, 1, has_grant).expect("register 1");
+
+    let callbacks = rt.__callbacks();
+    assert_eq!(callbacks.len(), 2);
+    let cb0 = callbacks.lookup(h, 0).expect("must find");
+    assert_eq!(cb0(&[]).unwrap(), vec![0xAA]);
+    let cb1 = callbacks.lookup(h, 1).expect("must find");
+    assert_eq!(cb1(&[]).unwrap(), vec![0xBB]);
+    // Miss on wrong pair.
+    assert!(callbacks.lookup(h, 2).is_none());
+    assert!(callbacks.lookup(h + 100, 0).is_none());
 }
 
 #[test]

@@ -12,6 +12,10 @@ name = "wasmcm_cm_host"
 wasmtime = { version = "47.0.2", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc", "component-model"] }
 wasmcm-host-rust = { path = "../rust" }
 anyhow = "1"
+# wasmos ADR-0026 §F.6e step 2 (2026-08-12): CallbackRegistry
+# on CmHostedLinker uses spin::Mutex to match the rest of the
+# wasm-cm crates' lock primitive.
+spin = { workspace = true }
 
 [dev-dependencies]
 wat = "1"

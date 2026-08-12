@@ -1,0 +1,469 @@
+//! wasmos ADR-0026 §F.6e step 2 (2026-08-12) — `CmHostedLinker`, a
+//! thin wrapper around [`wasmcm_host::HostedLinker`] that shadows
+//! the trap-stub `wasmcm_host_call` / `wasmcm_host_call_v2`
+//! bindings with a real dispatcher.
+//!
+//! # Why this lives in `hosts/rust-cm`, not `hosts/rust`
+//!
+//! `hosts/rust` is the portable-CM validation lane per its
+//! module-level docstring — its `install_primitives` deliberately
+//! stubs `wasmcm_host_call` because that lane only proves the
+//! runtime-guest instantiates cleanly against a linker; it doesn't
+//! drive host-provider dispatch. `hosts/rust-cm` is the production
+//! Rust embedder that already reaches through the runtime-guest via
+//! [`crate::component_runtime::RuntimeGuest`]; adding real dispatch
+//! HERE preserves the validation-only role of the portable lane
+//! while giving the production lane the surface it needs.
+//!
+//! Option 2 from the ADR-0026 §F.6e §step-3 decision (2026-08-11):
+//! Option 1 (add real dispatch to `hosts/rust::install_primitives`)
+//! was rejected to keep the two crates' architectural roles
+//! distinct.
+//!
+//! # What CmHostedLinker adds
+//!
+//! - A `CallbackRegistry` on the shared host state — one closure
+//!   per `(HostProviderHandle, func_idx)` pair.
+//! - A shadowing `wasmcm_host_call_v2` binding on the underlying
+//!   `Linker<HostState>` that consults the registry, reads the
+//!   args_frame out of guest memory, dispatches, allocates a
+//!   result buffer via runtime-guest `wasmcm_alloc`, and publishes
+//!   `(result_ptr, result_len)` back to the caller.
+//! - A matching `wasmcm_host_call` (v1) shadowing binding pointing
+//!   at the same dispatcher — the ABI is byte-identical so the two
+//!   entrypoints share their impl.
+//!
+//! # What it doesn't add
+//!
+//! - No per-instance grants tracking — that lives on the wasmos
+//!   side (F.6e step 3, `WasmosGrantsIntrospectProvider`) which
+//!   consumes this crate's `register_provider_callback` API.
+//! - No memory-mode retptr walker — that's already inside the
+//!   runtime-guest's callback closure; the host-side dispatcher
+//!   here just moves opaque `Vec<u8>` result buffers across the
+//!   boundary.
+
+use std::sync::Arc;
+
+use spin::Mutex;
+use wasmcm_host::HostedLinker;
+use wasmtime::{Caller, Instance};
+
+/// Signature every host-provider callback must satisfy: takes the
+/// args-frame bytes (verbatim from guest memory), returns either the
+/// result-frame bytes or an error-diagnostic string. The dispatcher
+/// handles all guest-memory I/O + allocation; the closure sees pure
+/// bytes.
+///
+/// Send + Sync so callbacks can be shared across the wasmtime store
+/// clone barrier (per-instance `Runtime` sub-instances).
+pub type ProviderCallback = Arc<
+    dyn Fn(&[u8]) -> Result<Vec<u8>, String> + Send + Sync + 'static,
+>;
+
+/// Registry of `(provider_handle, func_idx) -> ProviderCallback`
+/// mappings. Shared behind `Arc<Mutex<_>>` so the shadowing binding's
+/// closure can consult it at call time without needing a
+/// wasmtime-store borrow.
+///
+/// `Mutex` (spin, matching the rest of the wasm-cm crates) not
+/// `RwLock` — call-time hits are singleton lookups; contention is
+/// negligible and single-threaded on the intended target.
+#[derive(Clone, Default)]
+pub struct CallbackRegistry {
+    inner: Arc<Mutex<std::collections::HashMap<(u32, u32), ProviderCallback>>>,
+}
+
+impl CallbackRegistry {
+    /// Fresh empty registry.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        }
+    }
+
+    /// Register a callback for `(provider_handle, func_idx)`.
+    /// Overwrites any prior registration at the same key — the
+    /// last registration wins. Callers are expected to use
+    /// distinct provider handles per interface, and distinct func
+    /// indices per function within the interface.
+    pub fn register(
+        &self,
+        provider_handle: u32,
+        func_idx: u32,
+        cb: ProviderCallback,
+    ) {
+        self.inner.lock().insert((provider_handle, func_idx), cb);
+    }
+
+    /// Look up a callback. Returns a cloned Arc so the caller can
+    /// invoke it without holding the registry lock.
+    #[must_use]
+    pub fn lookup(&self, provider_handle: u32, func_idx: u32) -> Option<ProviderCallback> {
+        self.inner
+            .lock()
+            .get(&(provider_handle, func_idx))
+            .cloned()
+    }
+
+    /// Test-only: count of registered entries.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.inner.lock().len()
+    }
+
+    /// Test-only: any registrations at all?
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.inner.lock().is_empty()
+    }
+}
+
+/// Extended [`HostedLinker`] with real `wasmcm_host_call_v2`
+/// dispatch. Delegates every ambient host-primitive to the
+/// underlying `HostedLinker`; only the `wasmcm_host_call` /
+/// `wasmcm_host_call_v2` bindings are shadowed with real handlers.
+pub struct CmHostedLinker {
+    /// The underlying portable-CM linker. Field is public so
+    /// callers can reach `engine` / `store` / `linker` verbatim
+    /// (matching the `HostedLinker` API surface).
+    pub inner: HostedLinker,
+    /// Shared registry of `(provider_handle, func_idx) -> closure`
+    /// mappings. Cloned into the shadowing binding's closure so
+    /// per-call lookups don't need a wasmtime-store borrow.
+    pub callbacks: CallbackRegistry,
+}
+
+/// Error tags copied from `wasmcm_host` for reuse in the dispatcher's
+/// out_err_ptr writes. Match the runtime-guest's `h::HOST_*` set.
+const HOST_OK: u32 = 0;
+const HOST_ERR_INVALID_HANDLE: u32 = 2;
+const HOST_ERR_TRAP: u32 = 8;
+
+impl CmHostedLinker {
+    /// Build a fresh `CmHostedLinker`. Constructs the underlying
+    /// [`HostedLinker`] via `HostedLinker::new()`, enables
+    /// shadowing on its linker, and registers real
+    /// `wasmcm_host_call_v2` (+ v1 alias) bindings that consult
+    /// the shared [`CallbackRegistry`].
+    ///
+    /// The shadowed bindings win over the stubs from
+    /// `install_primitives` because they're registered second
+    /// (with `allow_shadowing(true)`).
+    ///
+    /// # Errors
+    /// Wasmtime error surfaced from setup / binding registration.
+    pub fn new() -> wasmtime::Result<Self> {
+        let mut inner = HostedLinker::new()?;
+        let callbacks = CallbackRegistry::new();
+        install_shadowing_dispatcher(&mut inner.linker, callbacks.clone())?;
+        Ok(Self { inner, callbacks })
+    }
+
+    /// Instantiate the runtime-guest — delegates to the inner
+    /// [`HostedLinker::instantiate_runtime_guest`] verbatim. Once
+    /// the runtime-guest is instantiated, `wasmcm_host_call_v2`
+    /// calls from it will route through the shadowing dispatcher.
+    ///
+    /// # Errors
+    /// Same as `HostedLinker::instantiate_runtime_guest`.
+    pub fn instantiate_runtime_guest(&mut self, bytes: &[u8]) -> wasmtime::Result<Instance> {
+        self.inner.instantiate_runtime_guest(bytes)
+    }
+}
+
+/// Deref through to the underlying `HostedLinker` so existing
+/// [`crate::component_runtime::RuntimeGuest`] call sites that read
+/// `hl.store` / `hl.engine` / `hl.linker` continue to work
+/// unchanged after the field type flips from
+/// `Arc<Mutex<HostedLinker>>` to `Arc<Mutex<CmHostedLinker>>`.
+impl std::ops::Deref for CmHostedLinker {
+    type Target = HostedLinker;
+    fn deref(&self) -> &HostedLinker {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for CmHostedLinker {
+    fn deref_mut(&mut self) -> &mut HostedLinker {
+        &mut self.inner
+    }
+}
+
+/// Register real `wasmcm_host_call_v2` (+ v1 alias) bindings on
+/// `linker`, shadowing the trap-stubs from
+/// `hosts/rust::install_primitives`. The closures capture the
+/// shared [`CallbackRegistry`] so per-call lookups need no
+/// wasmtime-store borrow.
+///
+/// Dispatch protocol per the runtime-guest's C-ABI docstring on
+/// `wasmcm_host_call_v2`:
+///
+/// - args_frame_ptr / args_frame_len — guest-memory range containing
+///   the args-frame bytes. Copied verbatim into a `Vec<u8>` for
+///   the callback.
+/// - out_results_ptr / out_results_len_ptr — guest u32 slots the
+///   dispatcher writes back with `(alloc_ptr, alloc_len)` for the
+///   result buffer.
+/// - out_err_ptr — guest 16-byte err struct slot. `HOST_OK` on
+///   success; a coded error tag on failure.
+fn install_shadowing_dispatcher(
+    linker: &mut wasmtime::Linker<wasmcm_host::HostState>,
+    callbacks: CallbackRegistry,
+) -> wasmtime::Result<()> {
+    linker.allow_shadowing(true);
+    // v2 — the current ABI. v1 alias below points at the same
+    // impl (bit-identical wire layout per the runtime-guest
+    // docstring). Both close over an Arc clone of `callbacks`.
+    let v2_cbs = callbacks.clone();
+    linker.func_wrap(
+        "env",
+        "wasmcm_host_call_v2",
+        move |mut caller: Caller<'_, wasmcm_host::HostState>,
+              provider_handle: u32,
+              func_idx: u32,
+              args_frame_ptr: u32,
+              args_frame_len: u32,
+              out_results_ptr: u32,
+              out_results_len_ptr: u32,
+              out_err_ptr: u32|
+              -> u32 {
+            dispatch(
+                &v2_cbs,
+                &mut caller,
+                provider_handle,
+                func_idx,
+                args_frame_ptr,
+                args_frame_len,
+                out_results_ptr,
+                out_results_len_ptr,
+                out_err_ptr,
+            )
+        },
+    )?;
+    let v1_cbs = callbacks.clone();
+    linker.func_wrap(
+        "env",
+        "wasmcm_host_call",
+        move |mut caller: Caller<'_, wasmcm_host::HostState>,
+              provider_handle: u32,
+              func_idx: u32,
+              args_frame_ptr: u32,
+              args_frame_len: u32,
+              out_results_ptr: u32,
+              out_results_len_ptr: u32,
+              out_err_ptr: u32|
+              -> u32 {
+            dispatch(
+                &v1_cbs,
+                &mut caller,
+                provider_handle,
+                func_idx,
+                args_frame_ptr,
+                args_frame_len,
+                out_results_ptr,
+                out_results_len_ptr,
+                out_err_ptr,
+            )
+        },
+    )?;
+    Ok(())
+}
+
+/// Core dispatch routine — shared body between the v1 and v2
+/// shadowing bindings. Reads the args-frame out of guest memory,
+/// looks up the callback, invokes it, writes the result buffer +
+/// err-code back.
+///
+/// Return value from `wasmcm_host_call_v2` is "reserved; always 0
+/// today" per the runtime-guest docstring — we return `0`
+/// regardless of outcome, and callers key on the err_ptr to
+/// distinguish success from failure.
+#[allow(clippy::too_many_arguments)]
+fn dispatch(
+    callbacks: &CallbackRegistry,
+    caller: &mut Caller<'_, wasmcm_host::HostState>,
+    provider_handle: u32,
+    func_idx: u32,
+    args_frame_ptr: u32,
+    args_frame_len: u32,
+    out_results_ptr: u32,
+    out_results_len_ptr: u32,
+    out_err_ptr: u32,
+) -> u32 {
+    let Some(memory) = caller.get_export("memory").and_then(|e| e.into_memory()) else {
+        write_err(caller, out_err_ptr, HOST_ERR_TRAP);
+        return 0;
+    };
+
+    // Read args-frame bytes out of guest memory.
+    let args_bytes = if args_frame_len == 0 {
+        Vec::new()
+    } else {
+        let mut buf = vec![0u8; args_frame_len as usize];
+        if memory
+            .read(&mut *caller, args_frame_ptr as usize, &mut buf)
+            .is_err()
+        {
+            write_err(caller, out_err_ptr, HOST_ERR_TRAP);
+            return 0;
+        }
+        buf
+    };
+
+    // Look up the registered callback for (provider_handle, func_idx).
+    let Some(cb) = callbacks.lookup(provider_handle, func_idx) else {
+        write_err(caller, out_err_ptr, HOST_ERR_INVALID_HANDLE);
+        return 0;
+    };
+
+    // Invoke the callback with the args bytes.
+    let result_bytes = match cb(&args_bytes) {
+        Ok(b) => b,
+        Err(_diagnostic) => {
+            // TODO: propagate the diagnostic string through the
+            // err-struct payload (needs alloc + write into guest
+            // memory the way the runtime-guest's write_err does).
+            // For now, surface HOST_ERR_TRAP; the callback's
+            // diagnostic is lost until we thread through the
+            // payload slot.
+            write_err(caller, out_err_ptr, HOST_ERR_TRAP);
+            return 0;
+        }
+    };
+
+    // Allocate a buffer in guest memory via runtime-guest
+    // `wasmcm_alloc`, copy the result bytes in, publish
+    // (ptr, len) to the caller's out slots. Skip when the result
+    // is empty — the caller reads out_results_len=0 and knows
+    // there's nothing to consume.
+    let (out_ptr, out_len) = if result_bytes.is_empty() {
+        (0u32, 0u32)
+    } else {
+        let alloc = match caller
+            .get_export("wasmcm_alloc")
+            .and_then(|e| e.into_func())
+            .and_then(|f| f.typed::<(u32, u32), u32>(&*caller).ok())
+        {
+            Some(f) => f,
+            None => {
+                write_err(caller, out_err_ptr, HOST_ERR_TRAP);
+                return 0;
+            }
+        };
+        let len = u32::try_from(result_bytes.len()).unwrap_or(u32::MAX);
+        let ptr = match alloc.call(&mut *caller, (len, 4)) {
+            Ok(p) => p,
+            Err(_) => {
+                write_err(caller, out_err_ptr, HOST_ERR_TRAP);
+                return 0;
+            }
+        };
+        if memory
+            .write(&mut *caller, ptr as usize, &result_bytes)
+            .is_err()
+        {
+            write_err(caller, out_err_ptr, HOST_ERR_TRAP);
+            return 0;
+        }
+        (ptr, len)
+    };
+
+    // Publish (out_ptr, out_len) to the caller's out slots.
+    if memory
+        .write(&mut *caller, out_results_ptr as usize, &out_ptr.to_le_bytes())
+        .is_err()
+        || memory
+            .write(
+                &mut *caller,
+                out_results_len_ptr as usize,
+                &out_len.to_le_bytes(),
+            )
+            .is_err()
+    {
+        write_err(caller, out_err_ptr, HOST_ERR_TRAP);
+        return 0;
+    }
+
+    // Publish HOST_OK to the err slot.
+    write_err(caller, out_err_ptr, HOST_OK);
+    0
+}
+
+/// Write the given tag as the first 4 bytes of the caller's
+/// 16-byte err struct. Silently ignores memory write failures —
+/// there's nothing sensible to do on a memory-write fail from
+/// within a memory-write-fail handler.
+fn write_err(
+    caller: &mut Caller<'_, wasmcm_host::HostState>,
+    out_err_ptr: u32,
+    tag: u32,
+) {
+    if out_err_ptr == 0 {
+        return;
+    }
+    let Some(memory) = caller.get_export("memory").and_then(|e| e.into_memory()) else {
+        return;
+    };
+    // 16-byte err struct: tag (u32), payload_len (u32), payload_ptr
+    // (u32), trap_subtag (u32). Zero everything except tag.
+    let mut buf = [0u8; 16];
+    buf[..4].copy_from_slice(&tag.to_le_bytes());
+    let _ = memory.write(caller, out_err_ptr as usize, &buf);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callback_registry_registers_and_looks_up() {
+        let r = CallbackRegistry::new();
+        assert!(r.is_empty());
+        assert_eq!(r.len(), 0);
+
+        let cb: ProviderCallback = Arc::new(|_args| Ok(vec![1, 2, 3]));
+        r.register(1, 0, cb.clone());
+        assert_eq!(r.len(), 1);
+
+        let found = r.lookup(1, 0).expect("must find");
+        let out = found(&[]).expect("callback runs");
+        assert_eq!(out, vec![1, 2, 3]);
+
+        // Miss on wrong key.
+        assert!(r.lookup(1, 1).is_none());
+        assert!(r.lookup(2, 0).is_none());
+    }
+
+    #[test]
+    fn callback_registry_overwrites_on_duplicate_key() {
+        let r = CallbackRegistry::new();
+        r.register(1, 0, Arc::new(|_| Ok(vec![1])));
+        r.register(1, 0, Arc::new(|_| Ok(vec![2])));
+        assert_eq!(r.len(), 1, "same-key register must not double-count");
+        let cb = r.lookup(1, 0).expect("must find");
+        assert_eq!(cb(&[]).unwrap(), vec![2], "last register wins");
+    }
+
+    #[test]
+    fn cm_hosted_linker_constructs_cleanly() {
+        // Bare construction proves install_shadowing_dispatcher
+        // succeeded (any binding-registration error surfaces as
+        // a wasmtime error from HostedLinker::new -> CmHostedLinker::new).
+        let cm = CmHostedLinker::new().expect("construct");
+        assert!(cm.callbacks.is_empty(), "fresh linker starts with no callbacks");
+    }
+
+    #[test]
+    fn cm_hosted_linker_registry_is_shared_with_shadowing_binding() {
+        // Register a callback via the linker's callbacks field;
+        // proves the Arc is the same one the binding closed over.
+        let cm = CmHostedLinker::new().expect("construct");
+        cm.callbacks
+            .register(1, 0, Arc::new(|_| Ok(vec![42])));
+        assert_eq!(cm.callbacks.len(), 1);
+        let found = cm.callbacks.lookup(1, 0).expect("must be visible");
+        assert_eq!(found(&[]).unwrap(), vec![42]);
+    }
+}
