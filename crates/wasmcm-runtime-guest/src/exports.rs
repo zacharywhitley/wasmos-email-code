@@ -683,6 +683,165 @@ pub extern "C" fn wasmcm_instantiate_with_grants_v1(
     })
 }
 
+/// wasmos ADR-0026 §F.6e step 4 (2026-08-12) — combined
+/// grants+imports instantiate. Union of
+/// [`wasmcm_instantiate_with_grants_v1`] (F.6a) and
+/// [`wasmcm_instantiate_with_imports_v2`]: decodes both frames,
+/// resolves the host-provider entries the imports frame names,
+/// instantiates the component with the resulting import map, and
+/// registers the resulting instance with its grants slot
+/// populated.
+///
+/// Enables the F.6e WasmCm-lane path where a workload's
+/// `wasmcm:host/grants-introspect@0.1.0` import routes through a
+/// host-side provider (wasmos `WasmosGrantsIntrospectProvider`)
+/// while the same workload's `grants` slot on the runtime-guest
+/// state is populated for F.6d readback.
+///
+/// Either frame may be empty (`_len == 0`), matching the
+/// behaviour of the two parent exports. All-empty degrades to
+/// [`wasmcm_instantiate_v2`] exactly (no grants attached, no
+/// import routing).
+///
+/// # Errors
+/// - `HOST_ERR_INVALID_HANDLE` — component handle out of range,
+///   or imports frame references an unknown provider handle.
+/// - `HOST_ERR_INVALID` — grants or imports frame is malformed
+///   (per the respective decoder's diagnostic).
+/// - Runtime errors surfaced by
+///   `wasmcm_runtime::Runtime::instantiate_with_imports`.
+///
+/// # Safety
+/// Both frame ranges must be valid guest-memory spans; every
+/// embedded `name_ptr` / `name_len` slice in the imports frame
+/// must be too. `out_err_ptr` mirrors the standard error slot.
+#[no_mangle]
+pub extern "C" fn wasmcm_instantiate_with_grants_and_imports_v1(
+    component_handle: u32,
+    grants_frame_ptr: u32,
+    grants_frame_len: u32,
+    imports_frame_ptr: u32,
+    imports_frame_len: u32,
+    out_err_ptr: u32,
+) -> u32 {
+    // Decode both frames up front — a malformed frame surfaces as
+    // a clean HOST_ERR_INVALID before touching the runtime.
+    let grants = match decode_grants_frame(grants_frame_ptr, grants_frame_len) {
+        Ok(g) => g,
+        Err(msg) => {
+            write_err(out_err_ptr, h::HOST_ERR_INVALID, msg, 0);
+            return 0;
+        }
+    };
+    let imports = match decode_imports_frame(imports_frame_ptr, imports_frame_len) {
+        Ok(v) => v,
+        Err(msg) => {
+            write_err(out_err_ptr, h::HOST_ERR_INVALID, msg, 0);
+            return 0;
+        }
+    };
+
+    // Follow `wasmcm_instantiate_with_imports_v2`'s three-phase
+    // pattern for re-entry safety under JSPI: prep + resolve under
+    // one `with_state` borrow → instantiate outside any borrow →
+    // register under a brief re-borrow.
+    struct Prepared {
+        component: Arc<wasmcm_ir::Component>,
+        resolved: Vec<(String, u32, u32, Option<wasmcm_runtime::HostCallbackMemory>)>,
+        runtime_ptr: *mut wasmcm_runtime::Runtime<crate::host_engine::HostEngineWasm>,
+    }
+
+    let prep_result: Result<Prepared, (u32, String, u32)> = with_state(|state| {
+        let Some(component) = state
+            .components
+            .get(component_handle as usize)
+            .and_then(Option::as_ref)
+            .cloned()
+        else {
+            return Err((
+                h::HOST_ERR_INVALID_HANDLE,
+                String::from("component handle out of range"),
+                0,
+            ));
+        };
+        let mut resolved: Vec<(String, u32, u32, Option<wasmcm_runtime::HostCallbackMemory>)> =
+            Vec::with_capacity(imports.len());
+        for row in &imports {
+            let Some(entry) = state.host_provider(HostProviderHandle(row.provider_handle))
+            else {
+                let msg = alloc::format!(
+                    "imports frame references unknown host provider handle {} for '{}'",
+                    row.provider_handle,
+                    row.name,
+                );
+                return Err((h::HOST_ERR_INVALID_HANDLE, msg, 0));
+            };
+            resolved.push((
+                row.name.to_string(),
+                row.provider_handle,
+                entry.num_funcs,
+                entry.memory,
+            ));
+        }
+        let runtime_ptr: *mut _ = &mut state.runtime;
+        Ok(Prepared {
+            component,
+            resolved,
+            runtime_ptr,
+        })
+    });
+    let Prepared {
+        component,
+        resolved,
+        runtime_ptr,
+    } = match prep_result {
+        Ok(p) => p,
+        Err((tag, msg, sub)) => {
+            write_err(out_err_ptr, tag, &msg, sub);
+            return 0;
+        }
+    };
+
+    // Build import map — mirror of _v2's construction.
+    let mut import_map: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    for (name, provider_handle, num_funcs, provider_memory) in resolved {
+        let dispatch: HostCallbackDispatch =
+            alloc::sync::Arc::new(move |func_idx, args| {
+                host_callback_dispatch(provider_handle, func_idx, args)
+            });
+        import_map.insert(
+            name,
+            ImportedInstance::HostCallback {
+                provider_id: HostProviderId(provider_handle),
+                num_funcs,
+                dispatch,
+                memory: provider_memory,
+            },
+        );
+    }
+
+    // Phase 2: no with_state borrow live — safe against JSPI
+    // re-entry through host-callback constructor code.
+    // SAFETY: runtime_ptr remains valid across the borrow gap as
+    // long as GLOBAL.inner isn't cleared. Same discipline _v2 uses.
+    let instantiate_result = unsafe {
+        (*runtime_ptr).instantiate_with_imports(component.clone(), import_map)
+    };
+
+    match instantiate_result {
+        Ok(inst) => with_state(|state| {
+            state
+                .register_instance_with_grants(component, inst, grants)
+                .0
+        }),
+        Err(e) => {
+            let (tag, msg, sub) = err_of_runtime(&e);
+            write_err(out_err_ptr, tag, &msg, sub);
+            0
+        }
+    }
+}
+
 /// Decode the v1 grants frame produced by
 /// `wasmcm_cm_host::encode_translated_caps_frame`. Returns a
 /// diagnostic string on any malformation so

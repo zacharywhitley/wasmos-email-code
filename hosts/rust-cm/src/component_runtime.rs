@@ -514,6 +514,179 @@ impl RuntimeGuest {
         Ok(())
     }
 
+    /// ADR-0026 (wasmos) §F.6e step 4 (2026-08-12) — build a
+    /// runtime-guest-decoded imports frame from a list of
+    /// `(interface_name, provider_handle)` pairs. Allocates each
+    /// name buffer via runtime-guest `wasmcm_alloc` + writes the
+    /// UTF-8 bytes, then packs the pointer-based row layout the
+    /// runtime-guest's `decode_imports_frame` expects:
+    ///
+    /// ```text
+    ///   [u32 count]
+    ///   { [u32 name_ptr | u32 name_len | u32 provider_handle] } × count
+    /// ```
+    ///
+    /// Returns the frame bytes. The caller passes them to
+    /// [`Self::instantiate_component_with_grants_and_imports`] or
+    /// [`Self::instantiate_component_with_imports`].
+    ///
+    /// # Lifetime of the name buffers
+    ///
+    /// Each name buffer sits in runtime-guest memory for the
+    /// lifetime of the returned imports frame's row that references
+    /// it. The runtime-guest's `decode_imports_frame` reads
+    /// name-ptr + name-len at instantiate time only; once
+    /// instantiate returns, the runtime-guest has consumed the
+    /// names and the buffers are dead. This helper does NOT free
+    /// them today — the leaked bytes are per-instantiate and small
+    /// (interface names). If a caller instantiates many components
+    /// in a loop this may want revisiting. Track as a follow-up
+    /// when a real workload surfaces the churn.
+    ///
+    /// # Errors
+    /// Wasmtime error surfaced during the `wasmcm_alloc` or
+    /// memory-write path.
+    pub fn build_imports_frame(
+        &self,
+        entries: &[(&str, u32)],
+    ) -> wasmtime::Result<Vec<u8>> {
+        let mut hl = self
+            .hosted
+            .lock()
+            .map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
+        let hl = &mut *hl;
+        let inst = hl
+            .store
+            .data()
+            .runtime_guest
+            .ok_or_else(|| msg("runtime-guest not instantiated"))?;
+        let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
+        let memory = inst
+            .get_memory(&mut hl.store, "memory")
+            .ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
+
+        // Frame layout: [u32 count] { [u32 ptr | u32 len | u32 handle] } × count
+        let mut frame = Vec::with_capacity(4 + entries.len() * 12);
+        let count = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+        frame.extend_from_slice(&count.to_le_bytes());
+        for (name, handle) in entries {
+            let name_bytes = name.as_bytes();
+            let name_len = u32::try_from(name_bytes.len()).unwrap_or(u32::MAX);
+            let name_ptr = alloc.call(&mut hl.store, (name_len, 1))?;
+            memory.write(&mut hl.store, name_ptr as usize, name_bytes)?;
+            frame.extend_from_slice(&name_ptr.to_le_bytes());
+            frame.extend_from_slice(&name_len.to_le_bytes());
+            frame.extend_from_slice(&handle.to_le_bytes());
+        }
+        Ok(frame)
+    }
+
+    /// ADR-0026 (wasmos) §F.6e step 4 (2026-08-12) — combined
+    /// grants+imports instantiate. Wraps
+    /// `wasmcm_instantiate_with_grants_and_imports_v1`. Union of
+    /// [`Self::instantiate_component_with_grants`] (F.6a) and
+    /// [`Self::instantiate_component_with_imports`] (Wall 2/F.4b).
+    /// Enables the F.6e WasmCm-lane path where the workload's
+    /// `wasmcm:host/grants-introspect@0.1.0` import routes
+    /// through a host-provider (via `imports_frame`) while the
+    /// runtime-guest side ALSO gets its `instance_grants` slot
+    /// populated for F.6d readback.
+    ///
+    /// Either frame may be empty. All-empty degrades to
+    /// [`Self::instantiate_component`].
+    ///
+    /// # Errors
+    /// Wasmtime error surfaced during the runtime-guest export
+    /// call; synthesized error carrying the err-struct diagnostic
+    /// on non-zero err_tag (invalid handle, malformed frame,
+    /// runtime instantiate failure).
+    pub fn instantiate_component_with_grants_and_imports(
+        &self,
+        component_handle: u32,
+        grants_frame: &[u8],
+        imports_frame: &[u8],
+    ) -> wasmtime::Result<u32> {
+        let mut hl = self
+            .hosted
+            .lock()
+            .map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
+        let hl = &mut *hl;
+        let inst = hl
+            .store
+            .data()
+            .runtime_guest
+            .ok_or_else(|| msg("runtime-guest not instantiated"))?;
+        let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
+        let inst_fn = inst.get_typed_func::<(u32, u32, u32, u32, u32, u32), u32>(
+            &mut hl.store,
+            "wasmcm_instantiate_with_grants_and_imports_v1",
+        )?;
+        let free = inst.get_typed_func::<(u32, u32), ()>(&mut hl.store, "wasmcm_free")?;
+        let memory = inst
+            .get_memory(&mut hl.store, "memory")
+            .ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
+
+        let (grants_ptr, grants_len) = if grants_frame.is_empty() {
+            (0u32, 0u32)
+        } else {
+            let len = u32::try_from(grants_frame.len()).unwrap_or(u32::MAX);
+            let ptr = alloc.call(&mut hl.store, (len, 4))?;
+            memory.write(&mut hl.store, ptr as usize, grants_frame)?;
+            (ptr, len)
+        };
+        let (imports_ptr, imports_len) = if imports_frame.is_empty() {
+            (0u32, 0u32)
+        } else {
+            let len = u32::try_from(imports_frame.len()).unwrap_or(u32::MAX);
+            let ptr = alloc.call(&mut hl.store, (len, 4))?;
+            memory.write(&mut hl.store, ptr as usize, imports_frame)?;
+            (ptr, len)
+        };
+
+        let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
+        let handle = inst_fn.call(
+            &mut hl.store,
+            (
+                component_handle,
+                grants_ptr,
+                grants_len,
+                imports_ptr,
+                imports_len,
+                err_ptr,
+            ),
+        )?;
+
+        if grants_len != 0 {
+            let _ = free.call(&mut hl.store, (grants_ptr, grants_len));
+        }
+        if imports_len != 0 {
+            let _ = free.call(&mut hl.store, (imports_ptr, imports_len));
+        }
+        if handle == 0 {
+            let mut err_buf = [0u8; 16];
+            memory.read(&hl.store, err_ptr as usize, &mut err_buf)?;
+            let tag = u32::from_le_bytes(err_buf[0..4].try_into().unwrap());
+            let payload_len = u32::from_le_bytes(err_buf[4..8].try_into().unwrap());
+            let payload_ptr = u32::from_le_bytes(err_buf[8..12].try_into().unwrap());
+            let trap_subtag = u32::from_le_bytes(err_buf[12..16].try_into().unwrap());
+            let payload = if payload_len > 0 && payload_ptr > 0 {
+                let mut buf = vec![0u8; payload_len as usize];
+                memory.read(&hl.store, payload_ptr as usize, &mut buf).ok();
+                let _ = free.call(&mut hl.store, (payload_ptr, payload_len));
+                String::from_utf8_lossy(&buf).into_owned()
+            } else {
+                String::new()
+            };
+            let _ = free.call(&mut hl.store, (err_ptr, 16));
+            return Err(msg(format!(
+                "wasmcm_instantiate_with_grants_and_imports_v1 failed: tag={tag} \
+                 trap_subtag={trap_subtag} msg={payload:?}"
+            )));
+        }
+        let _ = free.call(&mut hl.store, (err_ptr, 16));
+        Ok(handle)
+    }
+
     /// ADR-0026 (wasmos) §Rollout F.6d — read back the per-instance
     /// grants table F.6a's
     /// [`Self::instantiate_component_with_grants`] populated. Wire
