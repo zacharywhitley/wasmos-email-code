@@ -536,22 +536,42 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   closure)` method + `#[doc(hidden)]` `__callbacks()` accessor.
   4 new unit tests + 1 new integration test.
 
-  **Remaining F.6e wiring (steps 3-5, ordered):**
-  1. **Step 3 (task #78):** Wasmos-side
-     `WasmosGrantsIntrospectProvider` — one provider handle per
-     instantiate; captures the instance's `Vec<GuestGrant>` in
-     its closure; serializes `list<grant>` via
-     `wasmcm_cm_host::codec` (the same codec used by
-     `wasmcm_host_call_v2`'s args-frame / results-frame wire).
-     Includes a companion `has-grant` closure.
-  2. **Step 4 (task #79):** Wire the F.4b WasmCm arm to register
-     the provider via `RuntimeGuest::register_host_provider` +
-     `register_provider_callback` + `attach_host_provider_memory`
-     (memory + realloc sourced from the workload's own
-     instance) + include the handle in the imports frame passed
-     to `instantiate_component_with_grants` (may need a `_v2`
+  **F.6e step 3 landed (2026-08-12, wasmos-runtime — no separate
+  commit hash yet):** new `src/grants_introspect_provider.rs` with
+  a `register(runtime_guest, grants) -> WasmosGrantsIntrospectHandle`
+  factory. Registers via `RuntimeGuest::register_host_provider`
+  (interface `wasmcm:host/grants-introspect@0.1.0`, 2 funcs), then
+  two closures via `register_provider_callback`:
+  - `list-grants` (func_idx 0) — captures the instance's
+    `Vec<GuestGrant>` in an `Arc`, encodes `list<record{name,body}>`
+    as a runtime-guest-codec results-frame (TAG_LIST(13) +
+    TAG_RECORD(14) fields; body uses the TAG_LIST_U8_VIEW(25)
+    fast-path).
+  - `has-grant` (func_idx 1) — decodes the incoming `VString(name)`
+    args-frame, returns TAG_BOOL result.
+
+  Codec tags mirror `wasmcm-runtime-guest::codec` as literal
+  constants — the runtime-guest crate is wasm32-targeted, so
+  pulling it in as a native dep would be awkward. The tag set is
+  small enough (7 constants) to duplicate rather than depend on.
+
+  6 unit tests cover frame layouts + string-arg decoding. 1
+  integration smoke (`tests/adr_0026_f6e_provider_smoke.rs`,
+  fixture-gated) proves the registration surface lands both
+  callbacks in the shared registry + invoking them produces
+  well-formed result-frames the runtime-guest codec's inverse
+  can decode.
+
+  **Remaining F.6e wiring (steps 4-5, ordered):**
+  1. **Step 4 (task #79):** Wire the F.4b WasmCm arm to call
+     `grants_introspect_provider::register` at instantiate time
+     (per-instance, capturing the resolved `Vec<GuestGrant>`),
+     `attach_host_provider_memory` (memory + realloc sourced from
+     the workload's own instance) + include the handle in the
+     imports frame passed to
+     `instantiate_component_with_grants` (may need a `_v2`
      sibling accepting both grants + imports).
-  3. **Step 5 (task #80):** Test workload component (hand-rolled
+  2. **Step 5 (task #80):** Test workload component (hand-rolled
      or wit-bindgen'd) that imports
      `wasmcm:host/grants-introspect@0.1.0` and calls
      `list-grants()` + `has-grant(name)` — proves the memfull

@@ -5469,6 +5469,7 @@ name = "wasmcm-cm-host-rust"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "spin 0.9.9",
  "wasmcm-host-rust",
  "wasmtime 47.0.2",
 ]
@@ -5514,6 +5515,9 @@ dependencies = [
 [[package]]
 name = "wasmcm-ir"
 version = "0.0.1"
+dependencies = [
+ "spin 0.9.9",
+]
 
 [[package]]
 name = "wasmcm-loc"
@@ -5523,6 +5527,7 @@ version = "0.0.1"
 name = "wasmcm-parser"
 version = "0.0.1"
 dependencies = [
+ "spin 0.9.9",
  "thiserror 2.0.18",
  "wasmcm-ir",
  "wasmcm-loc",

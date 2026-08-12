@@ -164,6 +164,15 @@ pub mod sql_extensions;
 /// deferrals.
 pub mod capability_authority_boot;
 
+/// ADR-0026 §Rollout F.6e step 3 (2026-08-12) — WasmCm-lane
+/// counterpart to [`grants_introspect`]. Registers a host-provider
+/// for `wasmcm:host/grants-introspect@0.1.0` with the runtime-guest
+/// (via [`wasmcm_cm_host::component_runtime::RuntimeGuest`]'s F.6e
+/// step 2 surface), threading per-instance grants into closures that
+/// serialize `list<grant>` / `bool` via the runtime-guest codec's
+/// tagged wire. F.6e step 4 wires this from the F.4b WasmCm arm.
+pub mod grants_introspect_provider;
+
 /// ADR-0026 §Rollout F.6c — [`grants_introspect`]: guest-facing
 /// grants introspection interface (`wasmos:host/grants-introspect`).
 /// Ultimate workloads instantiated via
