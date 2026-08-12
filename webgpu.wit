@@ -516,7 +516,19 @@ interface gpu {
 
         /// Submit a batch of command buffers to `device.queue`. Buffers
         /// are consumed (WebGPU spec: a command buffer is single-use).
-        submit: func(buffers: list<command-buffer>);
+        ///
+        /// WIT-side note: the elements are borrowed rather than owned
+        /// so callers whose language runtimes track ownership
+        /// separately (typical C shims that dropcnt on `Release`) can
+        /// keep their own release code path unchanged after submit.
+        /// The wgpu-side consumption still happens — the host takes
+        /// the `wgpu::CommandBuffer` value out of the resource wrapper
+        /// during submit — but the wit-handle stays alive until the
+        /// caller drops it. Prevents double-drop traps when both the
+        /// canonical-ABI own-transfer and an explicit release fire on
+        /// the same handle (observed with executorch-wasm's
+        /// wasi-dawn-shim on the WebGPU-partitioned compute smoke).
+        submit: func(buffers: list<borrow<command-buffer>>);
 
         /// v0.8: `device.queue.onSubmittedWorkDone()`. Declared sync
         /// here (matches the fetch/request-adapter pattern); the JS

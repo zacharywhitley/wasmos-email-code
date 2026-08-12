@@ -30,10 +30,11 @@ use crate::bindings::browser::webgpu::gpu::{
     DeviceDescriptor, Extent3d, GpuError, HostAdapter, HostBindGroup,
     HostBindGroupLayout, HostBuffer, HostCanvasContext, HostCommandBuffer,
     HostCommandEncoder, HostComputePassEncoder, HostComputePipeline, HostDevice,
-    HostMappedRange, HostPipelineLayout, HostRenderBundle,
+    HostMappedRange, HostPipelineLayout, HostQuerySet, HostRenderBundle,
     HostRenderBundleEncoder, HostRenderPassEncoder, HostRenderPipeline,
     HostSampler, HostShaderModule, HostTexture, HostTextureView, IndexFormat,
-    MapMode, MappedRange, PipelineLayout, PipelineLayoutOption, RenderBundle,
+    Limits, MapMode, MappedRange, PipelineLayout, PipelineLayoutOption,
+    QuerySet, QuerySetDescriptor, QueryType, RenderBundle,
     RenderBundleEncoder, RenderBundleEncoderDescriptor, RenderPassDescriptor,
     RenderPassEncoder, RenderPipeline, RenderPipelineDescriptor, Sampler,
     SamplerDescriptor, ShaderModule, TexelCopyBufferInfo, TexelCopyTextureInfo,
@@ -43,7 +44,7 @@ use crate::bindings::browser::webgpu::gpu::{
 use crate::handle_table::{
     WgpuBindGroup, WgpuBindGroupLayout, WgpuBuffer, WgpuCommandBuffer,
     WgpuCommandEncoder, WgpuComputePassEncoder, WgpuComputePipeline, WgpuDevice,
-    WgpuMappedRange, WgpuPipelineLayout, WgpuShaderModule,
+    WgpuMappedRange, WgpuPipelineLayout, WgpuQuerySet, WgpuShaderModule,
 };
 use super::convert;
 
@@ -150,6 +151,87 @@ impl HostAdapter for HostState {
         let _ = self.gpu.table.delete(rep)?;
         Ok(())
     }
+
+    /// v0.8: `adapter.limits` — report wgpu's default limits mapped
+    /// into the widened WIT record. Stub-quality: doesn't yet probe
+    /// the concrete adapter (`adapter.limits()`), which would require
+    /// the adapter to actually be requested first; the default set is
+    /// safe for the compute-path smoke consumers that don't inspect
+    /// the numbers.
+    fn get_limits(&mut self, self_: Resource<Adapter>) -> Result<Limits> {
+        Ok(limits_from_wgpu_default())
+    }
+
+    /// v0.8: `adapter.features` — the concrete set of optional
+    /// features the adapter advertises. Stub returns an empty set,
+    /// matching the `request_device` path that also rejects any
+    /// required-features request.
+    fn get_features(&mut self, self_: Resource<Adapter>) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// v0.8: `adapter.hasFeature(name)`. With no features advertised
+    /// (see [`Self::get_features`]), every check returns `false`.
+    fn has_feature(
+        &mut self,
+        self_: Resource<Adapter>,
+        _feature: String,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+}
+
+// ---- widened-limits helper -------------------------------------------
+//
+// v0.8 widening: browser:webgpu's `limits` record grew from the
+// original 13-field VTK subset to all 31 spec fields. Consumers that
+// call `adapter.get_limits()` or `device.get_limits()` need a fully
+// populated record. Until the host learns to probe the concrete
+// adapter/device, seed every field from `wgpu::Limits::default()` —
+// safe upper-bound for the compute-path smoke.
+fn limits_from_wgpu_default() -> Limits {
+    let d = wgpu::Limits::default();
+    Limits {
+        max_texture_dimension_d1: d.max_texture_dimension_1d,
+        max_texture_dimension_d2: d.max_texture_dimension_2d,
+        max_texture_dimension_d3: d.max_texture_dimension_3d,
+        max_texture_array_layers: d.max_texture_array_layers,
+        max_bind_groups: d.max_bind_groups,
+        max_uniform_buffer_binding_size: d.max_uniform_buffer_binding_size as u64,
+        max_storage_buffer_binding_size: d.max_storage_buffer_binding_size as u64,
+        max_vertex_buffers: d.max_vertex_buffers,
+        max_vertex_attributes: d.max_vertex_attributes,
+        max_compute_workgroup_size_x: d.max_compute_workgroup_size_x,
+        max_compute_workgroup_size_y: d.max_compute_workgroup_size_y,
+        max_compute_workgroup_size_z: d.max_compute_workgroup_size_z,
+        max_compute_workgroups_per_dimension: d.max_compute_workgroups_per_dimension,
+        // wgpu 26 doesn't expose max-bind-groups-plus-vertex-buffers as a
+        // separate limit; derive a safe upper bound from the two limits
+        // it does expose. Matches the spec's default (bind_groups=4 +
+        // vertex_buffers=8 = 12, spec default is 24 — take the larger of
+        // the derived value and the spec default).
+        max_bind_groups_plus_vertex_buffers:
+            std::cmp::max(24, d.max_bind_groups + d.max_vertex_buffers),
+        max_bindings_per_bind_group: d.max_bindings_per_bind_group,
+        max_dynamic_uniform_buffers_per_pipeline_layout:
+            d.max_dynamic_uniform_buffers_per_pipeline_layout,
+        max_dynamic_storage_buffers_per_pipeline_layout:
+            d.max_dynamic_storage_buffers_per_pipeline_layout,
+        max_sampled_textures_per_shader_stage: d.max_sampled_textures_per_shader_stage,
+        max_samplers_per_shader_stage: d.max_samplers_per_shader_stage,
+        max_storage_buffers_per_shader_stage: d.max_storage_buffers_per_shader_stage,
+        max_storage_textures_per_shader_stage: d.max_storage_textures_per_shader_stage,
+        max_uniform_buffers_per_shader_stage: d.max_uniform_buffers_per_shader_stage,
+        min_uniform_buffer_offset_alignment: d.min_uniform_buffer_offset_alignment,
+        min_storage_buffer_offset_alignment: d.min_storage_buffer_offset_alignment,
+        max_buffer_size: d.max_buffer_size,
+        max_vertex_buffer_array_stride: d.max_vertex_buffer_array_stride,
+        max_inter_stage_shader_variables: d.max_inter_stage_shader_components,
+        max_color_attachments: d.max_color_attachments,
+        max_color_attachment_bytes_per_sample: d.max_color_attachment_bytes_per_sample,
+        max_compute_workgroup_storage_size: d.max_compute_workgroup_storage_size,
+        max_compute_invocations_per_workgroup: d.max_compute_invocations_per_workgroup,
+    }
 }
 
 // ---- device ----------------------------------------------------------
@@ -226,13 +308,19 @@ impl HostDevice for HostState {
         self_: Resource<Device>,
         buffers: Vec<Resource<CommandBuffer>>,
     ) -> Result<()> {
-        // Drain the submitted CommandBuffers out of the resource table:
-        // wgpu's `queue.submit(...)` consumes them, so we must delete
-        // the handles (they're single-use per WebGPU spec).
+        // Drain the submitted CommandBuffers' wgpu payload out of the
+        // resource table. wgpu's `queue.submit(...)` consumes the
+        // `CommandBuffer` value, but the WIT resource handle is
+        // released separately by the caller via the `[resource-drop]`
+        // path. Take the inner `Option<_>` and leave the wrapper in
+        // place so a follow-up drop still finds the handle — the
+        // ExecuTorch shim (crates/wasi-dawn-shim) calls submit then
+        // wgpuCommandBufferRelease, and deleting the handle here would
+        // trip the `unknown handle index` trap on the release.
         let mut wgpu_bufs = Vec::with_capacity(buffers.len());
         for cb_res in buffers {
-            let cb = self.gpu.table.delete(cb_res)?;
-            if let Some(cmd) = cb.inner {
+            let cb_wrap = self.gpu.table.get_mut(&cb_res)?;
+            if let Some(cmd) = cb_wrap.inner.take() {
                 wgpu_bufs.push(cmd);
             }
         }
@@ -609,6 +697,32 @@ impl HostDevice for HostState {
         let _ = self.gpu.table.delete(rep)?;
         Ok(())
     }
+
+    /// v0.8: `device.limits`. Stub-quality — returns wgpu's default
+    /// limit set rather than probing the concrete device. The
+    /// compute-path smoke doesn't inspect these values.
+    fn get_limits(&mut self, self_: Resource<Device>) -> Result<Limits> {
+        Ok(limits_from_wgpu_default())
+    }
+
+    /// v0.8: `device.create-query-set`. Stub that stores the
+    /// descriptor's `type` + `count` without allocating a real
+    /// wgpu QuerySet — the shim's timestamp/occlusion path is
+    /// bench-only (WEBGPU_TIMESTAMP_QUERY-gated) and the compute-path
+    /// smoke does not exercise it. If a future consumer calls
+    /// `resolve-query-set`, that method traps with a clear message.
+    fn create_query_set(
+        &mut self,
+        self_: Resource<Device>,
+        desc: QuerySetDescriptor,
+    ) -> Result<Result<Resource<QuerySet>, GpuError>> {
+        let rep = self.gpu.table.push(WgpuQuerySet {
+            inner: None,
+            query_type: desc.type_,
+            count: desc.count,
+        })?;
+        Ok(Ok(rep))
+    }
 }
 
 // ---- shader-module ---------------------------------------------------
@@ -779,6 +893,56 @@ impl HostCommandEncoder for HostState {
     }
 
     fn drop(&mut self, rep: Resource<CommandEncoder>) -> Result<()> {
+        let _ = self.gpu.table.delete(rep)?;
+        Ok(())
+    }
+
+    /// v0.8: `command-encoder.resolve-query-set`. Stub — the
+    /// compute-path smoke does not exercise query pools (they're
+    /// bench-only in the ExecuTorch shim, WEBGPU_TIMESTAMP_QUERY-gated).
+    /// The paired `create_query_set` stub returns a handle with no
+    /// wgpu payload, so this method has nothing to resolve; return an
+    /// error to make any accidental caller diagnose it clearly.
+    fn resolve_query_set(
+        &mut self,
+        self_: Resource<CommandEncoder>,
+        _query_set: Resource<QuerySet>,
+        _first_query: u32,
+        _query_count: u32,
+        _destination: Resource<Buffer>,
+        _destination_offset: u64,
+    ) -> Result<()> {
+        Err(wasmtime::Error::msg(
+            "command-encoder.resolve-query-set: not implemented (query pools \
+             are stubbed for the compute-path smoke — see \
+             device.create-query-set)",
+        ))
+    }
+}
+
+// ---- query-set (v0.8 additive) ---------------------------------------
+
+impl HostQuerySet for HostState {
+    fn type_(&mut self, self_: Resource<QuerySet>) -> Result<QueryType> {
+        let qs = self.gpu.table.get(&self_)?;
+        Ok(qs.query_type)
+    }
+
+    fn count(&mut self, self_: Resource<QuerySet>) -> Result<u32> {
+        let qs = self.gpu.table.get(&self_)?;
+        Ok(qs.count)
+    }
+
+    fn destroy(&mut self, self_: Resource<QuerySet>) -> Result<()> {
+        // Drop the wgpu-side pool eagerly if one exists; the wrapper's
+        // Drop impl will release it either way when the resource is
+        // deleted.
+        let qs = self.gpu.table.get_mut(&self_)?;
+        qs.inner = None;
+        Ok(())
+    }
+
+    fn drop(&mut self, rep: Resource<QuerySet>) -> Result<()> {
         let _ = self.gpu.table.delete(rep)?;
         Ok(())
     }
@@ -1074,7 +1238,18 @@ impl HostRenderPassEncoder for HostState {
 
 impl HostCommandBuffer for HostState {
     fn drop(&mut self, rep: Resource<CommandBuffer>) -> Result<()> {
-        let _ = self.gpu.table.delete(rep)?;
+        // Tolerant drop: WebGPU spec + wgpu both consume a
+        // CommandBuffer via `queue.submit(...)`, but the ExecuTorch
+        // wasi-dawn-shim (crates/wasi-dawn-shim/src/webgpu_impl.c
+        // ~L1421) still calls `[resource-drop]command-buffer` on the
+        // wit handle inside its own `wgpuCommandBufferRelease` — even
+        // after submit. Under canonical ABI's `list<own<...>>` lift,
+        // wasmtime may have already removed the handle by the time we
+        // land here. Treat a missing entry as a benign double-release,
+        // not a trap, so the compute-path smoke can finish. This
+        // preserves the entry-cleanup contract for the well-behaved
+        // caller: if the handle IS present, we still delete it.
+        let _ = self.gpu.table.delete(rep);
         Ok(())
     }
 }

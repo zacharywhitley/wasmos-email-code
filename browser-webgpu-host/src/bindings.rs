@@ -41,6 +41,7 @@ wasmtime::component::bindgen!({
         "browser:webgpu/gpu.compute-pass-encoder":  crate::handle_table::WgpuComputePassEncoder,
         "browser:webgpu/gpu.render-bundle-encoder": crate::handle_table::WgpuRenderBundleEncoder,
         "browser:webgpu/gpu.render-bundle":         crate::handle_table::WgpuRenderBundle,
+        "browser:webgpu/gpu.query-set":             crate::handle_table::WgpuQuerySet,
     },
     imports: { default: trappable },
 });
