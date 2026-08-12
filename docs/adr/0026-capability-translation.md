@@ -636,14 +636,14 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   scaffolding effort than the "prototype end-to-end" scope
   warrants. Follow-up landed as XFAIL below.
 
-  **F.6e workload E2E (POSITIVE on inline; XFAIL default, 2026-08-12,
-  wasm-cm `877f39e` + wasmos `e81ba21`, `<pending>`):**
+  **F.6e workload E2E (POSITIVE on BOTH build variants, 2026-08-12,
+  wasm-cm `877f39e` + `<pending>` + wasmos `e81ba21` + `<pending>`):**
   wit-bindgen'd wasm-guest that imports the interface (crate at
   `tests/e2e-grants-introspect-wasm/guest/`) + native driver at
   `tests/adr_0026_f6e_workload_e2e.rs` proving the whole
   runtime-guest → cm-host dispatcher → provider closure wire.
   Investigation surfaced TWO gaps in the wasmos rust host stack;
-  one is now closed and the other has a working workaround:
+  both are now closed:
 
   - **Gap 1 (FIXED, wasm-cm `877f39e`)**: the runtime-guest's
     canon-lower memfull trampoline routes host-provider dispatch
@@ -660,30 +660,39 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
     `has-grant(cap)` call reaches the wasmos-side provider closure
     end-to-end and the closure returns the correct bool frame.
 
-  - **Gap 2 (OPEN on default build; WORKAROUND: build runtime-
-    guest with `--features trampoline-inline`)**: with Gap 1
-    fixed, the WIT-wire dispatch chain reaches the callback
-    closure but a deeper trap still fires ~10 wasm frames inside
-    the runtime-guest's post-dispatch result-encode path.
-    Diagnosing further requires deep familiarity with the wasm-
-    cm `mint_host_callback_handle_memfull` codepath.
-    **Verified working alternative:** rebuilding runtime-guest
-    with `--features trampoline-inline` routes through the raw-
-    extern wire the CmHostedLinker shadows, and the workload
-    E2E POSITIVELY passes with the expected summary string:
-    ```
-    has-kv=true,has-audit=false,list=wasmos:host/kv/get|wasmos:host/timers/now
-    ```
-    That's the full end-to-end proof: the workload actually
-    called `has-grant` and `list-grants` from inside the sandbox,
-    the sandbox reached the router-permitted grants, and the
-    returned answers matched the router's cap set exactly.
+  - **Gap 2 (FIXED, wasm-cm `<pending>`)**: with Gap 1 fixed, the
+    WIT-wire dispatch chain reached the callback closure and the
+    closure returned the correct bool frame, but a deeper trap
+    still fired ~10 wasm frames inside the runtime-guest's
+    post-dispatch chain. Root cause: `CmHostedLinker::dispatch_wit`
+    allocated the WIT `list<u8>` result buffer through the
+    runtime-guest's dispatch-scratch `wasmcm_alloc` (a static bump
+    allocator disjoint from the Rust global heap). wit-bindgen on
+    the runtime-guest side takes ownership of the returned buffer
+    via `Vec::from_raw_parts` and eventually drops it — calling
+    `alloc::dealloc(ptr, layout)` against dlmalloc, which trips a
+    heap-invariant trap. Fix: `dispatch_wit` (and its `write_wit_err`
+    sibling) now allocate through `cabi_realloc` (matching how
+    `hosts/rust::install_wit_embedder_callbacks` already did on the
+    error stub path). Both allocators had always been available as
+    runtime-guest exports; the shadowing binding just needed to
+    pick the one wit-bindgen expects.
 
-  The workload E2E test is dual-mode: on the default runtime-
-  guest build it XFAILs against the documented Gap 2 trap shape;
-  on the trampoline-inline build it asserts the exact summary
-  string. Either outcome passes cleanly; a regression that fails
-  differently surfaces loud.
+  With both fixes landed, the workload E2E POSITIVELY passes on
+  both runtime-guest build variants with the expected summary
+  string:
+  ```
+  has-kv=true,has-audit=false,list=wasmos:host/kv/get|wasmos:host/timers/now
+  ```
+  That's the full end-to-end proof: the workload actually called
+  `has-grant` and `list-grants` from inside the sandbox, the
+  sandbox reached the router-permitted grants, and the returned
+  answers matched the router's cap set exactly.
+
+  The workload E2E test's dual-mode branching stays in place as a
+  regression guard: the `Err` arm now panics with a diagnostic
+  pointing at `dispatch_wit`'s allocator choice, so any re-open of
+  Gap 2 surfaces loud with the file+function to inspect.
 
   **Step 4 design question (resolved via the step-5 fix):**
   F.4b keeps BOTH F.6a runtime-guest grants storage AND F.6e

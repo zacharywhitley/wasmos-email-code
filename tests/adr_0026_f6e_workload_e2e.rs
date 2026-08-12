@@ -4,36 +4,45 @@
 //! `wasmcm:host/grants-introspect@0.1.0` and calls `has-grant` +
 //! `list-grants` from inside the sandbox.
 //!
-//! # Current state: dual-mode (POSITIVE with inline, XFAIL default)
+//! # Current state: POSITIVE on BOTH runtime-guest build variants
 //!
-//! Investigation on 2026-08-12 surfaced two runtime-side gaps
-//! that both had to close for this workload E2E to pass. The
-//! test now supports both runtime-guest build variants and
-//! asserts on whichever outcome matches:
+//! Investigation on 2026-08-12 surfaced two runtime-side gaps that
+//! both had to close for this workload E2E to pass positively.
+//! Both closed 2026-08-12; the test asserts the exact expected
+//! summary string on both runtime-guest build variants:
 //!
 //! - **runtime-guest built with `--features trampoline-inline`
 //!   (wasm-cm)** → **POSITIVE PATH**. The workload's canon-lower
 //!   routes through the raw-extern `env.wasmcm_host_call_v2` wire
-//!   (which the F.6e step 2 CmHostedLinker shadowed), the provider
-//!   closure fires end-to-end, and the guest returns the expected
-//!   summary string. Test asserts the exact string.
+//!   (which the F.6e step 2 CmHostedLinker shadowed).
 //!
 //! - **runtime-guest built WITHOUT `trampoline-inline` (default
-//!   `just build-runtime-guest`)** → **XFAIL**. The runtime-guest
-//!   routes through the WIT-wire `wasmos:host/embedder-callbacks@
-//!   0.1.0::host-call` instead. This test's landing commits added
-//!   CmHostedLinker shadowing for that wire too (Gap 1 fix at
-//!   wasm-cm `877f39e`) — the callback closure now DOES fire
-//!   end-to-end under that path, but a deeper trap surfaces in
-//!   the runtime-guest's post-dispatch result-encode chain
-//!   (Gap 2, still open; ~10 wasm frames inside the runtime-guest
-//!   below the workload's `has-grant` shim). Test asserts the
-//!   documented trap shape so a regression that fails differently
-//!   surfaces loud.
+//!   `just build-runtime-guest`)** → **POSITIVE PATH** (as of the
+//!   Gap 2 fix). The runtime-guest routes through the WIT-wire
+//!   `wasmos:host/embedder-callbacks@0.1.0::host-call` instead.
+//!   - Gap 1 (wasm-cm `877f39e`, 2026-08-12): CmHostedLinker
+//!     shadowed the WIT-wire binding so it also routes to the
+//!     shared `CallbackRegistry`. Callback closure now fires.
+//!   - Gap 2 (wasm-cm follow-up, 2026-08-12): `dispatch_wit`
+//!     allocated the WIT `list<u8>` result buffer via the runtime-
+//!     guest's dispatch-scratch `wasmcm_alloc`, but wit-bindgen on
+//!     the runtime-guest side takes ownership of the returned
+//!     buffer via `Vec::from_raw_parts` and drops it through the
+//!     Rust global allocator (`cabi_realloc`). The two allocators
+//!     are disjoint — a `wasmcm_alloc` pointer freed through
+//!     `dealloc` tripped a dlmalloc heap-invariant trap ~10 wasm
+//!     frames into the drop chain. Fix: `dispatch_wit` now
+//!     allocates through `cabi_realloc` (matching how the sibling
+//!     `install_wit_embedder_callbacks` stub in `hosts/rust`
+//!     already worked).
 //!
-//! ## What "Gap 2" looks like when it fires
+//! The dual-mode branching below stays in place as a regression
+//! guard: if a change re-opens Gap 2 the XFAIL arm asserts the
+//! documented trap shape so the failure remains legible.
 //!
-//! With the default build, the trap wasmtime surfaces looks like:
+//! ## What "Gap 2" looked like when it fired (pre-fix)
+//!
+//! With the default build the trap wasmtime surfaced looked like:
 //!
 //! ```text
 //!   TrapCode::Other("host-call: error while executing at wasm
@@ -45,13 +54,22 @@
 //!      ...")
 //! ```
 //!
-//! Diagnosing further needs deep familiarity with the wasm-cm
-//! `mint_host_callback_handle_memfull` codepath — separate wasm-cm-
-//! side investigation. The trampoline-inline variant is the
-//! documented working path for host-provider consumers today.
+//! Frames 0-10 are the runtime-guest wasm executing wit-bindgen's
+//! drop-of-`Vec<u8>` chain: `Vec::drop` → `alloc::dealloc` → the
+//! Rust global-allocator dealloc against a pointer never owned by
+//! it. Frame 11 is the workload's `has-grant` import shim; frame
+//! 12 is `smoke.run` itself.
 //!
-//! ## How to build the inline-mode fixture
+//! ## How to build each runtime-guest variant
 //!
+//! Default (WIT-wire; production):
+//! ```bash
+//! cd ../wasm-cm
+//! cargo build -p wasmcm-runtime-guest \
+//!   --target wasm32-unknown-unknown --release
+//! ```
+//!
+//! Inline (raw-extern):
 //! ```bash
 //! cd ../wasm-cm
 //! cargo build -p wasmcm-runtime-guest \
@@ -59,24 +77,16 @@
 //!   --release --features trampoline-inline
 //! ```
 //!
-//! Note: this diverges the SHA from the workspace-test-vetted
-//! receipts (`crates/wasmcm-runtime-guest/tests/componentize.rs`).
-//! Rebuild without the feature to restore.
+//! Note: the inline build diverges the SHA from the workspace-
+//! test-vetted receipts (`crates/wasmcm-runtime-guest/tests/
+//! componentize.rs`). Rebuild without the feature to restore.
 //!
-//! # What lives here now
+//! # What lives here
 //!
 //! - The `guest/` crate — a working wit-bindgen'd wasm32-unknown-
 //!   unknown component that imports the interface and calls it.
-//!   Bit-exact fixture ready to exercise once the infra lands.
 //! - `fixtures/workload.component.wasm` — the componentized guest.
-//!   Rebuild recipe in `guest/README.md` when the infra unblocks
-//!   this path.
-//! - This test file — `#[ignore]`-gated with a skip-with-diagnostic
-//!   contract that documents the exact gap the caller hit.
-//!
-//! When the infra lands, remove the `SKIP_UNTIL_INFRA_LANDS`
-//! constant and flip the `#[should_panic]` back to positive
-//! assertions on the expected summary string.
+//!   Rebuild recipe in `guest/README.md`.
 //!
 //! # What step-5 already covers
 //!
@@ -84,8 +94,8 @@
 //! end through `CM.invoke("instantiate", ...)` and drives the
 //! provider closures directly with synthetic arg frames. That's the
 //! CM-plumbing proof — the wasmos-side wiring is verified. What
-//! this file will add (once unblocked) is the sandbox-side proof:
-//! canon-lift `list<record>` returns, canon-lower `string` args.
+//! this file adds is the sandbox-side proof: canon-lift
+//! `list<record>` returns, canon-lower `string` args.
 
 #![allow(deprecated)]
 
@@ -187,20 +197,25 @@ async fn workload_actually_calls_grants_introspect_from_inside_the_sandbox() {
 
     // Invoke the guest's exported `run()` function. Empty args
     // frame — the guest sources everything from the imported
-    // interface. Dual-mode assertion — see the module docstring
-    // for the two runtime-guest build variants and their expected
-    // outcomes.
+    // interface.
+    //
+    // Both runtime-guest build variants (default WIT-wire and
+    // `--features trampoline-inline` raw-extern) now hit the
+    // POSITIVE PATH as of the ADR-0026 §F.6e Gap 1 + Gap 2 fixes
+    // (2026-08-12) — see the module docstring. The XFAIL arm
+    // stays in place as a regression guard: if a future change
+    // re-opens Gap 2, the failure surfaces with the documented
+    // trap shape rather than an opaque diff, and the panic message
+    // points the next investigator at the right file.
     let call_result =
         runtime_guest.call_export(instance_handle, EXPORT_NAME, &[]);
 
     match call_result {
         Ok(frame) => {
-            // POSITIVE PATH — runtime-guest was built with
-            // `--features trampoline-inline`, so the workload's
-            // canon-lower routes through the raw-extern wire the
-            // CmHostedLinker shadows, and the dispatch chain reaches
-            // the provider closure end-to-end. Assert on the exact
-            // summary the guest returns.
+            // POSITIVE PATH — the CmHostedLinker's shadowed
+            // wire (raw-extern with `trampoline-inline`, WIT-wire
+            // by default) routes the workload's canon-lower into
+            // the provider closure end-to-end.
             let frame = frame
                 .expect("call_export must produce a result frame on the positive path");
             let payload = decode_result_string_frame(&frame)
@@ -221,28 +236,22 @@ async fn workload_actually_calls_grants_introspect_from_inside_the_sandbox() {
             }
         }
         Err(e) => {
-            // XFAIL PATH — default runtime-guest build routes through
-            // the WIT-wire, which trips Gap 2 (see docstring). Assert
-            // on the SHAPE of the documented trap so a regression that
-            // fails differently surfaces loud.
+            // REGRESSION GUARD — pre-fix this was the default-build
+            // XFAIL arm (WIT-wire Gap 2, allocator-mismatch trap in
+            // the runtime-guest's post-dispatch `Vec<u8>` drop). If
+            // this fires again, the fix in `wasm-cm hosts/rust-cm/
+            // src/cm_hosted_linker.rs::dispatch_wit` (must allocate
+            // the WIT `list<u8>` result via `cabi_realloc`, not
+            // `wasmcm_alloc`) has regressed — see the module
+            // docstring.
             let msg = format!("{e:?}");
-            assert!(
-                msg.contains("host-call: error while executing"),
-                "expected either POSITIVE PATH success (runtime-guest \
-                 built with trampoline-inline) or the documented \
-                 `host-call: error while executing` trap firing in \
-                 the runtime-guest's result-encode path (default \
-                 build, Gap 2), got a different error — investigate \
-                 whether Gap 2 closed or a NEW regression surfaced. \
-                 Full error: {msg}"
-            );
-            eprintln!(
-                "workload E2E XFAIL — Gap 1 (WIT-wire dispatch to \
-                 CallbackRegistry) closed, Gap 2 (deeper runtime-guest \
-                 result-encode trap on the non-inline path) still \
-                 open. Rebuild runtime-guest with \
-                 `--features trampoline-inline` for the POSITIVE PATH \
-                 (see docstring)."
+            panic!(
+                "expected the POSITIVE PATH but got an error. If the \
+                 message contains 'host-call: error while executing', \
+                 ADR-0026 §F.6e Gap 2 has re-opened (WIT-wire result \
+                 buffer must be allocated via `cabi_realloc`, not \
+                 `wasmcm_alloc`, in wasm-cm `hosts/rust-cm/src/\
+                 cm_hosted_linker.rs::dispatch_wit`). Full error: {msg}"
             );
         }
     }
