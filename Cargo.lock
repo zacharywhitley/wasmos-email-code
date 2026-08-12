@@ -5471,6 +5471,7 @@ dependencies = [
  "anyhow",
  "spin 0.9.9",
  "wasmcm-host-rust",
+ "wasmparser 0.253.0",
  "wasmtime 47.0.2",
 ]
 
