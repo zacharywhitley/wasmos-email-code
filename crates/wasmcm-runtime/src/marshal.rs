@@ -1620,7 +1620,10 @@ pub(crate) fn call_realloc(
 // `memory_read` / `memory_write` API).
 // -----------------------------------------------------------------------------
 
-fn encode_string(s: &str, encoding: StringEncoding) -> Result<(Vec<u8>, u32, u32), RuntimeError> {
+pub(crate) fn encode_string(
+    s: &str,
+    encoding: StringEncoding,
+) -> Result<(Vec<u8>, u32, u32), RuntimeError> {
     match encoding {
         StringEncoding::Utf8 => {
             let bytes = s.as_bytes();
@@ -1686,7 +1689,7 @@ fn encode_string(s: &str, encoding: StringEncoding) -> Result<(Vec<u8>, u32, u32
     }
 }
 
-fn decode_string(
+pub(crate) fn decode_string(
     bytes: &[u8],
     declared: StringEncoding,
     tagged: u32,
@@ -4700,7 +4703,7 @@ pub(crate) fn call_realloc_dyn(
 }
 
 /// `&dyn HostEngine` mirror of [`load_string`].
-fn load_string_dyn(
+pub(crate) fn load_string_dyn(
     engine: &dyn HostEngine,
     memory: MemoryHandle,
     ptr: u32,

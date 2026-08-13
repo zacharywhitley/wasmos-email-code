@@ -409,6 +409,7 @@ fn push_variant_ops(
     component: &Component,
     cases: &[VariantCase],
     shape: VariantShape,
+    _allow_memfull: Option<StringEncoding>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
     let mut case_plans: Vec<VariantCasePlan> = Vec::with_capacity(cases.len());
@@ -426,7 +427,13 @@ fn push_variant_ops(
         let (payload_ops, payload_flats) = match &c.ty {
             None => (None, Vec::new()),
             Some(vt) => {
-                let Some(ops) = try_build_val_ops(component, vt)? else {
+                // R4.N holdout: variant / option / result payloads
+                // stay memfree-only. The canonical variant
+                // `joined_flats` coercion path assumes flat-only leaf
+                // ops; extending it to fused leaves needs per-slot
+                // memory copies inside the variant frame — scoped for
+                // a later round.
+                let Some(ops) = try_build_val_ops(component, vt, None)? else {
                     return Ok(false);
                 };
                 let flats = flatten_vt_local(component, vt)?;
@@ -462,9 +469,13 @@ fn push_variant_ops(
 fn push_option_ops(
     component: &Component,
     inner: &ValType,
+    _allow_memfull: Option<StringEncoding>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
-    let Some(inner_ops) = try_build_val_ops(component, inner)? else {
+    // R4.N holdout: `option<string>` / `option<list<_>>` inner
+    // payloads still refuse — see the same-shape comment on
+    // `push_variant_ops`.
+    let Some(inner_ops) = try_build_val_ops(component, inner, None)? else {
         return Ok(false);
     };
     let inner_flats = flatten_vt_local(component, inner)?;
@@ -497,12 +508,16 @@ fn push_result_ops(
     component: &Component,
     ok: Option<&ValType>,
     err: Option<&ValType>,
+    _allow_memfull: Option<StringEncoding>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
+    // R4.N holdout: `result<string, _>` / `result<list<_>, _>` etc.
+    // still refuse — see the same-shape comment on
+    // `push_variant_ops`.
     let (ok_ops, ok_flats) = match ok {
         None => (None, Vec::new()),
         Some(vt) => {
-            let Some(o) = try_build_val_ops(component, vt)? else {
+            let Some(o) = try_build_val_ops(component, vt, None)? else {
                 return Ok(false);
             };
             (Some(o.into_boxed_slice()), flatten_vt_local(component, vt)?)
@@ -511,7 +526,7 @@ fn push_result_ops(
     let (err_ops, err_flats) = match err {
         None => (None, Vec::new()),
         Some(vt) => {
-            let Some(o) = try_build_val_ops(component, vt)? else {
+            let Some(o) = try_build_val_ops(component, vt, None)? else {
                 return Ok(false);
             };
             (Some(o.into_boxed_slice()), flatten_vt_local(component, vt)?)
@@ -636,6 +651,7 @@ fn flatten_def_local(
 fn push_record_ops(
     component: &Component,
     fields: &[RecordField],
+    allow_memfull: Option<StringEncoding>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
     let mut labels: Vec<String> = Vec::with_capacity(fields.len());
@@ -651,7 +667,7 @@ fn push_record_ops(
         labels: labels.into_boxed_slice(),
     });
     for f in fields {
-        if !push_val_ops(component, &f.ty, out)? {
+        if !push_val_ops(component, &f.ty, allow_memfull, out)? {
             return Ok(false);
         }
     }
@@ -662,13 +678,14 @@ fn push_record_ops(
 fn push_tuple_ops(
     component: &Component,
     elements: &[ValType],
+    allow_memfull: Option<StringEncoding>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
     out.push(PlanOp::EnterTuple {
         element_count: elements.len(),
     });
     for e in elements {
-        if !push_val_ops(component, e, out)? {
+        if !push_val_ops(component, e, allow_memfull, out)? {
             return Ok(false);
         }
     }
@@ -694,7 +711,7 @@ fn count_flat_slots(ops: &[PlanOp]) -> usize {
     let mut n = 0usize;
     for op in ops {
         match op {
-            PlanOp::Leaf(_) => n = n.saturating_add(1),
+            PlanOp::Leaf(k) => n = n.saturating_add(leaf_flat_width(k)),
             PlanOp::Variant { joined_flats, .. } => {
                 n = n.saturating_add(joined_flats.len());
             }
@@ -704,6 +721,15 @@ fn count_flat_slots(ops: &[PlanOp]) -> usize {
         }
     }
     n
+}
+
+/// Per-leaf flat width. R3 leaves are single-slot; R4 memfull leaves
+/// carry a two-slot canonical `(ptr, second)` header.
+const fn leaf_flat_width(k: &LeafKind) -> usize {
+    match k {
+        LeafKind::ListU8 | LeafKind::String(_) | LeafKind::ListScalar { .. } => 2,
+        _ => 1,
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -723,6 +749,35 @@ pub(crate) fn lower_via_plan(
     args: &[ComponentValue],
     resources: &mut ResourceCtx<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
+    if plan.requires_memory {
+        return Err(RuntimeError::Unsupported(
+            "plan lower_via_plan: memfull plan requires MemfullCtx; \
+             call lower_via_plan_memfull instead"
+                .into(),
+        ));
+    }
+    lower_via_plan_impl(plan, args, resources, None)
+}
+
+/// R4 memfull-aware [`lower_via_plan`]. Accepts every plan
+/// [`lower_via_plan`] accepts PLUS plans with R4 memfull leaves.
+/// The [`MemfullCtx`] is consulted only by the memfull leaf ops.
+#[allow(dead_code)]
+pub(crate) fn lower_via_plan_memfull(
+    plan: &MarshalPlan,
+    args: &[ComponentValue],
+    resources: &mut ResourceCtx<'_>,
+    mem_ctx: MemfullCtx<'_>,
+) -> Result<Vec<Value>, RuntimeError> {
+    lower_via_plan_impl(plan, args, resources, Some(&mem_ctx))
+}
+
+fn lower_via_plan_impl(
+    plan: &MarshalPlan,
+    args: &[ComponentValue],
+    resources: &mut ResourceCtx<'_>,
+    mem_ctx: Option<&MemfullCtx<'_>>,
+) -> Result<Vec<Value>, RuntimeError> {
     if args.len() != plan.params.len() {
         return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
             expected: "plan-params arity matches arg count",
@@ -731,7 +786,7 @@ pub(crate) fn lower_via_plan(
     }
     let mut out = Vec::with_capacity(plan.params_flat_width);
     for (ops, arg) in plan.params.iter().zip(args.iter()) {
-        lower_one(ops, arg, &mut out, resources)?;
+        lower_one(ops, arg, &mut out, resources, mem_ctx)?;
     }
     Ok(out)
 }
@@ -741,6 +796,7 @@ fn lower_one(
     root: &ComponentValue,
     out: &mut Vec<Value>,
     resources: &mut ResourceCtx<'_>,
+    mem_ctx: Option<&MemfullCtx<'_>>,
 ) -> Result<(), RuntimeError> {
     // A single work stack of frames. Each frame either has an owned
     // Vec (for record-shaped aggregates, where we need to copy field
@@ -800,7 +856,7 @@ fn lower_one(
             }
             PlanOp::Leaf(kind) => {
                 let target_owned = next_lower_target_owned(&mut stack)?;
-                lower_leaf(kind, &target_owned, out, resources)?;
+                lower_leaf(kind, &target_owned, out, resources, mem_ctx)?;
             }
             PlanOp::Variant {
                 cases,
@@ -808,7 +864,15 @@ fn lower_one(
                 shape,
             } => {
                 let target_owned = next_lower_target_owned(&mut stack)?;
-                lower_variant(cases, joined_flats, *shape, &target_owned, out, resources)?;
+                lower_variant(
+                    cases,
+                    joined_flats,
+                    *shape,
+                    &target_owned,
+                    out,
+                    resources,
+                    mem_ctx,
+                )?;
             }
         }
     }
@@ -828,6 +892,7 @@ fn lower_variant(
     value: &ComponentValue,
     out: &mut Vec<Value>,
     resources: &mut ResourceCtx<'_>,
+    mem_ctx: Option<&MemfullCtx<'_>>,
 ) -> Result<(), RuntimeError> {
     let variant = shape_to_variant_view(shape, value)?;
     let ComponentValue::Variant {
@@ -857,7 +922,7 @@ fn lower_variant(
         (None, None) => Vec::new(),
         (Some(pv), Some(ops)) => {
             let mut buf: Vec<Value> = Vec::with_capacity(case_plan.payload_flats.len());
-            lower_one(ops, pv, &mut buf, resources)?;
+            lower_one(ops, pv, &mut buf, resources, mem_ctx)?;
             buf
         }
         (Some(_), None) => {
@@ -1055,6 +1120,7 @@ fn lower_leaf(
     v: &ComponentValue,
     out: &mut Vec<Value>,
     resources: &mut ResourceCtx<'_>,
+    mem_ctx: Option<&MemfullCtx<'_>>,
 ) -> Result<(), RuntimeError> {
     match kind {
         LeafKind::Bool => {
@@ -1205,8 +1271,316 @@ fn lower_leaf(
             #[allow(clippy::cast_possible_wrap)]
             out.push(Value::I32(raw as i32));
         }
+        // R4.1 `list<u8>` — canonical `[ptr, count]` wire pair.
+        // Accepts either the ADR-018 Option B `ComponentValue::Bytes`
+        // fast form OR the classical `ComponentValue::List(Vec<U8>)`
+        // shape — the codec-side hot path emits `Bytes` but older
+        // lift walkers still emit `List<U8>`, and the interpreter's
+        // paired lower accepts both. Mirror that acceptance so the
+        // fused path is a strict superset.
+        LeafKind::ListU8 => {
+            let ctx = require_mem_ctx(mem_ctx, "list<u8>")?;
+            let bytes: Cow<'_, [u8]> = match v {
+                ComponentValue::Bytes(b) => Cow::Borrowed(b.as_slice()),
+                ComponentValue::List(elems) => {
+                    let mut buf = Vec::with_capacity(elems.len());
+                    for e in elems {
+                        let ComponentValue::U8(x) = e else {
+                            return Err(mismatch("list<u8> element", e));
+                        };
+                        buf.push(*x);
+                    }
+                    Cow::Owned(buf)
+                }
+                other => return Err(mismatch("list<u8>", other)),
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let count = bytes.len() as u32;
+            let ptr = if count == 0 {
+                0
+            } else {
+                let p = crate::marshal::call_realloc_dyn(ctx.engine, ctx.realloc, 1, count)?;
+                ctx.engine
+                    .memory_write(ctx.memory, u64::from(p), bytes.as_ref())
+                    .map_err(RuntimeError::Engine)?;
+                p
+            };
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                out.push(Value::I32(ptr as i32));
+                out.push(Value::I32(count as i32));
+            }
+        }
+        // R4.1/R4.2 `string` — encode per the leaf's baked encoding
+        // (from the `canon lower` opt bag at plan-build time),
+        // allocate via `cabi_realloc`, `memory_write` the payload,
+        // emit `[ptr, tagged]`.
+        LeafKind::String(encoding) => {
+            let ctx = require_mem_ctx(mem_ctx, "string")?;
+            let ComponentValue::Str(s) = v else {
+                return Err(mismatch("string", v));
+            };
+            let (payload, tagged, align) = crate::marshal::encode_string(s, *encoding)?;
+            #[allow(clippy::cast_possible_truncation)]
+            let payload_len = payload.len() as u32;
+            let ptr = if payload_len == 0 {
+                0
+            } else {
+                let p = crate::marshal::call_realloc_dyn(
+                    ctx.engine,
+                    ctx.realloc,
+                    align,
+                    payload_len,
+                )?;
+                ctx.engine
+                    .memory_write(ctx.memory, u64::from(p), &payload)
+                    .map_err(RuntimeError::Engine)?;
+                p
+            };
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                out.push(Value::I32(ptr as i32));
+                out.push(Value::I32(tagged as i32));
+            }
+        }
+        // R4.2 `list<T>` for a trivially-copyable scalar `T` —
+        // per-element convert into a contiguous byte buffer, allocate
+        // via `cabi_realloc` at `elem_align`, `memory_write` the
+        // buffer, emit `[ptr, count]`.
+        LeafKind::ListScalar {
+            elem_prim,
+            elem_size,
+            elem_align,
+        } => {
+            let ctx = require_mem_ctx(mem_ctx, "list<T> scalar")?;
+            let elems = match v {
+                ComponentValue::List(l) => l.as_slice(),
+                other => return Err(mismatch("list<T>", other)),
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let count = elems.len() as u32;
+            let byte_len = count.checked_mul(*elem_size).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan lower_leaf: list<T> byte length overflows u32".into(),
+                )
+            })?;
+            let ptr = if count == 0 {
+                0
+            } else {
+                let mut buf = Vec::with_capacity(byte_len as usize);
+                for e in elems {
+                    encode_scalar_into(*elem_prim, e, &mut buf)?;
+                }
+                debug_assert_eq!(
+                    buf.len() as u32,
+                    byte_len,
+                    "list<T> encoded byte length mismatches count * elem_size"
+                );
+                let p = crate::marshal::call_realloc_dyn(
+                    ctx.engine,
+                    ctx.realloc,
+                    *elem_align,
+                    byte_len,
+                )?;
+                ctx.engine
+                    .memory_write(ctx.memory, u64::from(p), &buf)
+                    .map_err(RuntimeError::Engine)?;
+                p
+            };
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                out.push(Value::I32(ptr as i32));
+                out.push(Value::I32(count as i32));
+            }
+        }
     }
     Ok(())
+}
+
+/// Extract a [`MemfullCtx`] from `mem_ctx` or surface a diagnostic
+/// naming the offending shape when the caller neglected to route
+/// through the memfull entry point.
+fn require_mem_ctx<'a>(
+    mem_ctx: Option<&MemfullCtx<'a>>,
+    shape: &'static str,
+) -> Result<MemfullCtx<'a>, RuntimeError> {
+    // `MemfullCtx` is `Copy` — safe to return an owned copy so the
+    // caller doesn't have to juggle borrow lifetimes.
+    match mem_ctx {
+        Some(c) => Ok(*c),
+        None => Err(RuntimeError::Unsupported(alloc::format!(
+            "plan {shape} leaf reached without a MemfullCtx — plan was built via \
+             try_build (memfree-only) but a memfull leaf slipped in; this indicates \
+             a plan-build vs mint-site routing bug (see R4 wire in \
+             mint_host_callback_handle_memfull)"
+        ))),
+    }
+}
+
+/// Append the little-endian byte representation of a canonical-ABI
+/// scalar value onto `buf`, matching the wire layout
+/// [`crate::marshal::store_value_at_dyn`] would produce for a leaf of
+/// the given [`PrimValType`].
+///
+/// Rejects `PrimValType::String` / `ErrorContext` — those aren't
+/// trivially-copyable and never reach [`LeafKind::ListScalar`]
+/// dispatch (the plan builder rejects them at build time).
+fn encode_scalar_into(
+    prim: PrimValType,
+    v: &ComponentValue,
+    buf: &mut Vec<u8>,
+) -> Result<(), RuntimeError> {
+    match prim {
+        PrimValType::Bool => match v {
+            ComponentValue::Bool(x) => buf.push(u8::from(*x)),
+            other => return Err(mismatch("bool", other)),
+        },
+        PrimValType::S8 => match v {
+            #[allow(clippy::cast_sign_loss)]
+            ComponentValue::S8(x) => buf.push(*x as u8),
+            other => return Err(mismatch("s8", other)),
+        },
+        PrimValType::U8 => match v {
+            ComponentValue::U8(x) => buf.push(*x),
+            other => return Err(mismatch("u8", other)),
+        },
+        PrimValType::S16 => match v {
+            #[allow(clippy::cast_sign_loss)]
+            ComponentValue::S16(x) => buf.extend_from_slice(&(*x as u16).to_le_bytes()),
+            other => return Err(mismatch("s16", other)),
+        },
+        PrimValType::U16 => match v {
+            ComponentValue::U16(x) => buf.extend_from_slice(&x.to_le_bytes()),
+            other => return Err(mismatch("u16", other)),
+        },
+        PrimValType::S32 => match v {
+            #[allow(clippy::cast_sign_loss)]
+            ComponentValue::S32(x) => buf.extend_from_slice(&(*x as u32).to_le_bytes()),
+            other => return Err(mismatch("s32", other)),
+        },
+        PrimValType::U32 => match v {
+            ComponentValue::U32(x) => buf.extend_from_slice(&x.to_le_bytes()),
+            other => return Err(mismatch("u32", other)),
+        },
+        PrimValType::S64 => match v {
+            #[allow(clippy::cast_sign_loss)]
+            ComponentValue::S64(x) => buf.extend_from_slice(&(*x as u64).to_le_bytes()),
+            other => return Err(mismatch("s64", other)),
+        },
+        PrimValType::U64 => match v {
+            ComponentValue::U64(x) => buf.extend_from_slice(&x.to_le_bytes()),
+            other => return Err(mismatch("u64", other)),
+        },
+        PrimValType::F32 => match v {
+            ComponentValue::F32(x) => buf.extend_from_slice(&x.to_le_bytes()),
+            other => return Err(mismatch("f32", other)),
+        },
+        PrimValType::F64 => match v {
+            ComponentValue::F64(x) => buf.extend_from_slice(&x.to_le_bytes()),
+            other => return Err(mismatch("f64", other)),
+        },
+        PrimValType::Char => match v {
+            ComponentValue::Char(c) => buf.extend_from_slice(&u32::from(*c).to_le_bytes()),
+            other => return Err(mismatch("char", other)),
+        },
+        PrimValType::String | PrimValType::ErrorContext => {
+            return Err(RuntimeError::Unsupported(
+                "plan encode_scalar_into: string / error-context are not \
+                 trivially-copyable and cannot ride LeafKind::ListScalar"
+                    .into(),
+            ))
+        }
+    }
+    Ok(())
+}
+
+/// Read the little-endian byte representation of a canonical-ABI
+/// scalar value from `buf[offset..offset+elem_size]` into a
+/// [`ComponentValue`], matching the wire layout
+/// [`crate::marshal::load_value_at_dyn`] would consume.
+fn decode_scalar_at(
+    prim: PrimValType,
+    buf: &[u8],
+    offset: usize,
+) -> Result<ComponentValue, RuntimeError> {
+    let out_of_range = || {
+        RuntimeError::Unsupported(alloc::format!(
+            "plan decode_scalar_at: offset {} + elem out of buffer length {}",
+            offset,
+            buf.len()
+        ))
+    };
+    match prim {
+        PrimValType::Bool => {
+            let b = *buf.get(offset).ok_or_else(out_of_range)?;
+            Ok(ComponentValue::Bool(b != 0))
+        }
+        PrimValType::S8 => {
+            let b = *buf.get(offset).ok_or_else(out_of_range)?;
+            #[allow(clippy::cast_possible_wrap)]
+            Ok(ComponentValue::S8(b as i8))
+        }
+        PrimValType::U8 => {
+            let b = *buf.get(offset).ok_or_else(out_of_range)?;
+            Ok(ComponentValue::U8(b))
+        }
+        PrimValType::S16 => {
+            let mut a = [0u8; 2];
+            a.copy_from_slice(buf.get(offset..offset + 2).ok_or_else(out_of_range)?);
+            #[allow(clippy::cast_possible_wrap)]
+            Ok(ComponentValue::S16(u16::from_le_bytes(a) as i16))
+        }
+        PrimValType::U16 => {
+            let mut a = [0u8; 2];
+            a.copy_from_slice(buf.get(offset..offset + 2).ok_or_else(out_of_range)?);
+            Ok(ComponentValue::U16(u16::from_le_bytes(a)))
+        }
+        PrimValType::S32 => {
+            let mut a = [0u8; 4];
+            a.copy_from_slice(buf.get(offset..offset + 4).ok_or_else(out_of_range)?);
+            #[allow(clippy::cast_possible_wrap)]
+            Ok(ComponentValue::S32(u32::from_le_bytes(a) as i32))
+        }
+        PrimValType::U32 => {
+            let mut a = [0u8; 4];
+            a.copy_from_slice(buf.get(offset..offset + 4).ok_or_else(out_of_range)?);
+            Ok(ComponentValue::U32(u32::from_le_bytes(a)))
+        }
+        PrimValType::S64 => {
+            let mut a = [0u8; 8];
+            a.copy_from_slice(buf.get(offset..offset + 8).ok_or_else(out_of_range)?);
+            #[allow(clippy::cast_possible_wrap)]
+            Ok(ComponentValue::S64(u64::from_le_bytes(a) as i64))
+        }
+        PrimValType::U64 => {
+            let mut a = [0u8; 8];
+            a.copy_from_slice(buf.get(offset..offset + 8).ok_or_else(out_of_range)?);
+            Ok(ComponentValue::U64(u64::from_le_bytes(a)))
+        }
+        PrimValType::F32 => {
+            let mut a = [0u8; 4];
+            a.copy_from_slice(buf.get(offset..offset + 4).ok_or_else(out_of_range)?);
+            Ok(ComponentValue::F32(f32::from_le_bytes(a)))
+        }
+        PrimValType::F64 => {
+            let mut a = [0u8; 8];
+            a.copy_from_slice(buf.get(offset..offset + 8).ok_or_else(out_of_range)?);
+            Ok(ComponentValue::F64(f64::from_le_bytes(a)))
+        }
+        PrimValType::Char => {
+            let mut a = [0u8; 4];
+            a.copy_from_slice(buf.get(offset..offset + 4).ok_or_else(out_of_range)?);
+            let scalar = u32::from_le_bytes(a);
+            char::from_u32(scalar)
+                .map(ComponentValue::Char)
+                .ok_or(RuntimeError::Canonical(CanonError::InvalidChar(scalar)))
+        }
+        PrimValType::String | PrimValType::ErrorContext => Err(RuntimeError::Unsupported(
+            "plan decode_scalar_at: string / error-context are not \
+             trivially-copyable and cannot ride LeafKind::ListScalar"
+                .into(),
+        )),
+    }
 }
 
 fn mismatch(expected: &'static str, found: &ComponentValue) -> RuntimeError {
@@ -1229,6 +1603,34 @@ pub(crate) fn lift_via_plan(
     host_results: &[Value],
     resources: &mut ResourceCtx<'_>,
 ) -> Result<Option<ComponentValue>, RuntimeError> {
+    if plan.requires_memory {
+        return Err(RuntimeError::Unsupported(
+            "plan lift_via_plan: memfull plan requires MemfullCtx; \
+             call lift_via_plan_memfull instead"
+                .into(),
+        ));
+    }
+    lift_via_plan_impl(plan, host_results, resources, None)
+}
+
+/// R4 memfull-aware [`lift_via_plan`]. Accepts every plan
+/// [`lift_via_plan`] accepts PLUS plans with R4 memfull leaves.
+#[allow(dead_code)]
+pub(crate) fn lift_via_plan_memfull(
+    plan: &MarshalPlan,
+    host_results: &[Value],
+    resources: &mut ResourceCtx<'_>,
+    mem_ctx: MemfullCtx<'_>,
+) -> Result<Option<ComponentValue>, RuntimeError> {
+    lift_via_plan_impl(plan, host_results, resources, Some(&mem_ctx))
+}
+
+fn lift_via_plan_impl(
+    plan: &MarshalPlan,
+    host_results: &[Value],
+    resources: &mut ResourceCtx<'_>,
+    mem_ctx: Option<&MemfullCtx<'_>>,
+) -> Result<Option<ComponentValue>, RuntimeError> {
     let Some(result_ops) = plan.result.as_ref() else {
         if !host_results.is_empty() {
             return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
@@ -1245,7 +1647,7 @@ pub(crate) fn lift_via_plan(
         }));
     }
     let mut cursor = 0usize;
-    let v = lift_one(result_ops, host_results, &mut cursor, resources)?;
+    let v = lift_one(result_ops, host_results, &mut cursor, resources, mem_ctx)?;
     debug_assert_eq!(cursor, host_results.len(), "plan lift cursor unbalanced");
     Ok(Some(v))
 }
@@ -1255,13 +1657,14 @@ fn lift_one(
     host_results: &[Value],
     cursor: &mut usize,
     resources: &mut ResourceCtx<'_>,
+    mem_ctx: Option<&MemfullCtx<'_>>,
 ) -> Result<ComponentValue, RuntimeError> {
     // Iterate ops with a cursor. On EnterRecord/Tuple we recurse
     // through a small helper that builds the child list up to the
     // matching Leave. This is not the tightest possible loop but
     // matches lower_one's shape and stays readable.
     let mut i = 0usize;
-    lift_step(ops, &mut i, host_results, cursor, resources)
+    lift_step(ops, &mut i, host_results, cursor, resources, mem_ctx)
 }
 
 fn lift_step(
@@ -1270,18 +1673,21 @@ fn lift_step(
     host_results: &[Value],
     slot_cursor: &mut usize,
     resources: &mut ResourceCtx<'_>,
+    mem_ctx: Option<&MemfullCtx<'_>>,
 ) -> Result<ComponentValue, RuntimeError> {
     let op = &ops[*op_cursor];
     *op_cursor = op_cursor.saturating_add(1);
     match op {
-        PlanOp::Leaf(kind) => lift_leaf(kind, host_results, slot_cursor, resources),
+        PlanOp::Leaf(kind) => lift_leaf(kind, host_results, slot_cursor, resources, mem_ctx),
         PlanOp::EnterRecord { labels } => {
             // Declared field labels are cached inside the plan at
             // build time — the lift path emits `ComponentValue::Record`
             // with correct names in one pass; no post-lift walk needed.
             let mut fields = Vec::with_capacity(labels.len());
             for label in labels {
-                let v = lift_step(ops, op_cursor, host_results, slot_cursor, resources)?;
+                let v = lift_step(
+                    ops, op_cursor, host_results, slot_cursor, resources, mem_ctx,
+                )?;
                 fields.push((label.clone(), v));
             }
             match &ops[*op_cursor] {
@@ -1297,7 +1703,9 @@ fn lift_step(
         PlanOp::EnterTuple { element_count } => {
             let mut elems = Vec::with_capacity(*element_count);
             for _ in 0..*element_count {
-                let v = lift_step(ops, op_cursor, host_results, slot_cursor, resources)?;
+                let v = lift_step(
+                    ops, op_cursor, host_results, slot_cursor, resources, mem_ctx,
+                )?;
                 elems.push(v);
             }
             match &ops[*op_cursor] {
@@ -1317,7 +1725,15 @@ fn lift_step(
             cases,
             joined_flats,
             shape,
-        } => lift_variant(cases, joined_flats, *shape, host_results, slot_cursor, resources),
+        } => lift_variant(
+            cases,
+            joined_flats,
+            *shape,
+            host_results,
+            slot_cursor,
+            resources,
+            mem_ctx,
+        ),
     }
 }
 
@@ -1335,6 +1751,7 @@ fn lift_variant(
     host_results: &[Value],
     slot_cursor: &mut usize,
     resources: &mut ResourceCtx<'_>,
+    mem_ctx: Option<&MemfullCtx<'_>>,
 ) -> Result<ComponentValue, RuntimeError> {
     let start = *slot_cursor;
     let end = start
@@ -1393,7 +1810,7 @@ fn lift_variant(
             // The nested lift consumes exactly `payload_flats.len()`
             // slots from a private cursor over `coerced`.
             let mut inner_cursor = 0usize;
-            let v = lift_one(ops, &coerced, &mut inner_cursor, resources)?;
+            let v = lift_one(ops, &coerced, &mut inner_cursor, resources, mem_ctx)?;
             debug_assert_eq!(
                 inner_cursor,
                 case_plan.payload_flats.len(),
@@ -1421,7 +1838,66 @@ fn lift_leaf(
     host_results: &[Value],
     cursor: &mut usize,
     resources: &mut ResourceCtx<'_>,
+    mem_ctx: Option<&MemfullCtx<'_>>,
 ) -> Result<ComponentValue, RuntimeError> {
+    // R4 memfull leaves consume TWO slots (ptr + count/tagged) from
+    // the wire and reach guest memory via `mem_ctx`. Handle them up
+    // front so the R3 single-slot bookkeeping below stays as-is.
+    match kind {
+        LeafKind::ListU8 => {
+            let ctx = require_mem_ctx(mem_ctx, "list<u8>")?;
+            let (ptr, count) = lift_pair_i32(host_results, cursor)?;
+            if count == 0 {
+                // Canonical: a zero-count list has an unused ptr;
+                // return the ADR-018 Option B fast form so codec
+                // consumers see the same shape as the interpreter's
+                // `load_list_dyn` fast path.
+                return Ok(ComponentValue::Bytes(Vec::new()));
+            }
+            let bytes = ctx
+                .engine
+                .memory_read(ctx.memory, u64::from(ptr), u64::from(count))
+                .map_err(RuntimeError::Engine)?;
+            return Ok(ComponentValue::Bytes(bytes));
+        }
+        LeafKind::String(encoding) => {
+            let ctx = require_mem_ctx(mem_ctx, "string")?;
+            let (ptr, tagged) = lift_pair_i32(host_results, cursor)?;
+            let s = crate::marshal::load_string_dyn(ctx.engine, ctx.memory, ptr, tagged, *encoding)?;
+            return Ok(ComponentValue::Str(s));
+        }
+        LeafKind::ListScalar {
+            elem_prim,
+            elem_size,
+            ..
+        } => {
+            let ctx = require_mem_ctx(mem_ctx, "list<T> scalar")?;
+            let (ptr, count) = lift_pair_i32(host_results, cursor)?;
+            if count == 0 {
+                return Ok(ComponentValue::List(Vec::new()));
+            }
+            let byte_len = count.checked_mul(*elem_size).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan lift_leaf: list<T> byte length overflows u32".into(),
+                )
+            })?;
+            let bytes = ctx
+                .engine
+                .memory_read(ctx.memory, u64::from(ptr), u64::from(byte_len))
+                .map_err(RuntimeError::Engine)?;
+            let mut out = Vec::with_capacity(count as usize);
+            for i in 0..count as usize {
+                let off = i.checked_mul(*elem_size as usize).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "plan lift_leaf: list<T> element offset overflows usize".into(),
+                    )
+                })?;
+                out.push(decode_scalar_at(*elem_prim, &bytes, off)?);
+            }
+            return Ok(ComponentValue::List(out));
+        }
+        _ => {}
+    }
     let v = host_results.get(*cursor).ok_or_else(|| {
         RuntimeError::Canonical(CanonError::FlatArityMismatch {
             expected: cursor.saturating_add(1),
@@ -1553,6 +2029,40 @@ fn flat_shape_mismatch(expected: &'static str, v: &Value) -> RuntimeError {
     })
 }
 
+/// R4 helper: consume two flat i32 slots at `cursor` (advancing it by
+/// 2), returning the canonical `(ptr, second)` pair every memfull
+/// leaf's wire carries. Refuses non-i32 slots — the canonical ABI
+/// header slots are always i32.
+fn lift_pair_i32(
+    host_results: &[Value],
+    cursor: &mut usize,
+) -> Result<(u32, u32), RuntimeError> {
+    let need_end = cursor.saturating_add(2);
+    if need_end > host_results.len() {
+        return Err(RuntimeError::Canonical(CanonError::FlatArityMismatch {
+            expected: need_end,
+            found: host_results.len(),
+        }));
+    }
+    let start = *cursor;
+    *cursor = need_end;
+    let ptr = match host_results[start] {
+        Value::I32(x) => {
+            #[allow(clippy::cast_sign_loss)]
+            (x as u32)
+        }
+        _ => return Err(flat_shape_mismatch("i32 (ptr)", &host_results[start])),
+    };
+    let second = match host_results[start + 1] {
+        Value::I32(x) => {
+            #[allow(clippy::cast_sign_loss)]
+            (x as u32)
+        }
+        _ => return Err(flat_shape_mismatch("i32 (count/tagged)", &host_results[start + 1])),
+    };
+    Ok((ptr, second))
+}
+
 // -----------------------------------------------------------------------------
 // R3-Lower — guest → host trampoline direction.
 // -----------------------------------------------------------------------------
@@ -1601,6 +2111,44 @@ pub(crate) fn lift_params_via_plan(
     guest_params: &[Value],
     resources: &mut ResourceCtx<'_>,
 ) -> Result<Vec<ComponentValue>, RuntimeError> {
+    if plan.requires_memory {
+        return Err(RuntimeError::Unsupported(
+            "plan lift_params_via_plan: memfull plan requires MemfullCtx; \
+             call lift_params_via_plan_memfull instead"
+                .into(),
+        ));
+    }
+    lift_params_via_plan_impl(plan, guest_params, resources, None)
+}
+
+/// R4 memfull-aware [`lift_params_via_plan`] — accepts plans built by
+/// [`MarshalPlan::try_build_memfull`] which may include R4 memfull
+/// leaves. The [`MemfullCtx`] MUST be the same one the memfull mint
+/// captured for this trampoline: same engine handle, same memory,
+/// same string encoding — otherwise the lift can end up reading
+/// stale bytes or the wrong instance's memory.
+///
+/// Wall 27 (ADR-015) discipline: the R4 memfull leaves invoke
+/// `engine.memory_read` (and, on the lower side, `engine.call` for
+/// `cabi_realloc`). Both are engine RPCs and neither acquires the
+/// wasmcm resource-registry lock, so the routing rule stays: no
+/// wasmcm-owned guard survives across the JS host dispatch. See the
+/// module-doc "R4 memfull covered surface" section.
+pub(crate) fn lift_params_via_plan_memfull(
+    plan: &MarshalPlan,
+    guest_params: &[Value],
+    resources: &mut ResourceCtx<'_>,
+    mem_ctx: MemfullCtx<'_>,
+) -> Result<Vec<ComponentValue>, RuntimeError> {
+    lift_params_via_plan_impl(plan, guest_params, resources, Some(&mem_ctx))
+}
+
+fn lift_params_via_plan_impl(
+    plan: &MarshalPlan,
+    guest_params: &[Value],
+    resources: &mut ResourceCtx<'_>,
+    mem_ctx: Option<&MemfullCtx<'_>>,
+) -> Result<Vec<ComponentValue>, RuntimeError> {
     if guest_params.len() != plan.params_flat_width {
         return Err(RuntimeError::Canonical(CanonError::FlatArityMismatch {
             expected: plan.params_flat_width,
@@ -1611,7 +2159,14 @@ pub(crate) fn lift_params_via_plan(
     let mut slot_cursor = 0usize;
     for ops in &plan.params {
         let mut op_cursor = 0usize;
-        let v = lift_step(ops, &mut op_cursor, guest_params, &mut slot_cursor, resources)?;
+        let v = lift_step(
+            ops,
+            &mut op_cursor,
+            guest_params,
+            &mut slot_cursor,
+            resources,
+            mem_ctx,
+        )?;
         // Every param's op sequence is self-contained (its topmost
         // ops open exactly one aggregate frame — or is a single
         // `Leaf` — and the recursive `lift_step` consumes it in one
@@ -1658,6 +2213,33 @@ pub(crate) fn lower_result_via_plan(
     host_result: &ComponentValue,
     resources: &mut ResourceCtx<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
+    if plan.requires_memory {
+        return Err(RuntimeError::Unsupported(
+            "plan lower_result_via_plan: memfull plan requires MemfullCtx; \
+             call lower_result_via_plan_memfull instead"
+                .into(),
+        ));
+    }
+    lower_result_via_plan_impl(plan, host_result, resources, None)
+}
+
+/// R4 memfull-aware [`lower_result_via_plan`]. Same wall-27 discipline
+/// as [`lift_params_via_plan_memfull`].
+pub(crate) fn lower_result_via_plan_memfull(
+    plan: &MarshalPlan,
+    host_result: &ComponentValue,
+    resources: &mut ResourceCtx<'_>,
+    mem_ctx: MemfullCtx<'_>,
+) -> Result<Vec<Value>, RuntimeError> {
+    lower_result_via_plan_impl(plan, host_result, resources, Some(&mem_ctx))
+}
+
+fn lower_result_via_plan_impl(
+    plan: &MarshalPlan,
+    host_result: &ComponentValue,
+    resources: &mut ResourceCtx<'_>,
+    mem_ctx: Option<&MemfullCtx<'_>>,
+) -> Result<Vec<Value>, RuntimeError> {
     let Some(result_ops) = plan.result.as_deref() else {
         return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
             expected: "func with a declared result",
@@ -1665,7 +2247,7 @@ pub(crate) fn lower_result_via_plan(
         }));
     };
     let mut out = Vec::with_capacity(plan.result_flat_width);
-    lower_one(result_ops, host_result, &mut out, resources)?;
+    lower_one(result_ops, host_result, &mut out, resources, mem_ctx)?;
     debug_assert_eq!(
         out.len(),
         plan.result_flat_width,
