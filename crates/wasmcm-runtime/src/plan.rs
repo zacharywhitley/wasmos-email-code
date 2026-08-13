@@ -58,15 +58,16 @@
 //! canon spec caps `flags` at 32 labels, so linear-scan lookup is
 //! bounded per-call).
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use wasmcm_canonical::{
-    coerce_lift, coerce_lower, flatten, flatten_variant, CanonError, ComponentValue,
-    CoreFlatType, CoreValue,
+    alignment, coerce_lift, coerce_lower, flatten, flatten_variant, size_of, CanonError,
+    ComponentValue, CoreFlatType, CoreValue, StringEncoding,
 };
-use wasmcm_host_api::Value;
+use wasmcm_host_api::{FuncHandle, HostEngine, MemoryHandle, Value};
 use wasmcm_ir::{
     Component, DefValType, FuncType, PrimValType, RecordField, TypeIdx, ValType, VariantCase,
 };
@@ -78,6 +79,30 @@ use crate::{resolve_type_def, RuntimeError};
 // `DefValType` are re-exported through wasmcm_ir so the plan builder
 // can pattern-match without pulling anything from the runtime's own
 // module tree.
+
+/// R4 dispatch context — supplied by the `memfull` mint site so
+/// [`lift_params_via_plan_memfull`] / [`lower_result_via_plan_memfull`]
+/// can resolve `list<u8>` / `string` / `list<T>` scalar leaf ops
+/// against guest linear memory + `cabi_realloc` at call time.
+///
+/// Constructed once at trampoline-mint time and passed by value into
+/// the helpers on every invocation (the fields are all `Copy`).
+#[derive(Copy, Clone)]
+pub(crate) struct MemfullCtx<'a> {
+    /// Engine handle used for `memory_read` / `memory_write` and for
+    /// `engine.call(realloc, …)` — same handle the trampoline body
+    /// receives on `HostFuncCallbackExt`'s `&dyn HostEngine` slot.
+    pub engine: &'a dyn HostEngine,
+    /// Instance-scope memory the trampoline reads / writes.
+    pub memory: MemoryHandle,
+    /// Instance-scope `cabi_realloc` handle. Used by the lower-side
+    /// leaves that allocate an output payload in guest memory.
+    pub realloc: FuncHandle,
+    /// The `canon lower`'s declared `(string-encoding …)` opt —
+    /// governs how a `string` lift / lower leaf reads or writes the
+    /// tagged code-units word.
+    pub encoding: StringEncoding,
+}
 
 /// A single leaf operation on the lowering path.
 ///
@@ -120,6 +145,46 @@ enum LeafKind {
     /// the lower side because guests routinely pass borrows into host
     /// callbacks.
     Borrow(TypeIdx),
+    // -------- R4 memfull leaves (require a [`MemfullCtx`] at dispatch)
+    /// R4.1 `list<u8>` — bulk-byte copy shape. Flat width = 2 slots
+    /// (ptr, count). Lift reads `count` bytes from guest memory and
+    /// produces [`ComponentValue::Bytes`] (per ADR-018 Option B —
+    /// the codec-side hot path already produces `Bytes`, and lower
+    /// accepts either `Bytes` or a `List` of `U8`). Lower calls
+    /// `realloc(0, 0, 1, count)` then `memory_write` and emits
+    /// `(ptr, count)`.
+    ListU8,
+    /// R4.1 (utf-8) / R4.2 (utf-16, latin1+utf16) `string`. Flat width
+    /// = 2 slots (ptr, tagged). Lift reads the byte-derived range from
+    /// guest memory and produces [`ComponentValue::Str`]; lower encodes
+    /// per the surface's declared encoding, calls
+    /// `realloc(0, 0, align, byte_len)` then `memory_write`, emits
+    /// `(ptr, tagged)`.
+    ///
+    /// The declared encoding is baked into the leaf at plan-build time
+    /// from the `canon lower` opts, so the executor never has to
+    /// consult the surface-level opt bag at call time.
+    String(StringEncoding),
+    /// R4.2 `list<T>` for a trivially-copyable scalar `T` — bulk-copy
+    /// shape. Flat width = 2 slots (ptr, count). Element buffer is
+    /// bulk-copied in one `memory_read` (lift) or one `memory_write`
+    /// after `realloc(0, 0, elem_align, count * elem_size)` (lower).
+    ///
+    /// Lift produces [`ComponentValue::List`] whose inner
+    /// [`ComponentValue`] variants match `elem_prim`'s natural shape
+    /// (`ComponentValue::U16` for `list<u16>` etc.). Lower accepts a
+    /// `List` whose entries match; type mismatches surface as
+    /// [`CanonError::TypeMismatch`] before the realloc fires.
+    ///
+    /// `elem_size` / `elem_align` are pre-computed at plan-build time
+    /// via [`wasmcm_canonical::size_of`] /
+    /// [`wasmcm_canonical::alignment`] so the executor pays no layout
+    /// math per call.
+    ListScalar {
+        elem_prim: PrimValType,
+        elem_size: u32,
+        elem_align: u32,
+    },
 }
 
 /// One case's plan-time metadata inside a [`PlanOp::Variant`] frame.
@@ -219,6 +284,14 @@ pub(crate) struct MarshalPlan {
     params_flat_width: usize,
     /// Pre-computed flat width of the result, if any.
     result_flat_width: usize,
+    /// R4: `true` when at least one leaf op in the plan is a memfull
+    /// shape (`ListU8`, `String(_)`, `ListScalar { … }`) that requires
+    /// a [`MemfullCtx`] to execute. Plans built by [`Self::try_build`]
+    /// always set this to `false` — that entry point rejects
+    /// memory-mode arms and returns `None` instead. Plans built by
+    /// [`Self::try_build_memfull`] set it based on whether any
+    /// memfull leaf was accepted.
+    requires_memory: bool,
 }
 
 impl MarshalPlan {
@@ -230,27 +303,60 @@ impl MarshalPlan {
         component: &Component,
         func_ty: &FuncType,
     ) -> Result<Option<Self>, RuntimeError> {
-        // R3 is synchronous; async funcs never make it this far, but
-        // guard defensively.
+        Self::try_build_impl(component, func_ty, /* allow_memfull */ None)
+    }
+
+    /// R4 (2026-08-13) memfull-aware plan build. Accepts every shape
+    /// [`Self::try_build`] accepts PLUS the R4.1 / R4.2 memory-mode
+    /// leaves (`list<u8>` / `string` / `list<T>` scalar) — see the
+    /// module docstring's "R4 memfull covered surface" section.
+    ///
+    /// `encoding` is the `canon lower`'s declared
+    /// `(string-encoding …)` opt. It is baked into every
+    /// `LeafKind::String(_)` leaf at build time so the executor never
+    /// has to consult the surface opt bag at dispatch time.
+    ///
+    /// The returned plan's [`Self::requires_memory`] reports whether
+    /// any memfull leaf was accepted. The `memfull` mint site should
+    /// route through [`lift_params_via_plan_memfull`] /
+    /// [`lower_result_via_plan_memfull`] when it is `true`, and can
+    /// use the existing [`lift_params_via_plan`] /
+    /// [`lower_result_via_plan`] helpers otherwise.
+    pub(crate) fn try_build_memfull(
+        component: &Component,
+        func_ty: &FuncType,
+        encoding: StringEncoding,
+    ) -> Result<Option<Self>, RuntimeError> {
+        Self::try_build_impl(component, func_ty, Some(encoding))
+    }
+
+    fn try_build_impl(
+        component: &Component,
+        func_ty: &FuncType,
+        allow_memfull: Option<StringEncoding>,
+    ) -> Result<Option<Self>, RuntimeError> {
         if func_ty.is_async {
             return Ok(None);
         }
         let mut params = Vec::with_capacity(func_ty.params.len());
         let mut params_flat_width = 0usize;
+        let mut requires_memory = false;
         for (_, vt) in &func_ty.params {
-            let Some(ops) = try_build_val_ops(component, vt)? else {
+            let Some(ops) = try_build_val_ops(component, vt, allow_memfull)? else {
                 return Ok(None);
             };
             params_flat_width = params_flat_width.saturating_add(count_flat_slots(&ops));
+            requires_memory |= ops_require_memory(&ops);
             params.push(ops);
         }
         let (result, result_flat_width) = match &func_ty.result {
             None => (None, 0usize),
             Some(vt) => {
-                let Some(ops) = try_build_val_ops(component, vt)? else {
+                let Some(ops) = try_build_val_ops(component, vt, allow_memfull)? else {
                     return Ok(None);
                 };
                 let w = count_flat_slots(&ops);
+                requires_memory |= ops_require_memory(&ops);
                 (Some(ops), w)
             }
         };
@@ -259,7 +365,16 @@ impl MarshalPlan {
             result,
             params_flat_width,
             result_flat_width,
+            requires_memory,
         }))
+    }
+
+    /// R4: `true` when at least one leaf op in this plan requires a
+    /// [`MemfullCtx`] to execute. See the field docstring for the
+    /// contract; see the module docstring's "R4 memfull covered
+    /// surface" for the surface `try_build_memfull` opens.
+    pub(crate) const fn requires_memory(&self) -> bool {
+        self.requires_memory
     }
 
     /// The compiled flat-param width. Used by the R3 dispatch to size
@@ -281,9 +396,10 @@ impl MarshalPlan {
 fn try_build_val_ops(
     component: &Component,
     vt: &ValType,
+    allow_memfull: Option<StringEncoding>,
 ) -> Result<Option<Vec<PlanOp>>, RuntimeError> {
     let mut out = Vec::new();
-    if !push_val_ops(component, vt, &mut out)? {
+    if !push_val_ops(component, vt, allow_memfull, &mut out)? {
         return Ok(None);
     }
     Ok(Some(out))
@@ -292,10 +408,11 @@ fn try_build_val_ops(
 fn push_val_ops(
     component: &Component,
     vt: &ValType,
+    allow_memfull: Option<StringEncoding>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
     match vt {
-        ValType::Prim(p) => Ok(push_prim_op(*p, out)),
+        ValType::Prim(p) => Ok(push_prim_op(*p, allow_memfull, out)),
         ValType::Ref(idx) => {
             let td = resolve_type_def(component, *idx).ok_or_else(|| {
                 RuntimeError::Unsupported(alloc::format!(
@@ -306,12 +423,16 @@ fn push_val_ops(
             let wasmcm_ir::TypeDef::Defined(dvt) = td else {
                 return Ok(false);
             };
-            push_def_ops(component, dvt, out)
+            push_def_ops(component, dvt, allow_memfull, out)
         }
     }
 }
 
-fn push_prim_op(p: PrimValType, out: &mut Vec<PlanOp>) -> bool {
+fn push_prim_op(
+    p: PrimValType,
+    allow_memfull: Option<StringEncoding>,
+    out: &mut Vec<PlanOp>,
+) -> bool {
     let leaf = match p {
         PrimValType::Bool => LeafKind::Bool,
         PrimValType::S8 => LeafKind::S8,
@@ -325,9 +446,13 @@ fn push_prim_op(p: PrimValType, out: &mut Vec<PlanOp>) -> bool {
         PrimValType::F32 => LeafKind::F32,
         PrimValType::F64 => LeafKind::F64,
         PrimValType::Char => LeafKind::Char,
-        // Memory-mode arms — plan refuses so the interpreter path
-        // handles them.
-        PrimValType::String | PrimValType::ErrorContext => return false,
+        // R4: `string` accepted when the caller opts into memfull;
+        // interpreter fallback otherwise.
+        PrimValType::String => match allow_memfull {
+            Some(enc) => LeafKind::String(enc),
+            None => return false,
+        },
+        PrimValType::ErrorContext => return false,
     };
     out.push(PlanOp::Leaf(leaf));
     true
@@ -336,12 +461,13 @@ fn push_prim_op(p: PrimValType, out: &mut Vec<PlanOp>) -> bool {
 fn push_def_ops(
     component: &Component,
     dvt: &DefValType,
+    allow_memfull: Option<StringEncoding>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
     match dvt {
-        DefValType::Prim(p) => Ok(push_prim_op(*p, out)),
-        DefValType::Record(fields) => push_record_ops(component, fields, out),
-        DefValType::Tuple(elements) => push_tuple_ops(component, elements, out),
+        DefValType::Prim(p) => Ok(push_prim_op(*p, allow_memfull, out)),
+        DefValType::Record(fields) => push_record_ops(component, fields, allow_memfull, out),
+        DefValType::Tuple(elements) => push_tuple_ops(component, elements, allow_memfull, out),
         DefValType::Flags(labels) => {
             let mut resolved = Vec::with_capacity(labels.len());
             for id in labels {
@@ -382,22 +508,113 @@ fn push_def_ops(
         // pays for discriminant dispatch + per-slot coercion at
         // call time.
         DefValType::Variant(cases) => {
-            push_variant_ops(component, cases, VariantShape::Variant, out)
+            push_variant_ops(component, cases, VariantShape::Variant, allow_memfull, out)
         }
-        DefValType::Option(inner) => push_option_ops(component, inner, out),
-        DefValType::Result { ok, err } => {
-            push_result_ops(component, ok.as_deref(), err.as_deref(), out)
-        }
-        // Everything else — memory-mode aggregates (`list`), and
-        // deferred families — the plan refuses so the interpreter
-        // takes over.
-        DefValType::List(_)
-        | DefValType::Stream(_)
+        DefValType::Option(inner) => push_option_ops(component, inner, allow_memfull, out),
+        DefValType::Result { ok, err } => push_result_ops(
+            component,
+            ok.as_deref(),
+            err.as_deref(),
+            allow_memfull,
+            out,
+        ),
+        // R4: `list<T>` handled via `push_list_ops` when the caller
+        // opts into memfull. Elements outside the trivially-copyable
+        // scalar surface still refuse; per-element aggregate loops
+        // stay scoped for a later R4.N landing.
+        DefValType::List(elem) => match allow_memfull {
+            Some(_) => push_list_ops(component, elem, out),
+            None => Ok(false),
+        },
+        // Deferred families — plan refuses so the interpreter takes
+        // over.
+        DefValType::Stream(_)
         | DefValType::Future(_)
         | DefValType::Map { .. }
         | DefValType::FixedLengthList { .. }
         | DefValType::ErrorContext => Ok(false),
     }
+}
+
+/// Build a single R4 `LeafKind::ListU8` or `LeafKind::ListScalar` op
+/// for a `list<T>` whose element `T` is a trivially-copyable scalar
+/// primitive. Elements carrying out-of-line data
+/// (`list<string>` / `list<list<_>>` / `list<own<_>>` / lists of
+/// aggregates) surface as `Ok(false)` so the caller falls back to the
+/// interpreter path — the per-element marshal loop is a separate R4.N
+/// landing.
+fn push_list_ops(
+    component: &Component,
+    elem_ty: &ValType,
+    out: &mut Vec<PlanOp>,
+) -> Result<bool, RuntimeError> {
+    let elem_prim = match elem_ty {
+        ValType::Prim(p) => *p,
+        ValType::Ref(idx) => {
+            let td = resolve_type_def(component, *idx).ok_or_else(|| {
+                RuntimeError::Unsupported(alloc::format!(
+                    "plan builder: list element type index {} outside the type space",
+                    idx.0
+                ))
+            })?;
+            let wasmcm_ir::TypeDef::Defined(dvt) = td else {
+                return Ok(false);
+            };
+            match dvt {
+                DefValType::Prim(p) => *p,
+                _ => return Ok(false),
+            }
+        }
+    };
+    // R4.1 `list<u8>` fast path — same wire as R4.2 `list<T>` scalar
+    // but the lift arm emits `ComponentValue::Bytes` (ADR-018 Option
+    // B) rather than `List<U8>`. Keep the arms separate at the leaf
+    // level so the dispatcher never has to re-check `elem_prim`.
+    if matches!(elem_prim, PrimValType::U8) {
+        out.push(PlanOp::Leaf(LeafKind::ListU8));
+        return Ok(true);
+    }
+    // String / error-context aren't trivially-copyable — refuse up front.
+    if matches!(elem_prim, PrimValType::String | PrimValType::ErrorContext) {
+        return Ok(false);
+    }
+    let elem_size = size_of(&elem_prim);
+    let elem_align = alignment(&elem_prim);
+    out.push(PlanOp::Leaf(LeafKind::ListScalar {
+        elem_prim,
+        elem_size,
+        elem_align,
+    }));
+    Ok(true)
+}
+
+/// R4: `true` when any leaf in `ops` (recursively through Enter/Leave
+/// frames + variant payloads) is a memfull kind that needs a
+/// [`MemfullCtx`] to execute.
+fn ops_require_memory(ops: &[PlanOp]) -> bool {
+    for op in ops {
+        match op {
+            PlanOp::Leaf(k) => match k {
+                LeafKind::ListU8
+                | LeafKind::String(_)
+                | LeafKind::ListScalar { .. } => return true,
+                _ => {}
+            },
+            PlanOp::Variant { cases, .. } => {
+                for c in cases.iter() {
+                    if let Some(payload_ops) = c.payload_ops.as_deref() {
+                        if ops_require_memory(payload_ops) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            PlanOp::EnterRecord { .. }
+            | PlanOp::EnterTuple { .. }
+            | PlanOp::Leave => {}
+        }
+    }
+    false
 }
 
 /// Build a [`PlanOp::Variant`] for a named `variant` from the
@@ -2018,6 +2235,17 @@ fn lift_leaf(
             }
             _ => Err(flat_shape_mismatch("i32", v)),
         },
+        // R4 memfull leaves are handled by the top-of-fn early returns
+        // above (which consume TWO slots each); reaching this arm
+        // means the top-of-fn match's wildcard fell through with a
+        // memfull kind — invariant break.
+        LeafKind::ListU8
+        | LeafKind::String(_)
+        | LeafKind::ListScalar { .. } => Err(RuntimeError::Unsupported(
+            "plan lift_leaf: memfull leaf reached single-slot dispatch path — \
+             the top-of-fn early return should have handled it"
+                .into(),
+        )),
     }
 }
 
