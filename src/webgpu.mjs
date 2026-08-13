@@ -255,12 +255,15 @@ class GpuDevice {
   createBindGroup(desc) {
     if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
     try {
+      const entries = desc.entries.map(bindGroupEntryToJs)
+      console.log(`[T46] createBindGroup: layout=${desc.layout._layout?.label || '?'} entries=${JSON.stringify(entries.map(e => ({b: e.binding, hasBuf: !!e.resource?.buffer, off: e.resource?.offset, sz: e.resource?.size})))}`)
       const jsGroup = this._device.createBindGroup({
         layout: desc.layout._layout,
-        entries: desc.entries.map(bindGroupEntryToJs),
+        entries,
       })
       return { tag: 'ok', val: new GpuBindGroup(jsGroup) }
     } catch (e) {
+      console.log(`[T46] createBindGroup FAILED: ${e.message}`)
       return { tag: 'err', val: gpuErrorFromException(e) }
     }
   }
@@ -524,7 +527,16 @@ function bindGroupEntryToJs(e) {
         buffer: r.val.buffer._buffer,
         offset: Number(r.val.offset),
       }
-      if (r.val.size !== undefined) resource.size = Number(r.val.size)
+      if (r.val.size !== undefined) {
+        // Task-55: WGPU_WHOLE_SIZE = UINT64_MAX overflows WebIDL's
+        // 'unsigned long long' when converted with Number(bigint).
+        // WebGPU treats undefined size as "whole buffer" — omit it
+        // when the value is unrepresentable rather than blowing up.
+        const asBig = typeof r.val.size === 'bigint' ? r.val.size : BigInt(r.val.size)
+        if (asBig < BigInt(Number.MAX_SAFE_INTEGER)) {
+          resource.size = Number(asBig)
+        }
+      }
       break
     case 'sampler':
       resource = r.val._sampler
