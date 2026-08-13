@@ -1,14 +1,49 @@
 // S13 #2 walking-skeleton harness. Runs the browser scenarios and exposes a
 // named result map on `window.girderResults` for the Playwright gates to read.
-// Each scenario loads a girder:actor component in the browser via the polyfill's
-// RuntimeBindgen (jco transpiling in-browser, D6) and drives ONE turn. Tier C
-// (D4): cooperative, single context, no scheduler/mailbox/supervision yet.
+// Each scenario loads a girder:actor component in the browser and drives ONE
+// turn. Tier C (D4): cooperative, single context, no scheduler/mailbox/
+// supervision yet.
+//
+// Migration note (Slice 1): actor_turn now boots via the wit-js-bindgen
+// runtime-guest pattern on @tegmentum/wasmos-browser (portable
+// wasmcm_runtime_guest.wasm interpreter + typed emitter facade), replacing
+// jco's per-actor transpile through @tegmentum/wasi-polyfill. Slices 2-7 port
+// the remaining scenarios; the polyfill dep stays until the last consumer
+// migrates.
 import { createRuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
+import {
+  bootRuntimeGuest,
+  readRuntimeGuestBytes,
+} from '@tegmentum/wasmos-browser'
+import runtimeGuestUrl from '@tegmentum/wasmos-browser/runtime-guest.wasm?url'
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore — the emitted .mjs's companion .d.ts types `handle` as sync, but
+// the .mjs body is `async` and always returns a Promise; the adapter below
+// narrows the runtime shape correctly.
+import {
+  bindRuntimeGuest as bindTurnActor,
+  registerHostProviders as registerTurnActorHostProviders,
+  // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+  // @ts-ignore — see note above.
+} from './gen/turn-actor.runtime-guest.mjs'
 import { createGirderHost } from './host'
 import { BrowserRuntime } from './runtime'
 import { WorkerActor } from './tier-w'
 import { runAutoInstrumented } from './auto-instrument'
 import { runAutoComponent, runAutoComponentFair } from './auto-component'
+
+// Shared runtime-guest driver, booted lazily on first use and reused across
+// scenarios so the ~1.7 MB interpreter is fetched + compiled once.
+type RuntimeGuestBoot = Awaited<ReturnType<typeof bootRuntimeGuest>>
+let runtimeGuestBootPromise: Promise<RuntimeGuestBoot> | null = null
+function getRuntimeGuest(): Promise<RuntimeGuestBoot> {
+  if (runtimeGuestBootPromise) return runtimeGuestBootPromise
+  runtimeGuestBootPromise = (async () => {
+    const bytes = await readRuntimeGuestBytes(runtimeGuestUrl)
+    return bootRuntimeGuest(bytes, { jspi: 'auto' })
+  })()
+  return runtimeGuestBootPromise
+}
 
 // Mirrors wit/actor.wit girder:actor/types `message` as jco lowers it.
 interface Message {
@@ -61,13 +96,62 @@ function request(to: string, type: string, body: string): Message {
 
 // Increment 1 (D5): echo turn-actor, no host import (imports only the type-only
 // girder:actor/types). Proves the substrate runs a girder component + one turn.
+//
+// Migrated (Slice 1): boots the shared runtime-guest driver, then uses
+// driver.parseComponent + driver.instantiateWithImports directly (no host
+// providers to register for this scenario — echo declares no imports on
+// girder:actor/host, only the type-only girder:actor/types). The typed facade
+// from wit-js-bindgen's runtime-guest emitter carries init/handle across the
+// byte-frame codec.
 async function actorTurn(): Promise<Record<string, unknown>> {
   const PROBE = 'hello girder in the browser'
-  const bindgen = createRuntimeBindgen({ devMode: true })
-  const inst = await bindgen.instantiate<TurnActor>(await fetchWasm('/echo-actor.wasm'))
-  inst.exports.init(new Uint8Array())
-  const text = dec(inst.exports.handle(request('echo', 'ping', PROBE)))
-  return { ok: text === PROBE, text, usedJco: inst.usedJco }
+  const boot = await getRuntimeGuest()
+  const componentBytes = await fetchWasm('/echo-actor.wasm')
+  const componentHandle = boot.driver.parseComponent(componentBytes)
+  // `cargo component build` tree-shook echo-actor's imports: even though the
+  // WIT source says `world turn-actor { import host; use types.{...} }`, the
+  // compiled component's actual import section is (from `wasm-tools print`):
+  //
+  //   (import "girder:actor/types@0.1.0" (instance ...))
+  //   (import "message"    (type ...))
+  //   (import "actor-error" (type ...))
+  //
+  // `girder:actor/host` was elided (echo doesn't call any host func), and the
+  // world-level `use types.{message, actor-error}` was lowered to two standalone
+  // type imports at the component level. The runtime-guest wants ALL three
+  // satisfied by the `instantiateWithImports` bindings list. Register each
+  // with zero funcs — type-only surface — mirroring the wasmos-embedder pattern
+  // for wasi:io/poll@0.2.3 (also 0 funcs; see harness.mjs:210).
+  const typeOnlyImports = [
+    'girder:actor/types@0.1.0',
+    'message',
+    'actor-error',
+  ]
+  const imports = typeOnlyImports.map((interfaceName) => {
+    const providerHandle = boot.driver.registerHostProvider(interfaceName, 0)
+    boot.driver.registerRouter(providerHandle, () => {
+      throw new Error(`type-only import ${interfaceName} has no funcs to dispatch`)
+    })
+    return { interfaceName, providerHandle }
+  })
+  const instanceHandle = await boot.driver.instantiateWithImports(componentHandle, imports)
+  const api = bindTurnActor(boot.driver, instanceHandle) as {
+    init: (args: Uint8Array) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+    handle: (msg: Message) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+  }
+  const initResult = await api.init(new Uint8Array())
+  if (initResult.tag !== 'ok') {
+    return { ok: false, error: `init returned err: ${JSON.stringify(initResult.val)}` }
+  }
+  const result = await api.handle(request('echo', 'ping', PROBE))
+  if (result.tag !== 'ok') {
+    return { ok: false, error: `handle returned err: ${JSON.stringify(result.val)}` }
+  }
+  // The emitter lowers list<u8> to a JS number[] via the value-frame codec's
+  // per-element decode; wrap back into a Uint8Array so `dec` sees bytes.
+  const bytes = new Uint8Array(result.val as number[])
+  const text = dec(bytes)
+  return { ok: text === PROBE, text }
 }
 
 // Increment 2: greet turn-actor that CALLS girder:actor/host (self-ref, log,
