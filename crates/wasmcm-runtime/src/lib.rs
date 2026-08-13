@@ -543,6 +543,20 @@ fn resolve_type_def_through_aliases(
     component: &Component,
     ty: TypeIdx,
 ) -> Option<TypeDef> {
+    // ADR-0026 Wall 8 Layer 3 (2026-08-13): synthetic TypeIdx entries
+    // (high-bit set — see [`wasmcm_ir::index::SYNTHETIC_TYPE_IDX_MARKER`])
+    // live in the Component's
+    // [`wasmcm_ir::Component::synthetic_type_store`] sidecar populated by
+    // the alias-chase resolver below (via the Ref-rewriting inliner
+    // [`project_instance_body_type_export_inlined`]). Dispatch there
+    // first — synthetic ordinals never overlap the wire-parsed
+    // `types_by_idx` space so the raw lookup below would silently miss
+    // and callers would surface a spurious "outside the type space"
+    // diagnostic. Mirrors the marshal-side dispatch at
+    // [`crate::marshal::resolve_local_or_outer`].
+    if ty.is_synthetic() {
+        return component.resolve_synthetic(ty);
+    }
     resolve_type_def_through_aliases_inner(component, ty, 0)
 }
 
@@ -580,6 +594,38 @@ fn resolve_type_def_through_aliases_inner(
                     instance,
                     name,
                 } => {
+                    // ADR-0026 Wall 8 Layer 3 (2026-08-13): route through
+                    // the Ref-rewriting projection helper FIRST so any
+                    // inner `ValType::Ref(source_local_N)` in the returned
+                    // body is rewritten to either an outer-scope Ref (when
+                    // the source-local slot has an outer preimage), a
+                    // `Prim` leaf (when the source-local slot is a bare
+                    // primitive), or a synthetic Ref minted into
+                    // [`wasmcm_ir::Component::synthetic_type_store`] (when
+                    // the source-local slot is a `Defined` aggregate with
+                    // no outer preimage). The un-inlined
+                    // `project_instance_body_type_export` returns the raw
+                    // source-instance-local body verbatim; its inner Refs'
+                    // numerals silently collide with unrelated outer
+                    // `types_by_idx` slots when downstream walkers
+                    // (`type_needs_memory` / `flatten_vt`) chase them, and
+                    // the walkers' cycle guard fires as a same-scope
+                    // recursion inside a single aliased descent — the
+                    // girder-actor `message` record pattern (record with
+                    // nested record + list<u8> + list<tuple<string,string>>
+                    // projected through an imported types instance) is the
+                    // concrete surface this closes. See the tesseract
+                    // marshal-side precedent (commit 7000309) for the
+                    // pattern. The fallback below preserves pre-fix
+                    // acceptance for shapes the inliner refuses (an inner
+                    // Ref points at a resource-typed source-local slot
+                    // without an outer preimage).
+                    let mut visited: BTreeSet<(u32, wasmcm_ir::StringId)> = BTreeSet::new();
+                    if let Some(td) = project_instance_body_type_export_inlined(
+                        component, *instance, *name, &mut visited,
+                    ) {
+                        return Some(td);
+                    }
                     let inst_entry = component.instances_by_idx.get(*instance as usize)?;
                     let import_ordinal = match inst_entry.origin {
                         Origin::Import(k) => k,
