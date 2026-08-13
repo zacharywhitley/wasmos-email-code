@@ -10422,7 +10422,13 @@ fn contains_error_context_guarded(
                 .and_then(Option::as_ref)
                 .is_some();
             if !visited.insert((is_local, idx.0)) {
-                return Err(type_walk_recursion_error(*idx));
+                // Site marker: contains_error_context walker (distinct from
+                // type_needs_memory_guarded which uses the same error ctor).
+                let mut e = type_walk_recursion_error(*idx);
+                if let RuntimeError::Unsupported(ref mut m) = e {
+                    m.push_str(" [site=contains_error_context]");
+                }
+                return Err(e);
             }
             let td = marshal::resolve_local_or_outer_public(component, local_types, *idx)?;
             let out = match td.as_ref() {
@@ -11986,6 +11992,40 @@ fn type_walk_depth_error() -> RuntimeError {
     ))
 }
 
+/// Scope discriminator paired with a `TypeIdx` value inside the
+/// [`type_needs_memory_guarded`] visited set. Mirrors
+/// [`crate::marshal::RefScope`] and lands for the same reason:
+/// interface-local Refs projected in through an
+/// `Alias::InstanceExport` chain live in a different index space
+/// from the outer component's `types_by_idx`, so a naïve
+/// `BTreeSet<u32>` would false-positive when an aliased type's slot
+/// N and the outer's slot N both appear on the walk stack — a
+/// completely legal shape emitted by any `cargo component build`
+/// that lowers a world-level `use <iface>.{<types>...}` clause (or,
+/// via an interface-export shape, references a type through the
+/// enclosing types instance).
+///
+/// Threading a scope tag alongside the index keeps the guard precise
+/// while still catching every real cycle. Companion to the marshal-
+/// side fix at [`crate::marshal::RefVisited`] which the tesseract-
+/// browser regression test at `tests/tesseract_recursion_repro.rs`
+/// pins; this walker landed after that fix and inherited the same
+/// scope-collision bug on the synthesis-time
+/// [`resolve_canon_opts`] path.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum TypeWalkScope {
+    /// The `TypeIdx` was resolved via the outer component's
+    /// `types_by_idx` (the `resolve_type_def` fast path).
+    Outer,
+    /// The `TypeIdx` was resolved via [`resolve_type_def_through_aliases`]
+    /// (an `Alias::Outer` / `Alias::InstanceExport` chase). Field Refs
+    /// inside the returned owned `TypeDef` are numerically valid in the
+    /// source-scope but numerically overlap with the outer's `Outer`
+    /// entries — track them as `Aliased` so the cycle guard doesn't
+    /// conflate the two.
+    Aliased,
+}
+
 /// Recursive: does this type shape ever need memory (via a string /
 /// list) even when it rides flat?
 ///
@@ -11996,27 +12036,34 @@ fn type_walk_depth_error() -> RuntimeError {
 /// `resolve_canon_opts`, blowing the guest wasm stack with a
 /// `RangeError` instead of surfacing a diagnosable error.
 fn type_needs_memory(component: &Component, vt: &ValType) -> Result<bool, RuntimeError> {
-    let mut visited: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
-    type_needs_memory_guarded(component, vt, &mut visited)
+    let mut visited: alloc::collections::BTreeSet<(TypeWalkScope, u32)> =
+        alloc::collections::BTreeSet::new();
+    type_needs_memory_guarded(component, vt, TypeWalkScope::Outer, 0, &mut visited)
 }
 
 fn type_needs_memory_guarded(
     component: &Component,
     vt: &ValType,
-    visited: &mut alloc::collections::BTreeSet<u32>,
+    scope: TypeWalkScope,
+    depth: usize,
+    visited: &mut alloc::collections::BTreeSet<(TypeWalkScope, u32)>,
 ) -> Result<bool, RuntimeError> {
-    if visited.len() > TYPE_WALK_RECURSION_DEPTH_CAP {
+    // Depth cap spans scope crossings (unlike `visited.len()` which is
+    // scope-local) — real deep-but-non-cyclic type graphs still get
+    // caught before the guest wasm stack overflows.
+    if depth > TYPE_WALK_RECURSION_DEPTH_CAP {
         return Err(type_walk_depth_error());
     }
     match vt {
         ValType::Prim(PrimValType::String | PrimValType::ErrorContext) => Ok(true),
         ValType::Prim(_) => Ok(false),
         ValType::Ref(idx) => {
-            if !visited.insert(idx.0) {
+            let key = (scope, idx.0);
+            if !visited.insert(key) {
                 return Err(type_walk_recursion_error(*idx));
             }
-            let out = type_needs_memory_ref(component, *idx, visited);
-            visited.remove(&idx.0);
+            let out = type_needs_memory_ref(component, *idx, scope, depth + 1, visited);
+            visited.remove(&key);
             out
         }
     }
@@ -12025,7 +12072,9 @@ fn type_needs_memory_guarded(
 fn type_needs_memory_ref(
     component: &Component,
     idx: TypeIdx,
-    visited: &mut alloc::collections::BTreeSet<u32>,
+    caller_scope: TypeWalkScope,
+    depth: usize,
+    visited: &mut alloc::collections::BTreeSet<(TypeWalkScope, u32)>,
 ) -> Result<bool, RuntimeError> {
     // Route the typeidx through `types_by_idx` — an aggregate
     // that lives in a re-projected component-level export slot
@@ -12063,6 +12112,42 @@ fn type_needs_memory_ref(
             ))
         })?
     };
+    // Descent scope: if we went through an alias chase to resolve `idx`,
+    // the owned `TypeDef`'s field Refs point into the source (interface-
+    // local / instance-local) scope, which numerically overlaps the outer
+    // component's `types_by_idx`. A single coarse `Aliased` bucket in the
+    // visited set is not enough: within a single alias-chased descent the
+    // owned `TypeDef` can legitimately reference the SAME TypeIdx more
+    // than once across sibling branches (e.g. `record message { source:
+    // actor-ref, destination: actor-name, ... }` where `actor-ref` and
+    // `actor-name` both project through the same `girder:actor/types`
+    // instance and land on overlapping numeric slots) — the caller-scope
+    // visited entries would then false-positive against those legitimate
+    // sibling revisits.
+    //
+    // Fix: hand alias-chased descents a FRESH visited set, isolated from
+    // whatever the outer walk already had on its stack. Real recursion
+    // within the alias-chased type graph is still caught (the fresh set
+    // accumulates its own entries). Cross-scope collisions become
+    // impossible by construction. Companion in intent to the marshal-
+    // side pattern at `crate::marshal::RefVisited`; the extra isolation
+    // here is because `resolve_type_def_through_aliases` returns an
+    // owned `TypeDef` whose inner Refs are in a source scope opaque to
+    // this walker.
+    // Descent scope: if we resolved via alias chase, the owned TypeDef's
+    // field Refs are in the source (interface-local / instance-local)
+    // scope. Track them under `Aliased` so the cycle guard doesn't
+    // conflate them with outer-scope entries. Real recursion within the
+    // aliased scope is still caught by the visited set; cross-scope
+    // false-positives are prevented by the scope tag. The `depth`
+    // counter (separate from `visited.len()`) enforces total nesting
+    // regardless of scope, so a runaway alias chain still gets stopped.
+    let descent_scope = if owned_td.is_some() {
+        TypeWalkScope::Aliased
+    } else {
+        caller_scope
+    };
+    let effective_visited = visited;
     match td_ref {
         TypeDef::Defined(dvt) => match dvt {
             wasmcm_ir::DefValType::Prim(p) => {
@@ -12071,7 +12156,7 @@ fn type_needs_memory_ref(
             wasmcm_ir::DefValType::List(_) => Ok(true),
             wasmcm_ir::DefValType::Record(fields) => {
                 for f in fields {
-                    if type_needs_memory_guarded(component, &f.ty, visited)? {
+                    if type_needs_memory_guarded(component, &f.ty, descent_scope, depth + 1, effective_visited)? {
                         return Ok(true);
                     }
                 }
@@ -12079,7 +12164,7 @@ fn type_needs_memory_ref(
             }
             wasmcm_ir::DefValType::Tuple(elements) => {
                 for e in elements {
-                    if type_needs_memory_guarded(component, e, visited)? {
+                    if type_needs_memory_guarded(component, e, descent_scope, depth + 1, effective_visited)? {
                         return Ok(true);
                     }
                 }
@@ -12088,7 +12173,7 @@ fn type_needs_memory_ref(
             wasmcm_ir::DefValType::Variant(cases) => {
                 for c in cases {
                     if let Some(ct) = &c.ty {
-                        if type_needs_memory_guarded(component, ct, visited)? {
+                        if type_needs_memory_guarded(component, ct, descent_scope, depth + 1, effective_visited)? {
                             return Ok(true);
                         }
                     }
@@ -12096,16 +12181,16 @@ fn type_needs_memory_ref(
                 Ok(false)
             }
             wasmcm_ir::DefValType::Option(inner) => {
-                type_needs_memory_guarded(component, inner, visited)
+                type_needs_memory_guarded(component, inner, descent_scope, depth + 1, effective_visited)
             }
             wasmcm_ir::DefValType::Result { ok, err } => {
                 if let Some(o) = ok {
-                    if type_needs_memory_guarded(component, o, visited)? {
+                    if type_needs_memory_guarded(component, o, descent_scope, depth + 1, effective_visited)? {
                         return Ok(true);
                     }
                 }
                 if let Some(e) = err {
-                    if type_needs_memory_guarded(component, e, visited)? {
+                    if type_needs_memory_guarded(component, e, descent_scope, depth + 1, effective_visited)? {
                         return Ok(true);
                     }
                 }
