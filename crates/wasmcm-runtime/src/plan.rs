@@ -69,16 +69,85 @@ use wasmcm_canonical::{
 };
 use wasmcm_host_api::{FuncHandle, HostEngine, MemoryHandle, Value};
 use wasmcm_ir::{
-    Component, DefValType, FuncType, PrimValType, RecordField, TypeIdx, ValType, VariantCase,
+    Component, DefValType, FuncType, PrimValType, RecordField, ResourceId, ResourceType,
+    TypeDef, TypeIdx, ValType, VariantCase,
 };
 
 use crate::marshal::ResourceCtx;
-use crate::{resolve_type_def, RuntimeError};
+use crate::{resolve_type_def, InstanceResources, RuntimeError, SUBRES_SYNTH_BASE};
 
 // Only `resolve_type_def` is used from `crate::`; `ValType` /
 // `DefValType` are re-exported through wasmcm_ir so the plan builder
 // can pattern-match without pulling anything from the runtime's own
 // module tree.
+
+/// R3-Lower G7 coverage extension (2026-08-13): resolve a `TypeIdx`
+/// against the interface-local type-space override FIRST, then fall
+/// back to the outer component's `types_by_idx`.
+///
+/// Mirrors [`crate::marshal::resolve_local_or_outer`]'s precedence.
+/// See `docs/wasmcm-interpreter-replacement-plan.md` §5.5.3 for the
+/// G7 rationale — pre-G7 interface-local aggregate Refs missed the
+/// plan and every trampoline fell through to the interpreter.
+///
+/// Wall 27: pure metadata read; safe on the fast path.
+fn resolve_ref_local_or_outer<'a>(
+    component: &'a Component,
+    local_types: Option<&'a [Option<TypeDef>]>,
+    idx: TypeIdx,
+) -> Option<&'a TypeDef> {
+    if let Some(slots) = local_types {
+        if let Some(Some(td)) = slots.get(idx.0 as usize) {
+            return Some(td);
+        }
+    }
+    resolve_type_def(component, idx)
+}
+
+/// R3-Lower G7 Phase 2 (2026-08-13): build-time [`ResourceId`]
+/// resolution for an `own<T>` / `borrow<T>` leaf whose target
+/// [`TypeIdx`] may address an interface-local slot.
+///
+/// Mirrors [`crate::marshal::resolve_resource_id_local`]'s precedence:
+/// (1) local Defined body, (2) local→outer preimage (sentinel-aware
+/// per M15.7g), (3) direct outer via `resources.resource_id`. Returns
+/// `None` when nothing resolves — the caller refuses cleanly so the
+/// interpreter takes over.
+///
+/// Wall 27: pure metadata read.
+fn resolve_local_own_borrow_id(
+    local_types: Option<&[Option<TypeDef>]>,
+    local_to_outer_res: Option<&[Option<TypeIdx>]>,
+    resources: Option<&InstanceResources>,
+    target: TypeIdx,
+) -> Option<ResourceId> {
+    if let Some(slots) = local_types {
+        if let Some(Some(TypeDef::Resource(ResourceType::Defined(dr)))) =
+            slots.get(target.0 as usize)
+        {
+            return Some(dr.id);
+        }
+    }
+    if let Some(preimages) = local_to_outer_res {
+        if let Some(Some(outer_idx)) = preimages.get(target.0 as usize) {
+            if outer_idx.0 >= SUBRES_SYNTH_BASE {
+                let slot = outer_idx.0 - SUBRES_SYNTH_BASE;
+                return Some(ResourceId::new(u32::MAX, slot));
+            }
+            if let Some(res) = resources {
+                if let Ok(id) = res.resource_id(*outer_idx) {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    if let Some(res) = resources {
+        if let Ok(id) = res.resource_id(target) {
+            return Some(id);
+        }
+    }
+    None
+}
 
 /// R4 dispatch context — supplied by the `memfull` mint site so
 /// [`lift_params_via_plan_memfull`] / [`lower_result_via_plan_memfull`]
@@ -149,6 +218,17 @@ enum LeafKind {
     /// the lower side because guests routinely pass borrows into host
     /// callbacks.
     Borrow(TypeIdx),
+    /// R3-Lower G7 Phase 2 (2026-08-13): `own<T>` leaf whose
+    /// [`ResourceId`] has been pre-resolved at plan-build time from
+    /// the interface-local type space via
+    /// [`resolve_local_own_borrow_id`]. Executor uses
+    /// [`ResourceCtx::wire_of_by_id_pub`] /
+    /// [`ResourceCtx::adopt_wire_handle_by_id_pub`] — id-keyed,
+    /// bypasses `type_idx_to_id` (which is outer-keyed only and would
+    /// miss on interface-local `TypeIdx`s).
+    OwnById(ResourceId),
+    /// R3-Lower G7 Phase 2: `borrow<T>` sibling of [`Self::OwnById`].
+    BorrowById(ResourceId),
     // -------- R4 memfull leaves (require a [`MemfullCtx`] at dispatch)
     /// R4.1 `list<u8>` — bulk-byte copy shape. Flat width = 2 slots
     /// (ptr, count). Lift reads `count` bytes from guest memory and
@@ -299,45 +379,102 @@ pub(crate) struct MarshalPlan {
 }
 
 impl MarshalPlan {
-    /// Attempt to build a plan for this func type. Returns `None` when
-    /// the shape is outside the R3 covered surface (see the module
-    /// docstring). Errors surface only for genuinely broken IR (e.g.
-    /// an unresolvable [`TypeIdx`]).
+    /// Attempt to build a plan for this func type against the outer
+    /// component's type space only. Returns `None` when the shape is
+    /// outside the R3 covered surface.
+    ///
+    /// Backward-compat wrapper — trampoline callers SHOULD prefer
+    /// [`Self::try_build_with_local`] to pick up G7's interface-local
+    /// Ref resolution, and [`Self::try_build_memfull_with_local`] to
+    /// additionally accept R4 memfull leaves.
     pub(crate) fn try_build(
         component: &Component,
         func_ty: &FuncType,
     ) -> Result<Option<Self>, RuntimeError> {
-        Self::try_build_impl(component, func_ty, /* allow_memfull */ None)
+        Self::try_build_with_ctx(component, func_ty, BuildCtx::empty())
+    }
+
+    /// R3-Lower G7 (2026-08-13): build against the interface-local type
+    /// space FIRST, falling back to the outer `component.types_by_idx`
+    /// when a Ref misses locally. Memfree-only — call
+    /// [`Self::try_build_memfull_with_local`] to also accept R4 memfull
+    /// leaves.
+    ///
+    /// See `docs/wasmcm-interpreter-replacement-plan.md` §5.5.3 for
+    /// the coverage rationale.
+    pub(crate) fn try_build_with_local(
+        component: &Component,
+        func_ty: &FuncType,
+        local_types: Option<&[Option<TypeDef>]>,
+        local_to_outer_res: Option<&[Option<TypeIdx>]>,
+        resources: Option<&InstanceResources>,
+    ) -> Result<Option<Self>, RuntimeError> {
+        Self::try_build_with_ctx(
+            component,
+            func_ty,
+            BuildCtx {
+                local_types,
+                local_to_outer_res,
+                resources,
+                allow_memfull: None,
+            },
+        )
     }
 
     /// R4 (2026-08-13) memfull-aware plan build. Accepts every shape
     /// [`Self::try_build`] accepts PLUS the R4.1 / R4.2 memory-mode
-    /// leaves (`list<u8>` / `string` / `list<T>` scalar) — see the
-    /// module docstring's "R4 memfull covered surface" section.
+    /// leaves (`list<u8>` / `string` / `list<T>` scalar).
     ///
-    /// `encoding` is the `canon lower`'s declared
-    /// `(string-encoding …)` opt. It is baked into every
-    /// `LeafKind::String(_)` leaf at build time so the executor never
-    /// has to consult the surface opt bag at dispatch time.
-    ///
-    /// The returned plan's [`Self::requires_memory`] reports whether
-    /// any memfull leaf was accepted. The `memfull` mint site should
-    /// route through [`lift_params_via_plan_memfull`] /
-    /// [`lower_result_via_plan_memfull`] when it is `true`, and can
-    /// use the existing [`lift_params_via_plan`] /
-    /// [`lower_result_via_plan`] helpers otherwise.
+    /// Backward-compat wrapper — trampoline callers SHOULD prefer
+    /// [`Self::try_build_memfull_with_local`] to also pick up G7's
+    /// interface-local Ref resolution.
+    #[allow(dead_code)]
     pub(crate) fn try_build_memfull(
         component: &Component,
         func_ty: &FuncType,
         encoding: StringEncoding,
     ) -> Result<Option<Self>, RuntimeError> {
-        Self::try_build_impl(component, func_ty, Some(encoding))
+        Self::try_build_with_ctx(
+            component,
+            func_ty,
+            BuildCtx {
+                local_types: None,
+                local_to_outer_res: None,
+                resources: None,
+                allow_memfull: Some(encoding),
+            },
+        )
     }
 
-    fn try_build_impl(
+    /// R4 + G7 combined (2026-08-13): interface-local Ref resolution +
+    /// baked ResourceId for local own/borrow + accept memfull leaves
+    /// (list<u8>/string/list<T> scalar). This is the API the memfull
+    /// trampoline mint (`mint_host_callback_handle_memfull`) uses to
+    /// widen coverage on both axes at once.
+    pub(crate) fn try_build_memfull_with_local(
         component: &Component,
         func_ty: &FuncType,
-        allow_memfull: Option<StringEncoding>,
+        encoding: StringEncoding,
+        local_types: Option<&[Option<TypeDef>]>,
+        local_to_outer_res: Option<&[Option<TypeIdx>]>,
+        resources: Option<&InstanceResources>,
+    ) -> Result<Option<Self>, RuntimeError> {
+        Self::try_build_with_ctx(
+            component,
+            func_ty,
+            BuildCtx {
+                local_types,
+                local_to_outer_res,
+                resources,
+                allow_memfull: Some(encoding),
+            },
+        )
+    }
+
+    fn try_build_with_ctx(
+        component: &Component,
+        func_ty: &FuncType,
+        ctx: BuildCtx<'_>,
     ) -> Result<Option<Self>, RuntimeError> {
         if func_ty.is_async {
             return Ok(None);
@@ -346,7 +483,7 @@ impl MarshalPlan {
         let mut params_flat_width = 0usize;
         let mut requires_memory = false;
         for (_, vt) in &func_ty.params {
-            let Some(ops) = try_build_val_ops(component, vt, allow_memfull)? else {
+            let Some(ops) = try_build_val_ops(component, vt, ctx)? else {
                 return Ok(None);
             };
             params_flat_width = params_flat_width.saturating_add(count_flat_slots(&ops));
@@ -356,7 +493,7 @@ impl MarshalPlan {
         let (result, result_flat_width) = match &func_ty.result {
             None => (None, 0usize),
             Some(vt) => {
-                let Some(ops) = try_build_val_ops(component, vt, allow_memfull)? else {
+                let Some(ops) = try_build_val_ops(component, vt, ctx)? else {
                     return Ok(None);
                 };
                 let w = count_flat_slots(&ops);
@@ -395,15 +532,56 @@ impl MarshalPlan {
     }
 }
 
+/// R4 + G7 combined build-time context bundle. Threaded through every
+/// helper so the plan builder can (a) resolve interface-local Refs
+/// (G7), (b) pre-compute [`ResourceId`]s for own/borrow leaves
+/// addressing local slots (G7 Phase 2), and (c) accept R4 memfull
+/// leaves when `allow_memfull` is `Some(encoding)`.
+///
+/// Fields are `Option<&_>` so the export path (or memfree-only
+/// callers) can pass `None`/`None` and inherit the pre-G7 / pre-R4
+/// outer-only-memfree-only semantics.
+#[derive(Copy, Clone)]
+struct BuildCtx<'a> {
+    local_types: Option<&'a [Option<TypeDef>]>,
+    local_to_outer_res: Option<&'a [Option<TypeIdx>]>,
+    resources: Option<&'a InstanceResources>,
+    /// R4: `Some(encoding)` opts memfull leaves in; `None` keeps the
+    /// pre-R4 memfree-only surface.
+    allow_memfull: Option<StringEncoding>,
+}
+
+impl<'a> BuildCtx<'a> {
+    const fn empty() -> Self {
+        Self {
+            local_types: None,
+            local_to_outer_res: None,
+            resources: None,
+            allow_memfull: None,
+        }
+    }
+
+    /// Return a copy of this ctx with `allow_memfull = None`. Used by
+    /// variant / option / result payload builds (R4.N holdout — the
+    /// joined-flats coercion path assumes flat-only leaves inside
+    /// variant frames). Preserves local_types resolution.
+    const fn without_memfull(self) -> Self {
+        Self {
+            allow_memfull: None,
+            ..self
+        }
+    }
+}
+
 /// Try to compile ops for one [`ValType`]. Returns `Ok(None)` if the
-/// shape falls outside the R3 covered surface.
+/// shape falls outside the covered surface.
 fn try_build_val_ops(
     component: &Component,
     vt: &ValType,
-    allow_memfull: Option<StringEncoding>,
+    ctx: BuildCtx<'_>,
 ) -> Result<Option<Vec<PlanOp>>, RuntimeError> {
     let mut out = Vec::new();
-    if !push_val_ops(component, vt, allow_memfull, &mut out)? {
+    if !push_val_ops(component, vt, ctx, &mut out)? {
         return Ok(None);
     }
     Ok(Some(out))
@@ -412,29 +590,37 @@ fn try_build_val_ops(
 fn push_val_ops(
     component: &Component,
     vt: &ValType,
-    allow_memfull: Option<StringEncoding>,
+    ctx: BuildCtx<'_>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
     match vt {
-        ValType::Prim(p) => Ok(push_prim_op(*p, allow_memfull, out)),
+        ValType::Prim(p) => Ok(push_prim_op(*p, ctx, out)),
         ValType::Ref(idx) => {
-            let td = resolve_type_def(component, *idx).ok_or_else(|| {
-                RuntimeError::Unsupported(alloc::format!(
-                    "plan builder: type index {} outside the type space",
-                    idx.0
-                ))
-            })?;
+            let td = resolve_ref_local_or_outer(component, ctx.local_types, *idx)
+                .ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "plan builder: type index {} outside the type space \
+                         (local_types={} slots{})",
+                        idx.0,
+                        ctx.local_types.map_or(0, <[Option<TypeDef>]>::len),
+                        if ctx.local_types.is_some() {
+                            " searched"
+                        } else {
+                            " unavailable"
+                        }
+                    ))
+                })?;
             let wasmcm_ir::TypeDef::Defined(dvt) = td else {
                 return Ok(false);
             };
-            push_def_ops(component, dvt, allow_memfull, out)
+            push_def_ops(component, dvt, ctx, out)
         }
     }
 }
 
 fn push_prim_op(
     p: PrimValType,
-    allow_memfull: Option<StringEncoding>,
+    ctx: BuildCtx<'_>,
     out: &mut Vec<PlanOp>,
 ) -> bool {
     let leaf = match p {
@@ -452,7 +638,7 @@ fn push_prim_op(
         PrimValType::Char => LeafKind::Char,
         // R4: `string` accepted when the caller opts into memfull;
         // interpreter fallback otherwise.
-        PrimValType::String => match allow_memfull {
+        PrimValType::String => match ctx.allow_memfull {
             Some(enc) => LeafKind::String(enc),
             None => return false,
         },
@@ -465,13 +651,13 @@ fn push_prim_op(
 fn push_def_ops(
     component: &Component,
     dvt: &DefValType,
-    allow_memfull: Option<StringEncoding>,
+    ctx: BuildCtx<'_>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
     match dvt {
-        DefValType::Prim(p) => Ok(push_prim_op(*p, allow_memfull, out)),
-        DefValType::Record(fields) => push_record_ops(component, fields, allow_memfull, out),
-        DefValType::Tuple(elements) => push_tuple_ops(component, elements, allow_memfull, out),
+        DefValType::Prim(p) => Ok(push_prim_op(*p, ctx, out)),
+        DefValType::Record(fields) => push_record_ops(component, fields, ctx, out),
+        DefValType::Tuple(elements) => push_tuple_ops(component, elements, ctx, out),
         DefValType::Flags(labels) => {
             let mut resolved = Vec::with_capacity(labels.len());
             for id in labels {
@@ -499,12 +685,49 @@ fn push_def_ops(
             Ok(true)
         }
         DefValType::Own(target) => {
-            out.push(PlanOp::Leaf(LeafKind::Own(*target)));
-            Ok(true)
+            // R3-Lower G7 Phase 2 (2026-08-13): when `local_types` is
+            // supplied, the target `TypeIdx` may address the
+            // interface's local slot — the outer-keyed executor path
+            // would trap. Resolve the ResourceId at build time and
+            // emit `LeafKind::OwnById` (id-keyed executor path).
+            // Export path keeps the pre-G7 outer-TypeIdx leaf.
+            if ctx.local_types.is_some() {
+                match resolve_local_own_borrow_id(
+                    ctx.local_types,
+                    ctx.local_to_outer_res,
+                    ctx.resources,
+                    *target,
+                ) {
+                    Some(id) => {
+                        out.push(PlanOp::Leaf(LeafKind::OwnById(id)));
+                        Ok(true)
+                    }
+                    None => Ok(false),
+                }
+            } else {
+                out.push(PlanOp::Leaf(LeafKind::Own(*target)));
+                Ok(true)
+            }
         }
         DefValType::Borrow(target) => {
-            out.push(PlanOp::Leaf(LeafKind::Borrow(*target)));
-            Ok(true)
+            // R3-Lower G7 Phase 2: symmetric with the `Own` arm.
+            if ctx.local_types.is_some() {
+                match resolve_local_own_borrow_id(
+                    ctx.local_types,
+                    ctx.local_to_outer_res,
+                    ctx.resources,
+                    *target,
+                ) {
+                    Some(id) => {
+                        out.push(PlanOp::Leaf(LeafKind::BorrowById(id)));
+                        Ok(true)
+                    }
+                    None => Ok(false),
+                }
+            } else {
+                out.push(PlanOp::Leaf(LeafKind::Borrow(*target)));
+                Ok(true)
+            }
         }
         // M10 R3.1: variant / option / result now build to a
         // `PlanOp::Variant` frame; the case-flats and joined types
@@ -512,22 +735,22 @@ fn push_def_ops(
         // pays for discriminant dispatch + per-slot coercion at
         // call time.
         DefValType::Variant(cases) => {
-            push_variant_ops(component, cases, VariantShape::Variant, allow_memfull, out)
+            push_variant_ops(component, cases, VariantShape::Variant, ctx, out)
         }
-        DefValType::Option(inner) => push_option_ops(component, inner, allow_memfull, out),
+        DefValType::Option(inner) => push_option_ops(component, inner, ctx, out),
         DefValType::Result { ok, err } => push_result_ops(
             component,
             ok.as_deref(),
             err.as_deref(),
-            allow_memfull,
+            ctx,
             out,
         ),
         // R4: `list<T>` handled via `push_list_ops` when the caller
         // opts into memfull. Elements outside the trivially-copyable
         // scalar surface still refuse; per-element aggregate loops
         // stay scoped for a later R4.N landing.
-        DefValType::List(elem) => match allow_memfull {
-            Some(_) => push_list_ops(component, elem, out),
+        DefValType::List(elem) => match ctx.allow_memfull {
+            Some(_) => push_list_ops(component, elem, ctx, out),
             None => Ok(false),
         },
         // Deferred families — plan refuses so the interpreter takes
@@ -550,17 +773,19 @@ fn push_def_ops(
 fn push_list_ops(
     component: &Component,
     elem_ty: &ValType,
+    ctx: BuildCtx<'_>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
     let elem_prim = match elem_ty {
         ValType::Prim(p) => *p,
         ValType::Ref(idx) => {
-            let td = resolve_type_def(component, *idx).ok_or_else(|| {
-                RuntimeError::Unsupported(alloc::format!(
-                    "plan builder: list element type index {} outside the type space",
-                    idx.0
-                ))
-            })?;
+            let td = resolve_ref_local_or_outer(component, ctx.local_types, *idx)
+                .ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "plan builder: list element type index {} outside the type space",
+                        idx.0
+                    ))
+                })?;
             let wasmcm_ir::TypeDef::Defined(dvt) = td else {
                 return Ok(false);
             };
@@ -630,9 +855,10 @@ fn push_variant_ops(
     component: &Component,
     cases: &[VariantCase],
     shape: VariantShape,
-    _allow_memfull: Option<StringEncoding>,
+    ctx: BuildCtx<'_>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
+    let payload_ctx = ctx.without_memfull();
     let mut case_plans: Vec<VariantCasePlan> = Vec::with_capacity(cases.len());
     let mut case_flats_owned: Vec<Option<Vec<CoreFlatType>>> = Vec::with_capacity(cases.len());
     for c in cases {
@@ -653,11 +879,12 @@ fn push_variant_ops(
                 // `joined_flats` coercion path assumes flat-only leaf
                 // ops; extending it to fused leaves needs per-slot
                 // memory copies inside the variant frame — scoped for
-                // a later round.
-                let Some(ops) = try_build_val_ops(component, vt, None)? else {
+                // a later round. (local_types is preserved so
+                // interface-local Refs inside payloads still resolve.)
+                let Some(ops) = try_build_val_ops(component, vt, payload_ctx)? else {
                     return Ok(false);
                 };
-                let flats = flatten_vt_local(component, vt)?;
+                let flats = flatten_vt_local(component, vt, ctx.local_types)?;
                 (Some(ops.into_boxed_slice()), flats)
             }
         };
@@ -690,16 +917,16 @@ fn push_variant_ops(
 fn push_option_ops(
     component: &Component,
     inner: &ValType,
-    _allow_memfull: Option<StringEncoding>,
+    ctx: BuildCtx<'_>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
     // R4.N holdout: `option<string>` / `option<list<_>>` inner
     // payloads still refuse — see the same-shape comment on
-    // `push_variant_ops`.
-    let Some(inner_ops) = try_build_val_ops(component, inner, None)? else {
+    // `push_variant_ops`. (local_types preserved.)
+    let Some(inner_ops) = try_build_val_ops(component, inner, ctx.without_memfull())? else {
         return Ok(false);
     };
-    let inner_flats = flatten_vt_local(component, inner)?;
+    let inner_flats = flatten_vt_local(component, inner, ctx.local_types)?;
     let cases: Vec<VariantCasePlan> = alloc::vec![
         VariantCasePlan {
             label: "none".into(),
@@ -729,28 +956,35 @@ fn push_result_ops(
     component: &Component,
     ok: Option<&ValType>,
     err: Option<&ValType>,
-    _allow_memfull: Option<StringEncoding>,
+    ctx: BuildCtx<'_>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
     // R4.N holdout: `result<string, _>` / `result<list<_>, _>` etc.
     // still refuse — see the same-shape comment on
-    // `push_variant_ops`.
+    // `push_variant_ops`. (local_types preserved.)
+    let payload_ctx = ctx.without_memfull();
     let (ok_ops, ok_flats) = match ok {
         None => (None, Vec::new()),
         Some(vt) => {
-            let Some(o) = try_build_val_ops(component, vt, None)? else {
+            let Some(o) = try_build_val_ops(component, vt, payload_ctx)? else {
                 return Ok(false);
             };
-            (Some(o.into_boxed_slice()), flatten_vt_local(component, vt)?)
+            (
+                Some(o.into_boxed_slice()),
+                flatten_vt_local(component, vt, ctx.local_types)?,
+            )
         }
     };
     let (err_ops, err_flats) = match err {
         None => (None, Vec::new()),
         Some(vt) => {
-            let Some(o) = try_build_val_ops(component, vt, None)? else {
+            let Some(o) = try_build_val_ops(component, vt, payload_ctx)? else {
                 return Ok(false);
             };
-            (Some(o.into_boxed_slice()), flatten_vt_local(component, vt)?)
+            (
+                Some(o.into_boxed_slice()),
+                flatten_vt_local(component, vt, ctx.local_types)?,
+            )
         }
     };
     let ok_case = VariantCasePlan {
@@ -789,22 +1023,25 @@ fn push_result_ops(
 fn flatten_vt_local(
     component: &Component,
     vt: &ValType,
+    local_types: Option<&[Option<TypeDef>]>,
 ) -> Result<Vec<CoreFlatType>, RuntimeError> {
     match vt {
         ValType::Prim(p) => Ok(flatten(p)),
         ValType::Ref(idx) => {
-            let td = resolve_type_def(component, *idx).ok_or_else(|| {
-                RuntimeError::Unsupported(alloc::format!(
-                    "plan: unresolved type index {} in variant payload flatten",
-                    idx.0
-                ))
-            })?;
+            let td = resolve_ref_local_or_outer(component, local_types, *idx).ok_or_else(
+                || {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "plan: unresolved type index {} in variant payload flatten",
+                        idx.0
+                    ))
+                },
+            )?;
             let wasmcm_ir::TypeDef::Defined(dvt) = td else {
                 return Err(RuntimeError::Unsupported(
                     "plan: variant payload references a non-defvaltype".into(),
                 ));
             };
-            flatten_def_local(component, dvt)
+            flatten_def_local(component, dvt, local_types)
         }
     }
 }
@@ -812,6 +1049,7 @@ fn flatten_vt_local(
 fn flatten_def_local(
     component: &Component,
     dvt: &DefValType,
+    local_types: Option<&[Option<TypeDef>]>,
 ) -> Result<Vec<CoreFlatType>, RuntimeError> {
     use wasmcm_canonical::{flatten_enum, flatten_flags, flatten_record, flatten_tuple};
     #[allow(clippy::cast_possible_truncation)]
@@ -820,14 +1058,14 @@ fn flatten_def_local(
         DefValType::Record(fields) => {
             let mut flats: Vec<Vec<CoreFlatType>> = Vec::with_capacity(fields.len());
             for f in fields {
-                flats.push(flatten_vt_local(component, &f.ty)?);
+                flats.push(flatten_vt_local(component, &f.ty, local_types)?);
             }
             Ok(flatten_record(flats.iter().map(Vec::as_slice)))
         }
         DefValType::Tuple(elements) => {
             let mut flats: Vec<Vec<CoreFlatType>> = Vec::with_capacity(elements.len());
             for e in elements {
-                flats.push(flatten_vt_local(component, e)?);
+                flats.push(flatten_vt_local(component, e, local_types)?);
             }
             Ok(flatten_tuple(flats.iter().map(Vec::as_slice)))
         }
@@ -839,7 +1077,7 @@ fn flatten_def_local(
             for c in cases {
                 per.push(match &c.ty {
                     None => None,
-                    Some(vt) => Some(flatten_vt_local(component, vt)?),
+                    Some(vt) => Some(flatten_vt_local(component, vt, local_types)?),
                 });
             }
             let borrowed: Vec<Option<&[CoreFlatType]>> =
@@ -847,18 +1085,18 @@ fn flatten_def_local(
             Ok(flatten_variant(&borrowed))
         }
         DefValType::Option(inner) => {
-            let inner_flat = flatten_vt_local(component, inner)?;
+            let inner_flat = flatten_vt_local(component, inner, local_types)?;
             let per: [Option<&[CoreFlatType]>; 2] = [None, Some(&inner_flat)];
             Ok(flatten_variant(&per))
         }
         DefValType::Result { ok, err } => {
             let ok_flat = match ok {
                 None => None,
-                Some(v) => Some(flatten_vt_local(component, v)?),
+                Some(v) => Some(flatten_vt_local(component, v, local_types)?),
             };
             let err_flat = match err {
                 None => None,
-                Some(v) => Some(flatten_vt_local(component, v)?),
+                Some(v) => Some(flatten_vt_local(component, v, local_types)?),
             };
             let per: [Option<&[CoreFlatType]>; 2] = [ok_flat.as_deref(), err_flat.as_deref()];
             Ok(flatten_variant(&per))
@@ -872,7 +1110,7 @@ fn flatten_def_local(
 fn push_record_ops(
     component: &Component,
     fields: &[RecordField],
-    allow_memfull: Option<StringEncoding>,
+    ctx: BuildCtx<'_>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
     let mut labels: Vec<String> = Vec::with_capacity(fields.len());
@@ -888,7 +1126,7 @@ fn push_record_ops(
         labels: labels.into_boxed_slice(),
     });
     for f in fields {
-        if !push_val_ops(component, &f.ty, allow_memfull, out)? {
+        if !push_val_ops(component, &f.ty, ctx, out)? {
             return Ok(false);
         }
     }
@@ -899,14 +1137,14 @@ fn push_record_ops(
 fn push_tuple_ops(
     component: &Component,
     elements: &[ValType],
-    allow_memfull: Option<StringEncoding>,
+    ctx: BuildCtx<'_>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
     out.push(PlanOp::EnterTuple {
         element_count: elements.len(),
     });
     for e in elements {
-        if !push_val_ops(component, e, allow_memfull, out)? {
+        if !push_val_ops(component, e, ctx, out)? {
             return Ok(false);
         }
     }
@@ -1489,6 +1727,31 @@ fn lower_leaf(
             };
             let raw =
                 resources.wire_of_pub(*target, *handle, crate::marshal::WireKind::Borrow)?;
+            #[allow(clippy::cast_possible_wrap)]
+            out.push(Value::I32(raw as i32));
+        }
+        // R3-Lower G7 Phase 2 (2026-08-13): id-keyed own/borrow. The
+        // `ResourceId` was baked at plan-build time by
+        // `resolve_local_own_borrow_id`; executor goes straight to
+        // the id-keyed `wire_of_by_id_pub` (bypasses `type_idx_to_id`).
+        LeafKind::OwnById(id) => {
+            let ComponentValue::Own(handle) = v else {
+                return Err(mismatch("own", v));
+            };
+            let raw =
+                resources.wire_of_by_id_pub(*id, *handle, crate::marshal::WireKind::Own)?;
+            #[allow(clippy::cast_possible_wrap)]
+            out.push(Value::I32(raw as i32));
+        }
+        LeafKind::BorrowById(id) => {
+            let ComponentValue::Borrow(handle) = v else {
+                return Err(mismatch("borrow", v));
+            };
+            let raw = resources.wire_of_by_id_pub(
+                *id,
+                *handle,
+                crate::marshal::WireKind::Borrow,
+            )?;
             #[allow(clippy::cast_possible_wrap)]
             out.push(Value::I32(raw as i32));
         }
@@ -2239,6 +2502,27 @@ fn lift_leaf(
             }
             _ => Err(flat_shape_mismatch("i32", v)),
         },
+        // R3-Lower G7 Phase 2 (2026-08-13): id-keyed own/borrow lift.
+        // Mirrors the by-target arm but drives `adopt_wire_handle_by_id_pub`
+        // with the id resolved at plan-build time.
+        LeafKind::OwnById(id) => match v {
+            #[allow(clippy::cast_sign_loss)]
+            Value::I32(x) => {
+                let raw = *x as u32;
+                let handle = resources.adopt_wire_handle_by_id_pub(*id, raw)?;
+                Ok(ComponentValue::Own(handle))
+            }
+            _ => Err(flat_shape_mismatch("i32", v)),
+        },
+        LeafKind::BorrowById(id) => match v {
+            #[allow(clippy::cast_sign_loss)]
+            Value::I32(x) => {
+                let raw = *x as u32;
+                let handle = resources.adopt_wire_handle_by_id_pub(*id, raw)?;
+                Ok(ComponentValue::Borrow(handle))
+            }
+            _ => Err(flat_shape_mismatch("i32", v)),
+        },
         // R4 memfull leaves are handled by the top-of-fn early returns
         // above (which consume TWO slots each); reaching this arm
         // means the top-of-fn match's wildcard fell through with a
@@ -2521,7 +2805,7 @@ mod tests {
     use alloc::string::ToString;
     use alloc::sync::Arc;
     use alloc::vec;
-    use wasmcm_ir::{Component, DefValType, FuncType, PrimValType, TypeDef, ValType};
+    use wasmcm_ir::{Component, DefValType, FuncType, PrimValType, TypeDef, TypeIdx, ValType};
 
     fn empty_resources() -> crate::InstanceResources {
         let registry: crate::SharedResourceRegistry =
@@ -2866,6 +3150,192 @@ mod tests {
             }
             other => panic!("unexpected error variant: {other:?}"),
         }
+    }
+
+    /// R3-Lower G7 regression (2026-08-13): interface-local `TypeIdx`
+    /// resolves via `try_build_with_local` but errors via `try_build`.
+    #[test]
+    fn try_build_with_local_accepts_interface_scoped_ref() {
+        let mut comp = Component::empty(0);
+        let name_x = comp.strings.intern("x");
+        let name_y = comp.strings.intern("y");
+
+        let iface_local_record = TypeDef::Defined(DefValType::Record(
+            vec![
+                wasmcm_ir::RecordField {
+                    name: name_x,
+                    ty: ValType::Prim(PrimValType::U32),
+                },
+                wasmcm_ir::RecordField {
+                    name: name_y,
+                    ty: ValType::Prim(PrimValType::S32),
+                },
+            ]
+            .into_boxed_slice(),
+        ));
+
+        let mut local_types: Vec<Option<TypeDef>> = vec![None; 43];
+        local_types[42] = Some(iface_local_record);
+
+        let ft = func_ty(&mut comp, &[("desc", ValType::Ref(TypeIdx(42)))], None);
+
+        let outer_only_err = MarshalPlan::try_build(&comp, &ft)
+            .expect_err("outer-only build must error on interface-local Ref");
+        match outer_only_err {
+            RuntimeError::Unsupported(msg) => {
+                assert!(
+                    msg.contains("42"),
+                    "diagnostic must name the missing TypeIdx: {msg:?}"
+                );
+            }
+            other => panic!("unexpected error variant: {other:?}"),
+        }
+
+        let plan =
+            MarshalPlan::try_build_with_local(&comp, &ft, Some(&local_types), None, None)
+                .expect("local-aware build must succeed")
+                .expect("local-aware build must produce a plan");
+        assert_eq!(plan.params_flat_width(), 2);
+        assert_eq!(plan.result_flat_width(), 0);
+
+        let resources = empty_resources();
+        let mut ctx = ResourceCtx {
+            resources: &resources,
+            local_to_outer_res: None,
+        };
+        let inputs = vec![ComponentValue::Record(vec![
+            ("x".to_string(), ComponentValue::U32(0x1234_5678)),
+            ("y".to_string(), ComponentValue::S32(-42)),
+        ])];
+        let lowered = lower_via_plan(&plan, &inputs, &mut ctx)
+            .expect("lower interface-local record via local-aware plan");
+        assert_eq!(lowered.len(), plan.params_flat_width());
+        let recovered = lift_params_via_plan(&plan, &lowered, &mut ctx)
+            .expect("lift interface-local record via local-aware plan");
+        assert_eq!(
+            inputs, recovered,
+            "interface-local record round-trip via local-aware plan"
+        );
+    }
+
+    /// The `try_build` wrapper must be byte-identical to a
+    /// `try_build_with_local(_, _, None, None, None)` call.
+    #[test]
+    fn try_build_matches_try_build_with_local_none() {
+        let mut comp = Component::empty(0);
+        let name_a = comp.strings.intern("a");
+        let rec_ty = TypeDef::Defined(DefValType::Record(
+            vec![wasmcm_ir::RecordField {
+                name: name_a,
+                ty: ValType::Prim(PrimValType::U32),
+            }]
+            .into_boxed_slice(),
+        ));
+        comp.types.push(rec_ty);
+        comp.types_by_idx
+            .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+                0,
+            )));
+
+        let ft = func_ty(&mut comp, &[("r", ValType::Ref(TypeIdx(0)))], None);
+        let base = MarshalPlan::try_build(&comp, &ft)
+            .expect("build succeeds")
+            .expect("plan covered");
+        let aware = MarshalPlan::try_build_with_local(&comp, &ft, None, None, None)
+            .expect("with_local(None) build succeeds")
+            .expect("with_local(None) plan covered");
+        assert_eq!(base.params_flat_width(), aware.params_flat_width());
+        assert_eq!(base.result_flat_width(), aware.result_flat_width());
+    }
+
+    /// When a `TypeIdx` resolves in BOTH local and outer scopes, the
+    /// plan MUST prefer the local body.
+    #[test]
+    fn try_build_with_local_prefers_local_over_outer() {
+        let mut comp = Component::empty(0);
+        let outer_tuple = TypeDef::Defined(DefValType::Tuple(
+            vec![
+                ValType::Prim(PrimValType::F32),
+                ValType::Prim(PrimValType::F32),
+            ]
+            .into_boxed_slice(),
+        ));
+        comp.types.push(outer_tuple);
+        comp.types_by_idx
+            .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+                0,
+            )));
+
+        let local_u64 = TypeDef::Defined(DefValType::Prim(PrimValType::U64));
+        let local_types: Vec<Option<TypeDef>> = alloc::vec![Some(local_u64)];
+
+        let ft = func_ty(&mut comp, &[("v", ValType::Ref(TypeIdx(0)))], None);
+
+        let outer_plan = MarshalPlan::try_build(&comp, &ft)
+            .expect("outer build succeeds")
+            .expect("outer plan covered");
+        assert_eq!(outer_plan.params_flat_width(), 2);
+
+        let local_plan =
+            MarshalPlan::try_build_with_local(&comp, &ft, Some(&local_types), None, None)
+                .expect("local build succeeds")
+                .expect("local plan covered");
+        assert_eq!(local_plan.params_flat_width(), 1);
+    }
+
+    /// R3-Lower G7 Phase 2: `own<T>` addressing an interface-local
+    /// slot resolves its `ResourceId` at build time (via the
+    /// sentinel local_to_outer preimage) and emits `LeafKind::OwnById`.
+    #[test]
+    fn try_build_with_local_phase2_bakes_resource_id_for_local_own() {
+        let mut comp = Component::empty(0);
+        let local_to_outer_res: Vec<Option<TypeIdx>> =
+            alloc::vec![Some(TypeIdx(SUBRES_SYNTH_BASE))];
+        let resources = empty_resources();
+
+        let own_body = TypeDef::Defined(DefValType::Own(TypeIdx(0)));
+        let local_types_with_own: Vec<Option<TypeDef>> = alloc::vec![None, Some(own_body)];
+        let ft = func_ty(&mut comp, &[], Some(ValType::Ref(TypeIdx(1))));
+
+        let plan = MarshalPlan::try_build_with_local(
+            &comp,
+            &ft,
+            Some(&local_types_with_own),
+            Some(&local_to_outer_res),
+            Some(&resources),
+        )
+        .expect("Phase 2 build must not err")
+        .expect(
+            "Phase 2 MUST accept own<subresource> under interface scope — the id \
+             resolves via local_to_outer sentinel to ResourceId(u32::MAX, 0)",
+        );
+        assert_eq!(plan.result_flat_width(), 1);
+        assert_eq!(plan.params_flat_width(), 0);
+    }
+
+    /// Phase 2 refusal: no resolvable id → refuse cleanly.
+    #[test]
+    fn try_build_with_local_phase2_refuses_own_when_no_id_resolvable() {
+        let mut comp = Component::empty(0);
+        let local_types: Vec<Option<TypeDef>> =
+            alloc::vec![None, Some(TypeDef::Defined(DefValType::Own(TypeIdx(0))))];
+        let local_to_outer_res: Vec<Option<TypeIdx>> = alloc::vec![None, None];
+        let resources = empty_resources();
+
+        let ft = func_ty(&mut comp, &[], Some(ValType::Ref(TypeIdx(1))));
+
+        let refused = MarshalPlan::try_build_with_local(
+            &comp,
+            &ft,
+            Some(&local_types),
+            Some(&local_to_outer_res),
+            Some(&resources),
+        )
+        .expect("build must not err on Phase 2 refusal");
+        assert!(
+            refused.is_none(),
+            "own<T> whose local target has no resolvable id MUST refuse"
+        );
     }
 }
 

@@ -381,6 +381,33 @@ impl ResourceCtx<'_> {
         self.wire_of(ty, handle, kind)
     }
 
+    /// R3-Lower G7 Phase 2 (2026-08-13): id-keyed sibling of
+    /// [`Self::adopt_wire_handle_pub`] for
+    /// [`crate::plan::LeafKind::OwnById`] / [`crate::plan::LeafKind::BorrowById`].
+    /// The [`ResourceId`] was resolved at plan-build time by
+    /// `plan::resolve_local_own_borrow_id`. Executor bypasses
+    /// `type_idx_to_id` (which is outer-keyed and would miss on an
+    /// interface-local `TypeIdx`).
+    pub(crate) fn adopt_wire_handle_by_id_pub(
+        &self,
+        id: ResourceId,
+        raw: u32,
+    ) -> Result<ResourceHandle, RuntimeError> {
+        self.adopt_wire_handle(id, raw)
+    }
+
+    /// R3-Lower G7 Phase 2 (2026-08-13): id-keyed sibling of
+    /// [`Self::wire_of_pub`]. See [`Self::adopt_wire_handle_by_id_pub`]
+    /// for the rationale.
+    pub(crate) fn wire_of_by_id_pub(
+        &self,
+        id: ResourceId,
+        handle: ResourceHandle,
+        kind: WireKind,
+    ) -> Result<u32, RuntimeError> {
+        self.wire_of_by_id(id, handle, kind)
+    }
+
     /// Wall 17: is this [`ResourceId`] a synthetic id minted by
     /// [`crate::build_resource_id_index`] for an **imported** resource
     /// type (`component_scope == u32::MAX`)? Imported ids sit in the

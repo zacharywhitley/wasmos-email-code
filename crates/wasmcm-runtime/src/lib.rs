@@ -5836,17 +5836,40 @@ impl<E: HostEngine> Runtime<E> {
         // interpreter path stays authoritative — mirroring the export
         // path's policy at `bind_local_export`.
         //
-        // Note: `MarshalPlan::try_build` walks `Ref(TypeIdx)` payloads
-        // against `component.types_by_idx` and does not consult
-        // `local_types`. For a trampoline whose `func_ty` has any Ref
-        // resolvable ONLY through the interface-local override, the
-        // plan build returns `None` and the fallback path fires. That
-        // is expected R3 coverage — every extra shape the plan learns
-        // later widens the fast-path population without a wire change.
+        // R3-Lower G7 (2026-08-13): route through the local_types-aware
+        // [`plan::MarshalPlan::try_build_with_local`] so aggregate Refs
+        // whose `TypeIdx` addresses the interface-local type space
+        // resolve against the interface's local slots before falling
+        // through to `component.types_by_idx`. Phase 2 also threads
+        // `local_to_outer_res` + `resources` so `own<T>` / `borrow<T>`
+        // targets addressing local slots get their `ResourceId`
+        // resolved at build time (via `resolve_local_own_borrow_id`)
+        // and baked into `LeafKind::OwnById` / `LeafKind::BorrowById`
+        // (executor uses `wire_of_by_id_pub` / `adopt_wire_handle_by_id_pub`,
+        // bypassing `type_idx_to_id`).
+        //
+        // See `docs/wasmcm-interpreter-replacement-plan.md` §5.5.3.
+        let local_types_for_plan: Option<&[Option<TypeDef>]> = if local_types.is_empty() {
+            None
+        } else {
+            Some(local_types)
+        };
+        let local_to_outer_res_for_plan: Option<&[Option<TypeIdx>]> =
+            if local_to_outer_res.is_empty() {
+                None
+            } else {
+                Some(local_to_outer_res)
+            };
         let marshal_plan: Option<Arc<plan::MarshalPlan>> = if self.plan_enabled {
-            plan::MarshalPlan::try_build(component, func_ty)
-                .unwrap_or(None)
-                .map(Arc::new)
+            plan::MarshalPlan::try_build_with_local(
+                component,
+                func_ty,
+                local_types_for_plan,
+                local_to_outer_res_for_plan,
+                Some(resources),
+            )
+            .unwrap_or(None)
+            .map(Arc::new)
         } else {
             None
         };
@@ -7004,19 +7027,35 @@ impl<E: HostEngine> Runtime<E> {
         // [`Self::set_marshal_plan_enabled`]. Plan-build errors
         // (broken IR) fold to `None` so the interpreter path stays
         // authoritative — mirroring the with_local mint's policy.
-        // R4 (2026-08-13): memfull mint gets `try_build_memfull` —
-        // accepts every R3 memfree leaf PLUS list<u8> / string /
-        // list<T>-scalar via LeafKind::ListU8 / String / ListScalar.
-        // Plans that end up requiring memory dispatch through
-        // `lift_params_via_plan_memfull` / `lower_result_via_plan_memfull`
-        // (which take the trampoline's engine + memory + realloc via
-        // `plan::MemfullCtx`); memfree plans keep using the existing
-        // `lift_params_via_plan` / `lower_result_via_plan` fast path.
+        // R4 + G7 combined (2026-08-13): memfull mint gets
+        // `try_build_memfull_with_local` — accepts every R3 memfree
+        // leaf PLUS list<u8> / string / list<T>-scalar (R4) AND
+        // resolves interface-local Refs / bakes local own/borrow
+        // ResourceIds (G7 Phase 1 + Phase 2). Plans that end up
+        // requiring memory dispatch through `lift_params_via_plan_memfull`
+        // / `lower_result_via_plan_memfull` (which take the trampoline's
+        // engine + memory + realloc via `plan::MemfullCtx`); memfree
+        // plans keep using the existing `lift_params_via_plan` /
+        // `lower_result_via_plan` fast path.
+        let local_types_for_plan: Option<&[Option<TypeDef>]> = if local_types.is_empty() {
+            None
+        } else {
+            Some(local_types)
+        };
+        let local_to_outer_res_for_plan: Option<&[Option<TypeIdx>]> =
+            if local_to_outer_res.is_empty() {
+                None
+            } else {
+                Some(local_to_outer_res)
+            };
         let marshal_plan: Option<Arc<plan::MarshalPlan>> = if self.plan_enabled {
-            plan::MarshalPlan::try_build_memfull(
+            plan::MarshalPlan::try_build_memfull_with_local(
                 component,
                 func_ty,
                 mem_ctx.string_encoding,
+                local_types_for_plan,
+                local_to_outer_res_for_plan,
+                Some(resources),
             )
             .unwrap_or(None)
             .map(Arc::new)
