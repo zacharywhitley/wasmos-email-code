@@ -307,7 +307,7 @@ fn component_blob_is_deterministic() {
 // `wasmcm_host_provider_attach_memory` export. Two new export
 // rows + associated code bodies shift the deterministic SHA.
 const EXPECTED_TASK36_SHA: &str =
-    "8b853ae7ae689509ff923e1fed71aba0e8f5065068a0b76346ceab21d8120308";
+    "ae5a8490dbee69413b4d29126662e53a196aa245a79e08d4f35b0994c42ea62d";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -321,7 +321,7 @@ const EXPECTED_TASK36_SHA: &str =
 // deterministic bytes, so both receipts move together).
 // Refreshed 2026-08-12 for ADR-0026 §F.6e step 4a exports.
 const PRE_WASM_OPT_SHA: &str =
-    "4ba59bb3a3fd5dcf44bf9e494403f605bd45d18eae7b5e9aa2e57106468d06d5";
+    "2e3310b3528a0142fb390c2810cfc9f2973c4cf9af9f7ddd5b95c30f8ed75136";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {
