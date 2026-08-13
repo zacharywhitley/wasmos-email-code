@@ -132,6 +132,33 @@ fn emit_js(ctx: &Ctx<'_>, class_names: &HashMap<TypeId, String>) -> Result<Strin
     )?;
     writeln!(out)?;
 
+    // Capture the JS built-in `Error` under a name a resource-class
+    // emission cannot shadow. Any world that imports `wasi:io/error`
+    // (basically every wasip2 component) causes the emitter's
+    // resource-class step to emit `export class Error { ... }` for the
+    // io `error` resource, which shadows the module-scope `Error`
+    // binding. Router-side `throw new Error("registerHostProviders(…):
+    // missing impl for …")` calls then construct that resource wrapper
+    // instead of a real JS Error — the thrown object has none of the
+    // standard `.message` / `.stack` fields, so `hostCallV2Async`'s
+    // catch reads `err.message` as `undefined`, falls through to
+    // `String(err ?? "")` = `"[object Object]"`, and the guest surfaces
+    // that opaque message all the way up through the CM-dispatch
+    // trap wire.
+    writeln!(
+        out,
+        "// Rebind the JS built-in `Error` under a distinct name so a"
+    )?;
+    writeln!(
+        out,
+        "// downstream `export class Error {{ ... }}` for the `wasi:io/error`"
+    )?;
+    writeln!(
+        out,
+        "// resource cannot shadow module-internal `throw new Error(…)` sites."
+    )?;
+    writeln!(out, "const _JsError = globalThis.Error;")?;
+    writeln!(out)?;
     emit_codec_runtime(&mut out)?;
     emit_type_helpers(ctx, class_names, &mut out)?;
     emit_resource_handle_tables(ctx, &mut out)?;
@@ -579,7 +606,7 @@ function _asBorrow(v) { return _requireTag(v, "borrow", "borrow").handle; }
 
 function _fieldByName(fields, key) {
     for (const f of fields) if (f.name === key) return f.value;
-    throw new Error("runtime-guest: record missing field '" + key + "'");
+    throw new _JsError("runtime-guest: record missing field '" + key + "'");
 }
 
 // ---- resource handle table ------------------------------------------
@@ -603,7 +630,7 @@ function _makeHandleTable() {
         },
         get(i) {
             const v = slots[i];
-            if (v === null || v === undefined) throw new Error("runtime-guest: handle " + i + " not found");
+            if (v === null || v === undefined) throw new _JsError("runtime-guest: handle " + i + " not found");
             return v;
         },
         remove(i) {
@@ -1328,7 +1355,7 @@ fn emit_resource_constructor(
     writeln!(out, "        if (_vs.length !== 1 || _vs[0].tag !== \"own\") {{")?;
     writeln!(
         out,
-        "            throw new Error(\"runtime-guest {class}.attach: expected [own], got \" + JSON.stringify(_vs));"
+        "            throw new _JsError(\"runtime-guest {class}.attach: expected [own], got \" + JSON.stringify(_vs));"
     )?;
     writeln!(out, "        }}")?;
     writeln!(
@@ -1431,7 +1458,7 @@ fn emit_decode_single_return(
     writeln!(out, "        if (_vs.length === 0) return undefined;")?;
     writeln!(
         out,
-        "        if (_vs.length !== 1) throw new Error(\"runtime-guest: expected 1 return, got \" + _vs.length);"
+        "        if (_vs.length !== 1) throw new _JsError(\"runtime-guest: expected 1 return, got \" + _vs.length);"
     )?;
     writeln!(out, "        const _v = _vs[0];")?;
     emit_typed_decode(ctx, class_names, ty, self_r, "this.#driver", "this.#instanceHandle", "        ", out)
@@ -1449,7 +1476,7 @@ fn emit_decode_static_return(
     writeln!(out, "        if (_vs.length === 0) return undefined;")?;
     writeln!(
         out,
-        "        if (_vs.length !== 1) throw new Error(\"runtime-guest: expected 1 return, got \" + _vs.length);"
+        "        if (_vs.length !== 1) throw new _JsError(\"runtime-guest: expected 1 return, got \" + _vs.length);"
     )?;
     writeln!(out, "        const _v = _vs[0];")?;
     emit_typed_decode(ctx, class_names, ty, self_r, "driver", "instanceHandle", "        ", out)
@@ -1474,7 +1501,7 @@ fn emit_typed_decode(
                 .ok_or_else(|| anyhow!("unknown resource id in return"))?;
             writeln!(
                 out,
-                "{indent}if (_v.tag !== \"own\") throw new Error(\"runtime-guest: expected own<{cls}>, got \" + _v.tag);"
+                "{indent}if (_v.tag !== \"own\") throw new _JsError(\"runtime-guest: expected own<{cls}>, got \" + _v.tag);"
             )?;
             writeln!(
                 out,
@@ -1489,12 +1516,12 @@ fn emit_typed_decode(
                 .ok_or_else(|| anyhow!("unknown resource id in return"))?;
             writeln!(
                 out,
-                "{indent}if (_v.tag !== \"result\") throw new Error(\"runtime-guest: expected result, got \" + _v.tag);"
+                "{indent}if (_v.tag !== \"result\") throw new _JsError(\"runtime-guest: expected result, got \" + _v.tag);"
             )?;
             writeln!(out, "{indent}if (_v.ok) {{")?;
             writeln!(
                 out,
-                "{indent}    if (!_v.payload || _v.payload.tag !== \"own\") throw new Error(\"runtime-guest: expected own on ok arm\");"
+                "{indent}    if (!_v.payload || _v.payload.tag !== \"own\") throw new _JsError(\"runtime-guest: expected own on ok arm\");"
             )?;
             writeln!(
                 out,
@@ -1780,7 +1807,7 @@ fn emit_return_decode_bind_indent(
     writeln!(out, "{indent}if (_vs.length === 0) return undefined;")?;
     writeln!(
         out,
-        "{indent}if (_vs.length !== 1) throw new Error(\"runtime-guest: expected 1 return, got \" + _vs.length);"
+        "{indent}if (_vs.length !== 1) throw new _JsError(\"runtime-guest: expected 1 return, got \" + _vs.length);"
     )?;
     writeln!(out, "{indent}const _v = _vs[0];")?;
     match classify_return(ctx, ty) {
@@ -1789,7 +1816,7 @@ fn emit_return_decode_bind_indent(
                 .ok_or_else(|| anyhow!("unknown resource id in return"))?;
             writeln!(
                 out,
-                "{indent}if (_v.tag !== \"own\") throw new Error(\"runtime-guest: expected own<{cls}>, got \" + _v.tag);"
+                "{indent}if (_v.tag !== \"own\") throw new _JsError(\"runtime-guest: expected own<{cls}>, got \" + _v.tag);"
             )?;
             writeln!(
                 out,
@@ -1804,12 +1831,12 @@ fn emit_return_decode_bind_indent(
                 .ok_or_else(|| anyhow!("unknown resource id in return"))?;
             writeln!(
                 out,
-                "{indent}if (_v.tag !== \"result\") throw new Error(\"runtime-guest: expected result, got \" + _v.tag);"
+                "{indent}if (_v.tag !== \"result\") throw new _JsError(\"runtime-guest: expected result, got \" + _v.tag);"
             )?;
             writeln!(out, "{indent}if (_v.ok) {{")?;
             writeln!(
                 out,
-                "{indent}    if (!_v.payload || _v.payload.tag !== \"own\") throw new Error(\"runtime-guest: expected own on ok arm\");"
+                "{indent}    if (!_v.payload || _v.payload.tag !== \"own\") throw new _JsError(\"runtime-guest: expected own on ok arm\");"
             )?;
             writeln!(
                 out,
@@ -2056,7 +2083,7 @@ fn emit_provider_block(
         let impl_access = format!("_impl[{}]", js_string(&rf.impl_key));
         writeln!(
             out,
-            "                    if (typeof {impl_access} !== \"function\") throw new Error(\"registerHostProviders(\" + _iface + \"): missing impl for \" + {});",
+            "                    if (typeof {impl_access} !== \"function\") throw new _JsError(\"registerHostProviders(\" + _iface + \"): missing impl for \" + {});",
             js_string(&rf.impl_key)
         )?;
         writeln!(
@@ -2066,6 +2093,21 @@ fn emit_provider_block(
         )?;
         match &f.result {
             None => {
+                // Empty-return path also needs the async unwrap: the
+                // polyfill's `async` impls (e.g.
+                // `wasi:io/streams#[method]output-stream.blocking-write-
+                // and-flush`) return `Promise<void>` on success. Without
+                // this the router returns a synthesised `encodeFrame([])`
+                // immediately, but `hostCallV2Async` `await`s the router
+                // return before writing the guest-side result frame — so
+                // an unawaited router return of a bare `void _r` fires
+                // the write BEFORE the polyfill's promise settled, which
+                // means any subsequent guest read of the result observes
+                // the pre-flush state.
+                writeln!(
+                    out,
+                    "                    if (_r && typeof _r.then === \"function\") {{ return _r.then(() => encodeFrame([])); }}"
+                )?;
                 writeln!(out, "                    void _r;")?;
                 writeln!(out, "                    return encodeFrame([]);")?;
             }
@@ -2078,6 +2120,22 @@ fn emit_provider_block(
                 // handle. Value returns pass through the general
                 // encoder unchanged.
                 let enc = encode_expr(ctx, ty, "_r")?;
+                // Async-impl unwrap: several wasi-polyfill methods are
+                // `async` (streams' blocking-*, filesystem's read/write,
+                // etc.). The router callback runs sync inside `cb.hostCall`;
+                // the outer `hostCallV2Async` awaits the router return.
+                // If `_r` is a Promise the sync encode below would try
+                // to read `.tag` / `.val` off the Promise object itself
+                // — for a `result<_, E>` return this crashes with a JS
+                // `TypeError: Cannot read properties of undefined
+                // (reading 'tag')` inside `_encode_<E>(_r.val)` because
+                // `Promise.val` is `undefined`. Defer to the resolved
+                // value before encoding.
+                let enc_resolved = encode_expr(ctx, ty, "_v")?;
+                writeln!(
+                    out,
+                    "                    if (_r && typeof _r.then === \"function\") {{ return _r.then((_v) => encodeFrame([{enc_resolved}])); }}"
+                )?;
                 writeln!(out, "                    return encodeFrame([{enc}]);")?;
             }
         }
@@ -2085,7 +2143,7 @@ fn emit_provider_block(
     }
     writeln!(
         out,
-        "                default: throw new Error(\"registerHostProviders(\" + _iface + \"): unknown funcIdx \" + funcIdx);"
+        "                default: throw new _JsError(\"registerHostProviders(\" + _iface + \"): unknown funcIdx \" + funcIdx);"
     )?;
     writeln!(out, "            }}")?;
     writeln!(out, "        }});")?;

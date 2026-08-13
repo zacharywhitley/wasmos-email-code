@@ -295,6 +295,30 @@ function writeResultListU8(mem, retPtr, fn) {
 function writeResultListU8OrString(mem, retPtr, fn) {
   try {
     const bytes = fn();
+    // Reject Promise returns explicitly. `wit-js-bindgen`'s
+    // runtime-guest emitter unwraps async impls into
+    // `Promise<Uint8Array>` router returns; without this guard the
+    // sync path silently coerces the Promise to `new
+    // Uint8Array(promise ?? 0)` — 0-length — and the guest reports
+    // `wasmcm canon-lower trampoline (…): interface declared one
+    // result but dispatcher returned 0 values` with no hint that
+    // the underlying issue is a sync-vs-JSPI dispatch mismatch. A
+    // legible throw lets the caller flip to JSPI mode (or supply
+    // sync-only impls) instead of chasing a phantom canon-lower
+    // bug.
+    if (bytes && typeof bytes.then === "function") {
+      throw new Error(
+        "wasmcm-runtime-guest-loader: host-call router returned a " +
+          "Promise but the driver is in sync mode. The wit-js-bindgen " +
+          "runtime-guest emitter unwraps `async` provider impls (e.g. " +
+          "the wasi-polyfill's `blocking-write-and-flush`) into " +
+          "Promise-returning router callbacks, which the sync " +
+          "`writeResultListU8OrString` cannot await. Boot with " +
+          "`bootRuntimeGuest(bytes, { jspi: true })` — or `\"auto\"` — " +
+          "so the JSPI `hostCallAsync` variant handles the await, or " +
+          "supply sync-only host-provider impls.",
+      );
+    }
     const src = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? 0);
     // Copy into guest FIRST (may grow memory), then write disc + ptr/len
     // using a fresh DataView so the writes land in the current buffer.
