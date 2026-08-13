@@ -47,12 +47,24 @@ use core::ptr;
 /// Follow-up (see the `FILE_READ_CHUNK` doc in
 /// `wasi-p2-io-cm/src/lib.rs`): a compact bulk-bytes tag on the
 /// codec would push per-element overhead back to ~1×, and let this
-/// cap return to 64 KiB. Sizing at 128 MiB in the meantime — that's
+/// cap return to 64 KiB. Sizing at 256 MiB in the meantime — that's
 /// wasm linear memory (grown on demand; initial memory pages grow
 /// with the static reservation), not binary size (bss zeros are not
-/// stored), and 128 MiB fits every one-shot ONNX blob the adopt
-/// pipeline currently loads under the 5×-inflation regime.
-const DISPATCH_STACK_BYTES: usize = 128 * 1024 * 1024;
+/// stored).
+///
+/// Wall 22 revisit (2026-08-13): the M11 nomic-embed-text-v1.5
+/// bundle's `model.onnx` is ~133 MiB. Even with the wall-19
+/// TAG_LIST_U8_VIEW fast path (per-element overhead back to ~1×),
+/// stacking the raw model bytes on top of surrounding call frames
+/// blew the 128 MiB cap the wall-21 sizing landed on. Cognition's
+/// EmbedAdoptPanel surfaced this as
+/// "dispatch scratch exhausted encoding callback args" the moment
+/// the composed `embed.adopt.wasm` fired
+/// `host:onnx-runtime.session.load(model-bytes)`. Doubling to
+/// 256 MiB comfortably fits the nomic model plus a decoder-sized
+/// second bundle in the same lifetime; the M12 e5-small-v2
+/// (~130 MiB combined ONNX + tokenizer) also lands here.
+const DISPATCH_STACK_BYTES: usize = 256 * 1024 * 1024;
 
 #[repr(C, align(16))]
 struct HeapRegion<const N: usize> {
