@@ -564,7 +564,30 @@ export async function createDuckLinkDataset(
     "duckdb:extension/pragma-host@4.0.0": {
       pragmaList: () => [],
     },
-    "duckdb:extension/storage-host@4.0.0": {},
+    // `storageListTypes` is pulled lazily before every query so the
+    // core can register a wasm StorageExtension for each ATTACH `TYPE`
+    // name a component declared via `register-storage`. The plain-
+    // query path attaches no foreign catalogs, so the list is empty
+    // and no downstream `storage*` routing (attach / list-tables /
+    // scan / txn / DML) ever fires. Those routers are unreachable
+    // but must exist for the emitter's missing-impl guard — each
+    // returns a legible internal error if the core ever calls them.
+    "duckdb:extension/storage-host@4.0.0": {
+      storageListTypes: () => [],
+      storageAttach: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
+      storageListTables: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
+      storageTableColumns: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
+      storageScanOpen: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
+      storageScanNext: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
+      storageScanClose: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
+      storageBeginTransaction: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
+      storageCommitTransaction: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
+      storageRollbackTransaction: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
+      storageCreateTable: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
+      storageInsertRows: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
+      storageDeleteRows: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
+      storageUpdateRows: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
+    },
     // `filterableTableList` is pulled lazily before every query so the
     // core can register any streaming + filter-pushdown TableFunctions
     // a component declared via `table-stream.register-filterable-
