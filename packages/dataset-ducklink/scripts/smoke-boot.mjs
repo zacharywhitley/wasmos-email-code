@@ -195,42 +195,13 @@ console.log(
   `[smoke] registered ${Object.keys(providerHandles).length} providers`,
 );
 
-// Typedef- / resource-only interfaces still show up in the
-// component's declared import list, but the emitted
-// `registerHostProviders` skips them (nothing to route). Fill the
-// gap with empty-router provider handles so
-// `instantiateWithImports` sees every declared import satisfied.
-const emptyShimIfaces = [
-  "duckdb:extension/types@4.0.0",
-  "duckdb:extension/column-types@4.0.0",
-  "tvm:memory/types@0.1.0",
-  "wasi:cli/terminal-input@0.2.9",
-  "wasi:cli/terminal-output@0.2.9",
-  "wasi:filesystem/types@0.2.9",
-  "wasi:io/error@0.2.9",
-  "wasi:io/streams@0.2.9",
-];
-let addedShims = 0;
-const alreadyBound = new Set(Object.keys(providerHandles));
-for (const name of emptyShimIfaces) {
-  if (alreadyBound.has(name)) continue;
-  // Register with a generous funcCount ceiling — the runtime
-  // validates `funcIdx < num_funcs` at canon-lower time, before
-  // any router callback runs. Typedef-only interfaces mostly have
-  // 0 functions, but some (e.g. `wasi:io/streams` in the current
-  // ducklink build) declare methods on resource types the wasm
-  // exposes. 64 is safely above every wasi/duckdb typedef-only
-  // interface's function count today.
-  const handle = driver.registerHostProvider(name, 64);
-  driver.registerRouter(handle, (funcIdx) => {
-    throw new Error(
-      `[smoke shim] ${name} funcIdx=${funcIdx} — typedef-only iface stub reached (unexpected)`,
-    );
-  });
-  providerHandles[name] = handle;
-  addedShims += 1;
-}
-console.log(`[smoke] added ${addedShims} typedef-only shim providers`);
+// Historical note: this script used to hand-register empty-router
+// shims for typedef- / resource-only interfaces the emitter skipped.
+// The emitter now auto-registers every declared import (0-func
+// interfaces get a bare `registerHostProvider(name, 0)`; interfaces
+// whose only functions are resource-typed methods still get their
+// full router installed), so `registerHostProviders` above already
+// satisfies every declared import — nothing left to shim here.
 
 console.log(
   `[smoke] instantiateWithImports (${Object.keys(providerHandles).length} providers)…`,
@@ -278,8 +249,14 @@ if (!dbIface || typeof dbIface.open !== "function") {
   throw new Error("no duckdb:component/database.open on the api");
 }
 
+// The emitted `duckdb:component/database` methods are async — every
+// callExport() through the runtime-guest driver returns a Promise
+// (JSPI or synchronous, both paths route through the same async
+// binding). The emitted `.d.mts` currently under-declares the return
+// type as bare `{tag, val}`, but the `.mjs` body is `async` and the
+// resolved value is what carries the tag.
 console.log("[smoke] db.open(':memory:')…");
-const openResult = dbIface.open(":memory:");
+const openResult = await dbIface.open(":memory:");
 console.log(`[smoke] openResult tag=${openResult.tag}`);
 if (openResult.tag === "err") {
   console.error("[smoke] open err:", openResult);
@@ -288,7 +265,7 @@ if (openResult.tag === "err") {
 const conn = openResult.val;
 
 console.log("[smoke] db.execute('SELECT 1')…");
-const execResult = dbIface.execute(conn, "SELECT 1");
+const execResult = await dbIface.execute(conn, "SELECT 1");
 console.log(`[smoke] execResult tag=${execResult.tag}`);
 if (execResult.tag === "err") {
   console.error("[smoke] execute err:", execResult);
