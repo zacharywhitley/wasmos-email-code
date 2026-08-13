@@ -228,9 +228,58 @@ function writeErrDisc(mem, retPtr, bodyOffset, err) {
 // (0xc0c0c0c0). Splitting per-width keeps every ok payload where
 // wit-bindgen looks for it.
 
-function writeScalarResult(mem, retPtr, bodyOffset, writeFn, fn) {
+// Sync-mode Promise-return diagnostic. Every `writeResult*` variant
+// below runs on the non-JSPI dispatch path — the wasm frame is
+// blocking, so the writer cannot await a Promise. If the underlying
+// impl (a wasi-polyfill `async` method, an embedder-provided host
+// function that turns out to be async, etc.) returns a thenable the
+// sync coercions further down silently produce garbage:
+//
+//   * `writeResultListU8` / `writeResultListU8OrString` — `new
+//     Uint8Array(promise ?? 0)` yields a 0-length view, and the
+//     guest reports `wasmcm canon-lower trampoline (…): interface
+//     declared one result but dispatcher returned 0 values`.
+//   * `writeResultU32` / `writeResultU64` — `Number(Promise)` /
+//     `BigInt.asUintN(64, promise)` throw a `TypeError: Cannot
+//     convert a Symbol …` or coerce to `NaN`, both of which wall
+//     the guest with an opaque conversion error.
+//   * `writeResultF32` / `writeResultF64` — `setFloat*(p, promise)`
+//     writes `NaN`, and the guest silently observes the wrong
+//     numeric result.
+//   * `writeResultUnit` — the sync path immediately writes the
+//     `ok` discriminant, so any error the async body would have
+//     surfaced becomes an unhandled promise rejection while the
+//     guest sees a successful return.
+//
+// Every one of these failure modes is downstream of the same root
+// cause: the driver is in sync mode but the impl is async. A
+// unified legible throw points the caller at JSPI (or sync-only
+// impls) instead of chasing a phantom canon-lower / conversion /
+// silent-drop bug per-variant.
+function _throwSyncPromiseDiag(writerName) {
+  throw new Error(
+    "wasmcm-runtime-guest-loader: " + writerName + " received a " +
+      "Promise return but the driver is in sync mode. The wit-js-bindgen " +
+      "runtime-guest emitter unwraps `async` provider impls (e.g. the " +
+      "wasi-polyfill's `blocking-write-and-flush`, `blocking-read`) into " +
+      "Promise-returning router callbacks, which the sync " +
+      "`writeResult*` writers cannot await. Boot with " +
+      "`bootRuntimeGuest(bytes, { jspi: true })` — or `\"auto\"` — so the " +
+      "JSPI `hostCallAsync` variant handles the await, or supply " +
+      "sync-only host-provider impls.",
+  );
+}
+
+function _promiseGuard(value, writerName) {
+  if (value && typeof value.then === "function") {
+    _throwSyncPromiseDiag(writerName);
+  }
+  return value;
+}
+
+function writeScalarResult(mem, retPtr, bodyOffset, writeFn, fn, writerName) {
   try {
-    const value = fn();
+    const value = _promiseGuard(fn(), writerName);
     writeOkDisc(mem, retPtr);
     writeFn(mem, retPtr + bodyOffset, value);
   } catch (err) {
@@ -242,34 +291,38 @@ function writeScalarResult(mem, retPtr, bodyOffset, writeFn, fn) {
 function writeResultU32(mem, retPtr, fn) {
   writeScalarResult(mem, retPtr, 4, (m, p, v) => {
     m.view().setUint32(p, (typeof v === "bigint" ? Number(v & 0xffff_ffffn) : v) >>> 0, true);
-  }, fn);
+  }, fn, "writeResultU32");
 }
 
 /** `result<u64, error>` — payload aligned to 8, disc at offset 0, ok at offset 8. */
 function writeResultU64(mem, retPtr, fn) {
   writeScalarResult(mem, retPtr, 8, (m, p, v) => {
     m.view().setBigUint64(p, BigInt.asUintN(64, v), true);
-  }, fn);
+  }, fn, "writeResultU64");
 }
 
 /** `result<f32, error>` — payload aligned to 4, disc at offset 0, ok at offset 4. */
 function writeResultF32(mem, retPtr, fn) {
   writeScalarResult(mem, retPtr, 4, (m, p, v) => {
     m.view().setFloat32(p, v, true);
-  }, fn);
+  }, fn, "writeResultF32");
 }
 
 /** `result<f64, error>` — payload aligned to 8, disc at offset 0, ok at offset 8. */
 function writeResultF64(mem, retPtr, fn) {
   writeScalarResult(mem, retPtr, 8, (m, p, v) => {
     m.view().setFloat64(p, v, true);
-  }, fn);
+  }, fn, "writeResultF64");
 }
 
 // result<_, error> at ret_ptr (20 bytes) — used by release-* + memory-write
 function writeResultUnit(mem, retPtr, fn) {
   try {
-    fn();
+    // Even the void-return variant needs the Promise guard. The sync
+    // writer immediately encodes the `ok` discriminant, so any error
+    // the async body would have surfaced becomes an unhandled promise
+    // rejection while the guest sees a bogus successful return.
+    _promiseGuard(fn(), "writeResultUnit");
     writeOkDisc(mem, retPtr);
   } catch (err) {
     writeErrDisc(mem, retPtr, 4, err);
@@ -279,7 +332,7 @@ function writeResultUnit(mem, retPtr, fn) {
 // result<list<u8>, error> at ret_ptr (20 bytes)
 function writeResultListU8(mem, retPtr, fn) {
   try {
-    const bytes = fn();
+    const bytes = _promiseGuard(fn(), "writeResultListU8");
     writeOkDisc(mem, retPtr);
     const src = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? 0);
     const ptr = mem.copyIntoGuest(src, 1);
@@ -294,31 +347,14 @@ function writeResultListU8(mem, retPtr, fn) {
 // result<list<u8>, string> at ret_ptr (12 bytes) — embedder-callbacks host-call
 function writeResultListU8OrString(mem, retPtr, fn) {
   try {
-    const bytes = fn();
-    // Reject Promise returns explicitly. `wit-js-bindgen`'s
-    // runtime-guest emitter unwraps async impls into
-    // `Promise<Uint8Array>` router returns; without this guard the
-    // sync path silently coerces the Promise to `new
-    // Uint8Array(promise ?? 0)` — 0-length — and the guest reports
-    // `wasmcm canon-lower trampoline (…): interface declared one
-    // result but dispatcher returned 0 values` with no hint that
-    // the underlying issue is a sync-vs-JSPI dispatch mismatch. A
-    // legible throw lets the caller flip to JSPI mode (or supply
-    // sync-only impls) instead of chasing a phantom canon-lower
-    // bug.
-    if (bytes && typeof bytes.then === "function") {
-      throw new Error(
-        "wasmcm-runtime-guest-loader: host-call router returned a " +
-          "Promise but the driver is in sync mode. The wit-js-bindgen " +
-          "runtime-guest emitter unwraps `async` provider impls (e.g. " +
-          "the wasi-polyfill's `blocking-write-and-flush`) into " +
-          "Promise-returning router callbacks, which the sync " +
-          "`writeResultListU8OrString` cannot await. Boot with " +
-          "`bootRuntimeGuest(bytes, { jspi: true })` — or `\"auto\"` — " +
-          "so the JSPI `hostCallAsync` variant handles the await, or " +
-          "supply sync-only host-provider impls.",
-      );
-    }
+    // Sync-mode Promise-return diagnostic — see `_promiseGuard` above.
+    // This writer is the host-call fast path (embedder-callbacks
+    // `host-call`), which is the router-return surface most likely to
+    // observe a Promise (any `wasi-polyfill` `async` method: streams'
+    // `blocking-*`, filesystem `read`/`write`, etc.). Same treatment
+    // as the sibling writers so callers see one unified diagnostic
+    // regardless of which impl went async.
+    const bytes = _promiseGuard(fn(), "writeResultListU8OrString");
     const src = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? 0);
     // Copy into guest FIRST (may grow memory), then write disc + ptr/len
     // using a fresh DataView so the writes land in the current buffer.
