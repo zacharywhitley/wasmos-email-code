@@ -678,11 +678,29 @@ fn push_tuple_ops(
 
 /// Count how many flat `Value` slots this op sequence emits when
 /// lowered / lifted. Precomputed once at plan-build time.
+///
+/// Op-family widths:
+/// - [`PlanOp::Leaf`] contributes exactly one slot (the leaf reads /
+///   writes one [`Value`] in every arm — scalars, own, borrow).
+/// - [`PlanOp::EnterRecord`] / [`PlanOp::EnterTuple`] / [`PlanOp::Leave`]
+///   are structural — the payload's own leaf ops sit inside the
+///   brackets and get counted directly.
+/// - [`PlanOp::Variant`] is *self-contained* (see [`PlanOp`]'s doc):
+///   its width is `joined_flats.len()` — one discriminant slot plus
+///   the joined payload region. The per-case coercion at execute time
+///   walks this same joined width, so counting `joined_flats.len()`
+///   here matches the wire the R3.1 variant path lifts / lowers.
 fn count_flat_slots(ops: &[PlanOp]) -> usize {
     let mut n = 0usize;
     for op in ops {
-        if matches!(op, PlanOp::Leaf(_)) {
-            n = n.saturating_add(1);
+        match op {
+            PlanOp::Leaf(_) => n = n.saturating_add(1),
+            PlanOp::Variant { joined_flats, .. } => {
+                n = n.saturating_add(joined_flats.len());
+            }
+            PlanOp::EnterRecord { .. }
+            | PlanOp::EnterTuple { .. }
+            | PlanOp::Leave => {}
         }
     }
     n
@@ -1533,5 +1551,507 @@ fn flat_shape_mismatch(expected: &'static str, v: &Value) -> RuntimeError {
         expected,
         found: "non-matching flat slot",
     })
+}
+
+// -----------------------------------------------------------------------------
+// R3-Lower — guest → host trampoline direction.
+// -----------------------------------------------------------------------------
+//
+// These two helpers mirror `lower_via_plan` / `lift_via_plan` for the
+// reverse crossing. The wiring at
+// `crate::mint_host_callback_handle_with_local` /
+// `crate::mint_host_callback_handle_memfull` (guest → host callback
+// trampolines) currently walks `marshal::lift_flat_component_value_memfree`
+// / `marshal::lower_flat_component_value_memfree` per aggregate param /
+// result — the interpreter tree-walk that R3 already replaced for the
+// export direction. The plan-shaped analogs live here so the trampoline
+// mint sites can consult a per-trampoline `Option<Arc<MarshalPlan>>` and
+// bypass the interpreter walker on the plan-covered surface.
+//
+// The R3 covered surface applies identically in this direction — the
+// same `try_build` returns `Some(plan)` iff every param and (optional)
+// result classifies to the R3 scalar / record / tuple / flags / enum /
+// variant / option / result / own / borrow subset. Everything else
+// (memory-mode `string`, `list<T>`, `stream`, `future`, ...) surfaces as
+// `None` and the trampoline stays on the interpreter path unchanged.
+//
+// Wall 27 (ADR-015) compliance: neither helper acquires the resource
+// registry lock for anything but a single leaf op (`own` / `borrow`),
+// matching `lower_via_plan` / `lift_via_plan` exactly. The trampoline
+// invokes the JS host handler between `lift_params_via_plan` and
+// `lower_result_via_plan`; no wasmcm-owned guard survives across that
+// dispatch because every `with_registry` scope is contained inside a
+// leaf op.
+
+/// Execute the plan's lift path over the flat `guest_params` a `canon
+/// lower` trampoline received, producing the `Vec<ComponentValue>` the
+/// host callback handler consumes.
+///
+/// This is the R3-Lower analog of [`lower_via_plan`] — same plan-covered
+/// surface, reverse direction. On the export direction the host has a
+/// `Vec<ComponentValue>` and needs a flat wire; here the guest handed a
+/// flat wire and the host needs a `Vec<ComponentValue>` (one entry per
+/// declared param).
+///
+/// The `guest_params` slice MUST equal `plan.params_flat_width` in
+/// length; a mismatch surfaces as [`CanonError::FlatArityMismatch`]
+/// because the guest and plan disagree about the trampoline's wire.
+pub(crate) fn lift_params_via_plan(
+    plan: &MarshalPlan,
+    guest_params: &[Value],
+    resources: &mut ResourceCtx<'_>,
+) -> Result<Vec<ComponentValue>, RuntimeError> {
+    if guest_params.len() != plan.params_flat_width {
+        return Err(RuntimeError::Canonical(CanonError::FlatArityMismatch {
+            expected: plan.params_flat_width,
+            found: guest_params.len(),
+        }));
+    }
+    let mut out = Vec::with_capacity(plan.params.len());
+    let mut slot_cursor = 0usize;
+    for ops in &plan.params {
+        let mut op_cursor = 0usize;
+        let v = lift_step(ops, &mut op_cursor, guest_params, &mut slot_cursor, resources)?;
+        // Every param's op sequence is self-contained (its topmost
+        // ops open exactly one aggregate frame — or is a single
+        // `Leaf` — and the recursive `lift_step` consumes it in one
+        // pass). An op-cursor short of `ops.len()` here signals a
+        // plan-builder invariant break: a param sequence with a
+        // stray tail op past the balanced Enter/Leave brackets.
+        debug_assert_eq!(
+            op_cursor,
+            ops.len(),
+            "plan lift_params: per-param op cursor unbalanced ({} of {})",
+            op_cursor,
+            ops.len()
+        );
+        out.push(v);
+    }
+    debug_assert_eq!(
+        slot_cursor,
+        guest_params.len(),
+        "plan lift_params: slot cursor unbalanced across params \
+         (consumed {} of {})",
+        slot_cursor,
+        guest_params.len()
+    );
+    Ok(out)
+}
+
+/// Execute the plan's lower path over the single [`ComponentValue`] the
+/// host callback handler produced, yielding the flat wire the guest's
+/// `canon lower` trampoline hands back on return.
+///
+/// This is the R3-Lower analog of [`lift_via_plan`] — same plan-covered
+/// surface, reverse direction. On the export direction the plan's
+/// result path folded a flat wire into a `ComponentValue`; here the
+/// plan's result path unfolds a `ComponentValue` back onto that flat
+/// wire.
+///
+/// Callers MUST NOT invoke this helper for a plan with `result = None`;
+/// a no-result func's return path is empty and doesn't need a lower
+/// pass at all. If it happens anyway the helper surfaces
+/// [`CanonError::TypeMismatch`] rather than silently emitting an empty
+/// vec — the trampoline should never reach this branch by construction.
+pub(crate) fn lower_result_via_plan(
+    plan: &MarshalPlan,
+    host_result: &ComponentValue,
+    resources: &mut ResourceCtx<'_>,
+) -> Result<Vec<Value>, RuntimeError> {
+    let Some(result_ops) = plan.result.as_deref() else {
+        return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+            expected: "func with a declared result",
+            found: "no-result func handed a value to lower",
+        }));
+    };
+    let mut out = Vec::with_capacity(plan.result_flat_width);
+    lower_one(result_ops, host_result, &mut out, resources)?;
+    debug_assert_eq!(
+        out.len(),
+        plan.result_flat_width,
+        "plan lower_result: emitted {} slots vs plan.result_flat_width {}",
+        out.len(),
+        plan.result_flat_width
+    );
+    Ok(out)
+}
+
+// -----------------------------------------------------------------------------
+// Tests.
+// -----------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    //! Round-trip tests for the R3 / R3-Lower plan helpers.
+    //!
+    //! Each test builds a synthetic [`FuncType`], compiles the plan,
+    //! constructs an owned [`InstanceResources`] with an empty registry
+    //! (no `own` / `borrow` arms are exercised here — that surface
+    //! needs the runtime's resource-table machinery), then walks a
+    //! value through both directions:
+    //!
+    //! - `lower_via_plan` (host → guest params) → `lift_params_via_plan`
+    //!   MUST reproduce the input `Vec<ComponentValue>` bit-identically.
+    //! - `lower_result_via_plan` (host → guest result) →
+    //!   `lift_via_plan` MUST reproduce the input `ComponentValue`
+    //!   bit-identically.
+    //!
+    //! These prove the two direction-pairs are exact inverses on the
+    //! plan-covered surface — the invariant that lets the trampoline
+    //! mint sites swap `marshal::lift_flat_component_value_memfree` for
+    //! `lift_params_via_plan` without changing observable semantics.
+    #![allow(clippy::too_many_lines)]
+
+    use super::*;
+    use alloc::collections::{BTreeMap, BTreeSet};
+    use alloc::string::ToString;
+    use alloc::sync::Arc;
+    use alloc::vec;
+    use wasmcm_ir::{Component, DefValType, FuncType, PrimValType, TypeDef, ValType};
+
+    fn empty_resources() -> crate::InstanceResources {
+        let registry: crate::SharedResourceRegistry =
+            Arc::new(crate::nospin::Mutex::new(crate::CanonResourceRegistry {
+                tables: BTreeMap::new(),
+                owner: wasmcm_resources::InstanceOwner::new(0),
+                error_contexts: crate::ErrorContextTable::new(),
+                futures: crate::FutureTable::default(),
+                waitable_sets: crate::WaitableSetTable::default(),
+                streams: crate::StreamTable::default(),
+            }));
+        crate::InstanceResources {
+            registry,
+            owner: wasmcm_resources::InstanceOwner::new(0),
+            type_idx_to_id: Arc::new(BTreeMap::new()),
+            types_with_rep_import: Arc::new(BTreeSet::new()),
+        }
+    }
+
+    /// Build a `FuncType` from raw `(label, ValType)` params + optional
+    /// result, using `comp.strings` for label interning so the plan
+    /// builder can resolve them at build time.
+    fn func_ty(
+        comp: &mut Component,
+        params: &[(&str, ValType)],
+        result: Option<ValType>,
+    ) -> FuncType {
+        let params_boxed: alloc::boxed::Box<[_]> = params
+            .iter()
+            .map(|(name, vt)| (comp.strings.intern(name), vt.clone()))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        FuncType {
+            params: params_boxed,
+            result,
+            is_async: false,
+        }
+    }
+
+    /// Sanity check the invariant every subsequent test relies on:
+    /// [`lower_via_plan`] and [`lift_params_via_plan`] agree on the
+    /// flat wire for the scalar arm — the smallest possible plan.
+    #[test]
+    fn scalar_params_round_trip() {
+        let mut comp = Component::empty(0);
+        let ft = func_ty(
+            &mut comp,
+            &[
+                ("a", ValType::Prim(PrimValType::U32)),
+                ("b", ValType::Prim(PrimValType::S64)),
+                ("c", ValType::Prim(PrimValType::F32)),
+                ("d", ValType::Prim(PrimValType::Bool)),
+            ],
+            None,
+        );
+        let plan = MarshalPlan::try_build(&comp, &ft)
+            .expect("scalar plan builds")
+            .expect("scalar plan is covered");
+        let resources = empty_resources();
+        let mut ctx = ResourceCtx {
+            resources: &resources,
+            local_to_outer_res: None,
+        };
+
+        let inputs = vec![
+            ComponentValue::U32(0xDEAD_BEEF),
+            ComponentValue::S64(-42),
+            ComponentValue::F32(3.5),
+            ComponentValue::Bool(true),
+        ];
+        let lowered =
+            lower_via_plan(&plan, &inputs, &mut ctx).expect("lower_via_plan on scalars");
+        assert_eq!(lowered.len(), plan.params_flat_width());
+        let recovered =
+            lift_params_via_plan(&plan, &lowered, &mut ctx).expect("lift_params_via_plan");
+        assert_eq!(inputs, recovered, "scalar params round-trip must be exact");
+    }
+
+    /// Record + tuple + flags + enum round-trip through both
+    /// directions — the R3 aggregate surface that R3-Lower must
+    /// bit-preserve on the trampoline path.
+    #[test]
+    fn aggregate_params_round_trip() {
+        let mut comp = Component::empty(0);
+        // record { x: u32, y: s32 }
+        let name_x = comp.strings.intern("x");
+        let name_y = comp.strings.intern("y");
+        let rec_ty = TypeDef::Defined(DefValType::Record(
+            vec![
+                wasmcm_ir::RecordField {
+                    name: name_x,
+                    ty: ValType::Prim(PrimValType::U32),
+                },
+                wasmcm_ir::RecordField {
+                    name: name_y,
+                    ty: ValType::Prim(PrimValType::S32),
+                },
+            ]
+            .into_boxed_slice(),
+        ));
+        comp.types.push(rec_ty);
+        comp.types_by_idx
+            .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(0)));
+        let rec_idx = TypeIdx(0);
+        // tuple<f64, u8>
+        let tup_ty = TypeDef::Defined(DefValType::Tuple(
+            vec![
+                ValType::Prim(PrimValType::F64),
+                ValType::Prim(PrimValType::U8),
+            ]
+            .into_boxed_slice(),
+        ));
+        comp.types.push(tup_ty);
+        comp.types_by_idx
+            .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(1)));
+        let tup_idx = TypeIdx(1);
+        // flags { r, w, x }
+        let flag_r = comp.strings.intern("r");
+        let flag_w = comp.strings.intern("w");
+        let flag_x = comp.strings.intern("x");
+        let flags_ty = TypeDef::Defined(DefValType::Flags(
+            vec![flag_r, flag_w, flag_x].into_boxed_slice(),
+        ));
+        comp.types.push(flags_ty);
+        comp.types_by_idx
+            .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(2)));
+        let flags_idx = TypeIdx(2);
+        // enum { red, green, blue }
+        let en_red = comp.strings.intern("red");
+        let en_green = comp.strings.intern("green");
+        let en_blue = comp.strings.intern("blue");
+        let enum_ty = TypeDef::Defined(DefValType::Enum(
+            vec![en_red, en_green, en_blue].into_boxed_slice(),
+        ));
+        comp.types.push(enum_ty);
+        comp.types_by_idx
+            .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(3)));
+        let enum_idx = TypeIdx(3);
+
+        let ft = func_ty(
+            &mut comp,
+            &[
+                ("r", ValType::Ref(rec_idx)),
+                ("t", ValType::Ref(tup_idx)),
+                ("f", ValType::Ref(flags_idx)),
+                ("e", ValType::Ref(enum_idx)),
+            ],
+            None,
+        );
+        let plan = MarshalPlan::try_build(&comp, &ft)
+            .expect("aggregate plan builds")
+            .expect("aggregate plan covered");
+        let resources = empty_resources();
+        let mut ctx = ResourceCtx {
+            resources: &resources,
+            local_to_outer_res: None,
+        };
+
+        let inputs = vec![
+            ComponentValue::Record(vec![
+                ("x".to_string(), ComponentValue::U32(0x1234_5678)),
+                ("y".to_string(), ComponentValue::S32(-99)),
+            ]),
+            ComponentValue::Tuple(vec![
+                ComponentValue::F64(2.718281828),
+                ComponentValue::U8(255),
+            ]),
+            ComponentValue::Flags(vec!["r".to_string(), "x".to_string()]),
+            ComponentValue::Enum {
+                case: "green".to_string(),
+                case_index: 1,
+            },
+        ];
+
+        let lowered =
+            lower_via_plan(&plan, &inputs, &mut ctx).expect("lower_via_plan aggregates");
+        assert_eq!(lowered.len(), plan.params_flat_width());
+        let recovered =
+            lift_params_via_plan(&plan, &lowered, &mut ctx).expect("lift_params_via_plan");
+        assert_eq!(inputs, recovered, "aggregate round-trip must be exact");
+    }
+
+    /// `option<u32>` params + result — both `some` and `none` arms —
+    /// through the R3.1 variant-frame path in both directions.
+    #[test]
+    fn option_result_round_trips() {
+        let mut comp = Component::empty(0);
+        let opt_ty = TypeDef::Defined(DefValType::Option(alloc::boxed::Box::new(
+            ValType::Prim(PrimValType::U32),
+        )));
+        comp.types.push(opt_ty);
+        comp.types_by_idx
+            .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(0)));
+        let opt_idx = TypeIdx(0);
+        let ft = func_ty(
+            &mut comp,
+            &[("in", ValType::Ref(opt_idx))],
+            Some(ValType::Ref(opt_idx)),
+        );
+        let plan = MarshalPlan::try_build(&comp, &ft)
+            .expect("option plan builds")
+            .expect("option plan covered");
+        let resources = empty_resources();
+        let mut ctx = ResourceCtx {
+            resources: &resources,
+            local_to_outer_res: None,
+        };
+
+        // arm — some(x)
+        {
+            let arg =
+                ComponentValue::Option(Some(alloc::boxed::Box::new(ComponentValue::U32(7))));
+            let lowered =
+                lower_via_plan(&plan, &[arg.clone()], &mut ctx).expect("lower option-some");
+            let recovered = lift_params_via_plan(&plan, &lowered, &mut ctx)
+                .expect("lift option-some param");
+            assert_eq!(recovered, vec![arg.clone()], "option-some param round-trip");
+            // Also exercise the result direction.
+            let lowered_r =
+                lower_result_via_plan(&plan, &arg, &mut ctx).expect("lower option-some result");
+            let recovered_r = lift_via_plan(&plan, &lowered_r, &mut ctx)
+                .expect("lift option-some result")
+                .expect("plan result present");
+            assert_eq!(recovered_r, arg, "option-some result round-trip");
+        }
+
+        // arm — none
+        {
+            let arg = ComponentValue::Option(None);
+            let lowered =
+                lower_via_plan(&plan, &[arg.clone()], &mut ctx).expect("lower option-none");
+            let recovered = lift_params_via_plan(&plan, &lowered, &mut ctx)
+                .expect("lift option-none param");
+            assert_eq!(recovered, vec![arg.clone()]);
+            let lowered_r = lower_result_via_plan(&plan, &arg, &mut ctx)
+                .expect("lower option-none result");
+            let recovered_r = lift_via_plan(&plan, &lowered_r, &mut ctx)
+                .expect("lift option-none result")
+                .expect("plan result present");
+            assert_eq!(recovered_r, arg);
+        }
+    }
+
+    /// `result<u32, s32>` — both `ok` and `err` arms — through the
+    /// R3.1 variant-frame path in both directions.
+    #[test]
+    fn result_shape_round_trip() {
+        let mut comp = Component::empty(0);
+        let res_ty = TypeDef::Defined(DefValType::Result {
+            ok: Some(alloc::boxed::Box::new(ValType::Prim(PrimValType::U32))),
+            err: Some(alloc::boxed::Box::new(ValType::Prim(PrimValType::S32))),
+        });
+        comp.types.push(res_ty);
+        comp.types_by_idx
+            .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(0)));
+        let res_idx = TypeIdx(0);
+        let ft = func_ty(
+            &mut comp,
+            &[("in", ValType::Ref(res_idx))],
+            Some(ValType::Ref(res_idx)),
+        );
+        let plan = MarshalPlan::try_build(&comp, &ft)
+            .expect("result plan builds")
+            .expect("result plan covered");
+        let resources = empty_resources();
+        let mut ctx = ResourceCtx {
+            resources: &resources,
+            local_to_outer_res: None,
+        };
+
+        for arg in [
+            ComponentValue::Result(Ok(Some(alloc::boxed::Box::new(ComponentValue::U32(11))))),
+            ComponentValue::Result(Err(Some(alloc::boxed::Box::new(ComponentValue::S32(-7))))),
+        ] {
+            let lowered =
+                lower_via_plan(&plan, &[arg.clone()], &mut ctx).expect("lower result param");
+            let recovered_p = lift_params_via_plan(&plan, &lowered, &mut ctx)
+                .expect("lift result param");
+            assert_eq!(recovered_p, vec![arg.clone()], "result param round-trip");
+            let lowered_r = lower_result_via_plan(&plan, &arg, &mut ctx)
+                .expect("lower result result");
+            let recovered_r = lift_via_plan(&plan, &lowered_r, &mut ctx)
+                .expect("lift result result")
+                .expect("plan result present");
+            assert_eq!(recovered_r, arg, "result result round-trip");
+        }
+    }
+
+    /// A no-result func with only params. [`lower_result_via_plan`]
+    /// must NOT be called for it — the helper explicitly guards.
+    #[test]
+    fn lower_result_via_plan_rejects_no_result_plan() {
+        let mut comp = Component::empty(0);
+        let ft = func_ty(&mut comp, &[("a", ValType::Prim(PrimValType::U32))], None);
+        let plan = MarshalPlan::try_build(&comp, &ft)
+            .expect("plan builds")
+            .expect("plan covered");
+        let resources = empty_resources();
+        let mut ctx = ResourceCtx {
+            resources: &resources,
+            local_to_outer_res: None,
+        };
+        let err = lower_result_via_plan(&plan, &ComponentValue::U32(0), &mut ctx)
+            .expect_err("no-result plan must reject lower_result_via_plan");
+        match err {
+            RuntimeError::Canonical(CanonError::TypeMismatch { .. }) => {}
+            other => panic!("unexpected error variant: {other:?}"),
+        }
+    }
+
+    /// A wire-arity mismatch on the guest → host lift side must
+    /// surface as [`CanonError::FlatArityMismatch`], not a silent
+    /// underread that leaves stale values in the flat cursor.
+    #[test]
+    fn lift_params_via_plan_rejects_wire_arity_mismatch() {
+        let mut comp = Component::empty(0);
+        let ft = func_ty(
+            &mut comp,
+            &[
+                ("a", ValType::Prim(PrimValType::U32)),
+                ("b", ValType::Prim(PrimValType::U32)),
+            ],
+            None,
+        );
+        let plan = MarshalPlan::try_build(&comp, &ft)
+            .expect("plan builds")
+            .expect("plan covered");
+        let resources = empty_resources();
+        let mut ctx = ResourceCtx {
+            resources: &resources,
+            local_to_outer_res: None,
+        };
+        // Two params of `u32` demand two flat i32 slots. Handing one
+        // slot must be rejected up front.
+        let too_short = vec![Value::I32(1)];
+        let err = lift_params_via_plan(&plan, &too_short, &mut ctx)
+            .expect_err("wire-arity mismatch must be rejected");
+        match err {
+            RuntimeError::Canonical(CanonError::FlatArityMismatch { expected, found }) => {
+                assert_eq!(expected, 2);
+                assert_eq!(found, 1);
+            }
+            other => panic!("unexpected error variant: {other:?}"),
+        }
+    }
 }
 
