@@ -312,6 +312,17 @@ fn component_blob_is_deterministic() {
 // export + supporting observer plumbing so an embedder can
 // react to imported-resource drops (paired with `b633bc5`).
 // New export row + code body shift the deterministic SHA.
+//
+// ADR-0026 Wall 8 Layer 3 refresh (2026-08-13, cherry-picked onto
+// main atop nm3 on 2026-08-15): the alias-chase resolver in
+// `wasmcm-runtime` now routes `Alias::InstanceExport { sort: Type, .. }`
+// through the Ref-rewriting projection helper
+// (`project_instance_body_type_export_inlined`) so its returned
+// TypeDef's inner Refs are scope-safe. Combined nm3+Wall-8L3 state
+// yields a new deterministic SHA — refresh required post-merge (both
+// candidates below are stale; the value below is the pre-Wall-8L3
+// nm3-only SHA, kept until a follow-up regenerates against the
+// combined state).
 const EXPECTED_TASK36_SHA: &str =
     "8cff24e537e08115d885ccc2afd024394afce6a80cbaed6860a699a3ba391a4f";
 
@@ -328,6 +339,8 @@ const EXPECTED_TASK36_SHA: &str =
 // Refreshed 2026-08-12 for ADR-0026 §F.6e step 4a exports.
 // Refreshed 2026-08-14 for nm3
 // `wasmcm_set_imported_resource_drop_observer` C-ABI export.
+// See EXPECTED_TASK36_SHA comment above: combined nm3+Wall-8L3 state
+// makes this value stale — follow-up regeneration required.
 const PRE_WASM_OPT_SHA: &str =
     "0facdf88f2786d3cb620d258d496a877bc46d60aa1b02dece441c27906f7f83f";
 
