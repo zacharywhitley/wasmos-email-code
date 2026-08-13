@@ -61,7 +61,8 @@ use wasmcm_host_api::{
 use wasmcm_ir::{
     Alias, Canon, CanonOpts, Component, ComponentInstance, CoreFuncIdx, CoreGlobalIdx,
     CoreInstance, CoreMemIdx, CoreTableIdx, DefValType, ExternType, FuncType, InstanceTypeDecl,
-    Origin, PrimValType, ResourceId, ResourceType, SortIdx, SortTag, TypeDef, TypeIdx, ValType,
+    Origin, PrimValType, ResourceId, ResourceType, SortIdx, SortTag, TypeBound, TypeDef, TypeIdx,
+    ValType,
 };
 use wasmcm_resources::{InstanceOwner, ResourceError, ResourceTable};
 
@@ -3703,12 +3704,37 @@ impl<E: HostEngine> Runtime<E> {
                 Some(RefImportSource::Type { type_idx, .. }) => ImportSource::Type(*type_idx),
                 Some(RefImportSource::Func { handle, .. }) => ImportSource::Func(*handle),
                 None => {
-                    // validate_ref_imports would have rejected this
-                    // above; a missing entry here means the walk got
-                    // out of sync with validation. Bail with a clean
-                    // internal diagnostic rather than proceeding with
-                    // a placeholder.
-                    return Err(RuntimeError::UnsatisfiedImport { name });
+                    // Extern-type imports (identity-only per Wall 7a) are
+                    // now allowed to omit a caller-supplied source —
+                    // `validate_ref_imports` skips the UnsatisfiedImport
+                    // gate for them so downstream harnesses that build
+                    // HostCallbacks only from caller-supplied bindings
+                    // (the runtime-guest at
+                    // `crates/wasmcm-runtime-guest/src/exports.rs` is the
+                    // primary one) do not need to synthesize stubs.
+                    // Reflect that here by recording the type identity
+                    // straight from the import's declared TypeBound —
+                    // the same `ImportSource::Type(TypeIdx)` shape the
+                    // nested-component (Wall 7a) route already produces.
+                    match &imp.ty {
+                        ExternType::Type(TypeBound::Eq(type_idx)) => {
+                            ImportSource::Type(*type_idx)
+                        }
+                        ExternType::Type(TypeBound::SubResource) => {
+                            // SubResource has no ordinal; use TypeIdx(0)
+                            // as a placeholder — reachable only if a
+                            // future emitter path emits SubResource type
+                            // imports (wit-js-bindgen's runtime-guest
+                            // role does not today).
+                            ImportSource::Type(TypeIdx(0))
+                        }
+                        _ => {
+                            // Any other missing entry is still a walk /
+                            // validation drift bug — surface the clean
+                            // internal diagnostic rather than proceed.
+                            return Err(RuntimeError::UnsatisfiedImport { name });
+                        }
+                    }
                 }
             };
             import_satisfactions.push(ImportSatisfaction {
@@ -3823,8 +3849,27 @@ impl<E: HostEngine> Runtime<E> {
     ) -> Result<(), RuntimeError> {
         for imp in &component.imports {
             let name = imp.name.name.as_ref();
-            let Some(provided) = imports.get(name) else {
-                return Err(RuntimeError::UnsatisfiedImport { name: name.into() });
+            let provided = match imports.get(name) {
+                Some(src) => src,
+                // Extern-type imports (e.g. `(import "message" (type (eq
+                // TypeIdx(_))))` — emitted by `cargo component build` from
+                // any world-level `use <iface>.{<types>...}` clause) are
+                // identity-only per the Wall 7a documentation above: no
+                // runtime handle is needed, only a compile-time equality
+                // assertion the runtime doesn't yet enforce. Callers that
+                // uniformly build HostCallback slots (the runtime-guest
+                // harness at `crates/wasmcm-runtime-guest/src/exports.rs`
+                // is the primary one) would otherwise be forced to
+                // register a stub HostCallback for every type import. Skip
+                // the UnsatisfiedImport gate for this case so the caller
+                // may omit the entry entirely — the corresponding
+                // HostCallback-satisfies-Type arm below still accepts an
+                // explicitly-registered stub when a caller chooses to
+                // supply one.
+                None if matches!(imp.ty, ExternType::Type(_)) => continue,
+                None => {
+                    return Err(RuntimeError::UnsatisfiedImport { name: name.into() });
+                }
             };
             // The Instance/Instance and HostCallback/Instance arms
             // both have empty validation bodies — clippy would fold
@@ -3869,6 +3914,27 @@ impl<E: HostEngine> Runtime<E> {
                     // named a declared import. No exports-map check
                     // is available (or needed) — the callback owns
                     // the shape opaquely.
+                }
+                (RefImportSource::HostCallback { num_funcs, .. }, ExternType::Type(_)) => {
+                    // Companion to the `None` skip above: if a caller
+                    // (typically the runtime-guest harness, which builds
+                    // a HostCallback for every entry in the caller's
+                    // frame) DID register a slot against an extern-type
+                    // import, accept it as satisfying identity-only.
+                    // `num_funcs` must be zero — types declare no
+                    // functions to dispatch, so any non-zero count is
+                    // an API mistake worth surfacing rather than
+                    // silently accepting.
+                    if *num_funcs != 0 {
+                        return Err(RuntimeError::Unsupported(alloc::format!(
+                            "component-level import '{name}' is an extern-type \
+                             (identity-only, {:?}) but the caller-supplied HostCallback \
+                             declared num_funcs = {n} > 0 — extern-type imports have no \
+                             functions to dispatch, so the slot's function count must be 0",
+                            imp.ty,
+                            n = num_funcs,
+                        )));
+                    }
                 }
                 (
                     RefImportSource::Type {

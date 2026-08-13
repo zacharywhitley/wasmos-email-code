@@ -29,8 +29,8 @@ use std::sync::Arc;
 use wasmcm_adapter_wasmtime_core::WasmtimeCoreEngine;
 use wasmcm_ir::instances::{Origin, ResolvedRef};
 use wasmcm_ir::{
-    Component, ExternAttribute, ExternName, ExternType, FuncType, Import, PrimValType, TypeDef,
-    TypeIdx, ValType,
+    Component, ExternAttribute, ExternName, ExternType, FuncType, Import, PrimValType, TypeBound,
+    TypeDef, TypeIdx, ValType,
 };
 use wasmcm_runtime::{
     HostCallbackDispatch, HostProviderId, ImportedInstance, Runtime, RuntimeError,
@@ -584,6 +584,115 @@ fn host_callback_still_rejects_unsupported_extern_types() {
         .expect_err("value-typed imports still Unsupported");
     match err {
         RuntimeError::Unsupported(msg) => {
+            assert!(
+                msg.contains("extern-type"),
+                "diagnostic should name the offending arm: {msg}"
+            );
+        }
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
+}
+
+/// Build a component that declares a single extern-type import — the shape
+/// `cargo component build` emits from any world-level `use <iface>.{<type>}`
+/// clause (e.g. girder's `wit/actor.wit` `world turn-actor { use types.{message}; ... }`
+/// which becomes `(import "message" (type (eq TypeIdx(_))))` in the wire).
+///
+/// The imported type points at type index 0, which is defined as `u32` — a
+/// stand-in for whatever concrete type the source interface exports. The
+/// runtime only cares about the identity check, not the underlying shape.
+fn outer_with_extern_type_import() -> Component {
+    let mut c = Component::empty(0);
+    c.types
+        .push(TypeDef::Defined(wasmcm_ir::DefValType::Prim(
+            PrimValType::U32,
+        )));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+    c.imports.push(Import {
+        name: ExternName {
+            name: "message".into(),
+            attrs: Box::from([] as [ExternAttribute; 0]),
+        },
+        ty: ExternType::Type(TypeBound::Eq(TypeIdx(0))),
+    });
+    c
+}
+
+/// Extern-type imports are identity-only — they need no runtime handle
+/// from the caller. Callers may omit them from the `imports` map entirely;
+/// the runtime auto-satisfies. This is the ergonomic default: a downstream
+/// harness (the runtime-guest at
+/// `crates/wasmcm-runtime-guest/src/exports.rs`) that only receives caller-
+/// supplied bindings from its byte-frame doesn't need to synthesize stub
+/// entries for the `(type (eq _))` imports `cargo component build` emits.
+#[test]
+fn extern_type_import_auto_satisfied_when_caller_omits() {
+    let engine = WasmtimeCoreEngine::new().expect("engine");
+    let mut rt = Runtime::new(engine);
+    let c = outer_with_extern_type_import();
+    let imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    // The component has zero core modules + zero component instances, so
+    // instantiation returns the empty RuntimeInstance shell without doing
+    // any real linking work — but validate_ref_imports still runs, which
+    // is the arm we're exercising.
+    rt.instantiate_with_imports(Arc::new(c), imports)
+        .expect("extern-type import must auto-satisfy when the caller omits it");
+}
+
+/// Companion: a caller that DOES supply a HostCallback slot for an
+/// extern-type import (e.g. because it uniformly registers a slot per
+/// declared import — the runtime-guest harness does exactly this) is
+/// accepted so long as the slot's `num_funcs` is zero. Types declare no
+/// functions to dispatch, and rejecting a well-formed zero-function stub
+/// would force downstream harnesses to special-case the type shape.
+#[test]
+fn extern_type_import_accepts_zero_func_host_callback() {
+    let engine = WasmtimeCoreEngine::new().expect("engine");
+    let mut rt = Runtime::new(engine);
+    let c = outer_with_extern_type_import();
+    let dispatch: HostCallbackDispatch = std::sync::Arc::new(|_, _| Ok(vec![]));
+    let mut imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    imports.insert(
+        "message".into(),
+        ImportedInstance::HostCallback {
+            provider_id: HostProviderId(0),
+            num_funcs: 0,
+            dispatch,
+            memory: None,
+        },
+    );
+    rt.instantiate_with_imports(Arc::new(c), imports)
+        .expect("extern-type import must accept a zero-func HostCallback stub");
+}
+
+/// Negative: a non-zero function count on a HostCallback wired to an
+/// extern-type import is an API mistake worth surfacing — extern-type
+/// imports have no functions the callback could ever dispatch to.
+#[test]
+fn extern_type_import_rejects_nonzero_func_host_callback() {
+    let engine = WasmtimeCoreEngine::new().expect("engine");
+    let mut rt = Runtime::new(engine);
+    let c = outer_with_extern_type_import();
+    let dispatch: HostCallbackDispatch = std::sync::Arc::new(|_, _| Ok(vec![]));
+    let mut imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    imports.insert(
+        "message".into(),
+        ImportedInstance::HostCallback {
+            provider_id: HostProviderId(0),
+            num_funcs: 3, // wrong: types have no funcs
+            dispatch,
+            memory: None,
+        },
+    );
+    let err = rt
+        .instantiate_with_imports(Arc::new(c), imports)
+        .expect_err("num_funcs > 0 on a Type import must be rejected");
+    match err {
+        RuntimeError::Unsupported(msg) => {
+            assert!(
+                msg.contains("num_funcs = 3"),
+                "diagnostic should name the offending count: {msg}"
+            );
             assert!(
                 msg.contains("extern-type"),
                 "diagnostic should name the offending arm: {msg}"
