@@ -607,136 +607,151 @@ export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: num
 
 export interface RootImports {
     "duckdb:component/extension-loader-hooks"?: {
-        getPendingRegistrations(): PendingRegistrations;
+        "getPendingRegistrations"(): PendingRegistrations;
     };
     "duckdb:component/host-extension-loader"?: {
-        requestLoad(name: string): boolean;
+        "requestLoad"(name: string): boolean;
     };
     "duckdb:extension/callback-dispatch@4.0.0"?: {
-        callScalarBatchCol(handle: number, args: Colvec[], ctx: Invokeinfo): { tag: "ok"; val: Colvec } | { tag: "err"; val: Duckerror };
-        callAggregateCol(handle: number, args: Colvec[]): { tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror };
-        callCastCol(handle: number, arg: Colvec): { tag: "ok"; val: Colvec } | { tag: "err"; val: Duckerror };
-        callScalar(handle: number, args: Duckvalue[], ctx: Invokeinfo): { tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror };
-        callTable(handle: number, args: Duckvalue[]): { tag: "ok"; val: Resultset } | { tag: "err"; val: Duckerror };
-        callPragma(handle: number, args: Duckvalue[]): { tag: "ok"; val: Duckvalue | undefined } | { tag: "err"; val: Duckerror };
+        "callScalarBatchCol"(handle: number, args: Colvec[], ctx: Invokeinfo): { tag: "ok"; val: Colvec } | { tag: "err"; val: Duckerror };
+        "callAggregateCol"(handle: number, args: Colvec[]): { tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror };
+        "callCastCol"(handle: number, arg: Colvec): { tag: "ok"; val: Colvec } | { tag: "err"; val: Duckerror };
+        "callScalar"(handle: number, args: Duckvalue[], ctx: Invokeinfo): { tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror };
+        "callTable"(handle: number, args: Duckvalue[]): { tag: "ok"; val: Duckvalue[][] } | { tag: "err"; val: Duckerror };
+        "callPragma"(handle: number, args: Duckvalue[]): { tag: "ok"; val: Duckvalue | undefined } | { tag: "err"; val: Duckerror };
     };
     "duckdb:extension/collation-host@4.0.0"?: {
-        collationList(): CollationSpec[];
-    };
-    "duckdb:extension/column-types@4.0.0"?: {
+        "collationList"(): CollationSpec[];
     };
     "duckdb:extension/files-host@4.0.0"?: {
-        fileOpen(url: string): { tag: "ok"; val: FileOpenResult } | { tag: "err"; val: string };
-        fileRead(handle: number, offset: bigint, len: number): { tag: "ok"; val: number[] } | { tag: "err"; val: string };
-        fileClose(handle: number): { tag: "ok" } | { tag: "err"; val: string };
+        "fileOpen"(url: string): { tag: "ok"; val: FileOpenResult } | { tag: "err"; val: string };
+        "fileRead"(handle: number, offset: bigint, len: number): { tag: "ok"; val: number[] } | { tag: "err"; val: string };
+        "fileClose"(handle: number): { tag: "ok" } | { tag: "err"; val: string };
     };
     "duckdb:extension/index-host@4.0.0"?: {
-        indexTypeList(): string[];
-        indexCreate(typeName: string, indexName: string, dims: number): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
-        indexAppend(handle: number, rowids: bigint[], vectors: number[][]): { tag: "ok" } | { tag: "err"; val: Duckerror };
-        indexBuild(handle: number): { tag: "ok" } | { tag: "err"; val: Duckerror };
-        indexSearch(handle: number, query: number[], k: number): { tag: "ok"; val: IndexHit[] } | { tag: "err"; val: Duckerror };
-        indexDrop(handle: number): { tag: "ok" } | { tag: "err"; val: Duckerror };
+        "indexTypeList"(): string[];
+        "indexCreate"(typeName: string, indexName: string, dims: number): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
+        "indexAppend"(handle: number, rowids: bigint[], vectors: number[][]): { tag: "ok" } | { tag: "err"; val: Duckerror };
+        "indexBuild"(handle: number): { tag: "ok" } | { tag: "err"; val: Duckerror };
+        "indexSearch"(handle: number, query: number[], k: number): { tag: "ok"; val: IndexHit[] } | { tag: "err"; val: Duckerror };
+        "indexDrop"(handle: number): { tag: "ok" } | { tag: "err"; val: Duckerror };
     };
     "duckdb:extension/optimizer-host@4.0.0"?: {
-        optimizerList(): OptimizerSpec[];
-        callOptimize(handle: number, planJson: string): { tag: "ok"; val: string | undefined } | { tag: "err"; val: Duckerror };
+        "optimizerList"(): OptimizerSpec[];
+        "callOptimize"(handle: number, planJson: string): { tag: "ok"; val: string | undefined } | { tag: "err"; val: Duckerror };
     };
     "duckdb:extension/parser-host@4.0.0"?: {
-        parserList(): ParserSpec[];
-        callParse(handle: number, query: string): { tag: "ok"; val: string | undefined } | { tag: "err"; val: Duckerror };
+        "parserList"(): ParserSpec[];
+        "callParse"(handle: number, query: string): { tag: "ok"; val: string | undefined } | { tag: "err"; val: Duckerror };
     };
     "duckdb:extension/pragma-host@4.0.0"?: {
-        pragmaList(): PragmaSpec[];
+        "pragmaList"(): PragmaSpec[];
     };
     "duckdb:extension/storage-host@4.0.0"?: {
-        storageListTypes(): string[];
-        storageAttach(dsn: string): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
-        storageListTables(catalog: number): { tag: "ok"; val: string[] } | { tag: "err"; val: Duckerror };
-        storageTableColumns(catalog: number, table: string): { tag: "ok"; val: Columndef[] } | { tag: "err"; val: Duckerror };
-        storageScanOpen(catalog: number, request: ScanRequest): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
-        storageScanNext(scan: number, maxRows: number): { tag: "ok"; val: Resultset } | { tag: "err"; val: Duckerror };
-        storageScanClose(scan: number): { tag: "ok"; val: boolean } | { tag: "err"; val: Duckerror };
-        storageBeginTransaction(catalog: number): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
-        storageCommitTransaction(txn: number): { tag: "ok" } | { tag: "err"; val: Duckerror };
-        storageRollbackTransaction(txn: number): { tag: "ok" } | { tag: "err"; val: Duckerror };
-        storageCreateTable(txn: number, table: string, columns: Columndef[]): { tag: "ok" } | { tag: "err"; val: Duckerror };
-        storageInsertRows(txn: number, table: string, rows: Duckvalue[][]): { tag: "ok"; val: bigint } | { tag: "err"; val: Duckerror };
-        storageDeleteRows(txn: number, table: string, rowids: bigint[]): { tag: "ok"; val: bigint } | { tag: "err"; val: Duckerror };
-        storageUpdateRows(txn: number, table: string, rowids: bigint[], updatedColumns: number[], rows: Duckvalue[][]): { tag: "ok"; val: bigint } | { tag: "err"; val: Duckerror };
+        "storageListTypes"(): string[];
+        "storageAttach"(dsn: string): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
+        "storageListTables"(catalog: number): { tag: "ok"; val: string[] } | { tag: "err"; val: Duckerror };
+        "storageTableColumns"(catalog: number, table: string): { tag: "ok"; val: Columndef[] } | { tag: "err"; val: Duckerror };
+        "storageScanOpen"(catalog: number, request: ScanRequest): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
+        "storageScanNext"(scan: number, maxRows: number): { tag: "ok"; val: Duckvalue[][] } | { tag: "err"; val: Duckerror };
+        "storageScanClose"(scan: number): { tag: "ok"; val: boolean } | { tag: "err"; val: Duckerror };
+        "storageBeginTransaction"(catalog: number): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
+        "storageCommitTransaction"(txn: number): { tag: "ok" } | { tag: "err"; val: Duckerror };
+        "storageRollbackTransaction"(txn: number): { tag: "ok" } | { tag: "err"; val: Duckerror };
+        "storageCreateTable"(txn: number, table: string, columns: Columndef[]): { tag: "ok" } | { tag: "err"; val: Duckerror };
+        "storageInsertRows"(txn: number, table: string, rows: Duckvalue[][]): { tag: "ok"; val: bigint } | { tag: "err"; val: Duckerror };
+        "storageDeleteRows"(txn: number, table: string, rowids: bigint[]): { tag: "ok"; val: bigint } | { tag: "err"; val: Duckerror };
+        "storageUpdateRows"(txn: number, table: string, rowids: bigint[], updatedColumns: number[], rows: Duckvalue[][]): { tag: "ok"; val: bigint } | { tag: "err"; val: Duckerror };
     };
     "duckdb:extension/table-stream-host@4.0.0"?: {
-        filterableTableList(): FilterableTable[];
-        tsOpenFiltered(handle: number, args: Duckvalue[], projection: number[], filters: TsFilter[]): { tag: "ok"; val: TsOpenResult } | { tag: "err"; val: Duckerror };
-        tsNext(handle: number, cursor: number, maxRows: number): { tag: "ok"; val: Resultset } | { tag: "err"; val: Duckerror };
-        tsClose(handle: number, cursor: number): { tag: "ok"; val: boolean } | { tag: "err"; val: Duckerror };
-    };
-    "duckdb:extension/types@4.0.0"?: {
+        "filterableTableList"(): FilterableTable[];
+        "tsOpenFiltered"(handle: number, args: Duckvalue[], projection: number[], filters: TsFilter[]): { tag: "ok"; val: TsOpenResult } | { tag: "err"; val: Duckerror };
+        "tsNext"(handle: number, cursor: number, maxRows: number): { tag: "ok"; val: Duckvalue[][] } | { tag: "err"; val: Duckerror };
+        "tsClose"(handle: number, cursor: number): { tag: "ok"; val: boolean } | { tag: "err"; val: Duckerror };
     };
     "tvm:memory/bytes@0.1.0"?: {
-        read(ptr: Handle, len: number): { tag: "ok"; val: number[] } | { tag: "err"; val: TvmError };
-        write(ptr: Handle, data: number[]): { tag: "ok" } | { tag: "err"; val: TvmError };
+        "read"(ptr: Handle, len: number): { tag: "ok"; val: number[] } | { tag: "err"; val: TvmError };
+        "write"(ptr: Handle, data: number[]): { tag: "ok" } | { tag: "err"; val: TvmError };
     };
     "tvm:memory/manager@0.1.0"?: {
-        createRegion(kind: RegionKind, capacity: number): { tag: "ok"; val: number } | { tag: "err"; val: TvmError };
-        alloc(regionId: number, size: number): { tag: "ok"; val: Handle } | { tag: "err"; val: TvmError };
-        dealloc(ptr: Handle): { tag: "ok" } | { tag: "err"; val: TvmError };
-    };
-    "tvm:memory/types@0.1.0"?: {
+        "createRegion"(kind: RegionKind, capacity: number): { tag: "ok"; val: number } | { tag: "err"; val: TvmError };
+        "alloc"(regionId: number, size: number): { tag: "ok"; val: Handle } | { tag: "err"; val: TvmError };
+        "dealloc"(ptr: Handle): { tag: "ok" } | { tag: "err"; val: TvmError };
     };
     "wasi:cli/environment@0.2.9"?: {
-        getEnvironment(): [string, string][];
+        "getEnvironment"(): [string, string][];
     };
     "wasi:cli/exit@0.2.9"?: {
-        exit(status: { tag: "ok" } | { tag: "err" }): void;
+        "exit"(status: { tag: "ok" } | { tag: "err" }): void;
     };
     "wasi:cli/stderr@0.2.9"?: {
-        getStderr(): OutputStream;
+        "getStderr"(): number;
     };
     "wasi:cli/stdin@0.2.9"?: {
-        getStdin(): InputStream;
+        "getStdin"(): number;
     };
     "wasi:cli/stdout@0.2.9"?: {
-        getStdout(): OutputStream;
-    };
-    "wasi:cli/terminal-input@0.2.9"?: {
-    };
-    "wasi:cli/terminal-output@0.2.9"?: {
+        "getStdout"(): number;
     };
     "wasi:cli/terminal-stderr@0.2.9"?: {
-        getTerminalStderr(): unknown | undefined;
+        "getTerminalStderr"(): number | undefined;
     };
     "wasi:cli/terminal-stdin@0.2.9"?: {
-        getTerminalStdin(): unknown | undefined;
+        "getTerminalStdin"(): number | undefined;
     };
     "wasi:cli/terminal-stdout@0.2.9"?: {
-        getTerminalStdout(): unknown | undefined;
+        "getTerminalStdout"(): number | undefined;
     };
     "wasi:clocks/monotonic-clock@0.2.9"?: {
-        now(): Instant;
-        subscribeInstant(when: Instant): Pollable;
-        subscribeDuration(when: Duration): Pollable;
+        "now"(): bigint;
+        "subscribeInstant"(when: bigint): number;
+        "subscribeDuration"(when: bigint): number;
     };
     "wasi:clocks/wall-clock@0.2.9"?: {
-        now(): Datetime;
+        "now"(): Datetime;
     };
     "wasi:filesystem/preopens@0.2.9"?: {
-        getDirectories(): [unknown, string][];
+        "getDirectories"(): [number, string][];
     };
     "wasi:filesystem/types@0.2.9"?: {
-    };
-    "wasi:io/error@0.2.9"?: {
+        "[method]descriptor.read-via-stream"(self: number, offset: bigint): { tag: "ok"; val: number } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.write-via-stream"(self: number, offset: bigint): { tag: "ok"; val: number } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.append-via-stream"(self: number): { tag: "ok"; val: number } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.sync-data"(self: number): { tag: "ok" } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.get-flags"(self: number): { tag: "ok"; val: DescriptorFlags } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.set-size"(self: number, size: bigint): { tag: "ok" } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.read"(self: number, length: bigint, offset: bigint): { tag: "ok"; val: [number[], boolean] } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.write"(self: number, buffer: number[], offset: bigint): { tag: "ok"; val: bigint } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.read-directory"(self: number): { tag: "ok"; val: number } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.sync"(self: number): { tag: "ok" } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.create-directory-at"(self: number, path: string): { tag: "ok" } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.stat"(self: number): { tag: "ok"; val: DescriptorStat } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.stat-at"(self: number, pathFlags: PathFlags, path: string): { tag: "ok"; val: DescriptorStat } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.open-at"(self: number, pathFlags: PathFlags, path: string, openFlags: OpenFlags, flags: DescriptorFlags): { tag: "ok"; val: number } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.readlink-at"(self: number, path: string): { tag: "ok"; val: string } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.remove-directory-at"(self: number, path: string): { tag: "ok" } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.rename-at"(self: number, oldPath: string, newDescriptor: number, newPath: string): { tag: "ok" } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.unlink-file-at"(self: number, path: string): { tag: "ok" } | { tag: "err"; val: ErrorCode };
+        "[method]descriptor.metadata-hash"(self: number): { tag: "ok"; val: MetadataHashValue } | { tag: "err"; val: ErrorCode };
+        "[method]directory-entry-stream.read-directory-entry"(self: number): { tag: "ok"; val: DirectoryEntry | undefined } | { tag: "err"; val: ErrorCode };
     };
     "wasi:io/poll@0.2.9"?: {
-        poll(in_: Pollable[]): number[];
+        "[method]pollable.block"(self: number): void;
+        "poll"(in_: number[]): number[];
     };
     "wasi:io/streams@0.2.9"?: {
+        "[method]input-stream.read"(self: number, len: bigint): { tag: "ok"; val: number[] } | { tag: "err"; val: StreamError };
+        "[method]input-stream.subscribe"(self: number): number;
+        "[method]output-stream.check-write"(self: number): { tag: "ok"; val: bigint } | { tag: "err"; val: StreamError };
+        "[method]output-stream.write"(self: number, contents: number[]): { tag: "ok" } | { tag: "err"; val: StreamError };
+        "[method]output-stream.blocking-flush"(self: number): { tag: "ok" } | { tag: "err"; val: StreamError };
+        "[method]output-stream.subscribe"(self: number): number;
     };
     "wasi:random/insecure-seed@0.2.9"?: {
-        insecureSeed(): [bigint, bigint];
+        "insecureSeed"(): [bigint, bigint];
     };
     "wasi:random/random@0.2.9"?: {
-        getRandomBytes(len: bigint): number[];
+        "getRandomBytes"(len: bigint): number[];
     };
 }
 

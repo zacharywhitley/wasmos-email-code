@@ -35,6 +35,12 @@ const TAG_OWN = 21;
 const TAG_BORROW = 22;
 const TAG_STREAM = 23;
 const TAG_FUTURE = 24;
+// Fast path for `list<u8>` — wire is `[u32 tag][u32 len][len raw
+// bytes inline]` (8 + N bytes) rather than
+// `[u32 tag][u32 len][(TAG_U8 + u8) * N]` (8 + 5*N). Encoder emits it
+// when `.items` is a Uint8Array; decoder unpacks it back into a
+// Uint8Array. Mirrors wasm-cm/wasmcm-runtime-guest/src/codec.rs tag 25.
+const TAG_LIST_U8_VIEW = 25;
 
 const _te = new TextEncoder();
 const _td = new TextDecoder("utf-8", { fatal: true });
@@ -150,6 +156,17 @@ function _encodeValue(chunks, v) {
         case "char":   chunks.push(_u32Buf(TAG_CHAR));   chunks.push(_u32Buf(typeof v.val === "string" ? v.val.codePointAt(0) : v.val)); return;
         case "string": chunks.push(_u32Buf(TAG_STRING)); chunks.push(_lenPrefixed(_te.encode(v.val))); return;
         case "list": {
+            // Fast path: `.items` is a Uint8Array → emit
+            // TAG_LIST_U8_VIEW with the bytes inline. Cuts the wire
+            // from 8 + 5*N to 8 + N (5x on the byte channel) and
+            // sidesteps the per-byte writer chunk that OOM'd V8 on the
+            // 14 MB MobileNetV2 upload frame.
+            if (v.items instanceof Uint8Array) {
+                chunks.push(_u32Buf(TAG_LIST_U8_VIEW));
+                chunks.push(_u32Buf(v.items.length));
+                chunks.push(v.items);
+                return;
+            }
             chunks.push(_u32Buf(TAG_LIST));
             chunks.push(_u32Buf(v.items.length));
             for (const it of v.items) _encodeValue(chunks, it);
@@ -270,6 +287,25 @@ function _decodeValue(bytes, dv, pos) {
                 items[i] = r.value; pos = r.next;
             }
             return { value: { tag: "list", items }, next: pos };
+        }
+        case TAG_LIST_U8_VIEW: {
+            // Inline byte payload from the producer's fast path. We
+            // still unpack into `[{tag:"u8", val: b}, ...]` here so
+            // downstream consumers of `_asList(v).map(_asU8)` keep
+            // working unchanged — the perf win lands on the wire (5x
+            // smaller frame → 5x less wasm-memory traffic) rather
+            // than on the JS decode allocation. A future opt would
+            // add an `_asBytes` helper + specialize list<u8> decode
+            // to hand out a Uint8Array view directly.
+            const len = dv.getUint32(pos, true); pos += 4;
+            if (pos + len > bytes.length) {
+                throw new RangeError("runtime-guest codec: TAG_LIST_U8_VIEW truncated");
+            }
+            const items = new Array(len);
+            for (let i = 0; i < len; i++) {
+                items[i] = { tag: "u8", val: bytes[pos + i] };
+            }
+            return { value: { tag: "list", items }, next: pos + len };
         }
         case TAG_RECORD: {
             const count = dv.getUint32(pos, true); pos += 4;
@@ -587,7 +623,7 @@ function _encode_duckvalue(x) {
             return { tag: "variant", caseIndex: 5, case: "text", payload: _encString(x.val) };
         }
         case "blob": {
-            return { tag: "variant", caseIndex: 6, case: "blob", payload: { tag: "list", items: Array.from(x.val, ((_x) => (_encU8(_x)))) } };
+            return { tag: "variant", caseIndex: 6, case: "blob", payload: { tag: "list", items: (x.val) instanceof Uint8Array ? (x.val) : ((x.val) instanceof ArrayBuffer ? new Uint8Array(x.val) : Uint8Array.from(x.val)) } };
         }
         case "int32": {
             return { tag: "variant", caseIndex: 7, case: "int32", payload: _encS32(x.val) };
@@ -1259,7 +1295,7 @@ function _encode_column(x) {
             return { tag: "variant", caseIndex: 7, case: "int16", payload: { tag: "list", items: Array.from(x.val, ((_x) => (_encS16(_x)))) } };
         }
         case "uint8": {
-            return { tag: "variant", caseIndex: 8, case: "uint8", payload: { tag: "list", items: Array.from(x.val, ((_x) => (_encU8(_x)))) } };
+            return { tag: "variant", caseIndex: 8, case: "uint8", payload: { tag: "list", items: (x.val) instanceof Uint8Array ? (x.val) : ((x.val) instanceof ArrayBuffer ? new Uint8Array(x.val) : Uint8Array.from(x.val)) } };
         }
         case "uint16": {
             return { tag: "variant", caseIndex: 9, case: "uint16", payload: { tag: "list", items: Array.from(x.val, ((_x) => (_encU16(_x)))) } };
@@ -1292,7 +1328,7 @@ function _encode_column(x) {
             return { tag: "variant", caseIndex: 18, case: "text", payload: { tag: "list", items: Array.from(x.val, ((_x) => (_encString(_x)))) } };
         }
         case "blob": {
-            return { tag: "variant", caseIndex: 19, case: "blob", payload: { tag: "list", items: Array.from(x.val, ((_x) => ({ tag: "list", items: Array.from(_x, ((_x) => (_encU8(_x)))) }))) } };
+            return { tag: "variant", caseIndex: 19, case: "blob", payload: { tag: "list", items: Array.from(x.val, ((_x) => ({ tag: "list", items: (_x) instanceof Uint8Array ? (_x) : ((_x) instanceof ArrayBuffer ? new Uint8Array(_x) : Uint8Array.from(_x)) }))) } };
         }
         case "complex": {
             return { tag: "variant", caseIndex: 20, case: "complex", payload: { tag: "list", items: Array.from(x.val, ((_x) => (_encode_complexvalue(_x)))) } };
@@ -1353,7 +1389,7 @@ function _decode_column(v) {
 function _encode_colvec(x) {
     return { tag: "record", fields: [
         { name: "data", value: _encode_column(x["data"]) },
-        { name: "validity", value: { tag: "list", items: Array.from(x["validity"], ((_x) => (_encU8(_x)))) } },
+        { name: "validity", value: { tag: "list", items: (x["validity"]) instanceof Uint8Array ? (x["validity"]) : ((x["validity"]) instanceof ArrayBuffer ? new Uint8Array(x["validity"]) : Uint8Array.from(x["validity"])) } },
         { name: "rows", value: _encU32(x["rows"]) },
     ] };
 }
@@ -1938,7 +1974,7 @@ function _encode_ui_response(x) {
     return { tag: "record", fields: [
         { name: "status", value: _encU16(x["status"]) },
         { name: "headers", value: _encString(x["headers"]) },
-        { name: "body", value: { tag: "list", items: Array.from(x["body"], ((_x) => (_encU8(_x)))) } },
+        { name: "body", value: { tag: "list", items: (x["body"]) instanceof Uint8Array ? (x["body"]) : ((x["body"]) instanceof ArrayBuffer ? new Uint8Array(x["body"]) : Uint8Array.from(x["body"])) } },
     ] };
 }
 function _decode_ui_response(v) {
@@ -2039,11 +2075,11 @@ export class AggregateCallback {
     get __disposed() { return this.#disposed; }
 
     /** Construct a fresh `aggregate-callback` on the guest. */
-    static attach(driver, instanceHandle, handle) {
+    static async attach(driver, instanceHandle, handle) {
         const _args = encodeFrame([
             _encU32(handle),
         ]);
-        const _raw = driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#[constructor]aggregate-callback", _args);
+        const _raw = await driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#[constructor]aggregate-callback", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length !== 1 || _vs[0].tag !== "own") {
             throw new Error("runtime-guest AggregateCallback.attach: expected [own], got " + JSON.stringify(_vs));
@@ -2051,12 +2087,12 @@ export class AggregateCallback {
         return new AggregateCallback(driver, instanceHandle, _vs[0].handle);
     }
 
-    call(rows) {
+    async call(rows) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encode_rowbatch(rows),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]aggregate-callback.call", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]aggregate-callback.call", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2098,7 +2134,7 @@ export class AggregateRegistry {
     get __handle() { return this.#handle; }
     get __disposed() { return this.#disposed; }
 
-    register(name, arguments_, returns, callback, options) {
+    async register(name, arguments_, returns, callback, options) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encString(name),
@@ -2107,7 +2143,7 @@ export class AggregateRegistry {
             _encOwn((callback) && (callback).__handle != null ? (callback).__handle : (callback)),
             ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encode_funcopts(_x))))(_x) })(options),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]aggregate-registry.register", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]aggregate-registry.register", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2149,12 +2185,12 @@ export class Appender {
     get __handle() { return this.#handle; }
     get __disposed() { return this.#disposed; }
 
-    appendRow(values) {
+    async appendRow(values) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             { tag: "list", items: Array.from(values, ((_x) => (_encode_duckvalue(_x)))) },
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]appender.append-row", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]appender.append-row", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2162,11 +2198,11 @@ export class Appender {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
 
-    close() {
+    async close() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]appender.close", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]appender.close", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2174,11 +2210,11 @@ export class Appender {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
 
-    flush() {
+    async flush() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]appender.flush", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]appender.flush", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2221,11 +2257,11 @@ export class CastCallback {
     get __disposed() { return this.#disposed; }
 
     /** Construct a fresh `cast-callback` on the guest. */
-    static attach(driver, instanceHandle, handle) {
+    static async attach(driver, instanceHandle, handle) {
         const _args = encodeFrame([
             _encU32(handle),
         ]);
-        const _raw = driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#[constructor]cast-callback", _args);
+        const _raw = await driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#[constructor]cast-callback", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length !== 1 || _vs[0].tag !== "own") {
             throw new Error("runtime-guest CastCallback.attach: expected [own], got " + JSON.stringify(_vs));
@@ -2233,12 +2269,12 @@ export class CastCallback {
         return new CastCallback(driver, instanceHandle, _vs[0].handle);
     }
 
-    call(value) {
+    async call(value) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encode_duckvalue(value),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]cast-callback.call", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]cast-callback.call", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2314,11 +2350,11 @@ export class Descriptor {
     get __handle() { return this.#handle; }
     get __disposed() { return this.#disposed; }
 
-    appendViaStream() {
+    async appendViaStream() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.append-via-stream", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.append-via-stream", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2331,12 +2367,12 @@ export class Descriptor {
         return { tag: "err", val: _decode_error_code(_v.payload) };
     }
 
-    createDirectoryAt(path) {
+    async createDirectoryAt(path) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encString(path),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.create-directory-at", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.create-directory-at", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2344,11 +2380,11 @@ export class Descriptor {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
 
-    getFlags() {
+    async getFlags() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.get-flags", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.get-flags", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2356,11 +2392,11 @@ export class Descriptor {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_descriptor_flags(_v.payload) } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
 
-    metadataHash() {
+    async metadataHash() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.metadata-hash", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.metadata-hash", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2368,7 +2404,7 @@ export class Descriptor {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_metadata_hash_value(_v.payload) } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
 
-    openAt(pathFlags, path, openFlags, flags) {
+    async openAt(pathFlags, path, openFlags, flags) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encode_path_flags(pathFlags),
@@ -2376,7 +2412,7 @@ export class Descriptor {
             _encode_open_flags(openFlags),
             _encode_descriptor_flags(flags),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.open-at", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.open-at", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2389,13 +2425,13 @@ export class Descriptor {
         return { tag: "err", val: _decode_error_code(_v.payload) };
     }
 
-    read(length, offset) {
+    async read(length, offset) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encode_filesize(length),
             _encode_filesize(offset),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.read", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.read", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2403,11 +2439,11 @@ export class Descriptor {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: [_asList(_asTuple(_v.payload)[0]).map(((_v) => (_asU8(_v)))), _asBool(_asTuple(_v.payload)[1]), ] } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
 
-    readDirectory() {
+    async readDirectory() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.read-directory", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.read-directory", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2420,12 +2456,12 @@ export class Descriptor {
         return { tag: "err", val: _decode_error_code(_v.payload) };
     }
 
-    readViaStream(offset) {
+    async readViaStream(offset) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encode_filesize(offset),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.read-via-stream", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.read-via-stream", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2438,12 +2474,12 @@ export class Descriptor {
         return { tag: "err", val: _decode_error_code(_v.payload) };
     }
 
-    readlinkAt(path) {
+    async readlinkAt(path) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encString(path),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.readlink-at", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.readlink-at", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2451,12 +2487,12 @@ export class Descriptor {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asString(_v.payload) } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
 
-    removeDirectoryAt(path) {
+    async removeDirectoryAt(path) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encString(path),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.remove-directory-at", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.remove-directory-at", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2464,14 +2500,14 @@ export class Descriptor {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
 
-    renameAt(oldPath, newDescriptor, newPath) {
+    async renameAt(oldPath, newDescriptor, newPath) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encString(oldPath),
             _encBorrow((newDescriptor) && (newDescriptor).__handle != null ? (newDescriptor).__handle : (newDescriptor)),
             _encString(newPath),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.rename-at", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.rename-at", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2479,12 +2515,12 @@ export class Descriptor {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
 
-    setSize(size) {
+    async setSize(size) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encode_filesize(size),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.set-size", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.set-size", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2492,11 +2528,11 @@ export class Descriptor {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
 
-    stat() {
+    async stat() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.stat", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.stat", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2504,13 +2540,13 @@ export class Descriptor {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_descriptor_stat(_v.payload) } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
 
-    statAt(pathFlags, path) {
+    async statAt(pathFlags, path) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encode_path_flags(pathFlags),
             _encString(path),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.stat-at", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.stat-at", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2518,11 +2554,11 @@ export class Descriptor {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_descriptor_stat(_v.payload) } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
 
-    sync() {
+    async sync() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.sync", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.sync", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2530,11 +2566,11 @@ export class Descriptor {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
 
-    syncData() {
+    async syncData() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.sync-data", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.sync-data", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2542,12 +2578,12 @@ export class Descriptor {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
 
-    unlinkFileAt(path) {
+    async unlinkFileAt(path) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encString(path),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.unlink-file-at", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.unlink-file-at", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2555,13 +2591,13 @@ export class Descriptor {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
 
-    write(buffer, offset) {
+    async write(buffer, offset) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
-            { tag: "list", items: Array.from(buffer, ((_x) => (_encU8(_x)))) },
+            { tag: "list", items: (buffer) instanceof Uint8Array ? (buffer) : ((buffer) instanceof ArrayBuffer ? new Uint8Array(buffer) : Uint8Array.from(buffer)) },
             _encode_filesize(offset),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.write", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.write", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2569,12 +2605,12 @@ export class Descriptor {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_filesize(_v.payload) } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
 
-    writeViaStream(offset) {
+    async writeViaStream(offset) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encode_filesize(offset),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.write-via-stream", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.write-via-stream", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2621,11 +2657,11 @@ export class DirectoryEntryStream {
     get __handle() { return this.#handle; }
     get __disposed() { return this.#disposed; }
 
-    readDirectoryEntry() {
+    async readDirectoryEntry() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]directory-entry-stream.read-directory-entry", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]directory-entry-stream.read-directory-entry", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2701,12 +2737,12 @@ export class InputStream {
     get __handle() { return this.#handle; }
     get __disposed() { return this.#disposed; }
 
-    read(len) {
+    async read(len) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encU64(len),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]input-stream.read", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]input-stream.read", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2714,11 +2750,11 @@ export class InputStream {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asList(_v.payload).map(((_v) => (_asU8(_v)))) } : { tag: "err", val: _decode_stream_error(_v.payload) }; })(_v);
     }
 
-    subscribe() {
+    async subscribe() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]input-stream.subscribe", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]input-stream.subscribe", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2761,7 +2797,7 @@ export class MacroRegistry {
     get __handle() { return this.#handle; }
     get __disposed() { return this.#disposed; }
 
-    registerScalar(name, parameters, bodySql, options) {
+    async registerScalar(name, parameters, bodySql, options) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encString(name),
@@ -2769,7 +2805,7 @@ export class MacroRegistry {
             _encString(bodySql),
             ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encode_extopts(_x))))(_x) })(options),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]macro-registry.register-scalar", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]macro-registry.register-scalar", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2811,11 +2847,11 @@ export class OutputStream {
     get __handle() { return this.#handle; }
     get __disposed() { return this.#disposed; }
 
-    blockingFlush() {
+    async blockingFlush() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]output-stream.blocking-flush", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]output-stream.blocking-flush", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2823,11 +2859,11 @@ export class OutputStream {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_stream_error(_v.payload) }; })(_v);
     }
 
-    checkWrite() {
+    async checkWrite() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]output-stream.check-write", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]output-stream.check-write", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2835,11 +2871,11 @@ export class OutputStream {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asU64(_v.payload) } : { tag: "err", val: _decode_stream_error(_v.payload) }; })(_v);
     }
 
-    subscribe() {
+    async subscribe() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]output-stream.subscribe", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]output-stream.subscribe", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2848,12 +2884,12 @@ export class OutputStream {
         return new Pollable(this.#driver, this.#instanceHandle, _v.handle);
     }
 
-    write(contents) {
+    async write(contents) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
-            { tag: "list", items: Array.from(contents, ((_x) => (_encU8(_x)))) },
+            { tag: "list", items: (contents) instanceof Uint8Array ? (contents) : ((contents) instanceof ArrayBuffer ? new Uint8Array(contents) : Uint8Array.from(contents)) },
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]output-stream.write", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]output-stream.write", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2895,11 +2931,11 @@ export class Pollable {
     get __handle() { return this.#handle; }
     get __disposed() { return this.#disposed; }
 
-    block() {
+    async block() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "wasi:io/poll@0.2.9#[method]pollable.block", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:io/poll@0.2.9#[method]pollable.block", _args);
         void _raw;
         return;
     }
@@ -2939,11 +2975,11 @@ export class PragmaCallback {
     get __disposed() { return this.#disposed; }
 
     /** Construct a fresh `pragma-callback` on the guest. */
-    static attach(driver, instanceHandle, handle) {
+    static async attach(driver, instanceHandle, handle) {
         const _args = encodeFrame([
             _encU32(handle),
         ]);
-        const _raw = driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#[constructor]pragma-callback", _args);
+        const _raw = await driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#[constructor]pragma-callback", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length !== 1 || _vs[0].tag !== "own") {
             throw new Error("runtime-guest PragmaCallback.attach: expected [own], got " + JSON.stringify(_vs));
@@ -2951,12 +2987,12 @@ export class PragmaCallback {
         return new PragmaCallback(driver, instanceHandle, _vs[0].handle);
     }
 
-    call(args) {
+    async call(args) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             { tag: "list", items: Array.from(args, ((_x) => (_encode_duckvalue(_x)))) },
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]pragma-callback.call", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]pragma-callback.call", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -2998,7 +3034,7 @@ export class PragmaRegistry {
     get __handle() { return this.#handle; }
     get __disposed() { return this.#disposed; }
 
-    registerCall(name, arguments_, returns, callback, options) {
+    async registerCall(name, arguments_, returns, callback, options) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encString(name),
@@ -3007,7 +3043,7 @@ export class PragmaRegistry {
             _encOwn((callback) && (callback).__handle != null ? (callback).__handle : (callback)),
             ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encode_extopts(_x))))(_x) })(options),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]pragma-registry.register-call", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]pragma-registry.register-call", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3049,12 +3085,12 @@ export class PreparedStatement {
     get __handle() { return this.#handle; }
     get __disposed() { return this.#disposed; }
 
-    execute(params) {
+    async execute(params) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             { tag: "list", items: Array.from(params, ((_x) => (_encode_duckvalue(_x)))) },
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]prepared-statement.execute", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]prepared-statement.execute", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3062,11 +3098,11 @@ export class PreparedStatement {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_query_result(_v.payload) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
 
-    parameterCount() {
+    async parameterCount() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]prepared-statement.parameter-count", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]prepared-statement.parameter-count", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3108,21 +3144,21 @@ export class ResultStream {
     get __handle() { return this.#handle; }
     get __disposed() { return this.#disposed; }
 
-    close() {
+    async close() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]result-stream.close", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]result-stream.close", _args);
         void _raw;
         return;
     }
 
-    next(maxRows) {
+    async next(maxRows) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encU32(maxRows),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]result-stream.next", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]result-stream.next", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3130,11 +3166,11 @@ export class ResultStream {
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_asList(_v).map(((_v) => (_decode_row(_v))))))) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
 
-    schema() {
+    async schema() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]result-stream.schema", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]result-stream.schema", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3177,11 +3213,11 @@ export class ScalarCallback {
     get __disposed() { return this.#disposed; }
 
     /** Construct a fresh `scalar-callback` on the guest. */
-    static attach(driver, instanceHandle, handle) {
+    static async attach(driver, instanceHandle, handle) {
         const _args = encodeFrame([
             _encU32(handle),
         ]);
-        const _raw = driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#[constructor]scalar-callback", _args);
+        const _raw = await driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#[constructor]scalar-callback", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length !== 1 || _vs[0].tag !== "own") {
             throw new Error("runtime-guest ScalarCallback.attach: expected [own], got " + JSON.stringify(_vs));
@@ -3189,13 +3225,13 @@ export class ScalarCallback {
         return new ScalarCallback(driver, instanceHandle, _vs[0].handle);
     }
 
-    call(args, ctx) {
+    async call(args, ctx) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             { tag: "list", items: Array.from(args, ((_x) => (_encode_duckvalue(_x)))) },
             _encode_invokeinfo(ctx),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]scalar-callback.call", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]scalar-callback.call", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3237,7 +3273,7 @@ export class ScalarRegistry {
     get __handle() { return this.#handle; }
     get __disposed() { return this.#disposed; }
 
-    register(name, arguments_, returns, callback, options) {
+    async register(name, arguments_, returns, callback, options) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encString(name),
@@ -3246,7 +3282,7 @@ export class ScalarRegistry {
             _encOwn((callback) && (callback).__handle != null ? (callback).__handle : (callback)),
             ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encode_funcopts(_x))))(_x) })(options),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]scalar-registry.register", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]scalar-registry.register", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3289,11 +3325,11 @@ export class TableCallback {
     get __disposed() { return this.#disposed; }
 
     /** Construct a fresh `table-callback` on the guest. */
-    static attach(driver, instanceHandle, handle) {
+    static async attach(driver, instanceHandle, handle) {
         const _args = encodeFrame([
             _encU32(handle),
         ]);
-        const _raw = driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#[constructor]table-callback", _args);
+        const _raw = await driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#[constructor]table-callback", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length !== 1 || _vs[0].tag !== "own") {
             throw new Error("runtime-guest TableCallback.attach: expected [own], got " + JSON.stringify(_vs));
@@ -3301,12 +3337,12 @@ export class TableCallback {
         return new TableCallback(driver, instanceHandle, _vs[0].handle);
     }
 
-    call(args) {
+    async call(args) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             { tag: "list", items: Array.from(args, ((_x) => (_encode_duckvalue(_x)))) },
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]table-callback.call", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]table-callback.call", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3348,7 +3384,7 @@ export class TableRegistry {
     get __handle() { return this.#handle; }
     get __disposed() { return this.#disposed; }
 
-    register(name, arguments_, columns, callback, options) {
+    async register(name, arguments_, columns, callback, options) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encString(name),
@@ -3357,7 +3393,7 @@ export class TableRegistry {
             _encOwn((callback) && (callback).__handle != null ? (callback).__handle : (callback)),
             ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encode_extopts(_x))))(_x) })(options),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]table-registry.register", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]table-registry.register", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
         if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3466,11 +3502,11 @@ export function bindRuntimeGuest(driver, instanceHandle) {
     }
     const _api = {};
     _api["duckdb:component/database"] = Object.assign(_api["duckdb:component/database"] ?? {}, {
-        open(path) {
+        async open(path) {
             const _args = encodeFrame([
                 ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encString(_x))))(_x) })(path),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:component/database#open", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#open", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3482,12 +3518,12 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             }
             return { tag: "err", val: _asString(_v.payload) };
         },
-        openWithConfig(path, options) {
+        async openWithConfig(path, options) {
             const _args = encodeFrame([
                 ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encString(_x))))(_x) })(path),
                 { tag: "list", items: Array.from(options, ((_x) => ({ tag: "tuple", items: [_encString((_x)[0]), _encString((_x)[1]), ] }))) },
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:component/database#open-with-config", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#open-with-config", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3499,40 +3535,40 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             }
             return { tag: "err", val: _asString(_v.payload) };
         },
-        close(conn) {
+        async close(conn) {
             const _args = encodeFrame([
                 _encOwn((conn) && (conn).__handle != null ? (conn).__handle : (conn)),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:component/database#close", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#close", _args);
             void _raw;
             return;
         },
-        interrupt(conn) {
+        async interrupt(conn) {
             const _args = encodeFrame([
                 _encBorrow((conn) && (conn).__handle != null ? (conn).__handle : (conn)),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:component/database#interrupt", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#interrupt", _args);
             void _raw;
             return;
         },
-        execute(conn, sql) {
+        async execute(conn, sql) {
             const _args = encodeFrame([
                 _encBorrow((conn) && (conn).__handle != null ? (conn).__handle : (conn)),
                 _encString(sql),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:component/database#execute", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#execute", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_query_result(_v.payload) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
         },
-        openStream(conn, sql) {
+        async openStream(conn, sql) {
             const _args = encodeFrame([
                 _encBorrow((conn) && (conn).__handle != null ? (conn).__handle : (conn)),
                 _encString(sql),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:component/database#open-stream", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#open-stream", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3544,12 +3580,12 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             }
             return { tag: "err", val: _decode_duckerror(_v.payload) };
         },
-        prepare(conn, sql) {
+        async prepare(conn, sql) {
             const _args = encodeFrame([
                 _encBorrow((conn) && (conn).__handle != null ? (conn).__handle : (conn)),
                 _encString(sql),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:component/database#prepare", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#prepare", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3561,25 +3597,25 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             }
             return { tag: "err", val: _decode_duckerror(_v.payload) };
         },
-        queryArrow(conn, sql) {
+        async queryArrow(conn, sql) {
             const _args = encodeFrame([
                 _encBorrow((conn) && (conn).__handle != null ? (conn).__handle : (conn)),
                 _encString(sql),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:component/database#query-arrow", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#query-arrow", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asList(_v.payload).map(((_v) => (_asU8(_v)))) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
         },
-        createAppender(conn, schema, table) {
+        async createAppender(conn, schema, table) {
             const _args = encodeFrame([
                 _encBorrow((conn) && (conn).__handle != null ? (conn).__handle : (conn)),
                 ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encString(_x))))(_x) })(schema),
                 _encString(table),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:component/database#create-appender", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#create-appender", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3591,47 +3627,47 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             }
             return { tag: "err", val: _decode_duckerror(_v.payload) };
         },
-        registerExtension(name, requires) {
+        async registerExtension(name, requires) {
             const _args = encodeFrame([
                 _encString(name),
                 { tag: "list", items: Array.from(requires, ((_x) => (_encode_capabilitykind(_x)))) },
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:component/database#register-extension", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#register-extension", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asBool(_v.payload) } : { tag: "err", val: _asString(_v.payload) }; })(_v);
         },
-        listRegisteredExtensions() {
+        async listRegisteredExtensions() {
             const _args = encodeFrame([
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:component/database#list-registered-extensions", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#list-registered-extensions", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return _asList(_v).map(((_v) => (_decode_extension_info(_v))));
         },
-        handleUiRequest(method, path, headers, body) {
+        async handleUiRequest(method, path, headers, body) {
             const _args = encodeFrame([
                 _encString(method),
                 _encString(path),
                 _encString(headers),
-                { tag: "list", items: Array.from(body, ((_x) => (_encU8(_x)))) },
+                { tag: "list", items: (body) instanceof Uint8Array ? (body) : ((body) instanceof ArrayBuffer ? new Uint8Array(body) : Uint8Array.from(body)) },
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:component/database#handle-ui-request", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#handle-ui-request", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return _asOption(_v, ((_v) => (_decode_ui_response(_v))));
         },
-        handleQuackRequest(body) {
+        async handleQuackRequest(body) {
             const _args = encodeFrame([
-                { tag: "list", items: Array.from(body, ((_x) => (_encU8(_x)))) },
+                { tag: "list", items: (body) instanceof Uint8Array ? (body) : ((body) instanceof ArrayBuffer ? new Uint8Array(body) : Uint8Array.from(body)) },
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:component/database#handle-quack-request", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#handle-quack-request", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3640,98 +3676,98 @@ export function bindRuntimeGuest(driver, instanceHandle) {
         },
     });
     _api["duckdb:extension/config@4.0.0"] = Object.assign(_api["duckdb:extension/config@4.0.0"] ?? {}, {
-        providerVersion() {
+        async providerVersion() {
             const _args = encodeFrame([
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#provider-version", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#provider-version", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return _asString(_v);
         },
-        listKeys(prefix) {
+        async listKeys(prefix) {
             const _args = encodeFrame([
                 ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encString(_x))))(_x) })(prefix),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#list-keys", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#list-keys", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return _asList(_v).map(((_v) => (_asString(_v))));
         },
-        getString(path) {
+        async getString(path) {
             const _args = encodeFrame([
                 _encString(path),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-string", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-string", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_asString(_v)))) } : { tag: "err", val: _decode_configerror(_v.payload) }; })(_v);
         },
-        getBool(path) {
+        async getBool(path) {
             const _args = encodeFrame([
                 _encString(path),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-bool", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-bool", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_asBool(_v)))) } : { tag: "err", val: _decode_configerror(_v.payload) }; })(_v);
         },
-        getI64(path) {
+        async getI64(path) {
             const _args = encodeFrame([
                 _encString(path),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-i64", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-i64", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_asS64(_v)))) } : { tag: "err", val: _decode_configerror(_v.payload) }; })(_v);
         },
-        getU64(path) {
+        async getU64(path) {
             const _args = encodeFrame([
                 _encString(path),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-u64", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-u64", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_asU64(_v)))) } : { tag: "err", val: _decode_configerror(_v.payload) }; })(_v);
         },
-        getF64(path) {
+        async getF64(path) {
             const _args = encodeFrame([
                 _encString(path),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-f64", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-f64", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_asF64(_v)))) } : { tag: "err", val: _decode_configerror(_v.payload) }; })(_v);
         },
-        getBytes(path) {
+        async getBytes(path) {
             const _args = encodeFrame([
                 _encString(path),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-bytes", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-bytes", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_asList(_v).map(((_v) => (_asU8(_v))))))) } : { tag: "err", val: _decode_configerror(_v.payload) }; })(_v);
         },
-        getStringList(path) {
+        async getStringList(path) {
             const _args = encodeFrame([
                 _encString(path),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-string-list", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-string-list", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3740,43 +3776,43 @@ export function bindRuntimeGuest(driver, instanceHandle) {
         },
     });
     _api["duckdb:extension/logging@4.0.0"] = Object.assign(_api["duckdb:extension/logging@4.0.0"] ?? {}, {
-        log(level, message, target) {
+        async log(level, message, target) {
             const _args = encodeFrame([
                 _encode_loglevel(level),
                 _encString(message),
                 ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encString(_x))))(_x) })(target),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:extension/logging@4.0.0#log", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:extension/logging@4.0.0#log", _args);
             void _raw;
             return;
         },
-        logFields(level, message, fields) {
+        async logFields(level, message, fields) {
             const _args = encodeFrame([
                 _encode_loglevel(level),
                 _encString(message),
                 { tag: "list", items: Array.from(fields, ((_x) => (_encode_logfield(_x)))) },
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:extension/logging@4.0.0#log-fields", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:extension/logging@4.0.0#log-fields", _args);
             void _raw;
             return;
         },
     });
     _api["duckdb:extension/runtime@4.0.0"] = Object.assign(_api["duckdb:extension/runtime@4.0.0"] ?? {}, {
-        getCapability(kind) {
+        async getCapability(kind) {
             const _args = encodeFrame([
                 _encode_capabilitykind(kind),
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#get-capability", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#get-capability", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return _asOption(_v, ((_v) => (_decode_capability(_v))));
         },
-        listCapabilities() {
+        async listCapabilities() {
             const _args = encodeFrame([
             ]);
-            const _raw = driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#list-capabilities", _args);
+            const _raw = await driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#list-capabilities", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
             if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
@@ -3808,8 +3844,13 @@ export function bindRuntimeGuest(driver, instanceHandle) {
  *
  * `impls` is a plain object keyed by interface namespace
  * (`pkg:ns/iface[@ver]`); each value is a plain object of function
- * name -> implementation. Freestanding world-level imports live
- * under the reserved key `"$root"`.
+ * name -> implementation. Freestanding functions are keyed by their
+ * `safe_ident` name (`getEnvironment`); resource operations keep the
+ * WIT flat form (`"[method]input-stream.read"`,
+ * `"[constructor]session"`, `"[static]counter.reset-all"`,
+ * `"[resource-drop]input-stream"`) so the impl object drops in from
+ * `@tegmentum/wasi-polyfill` plugin outputs verbatim. Freestanding
+ * world-level imports live under the reserved key `"$root"`.
  *
  * Returns an object mapping interface namespace -> provider handle,
  * so the caller can build the `instantiateWithImports` binding list.
@@ -3827,7 +3868,8 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.getPendingRegistrations();
+                    if (typeof _impl["getPendingRegistrations"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getPendingRegistrations");
+                    const _r = _impl["getPendingRegistrations"]();
                     return encodeFrame([_encode_pending_registrations(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -3844,7 +3886,8 @@ export function registerHostProviders(driver, impls = {}) {
             switch (funcIdx) {
                 case 0: {
                     const _arg0 = _asString(_vals[0]);
-                    const _r = _impl.requestLoad(_arg0);
+                    if (typeof _impl["requestLoad"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "requestLoad");
+                    const _r = _impl["requestLoad"](_arg0);
                     return encodeFrame([_encBool(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -3863,38 +3906,44 @@ export function registerHostProviders(driver, impls = {}) {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_decode_colvec(_v))));
                     const _arg2 = _decode_invokeinfo(_vals[2]);
-                    const _r = _impl.callScalarBatchCol(_arg0, _arg1, _arg2);
+                    if (typeof _impl["callScalarBatchCol"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callScalarBatchCol");
+                    const _r = _impl["callScalarBatchCol"](_arg0, _arg1, _arg2);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_colvec(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 1: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_decode_colvec(_v))));
-                    const _r = _impl.callAggregateCol(_arg0, _arg1);
+                    if (typeof _impl["callAggregateCol"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callAggregateCol");
+                    const _r = _impl["callAggregateCol"](_arg0, _arg1);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_duckvalue(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 2: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _decode_colvec(_vals[1]);
-                    const _r = _impl.callCastCol(_arg0, _arg1);
+                    if (typeof _impl["callCastCol"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callCastCol");
+                    const _r = _impl["callCastCol"](_arg0, _arg1);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_colvec(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 3: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_decode_duckvalue(_v))));
                     const _arg2 = _decode_invokeinfo(_vals[2]);
-                    const _r = _impl.callScalar(_arg0, _arg1, _arg2);
+                    if (typeof _impl["callScalar"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callScalar");
+                    const _r = _impl["callScalar"](_arg0, _arg1, _arg2);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_duckvalue(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 4: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_decode_duckvalue(_v))));
-                    const _r = _impl.callTable(_arg0, _arg1);
+                    if (typeof _impl["callTable"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callTable");
+                    const _r = _impl["callTable"](_arg0, _arg1);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_resultset(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 5: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_decode_duckvalue(_v))));
-                    const _r = _impl.callPragma(_arg0, _arg1);
+                    if (typeof _impl["callPragma"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callPragma");
+                    const _r = _impl["callPragma"](_arg0, _arg1);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encode_duckvalue(_x))))(_x) })(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -3910,13 +3959,19 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.collationList();
+                    if (typeof _impl["collationList"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "collationList");
+                    const _r = _impl["collationList"]();
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encode_collation_spec(_x)))) }]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
+    }
+    {
+        const _iface = "duckdb:extension/column-types@4.0.0";
+        // types-only interface — no functions to dispatch, register a 0-func provider
+        _handles[_iface] = driver.registerHostProvider(_iface, 0);
     }
     {
         const _iface = "duckdb:extension/files-host@4.0.0";
@@ -3927,19 +3982,22 @@ export function registerHostProviders(driver, impls = {}) {
             switch (funcIdx) {
                 case 0: {
                     const _arg0 = _asString(_vals[0]);
-                    const _r = _impl.fileOpen(_arg0);
+                    if (typeof _impl["fileOpen"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "fileOpen");
+                    const _r = _impl["fileOpen"](_arg0);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_file_open_result(_x.val) } : { tag: "result", ok: false, payload: _encString(_x.val) })(_r)]);
                 }
                 case 1: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asU64(_vals[1]);
                     const _arg2 = _asU32(_vals[2]);
-                    const _r = _impl.fileRead(_arg0, _arg1, _arg2);
-                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: Array.from(_x.val, ((_x) => (_encU8(_x)))) } } : { tag: "result", ok: false, payload: _encString(_x.val) })(_r)]);
+                    if (typeof _impl["fileRead"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "fileRead");
+                    const _r = _impl["fileRead"](_arg0, _arg1, _arg2);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encString(_x.val) })(_r)]);
                 }
                 case 2: {
                     const _arg0 = _asU32(_vals[0]);
-                    const _r = _impl.fileClose(_arg0);
+                    if (typeof _impl["fileClose"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "fileClose");
+                    const _r = _impl["fileClose"](_arg0);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encString(_x.val) })(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -3955,38 +4013,44 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.indexTypeList();
+                    if (typeof _impl["indexTypeList"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "indexTypeList");
+                    const _r = _impl["indexTypeList"]();
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encString(_x)))) }]);
                 }
                 case 1: {
                     const _arg0 = _asString(_vals[0]);
                     const _arg1 = _asString(_vals[1]);
                     const _arg2 = _asU32(_vals[2]);
-                    const _r = _impl.indexCreate(_arg0, _arg1, _arg2);
+                    if (typeof _impl["indexCreate"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "indexCreate");
+                    const _r = _impl["indexCreate"](_arg0, _arg1, _arg2);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU32(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 2: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_asS64(_v))));
                     const _arg2 = _asList(_vals[2]).map(((_v) => (_asList(_v).map(((_v) => (_asF32(_v)))))));
-                    const _r = _impl.indexAppend(_arg0, _arg1, _arg2);
+                    if (typeof _impl["indexAppend"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "indexAppend");
+                    const _r = _impl["indexAppend"](_arg0, _arg1, _arg2);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 3: {
                     const _arg0 = _asU32(_vals[0]);
-                    const _r = _impl.indexBuild(_arg0);
+                    if (typeof _impl["indexBuild"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "indexBuild");
+                    const _r = _impl["indexBuild"](_arg0);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 4: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_asF32(_v))));
                     const _arg2 = _asU32(_vals[2]);
-                    const _r = _impl.indexSearch(_arg0, _arg1, _arg2);
+                    if (typeof _impl["indexSearch"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "indexSearch");
+                    const _r = _impl["indexSearch"](_arg0, _arg1, _arg2);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: Array.from(_x.val, ((_x) => (_encode_index_hit(_x)))) } } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 5: {
                     const _arg0 = _asU32(_vals[0]);
-                    const _r = _impl.indexDrop(_arg0);
+                    if (typeof _impl["indexDrop"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "indexDrop");
+                    const _r = _impl["indexDrop"](_arg0);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4002,13 +4066,15 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.optimizerList();
+                    if (typeof _impl["optimizerList"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "optimizerList");
+                    const _r = _impl["optimizerList"]();
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encode_optimizer_spec(_x)))) }]);
                 }
                 case 1: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asString(_vals[1]);
-                    const _r = _impl.callOptimize(_arg0, _arg1);
+                    if (typeof _impl["callOptimize"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callOptimize");
+                    const _r = _impl["callOptimize"](_arg0, _arg1);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encString(_x))))(_x) })(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4024,13 +4090,15 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.parserList();
+                    if (typeof _impl["parserList"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "parserList");
+                    const _r = _impl["parserList"]();
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encode_parser_spec(_x)))) }]);
                 }
                 case 1: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asString(_vals[1]);
-                    const _r = _impl.callParse(_arg0, _arg1);
+                    if (typeof _impl["callParse"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callParse");
+                    const _r = _impl["callParse"](_arg0, _arg1);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encString(_x))))(_x) })(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4046,7 +4114,8 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.pragmaList();
+                    if (typeof _impl["pragmaList"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "pragmaList");
+                    const _r = _impl["pragmaList"]();
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encode_pragma_spec(_x)))) }]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4062,76 +4131,89 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.storageListTypes();
+                    if (typeof _impl["storageListTypes"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageListTypes");
+                    const _r = _impl["storageListTypes"]();
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encString(_x)))) }]);
                 }
                 case 1: {
                     const _arg0 = _asString(_vals[0]);
-                    const _r = _impl.storageAttach(_arg0);
+                    if (typeof _impl["storageAttach"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageAttach");
+                    const _r = _impl["storageAttach"](_arg0);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU32(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 2: {
                     const _arg0 = _asU32(_vals[0]);
-                    const _r = _impl.storageListTables(_arg0);
+                    if (typeof _impl["storageListTables"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageListTables");
+                    const _r = _impl["storageListTables"](_arg0);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: Array.from(_x.val, ((_x) => (_encString(_x)))) } } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 3: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asString(_vals[1]);
-                    const _r = _impl.storageTableColumns(_arg0, _arg1);
+                    if (typeof _impl["storageTableColumns"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageTableColumns");
+                    const _r = _impl["storageTableColumns"](_arg0, _arg1);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: Array.from(_x.val, ((_x) => (_encode_columndef(_x)))) } } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 4: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _decode_scan_request(_vals[1]);
-                    const _r = _impl.storageScanOpen(_arg0, _arg1);
+                    if (typeof _impl["storageScanOpen"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageScanOpen");
+                    const _r = _impl["storageScanOpen"](_arg0, _arg1);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU32(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 5: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asU32(_vals[1]);
-                    const _r = _impl.storageScanNext(_arg0, _arg1);
+                    if (typeof _impl["storageScanNext"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageScanNext");
+                    const _r = _impl["storageScanNext"](_arg0, _arg1);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_resultset(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 6: {
                     const _arg0 = _asU32(_vals[0]);
-                    const _r = _impl.storageScanClose(_arg0);
+                    if (typeof _impl["storageScanClose"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageScanClose");
+                    const _r = _impl["storageScanClose"](_arg0);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encBool(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 7: {
                     const _arg0 = _asU32(_vals[0]);
-                    const _r = _impl.storageBeginTransaction(_arg0);
+                    if (typeof _impl["storageBeginTransaction"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageBeginTransaction");
+                    const _r = _impl["storageBeginTransaction"](_arg0);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU32(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 8: {
                     const _arg0 = _asU32(_vals[0]);
-                    const _r = _impl.storageCommitTransaction(_arg0);
+                    if (typeof _impl["storageCommitTransaction"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageCommitTransaction");
+                    const _r = _impl["storageCommitTransaction"](_arg0);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 9: {
                     const _arg0 = _asU32(_vals[0]);
-                    const _r = _impl.storageRollbackTransaction(_arg0);
+                    if (typeof _impl["storageRollbackTransaction"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageRollbackTransaction");
+                    const _r = _impl["storageRollbackTransaction"](_arg0);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 10: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asString(_vals[1]);
                     const _arg2 = _asList(_vals[2]).map(((_v) => (_decode_columndef(_v))));
-                    const _r = _impl.storageCreateTable(_arg0, _arg1, _arg2);
+                    if (typeof _impl["storageCreateTable"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageCreateTable");
+                    const _r = _impl["storageCreateTable"](_arg0, _arg1, _arg2);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 11: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asString(_vals[1]);
                     const _arg2 = _asList(_vals[2]).map(((_v) => (_asList(_v).map(((_v) => (_decode_duckvalue(_v)))))));
-                    const _r = _impl.storageInsertRows(_arg0, _arg1, _arg2);
+                    if (typeof _impl["storageInsertRows"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageInsertRows");
+                    const _r = _impl["storageInsertRows"](_arg0, _arg1, _arg2);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU64(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 12: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asString(_vals[1]);
                     const _arg2 = _asList(_vals[2]).map(((_v) => (_asS64(_v))));
-                    const _r = _impl.storageDeleteRows(_arg0, _arg1, _arg2);
+                    if (typeof _impl["storageDeleteRows"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageDeleteRows");
+                    const _r = _impl["storageDeleteRows"](_arg0, _arg1, _arg2);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU64(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 13: {
@@ -4140,7 +4222,8 @@ export function registerHostProviders(driver, impls = {}) {
                     const _arg2 = _asList(_vals[2]).map(((_v) => (_asS64(_v))));
                     const _arg3 = _asList(_vals[3]).map(((_v) => (_asU32(_v))));
                     const _arg4 = _asList(_vals[4]).map(((_v) => (_asList(_v).map(((_v) => (_decode_duckvalue(_v)))))));
-                    const _r = _impl.storageUpdateRows(_arg0, _arg1, _arg2, _arg3, _arg4);
+                    if (typeof _impl["storageUpdateRows"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageUpdateRows");
+                    const _r = _impl["storageUpdateRows"](_arg0, _arg1, _arg2, _arg3, _arg4);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU64(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4156,7 +4239,8 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.filterableTableList();
+                    if (typeof _impl["filterableTableList"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "filterableTableList");
+                    const _r = _impl["filterableTableList"]();
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encode_filterable_table(_x)))) }]);
                 }
                 case 1: {
@@ -4164,26 +4248,34 @@ export function registerHostProviders(driver, impls = {}) {
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_decode_duckvalue(_v))));
                     const _arg2 = _asList(_vals[2]).map(((_v) => (_asU32(_v))));
                     const _arg3 = _asList(_vals[3]).map(((_v) => (_decode_ts_filter(_v))));
-                    const _r = _impl.tsOpenFiltered(_arg0, _arg1, _arg2, _arg3);
+                    if (typeof _impl["tsOpenFiltered"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "tsOpenFiltered");
+                    const _r = _impl["tsOpenFiltered"](_arg0, _arg1, _arg2, _arg3);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_ts_open_result(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 2: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asU32(_vals[1]);
                     const _arg2 = _asU32(_vals[2]);
-                    const _r = _impl.tsNext(_arg0, _arg1, _arg2);
+                    if (typeof _impl["tsNext"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "tsNext");
+                    const _r = _impl["tsNext"](_arg0, _arg1, _arg2);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_resultset(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 3: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asU32(_vals[1]);
-                    const _r = _impl.tsClose(_arg0, _arg1);
+                    if (typeof _impl["tsClose"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "tsClose");
+                    const _r = _impl["tsClose"](_arg0, _arg1);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encBool(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
+    }
+    {
+        const _iface = "duckdb:extension/types@4.0.0";
+        // types-only interface — no functions to dispatch, register a 0-func provider
+        _handles[_iface] = driver.registerHostProvider(_iface, 0);
     }
     {
         const _iface = "tvm:memory/bytes@0.1.0";
@@ -4195,13 +4287,15 @@ export function registerHostProviders(driver, impls = {}) {
                 case 0: {
                     const _arg0 = _decode_handle(_vals[0]);
                     const _arg1 = _asU32(_vals[1]);
-                    const _r = _impl.read(_arg0, _arg1);
-                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: Array.from(_x.val, ((_x) => (_encU8(_x)))) } } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_r)]);
+                    if (typeof _impl["read"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "read");
+                    const _r = _impl["read"](_arg0, _arg1);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_r)]);
                 }
                 case 1: {
                     const _arg0 = _decode_handle(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_asU8(_v))));
-                    const _r = _impl.write(_arg0, _arg1);
+                    if (typeof _impl["write"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "write");
+                    const _r = _impl["write"](_arg0, _arg1);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4219,24 +4313,32 @@ export function registerHostProviders(driver, impls = {}) {
                 case 0: {
                     const _arg0 = _decode_region_kind(_vals[0]);
                     const _arg1 = _asU32(_vals[1]);
-                    const _r = _impl.createRegion(_arg0, _arg1);
+                    if (typeof _impl["createRegion"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "createRegion");
+                    const _r = _impl["createRegion"](_arg0, _arg1);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU16(_x.val) } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_r)]);
                 }
                 case 1: {
                     const _arg0 = _asU16(_vals[0]);
                     const _arg1 = _asU32(_vals[1]);
-                    const _r = _impl.alloc(_arg0, _arg1);
+                    if (typeof _impl["alloc"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "alloc");
+                    const _r = _impl["alloc"](_arg0, _arg1);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_handle(_x.val) } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_r)]);
                 }
                 case 2: {
                     const _arg0 = _decode_handle(_vals[0]);
-                    const _r = _impl.dealloc(_arg0);
+                    if (typeof _impl["dealloc"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "dealloc");
+                    const _r = _impl["dealloc"](_arg0);
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
+    }
+    {
+        const _iface = "tvm:memory/types@0.1.0";
+        // types-only interface — no functions to dispatch, register a 0-func provider
+        _handles[_iface] = driver.registerHostProvider(_iface, 0);
     }
     {
         const _iface = "wasi:cli/environment@0.2.9";
@@ -4246,7 +4348,8 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.getEnvironment();
+                    if (typeof _impl["getEnvironment"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getEnvironment");
+                    const _r = _impl["getEnvironment"]();
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => ({ tag: "tuple", items: [_encString((_x)[0]), _encString((_x)[1]), ] }))) }]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4263,7 +4366,8 @@ export function registerHostProviders(driver, impls = {}) {
             switch (funcIdx) {
                 case 0: {
                     const _arg0 = ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: undefined }; })(_vals[0]);
-                    const _r = _impl.exit(_arg0);
+                    if (typeof _impl["exit"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "exit");
+                    const _r = _impl["exit"](_arg0);
                     void _r;
                     return encodeFrame([]);
                 }
@@ -4280,7 +4384,8 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.getStderr();
+                    if (typeof _impl["getStderr"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getStderr");
+                    const _r = _impl["getStderr"]();
                     return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4296,7 +4401,8 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.getStdin();
+                    if (typeof _impl["getStdin"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getStdin");
+                    const _r = _impl["getStdin"]();
                     return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4312,13 +4418,24 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.getStdout();
+                    if (typeof _impl["getStdout"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getStdout");
+                    const _r = _impl["getStdout"]();
                     return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
+    }
+    {
+        const _iface = "wasi:cli/terminal-input@0.2.9";
+        // types-only interface — no functions to dispatch, register a 0-func provider
+        _handles[_iface] = driver.registerHostProvider(_iface, 0);
+    }
+    {
+        const _iface = "wasi:cli/terminal-output@0.2.9";
+        // types-only interface — no functions to dispatch, register a 0-func provider
+        _handles[_iface] = driver.registerHostProvider(_iface, 0);
     }
     {
         const _iface = "wasi:cli/terminal-stderr@0.2.9";
@@ -4328,7 +4445,8 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.getTerminalStderr();
+                    if (typeof _impl["getTerminalStderr"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getTerminalStderr");
+                    const _r = _impl["getTerminalStderr"]();
                     return encodeFrame([((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encOwn((_x) && (_x).__handle != null ? (_x).__handle : (_x)))))(_x) })(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4344,7 +4462,8 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.getTerminalStdin();
+                    if (typeof _impl["getTerminalStdin"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getTerminalStdin");
+                    const _r = _impl["getTerminalStdin"]();
                     return encodeFrame([((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encOwn((_x) && (_x).__handle != null ? (_x).__handle : (_x)))))(_x) })(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4360,7 +4479,8 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.getTerminalStdout();
+                    if (typeof _impl["getTerminalStdout"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getTerminalStdout");
+                    const _r = _impl["getTerminalStdout"]();
                     return encodeFrame([((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encOwn((_x) && (_x).__handle != null ? (_x).__handle : (_x)))))(_x) })(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4376,17 +4496,20 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.now();
+                    if (typeof _impl["now"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "now");
+                    const _r = _impl["now"]();
                     return encodeFrame([_encode_instant(_r)]);
                 }
                 case 1: {
                     const _arg0 = _decode_instant(_vals[0]);
-                    const _r = _impl.subscribeInstant(_arg0);
+                    if (typeof _impl["subscribeInstant"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "subscribeInstant");
+                    const _r = _impl["subscribeInstant"](_arg0);
                     return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
                 }
                 case 2: {
                     const _arg0 = _decode_duration(_vals[0]);
-                    const _r = _impl.subscribeDuration(_arg0);
+                    if (typeof _impl["subscribeDuration"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "subscribeDuration");
+                    const _r = _impl["subscribeDuration"](_arg0);
                     return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4402,7 +4525,8 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.now();
+                    if (typeof _impl["now"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "now");
+                    const _r = _impl["now"]();
                     return encodeFrame([_encode_datetime(_r)]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4418,7 +4542,8 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.getDirectories();
+                    if (typeof _impl["getDirectories"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getDirectories");
+                    const _r = _impl["getDirectories"]();
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => ({ tag: "tuple", items: [_encOwn(((_x)[0]) && ((_x)[0]).__handle != null ? ((_x)[0]).__handle : ((_x)[0])), _encString((_x)[1]), ] }))) }]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4427,16 +4552,231 @@ export function registerHostProviders(driver, impls = {}) {
         _handles[_iface] = _providerHandle;
     }
     {
+        const _iface = "wasi:filesystem/types@0.2.9";
+        const _providerHandle = driver.registerHostProvider(_iface, 20);
+        const _impl = impls[_iface] ?? impls["wasi:filesystem/types@0.2.9"] ?? {};
+        driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {
+            const _vals = decodeFrame(argsFrame);
+            switch (funcIdx) {
+                case 0: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    const _arg1 = _decode_filesize(_vals[1]);
+                    if (typeof _impl["[method]descriptor.read-via-stream"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.read-via-stream");
+                    const _r = _impl["[method]descriptor.read-via-stream"](_arg0, _arg1);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encOwn((_x.val) && (_x.val).__handle != null ? (_x.val).__handle : (_x.val)) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 1: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    const _arg1 = _decode_filesize(_vals[1]);
+                    if (typeof _impl["[method]descriptor.write-via-stream"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.write-via-stream");
+                    const _r = _impl["[method]descriptor.write-via-stream"](_arg0, _arg1);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encOwn((_x.val) && (_x.val).__handle != null ? (_x.val).__handle : (_x.val)) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 2: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    if (typeof _impl["[method]descriptor.append-via-stream"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.append-via-stream");
+                    const _r = _impl["[method]descriptor.append-via-stream"](_arg0);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encOwn((_x.val) && (_x.val).__handle != null ? (_x.val).__handle : (_x.val)) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 3: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    if (typeof _impl["[method]descriptor.sync-data"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.sync-data");
+                    const _r = _impl["[method]descriptor.sync-data"](_arg0);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 4: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    if (typeof _impl["[method]descriptor.get-flags"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.get-flags");
+                    const _r = _impl["[method]descriptor.get-flags"](_arg0);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_descriptor_flags(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 5: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    const _arg1 = _decode_filesize(_vals[1]);
+                    if (typeof _impl["[method]descriptor.set-size"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.set-size");
+                    const _r = _impl["[method]descriptor.set-size"](_arg0, _arg1);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 6: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    const _arg1 = _decode_filesize(_vals[1]);
+                    const _arg2 = _decode_filesize(_vals[2]);
+                    if (typeof _impl["[method]descriptor.read"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.read");
+                    const _r = _impl["[method]descriptor.read"](_arg0, _arg1, _arg2);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "tuple", items: [{ tag: "list", items: ((_x.val)[0]) instanceof Uint8Array ? ((_x.val)[0]) : (((_x.val)[0]) instanceof ArrayBuffer ? new Uint8Array((_x.val)[0]) : Uint8Array.from((_x.val)[0])) }, _encBool((_x.val)[1]), ] } } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 7: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    const _arg1 = _asList(_vals[1]).map(((_v) => (_asU8(_v))));
+                    const _arg2 = _decode_filesize(_vals[2]);
+                    if (typeof _impl["[method]descriptor.write"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.write");
+                    const _r = _impl["[method]descriptor.write"](_arg0, _arg1, _arg2);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_filesize(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 8: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    if (typeof _impl["[method]descriptor.read-directory"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.read-directory");
+                    const _r = _impl["[method]descriptor.read-directory"](_arg0);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encOwn((_x.val) && (_x.val).__handle != null ? (_x.val).__handle : (_x.val)) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 9: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    if (typeof _impl["[method]descriptor.sync"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.sync");
+                    const _r = _impl["[method]descriptor.sync"](_arg0);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 10: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    const _arg1 = _asString(_vals[1]);
+                    if (typeof _impl["[method]descriptor.create-directory-at"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.create-directory-at");
+                    const _r = _impl["[method]descriptor.create-directory-at"](_arg0, _arg1);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 11: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    if (typeof _impl["[method]descriptor.stat"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.stat");
+                    const _r = _impl["[method]descriptor.stat"](_arg0);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_descriptor_stat(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 12: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    const _arg1 = _decode_path_flags(_vals[1]);
+                    const _arg2 = _asString(_vals[2]);
+                    if (typeof _impl["[method]descriptor.stat-at"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.stat-at");
+                    const _r = _impl["[method]descriptor.stat-at"](_arg0, _arg1, _arg2);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_descriptor_stat(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 13: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    const _arg1 = _decode_path_flags(_vals[1]);
+                    const _arg2 = _asString(_vals[2]);
+                    const _arg3 = _decode_open_flags(_vals[3]);
+                    const _arg4 = _decode_descriptor_flags(_vals[4]);
+                    if (typeof _impl["[method]descriptor.open-at"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.open-at");
+                    const _r = _impl["[method]descriptor.open-at"](_arg0, _arg1, _arg2, _arg3, _arg4);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encOwn((_x.val) && (_x.val).__handle != null ? (_x.val).__handle : (_x.val)) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 14: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    const _arg1 = _asString(_vals[1]);
+                    if (typeof _impl["[method]descriptor.readlink-at"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.readlink-at");
+                    const _r = _impl["[method]descriptor.readlink-at"](_arg0, _arg1);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encString(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 15: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    const _arg1 = _asString(_vals[1]);
+                    if (typeof _impl["[method]descriptor.remove-directory-at"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.remove-directory-at");
+                    const _r = _impl["[method]descriptor.remove-directory-at"](_arg0, _arg1);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 16: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    const _arg1 = _asString(_vals[1]);
+                    const _arg2 = ((_vals[2]).tag === "own" ? (_vals[2]).handle : _asBorrow(_vals[2]));
+                    const _arg3 = _asString(_vals[3]);
+                    if (typeof _impl["[method]descriptor.rename-at"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.rename-at");
+                    const _r = _impl["[method]descriptor.rename-at"](_arg0, _arg1, _arg2, _arg3);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 17: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    const _arg1 = _asString(_vals[1]);
+                    if (typeof _impl["[method]descriptor.unlink-file-at"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.unlink-file-at");
+                    const _r = _impl["[method]descriptor.unlink-file-at"](_arg0, _arg1);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 18: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    if (typeof _impl["[method]descriptor.metadata-hash"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.metadata-hash");
+                    const _r = _impl["[method]descriptor.metadata-hash"](_arg0);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_metadata_hash_value(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                case 19: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    if (typeof _impl["[method]directory-entry-stream.read-directory-entry"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]directory-entry-stream.read-directory-entry");
+                    const _r = _impl["[method]directory-entry-stream.read-directory-entry"](_arg0);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encode_directory_entry(_x))))(_x) })(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
+                }
+                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+            }
+        });
+        _handles[_iface] = _providerHandle;
+    }
+    {
+        const _iface = "wasi:io/error@0.2.9";
+        // types-only interface — no functions to dispatch, register a 0-func provider
+        _handles[_iface] = driver.registerHostProvider(_iface, 0);
+    }
+    {
         const _iface = "wasi:io/poll@0.2.9";
-        const _providerHandle = driver.registerHostProvider(_iface, 1);
+        const _providerHandle = driver.registerHostProvider(_iface, 2);
         const _impl = impls[_iface] ?? impls["wasi:io/poll@0.2.9"] ?? {};
         driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    if (typeof _impl["[method]pollable.block"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]pollable.block");
+                    const _r = _impl["[method]pollable.block"](_arg0);
+                    void _r;
+                    return encodeFrame([]);
+                }
+                case 1: {
                     const _arg0 = _asList(_vals[0]).map(((_v) => (((_v).tag === "own" ? (_v).handle : _asBorrow(_v)))));
-                    const _r = _impl.poll(_arg0);
+                    if (typeof _impl["poll"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "poll");
+                    const _r = _impl["poll"](_arg0);
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encU32(_x)))) }]);
+                }
+                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+            }
+        });
+        _handles[_iface] = _providerHandle;
+    }
+    {
+        const _iface = "wasi:io/streams@0.2.9";
+        const _providerHandle = driver.registerHostProvider(_iface, 6);
+        const _impl = impls[_iface] ?? impls["wasi:io/streams@0.2.9"] ?? {};
+        driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {
+            const _vals = decodeFrame(argsFrame);
+            switch (funcIdx) {
+                case 0: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    const _arg1 = _asU64(_vals[1]);
+                    if (typeof _impl["[method]input-stream.read"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]input-stream.read");
+                    const _r = _impl["[method]input-stream.read"](_arg0, _arg1);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encode_stream_error(_x.val) })(_r)]);
+                }
+                case 1: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    if (typeof _impl["[method]input-stream.subscribe"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]input-stream.subscribe");
+                    const _r = _impl["[method]input-stream.subscribe"](_arg0);
+                    return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
+                }
+                case 2: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    if (typeof _impl["[method]output-stream.check-write"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]output-stream.check-write");
+                    const _r = _impl["[method]output-stream.check-write"](_arg0);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU64(_x.val) } : { tag: "result", ok: false, payload: _encode_stream_error(_x.val) })(_r)]);
+                }
+                case 3: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    const _arg1 = _asList(_vals[1]).map(((_v) => (_asU8(_v))));
+                    if (typeof _impl["[method]output-stream.write"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]output-stream.write");
+                    const _r = _impl["[method]output-stream.write"](_arg0, _arg1);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_stream_error(_x.val) })(_r)]);
+                }
+                case 4: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    if (typeof _impl["[method]output-stream.blocking-flush"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]output-stream.blocking-flush");
+                    const _r = _impl["[method]output-stream.blocking-flush"](_arg0);
+                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_stream_error(_x.val) })(_r)]);
+                }
+                case 5: {
+                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+                    if (typeof _impl["[method]output-stream.subscribe"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]output-stream.subscribe");
+                    const _r = _impl["[method]output-stream.subscribe"](_arg0);
+                    return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
@@ -4451,7 +4791,8 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    const _r = _impl.insecureSeed();
+                    if (typeof _impl["insecureSeed"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "insecureSeed");
+                    const _r = _impl["insecureSeed"]();
                     return encodeFrame([{ tag: "tuple", items: [_encU64((_r)[0]), _encU64((_r)[1]), ] }]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
@@ -4468,8 +4809,9 @@ export function registerHostProviders(driver, impls = {}) {
             switch (funcIdx) {
                 case 0: {
                     const _arg0 = _asU64(_vals[0]);
-                    const _r = _impl.getRandomBytes(_arg0);
-                    return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encU8(_x)))) }]);
+                    if (typeof _impl["getRandomBytes"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getRandomBytes");
+                    const _r = _impl["getRandomBytes"](_arg0);
+                    return encodeFrame([{ tag: "list", items: (_r) instanceof Uint8Array ? (_r) : ((_r) instanceof ArrayBuffer ? new Uint8Array(_r) : Uint8Array.from(_r)) }]);
                 }
                 default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
