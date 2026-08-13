@@ -75,7 +75,16 @@
  *   handles cross the boundary as u32s.
  */
 
-import type { Polyfill } from "@tegmentum/wasi-polyfill/wasip2";
+import {
+  createPolicy,
+  createPolyfill,
+  type Polyfill,
+} from "@tegmentum/wasi-polyfill/wasip2";
+import { cliPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/cli";
+import { clocksPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/clocks";
+import { filesystemPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/filesystem";
+import { ioPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/io";
+import { randomPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/random";
 import { parseWitFlatName, safeIdent } from "./naming.js";
 
 /**
@@ -574,9 +583,22 @@ export interface CreateStandardPolyfillOptions {
  * component's wasi:cli / wasi:filesystem / wasi:io / wasi:clocks /
  * wasi:random imports through in-memory / virtual backends.
  *
- * Dynamic-imports `@tegmentum/wasi-polyfill/wasip2` + the five
- * plugin sub-paths so a caller who supplies their own polyfill to
- * `createWasiProviders` pays no cost for these modules.
+ * Prefer this factory over hand-constructing a polyfill unless you
+ * need a non-standard bundle (extra plugins, a custom policy, or a
+ * plugin implementation swap) — in that case build the polyfill
+ * yourself and pass it via `createWasiProviders({ polyfill })`.
+ *
+ * Uses STATIC top-level imports for the wasi-polyfill entry point and
+ * each plugin sub-path (`@tegmentum/wasi-polyfill/wasip2/plugins/*`).
+ * Variable-held dynamic-import specifiers cannot be statically
+ * analyzed by Vite (or any bundler), so a previous
+ * `import(`…/${plugin}`)` shape only resolved under pnpm-workspace
+ * flattening and broke under Vite + npm `file:` links. Static imports
+ * make the specifier a first-class module reference every bundler can
+ * rewrite into a browser-resolvable URL, at the cost of eagerly
+ * loading the full standard bundle for every consumer — that matches
+ * the "standard" in the name; consumers wanting a leaner surface
+ * assemble their own polyfill and skip this factory.
  *
  * ```ts
  * import { createStandardPolyfill, createWasiProviders } from "@wasmos/runtime-guest-bridge";
@@ -590,72 +612,36 @@ export interface CreateStandardPolyfillOptions {
 export async function createStandardPolyfill(
   options: CreateStandardPolyfillOptions = {},
 ): Promise<Polyfill> {
-  // Dynamic imports keep every module cost off callers who supply
-  // their own polyfill to `createWasiProviders`.
-  const specPolyfill = "@tegmentum/wasi-polyfill/wasip2";
-  const specCli = "@tegmentum/wasi-polyfill/wasip2/plugins/cli";
-  const specFilesystem = "@tegmentum/wasi-polyfill/wasip2/plugins/filesystem";
-  const specIo = "@tegmentum/wasi-polyfill/wasip2/plugins/io";
-  const specClocks = "@tegmentum/wasi-polyfill/wasip2/plugins/clocks";
-  const specRandom = "@tegmentum/wasi-polyfill/wasip2/plugins/random";
-  const [polyfillMod, cliMod, filesystemMod, ioMod, clocksMod, randomMod] =
-    await Promise.all([
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      import(specPolyfill) as Promise<any>,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      import(specCli) as Promise<any>,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      import(specFilesystem) as Promise<any>,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      import(specIo) as Promise<any>,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      import(specClocks) as Promise<any>,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      import(specRandom) as Promise<any>,
-    ]);
-
-  const createPolyfill = polyfillMod.createPolyfill as (
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    config?: any,
-  ) => Polyfill;
-  const createPolicy = polyfillMod.createPolicy as (
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    config: any,
-  ) => unknown;
-  if (typeof createPolyfill !== "function") {
-    throw new Error(
-      "runtime-guest-bridge: @tegmentum/wasi-polyfill/wasip2 does not " +
-        "export `createPolyfill` — cannot auto-create the standard polyfill. " +
-        "Pass a caller-constructed polyfill in via `createWasiProviders({ polyfill })`.",
-    );
-  }
   // Allow all interfaces + fold caller filesystem/env config into the
   // policy so the plugin instances pick them up on first
   // `getImports`. The bridge does not attempt to validate — a wrong
   // shape surfaces legibly on first boot.
-  const policy = typeof createPolicy === "function"
-    ? createPolicy({
-        defaultAllow: true,
-        preopens: options.filesystem?.preopens,
-        mkdirs: options.filesystem?.mkdirs,
-        env: options.environment,
-      })
-    : undefined;
-  const polyfill = createPolyfill({ policy });
+  const policy = createPolicy({
+    defaultAllow: true,
+    preopens: options.filesystem?.preopens,
+    mkdirs: options.filesystem?.mkdirs,
+    env: options.environment,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  } as any);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const polyfill = createPolyfill({ policy } as any);
 
   // Register the standard plugin bundle. Each plugin advertises a
   // package/name/version; the polyfill's version-agnostic resolver
   // handles callers who query at a different 0.2.x tag.
   for (const plugin of [
-    ...(cliMod.cliPlugins ?? []),
-    ...(filesystemMod.filesystemPlugins ?? []),
-    ...(ioMod.ioPlugins ?? []),
-    ...(clocksMod.clocksPlugins ?? []),
-    ...(randomMod.randomPlugins ?? []),
+    ...cliPlugins,
+    ...filesystemPlugins,
+    ...ioPlugins,
+    ...clocksPlugins,
+    ...randomPlugins,
   ]) {
     polyfill.registerPlugin(plugin);
   }
 
+  // Kept async so the public signature is stable for callers that
+  // already `await createStandardPolyfill(...)`. The body is now
+  // synchronous work — no I/O happens on this path.
   return polyfill;
 }
 
