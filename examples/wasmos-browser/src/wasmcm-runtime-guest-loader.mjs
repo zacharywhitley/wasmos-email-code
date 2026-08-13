@@ -552,7 +552,14 @@ export async function bootComponentGuest(componentBytes, options = {}) {
         "must equal \\0asm.",
     );
   }
-  const { runtimeGuestBytes, runtimeGuest, imports = [], jspi } = options;
+  const {
+    runtimeGuestBytes,
+    runtimeGuest,
+    imports = [],
+    jspi,
+    instrumentCore,
+    instantiateCore,
+  } = options;
   if ((runtimeGuestBytes != null) === (runtimeGuest != null)) {
     throw new Error(
       "bootComponentGuest: options must supply exactly one of " +
@@ -560,9 +567,16 @@ export async function bootComponentGuest(componentBytes, options = {}) {
         "previously-booted bundle).",
     );
   }
+  // Build the fresh-boot options bag with only the fields the caller
+  // actually supplied — bootRuntimeGuest treats `undefined` as
+  // "not provided" for `jspi` too, so we mirror that.
+  const bootOpts = {};
+  if (jspi !== undefined) bootOpts.jspi = jspi;
+  if (instrumentCore !== undefined) bootOpts.instrumentCore = instrumentCore;
+  if (instantiateCore !== undefined) bootOpts.instantiateCore = instantiateCore;
   const boot = runtimeGuest
     ? runtimeGuest
-    : await bootRuntimeGuest(runtimeGuestBytes, jspi === undefined ? {} : { jspi });
+    : await bootRuntimeGuest(runtimeGuestBytes, bootOpts);
   const componentView = componentBytes instanceof Uint8Array
     ? componentBytes
     : new Uint8Array(componentBytes);
@@ -633,8 +647,42 @@ export async function bootComponentGuestFromUrl(url, options = {}) {
  *  - `{ jspi: false }` / omitted — sync mode. Default so existing
  *    consumers don't break.
  *
+ * # `options.instrumentCore` / `options.instantiateCore` — embedder hooks
+ *
+ * These two optional callbacks intercept every workload core-module
+ * compile + instantiate that flows through the runtime-guest's
+ * transport lane. The pair matches the shape of
+ * `@tegmentum/wasi-polyfill`'s hooks of the same name, ported from the
+ * jco path to the runtime-guest pattern.
+ *
+ * `instrumentCore(bytes: Uint8Array) => Uint8Array | Promise<Uint8Array>`
+ *   runs before `WebAssembly.compile` / `new WebAssembly.Module`. Return
+ *   the transformed bytes. Typical use: run `wasm-opt --log-execution`
+ *   to insert `env.log_execution` calls at loop headers so a runaway
+ *   workload can be preempted from JS. Promise-returning form works on
+ *   the async compile path (JSPI mode); on the sync path it throws.
+ *
+ * `instantiateCore(module: WebAssembly.Module, imports: WebAssembly.Imports)
+ *   => WebAssembly.Instance | Promise<WebAssembly.Instance>` replaces
+ *   the default `new WebAssembly.Instance` / `WebAssembly.instantiate`
+ *   call. The `imports` object is the one the runtime-guest built from
+ *   its imports frame; the hook may merge in additional bindings
+ *   (e.g. supply `env.log_execution` as a JSPI `WebAssembly.Suspending`
+ *   function for the auto-instrumented core module) before instantiating.
+ *   Promise-returning form works on the async instantiate paths (JSPI
+ *   mode or when the frame carries imports); on the sync no-imports
+ *   path it throws.
+ *
+ * Both hooks are optional and default to a no-op pass-through. Existing
+ * consumers who don't opt in are unaffected.
+ *
  * @param {Uint8Array | ArrayBuffer | WebAssembly.Module} rawBytes
- * @param {{ jspi?: boolean | "auto" }} [options]
+ * @param {{
+ *   jspi?: boolean | "auto",
+ *   instrumentCore?: (bytes: Uint8Array) => Uint8Array | Promise<Uint8Array>,
+ *   instantiateCore?: (module: WebAssembly.Module, imports: WebAssembly.Imports)
+ *     => WebAssembly.Instance | Promise<WebAssembly.Instance>,
+ * }} [options]
  */
 export async function bootRuntimeGuest(rawBytes, options = {}) {
   const jspiRequested = options.jspi;
@@ -660,6 +708,12 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
   // because it returns a Promise the sync writer can't await —
   // manifesting as e.g. "cabi_realloc returned []" downstream.
   t.setJspiMode(jspi);
+
+  // Wire optional embedder hooks that intercept workload core-module
+  // compile + instantiate. Null-safe on the transport side, so passing
+  // undefined here restores the default pass-through behavior.
+  t.setInstrumentCore(options.instrumentCore ?? null);
+  t.setInstantiateCore(options.instantiateCore ?? null);
 
   // Fail fast — and helpfully — if the caller handed us a Component
   // Model component instead of the runtime-guest core module. Without

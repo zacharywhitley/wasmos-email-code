@@ -217,6 +217,41 @@ export function setJspiMode(enabled) {
   _jspiMode = !!enabled;
 }
 
+// Optional embedder hooks that intercept every workload core-module
+// compile + instantiate. Both default to null (pass-through). Set via
+// `setInstrumentCore` / `setInstantiateCore`, which the loader wires
+// from `bootRuntimeGuest({ instrumentCore, instantiateCore })`.
+//
+// `instrumentCore(bytes)` runs before compilation and may rewrite the
+// raw core-Wasm bytes — e.g. `wasm-opt --log-execution` inserting
+// `env.log_execution` calls at loop headers so a runaway workload can
+// be preempted from JS. Return the transformed bytes (Uint8Array). On
+// the async compile path it may return `Promise<Uint8Array>`; on the
+// sync path a Promise return throws.
+//
+// `instantiateCore(module, imports)` replaces the default
+// `new WebAssembly.Instance(module, imports)` / `WebAssembly.instantiate`
+// call, giving the embedder a chance to merge extra bindings into the
+// imports object (e.g. supplying `env.log_execution` as a JSPI
+// `WebAssembly.Suspending` hook for the auto-instrumented core module).
+// Return a `WebAssembly.Instance` (sync path) or
+// `Promise<WebAssembly.Instance>` (async path — the async instantiate
+// site awaits).
+//
+// Shape parity with `@tegmentum/wasi-polyfill`'s `instrumentCore` +
+// `instantiateCore` hooks — the same seam, ported to the runtime-guest
+// pattern instead of jco.
+let _instrumentCore = null;
+let _instantiateCore = null;
+
+export function setInstrumentCore(fn) {
+  _instrumentCore = typeof fn === "function" ? fn : null;
+}
+
+export function setInstantiateCore(fn) {
+  _instantiateCore = typeof fn === "function" ? fn : null;
+}
+
 export function setGuestMemory(memory, realloc, dispatchHostFunc = null) {
   guestMemory = memory;
   guestRealloc = realloc;
@@ -394,9 +429,23 @@ export function hostEngineCapabilities() {
 }
 
 export function hostCompile(bytes) {
+  let src = bytes;
+  if (_instrumentCore) {
+    const out = _instrumentCore(bytes);
+    if (out && typeof out.then === "function") {
+      throw err(
+        HOST_ERR_COMPILE,
+        "host-compile: instrumentCore returned a Promise but this is the " +
+          "sync compile path. Boot with `{ jspi: true }` (or `\"auto\"` " +
+          "where JSPI is present) so the async compile route is used and " +
+          "the hook can await.",
+      );
+    }
+    src = out;
+  }
   let mod;
   try {
-    mod = new WebAssembly.Module(bytes);
+    mod = new WebAssembly.Module(src);
   } catch (e) {
     // Both LinkError-adjacent and CompileError funnel here on Node.
     const msg = e && e.message ? String(e.message) : String(e);
@@ -423,9 +472,10 @@ export function hostCompile(bytes) {
  * @returns {Promise<bigint>} host module handle
  */
 export async function hostCompileAsync(bytes) {
+  const src = _instrumentCore ? await _instrumentCore(bytes) : bytes;
   let mod;
   try {
-    mod = await WebAssembly.compile(bytes);
+    mod = await WebAssembly.compile(src);
   } catch (e) {
     const msg = e && e.message ? String(e.message) : String(e);
     throw err(HOST_ERR_COMPILE, `host-compile: ${msg}`);
@@ -482,7 +532,7 @@ export function hostRegisterPrecompiledModule(module) {
 export function hostInstantiate(moduleHandle) {
   const rec = modules.get(moduleHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-instantiate: invalid module handle");
-  if (rec.imports.length > 0) {
+  if (rec.imports.length > 0 && !_instantiateCore) {
     // Node's `WebAssembly.Instance(module, {})` fatally fails on a
     // core module that declares imports. The runtime should have
     // routed this via `host-instantiate-with-imports` — that it did
@@ -504,7 +554,20 @@ export function hostInstantiate(moduleHandle) {
   }
   let inst;
   try {
-    inst = new WebAssembly.Instance(rec.module, {});
+    if (_instantiateCore) {
+      const out = _instantiateCore(rec.module, {});
+      if (out && typeof out.then === "function") {
+        throw err(
+          HOST_ERR_UNINSTANTIABLE,
+          "host-instantiate: instantiateCore returned a Promise but this " +
+            "is the sync instantiate path. Boot with `{ jspi: true }` so " +
+            "the async instantiate route is used and the hook can await.",
+        );
+      }
+      inst = out;
+    } else {
+      inst = new WebAssembly.Instance(rec.module, {});
+    }
   } catch (e) {
     const msg = e && e.message ? String(e.message) : String(e);
     const tag = e instanceof WebAssembly.LinkError
@@ -648,7 +711,9 @@ export async function hostInstantiateWithImportsAsync(moduleHandle, importsFrame
   if (importObject === null) return hostInstantiate(moduleHandle);
   let result;
   try {
-    result = await WebAssembly.instantiate(rec.module, importObject);
+    result = _instantiateCore
+      ? await _instantiateCore(rec.module, importObject)
+      : await WebAssembly.instantiate(rec.module, importObject);
   } catch (e) {
     throw classifyInstantiateError(rec, count, e);
   }
@@ -776,7 +841,21 @@ export function hostInstantiateWithImports(moduleHandle, importsFrame) {
 
   let inst;
   try {
-    inst = new WebAssembly.Instance(rec.module, importObject);
+    if (_instantiateCore) {
+      const out = _instantiateCore(rec.module, importObject);
+      if (out && typeof out.then === "function") {
+        throw err(
+          HOST_ERR_UNINSTANTIABLE,
+          "host-instantiate-with-imports: instantiateCore returned a " +
+            "Promise but this is the sync instantiate path. Boot with " +
+            "`{ jspi: true }` so the async instantiate route is used and " +
+            "the hook can await.",
+        );
+      }
+      inst = out;
+    } else {
+      inst = new WebAssembly.Instance(rec.module, importObject);
+    }
   } catch (e) {
     const msg = e && e.message ? String(e.message) : String(e);
     // Diagnostic: if the frame supplied fewer bindings than the module

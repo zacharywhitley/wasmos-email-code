@@ -61,6 +61,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test:node-smoke": "node ./src/node-smoke.mjs",
+    "test:node-smoke:hooks": "node ./src/node-smoke-hooks.mjs",
     "prep-component:form-recovery": "node ./form-recovery/prep-component.mjs"
   },
   "publishConfig": {

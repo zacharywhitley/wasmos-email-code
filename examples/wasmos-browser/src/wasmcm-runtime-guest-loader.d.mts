@@ -211,9 +211,36 @@ export type AnyRuntimeGuestDriver = RuntimeGuestDriver | RuntimeGuestJspiDriver;
  * mode wraps the embedder-callbacks `host-call` closure in
  * `WebAssembly.Suspending` and the export-invoking driver methods in
  * `WebAssembly.promising`, letting router callables return Promises.
+ *
+ * `instrumentCore` — optional pre-compile hook applied to every
+ * workload core-module before `WebAssembly.compile` /
+ * `new WebAssembly.Module`. Return the transformed bytes. Typical use:
+ * `wasm-opt --log-execution` inserting `env.log_execution` calls at
+ * loop headers for JS-driven preemption. Promise-returning form works
+ * only on the async compile path (JSPI mode); on the sync path a
+ * Promise return throws.
+ *
+ * `instantiateCore` — optional replacement for the default
+ * `new WebAssembly.Instance` / `WebAssembly.instantiate` call. Receives
+ * the compiled module plus the imports object the runtime-guest built
+ * from its imports frame; may merge in additional bindings (e.g.
+ * supply `env.log_execution` as a `WebAssembly.Suspending` function
+ * for the auto-instrumented core module) before instantiating.
+ * Promise-returning form works on the async instantiate paths (JSPI
+ * mode or when the frame carries imports); on the sync no-imports
+ * fast path a Promise return throws.
+ *
+ * Shape parity with `@tegmentum/wasi-polyfill`'s `instrumentCore` +
+ * `instantiateCore` hooks — the same seam, ported to the runtime-guest
+ * pattern instead of jco.
  */
 export interface BootRuntimeGuestOptions {
   jspi?: boolean | "auto";
+  instrumentCore?: (bytes: Uint8Array) => Uint8Array | Promise<Uint8Array>;
+  instantiateCore?: (
+    module: WebAssembly.Module,
+    imports: WebAssembly.Imports,
+  ) => WebAssembly.Instance | Promise<WebAssembly.Instance>;
 }
 
 // -----------------------------------------------------------------
@@ -338,15 +365,15 @@ export declare function jspiAvailable(): boolean;
  */
 export declare function bootRuntimeGuestFromUrl(
   url: string | URL,
-  options: { jspi: true },
+  options: BootRuntimeGuestOptions & { jspi: true },
 ): Promise<RuntimeGuestJspiBoot>;
 export declare function bootRuntimeGuestFromUrl(
   url: string | URL,
-  options: { jspi: "auto" },
+  options: BootRuntimeGuestOptions & { jspi: "auto" },
 ): Promise<RuntimeGuestAnyBoot>;
 export declare function bootRuntimeGuestFromUrl(
   url: string | URL,
-  options?: { jspi?: false | undefined } | BootRuntimeGuestOptions,
+  options?: BootRuntimeGuestOptions & { jspi?: false | undefined },
 ): Promise<RuntimeGuestBoot>;
 
 /**
@@ -366,15 +393,15 @@ export declare function bootRuntimeGuestFromUrl(
  */
 export declare function bootRuntimeGuest(
   bytesOrModule: Uint8Array | ArrayBuffer | WebAssembly.Module,
-  options: { jspi: true },
+  options: BootRuntimeGuestOptions & { jspi: true },
 ): Promise<RuntimeGuestJspiBoot>;
 export declare function bootRuntimeGuest(
   bytesOrModule: Uint8Array | ArrayBuffer | WebAssembly.Module,
-  options: { jspi: "auto" },
+  options: BootRuntimeGuestOptions & { jspi: "auto" },
 ): Promise<RuntimeGuestAnyBoot>;
 export declare function bootRuntimeGuest(
   bytesOrModule: Uint8Array | ArrayBuffer | WebAssembly.Module,
-  options?: { jspi?: false | undefined } | BootRuntimeGuestOptions,
+  options?: BootRuntimeGuestOptions & { jspi?: false | undefined },
 ): Promise<RuntimeGuestBoot>;
 
 /**

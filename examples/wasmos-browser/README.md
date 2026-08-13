@@ -214,6 +214,55 @@ codec (notably `form-recovery/main.mjs`, which implements 7 of the
 wire format is stable — but new workloads should use the emitter
 instead of a hand-rolled codec.
 
+## Embedder hooks — `instrumentCore` / `instantiateCore`
+
+`bootRuntimeGuest` accepts two optional callbacks that intercept every
+workload core-module compile + instantiate that flows through the
+runtime-guest's transport lane. Both default to a no-op pass-through
+— existing consumers who don't opt in are unaffected.
+
+- `instrumentCore(bytes: Uint8Array) => Uint8Array | Promise<Uint8Array>`
+  runs before compilation. Return the transformed bytes. Typical use:
+  `wasm-opt --log-execution` inserting `env.log_execution` calls at
+  loop headers so a runaway workload can be preempted from JS.
+
+- `instantiateCore(module: WebAssembly.Module, imports: WebAssembly.Imports) => WebAssembly.Instance | Promise<WebAssembly.Instance>`
+  replaces the default `new WebAssembly.Instance` /
+  `WebAssembly.instantiate` call. The `imports` object is the one the
+  runtime-guest built from its imports frame; the hook may merge in
+  additional bindings before instantiating — e.g. supply
+  `env.log_execution` as a JSPI `WebAssembly.Suspending` function so
+  the auto-instrumented core module can suspend for a scheduler
+  quantum or trap on deadline overrun.
+
+```js
+import { bootRuntimeGuestFromUrl } from '@tegmentum/wasmos-browser'
+import runtimeGuestUrl from '@tegmentum/wasmos-browser/runtime-guest.wasm?url'
+import { instrumentBytes } from './my-preempt-transform.mjs' // wraps wasm-opt
+
+const { driver } = await bootRuntimeGuestFromUrl(runtimeGuestUrl, {
+  jspi: true,
+  instrumentCore: (bytes) => instrumentBytes(bytes),
+  instantiateCore: (module, imports) => {
+    const env = imports.env ?? (imports.env = {})
+    env.log_execution = new WebAssembly.Suspending(async () => {
+      await scheduler.yield() // returns when this actor's quantum resumes
+    })
+    return WebAssembly.instantiate(module, imports)
+  },
+})
+```
+
+Promise-returning `instrumentCore` requires JSPI mode (the sync
+compile path throws on a Promise return). Promise-returning
+`instantiateCore` works on the async instantiate paths — JSPI mode
+or when the workload declares imports (`hostInstantiateWithImports`).
+
+Shape parity with `@tegmentum/wasi-polyfill`'s `instrumentCore` +
+`instantiateCore` hooks, ported from the jco path to the runtime-guest
+pattern. A minimal end-to-end verification of the seam lives at
+`src/node-smoke-hooks.mjs` (run via `npm run test:node-smoke:hooks`).
+
 ## What it does not do
 
 - **No workload-typed bindings out of the box.** The driver speaks
