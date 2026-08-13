@@ -560,17 +560,6 @@ impl<'a> BuildCtx<'a> {
             allow_memfull: None,
         }
     }
-
-    /// Return a copy of this ctx with `allow_memfull = None`. Used by
-    /// variant / option / result payload builds (R4.N holdout — the
-    /// joined-flats coercion path assumes flat-only leaves inside
-    /// variant frames). Preserves local_types resolution.
-    const fn without_memfull(self) -> Self {
-        Self {
-            allow_memfull: None,
-            ..self
-        }
-    }
 }
 
 /// Try to compile ops for one [`ValType`]. Returns `Ok(None)` if the
@@ -858,7 +847,6 @@ fn push_variant_ops(
     ctx: BuildCtx<'_>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
-    let payload_ctx = ctx.without_memfull();
     let mut case_plans: Vec<VariantCasePlan> = Vec::with_capacity(cases.len());
     let mut case_flats_owned: Vec<Option<Vec<CoreFlatType>>> = Vec::with_capacity(cases.len());
     for c in cases {
@@ -874,14 +862,24 @@ fn push_variant_ops(
         let (payload_ops, payload_flats) = match &c.ty {
             None => (None, Vec::new()),
             Some(vt) => {
-                // R4.N holdout: variant / option / result payloads
-                // stay memfree-only. The canonical variant
-                // `joined_flats` coercion path assumes flat-only leaf
-                // ops; extending it to fused leaves needs per-slot
-                // memory copies inside the variant frame — scoped for
-                // a later round. (local_types is preserved so
-                // interface-local Refs inside payloads still resolve.)
-                let Some(ops) = try_build_val_ops(component, vt, payload_ctx)? else {
+                // R4.N Phase 1 (2026-08-13): propagate the full ctx
+                // (including `allow_memfull`) into variant payloads so
+                // `result<list<u8>, string>` / `option<list<u8>>` /
+                // `variant { a(string), b(u32) }` etc. build to a plan
+                // when the caller opts into memfull. The prior "R4.N
+                // holdout" refusal over-scoped the blocker:
+                // `lower_variant` / `lift_variant` already thread
+                // `mem_ctx` into `lower_one` / `lift_one`, so a memfull
+                // leaf inside a variant case flattens to its
+                // (ptr, count) pair and rides the joined-flats
+                // coercion unchanged (both slots are I32; the join may
+                // widen to I64 in one case-arm slot, but `coerce_lift`
+                // / `coerce_lower` preserve the low 32 bits on the
+                // round trip for the same-discriminant case that reads
+                // them back). local_types stays threaded through `ctx`
+                // so interface-local Refs inside payloads still
+                // resolve (G7 preservation).
+                let Some(ops) = try_build_val_ops(component, vt, ctx)? else {
                     return Ok(false);
                 };
                 let flats = flatten_vt_local(component, vt, ctx.local_types)?;
@@ -920,10 +918,13 @@ fn push_option_ops(
     ctx: BuildCtx<'_>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
-    // R4.N holdout: `option<string>` / `option<list<_>>` inner
-    // payloads still refuse — see the same-shape comment on
-    // `push_variant_ops`. (local_types preserved.)
-    let Some(inner_ops) = try_build_val_ops(component, inner, ctx.without_memfull())? else {
+    // R4.N Phase 1 (2026-08-13): `option<string>` / `option<list<u8>>`
+    // / `option<list<T:scalar>>` inner payloads now build when the
+    // caller opts into memfull. See the R4.N Phase 1 note on
+    // `push_variant_ops` for the joined-flats coercion rationale.
+    // The full `ctx` (including `allow_memfull` and local_types) is
+    // propagated to preserve G7 interface-local Ref resolution.
+    let Some(inner_ops) = try_build_val_ops(component, inner, ctx)? else {
         return Ok(false);
     };
     let inner_flats = flatten_vt_local(component, inner, ctx.local_types)?;
@@ -959,14 +960,15 @@ fn push_result_ops(
     ctx: BuildCtx<'_>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
-    // R4.N holdout: `result<string, _>` / `result<list<_>, _>` etc.
-    // still refuse — see the same-shape comment on
-    // `push_variant_ops`. (local_types preserved.)
-    let payload_ctx = ctx.without_memfull();
+    // R4.N Phase 1 (2026-08-13): `result<list<u8>, string>` etc.
+    // now build when the caller opts into memfull. See the R4.N
+    // Phase 1 note on `push_variant_ops` for the joined-flats
+    // coercion rationale. The full `ctx` (including local_types) is
+    // propagated to preserve G7 interface-local Ref resolution.
     let (ok_ops, ok_flats) = match ok {
         None => (None, Vec::new()),
         Some(vt) => {
-            let Some(o) = try_build_val_ops(component, vt, payload_ctx)? else {
+            let Some(o) = try_build_val_ops(component, vt, ctx)? else {
                 return Ok(false);
             };
             (
@@ -978,7 +980,7 @@ fn push_result_ops(
     let (err_ops, err_flats) = match err {
         None => (None, Vec::new()),
         Some(vt) => {
-            let Some(o) = try_build_val_ops(component, vt, payload_ctx)? else {
+            let Some(o) = try_build_val_ops(component, vt, ctx)? else {
                 return Ok(false);
             };
             (
@@ -1101,6 +1103,14 @@ fn flatten_def_local(
             let per: [Option<&[CoreFlatType]>; 2] = [ok_flat.as_deref(), err_flat.as_deref()];
             Ok(flatten_variant(&per))
         }
+        // R4.N Phase 1: `list<T>` always flattens to `(ptr, count)` —
+        // two `i32` slots regardless of element type. The plan builder
+        // only accepts lists with a memfull leaf (`ListU8` /
+        // `ListScalar { … }`) which write both slots; adding this arm
+        // to the flatten helper is required so variant / option /
+        // result payloads containing a `list<T>` can compute their
+        // per-case flat sequence at build time.
+        DefValType::List(_) => Ok(alloc::vec![CoreFlatType::I32, CoreFlatType::I32]),
         other => Err(RuntimeError::Unsupported(alloc::format!(
             "plan: flatten unsupported for {other:?}",
         ))),
@@ -3335,6 +3345,169 @@ mod tests {
         assert!(
             refused.is_none(),
             "own<T> whose local target has no resolvable id MUST refuse"
+        );
+    }
+
+    // ---------------------------------------------------------------
+    // R4.N Phase 1 (2026-08-13) — build-time acceptance for memfull
+    // leaves nested inside variant / option / result payloads. These
+    // assert the shape-classifier change only; the full round trip
+    // through a `MemfullCtx` is exercised by the
+    // `r4n_variant_payload_plan_counter.rs` integration test.
+    // ---------------------------------------------------------------
+
+    /// Register a `list<u8>` type at the next unused type index and
+    /// return its `TypeIdx`. Helper for the R4.N Phase 1 tests below.
+    fn register_list_u8(comp: &mut Component) -> TypeIdx {
+        #[allow(clippy::cast_possible_truncation)]
+        let idx = comp.types.len() as u32;
+        let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Prim(
+            PrimValType::U8,
+        ))));
+        comp.types.push(list_ty);
+        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+            wasmcm_ir::Origin::Definition(idx),
+        ));
+        TypeIdx(idx)
+    }
+
+    /// `option<list<u8>>` — previously an R4.N holdout; now accepted
+    /// by `try_build_memfull` and refused by the memfree
+    /// `try_build`.
+    #[test]
+    fn try_build_memfull_accepts_option_with_list_u8_payload() {
+        let mut comp = Component::empty(0);
+        let list_idx = register_list_u8(&mut comp);
+        let opt_ty = TypeDef::Defined(DefValType::Option(alloc::boxed::Box::new(
+            ValType::Ref(list_idx),
+        )));
+        #[allow(clippy::cast_possible_truncation)]
+        let opt_idx = TypeIdx(comp.types.len() as u32);
+        comp.types.push(opt_ty);
+        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+            wasmcm_ir::Origin::Definition(opt_idx.0),
+        ));
+        let ft = func_ty(&mut comp, &[("in", ValType::Ref(opt_idx))], None);
+
+        // Pre-R4.N (memfree): refuses.
+        assert!(
+            MarshalPlan::try_build(&comp, &ft)
+                .expect("plan build never errors on well-typed IR")
+                .is_none(),
+            "memfree try_build must still refuse option<list<u8>>"
+        );
+        // R4.N Phase 1: try_build_memfull accepts.
+        let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+            .expect("plan build never errors on well-typed IR")
+            .expect("R4.N Phase 1: option<list<u8>> now covered by try_build_memfull");
+        assert!(
+            plan.requires_memory(),
+            "option<list<u8>> plan must mark requires_memory() so the mint routes through the memfull helpers"
+        );
+    }
+
+    /// `result<list<u8>, string>` — the natural error-return shape for
+    /// `wasi:nn` `session::load(bytes) -> result<own<session>, string>`.
+    /// Both payload arms carry a memfull leaf.
+    #[test]
+    fn try_build_memfull_accepts_result_with_list_u8_and_string() {
+        let mut comp = Component::empty(0);
+        let list_idx = register_list_u8(&mut comp);
+        let res_ty = TypeDef::Defined(DefValType::Result {
+            ok: Some(alloc::boxed::Box::new(ValType::Ref(list_idx))),
+            err: Some(alloc::boxed::Box::new(ValType::Prim(PrimValType::String))),
+        });
+        #[allow(clippy::cast_possible_truncation)]
+        let res_idx = TypeIdx(comp.types.len() as u32);
+        comp.types.push(res_ty);
+        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+            wasmcm_ir::Origin::Definition(res_idx.0),
+        ));
+        let ft = func_ty(
+            &mut comp,
+            &[("in", ValType::Ref(res_idx))],
+            Some(ValType::Ref(res_idx)),
+        );
+
+        assert!(
+            MarshalPlan::try_build(&comp, &ft)
+                .expect("plan build never errors on well-typed IR")
+                .is_none(),
+            "memfree try_build must refuse result<list<u8>, string>"
+        );
+        let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+            .expect("plan build never errors on well-typed IR")
+            .expect("R4.N Phase 1: result<list<u8>, string> now covered");
+        assert!(plan.requires_memory(), "requires_memory() must be true");
+    }
+
+    /// `variant { text(string), count(u32) }` — mixed memfull /
+    /// memfree cases join to `[i32 disc, i64 slot0]` (the string's ptr
+    /// I32 widens to fit the u32 case's I32 payload joined against the
+    /// string's second slot). Round-trip on the same-discriminant arm
+    /// is byte-lossless.
+    #[test]
+    fn try_build_memfull_accepts_variant_with_string_case() {
+        let mut comp = Component::empty(0);
+        let case_text = comp.strings.intern("text");
+        let case_count = comp.strings.intern("count");
+        let var_ty = TypeDef::Defined(DefValType::Variant(
+            alloc::vec![
+                wasmcm_ir::VariantCase {
+                    name: case_text,
+                    ty: Some(ValType::Prim(PrimValType::String)),
+                    refines: None,
+                },
+                wasmcm_ir::VariantCase {
+                    name: case_count,
+                    ty: Some(ValType::Prim(PrimValType::U32)),
+                    refines: None,
+                },
+            ]
+            .into_boxed_slice(),
+        ));
+        #[allow(clippy::cast_possible_truncation)]
+        let var_idx = TypeIdx(comp.types.len() as u32);
+        comp.types.push(var_ty);
+        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+            wasmcm_ir::Origin::Definition(var_idx.0),
+        ));
+        let ft = func_ty(&mut comp, &[("v", ValType::Ref(var_idx))], None);
+
+        assert!(
+            MarshalPlan::try_build(&comp, &ft)
+                .expect("plan build never errors")
+                .is_none(),
+            "memfree try_build must refuse variant carrying a string case"
+        );
+        let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+            .expect("plan build never errors")
+            .expect("R4.N Phase 1: variant with memfull case now covered");
+        assert!(plan.requires_memory(), "requires_memory() must be true");
+    }
+
+    /// The G16 discipline check: a memfree variant/option/result must
+    /// keep building via the memfree `try_build`. The R4.N change
+    /// added a `List` arm to `flatten_def_local`; regression-guard
+    /// that this did not accidentally unlock the memfree path.
+    #[test]
+    fn try_build_memfree_still_covers_memfree_variant_payloads() {
+        let mut comp = Component::empty(0);
+        let opt_ty = TypeDef::Defined(DefValType::Option(alloc::boxed::Box::new(
+            ValType::Prim(PrimValType::U32),
+        )));
+        comp.types.push(opt_ty);
+        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+            wasmcm_ir::Origin::Definition(0),
+        ));
+        let opt_idx = TypeIdx(0);
+        let ft = func_ty(&mut comp, &[("in", ValType::Ref(opt_idx))], None);
+        let plan = MarshalPlan::try_build(&comp, &ft)
+            .expect("plan builds")
+            .expect("memfree option<u32> still covered by try_build");
+        assert!(
+            !plan.requires_memory(),
+            "memfree plan must not spuriously flip requires_memory()"
         );
     }
 }
