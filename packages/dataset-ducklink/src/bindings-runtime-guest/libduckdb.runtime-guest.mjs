@@ -5,6 +5,11 @@
 // Speaks the wasm-cm runtime-guest byte-frame codec directly.
 // Reference: wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs
 
+// Rebind the JS built-in `Error` under a distinct name so a
+// downstream `export class Error { ... }` for the `wasi:io/error`
+// resource cannot shadow module-internal `throw new Error(…)` sites.
+const _JsError = globalThis.Error;
+
 // ---- inlined byte-frame codec ---------------------------------------
 // Mirror of wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs (tags 0-24).
 // Frame envelope: `[u32 total_bytes LE][u32 count LE][value * count]`.
@@ -431,7 +436,7 @@ function _asBorrow(v) { return _requireTag(v, "borrow", "borrow").handle; }
 
 function _fieldByName(fields, key) {
     for (const f of fields) if (f.name === key) return f.value;
-    throw new Error("runtime-guest: record missing field '" + key + "'");
+    throw new _JsError("runtime-guest: record missing field '" + key + "'");
 }
 
 // ---- resource handle table ------------------------------------------
@@ -455,7 +460,7 @@ function _makeHandleTable() {
         },
         get(i) {
             const v = slots[i];
-            if (v === null || v === undefined) throw new Error("runtime-guest: handle " + i + " not found");
+            if (v === null || v === undefined) throw new _JsError("runtime-guest: handle " + i + " not found");
             return v;
         },
         remove(i) {
@@ -2082,7 +2087,7 @@ export class AggregateCallback {
         const _raw = await driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#[constructor]aggregate-callback", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length !== 1 || _vs[0].tag !== "own") {
-            throw new Error("runtime-guest AggregateCallback.attach: expected [own], got " + JSON.stringify(_vs));
+            throw new _JsError("runtime-guest AggregateCallback.attach: expected [own], got " + JSON.stringify(_vs));
         }
         return new AggregateCallback(driver, instanceHandle, _vs[0].handle);
     }
@@ -2095,7 +2100,7 @@ export class AggregateCallback {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]aggregate-callback.call", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_duckvalue(_v.payload) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
@@ -2146,7 +2151,7 @@ export class AggregateRegistry {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]aggregate-registry.register", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asU32(_v.payload) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
@@ -2193,7 +2198,7 @@ export class Appender {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]appender.append-row", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
@@ -2205,7 +2210,7 @@ export class Appender {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]appender.close", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
@@ -2217,7 +2222,7 @@ export class Appender {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]appender.flush", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
@@ -2264,7 +2269,7 @@ export class CastCallback {
         const _raw = await driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#[constructor]cast-callback", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length !== 1 || _vs[0].tag !== "own") {
-            throw new Error("runtime-guest CastCallback.attach: expected [own], got " + JSON.stringify(_vs));
+            throw new _JsError("runtime-guest CastCallback.attach: expected [own], got " + JSON.stringify(_vs));
         }
         return new CastCallback(driver, instanceHandle, _vs[0].handle);
     }
@@ -2277,7 +2282,7 @@ export class CastCallback {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]cast-callback.call", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_duckvalue(_v.payload) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
@@ -2357,11 +2362,11 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.append-via-stream", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
-        if (_v.tag !== "result") throw new Error("runtime-guest: expected result, got " + _v.tag);
+        if (_v.tag !== "result") throw new _JsError("runtime-guest: expected result, got " + _v.tag);
         if (_v.ok) {
-            if (!_v.payload || _v.payload.tag !== "own") throw new Error("runtime-guest: expected own on ok arm");
+            if (!_v.payload || _v.payload.tag !== "own") throw new _JsError("runtime-guest: expected own on ok arm");
             return { tag: "ok", val: new OutputStream(this.#driver, this.#instanceHandle, _v.payload.handle) };
         }
         return { tag: "err", val: _decode_error_code(_v.payload) };
@@ -2375,7 +2380,7 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.create-directory-at", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
@@ -2387,7 +2392,7 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.get-flags", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_descriptor_flags(_v.payload) } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
@@ -2399,7 +2404,7 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.metadata-hash", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_metadata_hash_value(_v.payload) } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
@@ -2415,11 +2420,11 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.open-at", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
-        if (_v.tag !== "result") throw new Error("runtime-guest: expected result, got " + _v.tag);
+        if (_v.tag !== "result") throw new _JsError("runtime-guest: expected result, got " + _v.tag);
         if (_v.ok) {
-            if (!_v.payload || _v.payload.tag !== "own") throw new Error("runtime-guest: expected own on ok arm");
+            if (!_v.payload || _v.payload.tag !== "own") throw new _JsError("runtime-guest: expected own on ok arm");
             return { tag: "ok", val: new Descriptor(this.#driver, this.#instanceHandle, _v.payload.handle) };
         }
         return { tag: "err", val: _decode_error_code(_v.payload) };
@@ -2434,7 +2439,7 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.read", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: [_asList(_asTuple(_v.payload)[0]).map(((_v) => (_asU8(_v)))), _asBool(_asTuple(_v.payload)[1]), ] } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
@@ -2446,11 +2451,11 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.read-directory", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
-        if (_v.tag !== "result") throw new Error("runtime-guest: expected result, got " + _v.tag);
+        if (_v.tag !== "result") throw new _JsError("runtime-guest: expected result, got " + _v.tag);
         if (_v.ok) {
-            if (!_v.payload || _v.payload.tag !== "own") throw new Error("runtime-guest: expected own on ok arm");
+            if (!_v.payload || _v.payload.tag !== "own") throw new _JsError("runtime-guest: expected own on ok arm");
             return { tag: "ok", val: new DirectoryEntryStream(this.#driver, this.#instanceHandle, _v.payload.handle) };
         }
         return { tag: "err", val: _decode_error_code(_v.payload) };
@@ -2464,11 +2469,11 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.read-via-stream", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
-        if (_v.tag !== "result") throw new Error("runtime-guest: expected result, got " + _v.tag);
+        if (_v.tag !== "result") throw new _JsError("runtime-guest: expected result, got " + _v.tag);
         if (_v.ok) {
-            if (!_v.payload || _v.payload.tag !== "own") throw new Error("runtime-guest: expected own on ok arm");
+            if (!_v.payload || _v.payload.tag !== "own") throw new _JsError("runtime-guest: expected own on ok arm");
             return { tag: "ok", val: new InputStream(this.#driver, this.#instanceHandle, _v.payload.handle) };
         }
         return { tag: "err", val: _decode_error_code(_v.payload) };
@@ -2482,7 +2487,7 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.readlink-at", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asString(_v.payload) } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
@@ -2495,7 +2500,7 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.remove-directory-at", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
@@ -2510,7 +2515,7 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.rename-at", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
@@ -2523,7 +2528,7 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.set-size", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
@@ -2535,7 +2540,7 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.stat", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_descriptor_stat(_v.payload) } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
@@ -2549,7 +2554,7 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.stat-at", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_descriptor_stat(_v.payload) } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
@@ -2561,7 +2566,7 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.sync", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
@@ -2573,7 +2578,7 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.sync-data", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
@@ -2586,7 +2591,7 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.unlink-file-at", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
@@ -2600,7 +2605,7 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.write", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_filesize(_v.payload) } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
@@ -2613,11 +2618,11 @@ export class Descriptor {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]descriptor.write-via-stream", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
-        if (_v.tag !== "result") throw new Error("runtime-guest: expected result, got " + _v.tag);
+        if (_v.tag !== "result") throw new _JsError("runtime-guest: expected result, got " + _v.tag);
         if (_v.ok) {
-            if (!_v.payload || _v.payload.tag !== "own") throw new Error("runtime-guest: expected own on ok arm");
+            if (!_v.payload || _v.payload.tag !== "own") throw new _JsError("runtime-guest: expected own on ok arm");
             return { tag: "ok", val: new OutputStream(this.#driver, this.#instanceHandle, _v.payload.handle) };
         }
         return { tag: "err", val: _decode_error_code(_v.payload) };
@@ -2664,7 +2669,7 @@ export class DirectoryEntryStream {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:filesystem/types@0.2.9#[method]directory-entry-stream.read-directory-entry", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_decode_directory_entry(_v)))) } : { tag: "err", val: _decode_error_code(_v.payload) }; })(_v);
     }
@@ -2745,7 +2750,7 @@ export class InputStream {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]input-stream.read", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asList(_v.payload).map(((_v) => (_asU8(_v)))) } : { tag: "err", val: _decode_stream_error(_v.payload) }; })(_v);
     }
@@ -2757,9 +2762,9 @@ export class InputStream {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]input-stream.subscribe", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
-        if (_v.tag !== "own") throw new Error("runtime-guest: expected own<Pollable>, got " + _v.tag);
+        if (_v.tag !== "own") throw new _JsError("runtime-guest: expected own<Pollable>, got " + _v.tag);
         return new Pollable(this.#driver, this.#instanceHandle, _v.handle);
     }
 
@@ -2808,7 +2813,7 @@ export class MacroRegistry {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]macro-registry.register-scalar", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asBool(_v.payload) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
@@ -2854,7 +2859,7 @@ export class OutputStream {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]output-stream.blocking-flush", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_stream_error(_v.payload) }; })(_v);
     }
@@ -2866,7 +2871,7 @@ export class OutputStream {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]output-stream.check-write", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asU64(_v.payload) } : { tag: "err", val: _decode_stream_error(_v.payload) }; })(_v);
     }
@@ -2878,9 +2883,9 @@ export class OutputStream {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]output-stream.subscribe", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
-        if (_v.tag !== "own") throw new Error("runtime-guest: expected own<Pollable>, got " + _v.tag);
+        if (_v.tag !== "own") throw new _JsError("runtime-guest: expected own<Pollable>, got " + _v.tag);
         return new Pollable(this.#driver, this.#instanceHandle, _v.handle);
     }
 
@@ -2892,7 +2897,7 @@ export class OutputStream {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "wasi:io/streams@0.2.9#[method]output-stream.write", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_stream_error(_v.payload) }; })(_v);
     }
@@ -2982,7 +2987,7 @@ export class PragmaCallback {
         const _raw = await driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#[constructor]pragma-callback", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length !== 1 || _vs[0].tag !== "own") {
-            throw new Error("runtime-guest PragmaCallback.attach: expected [own], got " + JSON.stringify(_vs));
+            throw new _JsError("runtime-guest PragmaCallback.attach: expected [own], got " + JSON.stringify(_vs));
         }
         return new PragmaCallback(driver, instanceHandle, _vs[0].handle);
     }
@@ -2995,7 +3000,7 @@ export class PragmaCallback {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]pragma-callback.call", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_decode_duckvalue(_v)))) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
@@ -3046,7 +3051,7 @@ export class PragmaRegistry {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]pragma-registry.register-call", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asU32(_v.payload) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
@@ -3093,7 +3098,7 @@ export class PreparedStatement {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]prepared-statement.execute", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_query_result(_v.payload) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
@@ -3105,7 +3110,7 @@ export class PreparedStatement {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]prepared-statement.parameter-count", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return _asU32(_v);
     }
@@ -3161,7 +3166,7 @@ export class ResultStream {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]result-stream.next", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_asList(_v).map(((_v) => (_decode_row(_v))))))) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
@@ -3173,7 +3178,7 @@ export class ResultStream {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:component/database#[method]result-stream.schema", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return _asList(_v).map(((_v) => (_decode_columndef(_v))));
     }
@@ -3220,7 +3225,7 @@ export class ScalarCallback {
         const _raw = await driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#[constructor]scalar-callback", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length !== 1 || _vs[0].tag !== "own") {
-            throw new Error("runtime-guest ScalarCallback.attach: expected [own], got " + JSON.stringify(_vs));
+            throw new _JsError("runtime-guest ScalarCallback.attach: expected [own], got " + JSON.stringify(_vs));
         }
         return new ScalarCallback(driver, instanceHandle, _vs[0].handle);
     }
@@ -3234,7 +3239,7 @@ export class ScalarCallback {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]scalar-callback.call", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_duckvalue(_v.payload) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
@@ -3285,7 +3290,7 @@ export class ScalarRegistry {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]scalar-registry.register", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asU32(_v.payload) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
@@ -3332,7 +3337,7 @@ export class TableCallback {
         const _raw = await driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#[constructor]table-callback", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length !== 1 || _vs[0].tag !== "own") {
-            throw new Error("runtime-guest TableCallback.attach: expected [own], got " + JSON.stringify(_vs));
+            throw new _JsError("runtime-guest TableCallback.attach: expected [own], got " + JSON.stringify(_vs));
         }
         return new TableCallback(driver, instanceHandle, _vs[0].handle);
     }
@@ -3345,7 +3350,7 @@ export class TableCallback {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]table-callback.call", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_resultset(_v.payload) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
@@ -3396,7 +3401,7 @@ export class TableRegistry {
         const _raw = await this.#driver.callExport(this.#instanceHandle, "duckdb:extension/runtime@4.0.0#[method]table-registry.register", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asU32(_v.payload) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
     }
@@ -3509,11 +3514,11 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#open", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
-            if (_v.tag !== "result") throw new Error("runtime-guest: expected result, got " + _v.tag);
+            if (_v.tag !== "result") throw new _JsError("runtime-guest: expected result, got " + _v.tag);
             if (_v.ok) {
-                if (!_v.payload || _v.payload.tag !== "own") throw new Error("runtime-guest: expected own on ok arm");
+                if (!_v.payload || _v.payload.tag !== "own") throw new _JsError("runtime-guest: expected own on ok arm");
                 return { tag: "ok", val: new Connection(driver, instanceHandle, _v.payload.handle) };
             }
             return { tag: "err", val: _asString(_v.payload) };
@@ -3526,11 +3531,11 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#open-with-config", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
-            if (_v.tag !== "result") throw new Error("runtime-guest: expected result, got " + _v.tag);
+            if (_v.tag !== "result") throw new _JsError("runtime-guest: expected result, got " + _v.tag);
             if (_v.ok) {
-                if (!_v.payload || _v.payload.tag !== "own") throw new Error("runtime-guest: expected own on ok arm");
+                if (!_v.payload || _v.payload.tag !== "own") throw new _JsError("runtime-guest: expected own on ok arm");
                 return { tag: "ok", val: new Connection(driver, instanceHandle, _v.payload.handle) };
             }
             return { tag: "err", val: _asString(_v.payload) };
@@ -3559,7 +3564,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#execute", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _decode_query_result(_v.payload) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
         },
@@ -3571,11 +3576,11 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#open-stream", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
-            if (_v.tag !== "result") throw new Error("runtime-guest: expected result, got " + _v.tag);
+            if (_v.tag !== "result") throw new _JsError("runtime-guest: expected result, got " + _v.tag);
             if (_v.ok) {
-                if (!_v.payload || _v.payload.tag !== "own") throw new Error("runtime-guest: expected own on ok arm");
+                if (!_v.payload || _v.payload.tag !== "own") throw new _JsError("runtime-guest: expected own on ok arm");
                 return { tag: "ok", val: new ResultStream(driver, instanceHandle, _v.payload.handle) };
             }
             return { tag: "err", val: _decode_duckerror(_v.payload) };
@@ -3588,11 +3593,11 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#prepare", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
-            if (_v.tag !== "result") throw new Error("runtime-guest: expected result, got " + _v.tag);
+            if (_v.tag !== "result") throw new _JsError("runtime-guest: expected result, got " + _v.tag);
             if (_v.ok) {
-                if (!_v.payload || _v.payload.tag !== "own") throw new Error("runtime-guest: expected own on ok arm");
+                if (!_v.payload || _v.payload.tag !== "own") throw new _JsError("runtime-guest: expected own on ok arm");
                 return { tag: "ok", val: new PreparedStatement(driver, instanceHandle, _v.payload.handle) };
             }
             return { tag: "err", val: _decode_duckerror(_v.payload) };
@@ -3605,7 +3610,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#query-arrow", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asList(_v.payload).map(((_v) => (_asU8(_v)))) } : { tag: "err", val: _decode_duckerror(_v.payload) }; })(_v);
         },
@@ -3618,11 +3623,11 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#create-appender", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
-            if (_v.tag !== "result") throw new Error("runtime-guest: expected result, got " + _v.tag);
+            if (_v.tag !== "result") throw new _JsError("runtime-guest: expected result, got " + _v.tag);
             if (_v.ok) {
-                if (!_v.payload || _v.payload.tag !== "own") throw new Error("runtime-guest: expected own on ok arm");
+                if (!_v.payload || _v.payload.tag !== "own") throw new _JsError("runtime-guest: expected own on ok arm");
                 return { tag: "ok", val: new Appender(driver, instanceHandle, _v.payload.handle) };
             }
             return { tag: "err", val: _decode_duckerror(_v.payload) };
@@ -3635,7 +3640,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#register-extension", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asBool(_v.payload) } : { tag: "err", val: _asString(_v.payload) }; })(_v);
         },
@@ -3645,7 +3650,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#list-registered-extensions", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return _asList(_v).map(((_v) => (_decode_extension_info(_v))));
         },
@@ -3659,7 +3664,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#handle-ui-request", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return _asOption(_v, ((_v) => (_decode_ui_response(_v))));
         },
@@ -3670,7 +3675,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:component/database#handle-quack-request", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return _asOption(_v, ((_v) => (_asList(_v).map(((_v) => (_asU8(_v)))))));
         },
@@ -3682,7 +3687,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#provider-version", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return _asString(_v);
         },
@@ -3693,7 +3698,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#list-keys", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return _asList(_v).map(((_v) => (_asString(_v))));
         },
@@ -3704,7 +3709,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-string", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_asString(_v)))) } : { tag: "err", val: _decode_configerror(_v.payload) }; })(_v);
         },
@@ -3715,7 +3720,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-bool", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_asBool(_v)))) } : { tag: "err", val: _decode_configerror(_v.payload) }; })(_v);
         },
@@ -3726,7 +3731,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-i64", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_asS64(_v)))) } : { tag: "err", val: _decode_configerror(_v.payload) }; })(_v);
         },
@@ -3737,7 +3742,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-u64", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_asU64(_v)))) } : { tag: "err", val: _decode_configerror(_v.payload) }; })(_v);
         },
@@ -3748,7 +3753,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-f64", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_asF64(_v)))) } : { tag: "err", val: _decode_configerror(_v.payload) }; })(_v);
         },
@@ -3759,7 +3764,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-bytes", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_asList(_v).map(((_v) => (_asU8(_v))))))) } : { tag: "err", val: _decode_configerror(_v.payload) }; })(_v);
         },
@@ -3770,7 +3775,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:extension/config@4.0.0#get-string-list", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asOption(_v.payload, ((_v) => (_asList(_v).map(((_v) => (_asString(_v))))))) } : { tag: "err", val: _decode_configerror(_v.payload) }; })(_v);
         },
@@ -3805,7 +3810,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#get-capability", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return _asOption(_v, ((_v) => (_decode_capability(_v))));
         },
@@ -3815,7 +3820,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             const _raw = await driver.callExport(instanceHandle, "duckdb:extension/runtime@4.0.0#list-capabilities", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return _asList(_v).map(((_v) => (_decode_capabilitykind(_v))));
         },
@@ -3868,11 +3873,12 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["getPendingRegistrations"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getPendingRegistrations");
+                    if (typeof _impl["getPendingRegistrations"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "getPendingRegistrations");
                     const _r = _impl["getPendingRegistrations"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encode_pending_registrations(_v)])); }
                     return encodeFrame([_encode_pending_registrations(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -3886,11 +3892,12 @@ export function registerHostProviders(driver, impls = {}) {
             switch (funcIdx) {
                 case 0: {
                     const _arg0 = _asString(_vals[0]);
-                    if (typeof _impl["requestLoad"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "requestLoad");
+                    if (typeof _impl["requestLoad"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "requestLoad");
                     const _r = _impl["requestLoad"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encBool(_v)])); }
                     return encodeFrame([_encBool(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -3906,47 +3913,53 @@ export function registerHostProviders(driver, impls = {}) {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_decode_colvec(_v))));
                     const _arg2 = _decode_invokeinfo(_vals[2]);
-                    if (typeof _impl["callScalarBatchCol"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callScalarBatchCol");
+                    if (typeof _impl["callScalarBatchCol"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "callScalarBatchCol");
                     const _r = _impl["callScalarBatchCol"](_arg0, _arg1, _arg2);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_colvec(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_colvec(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 1: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_decode_colvec(_v))));
-                    if (typeof _impl["callAggregateCol"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callAggregateCol");
+                    if (typeof _impl["callAggregateCol"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "callAggregateCol");
                     const _r = _impl["callAggregateCol"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_duckvalue(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_duckvalue(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 2: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _decode_colvec(_vals[1]);
-                    if (typeof _impl["callCastCol"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callCastCol");
+                    if (typeof _impl["callCastCol"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "callCastCol");
                     const _r = _impl["callCastCol"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_colvec(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_colvec(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 3: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_decode_duckvalue(_v))));
                     const _arg2 = _decode_invokeinfo(_vals[2]);
-                    if (typeof _impl["callScalar"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callScalar");
+                    if (typeof _impl["callScalar"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "callScalar");
                     const _r = _impl["callScalar"](_arg0, _arg1, _arg2);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_duckvalue(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_duckvalue(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 4: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_decode_duckvalue(_v))));
-                    if (typeof _impl["callTable"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callTable");
+                    if (typeof _impl["callTable"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "callTable");
                     const _r = _impl["callTable"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_resultset(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_resultset(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 5: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_decode_duckvalue(_v))));
-                    if (typeof _impl["callPragma"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callPragma");
+                    if (typeof _impl["callPragma"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "callPragma");
                     const _r = _impl["callPragma"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encode_duckvalue(_x))))(_x) })(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encode_duckvalue(_x))))(_x) })(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -3959,11 +3972,12 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["collationList"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "collationList");
+                    if (typeof _impl["collationList"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "collationList");
                     const _r = _impl["collationList"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: Array.from(_v, ((_x) => (_encode_collation_spec(_x)))) }])); }
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encode_collation_spec(_x)))) }]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -3982,25 +3996,28 @@ export function registerHostProviders(driver, impls = {}) {
             switch (funcIdx) {
                 case 0: {
                     const _arg0 = _asString(_vals[0]);
-                    if (typeof _impl["fileOpen"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "fileOpen");
+                    if (typeof _impl["fileOpen"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "fileOpen");
                     const _r = _impl["fileOpen"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_file_open_result(_x.val) } : { tag: "result", ok: false, payload: _encString(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_file_open_result(_x.val) } : { tag: "result", ok: false, payload: _encString(_x.val) })(_r)]);
                 }
                 case 1: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asU64(_vals[1]);
                     const _arg2 = _asU32(_vals[2]);
-                    if (typeof _impl["fileRead"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "fileRead");
+                    if (typeof _impl["fileRead"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "fileRead");
                     const _r = _impl["fileRead"](_arg0, _arg1, _arg2);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encString(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encString(_x.val) })(_r)]);
                 }
                 case 2: {
                     const _arg0 = _asU32(_vals[0]);
-                    if (typeof _impl["fileClose"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "fileClose");
+                    if (typeof _impl["fileClose"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "fileClose");
                     const _r = _impl["fileClose"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encString(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encString(_x.val) })(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4013,47 +4030,53 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["indexTypeList"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "indexTypeList");
+                    if (typeof _impl["indexTypeList"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "indexTypeList");
                     const _r = _impl["indexTypeList"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: Array.from(_v, ((_x) => (_encString(_x)))) }])); }
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encString(_x)))) }]);
                 }
                 case 1: {
                     const _arg0 = _asString(_vals[0]);
                     const _arg1 = _asString(_vals[1]);
                     const _arg2 = _asU32(_vals[2]);
-                    if (typeof _impl["indexCreate"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "indexCreate");
+                    if (typeof _impl["indexCreate"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "indexCreate");
                     const _r = _impl["indexCreate"](_arg0, _arg1, _arg2);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU32(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU32(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 2: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_asS64(_v))));
                     const _arg2 = _asList(_vals[2]).map(((_v) => (_asList(_v).map(((_v) => (_asF32(_v)))))));
-                    if (typeof _impl["indexAppend"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "indexAppend");
+                    if (typeof _impl["indexAppend"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "indexAppend");
                     const _r = _impl["indexAppend"](_arg0, _arg1, _arg2);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 3: {
                     const _arg0 = _asU32(_vals[0]);
-                    if (typeof _impl["indexBuild"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "indexBuild");
+                    if (typeof _impl["indexBuild"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "indexBuild");
                     const _r = _impl["indexBuild"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 4: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_asF32(_v))));
                     const _arg2 = _asU32(_vals[2]);
-                    if (typeof _impl["indexSearch"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "indexSearch");
+                    if (typeof _impl["indexSearch"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "indexSearch");
                     const _r = _impl["indexSearch"](_arg0, _arg1, _arg2);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: Array.from(_x.val, ((_x) => (_encode_index_hit(_x)))) } } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: Array.from(_x.val, ((_x) => (_encode_index_hit(_x)))) } } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 5: {
                     const _arg0 = _asU32(_vals[0]);
-                    if (typeof _impl["indexDrop"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "indexDrop");
+                    if (typeof _impl["indexDrop"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "indexDrop");
                     const _r = _impl["indexDrop"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4066,18 +4089,20 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["optimizerList"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "optimizerList");
+                    if (typeof _impl["optimizerList"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "optimizerList");
                     const _r = _impl["optimizerList"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: Array.from(_v, ((_x) => (_encode_optimizer_spec(_x)))) }])); }
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encode_optimizer_spec(_x)))) }]);
                 }
                 case 1: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asString(_vals[1]);
-                    if (typeof _impl["callOptimize"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callOptimize");
+                    if (typeof _impl["callOptimize"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "callOptimize");
                     const _r = _impl["callOptimize"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encString(_x))))(_x) })(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encString(_x))))(_x) })(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4090,18 +4115,20 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["parserList"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "parserList");
+                    if (typeof _impl["parserList"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "parserList");
                     const _r = _impl["parserList"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: Array.from(_v, ((_x) => (_encode_parser_spec(_x)))) }])); }
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encode_parser_spec(_x)))) }]);
                 }
                 case 1: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asString(_vals[1]);
-                    if (typeof _impl["callParse"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "callParse");
+                    if (typeof _impl["callParse"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "callParse");
                     const _r = _impl["callParse"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encString(_x))))(_x) })(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encString(_x))))(_x) })(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4114,11 +4141,12 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["pragmaList"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "pragmaList");
+                    if (typeof _impl["pragmaList"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "pragmaList");
                     const _r = _impl["pragmaList"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: Array.from(_v, ((_x) => (_encode_pragma_spec(_x)))) }])); }
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encode_pragma_spec(_x)))) }]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4131,89 +4159,102 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["storageListTypes"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageListTypes");
+                    if (typeof _impl["storageListTypes"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "storageListTypes");
                     const _r = _impl["storageListTypes"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: Array.from(_v, ((_x) => (_encString(_x)))) }])); }
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encString(_x)))) }]);
                 }
                 case 1: {
                     const _arg0 = _asString(_vals[0]);
-                    if (typeof _impl["storageAttach"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageAttach");
+                    if (typeof _impl["storageAttach"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "storageAttach");
                     const _r = _impl["storageAttach"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU32(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU32(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 2: {
                     const _arg0 = _asU32(_vals[0]);
-                    if (typeof _impl["storageListTables"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageListTables");
+                    if (typeof _impl["storageListTables"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "storageListTables");
                     const _r = _impl["storageListTables"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: Array.from(_x.val, ((_x) => (_encString(_x)))) } } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: Array.from(_x.val, ((_x) => (_encString(_x)))) } } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 3: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asString(_vals[1]);
-                    if (typeof _impl["storageTableColumns"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageTableColumns");
+                    if (typeof _impl["storageTableColumns"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "storageTableColumns");
                     const _r = _impl["storageTableColumns"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: Array.from(_x.val, ((_x) => (_encode_columndef(_x)))) } } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: Array.from(_x.val, ((_x) => (_encode_columndef(_x)))) } } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 4: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _decode_scan_request(_vals[1]);
-                    if (typeof _impl["storageScanOpen"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageScanOpen");
+                    if (typeof _impl["storageScanOpen"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "storageScanOpen");
                     const _r = _impl["storageScanOpen"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU32(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU32(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 5: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asU32(_vals[1]);
-                    if (typeof _impl["storageScanNext"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageScanNext");
+                    if (typeof _impl["storageScanNext"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "storageScanNext");
                     const _r = _impl["storageScanNext"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_resultset(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_resultset(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 6: {
                     const _arg0 = _asU32(_vals[0]);
-                    if (typeof _impl["storageScanClose"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageScanClose");
+                    if (typeof _impl["storageScanClose"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "storageScanClose");
                     const _r = _impl["storageScanClose"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encBool(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encBool(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 7: {
                     const _arg0 = _asU32(_vals[0]);
-                    if (typeof _impl["storageBeginTransaction"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageBeginTransaction");
+                    if (typeof _impl["storageBeginTransaction"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "storageBeginTransaction");
                     const _r = _impl["storageBeginTransaction"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU32(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU32(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 8: {
                     const _arg0 = _asU32(_vals[0]);
-                    if (typeof _impl["storageCommitTransaction"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageCommitTransaction");
+                    if (typeof _impl["storageCommitTransaction"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "storageCommitTransaction");
                     const _r = _impl["storageCommitTransaction"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 9: {
                     const _arg0 = _asU32(_vals[0]);
-                    if (typeof _impl["storageRollbackTransaction"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageRollbackTransaction");
+                    if (typeof _impl["storageRollbackTransaction"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "storageRollbackTransaction");
                     const _r = _impl["storageRollbackTransaction"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 10: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asString(_vals[1]);
                     const _arg2 = _asList(_vals[2]).map(((_v) => (_decode_columndef(_v))));
-                    if (typeof _impl["storageCreateTable"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageCreateTable");
+                    if (typeof _impl["storageCreateTable"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "storageCreateTable");
                     const _r = _impl["storageCreateTable"](_arg0, _arg1, _arg2);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 11: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asString(_vals[1]);
                     const _arg2 = _asList(_vals[2]).map(((_v) => (_asList(_v).map(((_v) => (_decode_duckvalue(_v)))))));
-                    if (typeof _impl["storageInsertRows"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageInsertRows");
+                    if (typeof _impl["storageInsertRows"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "storageInsertRows");
                     const _r = _impl["storageInsertRows"](_arg0, _arg1, _arg2);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU64(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU64(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 12: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asString(_vals[1]);
                     const _arg2 = _asList(_vals[2]).map(((_v) => (_asS64(_v))));
-                    if (typeof _impl["storageDeleteRows"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageDeleteRows");
+                    if (typeof _impl["storageDeleteRows"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "storageDeleteRows");
                     const _r = _impl["storageDeleteRows"](_arg0, _arg1, _arg2);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU64(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU64(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 13: {
@@ -4222,11 +4263,12 @@ export function registerHostProviders(driver, impls = {}) {
                     const _arg2 = _asList(_vals[2]).map(((_v) => (_asS64(_v))));
                     const _arg3 = _asList(_vals[3]).map(((_v) => (_asU32(_v))));
                     const _arg4 = _asList(_vals[4]).map(((_v) => (_asList(_v).map(((_v) => (_decode_duckvalue(_v)))))));
-                    if (typeof _impl["storageUpdateRows"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "storageUpdateRows");
+                    if (typeof _impl["storageUpdateRows"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "storageUpdateRows");
                     const _r = _impl["storageUpdateRows"](_arg0, _arg1, _arg2, _arg3, _arg4);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU64(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU64(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4239,8 +4281,9 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["filterableTableList"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "filterableTableList");
+                    if (typeof _impl["filterableTableList"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "filterableTableList");
                     const _r = _impl["filterableTableList"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: Array.from(_v, ((_x) => (_encode_filterable_table(_x)))) }])); }
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encode_filterable_table(_x)))) }]);
                 }
                 case 1: {
@@ -4248,26 +4291,29 @@ export function registerHostProviders(driver, impls = {}) {
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_decode_duckvalue(_v))));
                     const _arg2 = _asList(_vals[2]).map(((_v) => (_asU32(_v))));
                     const _arg3 = _asList(_vals[3]).map(((_v) => (_decode_ts_filter(_v))));
-                    if (typeof _impl["tsOpenFiltered"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "tsOpenFiltered");
+                    if (typeof _impl["tsOpenFiltered"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "tsOpenFiltered");
                     const _r = _impl["tsOpenFiltered"](_arg0, _arg1, _arg2, _arg3);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_ts_open_result(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_ts_open_result(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 2: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asU32(_vals[1]);
                     const _arg2 = _asU32(_vals[2]);
-                    if (typeof _impl["tsNext"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "tsNext");
+                    if (typeof _impl["tsNext"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "tsNext");
                     const _r = _impl["tsNext"](_arg0, _arg1, _arg2);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_resultset(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_resultset(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
                 case 3: {
                     const _arg0 = _asU32(_vals[0]);
                     const _arg1 = _asU32(_vals[1]);
-                    if (typeof _impl["tsClose"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "tsClose");
+                    if (typeof _impl["tsClose"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "tsClose");
                     const _r = _impl["tsClose"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encBool(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encBool(_x.val) } : { tag: "result", ok: false, payload: _encode_duckerror(_x.val) })(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4287,18 +4333,20 @@ export function registerHostProviders(driver, impls = {}) {
                 case 0: {
                     const _arg0 = _decode_handle(_vals[0]);
                     const _arg1 = _asU32(_vals[1]);
-                    if (typeof _impl["read"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "read");
+                    if (typeof _impl["read"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "read");
                     const _r = _impl["read"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_r)]);
                 }
                 case 1: {
                     const _arg0 = _decode_handle(_vals[0]);
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_asU8(_v))));
-                    if (typeof _impl["write"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "write");
+                    if (typeof _impl["write"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "write");
                     const _r = _impl["write"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4313,24 +4361,27 @@ export function registerHostProviders(driver, impls = {}) {
                 case 0: {
                     const _arg0 = _decode_region_kind(_vals[0]);
                     const _arg1 = _asU32(_vals[1]);
-                    if (typeof _impl["createRegion"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "createRegion");
+                    if (typeof _impl["createRegion"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "createRegion");
                     const _r = _impl["createRegion"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU16(_x.val) } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU16(_x.val) } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_r)]);
                 }
                 case 1: {
                     const _arg0 = _asU16(_vals[0]);
                     const _arg1 = _asU32(_vals[1]);
-                    if (typeof _impl["alloc"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "alloc");
+                    if (typeof _impl["alloc"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "alloc");
                     const _r = _impl["alloc"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_handle(_x.val) } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_handle(_x.val) } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_r)]);
                 }
                 case 2: {
                     const _arg0 = _decode_handle(_vals[0]);
-                    if (typeof _impl["dealloc"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "dealloc");
+                    if (typeof _impl["dealloc"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "dealloc");
                     const _r = _impl["dealloc"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_tvm_error(_x.val) })(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4348,11 +4399,12 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["getEnvironment"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getEnvironment");
+                    if (typeof _impl["getEnvironment"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "getEnvironment");
                     const _r = _impl["getEnvironment"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: Array.from(_v, ((_x) => ({ tag: "tuple", items: [_encString((_x)[0]), _encString((_x)[1]), ] }))) }])); }
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => ({ tag: "tuple", items: [_encString((_x)[0]), _encString((_x)[1]), ] }))) }]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4366,12 +4418,13 @@ export function registerHostProviders(driver, impls = {}) {
             switch (funcIdx) {
                 case 0: {
                     const _arg0 = ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: undefined }; })(_vals[0]);
-                    if (typeof _impl["exit"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "exit");
+                    if (typeof _impl["exit"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "exit");
                     const _r = _impl["exit"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then(() => encodeFrame([])); }
                     void _r;
                     return encodeFrame([]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4384,11 +4437,12 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["getStderr"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getStderr");
+                    if (typeof _impl["getStderr"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "getStderr");
                     const _r = _impl["getStderr"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encOwn((_v) && (_v).__handle != null ? (_v).__handle : (_v))])); }
                     return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4401,11 +4455,12 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["getStdin"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getStdin");
+                    if (typeof _impl["getStdin"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "getStdin");
                     const _r = _impl["getStdin"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encOwn((_v) && (_v).__handle != null ? (_v).__handle : (_v))])); }
                     return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4418,11 +4473,12 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["getStdout"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getStdout");
+                    if (typeof _impl["getStdout"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "getStdout");
                     const _r = _impl["getStdout"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encOwn((_v) && (_v).__handle != null ? (_v).__handle : (_v))])); }
                     return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4445,11 +4501,12 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["getTerminalStderr"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getTerminalStderr");
+                    if (typeof _impl["getTerminalStderr"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "getTerminalStderr");
                     const _r = _impl["getTerminalStderr"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encOwn((_x) && (_x).__handle != null ? (_x).__handle : (_x)))))(_x) })(_v)])); }
                     return encodeFrame([((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encOwn((_x) && (_x).__handle != null ? (_x).__handle : (_x)))))(_x) })(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4462,11 +4519,12 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["getTerminalStdin"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getTerminalStdin");
+                    if (typeof _impl["getTerminalStdin"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "getTerminalStdin");
                     const _r = _impl["getTerminalStdin"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encOwn((_x) && (_x).__handle != null ? (_x).__handle : (_x)))))(_x) })(_v)])); }
                     return encodeFrame([((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encOwn((_x) && (_x).__handle != null ? (_x).__handle : (_x)))))(_x) })(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4479,11 +4537,12 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["getTerminalStdout"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getTerminalStdout");
+                    if (typeof _impl["getTerminalStdout"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "getTerminalStdout");
                     const _r = _impl["getTerminalStdout"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encOwn((_x) && (_x).__handle != null ? (_x).__handle : (_x)))))(_x) })(_v)])); }
                     return encodeFrame([((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encOwn((_x) && (_x).__handle != null ? (_x).__handle : (_x)))))(_x) })(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4496,23 +4555,26 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["now"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "now");
+                    if (typeof _impl["now"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "now");
                     const _r = _impl["now"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encode_instant(_v)])); }
                     return encodeFrame([_encode_instant(_r)]);
                 }
                 case 1: {
                     const _arg0 = _decode_instant(_vals[0]);
-                    if (typeof _impl["subscribeInstant"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "subscribeInstant");
+                    if (typeof _impl["subscribeInstant"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "subscribeInstant");
                     const _r = _impl["subscribeInstant"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encOwn((_v) && (_v).__handle != null ? (_v).__handle : (_v))])); }
                     return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
                 }
                 case 2: {
                     const _arg0 = _decode_duration(_vals[0]);
-                    if (typeof _impl["subscribeDuration"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "subscribeDuration");
+                    if (typeof _impl["subscribeDuration"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "subscribeDuration");
                     const _r = _impl["subscribeDuration"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encOwn((_v) && (_v).__handle != null ? (_v).__handle : (_v))])); }
                     return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4525,11 +4587,12 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["now"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "now");
+                    if (typeof _impl["now"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "now");
                     const _r = _impl["now"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encode_datetime(_v)])); }
                     return encodeFrame([_encode_datetime(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4542,11 +4605,12 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["getDirectories"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getDirectories");
+                    if (typeof _impl["getDirectories"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "getDirectories");
                     const _r = _impl["getDirectories"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: Array.from(_v, ((_x) => ({ tag: "tuple", items: [_encOwn(((_x)[0]) && ((_x)[0]).__handle != null ? ((_x)[0]).__handle : ((_x)[0])), _encString((_x)[1]), ] }))) }])); }
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => ({ tag: "tuple", items: [_encOwn(((_x)[0]) && ((_x)[0]).__handle != null ? ((_x)[0]).__handle : ((_x)[0])), _encString((_x)[1]), ] }))) }]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4561,89 +4625,102 @@ export function registerHostProviders(driver, impls = {}) {
                 case 0: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
                     const _arg1 = _decode_filesize(_vals[1]);
-                    if (typeof _impl["[method]descriptor.read-via-stream"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.read-via-stream");
+                    if (typeof _impl["[method]descriptor.read-via-stream"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.read-via-stream");
                     const _r = _impl["[method]descriptor.read-via-stream"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encOwn((_x.val) && (_x.val).__handle != null ? (_x.val).__handle : (_x.val)) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encOwn((_x.val) && (_x.val).__handle != null ? (_x.val).__handle : (_x.val)) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 1: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
                     const _arg1 = _decode_filesize(_vals[1]);
-                    if (typeof _impl["[method]descriptor.write-via-stream"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.write-via-stream");
+                    if (typeof _impl["[method]descriptor.write-via-stream"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.write-via-stream");
                     const _r = _impl["[method]descriptor.write-via-stream"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encOwn((_x.val) && (_x.val).__handle != null ? (_x.val).__handle : (_x.val)) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encOwn((_x.val) && (_x.val).__handle != null ? (_x.val).__handle : (_x.val)) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 2: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
-                    if (typeof _impl["[method]descriptor.append-via-stream"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.append-via-stream");
+                    if (typeof _impl["[method]descriptor.append-via-stream"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.append-via-stream");
                     const _r = _impl["[method]descriptor.append-via-stream"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encOwn((_x.val) && (_x.val).__handle != null ? (_x.val).__handle : (_x.val)) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encOwn((_x.val) && (_x.val).__handle != null ? (_x.val).__handle : (_x.val)) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 3: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
-                    if (typeof _impl["[method]descriptor.sync-data"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.sync-data");
+                    if (typeof _impl["[method]descriptor.sync-data"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.sync-data");
                     const _r = _impl["[method]descriptor.sync-data"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 4: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
-                    if (typeof _impl["[method]descriptor.get-flags"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.get-flags");
+                    if (typeof _impl["[method]descriptor.get-flags"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.get-flags");
                     const _r = _impl["[method]descriptor.get-flags"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_descriptor_flags(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_descriptor_flags(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 5: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
                     const _arg1 = _decode_filesize(_vals[1]);
-                    if (typeof _impl["[method]descriptor.set-size"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.set-size");
+                    if (typeof _impl["[method]descriptor.set-size"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.set-size");
                     const _r = _impl["[method]descriptor.set-size"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 6: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
                     const _arg1 = _decode_filesize(_vals[1]);
                     const _arg2 = _decode_filesize(_vals[2]);
-                    if (typeof _impl["[method]descriptor.read"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.read");
+                    if (typeof _impl["[method]descriptor.read"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.read");
                     const _r = _impl["[method]descriptor.read"](_arg0, _arg1, _arg2);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "tuple", items: [{ tag: "list", items: ((_x.val)[0]) instanceof Uint8Array ? ((_x.val)[0]) : (((_x.val)[0]) instanceof ArrayBuffer ? new Uint8Array((_x.val)[0]) : Uint8Array.from((_x.val)[0])) }, _encBool((_x.val)[1]), ] } } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "tuple", items: [{ tag: "list", items: ((_x.val)[0]) instanceof Uint8Array ? ((_x.val)[0]) : (((_x.val)[0]) instanceof ArrayBuffer ? new Uint8Array((_x.val)[0]) : Uint8Array.from((_x.val)[0])) }, _encBool((_x.val)[1]), ] } } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 7: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_asU8(_v))));
                     const _arg2 = _decode_filesize(_vals[2]);
-                    if (typeof _impl["[method]descriptor.write"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.write");
+                    if (typeof _impl["[method]descriptor.write"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.write");
                     const _r = _impl["[method]descriptor.write"](_arg0, _arg1, _arg2);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_filesize(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_filesize(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 8: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
-                    if (typeof _impl["[method]descriptor.read-directory"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.read-directory");
+                    if (typeof _impl["[method]descriptor.read-directory"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.read-directory");
                     const _r = _impl["[method]descriptor.read-directory"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encOwn((_x.val) && (_x.val).__handle != null ? (_x.val).__handle : (_x.val)) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encOwn((_x.val) && (_x.val).__handle != null ? (_x.val).__handle : (_x.val)) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 9: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
-                    if (typeof _impl["[method]descriptor.sync"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.sync");
+                    if (typeof _impl["[method]descriptor.sync"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.sync");
                     const _r = _impl["[method]descriptor.sync"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 10: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
                     const _arg1 = _asString(_vals[1]);
-                    if (typeof _impl["[method]descriptor.create-directory-at"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.create-directory-at");
+                    if (typeof _impl["[method]descriptor.create-directory-at"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.create-directory-at");
                     const _r = _impl["[method]descriptor.create-directory-at"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 11: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
-                    if (typeof _impl["[method]descriptor.stat"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.stat");
+                    if (typeof _impl["[method]descriptor.stat"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.stat");
                     const _r = _impl["[method]descriptor.stat"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_descriptor_stat(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_descriptor_stat(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 12: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
                     const _arg1 = _decode_path_flags(_vals[1]);
                     const _arg2 = _asString(_vals[2]);
-                    if (typeof _impl["[method]descriptor.stat-at"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.stat-at");
+                    if (typeof _impl["[method]descriptor.stat-at"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.stat-at");
                     const _r = _impl["[method]descriptor.stat-at"](_arg0, _arg1, _arg2);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_descriptor_stat(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_descriptor_stat(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 13: {
@@ -4652,22 +4729,25 @@ export function registerHostProviders(driver, impls = {}) {
                     const _arg2 = _asString(_vals[2]);
                     const _arg3 = _decode_open_flags(_vals[3]);
                     const _arg4 = _decode_descriptor_flags(_vals[4]);
-                    if (typeof _impl["[method]descriptor.open-at"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.open-at");
+                    if (typeof _impl["[method]descriptor.open-at"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.open-at");
                     const _r = _impl["[method]descriptor.open-at"](_arg0, _arg1, _arg2, _arg3, _arg4);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encOwn((_x.val) && (_x.val).__handle != null ? (_x.val).__handle : (_x.val)) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encOwn((_x.val) && (_x.val).__handle != null ? (_x.val).__handle : (_x.val)) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 14: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
                     const _arg1 = _asString(_vals[1]);
-                    if (typeof _impl["[method]descriptor.readlink-at"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.readlink-at");
+                    if (typeof _impl["[method]descriptor.readlink-at"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.readlink-at");
                     const _r = _impl["[method]descriptor.readlink-at"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encString(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encString(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 15: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
                     const _arg1 = _asString(_vals[1]);
-                    if (typeof _impl["[method]descriptor.remove-directory-at"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.remove-directory-at");
+                    if (typeof _impl["[method]descriptor.remove-directory-at"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.remove-directory-at");
                     const _r = _impl["[method]descriptor.remove-directory-at"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 16: {
@@ -4675,30 +4755,34 @@ export function registerHostProviders(driver, impls = {}) {
                     const _arg1 = _asString(_vals[1]);
                     const _arg2 = ((_vals[2]).tag === "own" ? (_vals[2]).handle : _asBorrow(_vals[2]));
                     const _arg3 = _asString(_vals[3]);
-                    if (typeof _impl["[method]descriptor.rename-at"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.rename-at");
+                    if (typeof _impl["[method]descriptor.rename-at"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.rename-at");
                     const _r = _impl["[method]descriptor.rename-at"](_arg0, _arg1, _arg2, _arg3);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 17: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
                     const _arg1 = _asString(_vals[1]);
-                    if (typeof _impl["[method]descriptor.unlink-file-at"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.unlink-file-at");
+                    if (typeof _impl["[method]descriptor.unlink-file-at"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.unlink-file-at");
                     const _r = _impl["[method]descriptor.unlink-file-at"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 18: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
-                    if (typeof _impl["[method]descriptor.metadata-hash"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.metadata-hash");
+                    if (typeof _impl["[method]descriptor.metadata-hash"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]descriptor.metadata-hash");
                     const _r = _impl["[method]descriptor.metadata-hash"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_metadata_hash_value(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_metadata_hash_value(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
                 case 19: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
-                    if (typeof _impl["[method]directory-entry-stream.read-directory-entry"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]directory-entry-stream.read-directory-entry");
+                    if (typeof _impl["[method]directory-entry-stream.read-directory-entry"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]directory-entry-stream.read-directory-entry");
                     const _r = _impl["[method]directory-entry-stream.read-directory-entry"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encode_directory_entry(_x))))(_x) })(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: ((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => (_encode_directory_entry(_x))))(_x) })(_x.val) } : { tag: "result", ok: false, payload: _encode_error_code(_x.val) })(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4717,18 +4801,20 @@ export function registerHostProviders(driver, impls = {}) {
             switch (funcIdx) {
                 case 0: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
-                    if (typeof _impl["[method]pollable.block"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]pollable.block");
+                    if (typeof _impl["[method]pollable.block"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]pollable.block");
                     const _r = _impl["[method]pollable.block"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then(() => encodeFrame([])); }
                     void _r;
                     return encodeFrame([]);
                 }
                 case 1: {
                     const _arg0 = _asList(_vals[0]).map(((_v) => (((_v).tag === "own" ? (_v).handle : _asBorrow(_v)))));
-                    if (typeof _impl["poll"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "poll");
+                    if (typeof _impl["poll"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "poll");
                     const _r = _impl["poll"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: Array.from(_v, ((_x) => (_encU32(_x)))) }])); }
                     return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encU32(_x)))) }]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4743,42 +4829,48 @@ export function registerHostProviders(driver, impls = {}) {
                 case 0: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
                     const _arg1 = _asU64(_vals[1]);
-                    if (typeof _impl["[method]input-stream.read"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]input-stream.read");
+                    if (typeof _impl["[method]input-stream.read"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]input-stream.read");
                     const _r = _impl["[method]input-stream.read"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encode_stream_error(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encode_stream_error(_x.val) })(_r)]);
                 }
                 case 1: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
-                    if (typeof _impl["[method]input-stream.subscribe"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]input-stream.subscribe");
+                    if (typeof _impl["[method]input-stream.subscribe"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]input-stream.subscribe");
                     const _r = _impl["[method]input-stream.subscribe"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encOwn((_v) && (_v).__handle != null ? (_v).__handle : (_v))])); }
                     return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
                 }
                 case 2: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
-                    if (typeof _impl["[method]output-stream.check-write"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]output-stream.check-write");
+                    if (typeof _impl["[method]output-stream.check-write"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]output-stream.check-write");
                     const _r = _impl["[method]output-stream.check-write"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU64(_x.val) } : { tag: "result", ok: false, payload: _encode_stream_error(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encU64(_x.val) } : { tag: "result", ok: false, payload: _encode_stream_error(_x.val) })(_r)]);
                 }
                 case 3: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
                     const _arg1 = _asList(_vals[1]).map(((_v) => (_asU8(_v))));
-                    if (typeof _impl["[method]output-stream.write"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]output-stream.write");
+                    if (typeof _impl["[method]output-stream.write"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]output-stream.write");
                     const _r = _impl["[method]output-stream.write"](_arg0, _arg1);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_stream_error(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_stream_error(_x.val) })(_r)]);
                 }
                 case 4: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
-                    if (typeof _impl["[method]output-stream.blocking-flush"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]output-stream.blocking-flush");
+                    if (typeof _impl["[method]output-stream.blocking-flush"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]output-stream.blocking-flush");
                     const _r = _impl["[method]output-stream.blocking-flush"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_stream_error(_x.val) })(_v)])); }
                     return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_stream_error(_x.val) })(_r)]);
                 }
                 case 5: {
                     const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
-                    if (typeof _impl["[method]output-stream.subscribe"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "[method]output-stream.subscribe");
+                    if (typeof _impl["[method]output-stream.subscribe"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]output-stream.subscribe");
                     const _r = _impl["[method]output-stream.subscribe"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encOwn((_v) && (_v).__handle != null ? (_v).__handle : (_v))])); }
                     return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4791,11 +4883,12 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["insecureSeed"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "insecureSeed");
+                    if (typeof _impl["insecureSeed"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "insecureSeed");
                     const _r = _impl["insecureSeed"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "tuple", items: [_encU64((_v)[0]), _encU64((_v)[1]), ] }])); }
                     return encodeFrame([{ tag: "tuple", items: [_encU64((_r)[0]), _encU64((_r)[1]), ] }]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
@@ -4809,11 +4902,12 @@ export function registerHostProviders(driver, impls = {}) {
             switch (funcIdx) {
                 case 0: {
                     const _arg0 = _asU64(_vals[0]);
-                    if (typeof _impl["getRandomBytes"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "getRandomBytes");
+                    if (typeof _impl["getRandomBytes"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "getRandomBytes");
                     const _r = _impl["getRandomBytes"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: (_v) instanceof Uint8Array ? (_v) : ((_v) instanceof ArrayBuffer ? new Uint8Array(_v) : Uint8Array.from(_v)) }])); }
                     return encodeFrame([{ tag: "list", items: (_r) instanceof Uint8Array ? (_r) : ((_r) instanceof ArrayBuffer ? new Uint8Array(_r) : Uint8Array.from(_r)) }]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;

@@ -208,11 +208,43 @@ export async function buildWasiImpls(
     { jcoCompat: false, throwOnMissing, throwOnDenied },
   );
 
+  // Build a `<polyfill-key> -> <caller-requested-string>` translation
+  // table so downstream `impls` are keyed by whatever the caller
+  // passed in `interfaces` — matching what the emitter-generated
+  // `registerHostProviders` looks up. The polyfill's
+  // `formatInterfaceString` shortens `wasi:random/random@0.2.9` to
+  // `wasi:random@0.2.9` (interface name == package base name), but the
+  // emitter always keys by the full `pkg/name@ver` form the wit-parser
+  // produces. Without this translation `impls["wasi:random/random@..."]`
+  // is `undefined`, the router's typeof-function check falls through,
+  // and the guest traps at the first `getRandomBytes` call with a
+  // message that surfaces up the CM-dispatch chain as an opaque
+  // `[object Object]` (the missing-impl Error's `.message` gets
+  // stringified away somewhere between the JSPI-Suspending frame and
+  // the host-error write). Bug-symmetric to the emitter's own long-
+  // form key expectation.
+  const requestedByPolyfillKey = new Map<string, string>();
+  for (const requested of interfaces) {
+    const parsed = parseIfaceString(requested);
+    // Polyfill's short-form ("wasi:random@0.2.9") or long-form
+    // ("wasi:random/insecure@0.2.9") key — depends on iface.name ==
+    // package base name.
+    const polyfillKey = formatInterfaceString(parsed);
+    requestedByPolyfillKey.set(polyfillKey, requested);
+    // Also register the long form as a self-alias so a caller who
+    // requested the short form still gets a lookup hit.
+    const longForm = `${parsed.package}/${parsed.name}@${parsed.version}`;
+    if (!requestedByPolyfillKey.has(longForm)) {
+      requestedByPolyfillKey.set(longForm, requested);
+    }
+  }
+
   const impls: WasiImpls = {};
   const droppedResourceOps: string[] = [];
   const dropDispatchers: DropDispatchers = {};
 
-  for (const [rawKey, flatFns] of Object.entries(result.imports)) {
+  for (const [polyfillKey, flatFns] of Object.entries(result.imports)) {
+    const rawKey = requestedByPolyfillKey.get(polyfillKey) ?? polyfillKey;
     const routedFns: Record<string, (...args: unknown[]) => unknown> = {};
     for (const [flatName, fn] of Object.entries(flatFns)) {
       if (typeof fn !== "function") continue;
