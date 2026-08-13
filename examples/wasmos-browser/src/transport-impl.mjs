@@ -635,7 +635,18 @@ function decodeInstantiateFrame(moduleHandle, importsFrame) {
             `imports frame references unknown func handle ${handleLo} for (${module}, ${name})`,
           );
         }
-        if (frec.suspending === true && typeof WebAssembly.Suspending === "function") {
+        // Wall-27f fix: `WebAssembly.Suspending` requires the wasm caller
+        // to be inside a `WebAssembly.promising` frame — V8 throws
+        // `SuspendError: trying to suspend without WebAssembly.promising`
+        // at the Suspending call site even when the wrapped JS function
+        // returns a synchronous value. In sync mode the callable minted
+        // by `hostCreateHostFuncSuspending` returns concrete values (the
+        // dispatch chain uses the sync `dispatchHostCallbackCm` entry,
+        // never a promising-wrapped one), so wrapping in Suspending is
+        // both unnecessary AND fatal on hosts that expose
+        // `WebAssembly.Suspending` (Node 26+, Chrome 137+) but where the
+        // caller opted out of JSPI. Gate on `_jspiMode`.
+        if (_jspiMode && frec.suspending === true && typeof WebAssembly.Suspending === "function") {
           binding = new WebAssembly.Suspending(frec.callable);
         } else {
           binding = frec.callable;
@@ -798,7 +809,21 @@ export function hostInstantiateWithImports(moduleHandle, importsFrame) {
         // with the resolved value. Non-suspending callables (from
         // `hostCreateHostFunc`) return concrete values synchronously
         // and use the plain callable as before.
-        if (frec.suspending === true && typeof WebAssembly.Suspending === "function") {
+        //
+        // Wall-27f fix: also gate on `_jspiMode`. Even in sync mode the
+        // runtime-guest mints canon-lower trampoline callbacks via the
+        // `suspending` variant (wasm-cm `mint_host_callback_handle_*`
+        // unconditionally picks `create_host_func_suspending`). In that
+        // sync-mode case the callable returns concrete values (dispatch
+        // routes through the sync `dispatchHostCallbackCm` entry), so
+        // wrapping in Suspending is unnecessary — AND, on hosts that
+        // expose `WebAssembly.Suspending` but where the caller opted
+        // out of JSPI (Node 26+ default, Chrome 137+), V8 throws at the
+        // Suspending call site with `SuspendError: trying to suspend
+        // without WebAssembly.promising`, blocking any WASI-touching
+        // sub-instance import (e.g. componentize-js reactor's
+        // `clock_time_get` reaching `wasi:clocks/wall-clock#now`).
+        if (_jspiMode && frec.suspending === true && typeof WebAssembly.Suspending === "function") {
           binding = new WebAssembly.Suspending(frec.callable);
         } else {
           binding = frec.callable;
