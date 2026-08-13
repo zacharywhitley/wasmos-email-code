@@ -2295,20 +2295,37 @@ fn host_callback_dispatch(
     args: &[ComponentValue],
 ) -> Result<alloc::vec::Vec<ComponentValue>, RuntimeError> {
     // Encode args into a codec frame. `encode_frame` returns a
-    // heap-owned Vec — we copy into dispatch scratch so the host
-    // extern reads from guest memory and can (in principle) memcpy
-    // the bytes out through its own guest-memory-view API.
+    // heap-owned `Vec` whose buffer lives in wasm linear memory,
+    // exactly the same address space the dispatch-scratch region
+    // sits in — so the host extern can `mem.readBytes(ptr, len)` it
+    // through its guest-memory-view API without a scratch detour.
+    //
+    // Wall 22 revisit (2026-08-13): we used to `dispatch_alloc` a
+    // scratch buffer of `args_frame.len()` and `copy_nonoverlapping`
+    // the frame into it. That doubled the memory footprint on the
+    // encode side (heap Vec + scratch copy), and M11's
+    // `nomic-embed-text-v1.5` bundle — whose `model.onnx` runs
+    // ~500 MiB — pushed the copy past the 256 MiB scratch cap
+    // (Wall 21 doubled it from 128 MiB) and blew up as
+    // "dispatch scratch exhausted encoding callback args". Skipping
+    // the memcpy lets a ~half-gigabyte payload ride on
+    // ~half-gigabyte of wasm memory instead of ~one gigabyte.
+    //
+    // Lifetime: `args_frame` is a stack-local owning the buffer for
+    // the whole `host_callback_dispatch` scope, which brackets the
+    // synchronous `h::wasmcm_host_call{,_v2}` extern call. That
+    // extern can suspend under JSPI while the host reads the buffer,
+    // and per ADR-017 §"Wall-27 JSPI re-entry safety" Rust's stack
+    // (including any owning locals rooted in the wasm heap) is
+    // preserved across suspend/resume — the pointer stays valid the
+    // whole time the host needs it. On normal or error return the
+    // `Vec` drops naturally and its heap slot is reclaimed by
+    // whichever `#[global_allocator]` the crate graph is using; no
+    // paired `dispatch_free(args_ptr, ...)` — that would corrupt the
+    // bump cursor by trying to LIFO-pop a slot that was never
+    // scratch-allocated.
     let args_frame = codec::encode_frame(args);
-    // SAFETY: caller size + align; the frame body starts on 4-byte
-    // alignment via the u32 header.
-    let args_ptr = unsafe { dispatch_alloc(args_frame.len(), 4) };
-    if args_ptr.is_null() {
-        return Err(host_error("dispatch scratch exhausted encoding callback args"));
-    }
-    // SAFETY: buffer just allocated at exactly this length.
-    unsafe {
-        core::ptr::copy_nonoverlapping(args_frame.as_ptr(), args_ptr, args_frame.len());
-    }
+    let args_ptr = args_frame.as_ptr() as *mut u8;
     // Two u32 out-slots for the host-allocated results frame, plus
     // the 16-byte err slot.
     let out_ptr_slot = unsafe { dispatch_alloc(4, 4) };
@@ -2325,7 +2342,8 @@ fn host_callback_dispatch(
         if !out_ptr_slot.is_null() {
             unsafe { dispatch_free(out_ptr_slot, 4) };
         }
-        unsafe { dispatch_free(args_ptr, args_frame.len()) };
+        // `args_ptr` points into the `args_frame` heap Vec — no
+        // scratch pop; the Vec drops on scope exit.
         return Err(host_error("dispatch scratch exhausted for callback out-slots"));
     }
     // Zero the out-slots so a host that fails without writing them
@@ -2400,11 +2418,11 @@ fn host_callback_dispatch(
         } else {
             alloc::format!("wasmcm_host_call returned tag {tag}")
         };
-        // LIFO free.
+        // LIFO free the scratch we own. `args_ptr` points into the
+        // heap Vec `args_frame` — dropped on scope exit, not popped.
         unsafe { dispatch_free(err_slot, 16) };
         unsafe { dispatch_free(out_len_slot, 4) };
         unsafe { dispatch_free(out_ptr_slot, 4) };
-        unsafe { dispatch_free(args_ptr, args_frame.len()) };
         return Err(host_error(&msg));
     }
     let result_ptr = unsafe { core::ptr::read_unaligned(out_ptr_slot.cast::<u32>()) };
@@ -2421,11 +2439,11 @@ fn host_callback_dispatch(
             Err(e) => {
                 // LIFO free the scratch we own, then also the
                 // host-side buffer (contract: caller frees).
+                // `args_ptr` = heap Vec — dropped on scope exit.
                 unsafe { dispatch_free(err_slot, 16) };
                 unsafe { dispatch_free(out_len_slot, 4) };
                 unsafe { dispatch_free(out_ptr_slot, 4) };
                 unsafe { dispatch_free(result_ptr as *mut u8, result_len as usize) };
-                unsafe { dispatch_free(args_ptr, args_frame.len()) };
                 return Err(host_error(&alloc::format!(
                     "wasmcm_host_call result frame decode failed: {e:?}"
                 )));
@@ -2439,7 +2457,7 @@ fn host_callback_dispatch(
     unsafe { dispatch_free(err_slot, 16) };
     unsafe { dispatch_free(out_len_slot, 4) };
     unsafe { dispatch_free(out_ptr_slot, 4) };
-    unsafe { dispatch_free(args_ptr, args_frame.len()) };
+    // `args_ptr` points into the heap Vec — dropped on scope exit.
     Ok(results)
 }
 
