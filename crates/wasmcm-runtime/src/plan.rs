@@ -98,9 +98,13 @@ pub(crate) struct MemfullCtx<'a> {
     /// Instance-scope `cabi_realloc` handle. Used by the lower-side
     /// leaves that allocate an output payload in guest memory.
     pub realloc: FuncHandle,
-    /// The `canon lower`'s declared `(string-encoding …)` opt —
-    /// governs how a `string` lift / lower leaf reads or writes the
-    /// tagged code-units word.
+    /// The `canon lower`'s declared `(string-encoding …)` opt.
+    /// Reserved for future R4.N leaves (e.g. `list<string>`) whose
+    /// per-element loop needs to encode / decode a nested `string`
+    /// at dispatch time; today's `LeafKind::String(_)` variant bakes
+    /// the encoding into the leaf at plan-build time so this field
+    /// goes unused for the R4.1 / R4.2 surface.
+    #[allow(dead_code)]
     pub encoding: StringEncoding,
 }
 
