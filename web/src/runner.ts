@@ -108,42 +108,34 @@ async function actorTurn(): Promise<Record<string, unknown>> {
   const boot = await getRuntimeGuest()
   const componentBytes = await fetchWasm('/echo-actor.wasm')
   const componentHandle = boot.driver.parseComponent(componentBytes)
-  // `cargo component build` tree-shook echo-actor's imports: even though the
-  // WIT source says `world turn-actor { import host; use types.{...} }`, the
-  // compiled component's actual import section is (from `wasm-tools print`):
-  //
+  // Post wit/actor.wit rescope (exports moved into `interface turn`) the
+  // compiled echo-actor has exactly one component-level import:
   //   (import "girder:actor/types@0.1.0" (instance ...))
-  //   (import "message"    (type ...))
-  //   (import "actor-error" (type ...))
-  //
-  // `girder:actor/host` was elided (echo doesn't call any host func), and the
-  // world-level `use types.{message, actor-error}` was lowered to two standalone
-  // type imports at the component level. The runtime-guest wants ALL three
-  // satisfied by the `instantiateWithImports` bindings list. Register each
-  // with zero funcs — type-only surface — mirroring the wasmos-embedder pattern
-  // for wasi:io/poll@0.2.3 (also 0 funcs; see harness.mjs:210).
-  const typeOnlyImports = [
-    'girder:actor/types@0.1.0',
-    'message',
-    'actor-error',
-  ]
-  const imports = typeOnlyImports.map((interfaceName) => {
-    const providerHandle = boot.driver.registerHostProvider(interfaceName, 0)
-    boot.driver.registerRouter(providerHandle, () => {
-      throw new Error(`type-only import ${interfaceName} has no funcs to dispatch`)
-    })
-    return { interfaceName, providerHandle }
+  // — a types-only interface with zero funcs. Register it with 0 funcs and
+  // a defensive router that throws if it were somehow dispatched.
+  const typesHandle = boot.driver.registerHostProvider('girder:actor/types@0.1.0', 0)
+  boot.driver.registerRouter(typesHandle, () => {
+    throw new Error('girder:actor/types has no funcs to dispatch')
   })
-  const instanceHandle = await boot.driver.instantiateWithImports(componentHandle, imports)
+  const instanceHandle = await boot.driver.instantiateWithImports(componentHandle, [
+    { interfaceName: 'girder:actor/types@0.1.0', providerHandle: typesHandle },
+  ])
+  // With the interface-export shape the emitter facades init/handle under
+  // the interface-versioned key, not at the top level. The runtime-guest's
+  // callExport target name reflects the interface too — `bindRuntimeGuest`
+  // handles the mapping.
   const api = bindTurnActor(boot.driver, instanceHandle) as {
-    init: (args: Uint8Array) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
-    handle: (msg: Message) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+    'girder:actor/turn@0.1.0': {
+      init: (args: Uint8Array) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+      handle: (msg: Message) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+    }
   }
-  const initResult = await api.init(new Uint8Array())
+  const turn = api['girder:actor/turn@0.1.0']
+  const initResult = await turn.init(new Uint8Array())
   if (initResult.tag !== 'ok') {
     return { ok: false, error: `init returned err: ${JSON.stringify(initResult.val)}` }
   }
-  const result = await api.handle(request('echo', 'ping', PROBE))
+  const result = await turn.handle(request('echo', 'ping', PROBE))
   if (result.tag !== 'ok') {
     return { ok: false, error: `handle returned err: ${JSON.stringify(result.val)}` }
   }
@@ -560,8 +552,16 @@ async function main(): Promise<void> {
       const error = err instanceof Error ? (err.stack ?? err.message) : String(err)
       results[name] = { ok: false, error }
     }
+    // Refresh window.girderResults after each scenario so a Playwright gate
+    // watching for its own scenario can proceed the moment that scenario
+    // finishes, without waiting on unrelated later scenarios. This matters
+    // during the multi-slice wasmos-browser migration when not-yet-ported
+    // scenarios still hang / throw against the polyfill. Once every
+    // scenario is migrated this becomes a no-op vs. the old "assign at end".
+    ;(window as unknown as { girderResults: Record<string, unknown> }).girderResults = {
+      ...results,
+    }
   }
-  ;(window as unknown as { girderResults: unknown }).girderResults = results
 
   const allOk = Object.values(results).every((r) => r.ok === true)
   document.getElementById('status')!.textContent = allOk

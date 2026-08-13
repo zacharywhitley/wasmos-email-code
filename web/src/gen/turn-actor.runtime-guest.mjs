@@ -736,28 +736,30 @@ export function bindRuntimeGuest(driver, instanceHandle) {
         throw new TypeError("bindRuntimeGuest: driver must have .callExport(instanceHandle, name, argFrame)");
     }
     const _api = {};
-    _api["init"] = async function init(args) {
-        const _args = encodeFrame([
-            { tag: "list", items: (args) instanceof Uint8Array ? (args) : ((args) instanceof ArrayBuffer ? new Uint8Array(args) : Uint8Array.from(args)) },
-        ]);
-        const _raw = await driver.callExport(instanceHandle, "init", _args);
-        const _vs = decodeFrame(_raw);
-        if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
-        const _v = _vs[0];
-        return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_actor_error(_v.payload) }; })(_v);
-    };
-    _api["handle"] = async function handle(msg) {
-        const _args = encodeFrame([
-            _encode_message(msg),
-        ]);
-        const _raw = await driver.callExport(instanceHandle, "handle", _args);
-        const _vs = decodeFrame(_raw);
-        if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
-        const _v = _vs[0];
-        return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asList(_v.payload).map(((_v) => (_asU8(_v)))) } : { tag: "err", val: _decode_actor_error(_v.payload) }; })(_v);
-    };
+    _api["girder:actor/turn@0.1.0"] = Object.assign(_api["girder:actor/turn@0.1.0"] ?? {}, {
+        async init(args) {
+            const _args = encodeFrame([
+                { tag: "list", items: (args) instanceof Uint8Array ? (args) : ((args) instanceof ArrayBuffer ? new Uint8Array(args) : Uint8Array.from(args)) },
+            ]);
+            const _raw = await driver.callExport(instanceHandle, "girder:actor/turn@0.1.0#init", _args);
+            const _vs = decodeFrame(_raw);
+            if (_vs.length === 0) return undefined;
+            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            const _v = _vs[0];
+            return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: undefined } : { tag: "err", val: _decode_actor_error(_v.payload) }; })(_v);
+        },
+        async handle(msg) {
+            const _args = encodeFrame([
+                _encode_message(msg),
+            ]);
+            const _raw = await driver.callExport(instanceHandle, "girder:actor/turn@0.1.0#handle", _args);
+            const _vs = decodeFrame(_raw);
+            if (_vs.length === 0) return undefined;
+            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            const _v = _vs[0];
+            return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asList(_v.payload).map(((_v) => (_asU8(_v)))) } : { tag: "err", val: _decode_actor_error(_v.payload) }; })(_v);
+        },
+    });
     return _api;
 }
 

@@ -931,7 +931,15 @@ impl TurnActorInstance {
             });
         }
         let bindings = bind::TurnActor::instantiate_async(&mut store, component, &linker).await?;
+        // wit/actor.wit rescope: `world turn-actor { export turn; }` — the
+        // exports moved from world-level `init`/`handle` into `interface turn`,
+        // so wasmtime bindgen surfaces them via the interface accessor rather
+        // than as flat methods on the world struct. The rescope was driven by
+        // wasm-cm's runtime-guest not wiring the extern-type imports that
+        // world-level `use types.{...}` lowers into (see the comment on
+        // `interface turn` in wit/actor.wit).
         bindings
+            .girder_actor_turn()
             .call_init(&mut store, init_args)
             .await?
             .map_err(|e| wasmtime::Error::msg(format!("init failed: {e:?}")))?;
@@ -943,7 +951,12 @@ impl TurnActorInstance {
     /// the instance is dead and the incarnation must terminate (S0 D8, §8.4).
     pub async fn handle(&mut self, msg: wit::Message) -> wasmtime::Result<TurnOutcome> {
         self.store.data_mut().turn_slices = 0; // fresh per-turn deadline budget
-        match self.bindings.call_handle(&mut self.store, &msg).await? {
+        match self
+            .bindings
+            .girder_actor_turn()
+            .call_handle(&mut self.store, &msg)
+            .await?
+        {
             Ok(bytes) => Ok(TurnOutcome::Reply(bytes)),
             Err(ae) => Ok(TurnOutcome::ActorError(format!("{ae:?}"))),
         }
@@ -1083,7 +1096,11 @@ impl ControlActorInstance {
         }
         let bindings =
             bind_control::Control::instantiate_async(&mut store, component, &linker).await?;
+        // wit-control/control.wit rescope: exports moved from world-level
+        // `init`/`on-child-exit`/`tick` into `interface control-lifecycle` —
+        // see the parallel comment on the turn accessor above.
         bindings
+            .girder_control_control_lifecycle()
             .call_init(&mut store, init_args)
             .await?
             .map_err(|e| wasmtime::Error::msg(format!("control init failed: {e}")))?;
@@ -1113,6 +1130,7 @@ impl ControlActorInstance {
         };
         let d = self
             .bindings
+            .girder_control_control_lifecycle()
             .call_on_child_exit(&mut self.store, &exit)
             .await?;
         Ok(d.into())
@@ -1129,7 +1147,10 @@ impl ControlActorInstance {
     /// cadence. The control-actor may call `girder:host/ctl` (is-up / restart /
     /// stop) to do scheduled supervision, independent of any failure.
     pub async fn tick(&mut self) -> wasmtime::Result<()> {
-        self.bindings.call_tick(&mut self.store).await
+        self.bindings
+            .girder_control_control_lifecycle()
+            .call_tick(&mut self.store)
+            .await
     }
 }
 
@@ -1290,7 +1311,11 @@ impl LoopActorInstance {
         }
         let bindings =
             bind_loop::LoopActor::instantiate_async(&mut store, component, &linker).await?;
+        // wit/actor.wit rescope: exports moved from world-level `init`/`run`
+        // into `interface loop-lifecycle` — see the parallel comment on the
+        // turn accessor above.
         bindings
+            .girder_actor_loop_lifecycle()
             .call_init(&mut store, init_args)
             .await?
             .map_err(|e| wasmtime::Error::msg(format!("init failed: {e:?}")))?;
@@ -1310,7 +1335,12 @@ impl LoopActorInstance {
         // reset on top of the per-`recv`/`reply` resets — a restarted loop
         // actor enters run with a clean counter).
         self.store.data_mut().turn_slices = 0;
-        match self.bindings.call_run(&mut self.store).await? {
+        match self
+            .bindings
+            .girder_actor_loop_lifecycle()
+            .call_run(&mut self.store)
+            .await?
+        {
             Ok(()) => Ok(()),
             Err(ae) => {
                 tracing::warn!("loop actor run() returned actor-error: {ae:?}");

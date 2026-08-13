@@ -52,8 +52,10 @@ export type Capability = bigint;
 export type CapError = { tag: "revoked" } | { tag: "unauthorized" } | { tag: "no-such-capability" };
 
 export interface TurnActorExports {
-    init(args: number[]): { tag: "ok" } | { tag: "err"; val: ActorError };
-    handle(msg: Message): { tag: "ok"; val: number[] } | { tag: "err"; val: ActorError };
+    "girder:actor/turn@0.1.0": {
+        init(args: number[]): { tag: "ok" } | { tag: "err"; val: ActorError };
+        handle(msg: Message): { tag: "ok"; val: number[] } | { tag: "err"; val: ActorError };
+    };
 }
 
 export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: number): TurnActorExports;

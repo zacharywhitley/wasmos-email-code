@@ -3,8 +3,11 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::girder::actor::types::{ActorError, Message};
-use bindings::Guest;
+// wit/actor.wit rescope: exports moved from world-level `init`/`handle` into
+// `interface turn` (see the comment on `interface turn` in wit/actor.wit for
+// the wasm-cm runtime-guest driver). cargo-component regenerates the bindings
+// path to match — pick up Guest from the interface-nested exports module.
+use bindings::exports::girder::actor::turn::{ActorError, Guest, Message};
 
 struct Component;
 
