@@ -132,7 +132,10 @@ async function main(argv) {
     }
     console.log(`[smoke] invoking ${firstMethod}("info", "smoke says hi")…`);
     try {
-        component.adapter.invoke(firstMethod, ["info", "smoke says hi"]);
+        // `invoke` returns `unknown` — under JSPI (Node 22+ default,
+        // Chrome 137+) the emitter's method is async, so the result is
+        // a Promise; awaiting is a no-op for the sync fallback.
+        await component.adapter.invoke(firstMethod, ["info", "smoke says hi"]);
         console.log(`[smoke] ${firstMethod} -> ok`);
     } catch (err) {
         console.error(

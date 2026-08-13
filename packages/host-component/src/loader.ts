@@ -957,16 +957,18 @@ async function bootDefaultRuntimeGuestDriver(
     );
   }
   try {
-    // Force sync mode. The `wit-js-bindgen --role runtime-guest`
-    // v0.1 emitter's `bindRuntimeGuest` assumes `callExport` returns
-    // a `Uint8Array` synchronously; under JSPI (Node 26+ default,
-    // Chrome 137+) the driver would return a Promise instead and
-    // the bindings would break. Async JSPI-shaped bindings are a
-    // future emitter landing; until then the loader pins the driver
-    // to sync mode. Callers with JSPI-shaped bindings can override
-    // by supplying `options.portable.driver` directly.
+    // Let the driver pick JSPI when the host supports it (Node 22+,
+    // browsers with the flag) and fall back to sync otherwise. The
+    // earlier `jspi: false` pin cited the wit-js-bindgen v0.1 emitter
+    // sync assumption in `bindRuntimeGuest`; that assumption has since
+    // been retired by the emitter's Promise-unwrap on the host-call
+    // router path, so guests whose provider impls need async (notably
+    // wasi-polyfill's `[method]output-stream.blocking-write-and-flush`)
+    // can now flow through without wedging the sync driver. Callers
+    // with a bespoke driver can still override by supplying
+    // `options.portable.driver` directly.
     const boot = await withTimeout(
-      bootRuntimeGuest(bytes, { jspi: false }),
+      bootRuntimeGuest(bytes, { jspi: "auto" }),
       timeoutMs,
       `runtime-guest boot exceeded ${timeoutMs} ms`,
     );
