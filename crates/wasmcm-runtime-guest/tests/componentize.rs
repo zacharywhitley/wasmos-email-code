@@ -306,8 +306,21 @@ fn component_blob_is_deterministic() {
 // handles to feed the pre-existing
 // `wasmcm_host_provider_attach_memory` export. Two new export
 // rows + associated code bodies shift the deterministic SHA.
+//
+// R3-Lower B1.4 refresh (2026-08-13): added three C-ABI exports —
+// `wasmcm_set_marshal_plan_enabled(enabled: u32) -> u32`,
+// `wasmcm_trampoline_plan_used_count() -> u32`,
+// `wasmcm_trampoline_plan_fallback_count() -> u32` — that expose
+// the Rust surface `Runtime::set_marshal_plan_enabled` +
+// `Runtime::trampoline_plan_{used,fallback}_count` (already present
+// pre-B1.4; see `crates/wasmcm-runtime/src/lib.rs`). The raw-extern
+// wrappers give host loaders (cognition's bench harness, JVM's
+// `WasmcmRuntimeGuestLoader`, ...) an A/B knob + G13 observability
+// counters without going through the WIT-wire dispatch-callback
+// export. Three new export table rows + wrapper bodies shift the
+// deterministic bytes.
 const EXPECTED_TASK36_SHA: &str =
-    "ae5a8490dbee69413b4d29126662e53a196aa245a79e08d4f35b0994c42ea62d";
+    "680207ef1da480b3f92918c9339ac0f03b096e8bfd2f1918305a72e6129839c4";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -320,8 +333,13 @@ const EXPECTED_TASK36_SHA: &str =
 // ADR-0026 delta since the fix branch's original build shifts the
 // deterministic bytes, so both receipts move together).
 // Refreshed 2026-08-12 for ADR-0026 §F.6e step 4a exports.
+// Refreshed 2026-08-13 for R3-Lower B1.4 A/B observability externs
+// (`wasmcm_set_marshal_plan_enabled`, `wasmcm_trampoline_plan_used_count`,
+// `wasmcm_trampoline_plan_fallback_count` — three new export table rows
+// + wrapper bodies wrapping `Runtime::set_marshal_plan_enabled` +
+// `Runtime::trampoline_plan_{used,fallback}_count` under `with_state`).
 const PRE_WASM_OPT_SHA: &str =
-    "2e3310b3528a0142fb390c2810cfc9f2973c4cf9af9f7ddd5b95c30f8ed75136";
+    "5ca92d1af59d6d53fe8852339b0aa1ac94de808c2f6afcf2e0ed9d2d8e48696c";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {

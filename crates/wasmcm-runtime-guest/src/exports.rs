@@ -2923,6 +2923,94 @@ pub extern "C" fn wasmcm_stream_is_closed(instance_handle: u32, stream_handle: u
     u32::from(unsafe { (*instance_ptr).stream_is_closed(handle) })
 }
 
+// -----------------------------------------------------------------------------
+// R3-Lower observability + A/B knob (ADR-009 Phase 2).
+//
+// These three externs are the raw-C-ABI mirror of the Rust surface
+// documented on `wasmcm_runtime::Runtime` in
+// `crates/wasmcm-runtime/src/lib.rs`:
+//
+//   * `Runtime::set_marshal_plan_enabled(bool)` — mint-time A/B knob
+//     that forces every subsequent `mint_host_callback_handle_*`
+//     invocation onto the interpreter fallback. Callers set this to
+//     `false` BEFORE `wasmcm_instantiate_with_imports_v2` to isolate
+//     the R3-Lower contribution from other trampoline cost.
+//   * `Runtime::trampoline_plan_used_count()` — count of
+//     `mint_host_callback_handle_*` invocations that lifted args
+//     (and lowered results) via the pre-computed MarshalPlan.
+//   * `Runtime::trampoline_plan_fallback_count()` — count of
+//     invocations that took the interpreter tree-walk fallback.
+//
+// G13 discipline: cognition's bench harness reads used_count before
+// vs after a real workload iteration to prove the fast path fires
+// on the exact WIT shapes cognition exercises (browser:webgpu@0.8.0,
+// host:onnx-runtime, wasi-nn provider callbacks). Without that
+// verification the A/B measurement is unattributable.
+// -----------------------------------------------------------------------------
+
+/// Toggle the MarshalPlan fast path for subsequent trampoline mints.
+///
+/// Returns `1` on success (the toggle was applied), `0` on failure
+/// (currently no failure path — reserved). Passing `enabled=0`
+/// forces every future `mint_host_callback_handle_*` to build no
+/// plan and dispatch through the interpreter fallback (`marshal::
+/// lift_flat_component_value_memfree` + friends). Passing
+/// `enabled=1` restores the default (plan built when the signature
+/// is on the R3 covered surface).
+///
+/// The toggle affects mint time, not per-call time — callers must
+/// set this BEFORE `wasmcm_instantiate_with_imports_v2` for it to
+/// apply to that instance's imports. Trampolines already minted
+/// under the previous toggle keep the path they were minted with.
+///
+/// # Safety
+///
+/// Trivial: forwards a boolean into `Runtime::set_marshal_plan_enabled`
+/// under the [`with_state`] borrow.
+#[no_mangle]
+pub extern "C" fn wasmcm_set_marshal_plan_enabled(enabled: u32) -> u32 {
+    with_state(|state| {
+        state.runtime.set_marshal_plan_enabled(enabled != 0);
+    });
+    1
+}
+
+/// Return the current running total of trampoline invocations that
+/// took the MarshalPlan fast path. Together with
+/// [`wasmcm_trampoline_plan_fallback_count`] this accounts for every
+/// `mint_host_callback_handle_*` invocation the runtime services;
+/// their sum is the total guest→host trampoline count since state
+/// init (or the last `wasmcm_shutdown`).
+///
+/// Wraps `Runtime::trampoline_plan_used_count`.
+///
+/// # Safety
+///
+/// Trivial: reads a `AtomicUsize::load(Relaxed)` and truncates to
+/// u32 (bench harnesses never exceed 2^32 trampoline invocations
+/// in a single run; a saturating truncation is fine for
+/// observability).
+#[no_mangle]
+pub extern "C" fn wasmcm_trampoline_plan_used_count() -> u32 {
+    with_state(|state| state.runtime.trampoline_plan_used_count() as u32)
+}
+
+/// Return the current running total of trampoline invocations that
+/// took the interpreter fallback (either because the signature is
+/// off the R3 covered surface — memory-mode leaf, ref-only variant,
+/// ... — or because the caller had disabled the plan via
+/// [`wasmcm_set_marshal_plan_enabled`]).
+///
+/// Wraps `Runtime::trampoline_plan_fallback_count`.
+///
+/// # Safety
+///
+/// Same as [`wasmcm_trampoline_plan_used_count`].
+#[no_mangle]
+pub extern "C" fn wasmcm_trampoline_plan_fallback_count() -> u32 {
+    with_state(|state| state.runtime.trampoline_plan_fallback_count() as u32)
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{decode_wasmcm_value, encode_wasmcm_value};
