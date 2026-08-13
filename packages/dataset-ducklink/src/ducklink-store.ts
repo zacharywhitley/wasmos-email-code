@@ -565,7 +565,19 @@ export async function createDuckLinkDataset(
       pragmaList: () => [],
     },
     "duckdb:extension/storage-host@4.0.0": {},
-    "duckdb:extension/table-stream-host@4.0.0": {},
+    // `filterableTableList` is pulled lazily before every query so the
+    // core can register any streaming + filter-pushdown TableFunctions
+    // a component declared via `table-stream.register-filterable-
+    // table`. The plain-query path doesn't register any, so the list
+    // is empty; the open/next/close routers are unreachable but must
+    // exist for the emitter's missing-impl guard — they return a
+    // legible internal error if the core ever calls them.
+    "duckdb:extension/table-stream-host@4.0.0": {
+      filterableTableList: () => [],
+      tsOpenFiltered: () => ({ tag: "err", val: { tag: "internal", val: "table-stream-host not wired" } }),
+      tsNext: () => ({ tag: "err", val: { tag: "internal", val: "table-stream-host not wired" } }),
+      tsClose: () => ({ tag: "err", val: { tag: "internal", val: "table-stream-host not wired" } }),
+    },
     "tvm:memory/types@0.1.0": {},
     "tvm:memory/bytes@0.1.0": {
       read: () => { throw new Error("tvm:memory/bytes not wired"); },

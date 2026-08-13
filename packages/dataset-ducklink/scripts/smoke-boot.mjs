@@ -168,7 +168,17 @@ const duckdbStubImpls = {
     pragmaList: () => [],
   },
   "duckdb:extension/storage-host@4.0.0": {},
-  "duckdb:extension/table-stream-host@4.0.0": {},
+  // filterable-table-list is pulled lazily before every query so the
+  // core can register streaming + filter-pushdown TableFunctions any
+  // component declared. The smoke path declares none, so return an
+  // empty list; open/next/close are unreachable but need stubs to
+  // satisfy the emitter's missing-impl guard.
+  "duckdb:extension/table-stream-host@4.0.0": {
+    filterableTableList: () => [],
+    tsOpenFiltered: () => ({ tag: "err", val: { tag: "internal", val: "table-stream-host not wired" } }),
+    tsNext: () => ({ tag: "err", val: { tag: "internal", val: "table-stream-host not wired" } }),
+    tsClose: () => ({ tag: "err", val: { tag: "internal", val: "table-stream-host not wired" } }),
+  },
   "tvm:memory/types@0.1.0": {},
   "tvm:memory/bytes@0.1.0": {
     read: () => { throw new Error("tvm:memory/bytes not wired"); },
