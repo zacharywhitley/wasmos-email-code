@@ -7,8 +7,7 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::girder::actor::types::{ActorError, Message};
-use bindings::Guest;
+use bindings::exports::girder::actor::turn::{ActorError, Guest, Message};
 
 struct Component;
 

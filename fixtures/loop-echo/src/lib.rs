@@ -5,9 +5,8 @@
 #[allow(warnings)]
 mod bindings;
 
+use bindings::exports::girder::actor::loop_lifecycle::{ActorError, Guest};
 use bindings::girder::actor::host;
-use bindings::girder::actor::types::ActorError;
-use bindings::Guest;
 
 struct Component;
 

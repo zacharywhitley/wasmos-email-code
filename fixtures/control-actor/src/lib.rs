@@ -39,9 +39,9 @@ mod bindings;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::Mutex;
 
+use bindings::exports::girder::control::control_lifecycle::{ChildExit, Decision, Guest};
 use bindings::girder::control::types::FailureClass;
 use bindings::girder::host::ctl;
-use bindings::{ChildExit, Decision, Guest};
 
 /// Trap restart-intensity limit (configurable via `init`).
 static LIMIT: AtomicU32 = AtomicU32::new(2);

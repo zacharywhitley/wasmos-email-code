@@ -9,9 +9,8 @@ mod bindings;
 
 use std::sync::Mutex;
 
+use bindings::exports::girder::actor::turn::{ActorError, Guest, Message};
 use bindings::girder::actor::host;
-use bindings::girder::actor::types::{ActorError, Message};
-use bindings::Guest;
 
 /// The forward target, set once from `init` args (UTF-8 actor name).
 static TARGET: Mutex<String> = Mutex::new(String::new());

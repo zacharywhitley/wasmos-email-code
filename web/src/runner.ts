@@ -131,11 +131,21 @@ async function actorTurn(): Promise<Record<string, unknown>> {
     }
   }
   const turn = api['girder:actor/turn@0.1.0']
-  const initResult = await turn.init(new Uint8Array())
+  let initResult: { tag: 'ok' | 'err'; val: unknown }
+  try {
+    initResult = await turn.init(new Uint8Array())
+  } catch (err) {
+    return { ok: false, error: `init threw: ${err instanceof Error ? err.message : String(err)}` }
+  }
   if (initResult.tag !== 'ok') {
     return { ok: false, error: `init returned err: ${JSON.stringify(initResult.val)}` }
   }
-  const result = await turn.handle(request('echo', 'ping', PROBE))
+  let result: { tag: 'ok' | 'err'; val: unknown }
+  try {
+    result = await turn.handle(request('echo', 'ping', PROBE))
+  } catch (err) {
+    return { ok: false, error: `handle threw: ${err instanceof Error ? err.message : String(err)}` }
+  }
   if (result.tag !== 'ok') {
     return { ok: false, error: `handle returned err: ${JSON.stringify(result.val)}` }
   }
