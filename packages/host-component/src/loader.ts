@@ -881,13 +881,13 @@ async function loadPortableRuntimeGuestHostComponent(
   // its consumers (packages/sdk/src/instantiate.ts §"Serialize
   // concurrent callExport invocations"), and the dataset-ducklink
   // reference implementation applies the same per-instance queue at
-  // the driver-proxy layer (see the nj2 fix at
-  // packages/dataset-ducklink/src/ducklink-store.ts, commit 2934fe0).
-  // The portable-wasm host-component adapter drives the raw
-  // runtime-guest driver directly (no LiveInstance) and its
-  // `HostAdapter.invoke` surface can be driven concurrently by
-  // arbitrary framework code, so we reproduce the same per-instance
-  // proxy here.
+  // the driver-proxy layer. The portable-wasm host-component adapter
+  // drives the raw runtime-guest driver directly (no LiveInstance)
+  // and its `HostAdapter.invoke` surface can be driven concurrently
+  // by arbitrary framework code, so we reproduce the same per-instance
+  // proxy here — factored into
+  // `@wasmos/runtime-guest-bridge`'s `serializeDriverCallExport` after
+  // the pattern shipped in both this loader and dataset-ducklink.
   //
   // Install the proxy AFTER the linear boot sequence (parseComponent
   // → registerHostProviders → typedef-only shim registration →
@@ -912,21 +912,16 @@ async function loadPortableRuntimeGuestHostComponent(
   // In-place mutation on the driver object matches ducklink's shape.
   // `portableOptions.driver` callers (tests) hand us a fresh driver
   // per manifest, so the wrap is scoped to this instance.
-  const rawCallExport = driver.callExport.bind(driver);
-  let callChain: Promise<unknown> = Promise.resolve();
-  driver.callExport = (
-    handle: number,
-    exportName: string,
-    argFrame: Uint8Array | ArrayBuffer,
-  ): Uint8Array | Promise<Uint8Array> => {
-    const run = () => rawCallExport(handle, exportName, argFrame);
-    // Chain off the previous link — success or failure. `.catch`
-    // swallows the rejection so a failed callExport doesn't
-    // permanently poison the queue for later callers.
-    const next = callChain.then(run, run);
-    callChain = next.catch(() => undefined);
-    return next;
-  };
+  //
+  // Dynamic-import the bridge helper to match the rest of this
+  // loader's laziness — a caller who never opts into portable-wasm
+  // pays no bundle cost. The bridge is already a hard dep of this
+  // package (see package.json § dependencies), so this import cannot
+  // fail in a well-installed workspace.
+  const { serializeDriverCallExport } = await import(
+    "@wasmos/runtime-guest-bridge"
+  );
+  serializeDriverCallExport(driver);
 
   // ---------- 6. bindRuntimeGuest → HostAdapter facade ----------
   const api = bindingsModule.bindRuntimeGuest(driver, instanceHandle);

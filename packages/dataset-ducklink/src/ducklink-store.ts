@@ -454,21 +454,15 @@ export async function createDuckLinkDataset(
     // classes byte-prefix `cancel-` as `preempt`) would bypass this
     // queue in @wasmos/sdk. DuckLink's export surface has no
     // cancel-* names, so a blanket serialisation is correct here.
-    const rawCallExport = driver.callExport.bind(driver);
-    let callChain: Promise<unknown> = Promise.resolve();
-    driver.callExport = (
-      instanceHandle: number,
-      exportName: string,
-      argFrame: Uint8Array,
-    ): Uint8Array | Promise<Uint8Array> => {
-      const run = () => rawCallExport(instanceHandle, exportName, argFrame);
-      // Chain off the previous link — success or failure. `.catch`
-      // swallows the rejection so a failed callExport doesn't
-      // permanently poison the queue for later callers.
-      const next = callChain.then(run, run);
-      callChain = next.catch(() => undefined);
-      return next;
-    };
+    //
+    // The wrap itself is factored into
+    // `@wasmos/runtime-guest-bridge`'s `serializeDriverCallExport` —
+    // the raw-driver escape hatch for the same pattern SDK
+    // `LiveInstance.callChain` implements for its consumers.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const serializeDriverCallExport = (bridgeMod as any)
+      .serializeDriverCallExport as (driver: RuntimeGuestDriver) => void;
+    serializeDriverCallExport(driver);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new DuckLinkInstantiationError(
