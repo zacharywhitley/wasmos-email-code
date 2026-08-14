@@ -22,6 +22,18 @@ interface ActorExports {
   handle: (msg: unknown) => unknown
 }
 
+// wit/actor.wit rescope: exports are nested under the `girder:actor/turn`
+// interface now. jco emits camelCase-adjacent access — try both the
+// bracket-versioned path and the underscore-adjacent path before falling back
+// to top-level (raw core-wasm shape, kept for compatibility).
+function unwrapTurnExports(raw: Record<string, unknown>): ActorExports {
+  const nested = (raw['girder:actor/turn@0.1.0'] ?? raw['girder:actor/turn'] ?? raw.turn) as
+    | ActorExports
+    | undefined
+  if (nested && typeof nested.init === 'function') return nested
+  return raw as unknown as ActorExports
+}
+
 const SPIN_MSG = {
   source: { name: 'host', incarnation: { hi: 0n, lo: 0n } },
   destination: 'spinner',
@@ -68,10 +80,11 @@ export async function runAutoComponent(deadlineMs: number): Promise<AutoComponen
       WebAssembly.instantiate(module, { ...imports, env: { log_execution: logExecution } }),
   })
   const result = await bindgen.instantiate<ActorExports>(await fetchBytes('/auto/spin-actor.wasm'))
-  result.exports.init(new Uint8Array())
+  const exports = unwrapTurnExports(result.exports as unknown as Record<string, unknown>)
+  exports.init(new Uint8Array())
   deadline = performance.now() + deadlineMs
   try {
-    await result.exports.handle(SPIN_MSG)
+    await exports.handle(SPIN_MSG)
   } catch {
     // Killed at an instrumented check past the deadline.
   }
@@ -114,10 +127,11 @@ export async function runAutoComponentFair(deadlineMs: number): Promise<AutoComp
       WebAssembly.instantiate(module, { ...imports, env: { log_execution: logExecution } }),
   })
   const result = await bindgen.instantiate<ActorExports>(await fetchBytes('/auto/spin-actor.wasm'))
-  result.exports.init(new Uint8Array())
+  const exports = unwrapTurnExports(result.exports as unknown as Record<string, unknown>)
+  exports.init(new Uint8Array())
   deadline = performance.now() + deadlineMs
   try {
-    await result.exports.handle(SPIN_MSG)
+    await exports.handle(SPIN_MSG)
   } catch {
     // Killed at a suspending yield past the deadline.
   }

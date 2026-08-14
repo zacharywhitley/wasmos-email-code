@@ -7,20 +7,38 @@
 // A turn suspended on `call` parks while other actors run (including a loop
 // callee). One turn at a time per actor. Single shared context, no Web Workers
 // (Tier W).
+//
+// Migration note (Slice 2/3): the per-actor instance is now booted on the
+// shared @tegmentum/wasmos-browser runtime-guest driver (via ./boot) — the
+// wit-js-bindgen `bindRuntimeGuest` facade replaces the jco polyfill's
+// `RuntimeBindgen`. The polyfill import is still present (Tier W + auto-
+// component paths under ./tier-w and ./auto-component migrate in later slices).
 import { createRuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
+import { getRuntimeGuest } from './boot'
 import { createGirderHost } from './host'
 import { ControlActor, type CtlAction } from './control'
 import { WorkerActor } from './tier-w'
 import type { Message } from './message'
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore — the emitted .mjs has an async `handle`/`init`; the companion
+// .d.ts still types them as sync. Adapter below narrows the runtime shape.
+import { bindRuntimeGuest as bindTurnActor } from './gen/turn-actor.runtime-guest.mjs'
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore — no companion .d.ts is written for the loop-actor world.
+import { bindRuntimeGuest as bindLoopActor } from './gen/loop-actor.runtime-guest.mjs'
 
 export type { Message }
 
 interface ActorExports {
-  init: (args: Uint8Array) => void
-  /** turn-actor: bytes (sync) or a promising Promise (JSPI). */
-  handle?: (msg: Message) => Uint8Array | Promise<Uint8Array>
+  /** Girder init (§5.5). Always async under the runtime-guest driver — the
+   *  adapter re-throws a `{tag:'err'}` return with a `.payload` set so
+   *  callers see it as a graceful actor-error, not a trap. */
+  init: (args: Uint8Array) => Promise<void>
+  /** turn-actor: async under the runtime-guest driver (JSPI-armed regardless
+   *  of whether `call` actually suspends). */
+  handle?: (msg: Message) => Promise<Uint8Array>
   /** loop-actor: runs for life, driving its own recv/reply loop. */
-  run?: () => Promise<void> | void
+  run?: () => Promise<void>
 }
 
 type Kind = 'turn' | 'loop' | 'worker'
@@ -63,6 +81,25 @@ interface Entry {
  *  fairness) and can kill it past its deadline (mid-turn, in a shared context). */
 const YIELD_TARGET = '@yield'
 
+/** Per-fixture ordered list of `girder:actor/host@0.1.0` funcs the compiled
+ *  component actually imports (cargo-component emits structural import
+ *  subtyping — each fixture pulls in ONLY the funcs it calls). The
+ *  runtime-guest matches provider funcs to component imports by INDEX, so
+ *  this is authoritative for the router: `funcs[funcIdx] === declaredName`.
+ *  Absent = types-only fixture (no host provider bound).
+ *
+ *  Reproduce for a new fixture with:
+ *    wasm-tools component wit web/public/<fixture>.wasm | \
+ *      sed -n '/interface host {/,/^  }/p'
+ *  and read the funcs top-to-bottom in wire order. */
+const FIXTURE_HOST_FUNCS: Readonly<Record<string, readonly string[]>> = {
+  '/greet-actor.wasm': ['send', 'self-ref', 'log'],
+  '/forward-actor.wasm': ['send'],
+  '/caller-actor.wasm': ['call'],
+  '/chunk-actor.wasm': ['call'],
+  '/loop-echo.wasm': ['recv', 'reply'],
+}
+
 /** §8.4 subset reachable in the browser: a wasm trap, a graceful guest error, or
  *  a control-plane-driven kill (a one-for-all sibling restart). */
 export type FailureClass = 'trap' | 'actor-error' | 'supervisor-killed'
@@ -99,15 +136,41 @@ export interface SpawnOptions {
 
 const dec = (b: Uint8Array): string => new TextDecoder().decode(b)
 
-/** Describe a thrown failure: a graceful `actor-error` arrives as jco's
- *  `ComponentError` carrying the variant in `.payload` ({tag,val}); a trap is a
- *  `WebAssembly.RuntimeError` with a message. */
+/** The girder actor-error carrier the instantiate adapter throws when the
+ *  guest returns `{tag:'err', val: actor-error}` from init/handle/run — the
+ *  §8.4 graceful path (a handled reply, NOT a failure). `.payload` mirrors
+ *  jco's `ComponentError.payload` shape so `describeError` stays uniform. */
+class ActorErrorReturned extends Error {
+  constructor(readonly payload: { tag: string; val?: unknown }) {
+    super(`actor returned err: ${JSON.stringify(payload)}`)
+    this.name = 'ActorErrorReturned'
+  }
+}
+
+/** Describe a thrown failure: a graceful `actor-error` is an
+ *  `ActorErrorReturned` (or, for the still-jco Tier-W path, a
+ *  `ComponentError`) carrying the variant in `.payload`; a trap is anything
+ *  else (a `WebAssembly.RuntimeError`, a `RuntimeGuestError` with trap tag,
+ *  or a driver-lane failure — all supervised the same way). */
 function describeError(err: unknown): string {
   const payload = (err as { payload?: unknown }).payload
   if (payload !== undefined) {
     return typeof payload === 'string' ? payload : JSON.stringify(payload)
   }
   return err instanceof Error ? err.message : String(err)
+}
+
+/** §8.4: a graceful actor-error vs. everything else (trap). An adapter-thrown
+ *  ActorErrorReturned is the wasmos-browser-lane graceful signal; a jco
+ *  ComponentError (the still-polyfilled Tier-W worker.ts path) exposes the
+ *  same `.payload` shape. Everything else — a wasm trap surfaced through the
+ *  runtime-guest driver, a `WebAssembly.RuntimeError` from Tier W — is a
+ *  trap, so supervision engages. */
+function classifyFailure(err: unknown): FailureClass {
+  if (err instanceof ActorErrorReturned) return 'actor-error'
+  const payload = (err as { payload?: unknown }).payload
+  if (payload !== undefined) return 'actor-error'
+  return 'trap'
 }
 
 export class BrowserRuntime {
@@ -150,7 +213,7 @@ export class BrowserRuntime {
   private async driveTick(): Promise<void> {
     if (!this.control) return
     try {
-      this.control.tick()
+      await this.control.tick()
       await this.applyCtlActions(this.control.takeActions())
     } catch {
       // A proactive sweep error must not crash the timer loop.
@@ -246,8 +309,17 @@ export class BrowserRuntime {
     })
   }
 
-  /** Build one incarnation: routed host -> RuntimeBindgen -> init -> exports. */
+  /** Build one incarnation on the shared runtime-guest driver: routed host
+   *  provider(s) -> parseComponent -> instantiateWithImports -> bind exports
+   *  through the wit-js-bindgen facade -> init -> exports.
+   *
+   *  JSPI is armed at boot time ({ jspi: 'auto' } in ./boot), so the
+   *  driver's Suspending wrapper works for both loop-actor `recv` and async
+   *  turn-actor `call` without a per-instance opt-in. Sync turn-actors
+   *  simply never yield through the wrapper — no cost.
+   */
   private async instantiate(name: string, spec: SpawnSpec, incarnation: bigint): Promise<ActorExports> {
+    const boot = await getRuntimeGuest()
     const host = createGirderHost(name, {
       incarnation: { hi: 0n, lo: incarnation },
       onSend: (to, type, payload) => this.deliver(to, this.envelope(name, to, type, payload)),
@@ -255,19 +327,66 @@ export class BrowserRuntime {
       onRecv: () => this.recv(name),
       onReply: (correlation, payload) => this.replyTo(correlation, payload),
     })
-    // JSPI for suspending actors (D7): loop-actors suspend on recv (export run);
-    // async turn-actors suspend on call (export handle). Sync turn-actors don't.
-    const jcoOptions =
+    const funcs = FIXTURE_HOST_FUNCS[spec.wasmUrl] ?? []
+    const { providerHandle, typesHandle } = host.install(boot.driver, funcs)
+    const componentBytes = new Uint8Array(await (await fetch(spec.wasmUrl)).arrayBuffer())
+    const componentHandle = boot.driver.parseComponent(componentBytes)
+    const imports: Array<{ interfaceName: string; providerHandle: number }> = [
+      { interfaceName: 'girder:actor/types@0.1.0', providerHandle: typesHandle },
+    ]
+    if (providerHandle !== null) {
+      imports.push({ interfaceName: 'girder:actor/host@0.1.0', providerHandle })
+    }
+    const instanceHandle = await boot.driver.instantiateWithImports(componentHandle, imports)
+    // Pick the world-shaped facade: loop-actors export `run` on
+    // girder:actor/loop-lifecycle@0.1.0; turn-actors export `handle` on
+    // girder:actor/turn@0.1.0. Both facades share the `init` shape.
+    const rawApi =
       spec.kind === 'loop'
-        ? { asyncMode: 'jspi' as const, asyncImports: ['girder:actor/host@0.1.0#recv'], asyncExports: ['run'] }
-        : spec.async
-          ? { asyncMode: 'jspi' as const, asyncImports: ['girder:actor/host@0.1.0#call'], asyncExports: ['handle'] }
-          : undefined
-    const bindgen = createRuntimeBindgen({ devMode: true, additionalImports: host.imports, jcoOptions })
-    const wasm = new Uint8Array(await (await fetch(spec.wasmUrl)).arrayBuffer())
-    const instance = await bindgen.instantiate<ActorExports>(wasm)
-    instance.exports.init(spec.initArgs)
-    return instance.exports
+        ? (bindLoopActor(boot.driver, instanceHandle) as {
+            'girder:actor/loop-lifecycle@0.1.0': {
+              init: (args: Uint8Array) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+              run: () => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+            }
+          })
+        : (bindTurnActor(boot.driver, instanceHandle) as {
+            'girder:actor/turn@0.1.0': {
+              init: (args: Uint8Array) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+              handle: (msg: Message) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+            }
+          })
+    // Adapter: unwrap `{tag:'ok', val: number[]}` into a Uint8Array; re-throw
+    // `{tag:'err'}` as an ActorErrorReturned so classifyFailure classifies it
+    // as a graceful actor-error (§8.4), not a trap.
+    const unwrapOk = <T>(r: { tag: 'ok' | 'err'; val: unknown }, decode: (v: unknown) => T): T => {
+      if (r.tag !== 'ok') throw new ActorErrorReturned(r as { tag: string; val?: unknown })
+      return decode(r.val)
+    }
+    const asBytes = (val: unknown): Uint8Array => new Uint8Array((val ?? []) as number[])
+    const asVoid = (_val: unknown): void => undefined
+
+    if (spec.kind === 'loop') {
+      const iface = (rawApi as { 'girder:actor/loop-lifecycle@0.1.0': {
+        init: (args: Uint8Array) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+        run: () => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+      } })['girder:actor/loop-lifecycle@0.1.0']
+      const exports: ActorExports = {
+        init: async (args) => unwrapOk(await iface.init(args), asVoid),
+        run: async () => unwrapOk(await iface.run(), asVoid),
+      }
+      await exports.init(spec.initArgs)
+      return exports
+    }
+    const iface = (rawApi as { 'girder:actor/turn@0.1.0': {
+      init: (args: Uint8Array) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+      handle: (msg: Message) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+    } })['girder:actor/turn@0.1.0']
+    const exports: ActorExports = {
+      init: async (args) => unwrapOk(await iface.init(args), asVoid),
+      handle: async (msg) => unwrapOk(await iface.handle(msg), asBytes),
+    }
+    await exports.init(spec.initArgs)
+    return exports
   }
 
   /** Start (or restart) a loop-actor's `run`. It parks on `recv` for life; a
@@ -282,7 +401,7 @@ export class BrowserRuntime {
    *  to the limit, then Down); a graceful error from `run` is terminal. */
   private async onLoopFailure(entry: Entry, err: unknown): Promise<void> {
     if (entry.down) return
-    const failure: FailureClass = err instanceof WebAssembly.RuntimeError ? 'trap' : 'actor-error'
+    const failure = classifyFailure(err)
     this.trace.push({ actor: entry.name, messageType: '<run>', payload: '', outcome: failure, error: describeError(err) })
     if (failure === 'trap') await this.superviseTrap(entry)
     else entry.down = true
@@ -294,7 +413,7 @@ export class BrowserRuntime {
    *  goes Down. Then carry out any mechanism the policy drove (one-for-all). */
   private async superviseTrap(entry: Entry): Promise<void> {
     const decision = this.control
-      ? this.control.onChildExit({ name: entry.name, failure: 'trap', restarts: entry.restarts })
+      ? await this.control.onChildExit({ name: entry.name, failure: 'trap', restarts: entry.restarts })
       : entry.restarts < this.restartLimit
         ? 'restart'
         : 'escalate'
@@ -462,8 +581,7 @@ export class BrowserRuntime {
     entry.turnDeadline = performance.now() + entry.spec.deadlineMs
     let reply: Uint8Array
     try {
-      const out = handle(msg)
-      reply = out instanceof Promise ? await out : out
+      reply = await handle(msg)
     } catch (err) {
       // Tier A: a turn killed at a `@yield` past its deadline (mid-turn, shared
       // context) — DeadlineExceeded (§8.4), terminal.
@@ -480,7 +598,7 @@ export class BrowserRuntime {
         this.events.push({ actor: entry.name, event: 'down', failure: 'supervisor-killed', restarts: entry.restarts })
         return
       }
-      const failure: FailureClass = err instanceof WebAssembly.RuntimeError ? 'trap' : 'actor-error'
+      const failure = classifyFailure(err)
       this.trace.push({
         actor: entry.name,
         messageType: msg.messageType,

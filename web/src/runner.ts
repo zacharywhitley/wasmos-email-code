@@ -10,40 +10,25 @@
 // jco's per-actor transpile through @tegmentum/wasi-polyfill. Slices 2-7 port
 // the remaining scenarios; the polyfill dep stays until the last consumer
 // migrates.
-import { createRuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
-import {
-  bootRuntimeGuest,
-  readRuntimeGuestBytes,
-} from '@tegmentum/wasmos-browser'
-import runtimeGuestUrl from '@tegmentum/wasmos-browser/runtime-guest.wasm?url'
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore — the emitted .mjs's companion .d.ts types `handle` as sync, but
 // the .mjs body is `async` and always returns a Promise; the adapter below
 // narrows the runtime shape correctly.
 import {
   bindRuntimeGuest as bindTurnActor,
-  registerHostProviders as registerTurnActorHostProviders,
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
   // @ts-ignore — see note above.
 } from './gen/turn-actor.runtime-guest.mjs'
+// Shared runtime-guest driver, booted lazily on first use in ./boot and
+// reused across scenarios so the ~1.7 MB interpreter is fetched + compiled
+// once. Slice 2+: also reused by BrowserRuntime (./runtime) and ControlActor
+// (./control) via the same singleton.
+import { getRuntimeGuest } from './boot'
 import { createGirderHost } from './host'
 import { BrowserRuntime } from './runtime'
 import { WorkerActor } from './tier-w'
 import { runAutoInstrumented } from './auto-instrument'
 import { runAutoComponent, runAutoComponentFair } from './auto-component'
-
-// Shared runtime-guest driver, booted lazily on first use and reused across
-// scenarios so the ~1.7 MB interpreter is fetched + compiled once.
-type RuntimeGuestBoot = Awaited<ReturnType<typeof bootRuntimeGuest>>
-let runtimeGuestBootPromise: Promise<RuntimeGuestBoot> | null = null
-function getRuntimeGuest(): Promise<RuntimeGuestBoot> {
-  if (runtimeGuestBootPromise) return runtimeGuestBootPromise
-  runtimeGuestBootPromise = (async () => {
-    const bytes = await readRuntimeGuestBytes(runtimeGuestUrl)
-    return bootRuntimeGuest(bytes, { jspi: 'auto' })
-  })()
-  return runtimeGuestBootPromise
-}
 
 // Mirrors wit/actor.wit girder:actor/types `message` as jco lowers it.
 interface Message {
@@ -156,15 +141,40 @@ async function actorTurn(): Promise<Record<string, unknown>> {
   return { ok: text === PROBE, text }
 }
 
-// Increment 2: greet turn-actor that CALLS girder:actor/host (self-ref, log,
-// send). Proves the host plugin is wired through the polyfill and host calls
-// round-trip — the returned text is derived from the host-provided name.
+// Increment 2 (Slice 2): greet turn-actor that CALLS girder:actor/host
+// (self-ref, log, send). Proves the host plugin is wired through the
+// wit-js-bindgen runtime-guest driver and host calls round-trip — the
+// returned text is derived from the host-provided name.
 async function hostImport(): Promise<Record<string, unknown>> {
+  const PAYLOAD = 'payload-xyz'
   const host = createGirderHost('greeter')
-  const bindgen = createRuntimeBindgen({ devMode: true, additionalImports: host.imports })
-  const inst = await bindgen.instantiate<TurnActor>(await fetchWasm('/greet-actor.wasm'))
-  inst.exports.init(new Uint8Array())
-  const text = dec(inst.exports.handle(request('greeter', 'hi', 'payload-xyz')))
+  const boot = await getRuntimeGuest()
+  // greet-actor imports girder:actor/host@0.1.0 with exactly these three funcs
+  // in this wire order (cargo-component structural import subtyping); the
+  // runtime-guest matches provider funcs to component imports by INDEX.
+  const { providerHandle, typesHandle } = host.install(boot.driver, ['send', 'self-ref', 'log'])
+  const componentBytes = await fetchWasm('/greet-actor.wasm')
+  const componentHandle = boot.driver.parseComponent(componentBytes)
+  const instanceHandle = await boot.driver.instantiateWithImports(componentHandle, [
+    { interfaceName: 'girder:actor/types@0.1.0', providerHandle: typesHandle },
+    { interfaceName: 'girder:actor/host@0.1.0', providerHandle: providerHandle! },
+  ])
+  const api = bindTurnActor(boot.driver, instanceHandle) as {
+    'girder:actor/turn@0.1.0': {
+      init: (args: Uint8Array) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+      handle: (msg: Message) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+    }
+  }
+  const turn = api['girder:actor/turn@0.1.0']
+  const initResult = await turn.init(new Uint8Array())
+  if (initResult.tag !== 'ok') {
+    return { ok: false, error: `init returned err: ${JSON.stringify(initResult.val)}` }
+  }
+  const handleResult = await turn.handle(request('greeter', 'hi', PAYLOAD))
+  if (handleResult.tag !== 'ok') {
+    return { ok: false, error: `handle returned err: ${JSON.stringify(handleResult.val)}` }
+  }
+  const text = dec(new Uint8Array(handleResult.val as number[]))
 
   const send = host.sends[0]
   return {
@@ -174,7 +184,7 @@ async function hostImport(): Promise<Record<string, unknown>> {
       host.logs[0].level === 'info' &&
       host.sends.length === 1 && // send reached the host
       send.to === 'greeter' &&
-      dec(send.payload) === 'payload-xyz',
+      dec(send.payload) === PAYLOAD,
     text,
     logs: host.logs,
     sends: host.sends.map((s) => ({ to: s.to, messageType: s.messageType, payload: dec(s.payload) })),

@@ -58,12 +58,20 @@ self.onmessage = async (event: MessageEvent<InMsg>): Promise<void> => {
       jcoOptions,
     })
     const wasm = new Uint8Array(await (await fetch(data.wasmUrl)).arrayBuffer())
-    const instance = await bindgen.instantiate<{
+    const instance = await bindgen.instantiate<Record<string, unknown>>(wasm)
+    // wit/actor.wit rescope: exports moved into `interface turn`; jco emits
+    // them under a versioned/interface key. Unwrap defensively — accept flat,
+    // versioned, or short interface access.
+    const rawExports = instance.exports as unknown as Record<string, unknown>
+    const nested = (rawExports['girder:actor/turn@0.1.0'] ??
+      rawExports['girder:actor/turn'] ??
+      rawExports.turn) as { init?: (a: Uint8Array) => void; handle?: (m: unknown) => Uint8Array | Promise<Uint8Array> } | undefined
+    const exports = (nested && typeof nested.init === 'function' ? nested : rawExports) as {
       init: (a: Uint8Array) => void
       handle: (m: unknown) => Uint8Array | Promise<Uint8Array>
-    }>(wasm)
-    instance.exports.init(new Uint8Array())
-    handle = instance.exports.handle
+    }
+    exports.init(new Uint8Array())
+    handle = exports.handle
     self.postMessage({ type: 'ready' })
   } else if (data.type === 'host-reply') {
     // The main runtime answered an outbound call -> resume the suspended guest.

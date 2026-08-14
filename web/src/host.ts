@@ -1,16 +1,32 @@
-// S13 #2 (increment 2): the `girder:actor/host` plugin — girder's typed host
+// S13 #2 (Slice 2): the `girder:actor/host` plugin — girder's typed host
 // surface (wit/actor.wit `interface host`) implemented in TS and registered on
-// the polyfill substrate (D6). The polyfill mediates `wasi:*`; girder's own
-// interfaces are custom plugins on the same mechanism — passed to RuntimeBindgen
-// as `additionalImports`, merged straight into jco's import map under the
-// `girder:actor/host` specifier.
+// the wasmos-browser runtime-guest driver.
 //
-// Walking-skeleton scope: the three NON-suspending, UNMANAGED imports
-// (§9.1) — `self-ref`, `log`, fire-and-forget `send`. `call`/`recv` suspend the
-// fiber (host-async, §10.3) and need the Tier-C mailbox + scheduler; the §9
-// Managed capability imports come later. The host owns identity (§5.2): the
-// guest receives its name from `self-ref`, it never mints one.
+// Migration note: this used to be a plain-object bundle for the jco polyfill's
+// `additionalImports`. The new contract installs a provider + router on the
+// wit-js-bindgen runtime-guest driver — call `createGirderHost(name, opts)` to
+// get a bundle carrying the observability sinks (`logs`, `sends`) and an
+// `install(driver, funcs)` step that registers the provider + companion
+// types-only provider and returns their opaque handles.
+//
+// Why manual routing: cargo-component emits the girder:actor/host import as
+// exactly the SUBSET of funcs each fixture actually calls (structural import
+// subtyping) — greet-actor imports [send, self-ref, log], forward-actor just
+// [send], caller-actor just [call], etc. — while the wit-js-bindgen codegen's
+// `registerHostProviders` assumes the full 10-func WIT and dispatches by
+// funcIdx. So we register a provider sized to the fixture's actual funcs and
+// wire a router that maps funcIdx → funcName → impl. The router is fully
+// async so `call` / `recv` return a Promise the JSPI Suspending wrapper can
+// suspend the guest fiber on.
 import type { Message } from './message'
+import type { AnyRuntimeGuestDriver } from '@tegmentum/wasmos-browser'
+import {
+  encodeFrame,
+  decodeFrame,
+  // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+  // @ts-ignore — the emitted .mjs has no companion type declarations for the
+  // internal encoders; we use it as an untyped surface here.
+} from './gen/turn-actor.runtime-guest.mjs'
 
 export interface ActorRef {
   name: string
@@ -28,9 +44,21 @@ export interface CapturedSend {
   payload: Uint8Array
 }
 
+export interface InstalledHost {
+  /** Opaque provider handle for `girder:actor/host@0.1.0` — feed to
+   *  `driver.instantiateWithImports` if the component imports it. */
+  providerHandle: number | null
+  /** Opaque provider handle for `girder:actor/types@0.1.0` (types-only,
+   *  0-func). Always present — every actor fixture imports the types. */
+  typesHandle: number
+}
+
 export interface GirderHost {
-  /** The `girder:actor/host` entry for RuntimeBindgen `additionalImports`. */
-  imports: { 'girder:actor/host': Record<string, unknown> }
+  /** Register the host + types providers on this driver.
+   *  `funcs` is the ORDERED list of `girder:actor/host@0.1.0` func names the
+   *  target component actually imports (see FIXTURE_HOST_FUNCS in runtime.ts);
+   *  pass `[]` for a types-only fixture — the host provider is skipped. */
+  install(driver: AnyRuntimeGuestDriver, funcs: readonly string[]): InstalledHost
   /** Everything `log` received, in order (the observability sink, §11). */
   logs: CapturedLog[]
   /** Every fire-and-forget `send`, recorded in order (§6.5). */
@@ -56,56 +84,186 @@ export interface GirderHostOptions {
   onReply?: (correlation: bigint, payload: Uint8Array) => void
 }
 
+// -----------------------------------------------------------------
+// Byte-frame codec helpers.
+//
+// The wit-js-bindgen runtime-guest codec lowers WIT values to tagged JS
+// objects (`{tag: 'string', val: 'x'}`, `{tag: 'list', items: [...]}`, ...);
+// see web/src/gen/turn-actor.runtime-guest.mjs for the definitive shape. We
+// reimplement only the encoders/decoders the girder:actor/host router needs
+// (the codegen's `_encode_*`/`_asX` helpers aren't exported).
+// -----------------------------------------------------------------
+
+interface Val { tag: string; [k: string]: unknown }
+
+// Kebab-case case labels come straight from the WIT; wire enums/variants
+// include a canonical `caseIndex` alongside the string name — either side is
+// valid but keeping them in lockstep matches what the codec's `_decode_*`
+// emits for zero-cost interop with anything the codegen produces.
+
+const asString = (v: Val): string => (v.val as string) ?? ''
+const asU64 = (v: Val): bigint => v.val as bigint
+const asList = (v: Val): Val[] => v.items as Val[]
+const asU8 = (v: Val): number => v.val as number
+const asBytes = (v: Val): Uint8Array => Uint8Array.from(asList(v).map(asU8))
+
+const LOG_LEVEL_CASES = ['trace', 'debug', 'info', 'warn', 'error'] as const
+function decLogLevel(v: Val): string {
+  return LOG_LEVEL_CASES[v.caseIndex as number] ?? (v.case as string)
+}
+
+const encString = (val: string): Val => ({ tag: 'string', val })
+const encU64 = (val: bigint): Val => ({ tag: 'u64', val })
+const encBytes = (bytes: Uint8Array): Val => ({ tag: 'list', items: bytes as unknown as Val[] })
+// Codec fast path (TAG_LIST_U8_VIEW) takes `items` as a Uint8Array directly.
+
+function encRecord(fields: Array<[string, Val]>): Val {
+  return { tag: 'record', fields: fields.map(([name, value]) => ({ name, value })) } as unknown as Val
+}
+function encEnum(cases: readonly string[], val: string): Val {
+  const caseIndex = cases.indexOf(val)
+  if (caseIndex < 0) throw new RangeError(`enum: unknown case '${val}'`)
+  return { tag: 'enum', caseIndex, case: val }
+}
+function encVariantNullary(cases: readonly string[], name: string): Val {
+  const caseIndex = cases.indexOf(name)
+  if (caseIndex < 0) throw new RangeError(`variant: unknown case '${name}'`)
+  return { tag: 'variant', caseIndex, case: name, payload: null }
+}
+function encActorRef(r: ActorRef): Val {
+  return encRecord([
+    ['name', encString(r.name)],
+    ['incarnation', encRecord([
+      ['hi', encU64(r.incarnation.hi)],
+      ['lo', encU64(r.incarnation.lo)],
+    ])],
+  ])
+}
+const LANE_CASES = ['request', 'reply'] as const
+function encMessage(m: Message): Val {
+  return encRecord([
+    ['source', encActorRef({ name: m.source.name, incarnation: m.source.incarnation })],
+    ['destination', encString(m.destination)],
+    ['correlation', m.correlation == null
+      ? { tag: 'option', value: null } as unknown as Val
+      : { tag: 'option', value: encU64(m.correlation) } as unknown as Val],
+    ['message-type', encString(m.messageType)],
+    ['payload', encBytes(m.payload)],
+    ['metadata', { tag: 'list', items: m.metadata.map(([k, v]) => (
+      { tag: 'tuple', items: [encString(k), encString(v)] } as unknown as Val
+    )) } as unknown as Val],
+    ['timestamp', encU64(m.timestamp)],
+    ['lane', encEnum(LANE_CASES, m.lane)],
+  ])
+}
+function encResultOk(payload: Val | null): Val {
+  return { tag: 'result', ok: true, payload }
+}
+function encResultErr(payload: Val | null): Val {
+  return { tag: 'result', ok: false, payload }
+}
+const SEND_ERR_CASES = ['mailbox-full', 'no-such-actor', 'stale-reference'] as const
+const CALL_ERR_CASES = ['mailbox-full', 'no-such-actor', 'stale-reference', 'callee-failed', 'timeout', 'cancelled', 'unauthorized', 'revoked'] as const
+
+// -----------------------------------------------------------------
+
 /**
  * Build a host for one actor named `name`. The host assigns the identity
  * (§5.2/§5.3); the guest receives its name via `self-ref` and never mints one.
  * `onSend`/`onLog` let a runtime route the effects; absent them the calls are
- * simply recorded (the increment-2 host-plugin gate uses that).
+ * simply recorded (the Slice-2 host-plugin gate uses that).
  */
 export function createGirderHost(name: string, opts: GirderHostOptions = {}): GirderHost {
   const incarnation = opts.incarnation ?? { hi: 0n, lo: 1n }
   const logs: CapturedLog[] = []
   const sends: CapturedSend[] = []
 
-  const host = {
-    // This actor's own identity, opaque to the guest (§5.2).
-    selfRef(): ActorRef {
-      return { name, incarnation }
-    },
-    // Minimal observability sink — there is no wasi:* surface (§11).
-    log(level: string, msg: string): void {
-      logs.push({ level, msg })
-      opts.onLog?.(level, msg)
-    },
-    // Fire-and-forget on the request lane (§6.5). Record it, then route it if a
-    // runtime is wired in. `result<_, send-error>` success lowers to void.
-    send(to: string, messageType: string, payload: Uint8Array): void {
+  // Per-func handler: takes decoded args, returns the response frame (or a
+  // Promise thereof; a Promise triggers JSPI suspension for the guest).
+  type Handler = (args: Val[]) => Uint8Array | Promise<Uint8Array>
+  const handlers: Record<string, Handler> = {
+    // -- girder:actor/host §9.1 (unmanaged) ---------------------------
+    send: (args) => {
+      const to = asString(args[0])
+      const messageType = asString(args[1])
+      const payload = asBytes(args[2])
       sends.push({ to, messageType, payload })
       opts.onSend?.(to, messageType, payload)
+      // result<_, send-error> — ok(unit)
+      return encodeFrame([encResultOk(null)])
     },
-    // Request/reply (§10.3): host-implemented async — the guest fiber SUSPENDS
-    // here (via JSPI) until the reply returns. Async so a JSPI-transpiled actor
-    // parks on the pending Promise; the runtime resolves it when the callee's
-    // turn produces the correlated reply.
-    async call(to: string, messageType: string, payload: Uint8Array): Promise<Uint8Array> {
+    'self-ref': () => encodeFrame([encActorRef({ name, incarnation })]),
+    log: (args) => {
+      const level = decLogLevel(args[0])
+      const msg = asString(args[1])
+      logs.push({ level, msg })
+      opts.onLog?.(level, msg)
+      // `log: func(...);` — no result.
+      return encodeFrame([])
+    },
+    // Request/reply (§10.3): the returned Promise suspends the guest fiber via
+    // the JSPI Suspending wrapper on `wasmcm_host_call_v2`.
+    call: async (args) => {
+      const to = asString(args[0])
+      const messageType = asString(args[1])
+      const payload = asBytes(args[2])
       if (!opts.onCall) {
-        throw new Error('call: no router configured (host not attached to a runtime)')
+        return encodeFrame([encResultErr(
+          { tag: 'variant', caseIndex: 3, case: 'callee-failed', payload: encString('no router configured') }
+        )])
       }
-      return opts.onCall(to, messageType, payload)
-    },
-    // Loop-actor receive (§5.4/§10.3): suspends until the next message. Async so
-    // a JSPI loop-actor's `run` parks here between messages.
-    async recv(): Promise<Message> {
-      if (!opts.onRecv) {
-        throw new Error('recv: no router configured (host not attached to a runtime)')
+      try {
+        const reply = await opts.onCall(to, messageType, payload)
+        return encodeFrame([encResultOk(encBytes(reply))])
+      } catch {
+        return encodeFrame([encResultErr(encVariantNullary(CALL_ERR_CASES, 'cancelled'))])
       }
-      return opts.onRecv()
     },
-    // Loop-actor reply to a received request's correlation (§6.5).
-    reply(correlation: bigint, payload: Uint8Array): void {
+    // Loop-actor blocking receive (§5.4/§10.3).
+    recv: async () => {
+      if (!opts.onRecv) throw new Error('recv: no router configured (host not attached to a runtime)')
+      const msg = await opts.onRecv()
+      return encodeFrame([encMessage(msg)])
+    },
+    reply: (args) => {
+      const correlation = asU64(args[0])
+      const payload = asBytes(args[1])
       opts.onReply?.(correlation, payload)
+      return encodeFrame([encResultOk(null)])
     },
+    // -- Managed capability model (§9.2/§9.3) — throw so a mis-wired actor
+    // -- surfaces the gap; the router turns the throw into a host-call err
+    // -- that traps the guest, so supervision engages.
+    'my-caps': () => { throw new Error('my-caps: managed capabilities not implemented') },
+    'call-cap': () => { throw new Error('call-cap: managed capabilities not implemented') },
+    delegate: () => { throw new Error('delegate: managed capabilities not implemented') },
+    revoke: () => { throw new Error('revoke: managed capabilities not implemented') },
   }
 
-  return { imports: { 'girder:actor/host': host }, logs, sends }
+  return {
+    install(driver: AnyRuntimeGuestDriver, funcs: readonly string[]): InstalledHost {
+      const typesHandle = driver.registerHostProvider('girder:actor/types@0.1.0', 0)
+      driver.registerRouter(typesHandle, () => {
+        throw new Error('girder:actor/types@0.1.0 has no funcs to dispatch')
+      })
+      if (funcs.length === 0) {
+        return { providerHandle: null, typesHandle }
+      }
+      const providerHandle = driver.registerHostProvider('girder:actor/host@0.1.0', funcs.length)
+      driver.registerRouter(providerHandle, (funcIdx: number, argsFrame: Uint8Array) => {
+        const funcName = funcs[funcIdx]
+        const handler = handlers[funcName]
+        if (!handler) {
+          throw new Error(
+            `girder:actor/host@0.1.0: unknown funcIdx=${funcIdx} (funcs=[${funcs.join(', ')}])`
+          )
+        }
+        const args = decodeFrame(argsFrame) as Val[]
+        return handler(args)
+      })
+      return { providerHandle, typesHandle }
+    },
+    logs,
+    sends,
+  }
 }
