@@ -16,9 +16,9 @@ export class Session {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, name: string): Session;
-    end(): number;
-    log(msg: string): void;
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, name: string): Promise<Session>;
+    end(): Promise<number>;
+    log(msg: string): Promise<void>;
     drop(): void;
     [Symbol.dispose](): void;
 }

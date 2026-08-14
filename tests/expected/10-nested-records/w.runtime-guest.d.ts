@@ -23,7 +23,7 @@ export interface Outer {
 }
 
 export interface WExports {
-    process(items: Outer[]): void;
+    process(items: Outer[]): Promise<void>;
 }
 
 export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: number): WExports;

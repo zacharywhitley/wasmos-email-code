@@ -14,10 +14,10 @@ export interface RuntimeGuestDriver {
 
 export interface WExports {
     "local:demo/health": {
-        status(): string;
+        status(): Promise<string>;
     };
     "local:demo/metrics": {
-        incr(name: string, n: number): void;
+        incr(name: string, n: number): Promise<void>;
     };
 }
 

@@ -15,7 +15,7 @@ export interface RuntimeGuestDriver {
 export type Status = { tag: "ok" } | { tag: "error"; val: string };
 
 export interface WExports {
-    process(s: Status, hint: number | undefined): { tag: "ok"; val: string } | { tag: "err"; val: number };
+    process(s: Status, hint: number | undefined): Promise<{ tag: "ok"; val: string } | { tag: "err"; val: number }>;
 }
 
 export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: number): WExports;

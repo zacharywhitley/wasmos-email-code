@@ -16,16 +16,16 @@ export class Bucket {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, name: string): Bucket;
-    get(key: string): number[] | undefined;
-    put(key: string, value: number[]): void;
-    static stat(driver: RuntimeGuestDriver, instanceHandle: number): number;
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, name: string): Promise<Bucket>;
+    get(key: string): Promise<number[] | undefined>;
+    put(key: string, value: number[]): Promise<void>;
+    static stat(driver: RuntimeGuestDriver, instanceHandle: number): Promise<number>;
     drop(): void;
     [Symbol.dispose](): void;
 }
 
 export interface WExports {
-    bounce(x: number): number;
+    bounce(x: number): Promise<number>;
 }
 
 export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: number): WExports;

@@ -13,7 +13,7 @@ export interface RuntimeGuestDriver {
 }
 
 export interface WExports {
-    tick(): number;
+    tick(): Promise<number>;
 }
 
 export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: number): WExports;

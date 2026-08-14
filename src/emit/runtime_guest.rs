@@ -2305,11 +2305,21 @@ fn emit_ts_resource_classes(
         )?;
         writeln!(out, "    readonly __handle: number;")?;
         writeln!(out, "    readonly __disposed: boolean;")?;
+        // Every exported operation below is emitted `async` in the
+        // `.mjs` (see `emit_resource_constructor` /
+        // `emit_resource_method` / `emit_resource_static` — each
+        // writes `static async attach`, `async <method>`,
+        // `static async <name>` respectively). The `.d.mts` return
+        // type MUST reflect that or callers see a bare `T` where the
+        // runtime hands them a `Promise<T>` and forget the `await` —
+        // a class of bug we hit three times before wiring this
+        // through. `drop()` / `[Symbol.dispose]()` stay sync (matches
+        // the sync emit below) so no wrap there.
         if let Some(c) = r.constructor {
             let params = ts_params(ctx, c, 0);
             writeln!(
                 out,
-                "    static attach(driver: RuntimeGuestDriver, instanceHandle: number{}): {class};",
+                "    static attach(driver: RuntimeGuestDriver, instanceHandle: number{}): Promise<{class}>;",
                 prefix_params(&params)
             )?;
         }
@@ -2319,9 +2329,10 @@ fn emit_ts_resource_classes(
             let ret = ts_method_ret(ctx, class_names, m);
             writeln!(
                 out,
-                "    {}({}): {ret};",
+                "    {}({}): {};",
                 safe_ident(&short),
-                params.join(", ")
+                params.join(", "),
+                promise_wrap(&ret)
             )?;
         }
         for s in &r.statics {
@@ -2330,9 +2341,10 @@ fn emit_ts_resource_classes(
             let ret = ts_method_ret(ctx, class_names, s);
             writeln!(
                 out,
-                "    static {}(driver: RuntimeGuestDriver, instanceHandle: number{}): {ret};",
+                "    static {}(driver: RuntimeGuestDriver, instanceHandle: number{}): {};",
                 safe_ident(&short),
-                prefix_params(&params)
+                prefix_params(&params),
+                promise_wrap(&ret)
             )?;
         }
         writeln!(out, "    drop(): void;")?;
@@ -2349,6 +2361,14 @@ fn emit_ts_bind_signature(
     out: &mut String,
 ) -> Result<()> {
     // Build a shape type for the returned api.
+    //
+    // Every method on the returned api is emitted `async` in the
+    // `.mjs` (see `emit_bind_export_fn` and `emit_bind_export_fn_inline`
+    // — each writes `_api[name] = async function ...` /
+    // `async <name> ...`). The `.d.mts` must reflect that with a
+    // `Promise<T>` return; otherwise callers omit the `await` and
+    // trip TypeErrors on `.tag` / `.val` / handle-decode paths (the
+    // recurring class this fix closes).
     writeln!(out, "export interface {}Exports {{", pascal(&ctx.world_ref().name))?;
     for (name, f) in &ctx.export_funcs {
         if is_resource_op(f) {
@@ -2359,7 +2379,7 @@ fn emit_ts_bind_signature(
             "    {}({}): {};",
             safe_ident(name),
             ts_params(ctx, f, 0).join(", "),
-            ts_ret(ctx, class_names, f)
+            promise_wrap(&ts_ret(ctx, class_names, f))
         )?;
     }
     for g in &ctx.export_ifaces {
@@ -2376,7 +2396,7 @@ fn emit_ts_bind_signature(
                 "        {}({}): {};",
                 safe_ident(fname),
                 ts_params(ctx, f, 0).join(", "),
-                ts_ret(ctx, class_names, f)
+                promise_wrap(&ts_ret(ctx, class_names, f))
             )?;
         }
         for rid in &g.resources {
@@ -2483,6 +2503,16 @@ fn ts_ret(
         Some(ty) => ts_ret_wrap_own(ctx, class_names, ty),
         None => "void".into(),
     }
+}
+
+/// Wrap a `.d.mts` return type in `Promise<...>`. The runtime-guest
+/// role emits every export as `async` in the `.mjs` (each site is
+/// commented with a back-reference to `emit_resource_new`'s
+/// `static async attach` note), so the declared type MUST reflect
+/// the promise. Central helper keeps `.mjs` async-ness and `.d.mts`
+/// return shape locked to a single predicate.
+fn promise_wrap(ret: &str) -> String {
+    format!("Promise<{ret}>")
 }
 
 fn ts_method_ret(

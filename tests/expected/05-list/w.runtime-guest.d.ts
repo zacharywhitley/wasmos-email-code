@@ -13,7 +13,7 @@ export interface RuntimeGuestDriver {
 }
 
 export interface WExports {
-    sum(xs: number[]): number;
+    sum(xs: number[]): Promise<number>;
 }
 
 export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: number): WExports;

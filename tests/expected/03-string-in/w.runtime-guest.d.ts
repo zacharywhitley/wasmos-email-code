@@ -13,7 +13,7 @@ export interface RuntimeGuestDriver {
 }
 
 export interface WExports {
-    log(msg: string): void;
+    log(msg: string): Promise<void>;
 }
 
 export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: number): WExports;

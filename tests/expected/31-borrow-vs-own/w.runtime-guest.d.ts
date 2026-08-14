@@ -16,16 +16,16 @@ export class Token {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, value: string): Token;
-    read(): string;
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, value: string): Promise<Token>;
+    read(): Promise<string>;
     drop(): void;
     [Symbol.dispose](): void;
 }
 
 export interface WExports {
     "local:demo/tokens": {
-        lend(t: Token): number;
-        claim(t: Token): string;
+        lend(t: Token): Promise<number>;
+        claim(t: Token): Promise<string>;
         Token: typeof Token;
     };
 }

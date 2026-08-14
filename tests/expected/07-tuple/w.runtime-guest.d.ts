@@ -13,7 +13,7 @@ export interface RuntimeGuestDriver {
 }
 
 export interface WExports {
-    swap(t: [number, string]): [string, number];
+    swap(t: [number, string]): Promise<[string, number]>;
 }
 
 export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: number): WExports;

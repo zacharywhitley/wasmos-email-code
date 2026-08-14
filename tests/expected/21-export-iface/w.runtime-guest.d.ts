@@ -13,9 +13,9 @@ export interface RuntimeGuestDriver {
 }
 
 export interface WExports {
-    ping(): number;
+    ping(): Promise<number>;
     "local:demo/greeter": {
-        greet(name: string): string;
+        greet(name: string): Promise<string>;
     };
 }
 

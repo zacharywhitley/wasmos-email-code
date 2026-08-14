@@ -18,7 +18,7 @@ export interface Point {
 }
 
 export interface WExports {
-    run(): number;
+    run(): Promise<number>;
 }
 
 export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: number): WExports;

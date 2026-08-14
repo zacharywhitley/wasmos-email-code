@@ -32,8 +32,8 @@ export interface Row {
 export type Fault = { tag: "io"; val: string } | { tag: "corrupt"; val: number } | { tag: "empty" };
 
 export interface WExports {
-    scan(prefix: string, limit: number): { tag: "ok"; val: Row[] } | { tag: "err"; val: Fault };
-    upsert(rows: Row[]): { tag: "ok"; val: bigint } | { tag: "err"; val: Fault };
+    scan(prefix: string, limit: number): Promise<{ tag: "ok"; val: Row[] } | { tag: "err"; val: Fault }>;
+    upsert(rows: Row[]): Promise<{ tag: "ok"; val: bigint } | { tag: "err"; val: Fault }>;
 }
 
 export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: number): WExports;

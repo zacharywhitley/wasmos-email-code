@@ -28,9 +28,9 @@ export class Instance {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    callExport(name: string, args: number[]): { tag: "ok"; val: number[] } | { tag: "err"; val: Err };
-    introspect(): string;
-    static instantiate(driver: RuntimeGuestDriver, instanceHandle: number, bytes: number[], imports: Satisfaction[]): { tag: "ok"; val: Instance } | { tag: "err"; val: Err };
+    callExport(name: string, args: number[]): Promise<{ tag: "ok"; val: number[] } | { tag: "err"; val: Err }>;
+    introspect(): Promise<string>;
+    static instantiate(driver: RuntimeGuestDriver, instanceHandle: number, bytes: number[], imports: Satisfaction[]): Promise<{ tag: "ok"; val: Instance } | { tag: "err"; val: Err }>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -39,7 +39,7 @@ export class Provider {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, name: string, numFuncs: number): Provider;
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, name: string, numFuncs: number): Promise<Provider>;
     drop(): void;
     [Symbol.dispose](): void;
 }

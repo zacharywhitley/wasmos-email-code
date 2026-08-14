@@ -21,8 +21,8 @@ export interface Perm {
 export type Color = "red" | "green" | "blue";
 
 export interface WExports {
-    setPerm(p: Perm): void;
-    setColor(c: Color): void;
+    setPerm(p: Perm): Promise<void>;
+    setColor(c: Color): Promise<void>;
 }
 
 export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: number): WExports;

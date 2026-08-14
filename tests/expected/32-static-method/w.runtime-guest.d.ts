@@ -16,10 +16,10 @@ export class Counter {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, initial: number): Counter;
-    increment(): void;
-    value(): number;
-    static createRandom(driver: RuntimeGuestDriver, instanceHandle: number): Counter;
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, initial: number): Promise<Counter>;
+    increment(): Promise<void>;
+    value(): Promise<number>;
+    static createRandom(driver: RuntimeGuestDriver, instanceHandle: number): Promise<Counter>;
     drop(): void;
     [Symbol.dispose](): void;
 }

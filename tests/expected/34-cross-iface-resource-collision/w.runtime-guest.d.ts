@@ -16,8 +16,8 @@ export class LocalDemoAlphaFoo {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, name: string): LocalDemoAlphaFoo;
-    ping(): number;
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, name: string): Promise<LocalDemoAlphaFoo>;
+    ping(): Promise<number>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -26,8 +26,8 @@ export class LocalDemoBetaFoo {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, name: string): LocalDemoBetaFoo;
-    pong(): number;
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, name: string): Promise<LocalDemoBetaFoo>;
+    pong(): Promise<number>;
     drop(): void;
     [Symbol.dispose](): void;
 }

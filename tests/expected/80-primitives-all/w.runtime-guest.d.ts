@@ -13,7 +13,7 @@ export interface RuntimeGuestDriver {
 }
 
 export interface WExports {
-    echoPrimitives(b: boolean, i8v: number, u8v: number, i16v: number, u16v: number, i32v: number, u32v: number, i64v: bigint, u64v: bigint, f32v: number, f64v: number, cv: string, sv: string): string;
+    echoPrimitives(b: boolean, i8v: number, u8v: number, i16v: number, u16v: number, i32v: number, u32v: number, i64v: bigint, u64v: bigint, f32v: number, f64v: number, cv: string, sv: string): Promise<string>;
 }
 
 export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: number): WExports;
