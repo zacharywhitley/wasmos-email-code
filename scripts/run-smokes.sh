@@ -31,6 +31,16 @@
 # skips cleanly rather than failing, so a bare `bash scripts/run-smokes.sh`
 # on a fresh clone reports "all skipped" with instructions rather than
 # blowing up on a resolve error.
+#
+# Sibling wrapper: scripts/run-browser-smoke.sh boots the vela-dashboard
+# dev server + Playwright's headless Chromium and runs the
+# examples/vela-dashboard/scripts/browser-boot-probe.mjs probe — the
+# browser-layer smoke this Node wrapper does not exercise. Same exit-
+# code contract (0/77/other). Invoke via `pnpm smoke:browser` or the
+# `browser-smoke` job in .github/workflows/smoke-boot.yml. Kept in a
+# separate wrapper because Playwright + Chromium install (~150 MB, 2–3
+# min) is not worth paying on every PR — the browser smoke runs on
+# push-to-main, nightly, and on-demand instead.
 
 set -uo pipefail
 

@@ -468,3 +468,14 @@ check-adapter-tiers:
 # Wired into CI at .github/workflows/smoke-boot.yml.
 smoke:
     bash scripts/run-smokes.sh
+
+# Browser-layer sibling of `just smoke`. Boots the vela-dashboard dev
+# server + drives it under Playwright's bundled Chromium via
+# examples/vela-dashboard/scripts/browser-boot-probe.mjs. Same exit
+# contract (0/77/other) as the Node smokes: skips when Playwright is
+# not installed, when :5312 is already bound, or when the dashboard's
+# own build step can't stage ducklink_core.wasm. Wired into CI at
+# .github/workflows/smoke-boot.yml (`browser-smoke` job; runs on
+# nightly + push-to-main + workflow_dispatch, not on every PR).
+smoke-browser:
+    bash scripts/run-browser-smoke.sh

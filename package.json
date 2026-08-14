@@ -14,7 +14,8 @@
     "test": "pnpm -r test",
     "lint": "pnpm -r lint",
     "typecheck": "pnpm -r typecheck",
-    "smoke": "bash scripts/run-smokes.sh"
+    "smoke": "bash scripts/run-smokes.sh",
+    "smoke:browser": "bash scripts/run-browser-smoke.sh"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
