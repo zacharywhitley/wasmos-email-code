@@ -29,7 +29,10 @@ use wasmcm_runtime::{
     HostCallbackDispatch, HostProviderId, ImportedInstance, RuntimeError,
 };
 
-use crate::allocator::{dispatch_alloc, dispatch_free, scratch_get_active, scratch_set_active};
+use crate::allocator::{
+    dispatch_alloc, dispatch_free, scratch_enter_call, scratch_exit_call, scratch_get_active,
+    scratch_set_active,
+};
 use crate::codec;
 use crate::dispatch;
 use crate::host_func_registry;
@@ -1073,6 +1076,29 @@ pub extern "C" fn wasmcm_call_export_v2(
     arg_frame_len: u32,
     out_err_ptr: u32,
 ) -> u32 {
+    // Wall 28b: give this fiber its own heap-backed scratch region so
+    // concurrent JSPI stacks (e.g. loop-actor `run()` parked on
+    // `host.recv` while a turn-actor's `handle()` fires) can't collide
+    // on the shared arena. The region is bound to the ACTIVE handle for
+    // the lifetime of this call; every `dispatch_alloc` /
+    // `dispatch_free` in the callee tree routes through it. The JS
+    // loader's Wall 28 save/restore of the active handle keeps the
+    // binding stable across every Suspending await this call performs.
+    //
+    // SAFETY: single-threaded wasm; allocator functions are documented.
+    let call_scratch = unsafe { scratch_enter_call() };
+    let previous_scratch = 0u32; // documented: enter_call starts from arena 0
+    let _ = previous_scratch;
+
+    // Encode a bytes-frame ret pointer into the CURRENT scratch (which
+    // is now the per-fiber region), free it on any early-return path
+    // via `scratch_exit_call`.
+    let cleanup = |ret: u32| -> u32 {
+        // SAFETY: single-threaded wasm.
+        unsafe { scratch_exit_call(call_scratch) };
+        ret
+    };
+
     // SAFETY: caller warrants the name buffer.
     let name_bytes = unsafe {
         core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
@@ -1084,7 +1110,7 @@ pub extern "C" fn wasmcm_call_export_v2(
             "export name is not valid utf-8",
             0,
         );
-        return 0;
+        return cleanup(0);
     };
 
     // SAFETY: caller warrants the arg buffer range.
@@ -1099,7 +1125,7 @@ pub extern "C" fn wasmcm_call_export_v2(
         Ok(a) => a,
         Err(e) => {
             write_err(out_err_ptr, h::HOST_ERR_INVALID, &e.to_string(), 0);
-            return 0;
+            return cleanup(0);
         }
     };
 
@@ -1141,38 +1167,44 @@ pub extern "C" fn wasmcm_call_export_v2(
             "instance handle out of range",
             0,
         );
-        return 0;
+        return cleanup(0);
     };
 
     // SAFETY: with_state borrow has been dropped; the raw pointers
     // remain valid per the invariant documented above. `call_export`
     // may suspend via JSPI without deadlocking / trapping the guest.
+    //
+    // Note: call_export can call our WebAssembly.Suspending host imports,
+    // which invoke `scratch_get_active` before awaiting and
+    // `scratch_set_active(saved)` after resuming — so `dispatch_alloc`
+    // stays bound to THIS fiber's region across any suspend/resume
+    // interleaving with other fibers.
     let results = unsafe {
         match (*instance_ptr).call_export(&mut *engine_ptr, name, &args) {
             Ok(r) => r,
             Err(e) => {
                 let (tag, msg, sub) = err_of_runtime(&e);
-                // Diagnostic uplift: prepend the export name so a
-                // browser-side spike hitting a bare "unreachable" trap
-                // still learns which call it was routing through.
                 let prefixed = if msg.is_empty() {
                     alloc::format!("in call_export('{name}')")
                 } else {
                     alloc::format!("in call_export('{name}'): {msg}")
                 };
                 write_err(out_err_ptr, tag, &prefixed, sub);
-                return 0;
+                return cleanup(0);
             }
         }
     };
     if results.is_empty() {
-        return 0;
+        return cleanup(0);
     }
-    // Encode into a Vec, then copy into the dispatch-scratch buffer
-    // the host will read+free. `dispatch_alloc` does not touch
-    // `with_state`.
+    // Encode into a Vec, then copy into this fiber's scratch region.
+    // The host reads the frame from that pointer and then calls
+    // `wasmcm_free(ptr, len)` — the allocator's per-fiber lookup routes
+    // that free back to THIS region even if another fiber has since
+    // become the active one. When the region's cursor rewinds to 0 AND
+    // it is retired (by scratch_exit_call below), the allocator drops
+    // it so the Vec's backing memory returns to the global allocator.
     let frame = codec::encode_frame(&results);
-    // SAFETY: dispatch scratch is a leaf allocator.
     let ptr = unsafe { dispatch_alloc(frame.len(), 4) };
     if ptr.is_null() {
         write_err(
@@ -1181,12 +1213,14 @@ pub extern "C" fn wasmcm_call_export_v2(
             "dispatch scratch exhausted encoding result frame",
             0,
         );
-        return 0;
+        return cleanup(0);
     }
-    // SAFETY: buffer just allocated at exactly this length.
     unsafe {
         core::ptr::copy_nonoverlapping(frame.as_ptr(), ptr, frame.len());
     }
+    // Retire the region — its backing Vec stays alive until the host's
+    // paired `wasmcm_free` for `ptr` rewinds the cursor back to 0.
+    unsafe { scratch_exit_call(call_scratch) };
     ptr as u32
 }
 

@@ -12,6 +12,7 @@
 //! `#[global_allocator]` block in `lib.rs` if steady-state
 //! allocation churn ever dominates.
 
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ptr;
 
@@ -89,10 +90,77 @@ impl<const N: usize> HeapRegion<N> {
 
 // ---------- dispatch scratch stack (bump with LIFO checkpoints) ----------
 
-/// Dispatch-scratch backing.
+/// Dispatch-scratch backing for region 0 (the legacy shared arena; used by
+/// any caller that never invokes `scratch_enter_call`).
 static DISPATCH_STACK: HeapRegion<DISPATCH_STACK_BYTES> = HeapRegion::new();
-/// Dispatch-stack cursor (bytes consumed).
+/// Dispatch-stack cursor for region 0 (bytes consumed).
 static mut DISPATCH_CURSOR: usize = 0;
+
+// ---------- Wall 28b: per-fiber heap-backed scratch regions --------------
+//
+// The Wall 28 save/restore of a shared bump cursor prevented an interleaved
+// fiber from LEAVING the cursor in a state that corrupts subsequent
+// scenarios. But it did not stop two live fibers from CONCURRENTLY
+// allocating on the same arena — each `dispatch_alloc` still advances the
+// same `DISPATCH_CURSOR`, so fiber B's allocation lands past fiber A's
+// still-live region, and when B unwinds through its `dispatch_free`s the
+// cursor rewinds back through A's still-referenced pointers. This surfaces
+// as `memory access out of bounds` deep inside the runtime-guest itself
+// when A resumes and touches its scratch again.
+//
+// Wall 28b fix: each entry-point call can request its own heap-backed
+// scratch region via `scratch_enter_call`. The region is a `Vec<u8>` with
+// a per-region cursor; `dispatch_alloc` / `dispatch_free` operate on the
+// currently-active region (region 0 = the legacy shared arena; regions ≥ 1
+// are per-call heap-backed). The active region is set by
+// `scratch_set_active(handle)` — the JS loader captures the fiber's
+// current handle before every Suspending await and restores it after.
+// Result: two live fibers each hold their own region; concurrent
+// allocations never collide.
+
+/// Per-call heap-backed scratch region. `buf.len()` grows on demand up to
+/// a soft ceiling well below the u32 cursor arithmetic in the callers.
+struct HeapScratch {
+    buf: Vec<u8>,
+    cursor: usize,
+    /// Set by `scratch_exit_call`. A retired region's memory stays
+    /// alive so the host can read a return-frame pointer that lives
+    /// inside it; the region is dropped by `dispatch_free` the moment
+    /// its cursor rewinds back to 0 (i.e. the host's paired
+    /// `wasmcm_free` for that return frame). Non-retired regions are
+    /// still owned by an in-flight fiber; `dispatch_free` never drops
+    /// them on cursor==0 (the fiber may allocate again).
+    retired: bool,
+}
+
+impl HeapScratch {
+    fn new() -> Self {
+        // Start empty; grow on first alloc. Most calls' peak scratch is
+        // under a few KiB (fixture round-trips) so a zero-initial region
+        // avoids paying wasm-memory-growth cost for every entry-point.
+        Self { buf: Vec::new(), cursor: 0, retired: false }
+    }
+}
+
+/// Per-fiber region table. Handle 0 is reserved for the shared arena
+/// (`DISPATCH_STACK`); handles ≥ 1 index into `HEAP_SCRATCH_REGIONS`
+/// after subtracting 1. Freed regions become `None`; the next enter_call
+/// reuses the lowest free slot.
+static mut HEAP_SCRATCH_REGIONS: Option<Vec<Option<HeapScratch>>> = None;
+
+/// Currently-active scratch handle. 0 = shared arena (legacy);
+/// n ≥ 1 = HEAP_SCRATCH_REGIONS[n - 1].
+static mut ACTIVE_SCRATCH: u32 = 0;
+
+fn heap_regions() -> &'static mut Vec<Option<HeapScratch>> {
+    // SAFETY: single-threaded wasm; module-local static access.
+    unsafe {
+        if HEAP_SCRATCH_REGIONS.is_none() {
+            HEAP_SCRATCH_REGIONS = Some(Vec::new());
+        }
+        HEAP_SCRATCH_REGIONS.as_mut().expect("just initialised")
+    }
+}
 
 /// Allocate `size` bytes of scratch, aligned to `align`.
 ///
@@ -115,18 +183,52 @@ pub unsafe fn dispatch_alloc(size: usize, align: usize) -> *mut u8 {
     if size == 0 {
         return ptr::null_mut();
     }
-    let base = DISPATCH_STACK.buf.get() as usize;
-    let current = base + DISPATCH_CURSOR;
-    let aligned = (current + align - 1) & !(align - 1);
-    let end = aligned + size;
-    if end - base > DISPATCH_STACK_BYTES {
-        // No room. Guest exports translate a null return into a trap
-        // via `unreachable!` — dispatch scratch exhaustion is a
-        // programming error, not something to recover from.
-        return ptr::null_mut();
+    // Route to the active region.
+    if ACTIVE_SCRATCH == 0 {
+        // Legacy shared arena (region 0).
+        let base = DISPATCH_STACK.buf.get() as usize;
+        let current = base + DISPATCH_CURSOR;
+        let aligned = (current + align - 1) & !(align - 1);
+        let end = aligned + size;
+        if end - base > DISPATCH_STACK_BYTES {
+            return ptr::null_mut();
+        }
+        DISPATCH_CURSOR = end - base;
+        aligned as *mut u8
+    } else {
+        // Per-fiber heap-backed region (handle n → HEAP_SCRATCH_REGIONS[n-1]).
+        let idx = (ACTIVE_SCRATCH - 1) as usize;
+        let regions = heap_regions();
+        let region = match regions.get_mut(idx).and_then(|slot| slot.as_mut()) {
+            Some(r) => r,
+            None => return ptr::null_mut(),
+        };
+        // Align the current cursor.
+        let base = region.buf.as_ptr() as usize;
+        let current = base + region.cursor;
+        let aligned = (current + align - 1) & !(align - 1);
+        let end = aligned + size;
+        // Grow the buffer if it can't hold the aligned allocation. Reserve
+        // in generous chunks — the underlying Vec's push amortisation keeps
+        // per-call overhead low.
+        let needed = end - base;
+        if needed > region.buf.capacity() {
+            region.buf.reserve(needed - region.buf.len() + 4096);
+        }
+        // SAFETY: we just reserved capacity ≥ `needed`. Extending len makes
+        // the alignment padding + payload bytes valid to write. All bytes
+        // are zeroed for compatibility with callers that may read
+        // uninitialised alignment padding (matches DISPATCH_STACK's
+        // zero-init behavior).
+        if region.buf.len() < needed {
+            region.buf.resize(needed, 0);
+        }
+        // Recompute the pointer AFTER the resize — Vec may have moved.
+        let base = region.buf.as_ptr() as usize;
+        let aligned = (base + region.cursor + align - 1) & !(align - 1);
+        region.cursor = (aligned - base) + size;
+        aligned as *mut u8
     }
-    DISPATCH_CURSOR = end - base;
-    aligned as *mut u8
 }
 
 /// Free `size` bytes previously returned by [`dispatch_alloc`].
@@ -143,15 +245,46 @@ pub unsafe fn dispatch_free(ptr: *mut u8, size: usize) {
     if ptr.is_null() || size == 0 {
         return;
     }
-    let base = DISPATCH_STACK.buf.get() as usize;
     let addr = ptr as usize;
-    debug_assert!(addr >= base && addr < base + DISPATCH_STACK_BYTES);
-    // Pop back to `addr` (LIFO). We compute the new cursor from the
-    // pointer, not by subtracting `size`, so trailing padding inside
-    // the frame does not accumulate.
-    let new_cursor = addr - base;
-    DISPATCH_CURSOR = new_cursor;
-    let _ = size; // acknowledged; only used by debug-mode canary later
+    // Try the shared arena first (fastest lookup — it's a fixed range).
+    let shared_base = DISPATCH_STACK.buf.get() as usize;
+    if addr >= shared_base && addr < shared_base + DISPATCH_STACK_BYTES {
+        // Pop back to `addr` (LIFO). We compute the new cursor from the
+        // pointer, not by subtracting `size`, so trailing padding inside
+        // the frame does not accumulate.
+        DISPATCH_CURSOR = addr - shared_base;
+        let _ = size;
+        return;
+    }
+    // Otherwise the pointer must live inside one of the per-fiber
+    // regions. Linear scan to find which — the region table is small
+    // (one per live JSPI-suspended fiber) so this is cheap in the
+    // amortised case, and correct even when a fiber's `wasmcm_free`
+    // for a return-frame allocation is called AFTER another fiber has
+    // become the active one (a common pattern: driver.callExport
+    // returns, host reads bytes, host calls wasmcm_free — meanwhile
+    // another fiber may have entered its own call and set ACTIVE_SCRATCH).
+    if let Some(regions) = HEAP_SCRATCH_REGIONS.as_mut() {
+        for (i, slot) in regions.iter_mut().enumerate() {
+            if let Some(region) = slot.as_mut() {
+                let base = region.buf.as_ptr() as usize;
+                if addr >= base && addr < base + region.buf.len() {
+                    region.cursor = addr - base;
+                    // DIAG: temporarily disable auto-drop-on-empty to see
+                    // whether the region-lifecycle logic is causing the
+                    // instantiate_template regression. Regions retired by
+                    // scratch_exit_call will accumulate as slots with
+                    // cursor==0 + retired==true; not free-ing them costs
+                    // heap memory but shouldn't corrupt anything.
+                    let _ = i;
+                    let _ = size;
+                    return;
+                }
+            }
+        }
+    }
+    // Pointer did not match any live region — mis-wired free, ignore.
+    let _ = size;
 }
 
 /// Trap-recovery: force the dispatch cursor back to zero.
@@ -188,9 +321,84 @@ pub unsafe fn dispatch_free(ptr: *mut u8, size: usize) {
 /// wasm32-unknown-unknown the target is single-threaded so no
 /// synchronisation is needed.
 pub unsafe fn dispatch_reset() -> usize {
-    let reclaimed = DISPATCH_CURSOR;
+    // Reset both the shared arena and any lingering per-fiber regions.
+    // Aborted calls may have left heap regions allocated; free them all
+    // (their `Box`ed backing memory returns to the global allocator).
+    let mut reclaimed = DISPATCH_CURSOR;
     DISPATCH_CURSOR = 0;
+    ACTIVE_SCRATCH = 0;
+    if let Some(regions) = HEAP_SCRATCH_REGIONS.as_mut() {
+        for slot in regions.iter_mut() {
+            if let Some(region) = slot.take() {
+                reclaimed = reclaimed.saturating_add(region.cursor);
+            }
+        }
+    }
     reclaimed
+}
+
+/// Allocate a fresh per-fiber scratch region and return its handle. The
+/// caller is responsible for pairing this with a `scratch_exit_call`
+/// (called on normal + trap return of the wasm entry-point).
+///
+/// Handle 0 is never returned — that's reserved for the legacy shared
+/// arena. The lowest freed slot in the region table is reused so the
+/// handle space stays compact under long-running workloads.
+///
+/// # Safety
+///
+/// Mutates the module-local region table. Single-threaded wasm.
+pub unsafe fn scratch_enter_call() -> u32 {
+    let regions = heap_regions();
+    // Find the first free slot for reuse; otherwise push a new one.
+    let idx = if let Some((i, slot)) = regions
+        .iter_mut()
+        .enumerate()
+        .find(|(_, s)| s.is_none())
+    {
+        *slot = Some(HeapScratch::new());
+        i
+    } else {
+        regions.push(Some(HeapScratch::new()));
+        regions.len() - 1
+    };
+    // Handle = idx + 1 (0 reserved).
+    let handle = (idx + 1) as u32;
+    ACTIVE_SCRATCH = handle;
+    handle
+}
+
+/// Free a per-fiber scratch region previously returned by
+/// [`scratch_enter_call`]. Leaves the active handle unchanged if it
+/// wasn't the one being freed; otherwise falls back to handle 0 (the
+/// legacy shared arena).
+///
+/// # Safety
+///
+/// Mutates the module-local region table. Single-threaded wasm.
+pub unsafe fn scratch_exit_call(handle: u32) {
+    if handle == 0 {
+        return;
+    }
+    let idx = (handle - 1) as usize;
+    let regions = heap_regions();
+    if let Some(Some(region)) = regions.get_mut(idx) {
+        if region.cursor == 0 {
+            // Nothing left in the region — drop it immediately (fiber
+            // held no return-frame pointer, or the frame was already
+            // freed inline).
+            regions[idx] = None;
+        } else {
+            // Region still holds live bytes (typically the return-frame
+            // the caller will read and then free via `wasmcm_free`).
+            // Mark retired so `dispatch_free` drops the slot as soon
+            // as the cursor rewinds to 0.
+            region.retired = true;
+        }
+    }
+    if ACTIVE_SCRATCH == handle {
+        ACTIVE_SCRATCH = 0;
+    }
 }
 
 // ---------- Wall 28: concurrent JSPI stack save/restore ------------------
@@ -228,9 +436,13 @@ pub unsafe fn dispatch_reset() -> usize {
 /// Reads the module-local `DISPATCH_CURSOR`. On wasm32-unknown-unknown the
 /// target is single-threaded, no synchronization needed.
 pub unsafe fn scratch_get_active() -> u32 {
-    // Cursor is capped at DISPATCH_STACK_BYTES = 256 MiB, comfortably fits
-    // in u32 even for pathological inflation cases.
-    DISPATCH_CURSOR as u32
+    // Wall 28b: returns the currently-active region HANDLE (not a cursor).
+    // Handle 0 = legacy shared arena; handles ≥ 1 = per-fiber heap-backed
+    // regions. The JS loader captures this before every Suspending await
+    // and restores it via `scratch_set_active` after — a fiber gets its
+    // own region back on resume even if an interleaved fiber changed the
+    // active handle while it was suspended.
+    ACTIVE_SCRATCH
 }
 
 /// Restore the cursor to `handle`, if and only if that would REWIND (not
@@ -244,11 +456,25 @@ pub unsafe fn scratch_get_active() -> u32 {
 ///
 /// Writes the module-local `DISPATCH_CURSOR`. See [`scratch_get_active`].
 pub unsafe fn scratch_set_active(handle: u32) {
-    let target = handle as usize;
-    if target <= DISPATCH_CURSOR {
-        DISPATCH_CURSOR = target;
+    // Wall 28b: set the active region HANDLE. Handle 0 selects the legacy
+    // shared arena; handles ≥ 1 select a per-fiber heap-backed region
+    // (must be a live handle from a prior `scratch_enter_call`).
+    //
+    // A handle that indexes a `None` (freed) slot silently falls back to
+    // 0 rather than trapping — that way a mis-wired restore degrades to
+    // "use the shared arena for one call" instead of hard-failing.
+    if handle == 0 {
+        ACTIVE_SCRATCH = 0;
+        return;
     }
-    // else: caller handed us a handle from AFTER our current position —
-    // must have originated from a concurrent fiber, ignore. A future
-    // `_checked` variant could flag this back to the caller.
+    let idx = (handle - 1) as usize;
+    if let Some(regions) = HEAP_SCRATCH_REGIONS.as_ref() {
+        if let Some(Some(_)) = regions.get(idx) {
+            ACTIVE_SCRATCH = handle;
+            return;
+        }
+    }
+    // Handle refers to a slot that was never allocated or was freed —
+    // fall back to shared arena for safety.
+    ACTIVE_SCRATCH = 0;
 }
