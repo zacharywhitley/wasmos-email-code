@@ -51,11 +51,57 @@ export interface DecomposeManifest {
 // -----------------------------------------------------------------
 // Driver — the raw-C-ABI-shaped harness the loader returns.
 // -----------------------------------------------------------------
+//
+// JSPI Promise-wrap sharp edge (READ BEFORE WRITING A STRUCTURAL
+// DRIVER PARAM). Two methods change return type between sync and JSPI
+// mode because the underlying wasm exports get wrapped in
+// `WebAssembly.promising` when JSPI is engaged:
+//
+//   * `instantiateWithImports` — `number` in sync, `Promise<number>`
+//     in JSPI (a `host-call` fired during instantiation may suspend
+//     on a Promise-returning router).
+//   * `callExport` — `Uint8Array` in sync, `Promise<Uint8Array>` in
+//     JSPI (same reason — the router can suspend mid-call for
+//     `session.run` / `fetch` / any Promise-returning host work).
+//
+// `parseComponent`, `registerHostProvider`, `registerRouter`, `alloc`,
+// `free`, and the `provideprecompiledModule[WithBytes]` helpers are
+// pure guest work with no host round-trip — their return types are
+// identical in both modes and are NOT Promise-wrapped.
+//
+// If your consumer statically knows the driver mode, import the
+// precise interface (`RuntimeGuestDriver` for sync,
+// `RuntimeGuestJspiDriver` for JSPI) and let TypeScript keep the
+// return types tight. If your consumer accepts a driver whose mode
+// is decided at boot time (e.g. `{ jspi: "auto" }`, or a helper
+// library that forwards whatever the caller booted), take
+// `AnyRuntimeGuestDriver` — the union yields
+// `number | Promise<number>` and `Uint8Array | Promise<Uint8Array>`
+// on the two affected calls, so TypeScript forces an `await` and the
+// downstream code cannot silently store a Promise as a u32 handle.
+//
+// The "silent Promise as handle" failure mode is not hypothetical:
+// under JSPI a missing await captures the returned Promise object,
+// coerces it through `BigInt.asUintN(64, ...)` inside the driver's
+// next call, and traps with
+//   `wasmcm_call_export_v2: guest err tag=8 msg=instance handle out
+//    of range`
+// on the first `callExport`. Awaiting unconditionally works in both
+// modes — `await` on a plain number resolves to itself — so the
+// widened union return on `AnyRuntimeGuestDriver` is the safest
+// structural default.
 
 /**
  * Driver methods that behave the same in sync and JSPI modes. Split
  * out so the JSPI-vs-sync return-type divergence lives on the two
  * subinterfaces below without duplicating boilerplate.
+ *
+ * None of the base methods below are JSPI-Promise-wrapped —
+ * `parseComponent`, `registerHostProvider`, `registerRouter`,
+ * `provideprecompiledModule[WithBytes]`, `alloc`, and `free` are pure
+ * guest / JS work with no `host-call` round-trip. See the header
+ * comment above for the two methods that DO diverge
+ * (`instantiateWithImports` and `callExport`, on the subinterfaces).
  */
 interface RuntimeGuestDriverBase {
   /**
@@ -139,6 +185,14 @@ interface RuntimeGuestDriverBase {
  * helpers). Handles are opaque `u32` slot indices minted by the
  * runtime-guest. Return `Uint8Array` payloads are freshly-allocated
  * copies owned by the JS caller.
+ *
+ * Only import this precise sync-mode interface when the driver mode
+ * is statically known at the call site (i.e. you booted with
+ * `jspi: false` / omitted). If the driver you receive was booted
+ * with `jspi: true` or `jspi: "auto"`, use
+ * {@link RuntimeGuestJspiDriver} or {@link AnyRuntimeGuestDriver}
+ * instead — the widened returns will force `await`s and prevent the
+ * "Promise stored as handle" trap documented on the section header.
  */
 export interface RuntimeGuestDriver extends RuntimeGuestDriverBase {
   /** Discriminant: `false` in sync mode. */
@@ -148,6 +202,12 @@ export interface RuntimeGuestDriver extends RuntimeGuestDriverBase {
    * Instantiate a previously-parsed component, wiring each declared
    * import to a host-provider handle. Pass `[]` to instantiate a
    * component that declares no imports.
+   *
+   * Sync-mode return — the JSPI sibling
+   * ({@link RuntimeGuestJspiDriver.instantiateWithImports}) returns
+   * `Promise<number>`. If the mode is not statically known, take
+   * {@link AnyRuntimeGuestDriver} and TypeScript will widen this to
+   * `number | Promise<number>` so the caller is forced to `await`.
    */
   instantiateWithImports(
     componentHandle: number,
@@ -158,6 +218,13 @@ export interface RuntimeGuestDriver extends RuntimeGuestDriverBase {
    * Invoke a component export by canonical name, passing the raw
    * value-frame bytes as arguments. Returns the raw result frame
    * (empty `Uint8Array` when the export produces no results).
+   *
+   * Sync-mode return — the JSPI sibling
+   * ({@link RuntimeGuestJspiDriver.callExport}) returns
+   * `Promise<Uint8Array>`. If the mode is not statically known, take
+   * {@link AnyRuntimeGuestDriver} and TypeScript will widen this to
+   * `Uint8Array | Promise<Uint8Array>` so the caller is forced to
+   * `await`.
    */
   callExport(
     instanceHandle: number,
@@ -177,16 +244,47 @@ export interface RuntimeGuestDriver extends RuntimeGuestDriverBase {
  * a runtime that exposes `WebAssembly.Suspending` and
  * `WebAssembly.promising` (Chrome 137+, Node 26 default, Node 22
  * with `--experimental-wasm-jspi`).
+ *
+ * Sharp edge — every JSPI return must be awaited. See the section
+ * header comment for what happens when a `Promise<number>` handle
+ * is stored verbatim and later fed to `callExport`.
  */
 export interface RuntimeGuestJspiDriver extends RuntimeGuestDriverBase {
   /** Discriminant: `true` in JSPI mode. */
   readonly jspi: true;
 
+  /**
+   * Instantiate a previously-parsed component, wiring each declared
+   * import to a host-provider handle. Pass `[]` to instantiate a
+   * component that declares no imports.
+   *
+   * JSPI-mode return: `Promise<number>` (the underlying
+   * `wasmcm_instantiate_with_imports_v2` export is
+   * `WebAssembly.promising`-wrapped so a host callback fired during
+   * instantiation can suspend on a Promise-returning router). The
+   * sync sibling ({@link RuntimeGuestDriver.instantiateWithImports})
+   * returns `number` directly. Callers MUST `await` this method's
+   * return before treating it as an instance handle — capturing the
+   * Promise object verbatim traps at the next `callExport` with
+   * `instance handle out of range`.
+   */
   instantiateWithImports(
     componentHandle: number,
     imports: readonly RuntimeImportBinding[],
   ): Promise<number>;
 
+  /**
+   * Invoke a component export by canonical name, passing the raw
+   * value-frame bytes as arguments. Returns the raw result frame
+   * (empty `Uint8Array` when the export produces no results).
+   *
+   * JSPI-mode return: `Promise<Uint8Array>` (the underlying
+   * `wasmcm_call_export_v2` export is `WebAssembly.promising`-
+   * wrapped so a Suspending-wrapped router can await async host work
+   * mid-call). The sync sibling ({@link RuntimeGuestDriver.callExport})
+   * returns `Uint8Array` directly. Callers MUST `await` this
+   * method's return before decoding the result frame.
+   */
   callExport(
     instanceHandle: number,
     name: string,
@@ -194,7 +292,30 @@ export interface RuntimeGuestJspiDriver extends RuntimeGuestDriverBase {
   ): Promise<Uint8Array>;
 }
 
-/** Union of the two driver flavors — used when `jspi: "auto"` is passed. */
+/**
+ * Widened structural driver surface — the union of the sync and JSPI
+ * flavors. Returned by {@link bootRuntimeGuest} when the JSPI
+ * capability is decided at boot time (`jspi: "auto"`), and the
+ * recommended parameter type for any consumer that does not
+ * statically know which mode the driver is in.
+ *
+ * Because TypeScript takes the union of return types when a method
+ * is called on a union of interfaces, calls on this type widen to:
+ *
+ *   * `instantiateWithImports(...)` → `number | Promise<number>`
+ *   * `callExport(...)`             → `Uint8Array | Promise<Uint8Array>`
+ *
+ * Both widened returns fail to satisfy the `number` / `Uint8Array`
+ * parameter slots on the same driver's follow-up calls, so
+ * TypeScript refuses to let a missing `await` compile — exactly the
+ * safety the split-interface design provides for consumers that opt
+ * in. Callers who want to preserve a fast path can narrow via the
+ * `driver.jspi` discriminant.
+ *
+ * Awaiting unconditionally is always sound — `await` on a plain
+ * number resolves to itself — so structural consumers can also elect
+ * to await every JSPI-affected call regardless of the discriminant.
+ */
 export type AnyRuntimeGuestDriver = RuntimeGuestDriver | RuntimeGuestJspiDriver;
 
 /**

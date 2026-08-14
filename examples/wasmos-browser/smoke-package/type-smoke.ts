@@ -197,6 +197,28 @@ function _acceptAny(driver: AnyRuntimeGuestDriver): boolean {
   return driver.jspi;
 }
 
+// AnyRuntimeGuestDriver widens the JSPI-affected returns so a
+// structural consumer that does not statically know the mode is
+// forced by TypeScript to `await` before treating the value as a
+// concrete handle or frame. This asserts the widened return shape
+// that guards against the "Promise stored as u32 handle" trap.
+async function _acceptAnyWidened(driver: AnyRuntimeGuestDriver): Promise<void> {
+  const rawHandle: number | Promise<number> = driver.instantiateWithImports(
+    0,
+    [],
+  );
+  const rawFrame: Uint8Array | Promise<Uint8Array> = driver.callExport(
+    0,
+    'run',
+    new Uint8Array(0),
+  );
+  // Awaiting is sound for both arms of the union.
+  const handle: number = await rawHandle;
+  const frame: Uint8Array = await rawFrame;
+  void handle;
+  void frame;
+}
+
 export {
   bootFromBytes,
   bootFromArrayBuffer,
