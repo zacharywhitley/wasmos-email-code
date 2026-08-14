@@ -455,7 +455,24 @@ export class BrowserRuntime {
     }
   }
 
-  /** Enqueue into the target: wake a loop-actor parked on `recv`, else mailbox. */
+  /** Enqueue into the target: wake a loop-actor parked on `recv`, else mailbox.
+   *
+   *  Wake rules (Slice 4 JSPI concurrency invariant): the shared runtime-guest
+   *  driver cannot support two live JSPI stacks over the same guest memory —
+   *  their dispatch-scratch allocations race and corrupt each other's frames.
+   *  So we only wake `drain` when the target MUST run for someone else to
+   *  make progress:
+   *    - a correlated request (`call`) into a turn-actor: the caller is
+   *      JSPI-suspended awaiting the callee's reply — wake so the callee runs
+   *      and `replyTo` resolves the caller.
+   *    - a delivery into a worker-actor: no in-context guest is live on the
+   *      driver, so waking is safe (the worker runs in its own Web Worker).
+   *    - a loop-actor parked on `recv`: resolved inline via `recvWaiter`.
+   *  A non-correlated in-context `send` into a turn-actor SKIPS the wake —
+   *  the sender's guest is still executing on the shared driver, and eagerly
+   *  dispatching the target would race a second JSPI stack against it. The
+   *  target's turn runs naturally as soon as the sender's `runTurn` resolves
+   *  (pump() is called after every inFlight settles). */
   private enqueue(entry: Entry, msg: Message): void {
     if (entry.kind === 'loop' && entry.recvWaiter) {
       const waiter = entry.recvWaiter
@@ -463,9 +480,9 @@ export class BrowserRuntime {
       waiter(msg)
     } else {
       entry.mailbox.push(msg)
-      // Wake a parked drain so it re-pumps (covers async deliveries — a Tier-W
-      // actor's outbound host-call arriving after pump already ran).
-      this.wakeResolve?.()
+      if (msg.correlation !== undefined || entry.kind === 'worker') {
+        this.wakeResolve?.()
+      }
     }
   }
 
@@ -525,15 +542,23 @@ export class BrowserRuntime {
    * rejecting — a mid-turn kill in the SHARED context, no Web Worker needed), and
    * otherwise yields to the event loop so other actors interleave (mid-turn
    * fairness — the thing the cooperative scheduler lacked for a single long turn).
+   *
+   * Yielding to the event loop happens FIRST — before the deadline check —
+   * so a guest that ignores the rejection (e.g. `let _ = host::call(…)`) can
+   * still not starve the JS event loop: each yield surrenders one tick even
+   * when we're about to throw. Without this, a badly-behaved spinning guest
+   * would drive a tight wasm-JSPI-wasm loop that no `setTimeout` (including
+   * the scenario watchdog's) could ever fire against.
    */
   private async tierAYield(name: string): Promise<Uint8Array> {
     this.yields.push(name)
+    // Yield first so the event loop pumps unconditionally — see the note above.
+    await new Promise((resolve) => setTimeout(resolve, 0))
     const entry = this.actors.get(name)
     if (entry?.turnDeadline !== undefined && performance.now() > entry.turnDeadline) {
       entry.tierAKilled = true
       throw new Error('girder: tier-a turn deadline exceeded')
     }
-    await new Promise((resolve) => setTimeout(resolve, 0)) // yield to the event loop
     return new Uint8Array()
   }
 

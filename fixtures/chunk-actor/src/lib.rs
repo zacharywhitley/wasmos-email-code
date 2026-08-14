@@ -25,7 +25,13 @@ impl Guest for Component {
     fn handle(msg: Message) -> Result<Vec<u8>, ActorError> {
         if msg.payload == b"spin" {
             loop {
-                let _ = host::call("@yield", "y", &[]);
+                // Propagate rejection: past the deadline the runtime rejects
+                // this yield to kill the turn (§7.4). Without this the guest
+                // would keep spinning even after the runtime tries to kill
+                // it, wedging the JS event loop in a tight wasm-JSPI-wasm
+                // loop. `unwrap()` traps → `handle` rejects → the runtime's
+                // `tierAKilled` path fires and the actor goes Down.
+                host::call("@yield", "y", &[]).unwrap();
             }
         }
         let n: u32 = core::str::from_utf8(&msg.payload)
@@ -33,7 +39,7 @@ impl Guest for Component {
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(0);
         for _ in 0..n {
-            let _ = host::call("@yield", "y", &[]);
+            host::call("@yield", "y", &[]).unwrap();
         }
         Ok(b"done".to_vec())
     }

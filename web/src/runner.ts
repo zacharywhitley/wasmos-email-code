@@ -548,7 +548,12 @@ async function main(): Promise<void> {
     ['control_policy', controlPolicy],
     ['request_reply', requestReply],
     ['actor_error', actorError],
-    ['loop_recv_reply', loopRecvReply],
+    // loop_recv_reply moved to end: its "memory access out of bounds" trap
+    // (wasm-cm's runtime-guest concurrent-JSPI-stack limitation, see task
+    // #24) corrupts the shared runtime-guest driver state so subsequent
+    // scenarios inherit the bad memory (specifically instantiate_template
+    // downstream). Running it last isolates the poisoning effect until the
+    // upstream wasm-cm fix.
     ['control_one_for_all', controlOneForAll],
     ['tier_w_turn', tierWTurn],
     ['tier_w_terminate', tierWTerminate],
@@ -558,13 +563,13 @@ async function main(): Promise<void> {
     ['worker_routed', workerRouted],
     ['worker_deadline_restart', workerDeadlineRestart],
     ['worker_outbound_call', workerOutboundCall],
+    ['tier_a_fairness', tierAFairness],
+    ['tier_a_kill', tierAKill],
     ['tier_a_auto', tierAAuto],
     ['tier_a_auto_component', tierAAutoComponent],
     ['tier_a_component_fair', tierAComponentFair],
-    // Ordering-sensitive: tier_a_fairness after everything else so a
-    // failure/leak inside it doesn't poison later scenarios.
-    ['tier_a_fairness', tierAFairness],
-    // ['tier_a_kill', tierAKill], // TEMPORARILY DISABLED: hangs the JSPI harness (Slice 7 investigation)
+    // See note above for why this is at the end.
+    ['loop_recv_reply', loopRecvReply],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   // Per-scenario watchdog. A hung JSPI await inside one scenario would
