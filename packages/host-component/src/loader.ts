@@ -792,6 +792,50 @@ async function loadPortableRuntimeGuestHostComponent(
     );
   }
 
+  // Serialize concurrent `driver.callExport` invocations against the
+  // runtime-guest instance. Under JSPI mode the underlying export is
+  // `WebAssembly.promising`-wrapped, so a call that suspends on a
+  // host callback (WASI I/O, allocator hop, …) yields the JS event
+  // loop; a second caller entering `callExport` while the first is
+  // still parked trips wasm-cm's cross-instance-nesting guard
+  // (`ReentrancyGuard::try_enter` in `crates/wasmcm-runtime/src/
+  // reentrancy.rs`) and rejects with
+  // `reentry into instance #N rejected (cross-instance-nesting)`.
+  //
+  // The @wasmos/sdk `LiveInstance.callChain` closes the same race for
+  // its consumers (packages/sdk/src/instantiate.ts §"Serialize
+  // concurrent callExport invocations"), and the dataset-ducklink
+  // reference implementation applies the same per-instance queue at
+  // the driver-proxy layer (see the nj2 fix at
+  // packages/dataset-ducklink/src/ducklink-store.ts, commit 2934fe0).
+  // The portable-wasm host-component adapter drives the raw
+  // runtime-guest driver directly (no LiveInstance) and its
+  // `HostAdapter.invoke` surface can be driven concurrently by
+  // arbitrary framework code, so we reproduce the same per-instance
+  // proxy here. Every emitted-binding path — provider-registration
+  // resource drops, world-level methods, resource methods — flows
+  // through the single promise chain, so wasm-cm never observes two
+  // concurrent entries into the same instance.
+  //
+  // In-place mutation on the driver object matches ducklink's shape.
+  // `portableOptions.driver` callers (tests) hand us a fresh driver
+  // per manifest, so the wrap is scoped to this instance.
+  const rawCallExport = driver.callExport.bind(driver);
+  let callChain: Promise<unknown> = Promise.resolve();
+  driver.callExport = (
+    instanceHandle: number,
+    exportName: string,
+    argFrame: Uint8Array | ArrayBuffer,
+  ): Uint8Array | Promise<Uint8Array> => {
+    const run = () => rawCallExport(instanceHandle, exportName, argFrame);
+    // Chain off the previous link — success or failure. `.catch`
+    // swallows the rejection so a failed callExport doesn't
+    // permanently poison the queue for later callers.
+    const next = callChain.then(run, run);
+    callChain = next.catch(() => undefined);
+    return next;
+  };
+
   // ---------- 3. Build the host-provider impls ----------
   const wasiInterfaces =
     portableOptions.wasiInterfaces ?? DEFAULT_PORTABLE_WASI_INTERFACES;
