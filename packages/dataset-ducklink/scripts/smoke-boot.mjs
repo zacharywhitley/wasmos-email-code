@@ -305,7 +305,11 @@ if (execResult.tag === "err") {
 }
 const qr = execResult.val;
 const firstRow = qr.rows?.[0];
-console.log(`[smoke] SELECT 1 -> row=${JSON.stringify(firstRow)}`);
+console.log(
+  `[smoke] SELECT 1 -> row=${JSON.stringify(firstRow, (_k, v) =>
+    typeof v === "bigint" ? `${v}n` : v,
+  )}`,
+);
 
 console.log("[smoke] SELECT 1 -> ok");
 console.log("[smoke] OK");
