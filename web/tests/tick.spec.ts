@@ -3,7 +3,8 @@ import { test, expect, type Page } from '@playwright/test'
 async function girderResult(page: Page, name: string) {
   await page.goto('/')
   await page.waitForFunction(
-    () => (window as unknown as { girderResults?: unknown }).girderResults !== undefined,
+    (n) => ((window as unknown as { girderResults?: Record<string, unknown> }).girderResults ?? {})[n] !== undefined,
+    name,
     { timeout: 30000 }
   )
   return page.evaluate(

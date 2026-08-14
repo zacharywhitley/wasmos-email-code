@@ -359,7 +359,11 @@ export class BrowserRuntime {
     // `{tag:'err'}` as an ActorErrorReturned so classifyFailure classifies it
     // as a graceful actor-error (§8.4), not a trap.
     const unwrapOk = <T>(r: { tag: 'ok' | 'err'; val: unknown }, decode: (v: unknown) => T): T => {
-      if (r.tag !== 'ok') throw new ActorErrorReturned(r as { tag: string; val?: unknown })
+      // Pass the INNER actor-error variant (e.g. {tag:'internal', val:'...'}
+      // or {tag:'invalid-message', val:'...'}), not the outer result wrapper.
+      // describeError.JSON-stringifies .payload; the harness surface tests
+      // (actor-error.spec) assert on the inner shape.
+      if (r.tag !== 'ok') throw new ActorErrorReturned(r.val as { tag: string; val?: unknown })
       return decode(r.val)
     }
     const asBytes = (val: unknown): Uint8Array => new Uint8Array((val ?? []) as number[])
