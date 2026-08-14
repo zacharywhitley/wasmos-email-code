@@ -175,8 +175,9 @@ interface RuntimeGuestDriverBase {
 /**
  * Sync-mode driver — pre-JSPI shape, unchanged from earlier releases.
  * `callExport` and `instantiateWithImports` return values directly.
- * This is the default driver flavor when {@link bootRuntimeGuest} is
- * called without the `jspi` option.
+ * Returned by {@link bootRuntimeGuest} when the caller passes
+ * `{ jspi: false }` explicitly (omitting the option now defaults to
+ * `"auto"`, which returns {@link AnyRuntimeGuestDriver}).
  *
  * Thin JS wrapper over the raw runtime-guest C-ABI exports
  * (`wasmcm_parse_v2`, `wasmcm_register_host_provider`,
@@ -188,8 +189,8 @@ interface RuntimeGuestDriverBase {
  *
  * Only import this precise sync-mode interface when the driver mode
  * is statically known at the call site (i.e. you booted with
- * `jspi: false` / omitted). If the driver you receive was booted
- * with `jspi: true` or `jspi: "auto"`, use
+ * `{ jspi: false }`). If the driver you receive was booted with
+ * `jspi: true` or `jspi: "auto"` (the default), use
  * {@link RuntimeGuestJspiDriver} or {@link AnyRuntimeGuestDriver}
  * instead — the widened returns will force `await`s and prevent the
  * "Promise stored as handle" trap documented on the section header.
@@ -324,9 +325,22 @@ export type AnyRuntimeGuestDriver = RuntimeGuestDriver | RuntimeGuestJspiDriver;
  * `jspi` — WebAssembly JavaScript Promise Integration boot mode.
  *   * `true`   — force JSPI. Throws if the runtime lacks
  *     `WebAssembly.Suspending` / `WebAssembly.promising`.
- *   * `"auto"` — enable when detected, else fall back to sync mode.
- *   * `false` / omitted — sync mode (default; existing consumers
- *     don't need to change).
+ *   * `"auto"` / omitted — enable when detected, else fall back to
+ *     sync mode. This is the default. On runtimes with JSPI (Chrome
+ *     137+, Node 26 default, Node 22 with `--experimental-wasm-jspi`)
+ *     the runtime-guest routes `host-compile` through
+ *     `WebAssembly.compile` and `host-instantiate-with-imports`
+ *     through `WebAssembly.instantiate` (both async, no 8 MB
+ *     main-thread cap), unblocking Wall A for large components
+ *     whose core sub-modules exceed the sync-compile ceiling
+ *     (DuckLink's 42.5 MB `ducklink_core.wasm` being the motivating
+ *     case). Runtimes without JSPI fall through to sync mode —
+ *     no regression vs the pre-auto default.
+ *   * `false` — force sync mode. Explicit opt-out for consumers
+ *     that depend on the sync-shaped driver return types (`number`
+ *     rather than `Promise<number>`) or that know their workload
+ *     fits under the sync cap and prefer to skip the
+ *     `WebAssembly.promising` wrapper cost.
  *
  * See the loader's JSDoc for the full contract; short version: JSPI
  * mode wraps the embedder-callbacks `host-call` closure in
@@ -370,9 +384,11 @@ export interface BootRuntimeGuestOptions {
 
 /**
  * Bundle returned by sync-mode {@link bootRuntimeGuest} /
- * {@link bootRuntimeGuestFromUrl} — the default. `driver` is the
- * primary consumer surface; the raw `module` / `instance` / `memory` /
- * `ex` handles are exposed so advanced hosts can reach past the driver
+ * {@link bootRuntimeGuestFromUrl} — i.e. under an explicit
+ * `{ jspi: false }`. (Omitting the option now defaults to `"auto"`,
+ * which returns {@link RuntimeGuestAnyBoot}.) `driver` is the primary
+ * consumer surface; the raw `module` / `instance` / `memory` / `ex`
+ * handles are exposed so advanced hosts can reach past the driver
  * when the driver's shape does not cover their use case (rare).
  */
 export interface RuntimeGuestBoot {
@@ -398,7 +414,10 @@ export interface RuntimeGuestJspiBoot {
   driver: RuntimeGuestJspiDriver;
 }
 
-/** Union returned when the JSPI capability is decided at runtime (`{ jspi: "auto" }`). */
+/**
+ * Union returned when the JSPI capability is decided at runtime
+ * (`{ jspi: "auto" }`, or an omitted `jspi` — the default).
+ */
 export interface RuntimeGuestAnyBoot {
   module: WebAssembly.Module;
   instance: WebAssembly.Instance;
@@ -483,6 +502,11 @@ export declare function jspiAvailable(): boolean;
  * One-shot convenience — fetch the raw runtime-guest bytes from `url`
  * and then boot the guest. Overloaded on the `jspi` option so callers
  * that opt in statically get the async driver types without a cast.
+ *
+ * Note the omitted-options default flavor is `"auto"` — same as
+ * passing `{ jspi: "auto" }`. Callers who need the strict sync-only
+ * driver types (`number` / `Uint8Array` returns rather than the
+ * widened union) must pass `{ jspi: false }` explicitly.
  */
 export declare function bootRuntimeGuestFromUrl(
   url: string | URL,
@@ -490,12 +514,12 @@ export declare function bootRuntimeGuestFromUrl(
 ): Promise<RuntimeGuestJspiBoot>;
 export declare function bootRuntimeGuestFromUrl(
   url: string | URL,
-  options: BootRuntimeGuestOptions & { jspi: "auto" },
-): Promise<RuntimeGuestAnyBoot>;
+  options: BootRuntimeGuestOptions & { jspi: false },
+): Promise<RuntimeGuestBoot>;
 export declare function bootRuntimeGuestFromUrl(
   url: string | URL,
-  options?: BootRuntimeGuestOptions & { jspi?: false | undefined },
-): Promise<RuntimeGuestBoot>;
+  options?: BootRuntimeGuestOptions & { jspi?: "auto" | undefined },
+): Promise<RuntimeGuestAnyBoot>;
 
 /**
  * Instantiate a raw runtime-guest module with the WasmCM host-side
@@ -507,10 +531,19 @@ export declare function bootRuntimeGuestFromUrl(
  * on hosts that ban runtime compilation (Cloudflare Workers) — pass
  * the module produced by the bundler's CompiledWasm rule.
  *
- * Pass `{ jspi: true }` (or `"auto"`) to enable JSPI boot mode —
- * lets embedder-callbacks routers return Promises. See the loader's
- * JSDoc for the contract. Overloaded on the `jspi` option so a static
- * `{ jspi: true }` yields the async driver types without a cast.
+ * `{ jspi: true }` forces JSPI boot mode (throws if the runtime
+ * lacks JSPI); `{ jspi: false }` forces sync mode. Omitting `jspi`
+ * (or passing `"auto"`) auto-enables JSPI when the runtime exposes
+ * it, which is the recommended default: it lets embedder-callbacks
+ * routers return Promises AND routes workload `host-compile` /
+ * `host-instantiate-with-imports` through the async
+ * `WebAssembly.compile` / `WebAssembly.instantiate` APIs, unblocking
+ * Wall A (V8's 8 MB main-thread sync-compile cap).
+ *
+ * Overloaded on the `jspi` option so a static `{ jspi: true }` yields
+ * the async driver types without a cast; omitting the option yields
+ * the widened `AnyRuntimeGuestDriver` — see the JSPI Promise-wrap
+ * sharp-edge header above for the type-level safety this provides.
  */
 export declare function bootRuntimeGuest(
   bytesOrModule: Uint8Array | ArrayBuffer | WebAssembly.Module,
@@ -518,12 +551,12 @@ export declare function bootRuntimeGuest(
 ): Promise<RuntimeGuestJspiBoot>;
 export declare function bootRuntimeGuest(
   bytesOrModule: Uint8Array | ArrayBuffer | WebAssembly.Module,
-  options: BootRuntimeGuestOptions & { jspi: "auto" },
-): Promise<RuntimeGuestAnyBoot>;
+  options: BootRuntimeGuestOptions & { jspi: false },
+): Promise<RuntimeGuestBoot>;
 export declare function bootRuntimeGuest(
   bytesOrModule: Uint8Array | ArrayBuffer | WebAssembly.Module,
-  options?: BootRuntimeGuestOptions & { jspi?: false | undefined },
-): Promise<RuntimeGuestBoot>;
+  options?: BootRuntimeGuestOptions & { jspi?: "auto" | undefined },
+): Promise<RuntimeGuestAnyBoot>;
 
 /**
  * Common shape returned by {@link bootComponentGuest} — the runtime-
@@ -579,7 +612,9 @@ export interface BootComponentGuestOptions extends BootRuntimeGuestOptions {
  * interpreter. See the loader's JSDoc for the full contract.
  *
  * Overloaded on the `jspi` option so `{ jspi: true }` yields the async
- * driver bundle without a cast.
+ * driver bundle without a cast. Omitting `jspi` (or passing `"auto"`)
+ * defaults to the auto-detection path — see
+ * {@link bootRuntimeGuest} for what that implies.
  */
 export declare function bootComponentGuest(
   componentBytes: Uint8Array | ArrayBuffer,
@@ -587,12 +622,12 @@ export declare function bootComponentGuest(
 ): Promise<ComponentGuestJspiBoot>;
 export declare function bootComponentGuest(
   componentBytes: Uint8Array | ArrayBuffer,
-  options: BootComponentGuestOptions & { jspi: "auto" },
-): Promise<ComponentGuestAnyBoot>;
+  options: BootComponentGuestOptions & { jspi: false },
+): Promise<ComponentGuestBoot>;
 export declare function bootComponentGuest(
   componentBytes: Uint8Array | ArrayBuffer,
-  options?: BootComponentGuestOptions,
-): Promise<ComponentGuestBoot>;
+  options?: BootComponentGuestOptions & { jspi?: "auto" | undefined },
+): Promise<ComponentGuestAnyBoot>;
 
 /** URL-fetching sibling of {@link bootComponentGuest}. */
 export declare function bootComponentGuestFromUrl(
@@ -601,12 +636,12 @@ export declare function bootComponentGuestFromUrl(
 ): Promise<ComponentGuestJspiBoot>;
 export declare function bootComponentGuestFromUrl(
   url: string | URL,
-  options: BootComponentGuestOptions & { jspi: "auto" },
-): Promise<ComponentGuestAnyBoot>;
+  options: BootComponentGuestOptions & { jspi: false },
+): Promise<ComponentGuestBoot>;
 export declare function bootComponentGuestFromUrl(
   url: string | URL,
-  options?: BootComponentGuestOptions,
-): Promise<ComponentGuestBoot>;
+  options?: BootComponentGuestOptions & { jspi?: "auto" | undefined },
+): Promise<ComponentGuestAnyBoot>;
 
 /**
  * Register every module in a `wasmcm-decompose`-emitted manifest with

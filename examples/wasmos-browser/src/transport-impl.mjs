@@ -449,6 +449,34 @@ export function hostCompile(bytes) {
   } catch (e) {
     // Both LinkError-adjacent and CompileError funnel here on Node.
     const msg = e && e.message ? String(e.message) : String(e);
+    // Wall A diagnostic: V8 caps main-thread sync compilation at 8 MB
+    // (`WebAssembly.Compile is disallowed on the main thread, if the
+    // buffer size is larger than 8MB`). Any component with a large core
+    // sub-module (DuckLink's 42.5 MB `ducklink_core.wasm`, MuPDF,
+    // PDFium, ffmpeg — every real-world browser workload of note) trips
+    // this. The Suspending-wrapped async `hostCompileAsync` route
+    // exists precisely for this — surface the fix instead of parroting
+    // V8's opaque line back to the caller.
+    const isWallA = /disallowed on the main thread/i.test(msg)
+      || (typeof RangeError !== "undefined" && e instanceof RangeError
+          && /8\s*MB/i.test(msg));
+    if (isWallA) {
+      const bytesLen = src && typeof src.byteLength === "number"
+        ? src.byteLength
+        : (src && typeof src.length === "number" ? src.length : -1);
+      throw err(
+        HOST_ERR_COMPILE,
+        "host-compile: " + msg + " (module is " +
+          (bytesLen >= 0 ? bytesLen + " B" : "of unknown size") +
+          "). This is Wall A — V8's 8 MB main-thread sync-compile cap. " +
+          "Boot the runtime-guest with `{ jspi: \"auto\" }` (the default " +
+          "on modern browsers / Node 26+) so `host-compile` routes " +
+          "through the async `WebAssembly.compile` path via " +
+          "`WebAssembly.Suspending`, or precompile the core module at " +
+          "build time and register it with `hostRegisterPrecompiledModule` " +
+          "+ `driver.provideprecompiledModule` before parseComponent runs.",
+      );
+    }
     throw err(HOST_ERR_COMPILE, `host-compile: ${msg}`);
   }
   const imports = WebAssembly.Module.imports(mod);

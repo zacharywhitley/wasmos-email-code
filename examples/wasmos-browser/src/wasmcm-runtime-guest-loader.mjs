@@ -703,9 +703,20 @@ export async function bootComponentGuestFromUrl(url, options = {}) {
  *
  * Modes:
  *  - `{ jspi: true }`  — force JSPI. Throws if the runtime lacks it.
- *  - `{ jspi: "auto" }` — enable when detected, else sync.
- *  - `{ jspi: false }` / omitted — sync mode. Default so existing
- *    consumers don't break.
+ *  - `{ jspi: "auto" }` / omitted — enable when detected, else sync.
+ *    This is the default: on modern browsers (Chrome 137+) and Node 26+
+ *    the runtime-guest transports its workload core-module compile +
+ *    instantiate through the async `WebAssembly.compile` /
+ *    `WebAssembly.instantiate` routes (which have no 8 MB main-thread
+ *    cap), unblocking large components (e.g. DuckLink's 42.5 MB
+ *    `ducklink_core.wasm`) that would otherwise hit V8's
+ *    "WebAssembly.Compile is disallowed on the main thread, if the
+ *    buffer size is larger than 8MB" wall. Runtimes without JSPI fall
+ *    back to sync mode — behavior identical to pre-auto callers.
+ *  - `{ jspi: false }`  — force sync mode. Explicit opt-out for
+ *    consumers that need the sync-shaped driver return types (numbers,
+ *    not `Promise<number>`) or that know their workload fits under the
+ *    8 MB cap and prefer to avoid the promising-wrapper cost.
  *
  * # `options.instrumentCore` / `options.instantiateCore` — embedder hooks
  *
@@ -757,10 +768,20 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
       );
     }
     jspi = true;
-  } else if (jspiRequested === "auto") {
-    jspi = jspiCap;
-  } else {
+  } else if (jspiRequested === false) {
+    // Explicit opt-out — stay in sync mode even where JSPI is available.
     jspi = false;
+  } else {
+    // `"auto"` and omitted (undefined) both auto-enable JSPI when the
+    // runtime exposes it. This unblocks Wall A — browsers cap main-
+    // thread sync `new WebAssembly.Module` at 8 MB, so any consumer
+    // instantiating a component whose core sub-modules exceed that
+    // (DuckLink's 42.5 MB `ducklink_core.wasm` is the motivating case)
+    // needs the JSPI-Suspending route for `host-compile` /
+    // `host-instantiate-with-imports` to reach `WebAssembly.compile` /
+    // `WebAssembly.instantiate`. Runtimes without JSPI still fall
+    // through to sync mode — no regression vs the pre-auto default.
+    jspi = jspiCap;
   }
   // Broadcast mode to transport-impl so `hostInstanceExportFunc`
   // knows whether to wrap raw wasm exports in `WebAssembly.promising`.

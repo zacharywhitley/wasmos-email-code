@@ -30,22 +30,37 @@ import {
 
 // -----------------------------------------------------------------
 // Entry-point signatures.
+//
+// The omitted-options overload now returns {@link RuntimeGuestAnyBoot}
+// — the default `jspi` mode flipped from `false` to `"auto"` so
+// browsers auto-enable the JSPI-Suspending compile route and clear
+// Wall A (V8's 8 MB main-thread sync-compile cap) without every
+// consumer having to opt in. Callers who still want the strict
+// sync-only bundle must pass `{ jspi: false }` explicitly.
 // -----------------------------------------------------------------
 
-async function bootFromBytes(bytes: Uint8Array): Promise<RuntimeGuestBoot> {
+async function bootFromBytes(bytes: Uint8Array): Promise<RuntimeGuestAnyBoot> {
   return await bootRuntimeGuest(bytes);
 }
 
-async function bootFromArrayBuffer(ab: ArrayBuffer): Promise<RuntimeGuestBoot> {
+async function bootFromArrayBuffer(ab: ArrayBuffer): Promise<RuntimeGuestAnyBoot> {
   return await bootRuntimeGuest(ab);
 }
 
-async function bootFromModule(mod: WebAssembly.Module): Promise<RuntimeGuestBoot> {
+async function bootFromModule(mod: WebAssembly.Module): Promise<RuntimeGuestAnyBoot> {
   return await bootRuntimeGuest(mod);
 }
 
-async function bootFromUrl(url: string): Promise<RuntimeGuestBoot> {
+async function bootFromUrl(url: string): Promise<RuntimeGuestAnyBoot> {
   return await bootRuntimeGuestFromUrl(url);
+}
+
+async function bootFromBytesSyncExplicit(bytes: Uint8Array): Promise<RuntimeGuestBoot> {
+  return await bootRuntimeGuest(bytes, { jspi: false });
+}
+
+async function bootFromUrlSyncExplicit(url: string): Promise<RuntimeGuestBoot> {
+  return await bootRuntimeGuestFromUrl(url, { jspi: false });
 }
 
 async function _readBytes(url: URL): Promise<Uint8Array> {
@@ -224,6 +239,8 @@ export {
   bootFromArrayBuffer,
   bootFromModule,
   bootFromUrl,
+  bootFromBytesSyncExplicit,
+  bootFromUrlSyncExplicit,
   bootJspi,
   bootAuto,
   bootFromUrlJspi,
