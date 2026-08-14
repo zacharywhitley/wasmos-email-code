@@ -548,12 +548,7 @@ async function main(): Promise<void> {
     ['control_policy', controlPolicy],
     ['request_reply', requestReply],
     ['actor_error', actorError],
-    // loop_recv_reply moved to end: its "memory access out of bounds" trap
-    // (wasm-cm's runtime-guest concurrent-JSPI-stack limitation, see task
-    // #24) corrupts the shared runtime-guest driver state so subsequent
-    // scenarios inherit the bad memory (specifically instantiate_template
-    // downstream). Running it last isolates the poisoning effect until the
-    // upstream wasm-cm fix.
+    ['loop_recv_reply', loopRecvReply],
     ['control_one_for_all', controlOneForAll],
     ['tier_w_turn', tierWTurn],
     ['tier_w_terminate', tierWTerminate],
@@ -568,8 +563,6 @@ async function main(): Promise<void> {
     ['tier_a_auto', tierAAuto],
     ['tier_a_auto_component', tierAAutoComponent],
     ['tier_a_component_fair', tierAComponentFair],
-    // See note above for why this is at the end.
-    ['loop_recv_reply', loopRecvReply],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   // Per-scenario watchdog. A hung JSPI await inside one scenario would
