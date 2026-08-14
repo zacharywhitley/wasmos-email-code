@@ -1,6 +1,6 @@
 # wasmos browser runtime — elena-wasm consumer plan
 
-**Status:** shipped, 2026-08-13 (W1a–W6 landed; both Node smoke boots pass end-to-end; browser milestone reached 2026-08-14 with dashboard rendering in Chrome post-Wall-A — see "Session outcome (August 2026)" below).
+**Status:** shipped, 2026-08-13 (W1a–W6 landed; both Node smoke boots pass end-to-end; browser milestone reached 2026-08-14 with dashboard rendering in Chrome post-Wall-A, then the browser probe fully greened after Wall C cleared with `pageErrorCount: 0` — see "Session outcome (August 2026)" below).
 **Blocks:** retiring `@bytecodealliance/jco` from every elena-wasm-side consumer (shipped W5); retiring `@tegmentum/wasi-polyfill` from consumer surface (shipped W4; bridge-internal retirement is a separate re-architecture).
 **Depends on:** [D-002](./decisions.md#d-002), [D-013](./decisions.md#d-013), [D-015](./decisions.md#d-015), [D-019](./decisions.md#d-019)
 
@@ -97,6 +97,8 @@ Even after retiring jco + wasi-polyfill, elena-wasm continues to own:
 
 **Browser milestone reached (2026-08-14).** DuckLink-backed data actually renders in Chrome. Playwright probe against `examples/vela-dashboard` post-Wall-A returns `bootStatus: ready`, `readyAttrSet: true`, three dashboard panels rendered (Latency p99, Error rate, Top errors), and six wasm fetches succeeded. The end-to-end path — `@tegmentum/wasmos-browser` boot scaffold → runtime-guest driver → `@wasmos/runtime-guest-bridge` → `@wasmos/dataset-ducklink` → dashboard — is live in a real browser, not just Node.
 
+**Browser probe PASSES (2026-08-14).** After Wall C cleared at `2934fe0`, the Playwright probe now returns `pageErrorCount: 0` alongside `bootStatus: ready`, three panels rendered with data, and the previously red `browser-smoke` CI job flips green. The full elena-wasm test suite (32/32) also passes. This is the first run where the browser boot completes with zero page errors — every visible runtime wall on the DuckLink → dashboard path is down.
+
 **Consumer surface state.** Zero source imports of `@bytecodealliance/jco` or `@tegmentum/wasi-polyfill` in elena-wasm consumer packages. Leftover hits are documented under SC3/SC4 (bridge internals + doc references + `pnpm-lock.yaml` transitive entries). Wasi-polyfill retirement path clarified: `nh4` investigation established that `@tegmentum/wasmos-host-js` is not a drop-in replacement for the bridge's polyfill plugin usage; retiring wasi-polyfill from the bridge itself is a separate re-architecture, not a consumer-surface concern.
 
 **Follow-up storm (not in original plan) shipped.**
@@ -111,19 +113,21 @@ Even after retiring jco + wasi-polyfill, elena-wasm continues to own:
 |---|---|---|---|
 | Wall B | Vite `TypeError` on runtime-guest-bridge module specifier (dynamic-import path) | `603229b fix(dataset-ducklink): swap dynamic imports to literal specifiers for Vite` | on elena-wasm main |
 | Wall A | `>8MB` main-thread synchronous compile rejected by Chromium | `284852b fix(wasmos-browser): default jspi to auto so browsers clear Wall A` on wit-js-bindgen main — flips `bootRuntimeGuest`'s `jspi` default to `"auto"`, routes through the existing JSPI async-compile branch, adds an actionable diagnostic when a caller pins sync mode on a >8MB module (ni1, merged by nj1) | on wit-js-bindgen main |
-| cross-instance-nesting | `reentry into instance #0 rejected` — post-Wall-A page errors captured by Playwright; dashboard still renders initial data. Likely dataset subscribe/poll pattern or reactive update callback re-entering the runtime-guest instance | under investigation (nj2, in progress) | not yet |
+| Wall C (cross-instance-nesting) | `CrossInstanceNesting` (`ReentrancyGuard::try_enter` at `wasm-cm/crates/wasmcm-runtime/src/reentrancy.rs:257`) — two coupled bugs in `packages/dataset-ducklink/src/ducklink-store.ts`: (1) dataset-ducklink drove the raw driver's `callExport` directly, and panel `subscribe()` polls in the same microtask flush issued overlapping calls that tripped the guard under JSPI; (2) `wrapEmittedDatabase` did a synchronous return-shape check on an emitted-async return (`r.tag` was undefined → `#prepare: slot 0 out of bounds` cascade) | `2934fe0 fix(dataset-ducklink): serialize driver.callExport + await async bindings` (nj2) — adds a per-instance promise-chain proxy on `driver.callExport` (mirrors the `LiveInstance.callChain` pattern in `packages/sdk/src/instantiate.ts:115`), widens the emitted-database wrapper to `MaybePromise<T>` with `async` methods threading `await` | on elena-wasm main |
 
 **Regression protection.**
 
 - Node smoke boots — `166a9f7 ci(smoke): aggregate the two Node smoke boots behind pnpm smoke + workflow` (nfr2) wires `pnpm smoke` (`scripts/run-smokes.sh`) + `.github/workflows/smoke-boot.yml`, propagating 0 / 77 / other exit-code semantics so a regression in either boot fails CI distinctly from a harness break.
-- Browser probe — CI seam for the vela-dashboard Playwright probe is in progress (nj3), and will similarly protect the browser boot once landed.
+- Browser probe — `f93cdae ci(smoke): add browser-smoke wrapper for vela-dashboard boot probe` (nj3) wires `scripts/run-browser-smoke.sh` + a `browser-smoke` job in `.github/workflows/smoke-boot.yml` (opt-in: push-to-main + nightly schedule + `workflow_dispatch`, not per-PR). The job stayed intentionally red on Wall C's `pageErrorCount: 12` and now flips green post-`2934fe0`.
 
 **Cross-repo landings.**
 
 - **wasm-cm** main at `9eab2dc` — marshal-walker scope-threading (`9eab2dc`) atop `Alias::Outer` inliner (`374c4ba`) and safety-net cycle-guard (`f2e931f`).
 - **wit-js-bindgen** main at `284852b` — B2 emitter (`66cb965`), F3 driver method (`2ee625f`), JSPI-gate (`e725590`), nf3 `Error`-shadowing (`36aee6a`), nh2 snapshot bless (`c1b3e90`), ng3 all-writer diagnostic (`b65e9c8`), nfr3 JSPI-affected driver typing widening (`f37bf31`, via ni2), ni1 Wall A default-`jspi: auto` fix (`284852b`, merged by nj1).
 
-**Known remaining walls.** No blocker for initial browser render. Cross-instance-nesting is the next active wall (nj2 investigating). The wasm-cm 21-commit branch (`feat/runtime-guest-extern-type-imports`) carries the FuncType-mismatch fix; landing it is user's coordination. DuckLink's `wasmos-wjs-bindgen` branch is ready for merge to DuckLink main (user's coordination).
+**Known remaining walls.** No runtime walls are currently blocking. Wall C (cross-instance-nesting) cleared at `2934fe0`; the browser probe passes with `pageErrorCount: 0` and the elena-wasm test suite is 32/32 green. Remaining items are pure coordination, not runtime blockers: (1) the wasm-cm 21-commit branch (`feat/runtime-guest-extern-type-imports`) carrying the FuncType-mismatch fix is ready for merge to wasm-cm main (user's judgment); (2) DuckLink's `wasmos-wjs-bindgen` branch is ready for merge to DuckLink main (user's judgment).
+
+**Emitter type-drift retrospective.** The `.d.mts declares T while .mjs returns Promise<T>` type-drift class was hit three times this session — first by agent `e` (`ec5f1e0 fix(host-component): await instantiateWithImports Promise under JSPI`), then by `nfr4` (`5681a8a fix(dataset-ducklink): await instantiateWithImports Promise under JSPI`), then by `nj2` in the sync-vs-async half of Wall C (`wrapEmittedDatabase` did a sync return-shape check on an emitted-async return). Each occurrence surfaced as a different downstream symptom (Node smoke boot hang, browser boot hang, `#prepare: slot 0 out of bounds` cascade), but the root cause was always the same: wit-js-bindgen's emitter widening a signature to `async` on the runtime side without widening the corresponding `.d.mts` declaration. `nk1` is landing the emitter-side fix in wit-js-bindgen that closes this class permanently (in progress at write time; wit-js-bindgen main still at `284852b`). `nk2` is auditing driver serialization across elena-wasm for any other subscribe/poll patterns that could reintroduce the concurrent-`callExport` half of Wall C (in progress).
 
 ## Historical note
 
