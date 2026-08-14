@@ -192,3 +192,63 @@ pub unsafe fn dispatch_reset() -> usize {
     DISPATCH_CURSOR = 0;
     reclaimed
 }
+
+// ---------- Wall 28: concurrent JSPI stack save/restore ------------------
+//
+// The host loader (`wasmcm-runtime-guest-loader.mjs`) wraps host-call and
+// friends in `WebAssembly.Suspending` under JSPI. When those await, control
+// returns to JS which is free to enter another `wasmcm_call_export_v2` from
+// a different fiber (e.g. girder's loop-actor `run()` parked on `host.recv`
+// while a turn-actor's `handle()` fires a `host.call`). Each such call
+// allocates on the same shared dispatch-scratch cursor; if fiber A suspends
+// at cursor P_A and fiber B runs on top of it — allocating past P_A and
+// then freeing — the cursor lands wherever B left it, so when A resumes
+// and does more allocations they land past B's still-live region. Worse:
+// if A's original suspend was itself holding a scratch region (rare — most
+// suspends happen with scratch already freed, but it's not guaranteed by
+// the ABI), that region is now stale.
+//
+// Fix: expose the cursor as an opaque handle. The JS loader captures the
+// handle before every await and restores it after. Concretely `set_active`
+// only ever REWINDS the cursor — it never advances it, so a spurious
+// call from JS cannot corrupt a running fiber. `get_active` is just a
+// cursor read (cheap; no allocation).
+//
+// This is a strict superset of the pre-Wall-28 behavior — guests / callers
+// that never touch these still see the same LIFO bump-with-checkpoints
+// discipline. It only kicks in when JSPI actually interleaves fibers.
+
+/// Return an opaque handle representing the current active-scratch state.
+///
+/// Handle is the current cursor value (a byte offset into the scratch
+/// arena). Cheap; no allocation. Consumed by [`scratch_set_active`].
+///
+/// # Safety
+///
+/// Reads the module-local `DISPATCH_CURSOR`. On wasm32-unknown-unknown the
+/// target is single-threaded, no synchronization needed.
+pub unsafe fn scratch_get_active() -> u32 {
+    // Cursor is capped at DISPATCH_STACK_BYTES = 256 MiB, comfortably fits
+    // in u32 even for pathological inflation cases.
+    DISPATCH_CURSOR as u32
+}
+
+/// Restore the cursor to `handle`, if and only if that would REWIND (not
+/// advance) it. Advancing would move the watermark past live allocations,
+/// which is never what a restore-after-suspend intends. A no-op rather
+/// than a trap so the guard is safe to arm unconditionally around every
+/// suspend site — a well-behaved caller passes back its own snapshot,
+/// which by construction cannot exceed the current cursor.
+///
+/// # Safety
+///
+/// Writes the module-local `DISPATCH_CURSOR`. See [`scratch_get_active`].
+pub unsafe fn scratch_set_active(handle: u32) {
+    let target = handle as usize;
+    if target <= DISPATCH_CURSOR {
+        DISPATCH_CURSOR = target;
+    }
+    // else: caller handed us a handle from AFTER our current position —
+    // must have originated from a concurrent fiber, ignore. A future
+    // `_checked` variant could flag this back to the caller.
+}

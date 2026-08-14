@@ -29,7 +29,7 @@ use wasmcm_runtime::{
     HostCallbackDispatch, HostProviderId, ImportedInstance, RuntimeError,
 };
 
-use crate::allocator::{dispatch_alloc, dispatch_free};
+use crate::allocator::{dispatch_alloc, dispatch_free, scratch_get_active, scratch_set_active};
 use crate::codec;
 use crate::dispatch;
 use crate::host_func_registry;
@@ -150,6 +150,40 @@ pub extern "C" fn wasmcm_free(ptr: u32, size: u32) {
     }
     // SAFETY: paired with a prior wasmcm_alloc.
     unsafe { dispatch_free(ptr as *mut u8, size as usize) };
+}
+
+/// Wall 28 (concurrent JSPI stacks): return an opaque handle representing
+/// the current active-scratch cursor state. The JS loader captures this
+/// before every `WebAssembly.Suspending` await and hands it back via
+/// [`wasmcm_scratch_set_active`] after the await resolves — a fiber that
+/// gets interleaved with another fiber (loop-actor `run()` parked on
+/// `host.recv` while a turn-actor's `handle()` fires) then finds its own
+/// scratch position on resume rather than wherever the intervening
+/// fiber left the cursor. See `crate::allocator::scratch_get_active`
+/// for the full rationale.
+///
+/// # Safety
+///
+/// Reads the module-local dispatch cursor. Trivial.
+#[no_mangle]
+pub extern "C" fn wasmcm_scratch_get_active() -> u32 {
+    // SAFETY: single-threaded wasm; leaf read of a module-local usize.
+    unsafe { scratch_get_active() }
+}
+
+/// Wall 28 (concurrent JSPI stacks): rewind the active-scratch cursor to
+/// `handle` (a value previously returned by [`wasmcm_scratch_get_active`]).
+/// A no-op when `handle` would advance the cursor rather than rewind it —
+/// see `crate::allocator::scratch_set_active` for why. Safe to arm
+/// unconditionally around every `WebAssembly.Suspending` await site.
+///
+/// # Safety
+///
+/// Writes the module-local dispatch cursor. Trivial.
+#[no_mangle]
+pub extern "C" fn wasmcm_scratch_set_active(handle: u32) {
+    // SAFETY: single-threaded wasm; leaf write of a module-local usize.
+    unsafe { scratch_set_active(handle) };
 }
 
 /// Invoke the callback whose id was assigned at binding time.
