@@ -1,6 +1,6 @@
 # wasmos browser runtime — elena-wasm consumer plan
 
-**Status:** shipped, 2026-08-13 (W1a–W6 landed; both Node smoke boots pass end-to-end — see "Session outcome (August 2026)" below).
+**Status:** shipped, 2026-08-13 (W1a–W6 landed; both Node smoke boots pass end-to-end; browser milestone reached 2026-08-14 with dashboard rendering in Chrome post-Wall-A — see "Session outcome (August 2026)" below).
 **Blocks:** retiring `@bytecodealliance/jco` from every elena-wasm-side consumer (shipped W5); retiring `@tegmentum/wasi-polyfill` from consumer surface (shipped W4; bridge-internal retirement is a separate re-architecture).
 **Depends on:** [D-002](./decisions.md#d-002), [D-013](./decisions.md#d-013), [D-015](./decisions.md#d-015), [D-019](./decisions.md#d-019)
 
@@ -95,19 +95,35 @@ Even after retiring jco + wasi-polyfill, elena-wasm continues to own:
 - `@wasmos/dataset-ducklink` — `SELECT 1 -> ok`
 - `@wasmos/host-component` portable-wasm — `write -> ok`
 
+**Browser milestone reached (2026-08-14).** DuckLink-backed data actually renders in Chrome. Playwright probe against `examples/vela-dashboard` post-Wall-A returns `bootStatus: ready`, `readyAttrSet: true`, three dashboard panels rendered (Latency p99, Error rate, Top errors), and six wasm fetches succeeded. The end-to-end path — `@tegmentum/wasmos-browser` boot scaffold → runtime-guest driver → `@wasmos/runtime-guest-bridge` → `@wasmos/dataset-ducklink` → dashboard — is live in a real browser, not just Node.
+
 **Consumer surface state.** Zero source imports of `@bytecodealliance/jco` or `@tegmentum/wasi-polyfill` in elena-wasm consumer packages. Leftover hits are documented under SC3/SC4 (bridge internals + doc references + `pnpm-lock.yaml` transitive entries). Wasi-polyfill retirement path clarified: `nh4` investigation established that `@tegmentum/wasmos-host-js` is not a drop-in replacement for the bridge's polyfill plugin usage; retiring wasi-polyfill from the bridge itself is a separate re-architecture, not a consumer-surface concern.
 
 **Follow-up storm (not in original plan) shipped.**
 
 - Bridge/emitter dispatch and error plumbing — B2 resource-op dispatch (`41121eb` + `d10e5fe`), B3 duckerror shim (`3d4f15c`), F1 dashboard boot unblock (`a667d25` warmup/knobs cleanup), F2 imported `[resource-drop]` cleanup (`83b1c84`), F3 driver `registerRouter` method (`9bf776d` + `1c8c10e`).
 - Boot unblocks — table-stream-host stub (`35238c2`), host-component JSPI flip (`5e663eb`), storage-host stub (`a183a2c`), instance-handle await fix (`ec5f1e0`), Vite static-import wiring (`7de0b42`), polyfill iface-key rekey (`bde3260`), streams result-shape wrapper (`86c4af1`), bindings regen unblock (`a839be7`), smoke-boot await + shim prune (`589007f`).
+- Post-smoke browser-wall sweep — `5681a8a fix(dataset-ducklink): await instantiateWithImports Promise under JSPI` (nfr4 — same class of Promise-await bug as `ec5f1e0`, now on the DuckLink side), `603229b fix(dataset-ducklink): swap dynamic imports to literal specifiers for Vite` (Wall B fix — Vite's static analyser rejected the bridge's dynamic-import specifier shape), `88a1d0f docs(example-vela-dashboard): browser-boot probe + Wall B fingerprint` (nfr1 — landed the probe script + captured the failing browser fingerprint), `b316a82 docs(example-vela-dashboard): Wall B cleared, Wall A now the probe fingerprint` (ni3 — rolled the probe forward once Wall B fell so Wall A became the next visible wall).
+
+**Wall-by-wall progression.**
+
+| Wall | Fingerprint | Cleared by | Landed |
+|---|---|---|---|
+| Wall B | Vite `TypeError` on runtime-guest-bridge module specifier (dynamic-import path) | `603229b fix(dataset-ducklink): swap dynamic imports to literal specifiers for Vite` | on elena-wasm main |
+| Wall A | `>8MB` main-thread synchronous compile rejected by Chromium | `284852b fix(wasmos-browser): default jspi to auto so browsers clear Wall A` on wit-js-bindgen main — flips `bootRuntimeGuest`'s `jspi` default to `"auto"`, routes through the existing JSPI async-compile branch, adds an actionable diagnostic when a caller pins sync mode on a >8MB module (ni1, merged by nj1) | on wit-js-bindgen main |
+| cross-instance-nesting | `reentry into instance #0 rejected` — post-Wall-A page errors captured by Playwright; dashboard still renders initial data. Likely dataset subscribe/poll pattern or reactive update callback re-entering the runtime-guest instance | under investigation (nj2, in progress) | not yet |
+
+**Regression protection.**
+
+- Node smoke boots — `166a9f7 ci(smoke): aggregate the two Node smoke boots behind pnpm smoke + workflow` (nfr2) wires `pnpm smoke` (`scripts/run-smokes.sh`) + `.github/workflows/smoke-boot.yml`, propagating 0 / 77 / other exit-code semantics so a regression in either boot fails CI distinctly from a harness break.
+- Browser probe — CI seam for the vela-dashboard Playwright probe is in progress (nj3), and will similarly protect the browser boot once landed.
 
 **Cross-repo landings.**
 
 - **wasm-cm** main at `9eab2dc` — marshal-walker scope-threading (`9eab2dc`) atop `Alias::Outer` inliner (`374c4ba`) and safety-net cycle-guard (`f2e931f`).
-- **wit-js-bindgen** main at `b65e9c8` — B2 emitter (`66cb965`), F3 driver method (`2ee625f`), JSPI-gate (`e725590`), nf3 `Error`-shadowing (`36aee6a`), nh2 snapshot bless (`c1b3e90`), ng3 all-writer diagnostic (`b65e9c8`).
+- **wit-js-bindgen** main at `284852b` — B2 emitter (`66cb965`), F3 driver method (`2ee625f`), JSPI-gate (`e725590`), nf3 `Error`-shadowing (`36aee6a`), nh2 snapshot bless (`c1b3e90`), ng3 all-writer diagnostic (`b65e9c8`), nfr3 JSPI-affected driver typing widening (`f37bf31`, via ni2), ni1 Wall A default-`jspi: auto` fix (`284852b`, merged by nj1).
 
-**Known remaining walls.** None blocking. The wasm-cm 21-commit branch (`feat/runtime-guest-extern-type-imports`) carries the FuncType-mismatch fix; landing it is user's coordination. DuckLink's `wasmos-wjs-bindgen` branch is ready for merge to DuckLink main (user's coordination).
+**Known remaining walls.** No blocker for initial browser render. Cross-instance-nesting is the next active wall (nj2 investigating). The wasm-cm 21-commit branch (`feat/runtime-guest-extern-type-imports`) carries the FuncType-mismatch fix; landing it is user's coordination. DuckLink's `wasmos-wjs-bindgen` branch is ready for merge to DuckLink main (user's coordination).
 
 ## Historical note
 
