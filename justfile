@@ -459,3 +459,12 @@ test-browser: build-counter build-terminal build-datatable build-continuity-rest
 # .github/workflows/adapter-tier-check.yml.
 check-adapter-tiers:
     bash scripts/check-adapter-tiers.sh
+
+# Run the two Node-hosted smoke boots (dataset-ducklink + host-component)
+# through scripts/run-smokes.sh, which aggregates their per-script exit
+# codes into a single pass/fail signal. Smokes skip cleanly (exit 77)
+# when a required artifact (sibling wasm, dist bundle, packed manifest)
+# is not on disk; the wrapper treats skips as neither pass nor fail.
+# Wired into CI at .github/workflows/smoke-boot.yml.
+smoke:
+    bash scripts/run-smokes.sh

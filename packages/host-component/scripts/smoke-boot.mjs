@@ -49,7 +49,19 @@
 // suite driving the whole pipeline against a stub driver + fake
 // bindings module.
 //
-// Success = the script prints `write -> ok` and exits 0.
+// Exit codes (contract with scripts/run-smokes.sh):
+//   0  — reached `write -> ok` and printed `[smoke] OK`.
+//   1  — unexpected exception outside the classified failure sites.
+//   3  — hit the known wasm-cm cross-scope Ref walker blocker at
+//        `instantiateWithImports`. Distinct code so the smoke wrapper
+//        can surface it as a persistent regression rather than a novel
+//        break.
+//   4  — packed adapter exposes no methods to invoke.
+//   5  — the first-method invoke() failed.
+//   77 — SKIPPED: the packed portable-wasm manifest is not present on
+//        disk. POSIX-style skip code; the smoke wrapper treats 77 as
+//        neither pass nor fail. Run `pnpm pack:portable` in
+//        examples/js-host-log/ to produce the manifest.
 
 import { existsSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -69,10 +81,12 @@ async function main(argv) {
     const manifestPath = resolve(argv[0] ?? DEFAULT_MANIFEST);
     if (!existsSync(manifestPath)) {
         console.error(
-            `[smoke] manifest not found: ${manifestPath}\n` +
-                `[smoke] run \`pnpm pack:portable\` in the extension directory first.`,
+            `[smoke] SKIP: packed manifest not found at ${manifestPath}`,
         );
-        process.exit(2);
+        console.error(
+            `[smoke] run \`pnpm pack:portable\` in examples/js-host-log/ to produce it.`,
+        );
+        process.exit(77);
     }
     const manifestUrl = pathToFileURL(manifestPath).href;
     const entrypointBase = pathToFileURL(`${dirname(manifestPath)}/`).href;

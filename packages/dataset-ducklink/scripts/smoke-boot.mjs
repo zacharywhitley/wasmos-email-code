@@ -17,8 +17,20 @@
 // ducklink's WIT source — see the `gen-ducklink` justfile recipe —
 // so the interface set below moves with the shipped ducklink build.
 //
-// Success = the script prints `SELECT 1 -> ok` and exits 0.
+// Exit codes (contract with scripts/run-smokes.sh):
+//   0  — reached `SELECT 1 -> ok` and printed `[smoke] OK`.
+//   1  — reached the runtime but a genuine step failed (open err,
+//        execute err, or an unexpected exception).
+//   2  — hit a known blocker (wasm-cm interpreter stack overflow at
+//        `instantiateWithImports`). Distinct code so the smoke wrapper
+//        can surface it as a persistent regression rather than a novel
+//        break.
+//   77 — SKIPPED: a required artifact is not on disk (sibling
+//        wit-js-bindgen / ducklink build, or this package's own dist/).
+//        POSIX-style skip code; the smoke wrapper treats 77 as
+//        neither pass nor fail.
 
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
@@ -34,27 +46,45 @@ const DUCKLINK_CORE =
   process.env.DUCKLINK_CORE ??
   "/Users/zacharywhitley/git/ducklink/web/public/ducklink_core.wasm";
 
-const wasmosBrowser = await import(
-  pathToFileURL(
-    resolve(
-      REPO_ROOT,
-      "packages/dataset-ducklink/node_modules/@tegmentum/wasmos-browser/src/index.mjs",
-    ),
-  ).href
+const WASMOS_BROWSER_INDEX = resolve(
+  REPO_ROOT,
+  "packages/dataset-ducklink/node_modules/@tegmentum/wasmos-browser/src/index.mjs",
 );
-const bridge = await import(
-  pathToFileURL(
-    resolve(REPO_ROOT, "packages/runtime-guest-bridge/dist/index.js"),
-  ).href
+const RUNTIME_GUEST_BRIDGE_INDEX = resolve(
+  REPO_ROOT,
+  "packages/runtime-guest-bridge/dist/index.js",
 );
-const bindings = await import(
-  pathToFileURL(
-    resolve(
-      REPO_ROOT,
-      "packages/dataset-ducklink/dist/bindings-runtime-guest/libduckdb.runtime-guest.mjs",
-    ),
-  ).href
+const DUCKLINK_BINDINGS = resolve(
+  REPO_ROOT,
+  "packages/dataset-ducklink/dist/bindings-runtime-guest/libduckdb.runtime-guest.mjs",
 );
+
+const artifactChecks = [
+  ["RUNTIME_GUEST_WASM", RUNTIME_GUEST_WASM],
+  ["DUCKLINK_CORE", DUCKLINK_CORE],
+  ["@tegmentum/wasmos-browser (pnpm install)", WASMOS_BROWSER_INDEX],
+  ["@wasmos/runtime-guest-bridge dist (pnpm -r build)", RUNTIME_GUEST_BRIDGE_INDEX],
+  ["@wasmos/dataset-ducklink dist (pnpm -r build)", DUCKLINK_BINDINGS],
+];
+const missingArtifacts = artifactChecks.filter(([, p]) => !existsSync(p));
+if (missingArtifacts.length > 0) {
+  console.error("[smoke] SKIP: required artifact(s) not on disk:");
+  for (const [name, path] of missingArtifacts) {
+    console.error(`[smoke]   ${name}`);
+    console.error(`[smoke]     ${path}`);
+  }
+  console.error(
+    "[smoke] Set RUNTIME_GUEST_WASM / DUCKLINK_CORE env vars to relocate, or",
+  );
+  console.error(
+    "[smoke] build the sibling repos + run `pnpm install && pnpm -r build`.",
+  );
+  process.exit(77);
+}
+
+const wasmosBrowser = await import(pathToFileURL(WASMOS_BROWSER_INDEX).href);
+const bridge = await import(pathToFileURL(RUNTIME_GUEST_BRIDGE_INDEX).href);
+const bindings = await import(pathToFileURL(DUCKLINK_BINDINGS).href);
 
 console.log("[smoke] loaded modules");
 
