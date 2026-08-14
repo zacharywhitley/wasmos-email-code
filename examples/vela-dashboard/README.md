@@ -381,10 +381,10 @@ The probe writes `browser-boot-probe.json` + `browser-boot-probe.png`
 alongside itself by default (override with `--out=<dir>`; override
 the target URL with `--url=...`).
 
-### Known wall — bare-specifier resolution failure
+### Wall B — bare-specifier resolution failure (CLEARED at `603229b`)
 
-As of tip `ec5f1e0` (D-019 JSPI-await landing) the probe returns
-non-zero. Fingerprint:
+As of tip `ec5f1e0` (D-019 JSPI-await landing) the probe returned
+non-zero with the fingerprint:
 
 ```
 statusText:  "booting ducklink core wasm…"    (never advances)
@@ -395,71 +395,80 @@ pageError:   TypeError: Failed to resolve module specifier
              at async …/src/main.mjs:234:17
 ```
 
-The SSR first-frame HTML paints (three panel tables — Latency p99,
+The SSR first-frame HTML painted (three panel tables — Latency p99,
 Error rate, Top errors — visible under the auth chrome), the
-`ducklink_core.wasm` blob does get fetched (200, 42.5 MB,
-`application/wasm`), and then the client-side hydrate throws
-before `bootRuntimeGuestFromUrl` is reached.
+`ducklink_core.wasm` blob did get fetched (200, 42.5 MB,
+`application/wasm`), and then the client-side hydrate threw
+before `bootRuntimeGuestFromUrl` was reached.
 
-Cause: `packages/dataset-ducklink/dist/ducklink-store.js` lines
-157–166 hold the runtime-guest boot chain's specifiers in
-`const spec* = "…"` locals and awaits `import(spec*)` on each.
-Vite's import-analysis pass only rewrites bare specifiers to
+Cause: `packages/dataset-ducklink/dist/ducklink-store.js` held
+the runtime-guest boot chain's specifiers in `const spec* = "…"`
+locals and awaited `import(spec*)` on each. Vite's import-
+analysis pass only rewrites bare specifiers to
 `/node_modules/.vite/deps/*` when the specifier is a static
 string literal in the source — a variable-held bare specifier is
-opaque, so the browser receives the raw `import("@tegmentum/
-wasmos-browser")` and cannot resolve it (no import map present).
-The `optimizeDeps.exclude: ["@tegmentum/wasmos-browser"]` in
-`vite.config.mjs` is a no-op for this failure mode; it only
-controls esbuild pre-bundling for statically-discovered imports.
+opaque, so the browser received the raw `import("@tegmentum/
+wasmos-browser")` and could not resolve it (no import map
+present). The `optimizeDeps.exclude: ["@tegmentum/wasmos-
+browser"]` in `vite.config.mjs` was a no-op for this failure
+mode; it only controls esbuild pre-bundling for statically-
+discovered imports.
 
-The intent (per the comment in `ducklink-store.js`) is bundler-
-opaque code splitting so callers pay no cost until first
-`createDuckLinkDataset`. The mechanism is unsound for the browser
-target — Node's ESM resolver can walk `node_modules` from a bare
-specifier at runtime, browsers can't.
+Fix landed at `603229b` in
+`packages/dataset-ducklink/src/ducklink-store.ts`: the boot chain
+now uses literal-string `import()` calls
+(`import("@tegmentum/wasmos-browser")`,
+`import("@tegmentum/wasmos-browser/runtime-guest.wasm?url")`,
+`import("@wasmos/runtime-guest-bridge")`,
+`import("../bindings-runtime-guest/duckdb-component-database.js")`)
+so Vite's import-analysis rewriter can statically resolve them
+into `/node_modules/.vite/deps/*` chunks. Rollup/esbuild also
+code-splits them into their own chunks off the shell entry,
+preserving the "callers pay no cost until first
+`createDuckLinkDataset`" intent that the previous variable-
+holding shape aimed for. The two rejected alternatives (caller-
+injected loader; `import.meta.resolve()`) are recorded in the
+fix commit for future reference.
 
-Fix belongs in `packages/dataset-ducklink/src/ducklink-store.ts`
-(NOT in `@tegmentum/wasmos-browser` — this is dataset-ducklink-
-adapter scope; the wasmos-browser >8 MB main-thread sync-compile
-wall documented against F1 is a separate downstream ceiling this
-probe does not reach today). Three viable shapes:
+Note: because `dist/` is gitignored, the compiled artefact must
+be rebuilt (`pnpm --filter @wasmos/dataset-ducklink build`)
+before the probe will exercise the fixed shape.
 
-- **Literal-string `import()`** — `import("@tegmentum/wasmos-browser")`,
-  `import("@wasmos/runtime-guest-bridge")`, etc. Vite's import-
-  analysis rewriter picks them up; Rollup/esbuild code-split them
-  into their own chunks off the shell entry, preserving the
-  original intent. Loses the "unknown dynamic" bundler-opacity
-  the current comment cites, but that opacity was buying nothing
-  in the browser.
-- **Caller-injected loader** — extend `createDuckLinkDatasetOptions`
-  with a `driverLoader?: () => Promise<{ bootRuntimeGuestFromUrl,
-  runtimeGuestUrl, bindings, bridge }>`; the demo wires it once
-  with static imports at the top of `src/main.mjs`. Puts the
-  bundler-visible imports at the leaf that already knows the
-  target environment.
-- **`import.meta.resolve()`** — resolve the specifiers to URLs
-  before the `import()`. Supported in modern browsers + Node ≥20;
-  needs a Vite-side plumbing check for dev-mode rewriting.
+### Wall A — >8 MB main-thread sync compile (probe fingerprint at tip `603229b`)
 
-Any of the three closes the wall. Not landed here per the nfr1
-task's constraints (no wasmos-browser modifications; adapter-side
-fix is separate scope).
+With Wall B cleared and dist rebuilt, the probe now advances one
+step further and fires against the wasm-cm >8 MB sync-compile
+ceiling. Current fingerprint:
 
-### Wall A — >8 MB main-thread sync compile
+```
+statusText:  "booting ducklink core wasm…"    (never advances)
+pageError:   DuckLinkInstantiationError: createDuckLinkDataset:
+             instantiate failed: wasmcm_instantiate_with_imports_v2:
+             guest err tag=5 trap=0 msg=host-compile:
+             WebAssembly.Compile is disallowed on the main thread,
+             if the buffer size is larger than 8MB. Use
+             WebAssembly.compile, compile on a worker thread, or
+             use the flag
+             `--enable-features=WebAssemblyUnlimitedSyncCompilation`.
+             at createDuckLinkDataset (…/packages/dataset-ducklink/
+                                       dist/ducklink-store.js:406:15)
+             at async …/src/main.mjs:234:17
+```
 
-Not reached by the current probe (Wall B fires first). Recorded
-here because the F1 wasm-cm investigation flagged it as the next
-downstream ceiling once Wall B is fixed: Chrome refuses
-`WebAssembly.Compile` on the main thread for buffers >8 MB with
-`WebAssembly.Compile is disallowed on the main thread, if the
-buffer size is larger than 8MB`. The DuckLink core wasm is
-~43 MB; the runtime-guest driver in `@tegmentum/wasmos-browser`
-today invokes sync `WebAssembly.Compile` on the caller's thread.
-Workaround at probe time: launch with
-`--enable-features=WebAssemblyUnlimitedSyncCompilation`. Real fix
-switches the wit-js-bindgen runtime-guest driver to async
-`WebAssembly.compile` (or Worker offload).
+Wasm requests all succeed (200 OK) — `ducklink_core.wasm`
+(~42.5 MB) and the two runtime-guest driver wasm URLs; the throw
+comes from inside `wasmcm_instantiate_with_imports_v2` when the
+host-side compile of the DuckLink core is dispatched.
+
+Chrome refuses `WebAssembly.Compile` on the main thread for
+buffers >8 MB. The DuckLink core wasm is ~43 MB; the runtime-
+guest driver in `@tegmentum/wasmos-browser` today invokes sync
+`WebAssembly.Compile` on the caller's thread. Workaround at
+probe time: launch Chromium with
+`--enable-features=WebAssemblyUnlimitedSyncCompilation`. Real
+fix switches the wit-js-bindgen runtime-guest driver to async
+`WebAssembly.compile` (or Worker offload) and belongs upstream in
+`wit-js-bindgen/examples/wasmos-browser`.
 
 ## File tour
 
