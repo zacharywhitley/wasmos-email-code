@@ -352,26 +352,20 @@ export async function createDuckLinkDataset(
   // lets Vite statically discover the imported modules + their
   // transitive dep graph. A truly dynamic `import(varName)` would
   // lose that discovery.
-  // Dynamic-import through variable-held specifiers so bundlers
-  // (Vite, Rollup, esbuild) treat these as "unknown dynamic" and
-  // skip static resolution. Under vitest the mocks never enter
-  // this function body, so the harness never tries to resolve
-  // them either. A demo consuming this package must arrange for
-  // the specifiers to resolve at runtime — the elena-wasm
-  // `vela-dashboard` example uses `optimizeDeps.exclude` on
-  // `@tegmentum/wasmos-browser` (and picks up the sibling W1b
-  // `@wasmos/runtime-guest-bridge` through the workspace-linked
-  // pnpm graph) to let the browser resolve them natively.
-  const specWasmosBrowser: string = "@tegmentum/wasmos-browser";
-  const specRuntimeGuestUrl: string = "@tegmentum/wasmos-browser/runtime-guest.wasm?url";
-  const specBindings: string = "./bindings-runtime-guest/libduckdb.runtime-guest.mjs";
-  const specBridge: string = "@wasmos/runtime-guest-bridge";
+  // Dynamic-import with literal-string specifiers so Vite / Rollup /
+  // esbuild can statically resolve them at build time (variable-held
+  // specifiers were previously used to skip static resolution but
+  // broke browser boot — nfr1's Playwright probe surfaced
+  // `TypeError: Failed to resolve module specifier
+  // '@tegmentum/wasmos-browser'` at this callsite). The `makeDuckLink
+  // DatasetFromDatabase` seam remains the vitest mock point, so tests
+  // never enter this function body regardless of import shape.
   const [wasmosBrowserMod, runtimeGuestWasmUrlMod, bindingsMod, bridgeMod] =
     await Promise.all([
-      import(specWasmosBrowser),
-      import(specRuntimeGuestUrl),
-      import(specBindings),
-      import(specBridge),
+      import("@tegmentum/wasmos-browser"),
+      import("@tegmentum/wasmos-browser/runtime-guest.wasm?url"),
+      import("./bindings-runtime-guest/libduckdb.runtime-guest.mjs"),
+      import("@wasmos/runtime-guest-bridge"),
     ]);
 
   // Boot the runtime-guest interpreter. The URL export is served
