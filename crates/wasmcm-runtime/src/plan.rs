@@ -269,6 +269,28 @@ enum LeafKind {
         elem_size: u32,
         elem_align: u32,
     },
+    /// R4.N Phase 2 (2026-08-14): `list<own<T>>` with the target
+    /// resource's [`ResourceId`] baked at plan-build time (G7 Phase 2
+    /// path). Flat width = 2 slots (ptr, count). The element buffer is
+    /// `count` contiguous `i32` handle wires (4 bytes each, align 4);
+    /// each element is remapped through
+    /// [`ResourceCtx::wire_of_by_id_pub`] (lower) /
+    /// [`ResourceCtx::adopt_wire_handle_by_id_pub`] (lift) so both
+    /// STD-Canonical-ABI (handle-on-wire) and M6 (rep-on-wire) callers
+    /// round-trip.
+    ///
+    /// Lift produces [`ComponentValue::List`] whose entries are
+    /// [`ComponentValue::Own`] holding the adopted [`ResourceHandle`].
+    /// Lower accepts a `List` whose entries are `ComponentValue::Own`.
+    ///
+    /// The G7 baked-ResourceId path is the only entry — the outer-only
+    /// (no-`local_types`) plan build refuses `list<own<T>>` so the
+    /// interpreter takes over. This matches the pre-Phase-2 semantics
+    /// for `list<own<T>>` outside the trampoline path and mirrors how
+    /// [`Self::OwnById`] restricts to `ctx.local_types.is_some()`.
+    ListOwn {
+        resource_id: ResourceId,
+    },
 }
 
 /// One case's plan-time metadata inside a [`PlanOp::Variant`] frame.
@@ -752,19 +774,50 @@ fn push_def_ops(
     }
 }
 
-/// Build a single R4 `LeafKind::ListU8` or `LeafKind::ListScalar` op
-/// for a `list<T>` whose element `T` is a trivially-copyable scalar
-/// primitive. Elements carrying out-of-line data
-/// (`list<string>` / `list<list<_>>` / `list<own<_>>` / lists of
-/// aggregates) surface as `Ok(false)` so the caller falls back to the
-/// interpreter path — the per-element marshal loop is a separate R4.N
-/// landing.
+/// Build a single R4 `LeafKind::ListU8` / `LeafKind::ListScalar` /
+/// `LeafKind::ListOwn` op for a `list<T>` whose element `T` is a
+/// trivially-copyable scalar primitive OR (R4.N Phase 2) an
+/// `own<Resource>` whose id resolves via the G7 baked-ResourceId
+/// path. Elements carrying out-of-line data (`list<string>` /
+/// `list<list<_>>` / lists of aggregates) surface as `Ok(false)` so
+/// the caller falls back to the interpreter path — the per-element
+/// marshal loop for those shapes is a separate R4.N landing (Phase 3+).
 fn push_list_ops(
     component: &Component,
     elem_ty: &ValType,
     ctx: BuildCtx<'_>,
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
+    // R4.N Phase 2 (2026-08-14): `list<own<T>>` is not a scalar-prim
+    // list — the element is a `DefValType::Own(target)` Ref. Detect
+    // this shape BEFORE the scalar-prim classification below so the
+    // per-element handle-remap loop takes the plan fast path
+    // (`LeafKind::ListOwn { resource_id }`) instead of falling through
+    // to the interpreter. Only fires under the G7 baked-ResourceId
+    // path (`ctx.local_types.is_some()`) — the outer-only build lacks
+    // the `resolve_local_own_borrow_id` inputs and refuses cleanly so
+    // the interpreter takes over. Mirrors the per-target vs by-id
+    // dichotomy in `push_def_ops` for the bare `Own` leaf.
+    if ctx.local_types.is_some() {
+        if let ValType::Ref(idx) = elem_ty {
+            if let Some(td) = resolve_ref_local_or_outer(component, ctx.local_types, *idx) {
+                if let wasmcm_ir::TypeDef::Defined(DefValType::Own(target)) = td {
+                    return match resolve_local_own_borrow_id(
+                        ctx.local_types,
+                        ctx.local_to_outer_res,
+                        ctx.resources,
+                        *target,
+                    ) {
+                        Some(id) => {
+                            out.push(PlanOp::Leaf(LeafKind::ListOwn { resource_id: id }));
+                            Ok(true)
+                        }
+                        None => Ok(false),
+                    };
+                }
+            }
+        }
+    }
     let elem_prim = match elem_ty {
         ValType::Prim(p) => *p,
         ValType::Ref(idx) => {
@@ -815,7 +868,8 @@ fn ops_require_memory(ops: &[PlanOp]) -> bool {
             PlanOp::Leaf(k) => match k {
                 LeafKind::ListU8
                 | LeafKind::String(_)
-                | LeafKind::ListScalar { .. } => return true,
+                | LeafKind::ListScalar { .. }
+                | LeafKind::ListOwn { .. } => return true,
                 _ => {}
             },
             PlanOp::Variant { cases, .. } => {
@@ -1180,7 +1234,27 @@ fn count_flat_slots(ops: &[PlanOp]) -> usize {
     let mut n = 0usize;
     for op in ops {
         match op {
-            PlanOp::Leaf(k) => n = n.saturating_add(leaf_flat_width(k)),
+            PlanOp::Leaf(k) => {
+                let w = leaf_flat_width(k);
+                // G12 discipline (post-B1.1): assert every leaf width
+                // lands in the {1, 2} envelope every executor arm
+                // (`lower_leaf` / `lift_leaf`) and canonical-ABI
+                // flatten spec agrees on. A leaf with width 0 or > 2
+                // means a new [`LeafKind`] variant was landed without
+                // matching executor + width updates — the
+                // wire-arity check in `try_build_with_ctx` would go
+                // stale and the trampoline mint's arg-count guard
+                // would miss the mismatch. See the B1.1 join-width
+                // fix note on `leaf_flat_width`.
+                debug_assert!(
+                    (1..=2).contains(&w),
+                    "leaf_flat_width({k:?}) = {w} outside the {{1, 2}} envelope; \
+                     any new LeafKind variant MUST land its width in \
+                     `leaf_flat_width` and this assertion when the executor \
+                     arm goes in"
+                );
+                n = n.saturating_add(w);
+            }
             PlanOp::Variant { joined_flats, .. } => {
                 n = n.saturating_add(joined_flats.len());
             }
@@ -1194,10 +1268,43 @@ fn count_flat_slots(ops: &[PlanOp]) -> usize {
 
 /// Per-leaf flat width. R3 leaves are single-slot; R4 memfull leaves
 /// carry a two-slot canonical `(ptr, second)` header.
+///
+/// **G12 discipline**: this match is exhaustive (no wildcard) so any
+/// new [`LeafKind`] variant forces the author to think about its flat
+/// width at compile time. B1.1 shipped a variant-width bug because
+/// `count_flat_slots` under-counted the joined variant frame — the fix
+/// stipulated that any new leaf variant MUST land its width here or
+/// the plan's `params_flat_width` / `result_flat_width` counters go
+/// stale and mint-time wire-arity checks miss the mismatch.
 const fn leaf_flat_width(k: &LeafKind) -> usize {
     match k {
-        LeafKind::ListU8 | LeafKind::String(_) | LeafKind::ListScalar { .. } => 2,
-        _ => 1,
+        // R4 memfull leaves carry a two-slot canonical (ptr, second)
+        // header. `ListOwn`'s second slot is the element count (a
+        // `count` of i32 handles, 4-byte stride), same shape as
+        // `ListU8` / `ListScalar`.
+        LeafKind::ListU8
+        | LeafKind::String(_)
+        | LeafKind::ListScalar { .. }
+        | LeafKind::ListOwn { .. } => 2,
+        // R3 memfree leaves — all single-slot.
+        LeafKind::Bool
+        | LeafKind::S8
+        | LeafKind::U8
+        | LeafKind::S16
+        | LeafKind::U16
+        | LeafKind::S32
+        | LeafKind::U32
+        | LeafKind::S64
+        | LeafKind::U64
+        | LeafKind::F32
+        | LeafKind::F64
+        | LeafKind::Char
+        | LeafKind::Flags(_)
+        | LeafKind::Enum(_)
+        | LeafKind::Own(_)
+        | LeafKind::Borrow(_)
+        | LeafKind::OwnById(_)
+        | LeafKind::BorrowById(_) => 1,
     }
 }
 
@@ -1837,6 +1944,68 @@ fn lower_leaf(
                 out.push(Value::I32(tagged as i32));
             }
         }
+        // R4.N Phase 2 (2026-08-14) `list<own<T>>` — per-element
+        // remap each `ComponentValue::Own(handle)` through
+        // `wire_of_by_id_pub` (id was baked at plan-build time), pack
+        // the resulting `u32` wires into a contiguous `count * 4`
+        // buffer, allocate via `cabi_realloc(0, 0, 4, byte_len)`,
+        // `memory_write` the buffer, emit `[ptr, count]`.
+        //
+        // Every element consumes exactly 4 bytes (i32 handle wire) at
+        // alignment 4 — matching the canonical-ABI flatten for
+        // `own<T>` (single `i32` slot). The buffer layout is thus
+        // `[count × i32-LE]` — bit-identical to the interpreter's
+        // `store_value_at_dyn` walker over an aggregate `list<own<T>>`.
+        LeafKind::ListOwn { resource_id } => {
+            let ctx = require_mem_ctx(mem_ctx, "list<own<T>>")?;
+            let elems = match v {
+                ComponentValue::List(l) => l.as_slice(),
+                other => return Err(mismatch("list<own<T>>", other)),
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let count = elems.len() as u32;
+            let byte_len = count.checked_mul(4).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan lower_leaf: list<own<T>> byte length overflows u32".into(),
+                )
+            })?;
+            let ptr = if count == 0 {
+                0
+            } else {
+                let mut buf = Vec::with_capacity(byte_len as usize);
+                for e in elems {
+                    let ComponentValue::Own(handle) = e else {
+                        return Err(mismatch("list<own<T>> element", e));
+                    };
+                    let raw = resources.wire_of_by_id_pub(
+                        *resource_id,
+                        *handle,
+                        crate::marshal::WireKind::Own,
+                    )?;
+                    buf.extend_from_slice(&raw.to_le_bytes());
+                }
+                debug_assert_eq!(
+                    buf.len() as u32,
+                    byte_len,
+                    "list<own<T>> encoded byte length mismatches count * 4"
+                );
+                let p = crate::marshal::call_realloc_dyn(
+                    ctx.engine,
+                    ctx.realloc,
+                    4,
+                    byte_len,
+                )?;
+                ctx.engine
+                    .memory_write(ctx.memory, u64::from(p), &buf)
+                    .map_err(RuntimeError::Engine)?;
+                p
+            };
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                out.push(Value::I32(ptr as i32));
+                out.push(Value::I32(count as i32));
+            }
+        }
         // R4.2 `list<T>` for a trivially-copyable scalar `T` —
         // per-element convert into a contiguous byte buffer, allocate
         // via `cabi_realloc` at `elem_align`, `memory_write` the
@@ -2390,6 +2559,57 @@ fn lift_leaf(
             }
             return Ok(ComponentValue::List(out));
         }
+        // R4.N Phase 2 (2026-08-14) `list<own<T>>` — read the
+        // per-element wire buffer as `count * 4` bytes, decode each
+        // `i32` little-endian, adopt through the baked ResourceId, and
+        // produce a `ComponentValue::List` of `ComponentValue::Own`
+        // entries. Symmetric to the `LeafKind::ListOwn` lower path
+        // above; same 4-byte stride at align 4. Zero-count fast path
+        // returns `List(Vec::new())` — canonical: a zero-count list
+        // has an unused `ptr` slot (no memory read).
+        LeafKind::ListOwn { resource_id } => {
+            let ctx = require_mem_ctx(mem_ctx, "list<own<T>>")?;
+            let (ptr, count) = lift_pair_i32(host_results, cursor)?;
+            if count == 0 {
+                return Ok(ComponentValue::List(Vec::new()));
+            }
+            let byte_len = count.checked_mul(4).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan lift_leaf: list<own<T>> byte length overflows u32".into(),
+                )
+            })?;
+            let bytes = ctx
+                .engine
+                .memory_read(ctx.memory, u64::from(ptr), u64::from(byte_len))
+                .map_err(RuntimeError::Engine)?;
+            let mut out = Vec::with_capacity(count as usize);
+            for i in 0..count as usize {
+                let off = i.checked_mul(4).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "plan lift_leaf: list<own<T>> element offset overflows usize".into(),
+                    )
+                })?;
+                let end = off.checked_add(4).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "plan lift_leaf: list<own<T>> element end offset overflows usize"
+                            .into(),
+                    )
+                })?;
+                let slice = bytes.get(off..end).ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "plan lift_leaf: list<own<T>> element {i} out of buffer \
+                         length {}",
+                        bytes.len()
+                    ))
+                })?;
+                let mut a = [0u8; 4];
+                a.copy_from_slice(slice);
+                let raw = u32::from_le_bytes(a);
+                let handle = resources.adopt_wire_handle_by_id_pub(*resource_id, raw)?;
+                out.push(ComponentValue::Own(handle));
+            }
+            return Ok(ComponentValue::List(out));
+        }
         _ => {}
     }
     let v = host_results.get(*cursor).ok_or_else(|| {
@@ -2539,7 +2759,8 @@ fn lift_leaf(
         // memfull kind — invariant break.
         LeafKind::ListU8
         | LeafKind::String(_)
-        | LeafKind::ListScalar { .. } => Err(RuntimeError::Unsupported(
+        | LeafKind::ListScalar { .. }
+        | LeafKind::ListOwn { .. } => Err(RuntimeError::Unsupported(
             "plan lift_leaf: memfull leaf reached single-slot dispatch path — \
              the top-of-fn early return should have handled it"
                 .into(),
@@ -3484,6 +3705,213 @@ mod tests {
             .expect("plan build never errors")
             .expect("R4.N Phase 1: variant with memfull case now covered");
         assert!(plan.requires_memory(), "requires_memory() must be true");
+    }
+
+    // ---------------------------------------------------------------
+    // R4.N Phase 2 (2026-08-14) — build-time acceptance for
+    // `list<own<T>>` under the G7 baked-ResourceId path. Assert the
+    // shape-classifier change only; the full round trip through a
+    // `MemfullCtx` is exercised by the
+    // `r4n_list_own_plan_counter.rs` integration test.
+    // ---------------------------------------------------------------
+
+    /// Register a `TypeDef::Resource(ResourceType::Defined)` at the
+    /// next unused index and return its `TypeIdx`. Helper for the
+    /// R4.N Phase 2 tests below. The `id` scope stays inside the
+    /// non-imported range (`component_scope != u32::MAX`) so the
+    /// executor's `wire_of_by_id` / `adopt_wire_handle_by_id` path
+    /// takes the defined-arm branch (matching the trampoline site
+    /// this test targets).
+    fn register_defined_resource(comp: &mut Component, id_slot: u32) -> TypeIdx {
+        use wasmcm_ir::{DefinedResource, ResourceId, ResourceType};
+        #[allow(clippy::cast_possible_truncation)]
+        let idx = comp.types.len() as u32;
+        let td = TypeDef::Resource(ResourceType::Defined(DefinedResource {
+            id: ResourceId::new(0, id_slot),
+            rep: wasmcm_ir::CoreValType::I32,
+            dtor: None,
+        }));
+        comp.types.push(td);
+        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+            wasmcm_ir::Origin::Definition(idx),
+        ));
+        TypeIdx(idx)
+    }
+
+    /// Register a `list<own<T>>` type at the next unused index. Helper.
+    fn register_list_own(comp: &mut Component, own_target: TypeIdx) -> TypeIdx {
+        #[allow(clippy::cast_possible_truncation)]
+        let own_idx = comp.types.len() as u32;
+        let own_ty = TypeDef::Defined(DefValType::Own(own_target));
+        comp.types.push(own_ty);
+        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+            wasmcm_ir::Origin::Definition(own_idx),
+        ));
+        #[allow(clippy::cast_possible_truncation)]
+        let list_idx = comp.types.len() as u32;
+        let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
+            TypeIdx(own_idx),
+        ))));
+        comp.types.push(list_ty);
+        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+            wasmcm_ir::Origin::Definition(list_idx),
+        ));
+        TypeIdx(list_idx)
+    }
+
+    /// `func(handles: list<own<T>>) -> u32` under the G7 baked-ResourceId
+    /// path. `try_build_memfull_with_local` accepts and the built plan
+    /// marks `requires_memory` (the executor needs `MemfullCtx` to
+    /// read / write the per-element handle buffer in guest memory).
+    ///
+    /// The `try_build` (outer-only, memfree) and `try_build_memfull`
+    /// (memfull but no local_types) paths BOTH refuse — Phase 2's
+    /// coverage is scoped to the trampoline path only, matching the
+    /// baked-ResourceId `OwnById` leaf's discipline.
+    #[test]
+    fn try_build_memfull_with_local_accepts_list_own() {
+        let mut comp = Component::empty(0);
+        let res_idx = register_defined_resource(&mut comp, 0);
+        let list_own_idx = register_list_own(&mut comp, res_idx);
+        // Local types slot 0 → the resource body. Slot 1 → own<0>.
+        // Slot 2 → list<own<0>>. Match by outer index; the plan builder
+        // consults `local_types` first when resolving Refs.
+        let local_types: Vec<Option<TypeDef>> = alloc::vec![
+            Some(TypeDef::clone(comp.types.get(res_idx.0 as usize).unwrap())),
+            Some(TypeDef::clone(
+                comp.types.get(res_idx.0 as usize + 1).unwrap()
+            )),
+            Some(TypeDef::clone(
+                comp.types.get(list_own_idx.0 as usize).unwrap()
+            )),
+        ];
+        let resources = empty_resources();
+        let ft = func_ty(
+            &mut comp,
+            &[("handles", ValType::Ref(list_own_idx))],
+            Some(ValType::Prim(PrimValType::U32)),
+        );
+        // Pre-Phase-2 (memfree, outer-only): refuses.
+        assert!(
+            MarshalPlan::try_build(&comp, &ft)
+                .expect("plan build never errors on well-typed IR")
+                .is_none(),
+            "memfree try_build must still refuse list<own<T>>"
+        );
+        // Memfull without local_types: still refuses (the baked-id path
+        // requires the interface's local type space).
+        assert!(
+            MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+                .expect("plan build never errors on well-typed IR")
+                .is_none(),
+            "memfull try_build (no local_types) must refuse list<own<T>>; \
+             baked-ResourceId path requires local_types"
+        );
+        // R4.N Phase 2: try_build_memfull_with_local accepts.
+        let plan = MarshalPlan::try_build_memfull_with_local(
+            &comp,
+            &ft,
+            StringEncoding::Utf8,
+            Some(&local_types),
+            None,
+            Some(&resources),
+        )
+        .expect("plan build never errors on well-typed IR")
+        .expect(
+            "R4.N Phase 2: list<own<T>> now covered by try_build_memfull_with_local under \
+             the baked-ResourceId path",
+        );
+        assert!(
+            plan.requires_memory(),
+            "list<own<T>> plan must mark requires_memory() so the mint routes through \
+             the memfull helpers"
+        );
+        // The wire is [ptr, count] for the params side + [i32 checksum]
+        // for the result — 2 + 1 = 3 flat slots split as (2, 1).
+        assert_eq!(plan.params_flat_width(), 2);
+        assert_eq!(plan.result_flat_width(), 1);
+    }
+
+    /// Phase 2 refusal: `list<own<T>>` where the target `own<T>`'s
+    /// `ResourceId` cannot resolve (no local body, no local_to_outer
+    /// preimage, no outer `resources.resource_id` hit) must refuse
+    /// cleanly so the interpreter takes over. Mirrors the bare `Own`
+    /// leaf's Phase 2 refusal discipline (see
+    /// [`try_build_with_local_phase2_refuses_own_when_no_id_resolvable`]).
+    #[test]
+    fn try_build_memfull_with_local_refuses_list_own_when_no_id_resolvable() {
+        let mut comp = Component::empty(0);
+        // Type 0: own<TypeIdx(99)> where 99 has no local body and no
+        // outer resolution.
+        let own_ty = TypeDef::Defined(DefValType::Own(TypeIdx(99)));
+        comp.types.push(own_ty);
+        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+            wasmcm_ir::Origin::Definition(0),
+        ));
+        // Type 1: list<own<99>>.
+        let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
+            TypeIdx(0),
+        ))));
+        comp.types.push(list_ty);
+        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+            wasmcm_ir::Origin::Definition(1),
+        ));
+        let list_idx = TypeIdx(1);
+        // local_types populated (activates the G7 baked-id path) but
+        // no resource body at slot 99.
+        let mut local_types: Vec<Option<TypeDef>> = alloc::vec![None; 100];
+        // Slot 0 = own<99>; slot 1 = list<own<99>>. The plan reads
+        // both when resolving.
+        local_types[0] = Some(TypeDef::Defined(DefValType::Own(TypeIdx(99))));
+        local_types[1] = Some(TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(
+            ValType::Ref(TypeIdx(0)),
+        ))));
+        let resources = empty_resources();
+        let ft = func_ty(&mut comp, &[("h", ValType::Ref(list_idx))], None);
+        let refused = MarshalPlan::try_build_memfull_with_local(
+            &comp,
+            &ft,
+            StringEncoding::Utf8,
+            Some(&local_types),
+            None,
+            Some(&resources),
+        )
+        .expect("plan build must not err on Phase 2 refusal");
+        assert!(
+            refused.is_none(),
+            "list<own<T>> whose target has no resolvable ResourceId MUST refuse"
+        );
+    }
+
+    /// G12 discipline (post-B1.1): every LeafKind variant that
+    /// `push_list_ops` can emit MUST be sized correctly by
+    /// `leaf_flat_width`. If the ListOwn variant is landed but its
+    /// width isn't added, the plan's `params_flat_width` /
+    /// `result_flat_width` counters go stale and the mint-time
+    /// wire-arity check misses the mismatch. This test regression-guards
+    /// that every list-family leaf reports width 2.
+    #[test]
+    fn leaf_flat_width_list_family_is_two() {
+        use wasmcm_ir::ResourceId;
+        assert_eq!(leaf_flat_width(&LeafKind::ListU8), 2);
+        assert_eq!(
+            leaf_flat_width(&LeafKind::String(StringEncoding::Utf8)),
+            2
+        );
+        assert_eq!(
+            leaf_flat_width(&LeafKind::ListScalar {
+                elem_prim: PrimValType::U32,
+                elem_size: 4,
+                elem_align: 4,
+            }),
+            2
+        );
+        assert_eq!(
+            leaf_flat_width(&LeafKind::ListOwn {
+                resource_id: ResourceId::new(0, 0),
+            }),
+            2
+        );
     }
 
     /// The G16 discipline check: a memfree variant/option/result must
