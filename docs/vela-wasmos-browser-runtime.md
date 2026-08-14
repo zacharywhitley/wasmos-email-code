@@ -1,7 +1,7 @@
 # wasmos browser runtime — elena-wasm consumer plan
 
-**Status:** planning, 2026-08-09 (rewritten after discovering the shipped Tegmentum runtime stack)
-**Blocks:** retiring `@bytecodealliance/jco` from every elena-wasm-side consumer; retiring `@tegmentum/wasi-polyfill` entirely.
+**Status:** shipped, 2026-08-13 (W1a–W6 landed; both Node smoke boots pass end-to-end — see "Session outcome (August 2026)" below).
+**Blocks:** retiring `@bytecodealliance/jco` from every elena-wasm-side consumer (shipped W5); retiring `@tegmentum/wasi-polyfill` from consumer surface (shipped W4; bridge-internal retirement is a separate re-architecture).
 **Depends on:** [D-002](./decisions.md#d-002), [D-013](./decisions.md#d-013), [D-015](./decisions.md#d-015), [D-019](./decisions.md#d-019)
 
 ## What we're NOT building
@@ -35,16 +35,16 @@ Concretely: replace elena-wasm's ad-hoc jco+polyfill boot paths with the Tegment
 
 Landing sequence:
 
-| # | Landing | Depends on | Rough size |
+| # | Landing | Depends on | Status |
 |---|---|---|---|
-| W1a | Extend `~/git/wit-js-bindgen` with `--role runtime-guest` — new emitter that walks a WIT world and produces JS bindings speaking the wasm-cm runtime-guest byte-frame codec (via the `wasmcm_call_export_v2` / `wasmcm_register_host_provider` API surface). Cross-repo. | codec-gap investigation | large — new emitter role |
-| W1b | New elena-wasm package `@wasmos/runtime-guest-bridge` — WASI byte-frame provider (adapts wasi-polyfill's plugin implementations onto the byte-frame protocol), resource-handle lifecycle machinery, method-dispatch plumbing the generated bindings need at runtime. | W1a shape known | medium-large |
-| W1c | Port `@wasmos/dataset-ducklink` — regenerate bindings with the new `--role runtime-guest`, wire through the bridge package, boot via `@tegmentum/wasmos-browser`. Dashboard demo verifies end-to-end. | W1a + W1b | medium |
-| W2 | `@wasmos/host-component` portable-wasm mode rewire — apply the same pattern to componentize-js output. | W1c pattern | medium |
-| W3 | `@wasmos/sdk` rewire — internal machinery consolidates onto `@tegmentum/wasmos-browser`. Vela component demos inherit. | W1c pattern | medium-large |
-| W4 | Retire `@tegmentum/wasi-polyfill` from elena-wasm consumers. | W1c + W2 + W3 | small — shipped 2026-08-10 |
-| W5 | Retire `@bytecodealliance/jco` from elena-wasm consumers. | W4 | small — shipped 2026-08-10 |
-| W6 | DuckLink `wasmos-wjs-bindgen` branch cross-repo follow-up. | W1c pattern | small |
+| W1a | Extend `~/git/wit-js-bindgen` with `--role runtime-guest` — new emitter that walks a WIT world and produces JS bindings speaking the wasm-cm runtime-guest byte-frame codec (via the `wasmcm_call_export_v2` / `wasmcm_register_host_provider` API surface). Cross-repo. | codec-gap investigation | shipped — wit-js-bindgen emitter role landed; local bindings regen at `53fad42` (`feat(dataset-ducklink): regenerate bindings with --role runtime-guest`). |
+| W1b | New elena-wasm package `@wasmos/runtime-guest-bridge` — WASI byte-frame provider (adapts wasi-polyfill's plugin implementations onto the byte-frame protocol), resource-handle lifecycle machinery, method-dispatch plumbing the generated bindings need at runtime. | W1a shape known | shipped at `6e62add` (`feat(runtime-guest-bridge): runtime scaffolding for W1a-emitted bindings`); follow-up hardening in `41121eb`/`83b1c84`/`9bf776d`/`7de0b42`/`bde3260`/`86c4af1`. |
+| W1c | Port `@wasmos/dataset-ducklink` — regenerate bindings with the new `--role runtime-guest`, wire through the bridge package, boot via `@tegmentum/wasmos-browser`. Dashboard demo verifies end-to-end. | W1a + W1b | shipped at `0cc3d1a` (`feat(dataset-ducklink): rewire onto @tegmentum/wasmos-browser + W1b bridge`); Node smoke boot green (`SELECT 1 -> ok`) after stubs `35238c2` (table-stream-host) + `a183a2c` (storage-host) + logger fix `10b8109`. |
+| W2 | `@wasmos/host-component` portable-wasm mode rewire — apply the same pattern to componentize-js output. | W1c pattern | shipped at `f772b28` (`feat(host-component): W2 portable-wasm rewire onto runtime-guest stack`); Node smoke boot green (`write -> ok`) after JSPI flip `5e663eb` and instance-handle await fix `ec5f1e0` (`fix(host-component): await instantiateWithImports Promise under JSPI`). |
+| W3 | `@wasmos/sdk` rewire — internal machinery consolidates onto `@tegmentum/wasmos-browser`. Vela component demos inherit. | W1c pattern | shipped at `25671a0` (`refactor(sdk): rewire boot path onto @tegmentum/wasmos-browser (W3)`). |
+| W4 | Retire `@tegmentum/wasi-polyfill` from elena-wasm consumers. | W1c + W2 + W3 | shipped at `e531461` (2026-08-10). |
+| W5 | Retire `@bytecodealliance/jco` from elena-wasm consumers. | W4 | shipped at `f2174bc` (2026-08-10). |
+| W6 | DuckLink `wasmos-wjs-bindgen` branch cross-repo follow-up. | W1c pattern | shipped — DuckLink `wasmos-wjs-bindgen` branch ready for merge to DuckLink main (user's coordination). |
 
 Cadence: W1a solo (Rust cross-repo work; the emit shape informs W1b + W1c). W1b + W1c can proceed once W1a's emit shape is stable. W2 + W3 parallel after W1c's rewire pattern is established. W4 + W5 are cleanup. W6 is cross-repo.
 
@@ -87,6 +87,27 @@ Even after retiring jco + wasi-polyfill, elena-wasm continues to own:
 - [`~/git/wasmos-host-js`](../../wasmos-host-js/README.md) — `@tegmentum/wasmos-host-js` shared host protocol.
 - [`~/git/wit-js-bindgen/examples/wasmos-browser`](../../wit-js-bindgen/examples/wasmos-browser/README.md) — `@tegmentum/wasmos-browser` boot scaffold.
 - [`PLAN.md §14.21`](../PLAN.md) — the ducklink landing that surfaced the retirement question.
+
+## Session outcome (August 2026)
+
+**Landing sequence complete.** W1a→W6 all shipped. Both Node smoke boots pass end-to-end:
+
+- `@wasmos/dataset-ducklink` — `SELECT 1 -> ok`
+- `@wasmos/host-component` portable-wasm — `write -> ok`
+
+**Consumer surface state.** Zero source imports of `@bytecodealliance/jco` or `@tegmentum/wasi-polyfill` in elena-wasm consumer packages. Leftover hits are documented under SC3/SC4 (bridge internals + doc references + `pnpm-lock.yaml` transitive entries). Wasi-polyfill retirement path clarified: `nh4` investigation established that `@tegmentum/wasmos-host-js` is not a drop-in replacement for the bridge's polyfill plugin usage; retiring wasi-polyfill from the bridge itself is a separate re-architecture, not a consumer-surface concern.
+
+**Follow-up storm (not in original plan) shipped.**
+
+- Bridge/emitter dispatch and error plumbing — B2 resource-op dispatch (`41121eb` + `d10e5fe`), B3 duckerror shim (`3d4f15c`), F1 dashboard boot unblock (`a667d25` warmup/knobs cleanup), F2 imported `[resource-drop]` cleanup (`83b1c84`), F3 driver `registerRouter` method (`9bf776d` + `1c8c10e`).
+- Boot unblocks — table-stream-host stub (`35238c2`), host-component JSPI flip (`5e663eb`), storage-host stub (`a183a2c`), instance-handle await fix (`ec5f1e0`), Vite static-import wiring (`7de0b42`), polyfill iface-key rekey (`bde3260`), streams result-shape wrapper (`86c4af1`), bindings regen unblock (`a839be7`), smoke-boot await + shim prune (`589007f`).
+
+**Cross-repo landings.**
+
+- **wasm-cm** main at `9eab2dc` — marshal-walker scope-threading (`9eab2dc`) atop `Alias::Outer` inliner (`374c4ba`) and safety-net cycle-guard (`f2e931f`).
+- **wit-js-bindgen** main at `b65e9c8` — B2 emitter (`66cb965`), F3 driver method (`2ee625f`), JSPI-gate (`e725590`), nf3 `Error`-shadowing (`36aee6a`), nh2 snapshot bless (`c1b3e90`), ng3 all-writer diagnostic (`b65e9c8`).
+
+**Known remaining walls.** None blocking. The wasm-cm 21-commit branch (`feat/runtime-guest-extern-type-imports`) carries the FuncType-mismatch fix; landing it is user's coordination. DuckLink's `wasmos-wjs-bindgen` branch is ready for merge to DuckLink main (user's coordination).
 
 ## Historical note
 
