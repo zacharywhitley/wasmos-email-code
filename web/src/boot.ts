@@ -18,7 +18,7 @@ export function getRuntimeGuest(): Promise<RuntimeGuestBoot> {
   if (runtimeGuestBootPromise) return runtimeGuestBootPromise
   runtimeGuestBootPromise = (async () => {
     const bytes = await readRuntimeGuestBytes(runtimeGuestUrl)
-    return bootRuntimeGuest(bytes, { jspi: false })
+    return bootRuntimeGuest(bytes, { jspi: 'auto' })
   })()
   return runtimeGuestBootPromise
 }
