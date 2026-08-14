@@ -2964,6 +2964,14 @@ impl<E: HostEngine> Runtime<E> {
         };
         let resources = InstanceResources {
             registry,
+            // nm3 (F2 landing): fresh per-instance observer map. Kept
+            // separate from a parent's registry (which composes across
+            // wac-plug siblings) because a "guest dropped an imported
+            // resource" observer is semantically owned by the
+            // registrant — a nested instance's host driver has its own
+            // observer table and should not receive notifications for
+            // an outer's drops or vice versa.
+            imported_drop_observers: Arc::new(nospin::Mutex::new(BTreeMap::new())),
             owner,
             type_idx_to_id,
             types_with_rep_import,
@@ -7625,6 +7633,14 @@ impl<E: HostEngine> Runtime<E> {
         // [`InstanceResources::owner`].
         let caller = resources.owner;
         let registry = resources.registry.clone();
+        // nm3 (F2 landing): Arc-clone of the per-instance observer
+        // map. The trampoline consults it AFTER the drop finishes
+        // (see the fire block below the match) so late registrations
+        // — a JS driver wiring observers up after
+        // `instantiateWithImports` returned — are visible to every
+        // subsequent drop, even though the trampoline itself was
+        // synthesised at instantiate time.
+        let observers = resources.imported_drop_observers.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let handle = read_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
@@ -7639,8 +7655,19 @@ impl<E: HostEngine> Runtime<E> {
                         ),
                     ))
                 })?;
+                // nm3: track whether this drop was "effective" — a
+                // successful reclaim or the Wall-15 SlotOutOfBounds
+                // spec-defined no-op. Both cases mean the guest is
+                // done with this handle from the caller-visible
+                // perspective, so the imported-resource-drop observer
+                // fires for both. StaleHandle / OutstandingBorrows /
+                // WrongOwner do NOT fire the observer — those arms
+                // reject the drop and the handle stays live.
+                let effective_drop;
                 match reg.drop_own_by(id, handle, caller) {
-                    Ok(_) => {}
+                    Ok(_) => {
+                        effective_drop = true;
+                    }
                     // Wall 15: `SlotOutOfBounds` on canon.resource.drop
                     // is the wac-composed shim stack's borrow-cleanup
                     // arm — a wit-bindgen-emitted `Drop` on a Rust
@@ -7669,7 +7696,11 @@ impl<E: HostEngine> Runtime<E> {
                     // enforcement that this shortcut does not weaken.
                     Err(RuntimeError::Resource(
                         wasmcm_resources::ResourceError::SlotOutOfBounds { .. },
-                    )) => {}
+                    )) => {
+                        // Wall-15 spec-defined no-op — still an
+                        // effective drop from the guest's perspective.
+                        effective_drop = true;
+                    }
                     Err(e) => {
                         let live = reg.live_count(id);
                         let raw = handle.as_u32();
@@ -7681,6 +7712,25 @@ impl<E: HostEngine> Runtime<E> {
                                 ti = target.0,
                             )),
                         ));
+                    }
+                }
+                // Release the registry lock BEFORE firing the
+                // observer. A well-behaved observer that reaches back
+                // into the runtime (e.g. queries `live_count` for
+                // telemetry, or drops a *different* resource on a
+                // notification of THIS one) would otherwise deadlock
+                // against the very lock we still hold.
+                drop(reg);
+                if effective_drop {
+                    // Short critical section: clone the Arc, release
+                    // the observers lock, then invoke outside. The
+                    // observer itself may re-enter the observers map
+                    // (registering / unregistering for a different
+                    // ResourceId) without deadlocking on this same
+                    // lock.
+                    let observer = observers.try_lock().and_then(|map| map.get(&id).cloned());
+                    if let Some(cb) = observer {
+                        cb(handle);
                     }
                 }
                 Ok(Vec::new())
@@ -13848,6 +13898,35 @@ impl AsyncTaskTable {
 /// Shorthand for the `Arc<Mutex<...>>` shape the trampolines capture.
 pub(crate) type SharedResourceRegistry = Arc<nospin::Mutex<CanonResourceRegistry>>;
 
+/// nm3 (F2 landing): callback type for the "guest dropped an imported
+/// resource" observer surface. Fires from
+/// [`Runtime::synthesize_resource_drop_trampoline`] after a successful
+/// [`CanonResourceRegistry::drop_own_by`] with the freed
+/// [`ResourceHandle`] as its sole argument. Fire-and-forget — the
+/// trampoline never awaits, inspects, or propagates the observer's
+/// return; a panicking observer will still trap the guest call, but
+/// a merely-throwing host callback the observer wraps is the caller's
+/// responsibility to isolate.
+///
+/// Kept as `Arc<dyn Fn(..)>` (not `Box<dyn FnOnce(..)>`) so the
+/// observer map can hand out clones under a very short lock and the
+/// actual invocation happens outside the lock — see the fire site
+/// for the two-phase pattern that keeps the shared-registry lock
+/// contention story consistent with every other trampoline.
+pub type ImportedResourceDropObserver =
+    Arc<dyn Fn(ResourceHandle) + Send + Sync + 'static>;
+
+/// nm3 (F2 landing): shared map of registered observers, keyed by the
+/// stable [`ResourceId`] the runtime already speaks internally.
+/// Populated via
+/// [`RuntimeInstance::set_imported_resource_drop_observer`]; captured
+/// by the drop trampoline via [`Arc::clone`] at synth time so
+/// registrations racing with an in-flight drop still land before the
+/// next drop fires. Kept behind [`nospin::Mutex`] to match the
+/// `#![no_std]` synchronisation used elsewhere in this crate.
+pub(crate) type ImportedDropObservers =
+    Arc<nospin::Mutex<BTreeMap<ResourceId, ImportedResourceDropObserver>>>;
+
 /// Per-instance resource-side context passed into synth functions,
 /// trampolines, and marshalling walkers.
 ///
@@ -13866,12 +13945,40 @@ pub(crate) type SharedResourceRegistry = Arc<nospin::Mutex<CanonResourceRegistry
 ///
 /// Cheap to clone (two `Arc::clone`s). Trampoline closures capture a
 /// clone; per-call marshalling paths borrow `&InstanceResources`.
-#[derive(Clone, Debug)]
+///
+/// [`Debug`] is a hand-rolled impl (rather than a `derive`) because
+/// the nm3-landing `imported_drop_observers` field holds
+/// `dyn Fn(..)` closures that do not themselves implement Debug.
+#[derive(Clone)]
 pub(crate) struct InstanceResources {
     /// The shared registry — tables, error-contexts, futures,
     /// streams, waitable-sets, owner. See [`CanonResourceRegistry`]
     /// for the lock discipline.
     pub(crate) registry: SharedResourceRegistry,
+    /// nm3 (F2 landing): host-registered per-resource observers fired
+    /// from the canon-resource-drop trampoline when a successful drop
+    /// reclaims a slot. Keyed by [`ResourceId`] so a caller with the
+    /// stable id (typically minted for an *imported* resource type)
+    /// can register a Rust closure to notify a JS driver / other
+    /// host-side machinery — the "guest dropped an imported resource"
+    /// callback the F2-era `dropDispatchers` seam in
+    /// `@wasmos/runtime-guest-bridge` was scaffolded against but the
+    /// runtime had no way to reach until this landing. See
+    /// [`RuntimeInstance::set_imported_resource_drop_observer`] for
+    /// the registration surface and
+    /// [`Self::synthesize_resource_drop_trampoline`] for the fire
+    /// site.
+    ///
+    /// `Arc<Mutex<..>>` because the observers map is captured by the
+    /// synthesised drop trampoline (a `HostFuncCallback` closure) at
+    /// instantiate time via [`Arc::clone`]. Registrations happen
+    /// AFTER the trampoline is built (a caller wires observers up
+    /// from a JS driver after `driver.instantiateWithImports`
+    /// returns) — the shared map lets late registrations reach the
+    /// already-live trampoline. Kept behind [`nospin::Mutex`] to
+    /// match the rest of this crate's `#![no_std]` synchronisation
+    /// story.
+    pub(crate) imported_drop_observers: ImportedDropObservers,
     /// §16.9.1: this instance's own [`InstanceOwner`] — the ordinal
     /// minted by [`Runtime::mint_instance_owner`] at build time.
     /// Distinct from the shared registry's `owner` field, which
@@ -13919,6 +14026,21 @@ pub(crate) struct InstanceResources {
     /// value as a handle-index and reads a nonexistent slot — that is
     /// the M16.9 trap ("resource slot 45872 out of bounds").
     pub(crate) types_with_rep_import: Arc<BTreeSet<ResourceId>>,
+}
+
+impl core::fmt::Debug for InstanceResources {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // `imported_drop_observers` reports its length rather than
+        // its contents — a `dyn Fn` is not Debug.
+        let observer_count = self.imported_drop_observers.try_lock().map_or(0, |m| m.len());
+        f.debug_struct("InstanceResources")
+            .field("registry", &self.registry)
+            .field("owner", &self.owner)
+            .field("type_idx_to_id", &self.type_idx_to_id)
+            .field("types_with_rep_import", &self.types_with_rep_import)
+            .field("imported_drop_observers", &observer_count)
+            .finish()
+    }
 }
 
 impl InstanceResources {
@@ -14581,6 +14703,123 @@ impl RuntimeInstance {
         let id = self.resources.resource_id(type_idx)?;
         let reg = self.resources.registry.lock();
         Ok(reg.live_count(id))
+    }
+
+    // ------------------------------------------------------------------
+    // nm3 (F2 landing) — imported-resource-drop observer surface.
+    //
+    // The F2-era bridge in @wasmos/runtime-guest-bridge captures every
+    // per-plugin `[resource-drop]<res>` fn the wasi-polyfill exposes
+    // into a structured `dropDispatchers` map. The runtime's
+    // canon-resource-drop trampoline
+    // (`synthesize_resource_drop_trampoline`) never called back to the
+    // host on a successful drop, so those dispatchers had nowhere to
+    // fire from. This surface closes the loop:
+    //
+    //   1. Callers register an observer per (component-instance,
+    //      resource type). The `Arc<dyn Fn(ResourceHandle)>` shape
+    //      keeps the Rust-native API narrow; the FFI in
+    //      `wasmcm-runtime-guest` wraps a callback-id from the host
+    //      into that shape.
+    //   2. Every future drop of a handle for that resource fires the
+    //      observer with the reclaimed handle — after the drop
+    //      succeeds, and with the shared-registry lock released so
+    //      the observer can safely re-enter the runtime.
+    //   3. Both the strict `Ok` arm and the Wall-15
+    //      `SlotOutOfBounds` no-op arm are counted as "effective"
+    //      drops (the guest is done with the handle). The rejection
+    //      arms — StaleHandle / OutstandingBorrows / WrongOwner —
+    //      trap on the drop itself; the observer never fires there.
+    //
+    // Observer lifetime: an observer replaced by a later
+    // `set_imported_resource_drop_observer` call is dropped when the
+    // last live reference (the map entry) is released. An observer's
+    // panic will unwind the drop trampoline like any other trampoline
+    // panic — best kept to fire-and-forget bridge notifications.
+    // ------------------------------------------------------------------
+
+    /// Register a `(handle)`-taking observer for drops of the
+    /// resource identified by `type_idx`. Returns the previously-
+    /// registered observer for the same resource, if any, so a
+    /// caller stacking hooks can chain the prior observer manually.
+    ///
+    /// The observer fires from the canon-resource-drop trampoline
+    /// after a successful drop (or the Wall-15 `SlotOutOfBounds`
+    /// spec-defined no-op). It runs with the shared resource
+    /// registry lock released, so an observer that inspects
+    /// [`Self::resource_live_count`] or drops a different resource
+    /// does not deadlock.
+    ///
+    /// This is the runtime-side half of the nm3 (F2 landing) closing
+    /// the loop between the Rust drop trampoline and the JS-side
+    /// `dropDispatchers` scaffold. Callers driving the runtime from a
+    /// host FFI (`wasmcm-runtime-guest`) wrap a host-side callback id
+    /// in an [`ImportedResourceDropObserver`] closure and pass it
+    /// here; callers using this crate directly hand in any
+    /// `Arc<dyn Fn(ResourceHandle) + Send + Sync>` they want.
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::UnknownResourceType`] if `type_idx` does not
+    /// name a resource type known to THIS instance.
+    pub fn set_imported_resource_drop_observer(
+        &self,
+        type_idx: TypeIdx,
+        cb: ImportedResourceDropObserver,
+    ) -> Result<Option<ImportedResourceDropObserver>, RuntimeError> {
+        let id = self.resources.resource_id(type_idx)?;
+        Ok(self.set_imported_resource_drop_observer_by_id(id, cb))
+    }
+
+    /// Lower-level variant of [`Self::set_imported_resource_drop_observer`]
+    /// keyed directly by [`ResourceId`]. Useful for callers that
+    /// already resolved the resource identity (composition-time
+    /// tooling; runtime-internal wiring).
+    ///
+    /// Returns the previously-registered observer for the same
+    /// resource, if any.
+    pub fn set_imported_resource_drop_observer_by_id(
+        &self,
+        id: ResourceId,
+        cb: ImportedResourceDropObserver,
+    ) -> Option<ImportedResourceDropObserver> {
+        let mut map = self.resources.imported_drop_observers.lock();
+        map.insert(id, cb)
+    }
+
+    /// Unregister any observer for the resource identified by
+    /// `type_idx`. Returns the removed observer, if one was
+    /// registered.
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::UnknownResourceType`] if `type_idx` does not
+    /// name a resource type known to THIS instance.
+    pub fn remove_imported_resource_drop_observer(
+        &self,
+        type_idx: TypeIdx,
+    ) -> Result<Option<ImportedResourceDropObserver>, RuntimeError> {
+        let id = self.resources.resource_id(type_idx)?;
+        Ok(self.remove_imported_resource_drop_observer_by_id(id))
+    }
+
+    /// [`ResourceId`]-keyed variant of
+    /// [`Self::remove_imported_resource_drop_observer`].
+    pub fn remove_imported_resource_drop_observer_by_id(
+        &self,
+        id: ResourceId,
+    ) -> Option<ImportedResourceDropObserver> {
+        let mut map = self.resources.imported_drop_observers.lock();
+        map.remove(&id)
+    }
+
+    /// How many resources currently have a registered
+    /// imported-resource-drop observer. Exposed for tests + audit;
+    /// bumps monotonically as observers register and decrements as
+    /// they unregister.
+    #[must_use]
+    pub fn imported_drop_observer_count(&self) -> usize {
+        self.resources.imported_drop_observers.lock().len()
     }
 
     // ------------------------------------------------------------------
@@ -15340,8 +15579,26 @@ impl RuntimeInstance {
             let arg = Value::I32((rep as u32) as i32);
             let _ = engine.call(dtor_handle, &[arg])?;
         }
-        let mut reg = self.resources.registry.lock();
-        reg.drop_own(id, handle)
+        let out = {
+            let mut reg = self.resources.registry.lock();
+            reg.drop_own(id, handle)?
+        };
+        // nm3 (F2 landing): mirror the trampoline's observer fire on
+        // the host-driven drop path so a caller that drives drops via
+        // this API (rather than via a guest-issued `canon
+        // resource.drop`) still gets the drop notification. Kept
+        // symmetric with `synthesize_resource_drop_trampoline`'s fire
+        // block — same two-phase lock discipline, same fire-and-
+        // forget semantics.
+        let observer = self
+            .resources
+            .imported_drop_observers
+            .try_lock()
+            .and_then(|map| map.get(&id).cloned());
+        if let Some(cb) = observer {
+            cb(handle);
+        }
+        Ok(out)
     }
 
     /// M6 cross-component: begin a borrow lease on a handle this

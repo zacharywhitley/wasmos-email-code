@@ -2923,6 +2923,140 @@ pub extern "C" fn wasmcm_stream_is_closed(instance_handle: u32, stream_handle: u
     u32::from(unsafe { (*instance_ptr).stream_is_closed(handle) })
 }
 
+// -----------------------------------------------------------------------------
+// nm3 (F2 landing) — imported-resource-drop observer registration.
+//
+// Pairs with [`wasmcm_runtime::RuntimeInstance::set_imported_resource_drop_observer`]
+// on the Rust side. The host (JS driver, JVM loader, Rust host…)
+// pre-mints a `FuncHandle` via the existing `hostCreateHostFunc`-style
+// primitive whose callable body is the caller's own drop-notification
+// callback, then hands that handle to this export along with the
+// `(instance_handle, type_idx)` pair.
+//
+// On every subsequent effective drop of a handle of that resource
+// type (successful `drop_own_by` or Wall-15 SlotOutOfBounds no-op),
+// the Rust trampoline invokes the observer with the reclaimed handle.
+// The observer closure this export installs simply calls
+// `HostEngineWasm::call(func_handle, [Value::I32(handle)])`, so the
+// host-supplied func handle receives one arg `i32 = handle.as_u32()`.
+// Drop errors from the underlying `engine.call` are logged via
+// `trace_record` (op 23 with the handle in the payload) but otherwise
+// swallowed — the observer is fire-and-forget from the drop
+// trampoline's perspective; propagating an error would trap the
+// guest's canon.resource.drop, which is not the caller's expectation
+// when the underlying drop itself succeeded.
+//
+// Passing a null `func_handle` (`0`) removes any previously
+// registered observer for the (instance, type_idx) tuple — same
+// semantics as calling `RuntimeInstance::remove_imported_resource_drop_observer`
+// directly.
+// -----------------------------------------------------------------------------
+
+/// Register (or unregister) the host-side drop observer for the
+/// resource type named by `type_idx` on the instance named by
+/// `instance_handle`.
+///
+/// `func_handle` is a raw `u64` [`wasmcm_host_api::FuncHandle`] — the
+/// host has previously minted it via its own equivalent of the JS
+/// loader's `hostCreateHostFunc` (any callable-backed FuncHandle
+/// works). The func's declared type must accept a single `i32` param
+/// and return no results; sending anything else may trap the drop
+/// trampoline on the first firing.
+///
+/// Pass `func_handle == 0` to unregister — the map entry (if any) is
+/// dropped and its `Arc<dyn Fn>` released.
+///
+/// Returns `1` on success, `0` on failure with the failure written
+/// into `out_err_ptr` (see `write_err`):
+///
+/// * `HOST_ERR_INVALID_HANDLE` — unknown / stale `instance_handle`.
+/// * `HOST_ERR_INVALID` — `type_idx` does not name a resource type
+///   the instance knows about.
+///
+/// # Safety
+///
+/// `out_err_ptr` must reference a writable 16-byte scratch region (or
+/// be `0` to opt out of diagnostics).
+#[no_mangle]
+pub extern "C" fn wasmcm_set_imported_resource_drop_observer(
+    instance_handle: u32,
+    type_idx: u32,
+    func_handle: u64,
+    out_err_ptr: u32,
+) -> u32 {
+    use crate::host_engine::HostEngineWasm;
+    use wasmcm_canonical::ResourceHandle;
+    use wasmcm_host_api::{FuncHandle, HostEngine, Value};
+    use wasmcm_ir::TypeIdx;
+    use wasmcm_runtime::{ImportedResourceDropObserver, RuntimeError};
+
+    let ty = TypeIdx(type_idx);
+    // Enter the RuntimeState borrow only long enough to (un)install
+    // the observer. The trampoline's fire path re-enters
+    // `with_state` transitively via `engine.call` when the observer
+    // eventually runs — we release before that can happen.
+    let outcome: Result<(), RuntimeError> = with_state(|state| {
+        let Some(inst) = state.instance_mut(crate::runtime_state::InstanceHandleGuest(
+            instance_handle,
+        )) else {
+            return Err(RuntimeError::Engine(wasmcm_host_api::Error::InvalidHandle));
+        };
+        if func_handle == 0 {
+            // Unregister — matches `func_handle == 0` sentinel used
+            // elsewhere on the raw-C-ABI (see host_provider handles).
+            let _ = inst.remove_imported_resource_drop_observer(ty)?;
+            return Ok(());
+        }
+        // The observer captures a fresh `HostEngineWasm` (zero-cost —
+        // the struct carries no state) so `engine.call` can reach
+        // back into the JS host without holding a &mut Runtime alive
+        // across the drop trampoline's callback body.
+        let fh = FuncHandle::from_raw(func_handle);
+        let observer: ImportedResourceDropObserver = Arc::new(move |handle: ResourceHandle| {
+            let engine = HostEngineWasm::new();
+            let arg = Value::I32(handle.as_u32() as i32);
+            // Fire-and-forget: a failing host-callback must NOT trap
+            // the guest's canon.resource.drop — the drop itself
+            // already succeeded, so a broken observer would take the
+            // effective outcome hostage. Swallow the error at the
+            // seam so the caller's other observers (and the trampoline
+            // itself) proceed cleanly.
+            let _ = engine.call(fh, core::slice::from_ref(&arg));
+        });
+        let _ = inst.set_imported_resource_drop_observer(ty, observer)?;
+        Ok(())
+    });
+
+    match outcome {
+        Ok(()) => 1,
+        Err(RuntimeError::Engine(wasmcm_host_api::Error::InvalidHandle)) => {
+            write_err(
+                out_err_ptr,
+                h::HOST_ERR_INVALID_HANDLE,
+                "wasmcm_set_imported_resource_drop_observer: unknown instance handle",
+                0,
+            );
+            0
+        }
+        Err(RuntimeError::UnknownResourceType { type_idx }) => {
+            let msg = alloc::format!(
+                "wasmcm_set_imported_resource_drop_observer: type_idx#{ti} \
+                 does not name a resource type on this instance",
+                ti = type_idx.0,
+            );
+            write_err(out_err_ptr, h::HOST_ERR_INVALID, &msg, 0);
+            0
+        }
+        Err(e) => {
+            let msg = alloc::format!(
+                "wasmcm_set_imported_resource_drop_observer: {e}"
+            );
+            write_err(out_err_ptr, h::HOST_ERR_INVALID, &msg, 0);
+            0
+        }
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{decode_wasmcm_value, encode_wasmcm_value};

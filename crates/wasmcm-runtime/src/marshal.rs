@@ -6464,6 +6464,9 @@ mod wall_12_layout_tests {
             }));
         let resources = crate::InstanceResources {
             registry,
+            imported_drop_observers: alloc::sync::Arc::new(
+                crate::nospin::Mutex::new(alloc::collections::BTreeMap::new()),
+            ),
             owner: wasmcm_resources::InstanceOwner::new(0),
             type_idx_to_id: alloc::sync::Arc::new(type_idx_to_id_map),
             types_with_rep_import: alloc::sync::Arc::new(
@@ -6538,6 +6541,9 @@ mod wall_12_layout_tests {
             }));
         let resources = crate::InstanceResources {
             registry,
+            imported_drop_observers: alloc::sync::Arc::new(
+                crate::nospin::Mutex::new(alloc::collections::BTreeMap::new()),
+            ),
             owner: wasmcm_resources::InstanceOwner::new(0),
             type_idx_to_id: alloc::sync::Arc::new(alloc::collections::BTreeMap::new()),
             types_with_rep_import: alloc::sync::Arc::new(
