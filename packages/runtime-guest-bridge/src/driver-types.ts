@@ -64,6 +64,31 @@ export interface RuntimeGuestDriver {
    * for older builds; guarded by callers with `typeof x === "function"`.
    */
   resetAfterTrap?(instanceHandle: number): void;
+
+  /**
+   * Register (or unregister when `cb` is `null`) a fire-and-forget host
+   * observer for canonical `resource.drop` firings on the imported
+   * resource type identified by `typeIdx` on the given instance. The
+   * observer is called with the reclaimed handle as a single `number`
+   * argument.
+   *
+   * Landed in `@tegmentum/wasmos-browser` alongside wasm-cm's
+   * `wasmcm_set_imported_resource_drop_observer` export (nm3 branch —
+   * wit-js-bindgen commit `e1b2a29`, wasm-cm commit `b633bc5`); older
+   * driver builds do not expose the method, so callers reaching for it
+   * MUST guard with `typeof driver.onImportedResourceDrop === "function"`.
+   *
+   * Fire-and-forget on the runtime side — an observer that throws does
+   * NOT abort the drop; the observer's return value is ignored. The
+   * canonical consumer is `wireDropDispatchers` from `wasi-provider.ts`,
+   * which stitches this method onto the `DropDispatchers` map
+   * `buildWasiImpls` produces.
+   */
+  onImportedResourceDrop?(
+    instanceHandle: number,
+    typeIdx: number,
+    cb: ((handle: number) => void) | null,
+  ): void;
 }
 
 /**

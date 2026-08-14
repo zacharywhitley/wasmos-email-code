@@ -20,9 +20,18 @@
  *     raw-u32 resource handles). Also captures every polyfill
  *     `[resource-drop]<res>` in a structured
  *     {@link DropDispatchers} map so the caller can release backing
- *     host state — the runtime handles canonical `resource.drop`
- *     internally today and does not notify the host, so this seam is
- *     the escape hatch pending a wasm-cm observer API.
+ *     host state.
+ *   - {@link wireDropDispatchers}: auto-wire that
+ *     {@link DropDispatchers} map onto the driver's nm3-era
+ *     `onImportedResourceDrop` observer so per-plugin cleanup fires
+ *     on every guest `canon.resource.drop`. Requires a caller-
+ *     supplied `resolveTypeIdx` (the introspection surface does not
+ *     currently expose a machine-readable `(iface, res) → typeIdx`
+ *     map) and returns a `dispose()` thunk for deterministic
+ *     teardown. Ships alongside the caller-driven
+ *     {@link disposeImportedResource} /
+ *     {@link disposeAllImportedResources} escape hatches for hosts
+ *     that need to drive drops themselves.
  *   - {@link createHandleTable}: a reusable host-side resource
  *     handle table, mirroring the shape the emitter inlines into
  *     every generated `.mjs` for guest-exported resources. Use it
@@ -64,6 +73,8 @@ export {
   type DropDispatchers,
   type LiveImportedHandles,
   type WasiImpls,
+  type WireDropDispatchersOptions,
+  type WireDropDispatchersResult,
   buildWasiImpls,
   createStandardPolyfill,
   createWasiProviders,
@@ -72,6 +83,7 @@ export {
   disposeImportedResource,
   makeMissingImpl,
   registerMissingImpl,
+  wireDropDispatchers,
 } from "./wasi-provider.js";
 
 export {

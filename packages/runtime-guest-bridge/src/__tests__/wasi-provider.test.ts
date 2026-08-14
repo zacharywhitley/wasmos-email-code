@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Polyfill } from "@tegmentum/wasi-polyfill/wasip2";
+import type { RuntimeGuestDriver } from "../driver-types.js";
 import {
   buildWasiImpls,
   disposeAllImportedResources,
   disposeImportedResource,
   registerMissingImpl,
+  wireDropDispatchers,
   type DropDispatchers,
 } from "../wasi-provider.js";
 import { makeStubDriver } from "../dispatch.js";
@@ -295,6 +297,188 @@ describe("disposeAllImportedResources", () => {
     ]);
     expect(result.errors).toEqual([]);
     expect(drop).toHaveBeenCalledWith(1);
+  });
+});
+
+describe("wireDropDispatchers", () => {
+  /**
+   * Minimal driver stub augmented with the nm3 `onImportedResourceDrop`
+   * method. Records every (typeIdx → cb | null) call so tests can
+   * inspect registrations + fire the observer to confirm it forwards
+   * to the polyfill's drop fn.
+   */
+  interface RecordingDriver extends RuntimeGuestDriver {
+    readonly observers: Map<number, ((handle: number) => void) | null>;
+    readonly observerCalls: Array<{
+      instanceHandle: number;
+      typeIdx: number;
+      cb: ((handle: number) => void) | null;
+    }>;
+  }
+  function makeRecordingDriver(overrides?: {
+    onImportedResourceDrop?: RuntimeGuestDriver["onImportedResourceDrop"];
+  }): RecordingDriver {
+    const observers = new Map<number, ((handle: number) => void) | null>();
+    const observerCalls: RecordingDriver["observerCalls"] = [];
+    const base = makeStubDriver();
+    const recording: RecordingDriver = Object.assign(base, {
+      observers,
+      observerCalls,
+      onImportedResourceDrop:
+        overrides?.onImportedResourceDrop ??
+        ((instanceHandle: number, typeIdx: number, cb) => {
+          observerCalls.push({ instanceHandle, typeIdx, cb });
+          if (cb === null) observers.delete(typeIdx);
+          else observers.set(typeIdx, cb);
+        }),
+    });
+    return recording;
+  }
+
+  it("throws a targeted diagnostic when the driver lacks onImportedResourceDrop", () => {
+    const driver = makeStubDriver();
+    const dispatchers: DropDispatchers = {
+      "wasi:filesystem/types@0.2.6": { descriptor: () => undefined },
+    };
+    expect(() =>
+      wireDropDispatchers(driver, 42, dispatchers, {
+        resolveTypeIdx: () => 7,
+      }),
+    ).toThrow(/onImportedResourceDrop/);
+  });
+
+  it("registers one observer per (iface, resource) pair; fires forward the reclaimed handle", () => {
+    const fsDrop = vi.fn();
+    const inDrop = vi.fn();
+    const outDrop = vi.fn();
+    const dispatchers: DropDispatchers = {
+      "wasi:filesystem/types@0.2.6": { descriptor: fsDrop },
+      "wasi:io/streams@0.2.6": {
+        "input-stream": inDrop,
+        "output-stream": outDrop,
+      },
+    };
+    const typeIdxMap: Record<string, Record<string, number>> = {
+      "wasi:filesystem/types@0.2.6": { descriptor: 11 },
+      "wasi:io/streams@0.2.6": {
+        "input-stream": 12,
+        "output-stream": 13,
+      },
+    };
+    const driver = makeRecordingDriver();
+    const result = wireDropDispatchers(driver, 777, dispatchers, {
+      resolveTypeIdx: (iface, res) => typeIdxMap[iface]?.[res],
+    });
+
+    expect(result.wired).toBe(3);
+    expect(result.unresolved).toEqual([]);
+    expect(driver.observerCalls.map((c) => c.typeIdx).sort()).toEqual([
+      11, 12, 13,
+    ]);
+    // instanceHandle is threaded verbatim on every registration.
+    expect(driver.observerCalls.every((c) => c.instanceHandle === 777)).toBe(
+      true,
+    );
+
+    // Fire each observer with a signed-looking value to prove the
+    // >>> 0 coercion on the way into the polyfill's drop fn.
+    driver.observers.get(11)!(-1);
+    driver.observers.get(12)!(5);
+    driver.observers.get(13)!(0);
+    expect(fsDrop).toHaveBeenCalledWith(0xffff_ffff);
+    expect(inDrop).toHaveBeenCalledWith(5);
+    expect(outDrop).toHaveBeenCalledWith(0);
+  });
+
+  it("records unresolved pairs when resolveTypeIdx returns undefined; still wires the rest", () => {
+    const fsDrop = vi.fn();
+    const sockDrop = vi.fn();
+    const dispatchers: DropDispatchers = {
+      "wasi:filesystem/types@0.2.6": { descriptor: fsDrop },
+      "wasi:sockets/tcp@0.2.6": { "tcp-socket": sockDrop },
+    };
+    const driver = makeRecordingDriver();
+    const result = wireDropDispatchers(driver, 900, dispatchers, {
+      resolveTypeIdx: (iface, res) =>
+        iface === "wasi:filesystem/types@0.2.6" && res === "descriptor"
+          ? 4
+          : undefined,
+    });
+
+    expect(result.wired).toBe(1);
+    expect(result.unresolved).toEqual([
+      {
+        interfaceName: "wasi:sockets/tcp@0.2.6",
+        resourceName: "tcp-socket",
+      },
+    ]);
+    expect(driver.observerCalls).toHaveLength(1);
+    expect(driver.observerCalls[0]!.typeIdx).toBe(4);
+  });
+
+  it("swallows errors from the polyfill drop fn — observer is fire-and-forget", () => {
+    const failing = vi.fn(() => {
+      throw new Error("plugin drop failed");
+    });
+    const dispatchers: DropDispatchers = {
+      "wasi:gpu/types@0.2.6": { "gpu-buffer": failing },
+    };
+    const driver = makeRecordingDriver();
+    wireDropDispatchers(driver, 5, dispatchers, {
+      resolveTypeIdx: () => 42,
+    });
+    // Firing the observer must NOT throw even though the drop fn does.
+    expect(() => driver.observers.get(42)!(1)).not.toThrow();
+    expect(failing).toHaveBeenCalledWith(1);
+  });
+
+  it("dispose() unregisters every observer this call installed (null cb, idempotent)", () => {
+    const drop = vi.fn();
+    const dispatchers: DropDispatchers = {
+      "wasi:io/streams@0.2.6": {
+        "input-stream": drop,
+        "output-stream": drop,
+      },
+    };
+    const driver = makeRecordingDriver();
+    const { dispose } = wireDropDispatchers(driver, 33, dispatchers, {
+      resolveTypeIdx: (_iface, res) => (res === "input-stream" ? 21 : 22),
+    });
+    expect(driver.observers.size).toBe(2);
+
+    dispose();
+    // Two unregister calls (typeIdx 21 + 22), both with cb === null.
+    const unregisters = driver.observerCalls.filter((c) => c.cb === null);
+    expect(unregisters.map((c) => c.typeIdx).sort()).toEqual([21, 22]);
+    expect(driver.observers.size).toBe(0);
+
+    // A second dispose is a no-op — no additional driver calls.
+    const before = driver.observerCalls.length;
+    dispose();
+    expect(driver.observerCalls.length).toBe(before);
+  });
+
+  it("dispose() swallows teardown-time throws from onImportedResourceDrop", () => {
+    let removeCalls = 0;
+    const driver = makeRecordingDriver({
+      onImportedResourceDrop: (_instance, typeIdx, cb) => {
+        if (cb === null) {
+          removeCalls++;
+          throw new Error("stale instance handle");
+        }
+        // Register succeeds — record the observer.
+        (driver.observers as Map<number, unknown>).set(typeIdx, cb);
+      },
+    });
+    const dispatchers: DropDispatchers = {
+      "wasi:filesystem/types@0.2.6": { descriptor: vi.fn() },
+    };
+    const { dispose } = wireDropDispatchers(driver, 1, dispatchers, {
+      resolveTypeIdx: () => 8,
+    });
+    // A throwing unregister must not abort the sweep or bubble.
+    expect(() => dispose()).not.toThrow();
+    expect(removeCalls).toBe(1);
   });
 });
 

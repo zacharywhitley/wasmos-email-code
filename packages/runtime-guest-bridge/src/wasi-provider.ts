@@ -35,35 +35,33 @@
  * `[resource-drop]<res>` entries the polyfill exposes are NOT wired
  * into the router: the runtime-guest handles `resource.drop`
  * internally via `synthesize_resource_drop_trampoline`, so the drop
- * never reaches the host-provider dispatch. Two observation surfaces
- * on the runtime side would let the bridge invoke the per-plugin drop
- * — a `HostFuncCallback` hook fired after
- * `CanonResourceRegistry::drop_own`, or a driver-level
- * `registerImportedResourceDropObserver` API on the runtime-guest JS
- * loader. Neither exists today (see
- * `wasm-cm/crates/wasmcm-runtime/src/lib.rs::synthesize_resource_drop_trampoline`
- * and the JS driver surface in
- * `wit-js-bindgen/examples/wasmos-browser/src/wasmcm-runtime-guest-loader.d.mts`),
- * so this bridge:
+ * never reaches the host-provider dispatch. As of the nm3 landing
+ * (wasm-cm commit `b633bc5` + wit-js-bindgen commit `e1b2a29`) the
+ * runtime fires a per-instance observer after `drop_own_by` succeeds,
+ * and the JS driver exposes that observer as
+ * {@link RuntimeGuestDriver.onImportedResourceDrop} — the seam every
+ * older revision of this file was written against.
  *
- *   1. Captures every `[resource-drop]<res>` entry the polyfill
- *      exposes in {@link BuildWasiImplsResult.dropDispatchers} — a
- *      structured `interface → resourceName → dropFn` map that is the
- *      SEAM a future runtime callback will call.
- *   2. Ships two helpers, {@link disposeImportedResource} (single
- *      handle, the callback shape) and
- *      {@link disposeAllImportedResources} (shutdown-time bulk
- *      cleanup), so callers can drive drop cleanup manually today
- *      even without a per-drop hook.
- *   3. Keeps the flat {@link BuildWasiImplsResult.droppedResourceOps}
- *      audit list for back-compat; new code should prefer
- *      `dropDispatchers`.
+ * The bridge closes the loop in three cooperating pieces:
  *
- * Until the runtime exposes an observer, long-running components that
- * accumulate imported resource handles (file descriptors, sockets,
- * WebGPU buffers) leak host-side state on every canonical
- * `resource.drop`. Best a caller can do today is invoke
- * {@link disposeAllImportedResources} at instance teardown.
+ *   1. {@link buildWasiImpls} captures every polyfill
+ *      `[resource-drop]<res>` entry into
+ *      {@link BuildWasiImplsResult.dropDispatchers}, a structured
+ *      `interface → resourceName → dropFn` map.
+ *   2. {@link wireDropDispatchers} auto-wires that map into the
+ *      driver's `onImportedResourceDrop` — one observer per (iface,
+ *      resource) pair, fire-and-forget, with an unregister thunk
+ *      returned for deterministic teardown. This is the recommended
+ *      consumer of `dropDispatchers` on drivers that expose the nm3
+ *      observer method; older builds surface a legible diagnostic.
+ *   3. {@link disposeImportedResource} + {@link disposeAllImportedResources}
+ *      remain for callers that want to drive drop cleanup manually
+ *      (a host-side revoke, a shutdown sweep) without waiting for the
+ *      guest's `canon.resource.drop`.
+ *
+ * The flat {@link BuildWasiImplsResult.droppedResourceOps} audit list
+ * is kept for back-compat; new code should prefer `dropDispatchers`
+ * (and, on nm3+ drivers, {@link wireDropDispatchers}).
  *
  * Not included in v0.1:
  *
@@ -85,6 +83,7 @@ import { clocksPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/clocks";
 import { filesystemPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/filesystem";
 import { ioPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/io";
 import { randomPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/random";
+import type { RuntimeGuestDriver } from "./driver-types.js";
 import { parseWitFlatName, safeIdent } from "./naming.js";
 import {
   wrapResultReturningFn,
@@ -357,6 +356,201 @@ export function disposeImportedResource(
   if (!fn) return false;
   fn(handle >>> 0);
   return true;
+}
+
+/**
+ * Options for {@link wireDropDispatchers}. Callers MUST supply
+ * `resolveTypeIdx` today — the driver's introspection surface (see
+ * `wasmcm_instance_introspect`'s JSON body) does not currently expose
+ * a machine-readable `(interfaceName, resourceName) → typeIdx` map,
+ * and the bridge deliberately does not parse the WIT-text signatures
+ * to guess. The caller (who owns the component + its type layout)
+ * threads the map from wherever they got the typeIdx values —
+ * typically a build-time component-parsing pass, a fixture-controlled
+ * shape, or a future `driver.introspect` machine-readable channel.
+ */
+export interface WireDropDispatchersOptions {
+  /**
+   * Resolve the component-level type index for the resource named by
+   * `(interfaceName, resourceName)` on the instance the caller is
+   * wiring. Return `undefined` to skip the pair — the disposer's
+   * return records it in {@link WireDropDispatchersResult.unresolved}
+   * and the sweep proceeds without aborting so a caller with a
+   * partial map still wires up whatever resolves.
+   *
+   * The bridge never inspects the return beyond `>>> 0`-coercing
+   * defined values; a resolver that returns a negative or
+   * non-integer number will surface later as an
+   * `onImportedResourceDrop` throw from the driver (the runtime-guest
+   * catches unknown `type_idx` in its err slot).
+   */
+  resolveTypeIdx: (
+    interfaceName: string,
+    resourceName: string,
+  ) => number | undefined;
+}
+
+/**
+ * Return value of {@link wireDropDispatchers}. The `dispose` thunk
+ * unregisters every observer this call installed and is idempotent;
+ * `unresolved` collects `(iface, resource)` pairs the resolver could
+ * not name so the caller can log or assert on partial wire-ups.
+ */
+export interface WireDropDispatchersResult {
+  /**
+   * Unregister every observer this call registered. Idempotent — a
+   * second invocation is a no-op. Only touches observers this call
+   * installed; observers registered by other callsites for the same
+   * `(instanceHandle, typeIdx)` tuples are left alone.
+   */
+  dispose: () => void;
+  /**
+   * `(iface, resource)` pairs whose `resolveTypeIdx` returned
+   * `undefined` — the observer was NOT registered for these. Same
+   * shape as {@link DropDispatchers} keys so a caller can cross-check
+   * against `dispatchers` if they expect full coverage.
+   */
+  unresolved: Array<{ interfaceName: string; resourceName: string }>;
+  /**
+   * Count of observers this call actually registered against the
+   * driver (i.e. entries in `dispatchers` whose `resolveTypeIdx`
+   * produced a defined value).
+   */
+  wired: number;
+}
+
+/**
+ * Auto-wire a {@link DropDispatchers} map into the driver's
+ * `onImportedResourceDrop` observer so per-plugin cleanup fires on
+ * every canonical `resource.drop` the guest executes — closing the
+ * loop the F2 bridge was scaffolded against and the nm3 landing
+ * exposed on the runtime side (wit-js-bindgen `e1b2a29` / wasm-cm
+ * `b633bc5`).
+ *
+ * For each `(interfaceName, resourceName)` pair present in
+ * `dispatchers`, the helper:
+ *
+ *   1. Resolves the pair to a component-level type index via
+ *      `options.resolveTypeIdx`. `undefined` means "no observer for
+ *      this pair" — the entry lands on
+ *      {@link WireDropDispatchersResult.unresolved} and the sweep
+ *      continues.
+ *   2. Registers a fresh observer via
+ *      `driver.onImportedResourceDrop(instanceHandle, typeIdx, cb)`.
+ *      The observer forwards the reclaimed handle (u32-coerced) to
+ *      the polyfill's drop fn. Errors from the drop fn are swallowed
+ *      at the seam — the runtime treats observers as fire-and-forget
+ *      and would swallow a throw anyway; catching here keeps the
+ *      diagnostic pattern uniform (a broken plugin drop should not
+ *      chain into a later observer through whatever wrapping the
+ *      driver applies).
+ *
+ * Returns a {@link WireDropDispatchersResult} whose `dispose` thunk
+ * unregisters every observer this call installed by calling
+ * `driver.onImportedResourceDrop(instanceHandle, typeIdx, null)` for
+ * each `(iface, resource)` we wired. The unregister sweep is idempotent
+ * and only touches observers this call registered — a second
+ * `wireDropDispatchers` invocation for the same tuple is safe (the
+ * runtime treats a fresh cb as "replace"; this helper does not
+ * attempt to clear a pre-existing observer it did not install).
+ *
+ * ```ts
+ * const { impls, dropDispatchers } = await buildWasiImpls(polyfill, [...]);
+ * const handles = registerHostProviders(driver, impls);
+ * const instanceHandle = driver.instantiateWithImports(componentHandle, bindings);
+ *
+ * // Caller-supplied resolver — typically threaded from a build-time
+ * // component-parsing pass or a component-introspection channel.
+ * const typeIdxMap = readTypeIdxMapFromSomewhere(componentBytes);
+ * const { dispose, unresolved } = wireDropDispatchers(
+ *   driver,
+ *   instanceHandle,
+ *   dropDispatchers,
+ *   { resolveTypeIdx: (iface, res) => typeIdxMap[iface]?.[res] },
+ * );
+ * if (unresolved.length) {
+ *   console.warn(
+ *     "wireDropDispatchers: no typeIdx for", unresolved,
+ *     "— guest drops on these resources will leak host state",
+ *   );
+ * }
+ *
+ * // …at instance teardown:
+ * dispose();
+ * ```
+ *
+ * Throws a bare `Error` (not `RuntimeGuestError` — this helper does
+ * not depend on `@tegmentum/wasmos-browser`'s type surface) when the
+ * driver does not expose `onImportedResourceDrop`, so a caller
+ * upgrading their bridge before the wasmos-browser mirror updates
+ * gets a targeted message instead of an opaque
+ * `driver.onImportedResourceDrop is not a function`.
+ */
+export function wireDropDispatchers(
+  driver: RuntimeGuestDriver,
+  instanceHandle: number,
+  dispatchers: DropDispatchers,
+  options: WireDropDispatchersOptions,
+): WireDropDispatchersResult {
+  if (typeof driver.onImportedResourceDrop !== "function") {
+    throw new Error(
+      "runtime-guest-bridge: driver does not expose `onImportedResourceDrop` " +
+        "— rebuild `@tegmentum/wasmos-browser` at commit e1b2a29 or newer " +
+        "(and the runtime-guest wasm at wasm-cm commit b633bc5 or newer) " +
+        "to pick up the nm3 imported-resource-drop observer landing.",
+    );
+  }
+  const onImportedResourceDrop = driver.onImportedResourceDrop.bind(driver);
+
+  const registered: Array<{ typeIdx: number }> = [];
+  const unresolved: Array<{ interfaceName: string; resourceName: string }> = [];
+  let wired = 0;
+
+  for (const [interfaceName, perIface] of Object.entries(dispatchers)) {
+    for (const [resourceName, dropFn] of Object.entries(perIface)) {
+      const typeIdx = options.resolveTypeIdx(interfaceName, resourceName);
+      if (typeIdx === undefined) {
+        unresolved.push({ interfaceName, resourceName });
+        continue;
+      }
+      const idx = typeIdx >>> 0;
+      // Swallow observer-body errors so a broken plugin drop cannot
+      // interact badly with the driver's own error-handling. The
+      // runtime already ignores observer return values / throws, but
+      // a JS-side catch here keeps the failure visible via `throw`
+      // discipline in tests without escaping through the driver's
+      // callable dispatch.
+      onImportedResourceDrop(instanceHandle, idx, (handle: number) => {
+        try {
+          dropFn(handle >>> 0);
+        } catch {
+          // Fire-and-forget by contract; a per-drop error surfaces
+          // through the polyfill's own diagnostic path or not at all.
+        }
+      });
+      registered.push({ typeIdx: idx });
+      wired++;
+    }
+  }
+
+  let disposed = false;
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    for (const { typeIdx } of registered) {
+      // Best-effort unregister — a stale instance handle at teardown
+      // is expected (the runtime-guest may have already released the
+      // instance), so a throw here is swallowed to keep the sweep
+      // idempotent.
+      try {
+        onImportedResourceDrop(instanceHandle, typeIdx, null);
+      } catch {
+        // Ignore — teardown-time races are non-fatal.
+      }
+    }
+  };
+
+  return { dispose, unresolved, wired };
 }
 
 /**

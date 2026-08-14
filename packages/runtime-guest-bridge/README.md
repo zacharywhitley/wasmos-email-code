@@ -31,6 +31,17 @@ This package fills the two runtime gaps the emitter leaves open:
    "host-only" to "guest-visible" doesn't rebuild against a
    different contract.
 
+3. **Imported-resource drop auto-wire** — `wireDropDispatchers(driver,
+   instanceHandle, dispatchers, { resolveTypeIdx })` stitches the
+   `dropDispatchers` map `buildWasiImpls` captures onto the driver's
+   nm3-landing `onImportedResourceDrop` observer (wit-js-bindgen
+   commit `e1b2a29` / wasm-cm commit `b633bc5`). Registers one
+   fire-and-forget observer per `(iface, resource)` pair and returns
+   a `dispose()` thunk that unregisters everything this call
+   installed. Preferred over the caller-driven
+   `disposeAllImportedResources` sweep on drivers that expose the
+   observer — the sweep helper remains for host-initiated teardowns.
+
 Supporting exports: type-only mirrors of the `RuntimeGuestDriver`
 contract, a stub driver for tests (`makeStubDriver`), and name
 conversion helpers (`safeIdent`, `parseWitFlatName`,
@@ -91,21 +102,20 @@ const api = bindRuntimeGuest(driver, instanceHandle);
 
 **Deferred to a later revision:**
 
-- Host-observable notification when the guest drops an *imported*
-  resource. The runtime-guest's
-  `synthesize_resource_drop_trampoline` in wasm-cm handles canonical
-  `resource.drop` internally against `CanonResourceRegistry::drop_own`
-  and never calls back to the host, so per-plugin
-  `[resource-drop]<res>` cleanup does not fire on guest drop today —
-  a long-running component will leak file descriptors / sockets /
-  GPU buffers between explicit teardowns. `buildWasiImpls` captures
-  every polyfill drop fn in a structured
-  `dropDispatchers: { [iface]: { [resource]: (h) => void } }` seam
-  and ships `disposeImportedResource` /
-  `disposeAllImportedResources` helpers so a caller can drive
-  cleanup at instance teardown; a per-drop wire-up depends on
-  wasm-cm exposing a drop observer on the JS driver surface. See
-  `wasi-provider.ts`'s module docstring for the specifics.
+- Machine-readable `(interfaceName, resourceName) → typeIdx` map
+  from the driver's introspection surface. The nm3 landing
+  (wasm-cm `b633bc5` + wit-js-bindgen `e1b2a29`) closed the
+  imported-resource-drop observer gap so `wireDropDispatchers`
+  (see below) fires per-plugin cleanup on every guest
+  `canon.resource.drop`, but the runtime's
+  `wasmcm_instance_introspect` JSON body still surfaces resource
+  types as WIT-text signatures rather than an indexed table.
+  Callers must supply `resolveTypeIdx` themselves — typically
+  threaded from a build-time component-parsing pass, a
+  fixture-controlled table, or a downstream `driver.introspect`
+  channel once one lands. Consumers wanting the older
+  "cleanup at teardown" behaviour keep
+  `disposeAllImportedResources` unchanged.
 - Async `WebAssembly.Suspending` / JSPI routers — the runtime-guest
   driver is sync-shaped in v0.1, and this bridge's stub driver
   mirrors that. The JSPI-flavored driver at
