@@ -335,7 +335,7 @@ const echoDriver = {{
 
 const api = bindRuntimeGuest(echoDriver, 0);
 const p = {{ x: 1.5, y: -2.25 }};
-const back = api.translate(p);
+const back = await api.translate(p);
 if (back.x !== p.x || back.y !== p.y) {{
     console.error("MISMATCH", JSON.stringify(back), JSON.stringify(p));
     process.exit(1);

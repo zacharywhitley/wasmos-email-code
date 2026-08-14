@@ -5,6 +5,11 @@
 // Speaks the wasm-cm runtime-guest byte-frame codec directly.
 // Reference: wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs
 
+// Rebind the JS built-in `Error` under a distinct name so a
+// downstream `export class Error { ... }` for the `wasi:io/error`
+// resource cannot shadow module-internal `throw new Error(…)` sites.
+const _JsError = globalThis.Error;
+
 // ---- inlined byte-frame codec ---------------------------------------
 // Mirror of wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs (tags 0-24).
 // Frame envelope: `[u32 total_bytes LE][u32 count LE][value * count]`.
@@ -431,7 +436,7 @@ function _asBorrow(v) { return _requireTag(v, "borrow", "borrow").handle; }
 
 function _fieldByName(fields, key) {
     for (const f of fields) if (f.name === key) return f.value;
-    throw new Error("runtime-guest: record missing field '" + key + "'");
+    throw new _JsError("runtime-guest: record missing field '" + key + "'");
 }
 
 // ---- resource handle table ------------------------------------------
@@ -455,7 +460,7 @@ function _makeHandleTable() {
         },
         get(i) {
             const v = slots[i];
-            if (v === null || v === undefined) throw new Error("runtime-guest: handle " + i + " not found");
+            if (v === null || v === undefined) throw new _JsError("runtime-guest: handle " + i + " not found");
             return v;
         },
         remove(i) {
@@ -494,26 +499,26 @@ export class Token {
     get __disposed() { return this.#disposed; }
 
     /** Construct a fresh `token` on the guest. */
-    static attach(driver, instanceHandle, value) {
+    static async attach(driver, instanceHandle, value) {
         const _args = encodeFrame([
             _encString(value),
         ]);
-        const _raw = driver.callExport(instanceHandle, "local:demo/tokens#[constructor]token", _args);
+        const _raw = await driver.callExport(instanceHandle, "local:demo/tokens#[constructor]token", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length !== 1 || _vs[0].tag !== "own") {
-            throw new Error("runtime-guest Token.attach: expected [own], got " + JSON.stringify(_vs));
+            throw new _JsError("runtime-guest Token.attach: expected [own], got " + JSON.stringify(_vs));
         }
         return new Token(driver, instanceHandle, _vs[0].handle);
     }
 
-    read() {
+    async read() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "local:demo/tokens#[method]token.read", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "local:demo/tokens#[method]token.read", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return _asString(_v);
     }
@@ -551,25 +556,25 @@ export function bindRuntimeGuest(driver, instanceHandle) {
     }
     const _api = {};
     _api["local:demo/tokens"] = Object.assign(_api["local:demo/tokens"] ?? {}, {
-        lend(t) {
+        async lend(t) {
             const _args = encodeFrame([
                 _encBorrow((t) && (t).__handle != null ? (t).__handle : (t)),
             ]);
-            const _raw = driver.callExport(instanceHandle, "local:demo/tokens#lend", _args);
+            const _raw = await driver.callExport(instanceHandle, "local:demo/tokens#lend", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return _asU32(_v);
         },
-        claim(t) {
+        async claim(t) {
             const _args = encodeFrame([
                 _encOwn((t) && (t).__handle != null ? (t).__handle : (t)),
             ]);
-            const _raw = driver.callExport(instanceHandle, "local:demo/tokens#claim", _args);
+            const _raw = await driver.callExport(instanceHandle, "local:demo/tokens#claim", _args);
             const _vs = decodeFrame(_raw);
             if (_vs.length === 0) return undefined;
-            if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return _asString(_v);
         },

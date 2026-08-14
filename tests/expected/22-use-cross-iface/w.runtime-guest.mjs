@@ -5,6 +5,11 @@
 // Speaks the wasm-cm runtime-guest byte-frame codec directly.
 // Reference: wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs
 
+// Rebind the JS built-in `Error` under a distinct name so a
+// downstream `export class Error { ... }` for the `wasi:io/error`
+// resource cannot shadow module-internal `throw new Error(…)` sites.
+const _JsError = globalThis.Error;
+
 // ---- inlined byte-frame codec ---------------------------------------
 // Mirror of wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs (tags 0-24).
 // Frame envelope: `[u32 total_bytes LE][u32 count LE][value * count]`.
@@ -431,7 +436,7 @@ function _asBorrow(v) { return _requireTag(v, "borrow", "borrow").handle; }
 
 function _fieldByName(fields, key) {
     for (const f of fields) if (f.name === key) return f.value;
-    throw new Error("runtime-guest: record missing field '" + key + "'");
+    throw new _JsError("runtime-guest: record missing field '" + key + "'");
 }
 
 // ---- resource handle table ------------------------------------------
@@ -455,7 +460,7 @@ function _makeHandleTable() {
         },
         get(i) {
             const v = slots[i];
-            if (v === null || v === undefined) throw new Error("runtime-guest: handle " + i + " not found");
+            if (v === null || v === undefined) throw new _JsError("runtime-guest: handle " + i + " not found");
             return v;
         },
         remove(i) {
@@ -500,13 +505,13 @@ export function bindRuntimeGuest(driver, instanceHandle) {
         throw new TypeError("bindRuntimeGuest: driver must have .callExport(instanceHandle, name, argFrame)");
     }
     const _api = {};
-    _api["run"] = function run() {
+    _api["run"] = async function run() {
         const _args = encodeFrame([
         ]);
-        const _raw = driver.callExport(instanceHandle, "run", _args);
+        const _raw = await driver.callExport(instanceHandle, "run", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return _asU32(_v);
     };
@@ -547,14 +552,20 @@ export function registerHostProviders(driver, impls = {}) {
                     const _arg0 = _decode_point(_vals[0]);
                     const _arg1 = _asF32(_vals[1]);
                     const _arg2 = _asF32(_vals[2]);
-                    if (typeof _impl["translate"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "translate");
+                    if (typeof _impl["translate"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "translate");
                     const _r = _impl["translate"](_arg0, _arg1, _arg2);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encode_point(_v)])); }
                     return encodeFrame([_encode_point(_r)]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
+    }
+    {
+        const _iface = "local:demo/types";
+        // types-only interface — no functions to dispatch, register a 0-func provider
+        _handles[_iface] = driver.registerHostProvider(_iface, 0);
     }
     return _handles;
 }

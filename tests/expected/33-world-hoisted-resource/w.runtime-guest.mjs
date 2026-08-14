@@ -5,6 +5,11 @@
 // Speaks the wasm-cm runtime-guest byte-frame codec directly.
 // Reference: wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs
 
+// Rebind the JS built-in `Error` under a distinct name so a
+// downstream `export class Error { ... }` for the `wasi:io/error`
+// resource cannot shadow module-internal `throw new Error(…)` sites.
+const _JsError = globalThis.Error;
+
 // ---- inlined byte-frame codec ---------------------------------------
 // Mirror of wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs (tags 0-24).
 // Frame envelope: `[u32 total_bytes LE][u32 count LE][value * count]`.
@@ -431,7 +436,7 @@ function _asBorrow(v) { return _requireTag(v, "borrow", "borrow").handle; }
 
 function _fieldByName(fields, key) {
     for (const f of fields) if (f.name === key) return f.value;
-    throw new Error("runtime-guest: record missing field '" + key + "'");
+    throw new _JsError("runtime-guest: record missing field '" + key + "'");
 }
 
 // ---- resource handle table ------------------------------------------
@@ -455,7 +460,7 @@ function _makeHandleTable() {
         },
         get(i) {
             const v = slots[i];
-            if (v === null || v === undefined) throw new Error("runtime-guest: handle " + i + " not found");
+            if (v === null || v === undefined) throw new _JsError("runtime-guest: handle " + i + " not found");
             return v;
         },
         remove(i) {
@@ -536,45 +541,45 @@ export class Instance {
     get __handle() { return this.#handle; }
     get __disposed() { return this.#disposed; }
 
-    callExport(name, args) {
+    async callExport(name, args) {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
             _encString(name),
             { tag: "list", items: (args) instanceof Uint8Array ? (args) : ((args) instanceof ArrayBuffer ? new Uint8Array(args) : Uint8Array.from(args)) },
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "[method]instance.call-export", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "[method]instance.call-export", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return ((_v) => { _requireTag(_v, "result", "result"); return _v.ok ? { tag: "ok", val: _asList(_v.payload).map(((_v) => (_asU8(_v)))) } : { tag: "err", val: _decode_err(_v.payload) }; })(_v);
     }
 
-    introspect() {
+    async introspect() {
         const _args = encodeFrame([
             _encBorrow(this.#handle),
         ]);
-        const _raw = this.#driver.callExport(this.#instanceHandle, "[method]instance.introspect", _args);
+        const _raw = await this.#driver.callExport(this.#instanceHandle, "[method]instance.introspect", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
         return _asString(_v);
     }
 
-    static instantiate(driver, instanceHandle, bytes, imports) {
+    static async instantiate(driver, instanceHandle, bytes, imports) {
         const _args = encodeFrame([
             { tag: "list", items: (bytes) instanceof Uint8Array ? (bytes) : ((bytes) instanceof ArrayBuffer ? new Uint8Array(bytes) : Uint8Array.from(bytes)) },
             { tag: "list", items: Array.from(imports, ((_x) => (_encode_satisfaction(_x)))) },
         ]);
-        const _raw = driver.callExport(instanceHandle, "[static]instance.instantiate", _args);
+        const _raw = await driver.callExport(instanceHandle, "[static]instance.instantiate", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new Error("runtime-guest: expected 1 return, got " + _vs.length);
+        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
         const _v = _vs[0];
-        if (_v.tag !== "result") throw new Error("runtime-guest: expected result, got " + _v.tag);
+        if (_v.tag !== "result") throw new _JsError("runtime-guest: expected result, got " + _v.tag);
         if (_v.ok) {
-            if (!_v.payload || _v.payload.tag !== "own") throw new Error("runtime-guest: expected own on ok arm");
+            if (!_v.payload || _v.payload.tag !== "own") throw new _JsError("runtime-guest: expected own on ok arm");
             return { tag: "ok", val: new Instance(driver, instanceHandle, _v.payload.handle) };
         }
         return { tag: "err", val: _decode_err(_v.payload) };
@@ -615,15 +620,15 @@ export class Provider {
     get __disposed() { return this.#disposed; }
 
     /** Construct a fresh `provider` on the guest. */
-    static attach(driver, instanceHandle, name, numFuncs) {
+    static async attach(driver, instanceHandle, name, numFuncs) {
         const _args = encodeFrame([
             _encString(name),
             _encU32(numFuncs),
         ]);
-        const _raw = driver.callExport(instanceHandle, "[constructor]provider", _args);
+        const _raw = await driver.callExport(instanceHandle, "[constructor]provider", _args);
         const _vs = decodeFrame(_raw);
         if (_vs.length !== 1 || _vs[0].tag !== "own") {
-            throw new Error("runtime-guest Provider.attach: expected [own], got " + JSON.stringify(_vs));
+            throw new _JsError("runtime-guest Provider.attach: expected [own], got " + JSON.stringify(_vs));
         }
         return new Provider(driver, instanceHandle, _vs[0].handle);
     }
@@ -696,17 +701,19 @@ export function registerHostProviders(driver, impls = {}) {
             const _vals = decodeFrame(argsFrame);
             switch (funcIdx) {
                 case 0: {
-                    if (typeof _impl["now"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "now");
+                    if (typeof _impl["now"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "now");
                     const _r = _impl["now"]();
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encU64(_v)])); }
                     return encodeFrame([_encU64(_r)]);
                 }
                 case 1: {
                     const _arg0 = _asU32(_vals[0]);
-                    if (typeof _impl["readRandom"] !== "function") throw new Error("registerHostProviders(" + _iface + "): missing impl for " + "readRandom");
+                    if (typeof _impl["readRandom"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "readRandom");
                     const _r = _impl["readRandom"](_arg0);
+                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: (_v) instanceof Uint8Array ? (_v) : ((_v) instanceof ArrayBuffer ? new Uint8Array(_v) : Uint8Array.from(_v)) }])); }
                     return encodeFrame([{ tag: "list", items: (_r) instanceof Uint8Array ? (_r) : ((_r) instanceof ArrayBuffer ? new Uint8Array(_r) : Uint8Array.from(_r)) }]);
                 }
-                default: throw new Error("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
             }
         });
         _handles[_iface] = _providerHandle;
