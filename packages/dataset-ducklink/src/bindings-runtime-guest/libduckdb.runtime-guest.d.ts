@@ -330,8 +330,8 @@ export class AggregateCallback {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): AggregateCallback;
-    call(rows: Rowbatch): { tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror };
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): Promise<AggregateCallback>;
+    call(rows: Rowbatch): Promise<{ tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror }>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -340,7 +340,7 @@ export class AggregateRegistry {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    register(name: string, arguments_: Funcarg[], returns: Logicaltype, callback: AggregateCallback, options: Funcopts | undefined): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
+    register(name: string, arguments_: Funcarg[], returns: Logicaltype, callback: AggregateCallback, options: Funcopts | undefined): Promise<{ tag: "ok"; val: number } | { tag: "err"; val: Duckerror }>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -349,9 +349,9 @@ export class Appender {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    appendRow(values: Duckvalue[]): { tag: "ok" } | { tag: "err"; val: Duckerror };
-    close(): { tag: "ok" } | { tag: "err"; val: Duckerror };
-    flush(): { tag: "ok" } | { tag: "err"; val: Duckerror };
+    appendRow(values: Duckvalue[]): Promise<{ tag: "ok" } | { tag: "err"; val: Duckerror }>;
+    close(): Promise<{ tag: "ok" } | { tag: "err"; val: Duckerror }>;
+    flush(): Promise<{ tag: "ok" } | { tag: "err"; val: Duckerror }>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -360,8 +360,8 @@ export class CastCallback {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): CastCallback;
-    call(value: Duckvalue): { tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror };
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): Promise<CastCallback>;
+    call(value: Duckvalue): Promise<{ tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror }>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -378,25 +378,25 @@ export class Descriptor {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    appendViaStream(): { tag: "ok"; val: OutputStream } | { tag: "err"; val: ErrorCode };
-    createDirectoryAt(path: string): { tag: "ok" } | { tag: "err"; val: ErrorCode };
-    getFlags(): { tag: "ok"; val: DescriptorFlags } | { tag: "err"; val: ErrorCode };
-    metadataHash(): { tag: "ok"; val: MetadataHashValue } | { tag: "err"; val: ErrorCode };
-    openAt(pathFlags: PathFlags, path: string, openFlags: OpenFlags, flags: DescriptorFlags): { tag: "ok"; val: Descriptor } | { tag: "err"; val: ErrorCode };
-    read(length: Filesize, offset: Filesize): { tag: "ok"; val: [number[], boolean] } | { tag: "err"; val: ErrorCode };
-    readDirectory(): { tag: "ok"; val: DirectoryEntryStream } | { tag: "err"; val: ErrorCode };
-    readViaStream(offset: Filesize): { tag: "ok"; val: InputStream } | { tag: "err"; val: ErrorCode };
-    readlinkAt(path: string): { tag: "ok"; val: string } | { tag: "err"; val: ErrorCode };
-    removeDirectoryAt(path: string): { tag: "ok" } | { tag: "err"; val: ErrorCode };
-    renameAt(oldPath: string, newDescriptor: Descriptor, newPath: string): { tag: "ok" } | { tag: "err"; val: ErrorCode };
-    setSize(size: Filesize): { tag: "ok" } | { tag: "err"; val: ErrorCode };
-    stat(): { tag: "ok"; val: DescriptorStat } | { tag: "err"; val: ErrorCode };
-    statAt(pathFlags: PathFlags, path: string): { tag: "ok"; val: DescriptorStat } | { tag: "err"; val: ErrorCode };
-    sync(): { tag: "ok" } | { tag: "err"; val: ErrorCode };
-    syncData(): { tag: "ok" } | { tag: "err"; val: ErrorCode };
-    unlinkFileAt(path: string): { tag: "ok" } | { tag: "err"; val: ErrorCode };
-    write(buffer: number[], offset: Filesize): { tag: "ok"; val: Filesize } | { tag: "err"; val: ErrorCode };
-    writeViaStream(offset: Filesize): { tag: "ok"; val: OutputStream } | { tag: "err"; val: ErrorCode };
+    appendViaStream(): Promise<{ tag: "ok"; val: OutputStream } | { tag: "err"; val: ErrorCode }>;
+    createDirectoryAt(path: string): Promise<{ tag: "ok" } | { tag: "err"; val: ErrorCode }>;
+    getFlags(): Promise<{ tag: "ok"; val: DescriptorFlags } | { tag: "err"; val: ErrorCode }>;
+    metadataHash(): Promise<{ tag: "ok"; val: MetadataHashValue } | { tag: "err"; val: ErrorCode }>;
+    openAt(pathFlags: PathFlags, path: string, openFlags: OpenFlags, flags: DescriptorFlags): Promise<{ tag: "ok"; val: Descriptor } | { tag: "err"; val: ErrorCode }>;
+    read(length: Filesize, offset: Filesize): Promise<{ tag: "ok"; val: [number[], boolean] } | { tag: "err"; val: ErrorCode }>;
+    readDirectory(): Promise<{ tag: "ok"; val: DirectoryEntryStream } | { tag: "err"; val: ErrorCode }>;
+    readViaStream(offset: Filesize): Promise<{ tag: "ok"; val: InputStream } | { tag: "err"; val: ErrorCode }>;
+    readlinkAt(path: string): Promise<{ tag: "ok"; val: string } | { tag: "err"; val: ErrorCode }>;
+    removeDirectoryAt(path: string): Promise<{ tag: "ok" } | { tag: "err"; val: ErrorCode }>;
+    renameAt(oldPath: string, newDescriptor: Descriptor, newPath: string): Promise<{ tag: "ok" } | { tag: "err"; val: ErrorCode }>;
+    setSize(size: Filesize): Promise<{ tag: "ok" } | { tag: "err"; val: ErrorCode }>;
+    stat(): Promise<{ tag: "ok"; val: DescriptorStat } | { tag: "err"; val: ErrorCode }>;
+    statAt(pathFlags: PathFlags, path: string): Promise<{ tag: "ok"; val: DescriptorStat } | { tag: "err"; val: ErrorCode }>;
+    sync(): Promise<{ tag: "ok" } | { tag: "err"; val: ErrorCode }>;
+    syncData(): Promise<{ tag: "ok" } | { tag: "err"; val: ErrorCode }>;
+    unlinkFileAt(path: string): Promise<{ tag: "ok" } | { tag: "err"; val: ErrorCode }>;
+    write(buffer: number[], offset: Filesize): Promise<{ tag: "ok"; val: Filesize } | { tag: "err"; val: ErrorCode }>;
+    writeViaStream(offset: Filesize): Promise<{ tag: "ok"; val: OutputStream } | { tag: "err"; val: ErrorCode }>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -405,7 +405,7 @@ export class DirectoryEntryStream {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    readDirectoryEntry(): { tag: "ok"; val: DirectoryEntry | undefined } | { tag: "err"; val: ErrorCode };
+    readDirectoryEntry(): Promise<{ tag: "ok"; val: DirectoryEntry | undefined } | { tag: "err"; val: ErrorCode }>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -422,8 +422,8 @@ export class InputStream {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    read(len: bigint): { tag: "ok"; val: number[] } | { tag: "err"; val: StreamError };
-    subscribe(): Pollable;
+    read(len: bigint): Promise<{ tag: "ok"; val: number[] } | { tag: "err"; val: StreamError }>;
+    subscribe(): Promise<Pollable>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -432,7 +432,7 @@ export class MacroRegistry {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    registerScalar(name: string, parameters: string[], bodySql: string, options: Extopts | undefined): { tag: "ok"; val: boolean } | { tag: "err"; val: Duckerror };
+    registerScalar(name: string, parameters: string[], bodySql: string, options: Extopts | undefined): Promise<{ tag: "ok"; val: boolean } | { tag: "err"; val: Duckerror }>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -441,10 +441,10 @@ export class OutputStream {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    blockingFlush(): { tag: "ok" } | { tag: "err"; val: StreamError };
-    checkWrite(): { tag: "ok"; val: bigint } | { tag: "err"; val: StreamError };
-    subscribe(): Pollable;
-    write(contents: number[]): { tag: "ok" } | { tag: "err"; val: StreamError };
+    blockingFlush(): Promise<{ tag: "ok" } | { tag: "err"; val: StreamError }>;
+    checkWrite(): Promise<{ tag: "ok"; val: bigint } | { tag: "err"; val: StreamError }>;
+    subscribe(): Promise<Pollable>;
+    write(contents: number[]): Promise<{ tag: "ok" } | { tag: "err"; val: StreamError }>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -453,7 +453,7 @@ export class Pollable {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    block(): void;
+    block(): Promise<void>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -462,8 +462,8 @@ export class PragmaCallback {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): PragmaCallback;
-    call(args: Duckvalue[]): { tag: "ok"; val: Duckvalue | undefined } | { tag: "err"; val: Duckerror };
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): Promise<PragmaCallback>;
+    call(args: Duckvalue[]): Promise<{ tag: "ok"; val: Duckvalue | undefined } | { tag: "err"; val: Duckerror }>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -472,7 +472,7 @@ export class PragmaRegistry {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    registerCall(name: string, arguments_: Funcarg[], returns: Logicaltype, callback: PragmaCallback, options: Extopts | undefined): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
+    registerCall(name: string, arguments_: Funcarg[], returns: Logicaltype, callback: PragmaCallback, options: Extopts | undefined): Promise<{ tag: "ok"; val: number } | { tag: "err"; val: Duckerror }>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -481,8 +481,8 @@ export class PreparedStatement {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    execute(params: Duckvalue[]): { tag: "ok"; val: QueryResult } | { tag: "err"; val: Duckerror };
-    parameterCount(): number;
+    execute(params: Duckvalue[]): Promise<{ tag: "ok"; val: QueryResult } | { tag: "err"; val: Duckerror }>;
+    parameterCount(): Promise<number>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -491,9 +491,9 @@ export class ResultStream {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    close(): void;
-    next(maxRows: number): { tag: "ok"; val: Row[] | undefined } | { tag: "err"; val: Duckerror };
-    schema(): Columndef[];
+    close(): Promise<void>;
+    next(maxRows: number): Promise<{ tag: "ok"; val: Row[] | undefined } | { tag: "err"; val: Duckerror }>;
+    schema(): Promise<Columndef[]>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -502,8 +502,8 @@ export class ScalarCallback {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): ScalarCallback;
-    call(args: Duckvalue[], ctx: Invokeinfo): { tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror };
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): Promise<ScalarCallback>;
+    call(args: Duckvalue[], ctx: Invokeinfo): Promise<{ tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror }>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -512,7 +512,7 @@ export class ScalarRegistry {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    register(name: string, arguments_: Funcarg[], returns: Logicaltype, callback: ScalarCallback, options: Funcopts | undefined): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
+    register(name: string, arguments_: Funcarg[], returns: Logicaltype, callback: ScalarCallback, options: Funcopts | undefined): Promise<{ tag: "ok"; val: number } | { tag: "err"; val: Duckerror }>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -521,8 +521,8 @@ export class TableCallback {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): TableCallback;
-    call(args: Duckvalue[]): { tag: "ok"; val: Resultset } | { tag: "err"; val: Duckerror };
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): Promise<TableCallback>;
+    call(args: Duckvalue[]): Promise<{ tag: "ok"; val: Resultset } | { tag: "err"; val: Duckerror }>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -531,7 +531,7 @@ export class TableRegistry {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    register(name: string, arguments_: Funcarg[], columns: Columndef[], callback: TableCallback, options: Extopts | undefined): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
+    register(name: string, arguments_: Funcarg[], columns: Columndef[], callback: TableCallback, options: Extopts | undefined): Promise<{ tag: "ok"; val: number } | { tag: "err"; val: Duckerror }>;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -554,42 +554,42 @@ export class TerminalOutput {
 
 export interface RootExports {
     "duckdb:component/database": {
-        open(path: string | undefined): { tag: "ok"; val: Connection } | { tag: "err"; val: string };
-        openWithConfig(path: string | undefined, options: [string, string][]): { tag: "ok"; val: Connection } | { tag: "err"; val: string };
-        close(conn: Connection): void;
-        interrupt(conn: Connection): void;
-        execute(conn: Connection, sql: string): { tag: "ok"; val: QueryResult } | { tag: "err"; val: Duckerror };
-        openStream(conn: Connection, sql: string): { tag: "ok"; val: ResultStream } | { tag: "err"; val: Duckerror };
-        prepare(conn: Connection, sql: string): { tag: "ok"; val: PreparedStatement } | { tag: "err"; val: Duckerror };
-        queryArrow(conn: Connection, sql: string): { tag: "ok"; val: number[] } | { tag: "err"; val: Duckerror };
-        createAppender(conn: Connection, schema: string | undefined, table: string): { tag: "ok"; val: Appender } | { tag: "err"; val: Duckerror };
-        registerExtension(name: string, requires: Capabilitykind[]): { tag: "ok"; val: boolean } | { tag: "err"; val: string };
-        listRegisteredExtensions(): ExtensionInfo[];
-        handleUiRequest(method: string, path: string, headers: string, body: number[]): UiResponse | undefined;
-        handleQuackRequest(body: number[]): number[] | undefined;
+        open(path: string | undefined): Promise<{ tag: "ok"; val: Connection } | { tag: "err"; val: string }>;
+        openWithConfig(path: string | undefined, options: [string, string][]): Promise<{ tag: "ok"; val: Connection } | { tag: "err"; val: string }>;
+        close(conn: Connection): Promise<void>;
+        interrupt(conn: Connection): Promise<void>;
+        execute(conn: Connection, sql: string): Promise<{ tag: "ok"; val: QueryResult } | { tag: "err"; val: Duckerror }>;
+        openStream(conn: Connection, sql: string): Promise<{ tag: "ok"; val: ResultStream } | { tag: "err"; val: Duckerror }>;
+        prepare(conn: Connection, sql: string): Promise<{ tag: "ok"; val: PreparedStatement } | { tag: "err"; val: Duckerror }>;
+        queryArrow(conn: Connection, sql: string): Promise<{ tag: "ok"; val: number[] } | { tag: "err"; val: Duckerror }>;
+        createAppender(conn: Connection, schema: string | undefined, table: string): Promise<{ tag: "ok"; val: Appender } | { tag: "err"; val: Duckerror }>;
+        registerExtension(name: string, requires: Capabilitykind[]): Promise<{ tag: "ok"; val: boolean } | { tag: "err"; val: string }>;
+        listRegisteredExtensions(): Promise<ExtensionInfo[]>;
+        handleUiRequest(method: string, path: string, headers: string, body: number[]): Promise<UiResponse | undefined>;
+        handleQuackRequest(body: number[]): Promise<number[] | undefined>;
         Connection: typeof Connection;
         ResultStream: typeof ResultStream;
         PreparedStatement: typeof PreparedStatement;
         Appender: typeof Appender;
     };
     "duckdb:extension/config@4.0.0": {
-        providerVersion(): string;
-        listKeys(prefix: string | undefined): string[];
-        getString(path: string): { tag: "ok"; val: string | undefined } | { tag: "err"; val: Configerror };
-        getBool(path: string): { tag: "ok"; val: boolean | undefined } | { tag: "err"; val: Configerror };
-        getI64(path: string): { tag: "ok"; val: bigint | undefined } | { tag: "err"; val: Configerror };
-        getU64(path: string): { tag: "ok"; val: bigint | undefined } | { tag: "err"; val: Configerror };
-        getF64(path: string): { tag: "ok"; val: number | undefined } | { tag: "err"; val: Configerror };
-        getBytes(path: string): { tag: "ok"; val: number[] | undefined } | { tag: "err"; val: Configerror };
-        getStringList(path: string): { tag: "ok"; val: string[] | undefined } | { tag: "err"; val: Configerror };
+        providerVersion(): Promise<string>;
+        listKeys(prefix: string | undefined): Promise<string[]>;
+        getString(path: string): Promise<{ tag: "ok"; val: string | undefined } | { tag: "err"; val: Configerror }>;
+        getBool(path: string): Promise<{ tag: "ok"; val: boolean | undefined } | { tag: "err"; val: Configerror }>;
+        getI64(path: string): Promise<{ tag: "ok"; val: bigint | undefined } | { tag: "err"; val: Configerror }>;
+        getU64(path: string): Promise<{ tag: "ok"; val: bigint | undefined } | { tag: "err"; val: Configerror }>;
+        getF64(path: string): Promise<{ tag: "ok"; val: number | undefined } | { tag: "err"; val: Configerror }>;
+        getBytes(path: string): Promise<{ tag: "ok"; val: number[] | undefined } | { tag: "err"; val: Configerror }>;
+        getStringList(path: string): Promise<{ tag: "ok"; val: string[] | undefined } | { tag: "err"; val: Configerror }>;
     };
     "duckdb:extension/logging@4.0.0": {
-        log(level: Loglevel, message: string, target: string | undefined): void;
-        logFields(level: Loglevel, message: string, fields: Logfield[]): void;
+        log(level: Loglevel, message: string, target: string | undefined): Promise<void>;
+        logFields(level: Loglevel, message: string, fields: Logfield[]): Promise<void>;
     };
     "duckdb:extension/runtime@4.0.0": {
-        getCapability(kind: Capabilitykind): Capability | undefined;
-        listCapabilities(): Capabilitykind[];
+        getCapability(kind: Capabilitykind): Promise<Capability | undefined>;
+        listCapabilities(): Promise<Capabilitykind[]>;
         ScalarCallback: typeof ScalarCallback;
         TableCallback: typeof TableCallback;
         AggregateCallback: typeof AggregateCallback;
