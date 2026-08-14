@@ -350,10 +350,116 @@ TEST_SPECS=vela-dashboard pnpm exec playwright test --project=chromium
 ```
 
 Local `pnpm exec playwright test` currently OOMs with `exit 137`
-on the same test agent that hit the D-019 JSPI landing's OOM.
-Direct `chromium.launch()` probing (bypassing the test runner)
-confirms every asserted flow works end-to-end; CI, with fresh per-
-invocation memory budget, is where the green build lives.
+on the same test agent that hit the D-019 JSPI landing's OOM. Per-
+invocation runs on CI (fresh memory budget) are where the green
+build lives; iterative local runs use the standalone probe below.
+
+## Browser boot verification
+
+`scripts/browser-boot-probe.mjs` — a standalone headless-Chromium
+probe that answers the narrow "does the demo boot in a real
+browser?" question without going through the full Playwright test-
+runner + fixture layer. Drives Playwright's bundled Chromium via a
+direct `chromium.launch()`, captures console + `pageerror` +
+`.wasm` network requests, writes a JSON report + full-page
+screenshot, and exits non-zero on any of: missing
+`data-vela-dashboard-ready` attribute within 60 s, any `pageerror`,
+or no successful `.wasm` fetch. Same shape as the smoke boots
+under `packages/dataset-ducklink/scripts/` and
+`packages/host-component/scripts/`; sits at the browser layer they
+don't exercise.
+
+```sh
+# Terminal A — boot the dev server
+pnpm --filter @wasmos/example-vela-dashboard dev
+
+# Terminal B — run the probe against it
+node examples/vela-dashboard/scripts/browser-boot-probe.mjs
+```
+
+The probe writes `browser-boot-probe.json` + `browser-boot-probe.png`
+alongside itself by default (override with `--out=<dir>`; override
+the target URL with `--url=...`).
+
+### Known wall — bare-specifier resolution failure
+
+As of tip `ec5f1e0` (D-019 JSPI-await landing) the probe returns
+non-zero. Fingerprint:
+
+```
+statusText:  "booting ducklink core wasm…"    (never advances)
+pageError:   TypeError: Failed to resolve module specifier
+             '@tegmentum/wasmos-browser'
+             at createDuckLinkDataset (…/packages/dataset-ducklink/
+                                       dist/ducklink-store.js:162:16)
+             at async …/src/main.mjs:234:17
+```
+
+The SSR first-frame HTML paints (three panel tables — Latency p99,
+Error rate, Top errors — visible under the auth chrome), the
+`ducklink_core.wasm` blob does get fetched (200, 42.5 MB,
+`application/wasm`), and then the client-side hydrate throws
+before `bootRuntimeGuestFromUrl` is reached.
+
+Cause: `packages/dataset-ducklink/dist/ducklink-store.js` lines
+157–166 hold the runtime-guest boot chain's specifiers in
+`const spec* = "…"` locals and awaits `import(spec*)` on each.
+Vite's import-analysis pass only rewrites bare specifiers to
+`/node_modules/.vite/deps/*` when the specifier is a static
+string literal in the source — a variable-held bare specifier is
+opaque, so the browser receives the raw `import("@tegmentum/
+wasmos-browser")` and cannot resolve it (no import map present).
+The `optimizeDeps.exclude: ["@tegmentum/wasmos-browser"]` in
+`vite.config.mjs` is a no-op for this failure mode; it only
+controls esbuild pre-bundling for statically-discovered imports.
+
+The intent (per the comment in `ducklink-store.js`) is bundler-
+opaque code splitting so callers pay no cost until first
+`createDuckLinkDataset`. The mechanism is unsound for the browser
+target — Node's ESM resolver can walk `node_modules` from a bare
+specifier at runtime, browsers can't.
+
+Fix belongs in `packages/dataset-ducklink/src/ducklink-store.ts`
+(NOT in `@tegmentum/wasmos-browser` — this is dataset-ducklink-
+adapter scope; the wasmos-browser >8 MB main-thread sync-compile
+wall documented against F1 is a separate downstream ceiling this
+probe does not reach today). Three viable shapes:
+
+- **Literal-string `import()`** — `import("@tegmentum/wasmos-browser")`,
+  `import("@wasmos/runtime-guest-bridge")`, etc. Vite's import-
+  analysis rewriter picks them up; Rollup/esbuild code-split them
+  into their own chunks off the shell entry, preserving the
+  original intent. Loses the "unknown dynamic" bundler-opacity
+  the current comment cites, but that opacity was buying nothing
+  in the browser.
+- **Caller-injected loader** — extend `createDuckLinkDatasetOptions`
+  with a `driverLoader?: () => Promise<{ bootRuntimeGuestFromUrl,
+  runtimeGuestUrl, bindings, bridge }>`; the demo wires it once
+  with static imports at the top of `src/main.mjs`. Puts the
+  bundler-visible imports at the leaf that already knows the
+  target environment.
+- **`import.meta.resolve()`** — resolve the specifiers to URLs
+  before the `import()`. Supported in modern browsers + Node ≥20;
+  needs a Vite-side plumbing check for dev-mode rewriting.
+
+Any of the three closes the wall. Not landed here per the nfr1
+task's constraints (no wasmos-browser modifications; adapter-side
+fix is separate scope).
+
+### Wall A — >8 MB main-thread sync compile
+
+Not reached by the current probe (Wall B fires first). Recorded
+here because the F1 wasm-cm investigation flagged it as the next
+downstream ceiling once Wall B is fixed: Chrome refuses
+`WebAssembly.Compile` on the main thread for buffers >8 MB with
+`WebAssembly.Compile is disallowed on the main thread, if the
+buffer size is larger than 8MB`. The DuckLink core wasm is
+~43 MB; the runtime-guest driver in `@tegmentum/wasmos-browser`
+today invokes sync `WebAssembly.Compile` on the caller's thread.
+Workaround at probe time: launch with
+`--enable-features=WebAssemblyUnlimitedSyncCompilation`. Real fix
+switches the wit-js-bindgen runtime-guest driver to async
+`WebAssembly.compile` (or Worker offload).
 
 ## File tour
 
@@ -382,7 +488,8 @@ examples/vela-dashboard/
 │   └── ssr.test.mjs             ← vitest coverage for the SSR entry
 ├── scripts/
 │   ├── generate-seed.mjs        ← regenerate seed/*.json deterministically
-│   └── build-dashboard.mjs      ← .viz + .dashboard.viz → dist/*.compiled.json
+│   ├── build-dashboard.mjs      ← .viz + .dashboard.viz → dist/*.compiled.json
+│   └── browser-boot-probe.mjs   ← headless-Chromium boot verification (see "Browser boot verification")
 └── dist/                        ← Vite output; compiled dashboard JSON
 ```
 
