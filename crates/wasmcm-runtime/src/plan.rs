@@ -291,6 +291,36 @@ enum LeafKind {
     ListOwn {
         resource_id: ResourceId,
     },
+    /// R4.N Phase 2b (2026-08-14): `list<borrow<T>>` sibling of
+    /// [`Self::ListOwn`]. Same wire (`(ptr, count)` header + `count`
+    /// contiguous 4-byte i32 handle slots), same G7 baked-ResourceId
+    /// entry constraint. Semantic difference: NO ownership transfer.
+    ///
+    /// - Lower calls
+    ///   [`ResourceCtx::wire_of_by_id_pub`]`(id, handle, WireKind::Borrow)`
+    ///   per element. The `Borrow` `WireKind` routes through the
+    ///   dialect-1 rep-on-wire path (mirroring
+    ///   [`Self::BorrowById`]'s scalar arm) so the callee's
+    ///   `TBorrow::lift(rep as usize)` reads the correct object; no
+    ///   fresh handle is minted in the callee's table and no
+    ///   ownership-transfer bookkeeping fires.
+    /// - Lift calls
+    ///   [`ResourceCtx::adopt_wire_handle_by_id_pub`] per element then
+    ///   wraps as [`ComponentValue::Borrow`] (not `::Own`). The
+    ///   underlying adopt is the same helper the `::ListOwn` lift
+    ///   uses; the `Borrow` wrapper is what makes the host handler see
+    ///   a temporary lease that expires on return (no release fires
+    ///   from the plan — the `Borrow` `ComponentValue`'s lifetime is
+    ///   the callback duration by construction).
+    ///
+    /// Fires the WebGPU `render-pipeline-descriptor.layouts:
+    /// list<borrow<bind-group-layout>>` shape and
+    /// `render-pass-encoder.execute-bundles: func(bundles:
+    /// list<borrow<render-bundle>>)`; both were the highest-value R4.N
+    /// residual on the WebGPU-heavy TVM lane after Phase 2 shipped.
+    ListBorrow {
+        resource_id: ResourceId,
+    },
 }
 
 /// One case's plan-time metadata inside a [`PlanOp::Variant`] frame.
@@ -775,13 +805,14 @@ fn push_def_ops(
 }
 
 /// Build a single R4 `LeafKind::ListU8` / `LeafKind::ListScalar` /
-/// `LeafKind::ListOwn` op for a `list<T>` whose element `T` is a
-/// trivially-copyable scalar primitive OR (R4.N Phase 2) an
-/// `own<Resource>` whose id resolves via the G7 baked-ResourceId
-/// path. Elements carrying out-of-line data (`list<string>` /
-/// `list<list<_>>` / lists of aggregates) surface as `Ok(false)` so
-/// the caller falls back to the interpreter path — the per-element
-/// marshal loop for those shapes is a separate R4.N landing (Phase 3+).
+/// `LeafKind::ListOwn` / `LeafKind::ListBorrow` op for a `list<T>`
+/// whose element `T` is a trivially-copyable scalar primitive OR
+/// (R4.N Phase 2 / 2b) an `own<Resource>` / `borrow<Resource>` whose
+/// id resolves via the G7 baked-ResourceId path. Elements carrying
+/// out-of-line data (`list<string>` / `list<list<_>>` / lists of
+/// aggregates) surface as `Ok(false)` so the caller falls back to
+/// the interpreter path — the per-element marshal loop for those
+/// shapes is a separate R4.N landing (Phase 3+).
 fn push_list_ops(
     component: &Component,
     elem_ty: &ValType,
@@ -789,31 +820,53 @@ fn push_list_ops(
     out: &mut Vec<PlanOp>,
 ) -> Result<bool, RuntimeError> {
     // R4.N Phase 2 (2026-08-14): `list<own<T>>` is not a scalar-prim
-    // list — the element is a `DefValType::Own(target)` Ref. Detect
-    // this shape BEFORE the scalar-prim classification below so the
-    // per-element handle-remap loop takes the plan fast path
-    // (`LeafKind::ListOwn { resource_id }`) instead of falling through
-    // to the interpreter. Only fires under the G7 baked-ResourceId
-    // path (`ctx.local_types.is_some()`) — the outer-only build lacks
-    // the `resolve_local_own_borrow_id` inputs and refuses cleanly so
-    // the interpreter takes over. Mirrors the per-target vs by-id
-    // dichotomy in `push_def_ops` for the bare `Own` leaf.
+    // list — the element is a `DefValType::Own(target)` Ref. R4.N
+    // Phase 2b (2026-08-14) adds the sibling `list<borrow<T>>` shape
+    // for the same reason. Detect BOTH shapes BEFORE the scalar-prim
+    // classification below so the per-element handle-remap loop takes
+    // the plan fast path (`LeafKind::ListOwn { resource_id }` /
+    // `LeafKind::ListBorrow { resource_id }`) instead of falling
+    // through to the interpreter. Only fires under the G7
+    // baked-ResourceId path (`ctx.local_types.is_some()`) — the
+    // outer-only build lacks the `resolve_local_own_borrow_id` inputs
+    // and refuses cleanly so the interpreter takes over. Mirrors the
+    // per-target vs by-id dichotomy in `push_def_ops` for the bare
+    // `Own` / `Borrow` leaves.
     if ctx.local_types.is_some() {
         if let ValType::Ref(idx) = elem_ty {
             if let Some(td) = resolve_ref_local_or_outer(component, ctx.local_types, *idx) {
-                if let wasmcm_ir::TypeDef::Defined(DefValType::Own(target)) = td {
-                    return match resolve_local_own_borrow_id(
-                        ctx.local_types,
-                        ctx.local_to_outer_res,
-                        ctx.resources,
-                        *target,
-                    ) {
-                        Some(id) => {
-                            out.push(PlanOp::Leaf(LeafKind::ListOwn { resource_id: id }));
-                            Ok(true)
-                        }
-                        None => Ok(false),
-                    };
+                match td {
+                    wasmcm_ir::TypeDef::Defined(DefValType::Own(target)) => {
+                        return match resolve_local_own_borrow_id(
+                            ctx.local_types,
+                            ctx.local_to_outer_res,
+                            ctx.resources,
+                            *target,
+                        ) {
+                            Some(id) => {
+                                out.push(PlanOp::Leaf(LeafKind::ListOwn { resource_id: id }));
+                                Ok(true)
+                            }
+                            None => Ok(false),
+                        };
+                    }
+                    wasmcm_ir::TypeDef::Defined(DefValType::Borrow(target)) => {
+                        return match resolve_local_own_borrow_id(
+                            ctx.local_types,
+                            ctx.local_to_outer_res,
+                            ctx.resources,
+                            *target,
+                        ) {
+                            Some(id) => {
+                                out.push(PlanOp::Leaf(LeafKind::ListBorrow {
+                                    resource_id: id,
+                                }));
+                                Ok(true)
+                            }
+                            None => Ok(false),
+                        };
+                    }
+                    _ => {}
                 }
             }
         }
@@ -869,7 +922,8 @@ fn ops_require_memory(ops: &[PlanOp]) -> bool {
                 LeafKind::ListU8
                 | LeafKind::String(_)
                 | LeafKind::ListScalar { .. }
-                | LeafKind::ListOwn { .. } => return true,
+                | LeafKind::ListOwn { .. }
+                | LeafKind::ListBorrow { .. } => return true,
                 _ => {}
             },
             PlanOp::Variant { cases, .. } => {
@@ -1279,13 +1333,14 @@ fn count_flat_slots(ops: &[PlanOp]) -> usize {
 const fn leaf_flat_width(k: &LeafKind) -> usize {
     match k {
         // R4 memfull leaves carry a two-slot canonical (ptr, second)
-        // header. `ListOwn`'s second slot is the element count (a
-        // `count` of i32 handles, 4-byte stride), same shape as
-        // `ListU8` / `ListScalar`.
+        // header. `ListOwn` / `ListBorrow`'s second slot is the
+        // element count (a `count` of i32 handles, 4-byte stride),
+        // same shape as `ListU8` / `ListScalar`.
         LeafKind::ListU8
         | LeafKind::String(_)
         | LeafKind::ListScalar { .. }
-        | LeafKind::ListOwn { .. } => 2,
+        | LeafKind::ListOwn { .. }
+        | LeafKind::ListBorrow { .. } => 2,
         // R3 memfree leaves — all single-slot.
         LeafKind::Bool
         | LeafKind::S8
@@ -2006,6 +2061,69 @@ fn lower_leaf(
                 out.push(Value::I32(count as i32));
             }
         }
+        // R4.N Phase 2b (2026-08-14) `list<borrow<T>>` — sibling of
+        // `LeafKind::ListOwn` above. Same wire layout (`[ptr, count]`
+        // header + `count` × i32-LE at align 4), same G7 baked
+        // ResourceId. Semantic difference: per-element remap calls
+        // `wire_of_by_id_pub(_, _, WireKind::Borrow)` (mirroring the
+        // scalar `LeafKind::BorrowById` arm) so the wire matches the
+        // callee's `TBorrow::lift(rep as usize)` convention on
+        // dialect-1 rep-on-wire targets. No fresh handle is minted in
+        // the callee's table; on return the plan does NOT release —
+        // the borrow's lifetime is scoped to the callback duration by
+        // construction (the caller's `ComponentValue::Borrow` wrapper
+        // documents that lease, matching how `LeafKind::BorrowById`'s
+        // scalar arm operates).
+        LeafKind::ListBorrow { resource_id } => {
+            let ctx = require_mem_ctx(mem_ctx, "list<borrow<T>>")?;
+            let elems = match v {
+                ComponentValue::List(l) => l.as_slice(),
+                other => return Err(mismatch("list<borrow<T>>", other)),
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let count = elems.len() as u32;
+            let byte_len = count.checked_mul(4).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan lower_leaf: list<borrow<T>> byte length overflows u32".into(),
+                )
+            })?;
+            let ptr = if count == 0 {
+                0
+            } else {
+                let mut buf = Vec::with_capacity(byte_len as usize);
+                for e in elems {
+                    let ComponentValue::Borrow(handle) = e else {
+                        return Err(mismatch("list<borrow<T>> element", e));
+                    };
+                    let raw = resources.wire_of_by_id_pub(
+                        *resource_id,
+                        *handle,
+                        crate::marshal::WireKind::Borrow,
+                    )?;
+                    buf.extend_from_slice(&raw.to_le_bytes());
+                }
+                debug_assert_eq!(
+                    buf.len() as u32,
+                    byte_len,
+                    "list<borrow<T>> encoded byte length mismatches count * 4"
+                );
+                let p = crate::marshal::call_realloc_dyn(
+                    ctx.engine,
+                    ctx.realloc,
+                    4,
+                    byte_len,
+                )?;
+                ctx.engine
+                    .memory_write(ctx.memory, u64::from(p), &buf)
+                    .map_err(RuntimeError::Engine)?;
+                p
+            };
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                out.push(Value::I32(ptr as i32));
+                out.push(Value::I32(count as i32));
+            }
+        }
         // R4.2 `list<T>` for a trivially-copyable scalar `T` —
         // per-element convert into a contiguous byte buffer, allocate
         // via `cabi_realloc` at `elem_align`, `memory_write` the
@@ -2610,6 +2728,62 @@ fn lift_leaf(
             }
             return Ok(ComponentValue::List(out));
         }
+        // R4.N Phase 2b (2026-08-14) `list<borrow<T>>` — symmetric with
+        // the `LeafKind::ListBorrow` lower path above and structurally
+        // identical to the `LeafKind::ListOwn` lift arm. Same wire
+        // (`[ptr, count]` header + `count` × i32-LE at align 4), same
+        // baked-ResourceId adopt helper. Semantic difference: elements
+        // wrap as [`ComponentValue::Borrow`] (not `::Own`) so the host
+        // handler observes a temporary lease valid only for the callback
+        // duration — no fresh handle is minted in the caller's table
+        // and no release fires from the plan (mirroring the scalar
+        // `LeafKind::BorrowById` arm's discipline). Zero-count fast
+        // path returns `List(Vec::new())` — canonical: a zero-count
+        // list has an unused `ptr` slot (no memory read).
+        LeafKind::ListBorrow { resource_id } => {
+            let ctx = require_mem_ctx(mem_ctx, "list<borrow<T>>")?;
+            let (ptr, count) = lift_pair_i32(host_results, cursor)?;
+            if count == 0 {
+                return Ok(ComponentValue::List(Vec::new()));
+            }
+            let byte_len = count.checked_mul(4).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan lift_leaf: list<borrow<T>> byte length overflows u32".into(),
+                )
+            })?;
+            let bytes = ctx
+                .engine
+                .memory_read(ctx.memory, u64::from(ptr), u64::from(byte_len))
+                .map_err(RuntimeError::Engine)?;
+            let mut out = Vec::with_capacity(count as usize);
+            for i in 0..count as usize {
+                let off = i.checked_mul(4).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "plan lift_leaf: list<borrow<T>> element offset overflows usize"
+                            .into(),
+                    )
+                })?;
+                let end = off.checked_add(4).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "plan lift_leaf: list<borrow<T>> element end offset overflows usize"
+                            .into(),
+                    )
+                })?;
+                let slice = bytes.get(off..end).ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "plan lift_leaf: list<borrow<T>> element {i} out of buffer \
+                         length {}",
+                        bytes.len()
+                    ))
+                })?;
+                let mut a = [0u8; 4];
+                a.copy_from_slice(slice);
+                let raw = u32::from_le_bytes(a);
+                let handle = resources.adopt_wire_handle_by_id_pub(*resource_id, raw)?;
+                out.push(ComponentValue::Borrow(handle));
+            }
+            return Ok(ComponentValue::List(out));
+        }
         _ => {}
     }
     let v = host_results.get(*cursor).ok_or_else(|| {
@@ -2760,7 +2934,8 @@ fn lift_leaf(
         LeafKind::ListU8
         | LeafKind::String(_)
         | LeafKind::ListScalar { .. }
-        | LeafKind::ListOwn { .. } => Err(RuntimeError::Unsupported(
+        | LeafKind::ListOwn { .. }
+        | LeafKind::ListBorrow { .. } => Err(RuntimeError::Unsupported(
             "plan lift_leaf: memfull leaf reached single-slot dispatch path — \
              the top-of-fn early return should have handled it"
                 .into(),
@@ -3759,6 +3934,28 @@ mod tests {
         TypeIdx(list_idx)
     }
 
+    /// R4.N Phase 2b (2026-08-14) helper: register a `list<borrow<T>>`
+    /// type at the next unused index. Sibling of `register_list_own`.
+    fn register_list_borrow(comp: &mut Component, borrow_target: TypeIdx) -> TypeIdx {
+        #[allow(clippy::cast_possible_truncation)]
+        let borrow_idx = comp.types.len() as u32;
+        let borrow_ty = TypeDef::Defined(DefValType::Borrow(borrow_target));
+        comp.types.push(borrow_ty);
+        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+            wasmcm_ir::Origin::Definition(borrow_idx),
+        ));
+        #[allow(clippy::cast_possible_truncation)]
+        let list_idx = comp.types.len() as u32;
+        let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
+            TypeIdx(borrow_idx),
+        ))));
+        comp.types.push(list_ty);
+        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+            wasmcm_ir::Origin::Definition(list_idx),
+        ));
+        TypeIdx(list_idx)
+    }
+
     /// `func(handles: list<own<T>>) -> u32` under the G7 baked-ResourceId
     /// path. `try_build_memfull_with_local` accepts and the built plan
     /// marks `requires_memory` (the executor needs `MemfullCtx` to
@@ -3885,11 +4082,12 @@ mod tests {
 
     /// G12 discipline (post-B1.1): every LeafKind variant that
     /// `push_list_ops` can emit MUST be sized correctly by
-    /// `leaf_flat_width`. If the ListOwn variant is landed but its
-    /// width isn't added, the plan's `params_flat_width` /
-    /// `result_flat_width` counters go stale and the mint-time
-    /// wire-arity check misses the mismatch. This test regression-guards
-    /// that every list-family leaf reports width 2.
+    /// `leaf_flat_width`. If the ListOwn / ListBorrow variants are
+    /// landed but their widths aren't added, the plan's
+    /// `params_flat_width` / `result_flat_width` counters go stale
+    /// and the mint-time wire-arity check misses the mismatch. This
+    /// test regression-guards that every list-family leaf reports
+    /// width 2.
     #[test]
     fn leaf_flat_width_list_family_is_two() {
         use wasmcm_ir::ResourceId;
@@ -3911,6 +4109,142 @@ mod tests {
                 resource_id: ResourceId::new(0, 0),
             }),
             2
+        );
+        assert_eq!(
+            leaf_flat_width(&LeafKind::ListBorrow {
+                resource_id: ResourceId::new(0, 0),
+            }),
+            2
+        );
+    }
+
+    // ---------------------------------------------------------------
+    // R4.N Phase 2b (2026-08-14) — build-time acceptance for
+    // `list<borrow<T>>` under the G7 baked-ResourceId path. Mirrors
+    // the Phase 2 `list<own<T>>` acceptance tests above.
+    // ---------------------------------------------------------------
+
+    /// `func(handles: list<borrow<T>>) -> u32` under the G7 baked-ResourceId
+    /// path. `try_build_memfull_with_local` accepts and the built plan
+    /// marks `requires_memory` (the executor needs `MemfullCtx` to
+    /// read / write the per-element handle buffer in guest memory).
+    ///
+    /// The `try_build` (outer-only, memfree) and `try_build_memfull`
+    /// (memfull but no local_types) paths BOTH refuse — Phase 2b's
+    /// coverage is scoped to the trampoline path only, matching the
+    /// baked-ResourceId `BorrowById` leaf's discipline and mirroring
+    /// Phase 2's `ListOwn` restrictions.
+    #[test]
+    fn try_build_memfull_with_local_accepts_list_borrow() {
+        let mut comp = Component::empty(0);
+        let res_idx = register_defined_resource(&mut comp, 0);
+        let list_borrow_idx = register_list_borrow(&mut comp, res_idx);
+        // Local types slot 0 → the resource body. Slot 1 → borrow<0>.
+        // Slot 2 → list<borrow<0>>. Match by outer index; the plan builder
+        // consults `local_types` first when resolving Refs.
+        let local_types: Vec<Option<TypeDef>> = alloc::vec![
+            Some(TypeDef::clone(comp.types.get(res_idx.0 as usize).unwrap())),
+            Some(TypeDef::clone(
+                comp.types.get(res_idx.0 as usize + 1).unwrap()
+            )),
+            Some(TypeDef::clone(
+                comp.types.get(list_borrow_idx.0 as usize).unwrap()
+            )),
+        ];
+        let resources = empty_resources();
+        let ft = func_ty(
+            &mut comp,
+            &[("handles", ValType::Ref(list_borrow_idx))],
+            Some(ValType::Prim(PrimValType::U32)),
+        );
+        // Pre-Phase-2b (memfree, outer-only): refuses.
+        assert!(
+            MarshalPlan::try_build(&comp, &ft)
+                .expect("plan build never errors on well-typed IR")
+                .is_none(),
+            "memfree try_build must still refuse list<borrow<T>>"
+        );
+        // Memfull without local_types: still refuses (the baked-id path
+        // requires the interface's local type space).
+        assert!(
+            MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+                .expect("plan build never errors on well-typed IR")
+                .is_none(),
+            "memfull try_build (no local_types) must refuse list<borrow<T>>; \
+             baked-ResourceId path requires local_types"
+        );
+        // R4.N Phase 2b: try_build_memfull_with_local accepts.
+        let plan = MarshalPlan::try_build_memfull_with_local(
+            &comp,
+            &ft,
+            StringEncoding::Utf8,
+            Some(&local_types),
+            None,
+            Some(&resources),
+        )
+        .expect("plan build never errors on well-typed IR")
+        .expect(
+            "R4.N Phase 2b: list<borrow<T>> now covered by try_build_memfull_with_local under \
+             the baked-ResourceId path",
+        );
+        assert!(
+            plan.requires_memory(),
+            "list<borrow<T>> plan must mark requires_memory() so the mint routes through \
+             the memfull helpers"
+        );
+        // Wire is [ptr, count] for the params side + [i32 checksum]
+        // for the result — 2 + 1 = 3 flat slots split as (2, 1).
+        assert_eq!(plan.params_flat_width(), 2);
+        assert_eq!(plan.result_flat_width(), 1);
+    }
+
+    /// Phase 2b refusal: `list<borrow<T>>` where the target `borrow<T>`'s
+    /// `ResourceId` cannot resolve (no local body, no local_to_outer
+    /// preimage, no outer `resources.resource_id` hit) must refuse
+    /// cleanly so the interpreter takes over. Mirrors the Phase 2
+    /// `list<own<T>>` refusal discipline.
+    #[test]
+    fn try_build_memfull_with_local_refuses_list_borrow_when_no_id_resolvable() {
+        let mut comp = Component::empty(0);
+        // Type 0: borrow<TypeIdx(99)> where 99 has no local body and no
+        // outer resolution.
+        let borrow_ty = TypeDef::Defined(DefValType::Borrow(TypeIdx(99)));
+        comp.types.push(borrow_ty);
+        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+            wasmcm_ir::Origin::Definition(0),
+        ));
+        // Type 1: list<borrow<99>>.
+        let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
+            TypeIdx(0),
+        ))));
+        comp.types.push(list_ty);
+        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+            wasmcm_ir::Origin::Definition(1),
+        ));
+        let list_idx = TypeIdx(1);
+        // local_types populated (activates the G7 baked-id path) but
+        // no resource body at slot 99.
+        let mut local_types: Vec<Option<TypeDef>> = alloc::vec![None; 100];
+        // Slot 0 = borrow<99>; slot 1 = list<borrow<99>>. The plan reads
+        // both when resolving.
+        local_types[0] = Some(TypeDef::Defined(DefValType::Borrow(TypeIdx(99))));
+        local_types[1] = Some(TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(
+            ValType::Ref(TypeIdx(0)),
+        ))));
+        let resources = empty_resources();
+        let ft = func_ty(&mut comp, &[("h", ValType::Ref(list_idx))], None);
+        let refused = MarshalPlan::try_build_memfull_with_local(
+            &comp,
+            &ft,
+            StringEncoding::Utf8,
+            Some(&local_types),
+            None,
+            Some(&resources),
+        )
+        .expect("plan build must not err on Phase 2b refusal");
+        assert!(
+            refused.is_none(),
+            "list<borrow<T>> whose target has no resolvable ResourceId MUST refuse"
         );
     }
 
