@@ -189,6 +189,45 @@ pub extern "C" fn wasmcm_scratch_set_active(handle: u32) {
     unsafe { scratch_set_active(handle) };
 }
 
+/// Wall 28b (per-fiber heap-backed scratch): allocate a fresh heap-backed
+/// scratch region for the calling fiber and make it active. Returns the
+/// region handle (always ≥ 1). Paired with [`wasmcm_scratch_exit_call`]
+/// on the fiber's return path.
+///
+/// `capacity_hint` is a size hint the region can pre-reserve to reduce
+/// grow-and-copy cost; pass 0 to start empty and grow on demand.
+///
+/// See `wasmcm-runtime-guest-loader.mjs`'s `_scratchEnter` for the
+/// paired JS-side call; every JSPI-aware entry-point wrapper (callExport,
+/// dispatchHostCallback, etc.) captures a fresh region here so
+/// concurrent JSPI fibers each hold their own arena.
+///
+/// # Safety
+///
+/// Mutates the module-local region table. Single-threaded wasm.
+#[no_mangle]
+pub extern "C" fn wasmcm_scratch_enter_call(capacity_hint: u32) -> u32 {
+    let _ = capacity_hint; // reserved for a future pre-reserve optimisation
+    // SAFETY: single-threaded wasm; leaf mutation.
+    unsafe { scratch_enter_call() }
+}
+
+/// Wall 28b: release a per-fiber scratch region previously returned by
+/// [`wasmcm_scratch_enter_call`]. If the region still holds live bytes
+/// (typically a return-frame pointer the host will read + free), the
+/// region is marked retired; its backing memory persists until the
+/// host's paired `wasmcm_free` for that pointer, at which point the
+/// slot is dropped. Otherwise the region is freed immediately.
+///
+/// # Safety
+///
+/// Mutates the module-local region table. Single-threaded wasm.
+#[no_mangle]
+pub extern "C" fn wasmcm_scratch_exit_call(handle: u32) {
+    // SAFETY: single-threaded wasm; leaf mutation.
+    unsafe { scratch_exit_call(handle) };
+}
+
 /// Invoke the callback whose id was assigned at binding time.
 ///
 /// See `docs/dispatcher-frame.md`.
@@ -1076,29 +1115,13 @@ pub extern "C" fn wasmcm_call_export_v2(
     arg_frame_len: u32,
     out_err_ptr: u32,
 ) -> u32 {
-    // Wall 28b: give this fiber its own heap-backed scratch region so
-    // concurrent JSPI stacks (e.g. loop-actor `run()` parked on
-    // `host.recv` while a turn-actor's `handle()` fires) can't collide
-    // on the shared arena. The region is bound to the ACTIVE handle for
-    // the lifetime of this call; every `dispatch_alloc` /
-    // `dispatch_free` in the callee tree routes through it. The JS
-    // loader's Wall 28 save/restore of the active handle keeps the
-    // binding stable across every Suspending await this call performs.
-    //
-    // SAFETY: single-threaded wasm; allocator functions are documented.
-    let call_scratch = unsafe { scratch_enter_call() };
-    let previous_scratch = 0u32; // documented: enter_call starts from arena 0
-    let _ = previous_scratch;
-
-    // Encode a bytes-frame ret pointer into the CURRENT scratch (which
-    // is now the per-fiber region), free it on any early-return path
-    // via `scratch_exit_call`.
-    let cleanup = |ret: u32| -> u32 {
-        // SAFETY: single-threaded wasm.
-        unsafe { scratch_exit_call(call_scratch) };
-        ret
-    };
-
+    // Wall 28b: the JS loader (`wasmcm-runtime-guest-loader.mjs`
+    // `#callExportAsync` / `#callExportSync`) has already called
+    // `wasmcm_scratch_enter_call` before invoking us — the ACTIVE
+    // scratch is already this fiber's dedicated heap-backed region.
+    // Its paired `wasmcm_scratch_exit_call` fires after we return, so
+    // we don't manage the region lifecycle here; we just allocate
+    // return-frame bytes into whatever region is active.
     // SAFETY: caller warrants the name buffer.
     let name_bytes = unsafe {
         core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
@@ -1110,7 +1133,7 @@ pub extern "C" fn wasmcm_call_export_v2(
             "export name is not valid utf-8",
             0,
         );
-        return cleanup(0);
+        return 0;
     };
 
     // SAFETY: caller warrants the arg buffer range.
@@ -1125,7 +1148,7 @@ pub extern "C" fn wasmcm_call_export_v2(
         Ok(a) => a,
         Err(e) => {
             write_err(out_err_ptr, h::HOST_ERR_INVALID, &e.to_string(), 0);
-            return cleanup(0);
+            return 0;
         }
     };
 
@@ -1167,7 +1190,7 @@ pub extern "C" fn wasmcm_call_export_v2(
             "instance handle out of range",
             0,
         );
-        return cleanup(0);
+        return 0;
     };
 
     // SAFETY: with_state borrow has been dropped; the raw pointers
@@ -1190,12 +1213,12 @@ pub extern "C" fn wasmcm_call_export_v2(
                     alloc::format!("in call_export('{name}'): {msg}")
                 };
                 write_err(out_err_ptr, tag, &prefixed, sub);
-                return cleanup(0);
+                return 0;
             }
         }
     };
     if results.is_empty() {
-        return cleanup(0);
+        return 0;
     }
     // Encode into a Vec, then copy into this fiber's scratch region.
     // The host reads the frame from that pointer and then calls
@@ -1213,14 +1236,13 @@ pub extern "C" fn wasmcm_call_export_v2(
             "dispatch scratch exhausted encoding result frame",
             0,
         );
-        return cleanup(0);
+        return 0;
     }
     unsafe {
         core::ptr::copy_nonoverlapping(frame.as_ptr(), ptr, frame.len());
     }
-    // Retire the region — its backing Vec stays alive until the host's
-    // paired `wasmcm_free` for `ptr` rewinds the cursor back to 0.
-    unsafe { scratch_exit_call(call_scratch) };
+    // Region lifecycle is managed by the JS loader — it will call
+    // `wasmcm_scratch_exit_call(handle)` after we return.
     ptr as u32
 }
 
