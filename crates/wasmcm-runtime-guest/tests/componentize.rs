@@ -306,8 +306,14 @@ fn component_blob_is_deterministic() {
 // handles to feed the pre-existing
 // `wasmcm_host_provider_attach_memory` export. Two new export
 // rows + associated code bodies shift the deterministic SHA.
+//
+// nm3 imported-resource-drop observer refresh (2026-08-14):
+// added `wasmcm_set_imported_resource_drop_observer` C-ABI
+// export + supporting observer plumbing so an embedder can
+// react to imported-resource drops (paired with `b633bc5`).
+// New export row + code body shift the deterministic SHA.
 const EXPECTED_TASK36_SHA: &str =
-    "8b853ae7ae689509ff923e1fed71aba0e8f5065068a0b76346ceab21d8120308";
+    "8cff24e537e08115d885ccc2afd024394afce6a80cbaed6860a699a3ba391a4f";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -320,8 +326,10 @@ const EXPECTED_TASK36_SHA: &str =
 // ADR-0026 delta since the fix branch's original build shifts the
 // deterministic bytes, so both receipts move together).
 // Refreshed 2026-08-12 for ADR-0026 §F.6e step 4a exports.
+// Refreshed 2026-08-14 for nm3
+// `wasmcm_set_imported_resource_drop_observer` C-ABI export.
 const PRE_WASM_OPT_SHA: &str =
-    "4ba59bb3a3fd5dcf44bf9e494403f605bd45d18eae7b5e9aa2e57106468d06d5";
+    "0facdf88f2786d3cb620d258d496a877bc46d60aa1b02dece441c27906f7f83f";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {
