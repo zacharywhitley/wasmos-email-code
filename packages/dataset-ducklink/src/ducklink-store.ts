@@ -284,22 +284,43 @@ export interface DuckLinkDuckerror {
 }
 
 /**
+ * `T` or `Promise<T>` — mocks return sync results, the real
+ * runtime-guest-emitted bindings are `async` (they `await
+ * driver.callExport` internally) so the adapter has to handle both.
+ * Callers `await` the return; awaiting a sync value is a no-op.
+ */
+export type MaybePromise<T> = T | Promise<T>;
+
+/**
  * The minimal component-boundary surface the adapter consumes.
  * Mirrors the WIT `duckdb:component/database` interface. Real
  * bindings satisfy this shape via structural typing.
+ *
+ * Method returns are `MaybePromise<...>` so:
+ *
+ *   - Test mocks (see `ducklink-store.test.ts::makeMockDatabase`)
+ *     can stay synchronous — the sync mocks under happy-dom don't
+ *     need a real wasm boot.
+ *   - The real emitted bindings from
+ *     `bindings-runtime-guest/libduckdb.runtime-guest.mjs` are
+ *     `async` functions returning `Promise<DuckLinkResult<...>>`;
+ *     `wrapEmittedDatabase` passes those through.
+ *
+ * Downstream adapter code (`runQuery`, `runApplyOp`, seed
+ * execution in `createDuckLinkDataset`) always `await`s the return.
  */
 export interface DuckLinkDatabase {
-  open(path?: string | undefined): DuckLinkResult<unknown>;
-  close(conn: unknown): void;
-  execute(conn: unknown, sql: string): DuckLinkResult<DuckLinkQueryResult>;
-  prepare(conn: unknown, sql: string): DuckLinkResult<DuckLinkPreparedStatement>;
+  open(path?: string | undefined): MaybePromise<DuckLinkResult<unknown>>;
+  close(conn: unknown): MaybePromise<void>;
+  execute(conn: unknown, sql: string): MaybePromise<DuckLinkResult<DuckLinkQueryResult>>;
+  prepare(conn: unknown, sql: string): MaybePromise<DuckLinkResult<DuckLinkPreparedStatement>>;
 }
 
 export interface DuckLinkPreparedStatement {
   parameterCount?: () => number;
-  execute(params: DuckLinkDuckvalue[]): DuckLinkResult<DuckLinkQueryResult>;
-  drop?(): void;
-  [Symbol.dispose]?(): void;
+  execute(params: DuckLinkDuckvalue[]): MaybePromise<DuckLinkResult<DuckLinkQueryResult>>;
+  drop?(): MaybePromise<void>;
+  [Symbol.dispose]?(): MaybePromise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -405,6 +426,49 @@ export async function createDuckLinkDataset(
       );
     }
     driver = boot.driver;
+
+    // nj2 wall — serialize concurrent `callExport` invocations against
+    // the runtime-guest instance. Under JSPI mode the underlying
+    // export is `WebAssembly.promising`-wrapped so a call that
+    // suspends on a host callback yields the JS event loop; a second
+    // caller (e.g. the next dashboard-panel subscribe() poll firing
+    // in the same microtask flush) that enters `callExport` while the
+    // first is still parked trips wasm-cm's cross-instance-nesting
+    // guard (`ReentrancyGuard::try_enter` in `crates/wasmcm-runtime/
+    // src/reentrancy.rs`) — the guard sees the DuckLink instance
+    // already in the active set and rejects with
+    // `reentry into instance #N rejected (cross-instance-nesting)`.
+    //
+    // The @wasmos/sdk `LiveInstance.callChain` closes the same race
+    // for its consumers (packages/sdk/src/instantiate.ts §"Serialize
+    // concurrent callExport invocations"); dataset-ducklink drives
+    // the raw runtime-guest driver directly (no LiveInstance), so we
+    // reproduce the per-instance queue at the driver-proxy layer.
+    // Every path that reaches the wasm — the boot factory's `open` /
+    // seed `execute`, `wrapEmittedDatabase`'s runtime methods, the
+    // emitted prepared-statement `execute` / resource-drop, subscribe
+    // poll loops — flows through a single promise chain so wasm-cm
+    // never observes two concurrent entries into the same instance.
+    //
+    // Pre-empt-class exports (D-009 follow-up; SDK `classifyExport`
+    // classes byte-prefix `cancel-` as `preempt`) would bypass this
+    // queue in @wasmos/sdk. DuckLink's export surface has no
+    // cancel-* names, so a blanket serialisation is correct here.
+    const rawCallExport = driver.callExport.bind(driver);
+    let callChain: Promise<unknown> = Promise.resolve();
+    driver.callExport = (
+      instanceHandle: number,
+      exportName: string,
+      argFrame: Uint8Array,
+    ): Uint8Array | Promise<Uint8Array> => {
+      const run = () => rawCallExport(instanceHandle, exportName, argFrame);
+      // Chain off the previous link — success or failure. `.catch`
+      // swallows the rejection so a failed callExport doesn't
+      // permanently poison the queue for later callers.
+      const next = callChain.then(run, run);
+      callChain = next.catch(() => undefined);
+      return next;
+    };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new DuckLinkInstantiationError(
@@ -655,8 +719,12 @@ export async function createDuckLinkDataset(
     api["duckdb:component/database"] as EmittedDatabaseInterface | undefined,
   );
 
-  // Open the in-memory connection.
-  const openResult = database.open(undefined);
+  // Open the in-memory connection. `database.open` from
+  // `wrapEmittedDatabase` is `async` (the emitted binding awaits
+  // `driver.callExport` internally) — `await` unconditionally so
+  // sync test mocks and the real async binding both flow the same
+  // way.
+  const openResult = await database.open(undefined);
   if (openResult.tag === "err") {
     const msg = typeof openResult.val === "string"
       ? openResult.val
@@ -669,10 +737,13 @@ export async function createDuckLinkDataset(
 
   // Seed the fresh database — every statement executes in order,
   // and a failure surfaces synchronously so the caller doesn't get
-  // a half-seeded handle back.
+  // a half-seeded handle back. Await each statement so a preceding
+  // seed's `execute` fully resolves before the next fires — the
+  // driver-level callChain also enforces order but awaiting is
+  // what surfaces per-statement errors before we build on top.
   if (options.sqlSeed && options.sqlSeed.length > 0) {
     for (const stmt of options.sqlSeed) {
-      const res = database.execute(conn, stmt);
+      const res = await database.execute(conn, stmt);
       if (res.tag === "err") {
         const msg = typeof res.val === "string"
           ? res.val
@@ -702,7 +773,7 @@ export async function createDuckLinkDataset(
     async close() {
       await adapter.close();
       try {
-        database.close(conn);
+        await database.close(conn);
       } catch {
         // Ignore — close is best-effort.
       }
@@ -764,27 +835,39 @@ interface RuntimeGuestDriver {
  * `DuckLinkDatabase`-compatible shape below.
  */
 interface EmittedDatabaseInterface {
-  open(path: string | undefined): { tag: "ok"; val: unknown } | { tag: "err"; val: string };
-  close(conn: unknown): void;
+  // Every method here is `MaybePromise<T>`-typed — the real emitter
+  // produces `async` functions, but the vitest wrapEmittedDatabase
+  // tests inject synchronous stand-ins for coverage.
+  // `wrapEmittedDatabase` awaits unconditionally so both shapes
+  // flow through the same code path.
+  open(path: string | undefined): MaybePromise<
+    { tag: "ok"; val: unknown } | { tag: "err"; val: string }
+  >;
+  close(conn: unknown): MaybePromise<void>;
   execute(
     conn: unknown,
     sql: string,
-  ): { tag: "ok"; val: DuckLinkQueryResult } | { tag: "err"; val: EmittedDuckError };
+  ): MaybePromise<
+    { tag: "ok"; val: DuckLinkQueryResult } | { tag: "err"; val: EmittedDuckError }
+  >;
   prepare(
     conn: unknown,
     sql: string,
-  ):
+  ): MaybePromise<
     | { tag: "ok"; val: EmittedPreparedStatement }
-    | { tag: "err"; val: EmittedDuckError };
+    | { tag: "err"; val: EmittedDuckError }
+  >;
 }
 
 interface EmittedPreparedStatement {
   execute(
     params: DuckLinkDuckvalue[],
-  ): { tag: "ok"; val: DuckLinkQueryResult } | { tag: "err"; val: EmittedDuckError };
+  ): MaybePromise<
+    { tag: "ok"; val: DuckLinkQueryResult } | { tag: "err"; val: EmittedDuckError }
+  >;
   parameterCount?(): number;
-  drop?(): void;
-  [Symbol.dispose]?(): void;
+  drop?(): MaybePromise<void>;
+  [Symbol.dispose]?(): MaybePromise<void>;
 }
 
 type EmittedDuckError =
@@ -855,22 +938,43 @@ export function wrapEmittedDatabase(
       "createDuckLinkDataset: bindRuntimeGuest returned no 'duckdb:component/database' interface",
     );
   }
+  // The real emitted bindings from the runtime-guest emitter are
+  // all `async` — every method `await`s `driver.callExport`
+  // internally, so `emitted.open` / `.execute` / `.prepare` /
+  // `stmt.execute` / `.close` return Promises. Awaiting the
+  // emitted result inside each wrapper method (via `async`) is what
+  // lets the sync-typed test mocks continue to work — `await` on a
+  // sync value resolves in the same microtask so the mock-based
+  // vitest suite sees no behavioural change beyond the extra
+  // microtask hop.
+  //
+  // A prior version of this wrapper treated the return value as
+  // synchronous — checking `r.tag === 'err'` on what was actually a
+  // Promise object — with the consequence that under the JSPI real-
+  // driver path every query received an `undefined` result payload.
+  // The nj2 browser-boot-probe surfaced the downstream shape as
+  // `TypeError: Cannot read properties of undefined (reading
+  // 'columns')` from `queryResultToDataset(res.val)` behind the
+  // more-eye-catching cross-instance-nesting reentry failure. The
+  // reentry fix (driver.callExport queue in `createDuckLinkDataset`)
+  // and the await fix are complementary — without both, the demo
+  // stays broken.
   return {
-    open(path) {
-      return emitted.open(path);
+    async open(path) {
+      return await emitted.open(path);
     },
-    close(conn) {
-      emitted.close(conn);
+    async close(conn) {
+      await emitted.close(conn);
     },
-    execute(conn, sql) {
-      const r = emitted.execute(conn, sql);
+    async execute(conn, sql) {
+      const r = await emitted.execute(conn, sql);
       if (r.tag === "err") {
         return { tag: "err", val: duckErrorToDucklinkError(r.val) };
       }
       return r;
     },
-    prepare(conn, sql) {
-      const r = emitted.prepare(conn, sql);
+    async prepare(conn, sql) {
+      const r = await emitted.prepare(conn, sql);
       if (r.tag === "err") {
         return { tag: "err", val: duckErrorToDucklinkError(r.val) };
       }
@@ -879,18 +983,18 @@ export function wrapEmittedDatabase(
         parameterCount: stmt.parameterCount
           ? () => (stmt.parameterCount as () => number)()
           : undefined,
-        execute(params) {
-          const er = stmt.execute(params);
+        async execute(params) {
+          const er = await stmt.execute(params);
           if (er.tag === "err") {
             return { tag: "err", val: duckErrorToDucklinkError(er.val) };
           }
           return er;
         },
-        drop() {
+        async drop() {
           if (typeof stmt.drop === "function") {
-            stmt.drop();
+            await stmt.drop();
           } else if (typeof stmt[Symbol.dispose] === "function") {
-            (stmt[Symbol.dispose] as () => void)();
+            await (stmt[Symbol.dispose] as () => MaybePromise<void>)();
           }
         },
       };
@@ -958,20 +1062,20 @@ export function makeDuckLinkDatasetFromDatabase(
     }
     const { sql, bindings } = lowerParameters(spec);
     if (bindings.length === 0) {
-      const res = db.execute(conn, sql);
+      const res = await db.execute(conn, sql);
       if (res.tag === "err") throw queryError(res.val, sql);
       return queryResultToDataset(res.val);
     }
-    const prepRes = db.prepare(conn, sql);
+    const prepRes = await db.prepare(conn, sql);
     if (prepRes.tag === "err") throw queryError(prepRes.val, sql);
     const stmt = prepRes.val;
     try {
-      const res = stmt.execute(bindings);
+      const res = await stmt.execute(bindings);
       if (res.tag === "err") throw queryError(res.val, sql);
       return queryResultToDataset(res.val);
     } finally {
       try {
-        stmt.drop?.();
+        await stmt.drop?.();
       } catch {
         // Ignore — drop is best-effort.
       }
@@ -1544,7 +1648,7 @@ async function runApplyOp(
       for (const row of rows) {
         const literals = row.cells.map(cellToSqlLiteral);
         const sql = `INSERT INTO ${table} VALUES (${literals.join(", ")})`;
-        const res = db.execute(conn, sql);
+        const res = await db.execute(conn, sql);
         if (res.tag === "err") throw queryError(res.val, sql);
       }
       return rows.length;
@@ -1566,7 +1670,7 @@ async function runApplyOp(
         const sql = setPairs.length
           ? `INSERT INTO ${table} (${cols}) VALUES (${literals.join(", ")}) ON CONFLICT (${conflictCols}) DO UPDATE SET ${setPairs.join(", ")}`
           : `INSERT INTO ${table} (${cols}) VALUES (${literals.join(", ")}) ON CONFLICT (${conflictCols}) DO NOTHING`;
-        const res = db.execute(conn, sql);
+        const res = await db.execute(conn, sql);
         if (res.tag === "err") throw queryError(res.val, sql);
       }
       return rows.length;
@@ -1584,7 +1688,7 @@ async function runApplyOp(
         : "";
       const beforeCount = await countRows(db, conn, spec.table, where, runQuery);
       const sql = `UPDATE ${table} SET ${assignments}${wherePart}`;
-      const res = db.execute(conn, sql);
+      const res = await db.execute(conn, sql);
       if (res.tag === "err") throw queryError(res.val, sql);
       return beforeCount;
     }
@@ -1595,7 +1699,7 @@ async function runApplyOp(
         : "";
       const beforeCount = await countRows(db, conn, spec.table, where, runQuery);
       const sql = `DELETE FROM ${table}${wherePart}`;
-      const res = db.execute(conn, sql);
+      const res = await db.execute(conn, sql);
       if (res.tag === "err") throw queryError(res.val, sql);
       return beforeCount;
     }
@@ -1632,7 +1736,7 @@ async function tableColumnNames(
   table: string,
 ): Promise<string[]> {
   const sql = `SELECT column_name FROM information_schema.columns WHERE table_name = ${sqlStringLiteral(table)} ORDER BY ordinal_position`;
-  const res = db.execute(conn, sql);
+  const res = await db.execute(conn, sql);
   if (res.tag === "err") throw queryError(res.val, sql);
   const names: string[] = [];
   for (const row of res.val.rows) {

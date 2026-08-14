@@ -496,7 +496,7 @@ describe("wrapEmittedDatabase", () => {
     );
   });
 
-  it("passes through ok arms unchanged (open, execute)", () => {
+  it("passes through ok arms unchanged (open, execute)", async () => {
     const emitted = {
       open: (_p: string | undefined) => ({ tag: "ok" as const, val: { __handle: 7 } }),
       close: () => { /* no-op */ },
@@ -507,15 +507,15 @@ describe("wrapEmittedDatabase", () => {
       prepare: () => { throw new Error("not used"); },
     };
     const db = wrapEmittedDatabase(emitted);
-    const openR = db.open("mem");
+    const openR = await db.open("mem");
     expect(openR.tag).toBe("ok");
     if (openR.tag === "ok") expect((openR.val as { __handle: number }).__handle).toBe(7);
-    const execR = db.execute(openR.tag === "ok" ? openR.val : {}, "SELECT 1");
+    const execR = await db.execute(openR.tag === "ok" ? openR.val : {}, "SELECT 1");
     if (execR.tag !== "ok") throw new Error("expected ok");
     expect(execR.val.rows).toHaveLength(1);
   });
 
-  it("normalises the runtime-guest duckerror variant into {kind, message} on the err arm", () => {
+  it("normalises the runtime-guest duckerror variant into {kind, message} on the err arm", async () => {
     const emitted = {
       open: () => ({ tag: "ok" as const, val: {} }),
       close: () => { /* no-op */ },
@@ -529,13 +529,13 @@ describe("wrapEmittedDatabase", () => {
       }),
     };
     const db = wrapEmittedDatabase(emitted);
-    const r = db.execute({}, "SELECT bad");
+    const r = await db.execute({}, "SELECT bad");
     if (r.tag !== "err") throw new Error("expected err");
     const err = r.val;
     if (typeof err === "string") throw new Error("expected object err");
     expect(err.kind).toBe("invalidargument");
     expect(err.message).toBe("invalidargument: bad SQL near token");
-    const p = db.prepare({}, "SELECT x FROM t WHERE x = $1");
+    const p = await db.prepare({}, "SELECT x FROM t WHERE x = $1");
     if (p.tag !== "err") throw new Error("expected err");
     const perr = p.val;
     if (typeof perr === "string") throw new Error("expected object err");
@@ -556,7 +556,7 @@ describe("wrapEmittedDatabase", () => {
     ["invalidstate", "connection closed"],
     ["io", "disk full"],
     ["internal", "assertion failed at duckdb/src/foo.cpp:42"],
-  ] as const)("maps duckerror arm %s → kind=%s / message='%s: <payload>'", (arm, payload) => {
+  ] as const)("maps duckerror arm %s → kind=%s / message='%s: <payload>'", async (arm, payload) => {
     const emitted = {
       open: () => ({ tag: "ok" as const, val: {} }),
       close: () => { /* no-op */ },
@@ -569,7 +569,7 @@ describe("wrapEmittedDatabase", () => {
     const db = wrapEmittedDatabase(
       emitted as unknown as Parameters<typeof wrapEmittedDatabase>[0],
     );
-    const r = db.execute({}, "SELECT x");
+    const r = await db.execute({}, "SELECT x");
     if (r.tag !== "err") throw new Error("expected err");
     const err = r.val;
     if (typeof err === "string") throw new Error("expected object err");
@@ -577,7 +577,7 @@ describe("wrapEmittedDatabase", () => {
     expect(err.message).toBe(`${arm}: ${payload}`);
   });
 
-  it("wraps prepared-statement.execute error arms + delegates drop to Symbol.dispose", () => {
+  it("wraps prepared-statement.execute error arms + delegates drop to Symbol.dispose", async () => {
     let disposeCalled = false;
     const stmt = {
       execute: (_p: unknown[]) => ({
@@ -596,14 +596,14 @@ describe("wrapEmittedDatabase", () => {
       prepare: () => ({ tag: "ok" as const, val: stmt }),
     };
     const db = wrapEmittedDatabase(emitted);
-    const pRes = db.prepare({}, "SELECT $1");
+    const pRes = await db.prepare({}, "SELECT $1");
     if (pRes.tag !== "ok") throw new Error("expected ok");
-    const eRes = pRes.val.execute([{ tag: "int32", val: 5 }]);
+    const eRes = await pRes.val.execute([{ tag: "int32", val: 5 }]);
     if (eRes.tag !== "err") throw new Error("expected err");
     const err = eRes.val;
     if (typeof err === "string") throw new Error("expected object err");
     expect(err.message).toBe("internal: oh no");
-    pRes.val.drop?.();
+    await pRes.val.drop?.();
     expect(disposeCalled).toBe(true);
   });
 });
