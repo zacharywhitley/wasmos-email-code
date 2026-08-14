@@ -16,10 +16,20 @@ path = "src/lib.rs"
 
 [dependencies]
 wit-parser = "0.254"
+# Direct dep on wasmparser (already pulled transitively by wit-parser at
+# the same version) so the `component::walker` module can read a composed
+# component's byte-level structure — the WIT-parser view is WIT-typed
+# and does not expose the core-module / instance / alias tree that
+# Option E's inspect + emitter passes need.
+wasmparser = { version = "0.254", default-features = false, features = ["validate", "component-model", "hash-collections"] }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 heck = "0.5"
 indexmap = "2"
+# Already transitively present via wit-parser; called out here so the
+# `inspect` subcommand can emit a stable JSON dump of the component
+# tree without hand-rolling escaping.
+serde_json = "1"
 
 [dev-dependencies]
 insta = "1"

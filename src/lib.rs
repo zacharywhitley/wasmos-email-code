@@ -10,10 +10,12 @@ use anyhow::{anyhow, Context, Result};
 use wit_parser::decoding::{decode, DecodedWasm};
 use wit_parser::{Resolve, WorldId};
 
+pub mod component;
 pub mod emit;
 pub mod marshal;
 pub mod names;
 
+pub use component::{walk as walk_component, ComponentTree, WalkError};
 pub use emit::{AsyncImports, EmitOptions, Role};
 pub use emit::typed_client::{generate as generate_typed_client, GeneratedClient};
 

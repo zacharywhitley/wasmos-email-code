@@ -2,26 +2,49 @@ use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 use wit_js_bindgen::{
-    generate_typed_client, generate_with_options, load_wit, select_world, AsyncImports,
-    EmitOptions, Role,
+    generate_typed_client, generate_with_options, load_wit, select_world, walk_component,
+    AsyncImports, EmitOptions, Role,
 };
 
 #[derive(Parser)]
 #[command(
     name = "wit-js-bindgen",
-    about = "Generate JavaScript + TypeScript bindings from a WIT world"
+    about = "Generate JavaScript + TypeScript bindings from a WIT world",
+    // A leaf-level subcommand keeps the historical `wit-js-bindgen
+    // <wit> -o <out>` invocation working while adding new verbs
+    // (`inspect`, `--` future emitters). Preserves ADR-independence
+    // of the generator vs the inspector.
+    args_conflicts_with_subcommands = true,
+    subcommand_negates_reqs = true
 )]
 struct Cli {
-    wit_path: PathBuf,
+    /// Legacy positional invocation (defaults to `generate`). Kept
+    /// for backward compatibility with existing bench + CI runners
+    /// that shell out `wit-js-bindgen <wit_path> -o <out>`.
+    #[command(flatten)]
+    legacy: LegacyArgs,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+/// The historical flat CLI surface. Every field is optional at the
+/// `clap` level (so the `inspect` subcommand can be invoked without
+/// dragging `--out` along) but at least `wit_path` + `out` must be
+/// supplied when no subcommand is used — enforced at runtime in
+/// `main`.
+#[derive(clap::Args, Clone)]
+struct LegacyArgs {
+    wit_path: Option<PathBuf>,
 
     #[arg(short = 'w', long = "world")]
     world: Option<String>,
 
     #[arg(short = 'o', long = "out")]
-    out: PathBuf,
+    out: Option<PathBuf>,
 
     /// Which side of the wasm/JS boundary to emit for.
     ///   `consumer`      (default) — JS calls a wasm module that exports the WIT.
@@ -73,10 +96,46 @@ struct Cli {
     auto_alias_wasi: bool,
 }
 
+#[derive(Subcommand)]
+enum Command {
+    /// Walk a composed component (.wasm) and print a JSON summary
+    /// of its byte-level structure — core modules, core instances,
+    /// component instances, aliases, top-level imports / exports.
+    ///
+    /// Data-collection only; does NOT emit any JS or otherwise
+    /// transpile. Purpose is (1) drive Option E Phase 2c's emitter
+    /// against a stable structural inventory and (2) give a
+    /// snapshot-testable exercise of the walker itself.
+    Inspect {
+        /// Path to a composed component `.wasm`.
+        component: PathBuf,
+
+        /// Emit the JSON as pretty-printed multi-line output
+        /// instead of a compact single-line blob. Off by default so
+        /// the summary composes cleanly through `| jq`.
+        #[arg(long = "pretty")]
+        pretty: bool,
+    },
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
-    let roles: Vec<Role> = cli
+    match cli.command {
+        Some(Command::Inspect { component, pretty }) => run_inspect(&component, pretty),
+        None => run_generate(cli.legacy),
+    }
+}
+
+fn run_generate(args: LegacyArgs) -> Result<()> {
+    let wit_path = args
+        .wit_path
+        .ok_or_else(|| anyhow::anyhow!("missing WIT path (positional)"))?;
+    let out = args
+        .out
+        .ok_or_else(|| anyhow::anyhow!("--out <dir> required for generate"))?;
+
+    let roles: Vec<Role> = args
         .role
         .split(',')
         .map(|s| s.trim())
@@ -93,47 +152,58 @@ fn main() -> Result<()> {
     // codec directly, without a `LiveInstance` layer. Rejecting the
     // combination up front keeps two subtly different typed surfaces
     // from being emitted side-by-side into the same out dir.
-    if cli.typed_client && roles.iter().any(|r| matches!(r, Role::RuntimeGuest)) {
+    if args.typed_client && roles.iter().any(|r| matches!(r, Role::RuntimeGuest)) {
         anyhow::bail!(
             "--typed-client is incompatible with --role runtime-guest \
              (the runtime-guest emitter already produces the typed factory `bindRuntimeGuest`)"
         );
     }
 
-    let async_imports = AsyncImports::from_specs(cli.async_imports.iter())
+    let async_imports = AsyncImports::from_specs(args.async_imports.iter())
         .context("failed to parse --async-imports")?;
     let options = EmitOptions {
         async_imports,
-        auto_alias_wasi: cli.auto_alias_wasi,
+        auto_alias_wasi: args.auto_alias_wasi,
     };
 
-    let (resolve, worlds) = load_wit(&cli.wit_path)?;
-    let world = select_world(&resolve, &worlds, cli.world.as_deref())?;
+    let (resolve, worlds) = load_wit(&wit_path)?;
+    let world = select_world(&resolve, &worlds, args.world.as_deref())?;
 
-    fs::create_dir_all(&cli.out)
-        .with_context(|| format!("failed to create out dir: {}", cli.out.display()))?;
+    fs::create_dir_all(&out)
+        .with_context(|| format!("failed to create out dir: {}", out.display()))?;
 
     for role in roles {
         let generated = generate_with_options(&resolve, world, role, options.clone())?;
         let stem = format!("{}{}", generated.world_name, role.file_stem_suffix());
-        let js_path = cli.out.join(format!("{stem}.mjs"));
-        let ts_path = cli.out.join(format!("{stem}.d.ts"));
+        let js_path = out.join(format!("{stem}.mjs"));
+        let ts_path = out.join(format!("{stem}.d.ts"));
         fs::write(&js_path, &generated.js)?;
         fs::write(&ts_path, &generated.ts)?;
         eprintln!("wrote {}", js_path.display());
         eprintln!("wrote {}", ts_path.display());
     }
 
-    if cli.typed_client {
+    if args.typed_client {
         let generated = generate_typed_client(&resolve, world)?;
         let stem = format!("{}.client", generated.world_name);
-        let js_path = cli.out.join(format!("{stem}.mjs"));
-        let ts_path = cli.out.join(format!("{stem}.d.ts"));
+        let js_path = out.join(format!("{stem}.mjs"));
+        let ts_path = out.join(format!("{stem}.d.ts"));
         fs::write(&js_path, &generated.js)?;
         fs::write(&ts_path, &generated.ts)?;
         eprintln!("wrote {}", js_path.display());
         eprintln!("wrote {}", ts_path.display());
     }
 
+    Ok(())
+}
+
+fn run_inspect(component: &std::path::Path, pretty: bool) -> Result<()> {
+    let bytes = fs::read(component)
+        .with_context(|| format!("failed to read component: {}", component.display()))?;
+    let tree = walk_component(&bytes)
+        .with_context(|| format!("failed to walk component: {}", component.display()))?;
+
+    let json = wit_js_bindgen::component::inspect_summary_json(&tree, pretty);
+    println!("{json}");
     Ok(())
 }
