@@ -88,3 +88,7 @@ export {
   RESULT_SHAPE_ADAPTERS,
   wrapResultReturningFn,
 } from "./result-shape-adapter.js";
+
+export {
+  serializeDriverCallExport,
+} from "./serialize-driver.js";
