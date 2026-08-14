@@ -38,15 +38,26 @@ export interface PortableWasmDriver {
     providerHandle: number,
     callback: (funcIdx: number, args: Uint8Array) => Uint8Array | Promise<Uint8Array>,
   ): void;
+  /**
+   * Instantiate a parsed component against the resolved host-provider
+   * imports. Returns `number` in sync-driver mode and `Promise<number>`
+   * in JSPI mode — under JSPI the underlying export is
+   * `WebAssembly.promising`-wrapped so a host callback fired mid-
+   * instantiate can suspend without wedging the driver. Callers must
+   * `await` unconditionally; awaiting a plain number is a no-op, and
+   * skipping the await captures the Promise object as the handle and
+   * traps with `instance handle out of range` on the first
+   * `callExport`.
+   */
   instantiateWithImports(
     componentHandle: number,
     imports: readonly { interfaceName: string; providerHandle: number }[],
-  ): number;
+  ): number | Promise<number>;
   callExport(
     instanceHandle: number,
     exportName: string,
     argFrame: Uint8Array | ArrayBuffer,
-  ): Uint8Array;
+  ): Uint8Array | Promise<Uint8Array>;
 }
 
 /**
@@ -836,7 +847,18 @@ async function loadPortableRuntimeGuestHostComponent(
     const importList = Object.entries(providerHandles).map(
       ([interfaceName, providerHandle]) => ({ interfaceName, providerHandle }),
     );
-    instanceHandle = driver.instantiateWithImports(componentHandle, importList);
+    // In JSPI mode `driver.instantiateWithImports` returns a
+    // `Promise<number>` (its underlying export is `WebAssembly.promising`-
+    // wrapped so a host callback fired during instantiation can suspend);
+    // in sync mode it returns the handle directly. Await unconditionally
+    // — awaiting a plain number is a no-op — so the handle stored in
+    // `instanceHandle` is always the concrete u32. Without this await
+    // the Promise object itself gets captured by the bindings closure
+    // and later passed verbatim into `driver.callExport(handle, …)`,
+    // which coerces the object to a bogus u64 and traps with
+    // `wasmcm_call_export_v2: guest err tag=8 msg=instance handle out
+    // of range` on the first export invocation.
+    instanceHandle = await driver.instantiateWithImports(componentHandle, importList);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new PortableWasmBootError(
