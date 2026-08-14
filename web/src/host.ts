@@ -250,6 +250,12 @@ export function createGirderHost(name: string, opts: GirderHostOptions = {}): Gi
         return { providerHandle: null, typesHandle }
       }
       const providerHandle = driver.registerHostProvider('girder:actor/host@0.1.0', funcs.length)
+      // Sync router while the driver is in sync mode (see boot.ts).
+      // Slice 4 will flip the driver to JSPI (jspi: 'auto') and swap
+      // this to `async (...) => await handler(...)` so `call` / `recv`
+      // can suspend. Making the router async here today would break
+      // the sync writeResultListU8OrString path — the runtime-guest's
+      // own error message is explicit about this.
       driver.registerRouter(providerHandle, (funcIdx: number, argsFrame: Uint8Array) => {
         const funcName = funcs[funcIdx]
         const handler = handlers[funcName]
@@ -259,7 +265,13 @@ export function createGirderHost(name: string, opts: GirderHostOptions = {}): Gi
           )
         }
         const args = decodeFrame(argsFrame) as Val[]
-        return handler(args)
+        const out = handler(args)
+        // Sync-mode fast path: return the encoded frame directly; if the
+        // handler was Promise-returning (call/recv), it'll trap here
+        // with the runtime-guest's actionable diagnostic pointing at
+        // JSPI mode — that surfaces as an `error` on the scenario
+        // result rather than hanging the harness.
+        return out as Uint8Array
       })
       return { providerHandle, typesHandle }
     },
