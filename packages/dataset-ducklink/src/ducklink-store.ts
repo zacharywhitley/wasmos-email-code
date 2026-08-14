@@ -509,12 +509,29 @@ export async function createDuckLinkDataset(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   }) => Promise<unknown>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const createWasiProviders = (bridgeMod as any).createWasiProviders as (opts: {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const createWasiProvidersWithLifecycle = (bridgeMod as any)
+    .createWasiProvidersWithLifecycle as (opts: {
     polyfill?: unknown;
     interfaces?: readonly string[];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  }) => Promise<Record<string, unknown>>;
+  }) => Promise<{
+    impls: Record<string, unknown>;
+    dropDispatchers: unknown;
+    missing: string[];
+    denied: string[];
+  }>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const wireDropDispatchers = (bridgeMod as any).wireDropDispatchers as (
+    driver: unknown,
+    instanceHandle: number,
+    dispatchers: unknown,
+    options: {
+      resolveTypeIdx: (iface: string, resource: string) => number | undefined;
+    },
+  ) => {
+    dispose: () => void;
+    unresolved: Array<{ interfaceName: string; resourceName: string }>;
+    wired: number;
+  };
 
   // Wasi interface set the built `ducklink_core.wasm` currently
   // imports. Tagged @0.2.9 to match the ducklink build; the
@@ -551,10 +568,12 @@ export async function createDuckLinkDataset(
       mkdirs: ["/.duckdb"],
     },
   });
-  const wasiImpls = await createWasiProviders({
+  const wasiBundle = await createWasiProvidersWithLifecycle({
     polyfill,
     interfaces: wasiInterfaces,
   });
+  const wasiImpls = wasiBundle.impls;
+  const dropDispatchers = wasiBundle.dropDispatchers;
 
   // Stubs for every duckdb:extension/*@4.0.0 + tvm:memory import
   // the built wasm declares. Each throw-on-call target surfaces a
@@ -709,6 +728,49 @@ export async function createDuckLinkDataset(
   }
 
   const api = bindRuntimeGuest(driver, instanceHandle);
+
+  // Wire the bridge's `dropDispatchers` map into the driver's nm3-era
+  // `onImportedResourceDrop` seam so imported-resource polyfill state
+  // (wasi:io/streams, wasi:filesystem/types, …) gets cleaned up at
+  // runtime `canon.resource.drop`. Resolution from
+  // `(iface, resource)` → typeIdx is a stub for this landing —
+  // `wasmcm_instance_introspect`'s JSON is WIT-source text, not a
+  // machine-readable table, so the resolver returns `undefined` for
+  // every pair and the sweep records them all as `unresolved`. Log
+  // the count at boot so operators see the seam is present but
+  // unwired pending an emitter-side typeIdx table
+  // (see D-020 §Follows-from).
+  let dropDispatchersDispose: (() => void) | null = null;
+  try {
+    const wireResult = wireDropDispatchers(
+      driver,
+      instanceHandle,
+      dropDispatchers,
+      { resolveTypeIdx: () => undefined },
+    );
+    dropDispatchersDispose = wireResult.dispose;
+    if (wireResult.unresolved.length > 0) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[dataset-ducklink] wireDropDispatchers: ${wireResult.unresolved.length} pair(s) unresolved, ${wireResult.wired} wired. ` +
+          `Imported-resource polyfill state may leak at drop until a typeIdx resolver is available. ` +
+          `Unresolved: ${wireResult.unresolved
+            .map((p) => `${p.interfaceName}.${p.resourceName}`)
+            .join(", ")}`,
+      );
+    }
+  } catch (err) {
+    // The bridge helper throws a targeted diagnostic when the driver
+    // predates nm3 (`e1b2a29` / `b633bc5`). Swallow with a warning
+    // so a stale wasmos-browser build doesn't fail the whole boot.
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[dataset-ducklink] wireDropDispatchers unavailable: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+
   const database = wrapEmittedDatabase(
     api["duckdb:component/database"] as EmittedDatabaseInterface | undefined,
   );
@@ -770,6 +832,16 @@ export async function createDuckLinkDataset(
         await database.close(conn);
       } catch {
         // Ignore — close is best-effort.
+      }
+      // Unregister every observer wireDropDispatchers installed for
+      // this instance. Idempotent + swallows teardown throws on
+      // stale instance handle.
+      if (dropDispatchersDispose) {
+        try {
+          dropDispatchersDispose();
+        } catch {
+          // Ignore — dispose is best-effort.
+        }
       }
     },
   };

@@ -795,13 +795,15 @@ async function loadPortableRuntimeGuestHostComponent(
   // ---------- 3. Build the host-provider impls ----------
   const wasiInterfaces =
     portableOptions.wasiInterfaces ?? DEFAULT_PORTABLE_WASI_INTERFACES;
-  const wasiImpls = await buildDefaultWasiImpls(
+  const wasiBundle = await buildDefaultWasiImpls(
     manifest.world,
     wasiInterfaces,
     portableOptions.filesystem,
     portableOptions.environment,
     portableOptions.driver !== undefined,
   );
+  const wasiImpls = wasiBundle.impls;
+  const dropDispatchers = wasiBundle.dropDispatchers;
   const impls: Record<string, Record<string, unknown>> = {
     ...wasiImpls,
     ...(portableOptions.hostImpls ?? {}),
@@ -918,7 +920,7 @@ async function loadPortableRuntimeGuestHostComponent(
   // pays no bundle cost. The bridge is already a hard dep of this
   // package (see package.json § dependencies), so this import cannot
   // fail in a well-installed workspace.
-  const { serializeDriverCallExport } = await import(
+  const { serializeDriverCallExport, wireDropDispatchers } = await import(
     "@wasmos/runtime-guest-bridge"
   );
   serializeDriverCallExport(driver);
@@ -926,6 +928,47 @@ async function loadPortableRuntimeGuestHostComponent(
   // ---------- 6. bindRuntimeGuest → HostAdapter facade ----------
   const api = bindingsModule.bindRuntimeGuest(driver, instanceHandle);
   const adapter = buildPortableAdapter(manifest.world, api);
+
+  // Wire the bridge's `dropDispatchers` map into the driver's nm3-era
+  // `onImportedResourceDrop` seam so imported-resource polyfill state
+  // (wasi:io/streams, wasi:filesystem/types, …) gets cleaned up at
+  // runtime `canon.resource.drop`. Resolution from
+  // `(iface, resource)` → typeIdx is a stub for this landing —
+  // `wasmcm_instance_introspect`'s JSON is WIT-source text, not a
+  // machine-readable table, so the resolver returns `undefined` for
+  // every pair and the sweep records them all as `unresolved`. Log
+  // the count at boot so operators see the seam is present but
+  // unwired pending an emitter-side typeIdx table
+  // (see D-020 §Follows-from).
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const wireResult = (wireDropDispatchers as any)(
+      driver,
+      instanceHandle,
+      dropDispatchers,
+      { resolveTypeIdx: () => undefined },
+    );
+    if (wireResult.unresolved.length > 0) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[host-component/${manifest.world}] wireDropDispatchers: ${wireResult.unresolved.length} pair(s) unresolved, ${wireResult.wired} wired. ` +
+          `Imported-resource polyfill state may leak at drop until a typeIdx resolver is available. ` +
+          `Unresolved: ${wireResult.unresolved
+            .map((p: { interfaceName: string; resourceName: string }) => `${p.interfaceName}.${p.resourceName}`)
+            .join(", ")}`,
+      );
+    }
+  } catch (err) {
+    // The bridge helper throws a targeted diagnostic when the driver
+    // predates nm3 (`e1b2a29` / `b633bc5`). Swallow with a warning
+    // so a stale wasmos-browser build doesn't fail the whole boot.
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[host-component/${manifest.world}] wireDropDispatchers unavailable: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
 
   const implementation: ComponentImplementation = {
     kind: "host",
@@ -1179,8 +1222,15 @@ async function buildDefaultWasiImpls(
     | undefined,
   environment: Readonly<Record<string, string>> | undefined,
   driverIsStub: boolean,
-): Promise<Record<string, Record<string, unknown>>> {
-  if (driverIsStub) return {};
+): Promise<{
+  impls: Record<string, Record<string, unknown>>;
+  dropDispatchers: unknown;
+  missing: string[];
+  denied: string[];
+}> {
+  if (driverIsStub) {
+    return { impls: {}, dropDispatchers: {}, missing: [], denied: [] };
+  }
   const specBridge: string = "@wasmos/runtime-guest-bridge";
   let bridgeMod: unknown;
   try {
@@ -1200,19 +1250,25 @@ async function buildDefaultWasiImpls(
       }) => Promise<unknown>)
     | undefined;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const createWasiProviders = (bridgeMod as any).createWasiProviders as
+  const createWasiProvidersWithLifecycle = (bridgeMod as any)
+    .createWasiProvidersWithLifecycle as
     | ((opts: {
         polyfill?: unknown;
         interfaces?: readonly string[];
-      }) => Promise<Record<string, Record<string, unknown>>>)
+      }) => Promise<{
+        impls: Record<string, Record<string, unknown>>;
+        dropDispatchers: unknown;
+        missing: string[];
+        denied: string[];
+      }>)
     | undefined;
   if (
     typeof createStandardPolyfill !== "function" ||
-    typeof createWasiProviders !== "function"
+    typeof createWasiProvidersWithLifecycle !== "function"
   ) {
     throw new PortableWasmBootError(
       world,
-      "@wasmos/runtime-guest-bridge does not export createStandardPolyfill / createWasiProviders",
+      "@wasmos/runtime-guest-bridge does not export createStandardPolyfill / createWasiProvidersWithLifecycle",
     );
   }
   const polyfill = await createStandardPolyfill({
@@ -1224,7 +1280,10 @@ async function buildDefaultWasiImpls(
       : undefined,
     environment: environment ? { ...environment } : undefined,
   });
-  return await createWasiProviders({ polyfill, interfaces: wasiInterfaces });
+  return await createWasiProvidersWithLifecycle({
+    polyfill,
+    interfaces: wasiInterfaces,
+  });
 }
 
 /**
