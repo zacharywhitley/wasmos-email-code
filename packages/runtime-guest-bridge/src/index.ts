@@ -82,3 +82,9 @@ export {
   buildImportBindings,
   makeStubDriver,
 } from "./dispatch.js";
+
+export {
+  type ResultErrorShape,
+  RESULT_SHAPE_ADAPTERS,
+  wrapResultReturningFn,
+} from "./result-shape-adapter.js";

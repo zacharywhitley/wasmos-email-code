@@ -86,6 +86,11 @@ import { filesystemPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/files
 import { ioPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/io";
 import { randomPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/random";
 import { parseWitFlatName, safeIdent } from "./naming.js";
+import {
+  wrapResultReturningFn,
+  RESULT_SHAPE_ADAPTERS,
+  type ResultErrorShape,
+} from "./result-shape-adapter.js";
 
 /**
  * The `impls` argument shape expected by the emitter's
@@ -245,28 +250,42 @@ export async function buildWasiImpls(
 
   for (const [polyfillKey, flatFns] of Object.entries(result.imports)) {
     const rawKey = requestedByPolyfillKey.get(polyfillKey) ?? polyfillKey;
+    // Look up the per-interface `result<T,E>` wrap map — indexed by the
+    // canonical `pkg:ns/name` prefix so a 0.2.6 caller and a 0.2.9
+    // caller share the same table. Undefined for interfaces whose
+    // polyfill impls already return the emitter-expected
+    // `{tag,val}` shape directly (wasi:filesystem/types, etc.).
+    const wrapMap = pickResultShapeAdapter(rawKey);
     const routedFns: Record<string, (...args: unknown[]) => unknown> = {};
     for (const [flatName, fn] of Object.entries(flatFns)) {
       if (typeof fn !== "function") continue;
       const shape = parseWitFlatName(flatName);
+      const rawFn = fn as (...args: unknown[]) => unknown;
       switch (shape.kind) {
-        case "free":
+        case "free": {
           // Freestanding: rekey kebab-case → lowerCamelCase to match
           // the emitter's `safe_ident`-keyed `_impl.<name>(…)` router
           // dispatch on freestanding cases.
-          routedFns[safeIdent(shape.witName)] =
-            fn as (...args: unknown[]) => unknown;
+          const errShape = wrapMap?.[flatName];
+          routedFns[safeIdent(shape.witName)] = errShape
+            ? wrapResultReturningFn(rawFn, errShape)
+            : rawFn;
           break;
+        }
         case "method":
         case "static":
-        case "constructor":
+        case "constructor": {
           // Resource ops: pass through under their WIT flat name
           // verbatim (`[method]input-stream.read`,
           // `[constructor]session`, `[static]counter.reset-all`).
           // The emitter's router looks these up under the same
           // bracket-quoted key.
-          routedFns[flatName] = fn as (...args: unknown[]) => unknown;
+          const errShape = wrapMap?.[flatName];
+          routedFns[flatName] = errShape
+            ? wrapResultReturningFn(rawFn, errShape)
+            : rawFn;
           break;
+        }
         case "resource-drop": {
           // Captured for host-driven cleanup — the runtime handles
           // `resource.drop` via `synthesize_resource_drop_trampoline`
@@ -466,6 +485,26 @@ function formatInterfaceString(iface: {
   const baseName = iface.package.split(":")[1];
   if (iface.name === baseName) return `${iface.package}@${iface.version}`;
   return `${iface.package}/${iface.name}@${iface.version}`;
+}
+
+/**
+ * Look up the per-interface `result<T,E>` wrap map for a caller-facing
+ * interface key like `wasi:io/streams@0.2.9`. The map is keyed by the
+ * version-less `pkg:ns/name` prefix so a 0.2.6 caller and a 0.2.9 caller
+ * share the same table — the wire shape does not shift between wasi
+ * 0.2.x patch releases in ways the wrap cares about.
+ *
+ * Returns `undefined` when no entry exists — the vast majority of WASI
+ * interfaces are already emitter-shape-compatible (bare values through
+ * the impl seam, no throwing) and require no wrap.
+ */
+function pickResultShapeAdapter(
+  interfaceKey: string,
+): Readonly<Record<string, ResultErrorShape>> | undefined {
+  // Strip the `@0.2.x` suffix (if any) so we match by canonical prefix.
+  const at = interfaceKey.lastIndexOf("@");
+  const prefix = at >= 0 ? interfaceKey.slice(0, at) : interfaceKey;
+  return RESULT_SHAPE_ADAPTERS[prefix];
 }
 
 /**
