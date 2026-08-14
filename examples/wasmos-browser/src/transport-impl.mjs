@@ -1385,6 +1385,74 @@ export function hostCreateHostFunc(callbackId, ty) {
   return createHostFuncCommon(callbackId, ty, /* suspending: */ false);
 }
 
+// -----------------------------------------------------------------
+// nm3 (F2 landing) — JS-side callable registration.
+//
+// Companion to `hostCreateHostFunc` for the OPPOSITE direction: this
+// mints a `FuncHandle` whose `callable` body is a *JS closure* that
+// the Rust runtime can invoke via `HostEngine::call(func_handle, args)`.
+// The dispatch path re-uses `hostCall` — same funcRec shape, same
+// arg-frame codec — so no new extern surface is required on the
+// wasm side beyond the pre-existing `host_call` primitive.
+//
+// Consumers (`driver.onImportedResourceDrop`, and any similar
+// caller-driven "Rust runtime notifies JS" hook) call this to obtain
+// a `funcHandle`, then hand that handle to the runtime-guest export
+// that will store it as an observer (or equivalent) and later invoke
+// it via `HostEngine::call`.
+//
+// `paramTags` / `resultTags` describe the callable's signature the
+// same way `hostCreateHostFunc` decodes its `ty` buffer (as arrays of
+// `HOST_VT_*` constants). Signature drift between the registered
+// callable and the runtime-side caller is on the caller — the
+// dispatch loop will coerce as best it can via the per-slot tag
+// fallback in `hostCall`.
+// -----------------------------------------------------------------
+
+/**
+ * Register a JS callback as a host-owned callable and return an opaque
+ * `FuncHandle` the runtime-guest can pass to
+ * `HostEngine::call(funcHandle, args)`. See the block comment above
+ * for the seam and the observer surface it plugs into.
+ *
+ * @param {(...args: unknown[]) => unknown} callable
+ * @param {number[]} [paramTags] `HOST_VT_*` per param (default: empty)
+ * @param {number[]} [resultTags] `HOST_VT_*` per result (default: empty)
+ * @returns {number} funcHandle
+ */
+export function hostRegisterCallable(callable, paramTags = [], resultTags = []) {
+  if (typeof callable !== "function") {
+    throw err(HOST_ERR_INVALID, "hostRegisterCallable: callable must be a function");
+  }
+  const funcRec = {
+    kind: "js-callable",
+    callable,
+    paramTags: paramTags.slice(),
+    resultTags: resultTags.slice(),
+    callbackId: 0n,
+    suspending: false,
+  };
+  const handle = funcs.insert(funcRec);
+  funcRecs.set(handle, funcRec);
+  return handle;
+}
+
+/**
+ * Release a callable previously registered with
+ * {@link hostRegisterCallable}. Returns `true` iff the handle was
+ * live prior to this call.
+ *
+ * @param {number} funcHandle
+ * @returns {boolean}
+ */
+export function hostUnregisterCallable(funcHandle) {
+  const rec = funcs.get(funcHandle);
+  if (!rec) return false;
+  funcs.release(funcHandle);
+  funcRecs.delete(funcHandle);
+  return true;
+}
+
 // Wall-27b two-tier dispatch: suspending sibling of
 // `hostCreateHostFunc`. The synthesised `callable` routes through the
 // promising-wrapped dispatch entry so a wasm caller reaching the

@@ -170,6 +170,47 @@ interface RuntimeGuestDriverBase {
     bytes: Uint8Array,
     hostModuleHandle: bigint | number,
   ): void;
+
+  /**
+   * nm3 (F2 landing) — register a host observer for canon.resource.drop
+   * firings on the resource named by `typeIdx` on the given instance.
+   *
+   * Bridges the JS side of the "guest dropped an imported resource"
+   * callback the F2-era `@wasmos/runtime-guest-bridge` scaffold was
+   * built against. Under the hood, mints a callable via
+   * `transport-impl`'s `hostRegisterCallable` and passes the resulting
+   * FuncHandle to the runtime-guest export
+   * `wasmcm_set_imported_resource_drop_observer`.
+   *
+   * Semantics:
+   *
+   *   * `cb` receives a single argument: the reclaimed handle (u32).
+   *   * The observer is fire-and-forget; its return value is ignored
+   *     and any error it throws is swallowed at the seam so the drop
+   *     itself always completes.
+   *   * Registering a fresh `cb` for the same `(instanceHandle,
+   *     typeIdx)` tuple replaces the prior observer.
+   *   * `cb === null` unregisters. Same on both sync + JSPI drivers.
+   *
+   * `typeIdx` is the component-level type index of the resource type
+   * in this instance's parsed component (surfaced via
+   * `wasmcm_instance_introspect`'s JSON body — that mapping layer
+   * lives in the consumer / bridge, not in this driver). Passing an
+   * unknown `typeIdx` throws `RuntimeGuestError` with the runtime-
+   * guest's diagnostic.
+   *
+   * Throws (not `RuntimeGuestError`, a bare `Error`) when the
+   * runtime-guest blob predates the F2 landing and the required
+   * `wasmcm_set_imported_resource_drop_observer` export is absent.
+   *
+   * Pure JS work with no `host-call` round-trip — identical shape on
+   * both sync + JSPI drivers.
+   */
+  onImportedResourceDrop(
+    instanceHandle: number,
+    typeIdx: number,
+    cb: ((handle: number) => void) | null,
+  ): void;
 }
 
 /**

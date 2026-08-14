@@ -168,4 +168,46 @@ const reuseOk = reuse.driver === reboot.driver
 console.log(`  ${reuseOk ? 'OK ' : 'MISS'} bootComponentGuest reuses an already-booted runtime-guest`)
 if (!reuseOk) ok = false
 
+// nm3 (F2 landing) — imported-resource-drop observer surface.
+//
+// Structural smoke only: verifies the new `driver.onImportedResourceDrop`
+// method is present and rejects an unknown typeIdx with the guest's
+// diagnostic. The behavioural end-to-end (a real drop firing a JS cb)
+// requires a fixture whose guest calls canon.resource.drop on an
+// imported resource — deferred to the elena-wasm bridge smoke where
+// the wasi-polyfill provides a real drop dispatcher.
+console.log('\n---- nm3 (F2) drop-observer surface ----')
+console.log(
+  `  ${typeof cboot.driver.onImportedResourceDrop === 'function' ? 'OK ' : 'MISS'} driver.onImportedResourceDrop is a function`,
+)
+if (typeof cboot.driver.onImportedResourceDrop !== 'function') ok = false
+// Unknown typeIdx → RuntimeGuestError with the runtime-guest's message.
+let sawUnknownTypeIdxRejection = false
+try {
+  cboot.driver.onImportedResourceDrop(cboot.instanceHandle, 9999, () => {})
+} catch (e) {
+  sawUnknownTypeIdxRejection = /wasmcm_set_imported_resource_drop_observer/i.test(e.message)
+}
+console.log(
+  `  ${sawUnknownTypeIdxRejection ? 'OK ' : 'MISS'} onImportedResourceDrop rejects unknown typeIdx via runtime-guest err slot`,
+)
+if (!sawUnknownTypeIdxRejection) ok = false
+
+// Null cb == unregister; must succeed silently even when no observer
+// was registered.
+let sawUnregisterNoop = true
+try {
+  // Deliberate: same unknown typeIdx above; the unregister path also
+  // resolves against `type_idx_to_id` so an unknown idx still errors.
+  cboot.driver.onImportedResourceDrop(cboot.instanceHandle, 9999, null)
+  sawUnregisterNoop = false // known-type path is exercised via elena-wasm bridge
+} catch (e) {
+  // Expected — unknown typeIdx again.
+  sawUnregisterNoop = /wasmcm_set_imported_resource_drop_observer/i.test(e.message)
+}
+console.log(
+  `  ${sawUnregisterNoop ? 'OK ' : 'MISS'} onImportedResourceDrop(null) validates typeIdx symmetrically`,
+)
+if (!sawUnregisterNoop) ok = false
+
 if (!ok) process.exit(1)

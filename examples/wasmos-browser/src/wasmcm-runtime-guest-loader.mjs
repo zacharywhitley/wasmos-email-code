@@ -120,6 +120,11 @@ export { hostRegisterPrecompiledModule } from "./transport-impl.mjs";
 
 const HOST_OK = 0;
 const HOST_ERR_INVALID = 2;
+// ValType tag used by nm3 (F2 landing)'s `driver.onImportedResourceDrop`
+// when it registers a JS callable via `t.hostRegisterCallable` for the
+// runtime to invoke on canon.resource.drop firings. Matches
+// `wasmcm-runtime-guest/src/host_imports.rs::HOST_VT_I32`.
+const HOST_VT_I32 = 0;
 // Numbered per `wasmcm-runtime-guest/src/host_imports.rs::HOST_ERR_IO`
 // / `wasmos:host/transport@0.1.0::error.tag`. Used by the ADR-017
 // trampoline-inline `env.wasmcm_host_call_v2` fast-path handler to
@@ -2477,5 +2482,108 @@ class RuntimeGuestDriver {
     return (
       this.ex.wasmcm_stream_is_closed(instanceHandle >>> 0, streamHandle >>> 0) !== 0
     );
+  }
+
+  /**
+   * nm3 (F2 landing) — register a host-side observer that fires on
+   * every guest-issued (or host-driven) canonical drop of the
+   * resource named by `typeIdx` on the instance named by
+   * `instanceHandle`. The observer receives the reclaimed handle as a
+   * single `number` argument.
+   *
+   * Pairs with `wasmcm-runtime`'s new
+   * `RuntimeInstance::set_imported_resource_drop_observer` API
+   * (invoked via the raw export
+   * `wasmcm_set_imported_resource_drop_observer`). This closes the
+   * loop the F2-era `@wasmos/runtime-guest-bridge` scaffold's
+   * `dropDispatchers` map was waiting on:
+   *
+   *   ```js
+   *   const { impls, dropDispatchers } = await buildWasiImpls(polyfill, [...]);
+   *   for (const [iface, perRes] of Object.entries(dropDispatchers)) {
+   *     for (const [res, dropFn] of Object.entries(perRes)) {
+   *       driver.onImportedResourceDrop(
+   *         instanceHandle,
+   *         typeIdxOfResource(introspectJson, iface, res),
+   *         (handle) => dropFn(handle),
+   *       );
+   *     }
+   *   }
+   *   ```
+   *
+   * The `typeIdx` argument is the component-level type index of the
+   * resource type in this instance's component (surfaced via
+   * `wasmcm_instance_introspect`'s JSON body — that mapping layer
+   * lives in the consumer / bridge, not in this driver). Passing an
+   * unknown `typeIdx` throws {@link RuntimeGuestError} with the
+   * runtime-guest's diagnostic.
+   *
+   * Passing `cb === null` unregisters any previously registered
+   * observer for the same `(instanceHandle, typeIdx)` tuple. Passing
+   * a fresh `cb` replaces any prior registration.
+   *
+   * The observer is fire-and-forget — its return value is ignored
+   * and any error it throws is swallowed by the runtime (the guest's
+   * `canon.resource.drop` proceeds regardless). Callers that want
+   * per-drop error surfacing should implement their own try/catch
+   * inside the callback.
+   *
+   * Throws {@link RuntimeGuestError} if the runtime-guest predates
+   * the F2 landing (no
+   * `wasmcm_set_imported_resource_drop_observer` export) so the
+   * caller can either fall back to
+   * `disposeAllImportedResources`-at-teardown behaviour or force a
+   * rebuild.
+   *
+   * @param {number} instanceHandle
+   * @param {number} typeIdx
+   * @param {((handle: number) => void) | null} cb
+   */
+  onImportedResourceDrop(instanceHandle, typeIdx, cb) {
+    if (typeof this.ex.wasmcm_set_imported_resource_drop_observer !== "function") {
+      throw new Error(
+        "RuntimeGuestDriver.onImportedResourceDrop: runtime-guest is missing " +
+          "the `wasmcm_set_imported_resource_drop_observer` export — rebuild " +
+          "the runtime-guest wasm against wasm-cm's nm3 branch (F2 landing).",
+      );
+    }
+    const errPtr = this.alloc(16, 4);
+    try {
+      new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+      // A null / undefined cb is the "unregister" sentinel — the
+      // guest export interprets a zero func_handle as remove.
+      let funcHandleBig;
+      if (cb === null || cb === undefined) {
+        funcHandleBig = 0n;
+      } else if (typeof cb !== "function") {
+        throw new Error(
+          "RuntimeGuestDriver.onImportedResourceDrop: cb must be a function or null",
+        );
+      } else {
+        // Register a JS callable and encode its FuncHandle as u64.
+        // `hostRegisterCallable` (via `HandleTable.insert`) returns a
+        // `bigint` handle already — the ABI carries a `u64`; keep the
+        // BigInt as-is (masking to u64 defensively so overflow of
+        // extremely long-lived tables can't push a bit past the ABI
+        // boundary and trap on the wasm-side i64 receive).
+        const funcHandle = t.hostRegisterCallable(
+          (h) => cb(h >>> 0),
+          [HOST_VT_I32],
+          [],
+        );
+        funcHandleBig = BigInt.asUintN(64, funcHandle);
+      }
+      const rc = this.ex.wasmcm_set_imported_resource_drop_observer(
+        instanceHandle >>> 0,
+        typeIdx >>> 0,
+        funcHandleBig,
+        errPtr,
+      ) >>> 0;
+      if (rc !== 1) {
+        this.#checkErr(errPtr, "wasmcm_set_imported_resource_drop_observer");
+      }
+    } finally {
+      this.free(errPtr, 16);
+    }
   }
 }
