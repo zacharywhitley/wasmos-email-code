@@ -405,12 +405,17 @@ fn shape_wac_plug_cross_scope_pass_through() {
         "expected socket's core-module byte blob at scope [1]"
     );
     // The load-bearing wac-plug wiring: socket's from-exports bag
-    // must point `do-add` directly at the plug's core-func export
-    // (scalar-only pass-through — no JS trampoline in between). Wrong
-    // wiring would surface as a LinkError at instantiate time.
+    // must reach the plug's core-func export. Phase 2g wraps
+    // cross-scope wasm-func references in a permissive JS closure
+    // so V8's strict wasm-import type check does not reject
+    // canonical-ABI signature variants (e.g. lifted `(i32 i32) -> i32`
+    // vs lowered `(i32 i32 i32) -> ()`). For same-signature scalar
+    // pass-throughs the wrapper is a no-op cost the JIT elides.
     assert!(
-        src.contains("_bag[\"do-add\"] = _instances[0][\"local:sock/iface-a#do-add\"];"),
-        "expected wac-plug scalar-pass-through wiring: socket → plug core-func"
+        src.contains(
+            "_bag[\"do-add\"] = ((_fn) => (..._a) => _fn(..._a))(_instances[0][\"local:sock/iface-a#do-add\"]);"
+        ),
+        "expected wac-plug cross-scope wiring wrapped in JS shim: socket → plug core-func"
     );
 }
 
@@ -592,6 +597,124 @@ fn adopt_transpile_smoke_inflect() {
     assert!(
         src.contains("export async function instantiate"),
         "expected instantiate export"
+    );
+}
+
+// ── Phase 2g: adopt end-to-end instantiation ───────────────────
+
+/// Phase 2g stretch: transpile a real cognition adopt, instantiate
+/// it in Node, and verify the top-level `wasi:cli/run@0.2.3.run`
+/// export is reachable. This closes the P2f→P2g gate: instantiation
+/// no longer surfaces missing-host-binding errors nor cross-scope
+/// LinkErrors for wasm-func imports.
+///
+/// The `run()` invocation itself is expected to fail — the smoke
+/// exercises the ORT host protocol which cognition's real driver
+/// provides through `wasip2:host/primitives@0.1.0`, `browser:webgpu`,
+/// and `host:onnx-runtime/runtime@0.1.0`. This test does NOT stub
+/// those; it merely asserts that a call to `.run()` produces a
+/// message whose prefix mentions one of the missing-host imports,
+/// which proves the transpile pipeline handed control to wasm and
+/// wasm started walking its startup path.
+#[test]
+fn adopt_wasi_nn_ort_reaches_wasi_cli_run() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let Some(path) = cognition_adopt_fixture("wasi-nn-ort-smoke.adopt.wasm") else {
+        eprintln!("skipping: wasi-nn-ort-smoke.adopt.wasm not present locally");
+        return;
+    };
+    let bytes = fs::read(&path).expect("read adopt fixture");
+    let src = transpile_component(&bytes)
+        .unwrap_or_else(|e| panic!("transpile {}: {e:#}", path.display()));
+    let mjs = write_scratch("wasi-nn-ort-smoke.adopt.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate({{}});
+        const keys = Object.keys(exp);
+        if (!keys.includes("wasi:cli/run@0.2.3")) {{
+            throw new Error("expected wasi:cli/run@0.2.3 export, got: " + keys.join(","));
+        }}
+        const run = exp["wasi:cli/run@0.2.3"].run;
+        if (typeof run !== "function") throw new Error("run is not a function");
+        try {{
+            await run();
+            // No throw would mean run returned ok — that's also a
+            // pass (the fixture reached the end of its wasi:cli/run
+            // entry).
+            console.log("ADOPT_RUN_OK");
+        }} catch (e) {{
+            // Expected: reached wasm execution, hit a missing host
+            // binding. The precise binding depends on how far the
+            // startup path walks; anything that looks like a
+            // wasm-frame in the stack trace proves we crossed into
+            // wasm.
+            const msg = String(e.message ?? e);
+            const stack = String(e.stack ?? "");
+            const reachedWasm =
+                stack.includes("wasm://") ||
+                stack.includes("wasm-function") ||
+                msg.includes("missing import") ||
+                msg.includes("wasip2:host/primitives") ||
+                msg.includes("browser:webgpu") ||
+                msg.includes("host:onnx-runtime");
+            if (!reachedWasm) {{
+                throw new Error("expected wasm execution reached, got: " + msg + "\n" + stack);
+            }}
+            console.log("ADOPT_RUN_REACHED_WASM msg=" + msg.slice(0, 80));
+        }}
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("ADOPT_RUN_OK") || out.contains("ADOPT_RUN_REACHED_WASM"),
+        "adopt driver did not reach observable execution\noutput:\n{out}"
+    );
+}
+
+/// Companion sanity test for inflect: instantiation completes and
+/// the top-level `tegmentum:ai/speech` interface is exposed. The
+/// `synthesize` entrypoint takes non-trivial args (`string` +
+/// options record) so we don't invoke it — reaching the export
+/// shape is the load-bearing signal.
+#[test]
+fn adopt_inflect_instantiates() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let Some(path) = cognition_adopt_fixture("inflect.adopt.wasm") else {
+        eprintln!("skipping: inflect.adopt.wasm not present locally");
+        return;
+    };
+    let bytes = fs::read(&path).expect("read adopt fixture");
+    let src = transpile_component(&bytes)
+        .unwrap_or_else(|e| panic!("transpile {}: {e:#}", path.display()));
+    let mjs = write_scratch("inflect.adopt.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate({{}});
+        const keys = Object.keys(exp);
+        if (!keys.includes("tegmentum:ai/speech")) {{
+            throw new Error("expected tegmentum:ai/speech export, got: " + keys.join(","));
+        }}
+        const speech = exp["tegmentum:ai/speech"];
+        if (typeof speech.synthesize !== "function") {{
+            throw new Error("synthesize is not a function");
+        }}
+        console.log("INFLECT_ADOPT_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("INFLECT_ADOPT_OK"),
+        "inflect driver did not reach INFLECT_ADOPT_OK\noutput:\n{out}"
     );
 }
 

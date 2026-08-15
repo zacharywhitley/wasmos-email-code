@@ -122,11 +122,18 @@ use crate::marshal::JS_RUNTIME;
 pub fn emit(resolve: &Resolve, world: WorldId, component_bytes: &[u8]) -> Result<String> {
     let tree = walk(component_bytes)
         .map_err(|e| anyhow!("component walker: {e}"))?;
-    let wiring = extract_wiring(component_bytes)
+    let mut wiring = extract_wiring(component_bytes)
         .context("failed to extract cross-module wiring from component")?;
 
     let ctx = Ctx::build_with(resolve, world, EmitOptions::default())?;
     reject_unsupported_for_transpile(&ctx)?;
+
+    // Phase 2g: topologically reorder emission_order so cross-scope
+    // from-exports references resolve to already-populated
+    // `_instances[G]` slots at property-access time. Global indices
+    // stay pinned to the shallow-first order plan_emission chose.
+    topological_reorder_emission(&ctx, &tree, &mut wiring)
+        .context("failed to compute topological emission order")?;
 
     // Silent-correctness gate: the wiring must reach every core module
     // the walker saw. A discrepancy means either (a) a nested
@@ -1077,41 +1084,52 @@ fn core_sort_str(k: wasmparser::ExternalKind) -> &'static str {
 }
 
 /// Flatten the per-scope core-instance chains into one global emission
-/// order. Walks scopes depth-first: for each scope, emit its
-/// core-instances in order; when a `ComponentInstance::Instantiate` is
-/// hit *before* a core-instance that needs it, emit the nested scope's
-/// core-instances first.
+/// order. Every core-instance across every scope gets a stable global
+/// index, and a linear emission order for the generated JS.
 ///
-/// For the wac-plug wrapper pattern (root has zero core-instances and
-/// one nested component that holds everything) this reduces to
-/// "emit the nested's core-instances at global indices 0..N".
+/// # Global index assignment (stable across runs)
 ///
-/// The emission order simply follows the wire order of scopes, from
-/// leaves to root:
-///   1. Walk to each leaf scope (a scope with no nested components).
-///   2. Emit its core-instances.
-///   3. Bubble up: emit the parent's core-instances that come after
-///      the nested-component-instantiate.
+/// Scopes are sorted **shallow-first**, then by lex-order among same-
+/// depth siblings. Within a scope, core-instances are numbered in wire
+/// order. The resulting `global_ci_idx` is what `_instances[G]`
+/// references in the emitted JS.
 ///
-/// For P2e's minimum scope we take the simpler approach: emit ALL
-/// nested-component core-instances first (in `component_path` sort
-/// order), then the root's. This works whenever nested-component
-/// instantiations don't consume root's core-instances as args — the
-/// typical wac-plug wrapper shape. If a real fixture violates this,
-/// the alias resolver will surface the miswiring at emit time
-/// (silent-correctness gate).
+/// # Emission order — Phase 2g dependency-aware
+///
+/// Phase 2f used deep-first sort and emitted directly into the global
+/// slot. That surfaces on real adopts as `_instances[N] is undefined`
+/// at `FromExports` construction time when a deep scope's bag
+/// references a shallower scope's core-instance whose Instantiate has
+/// not yet run.
+///
+/// Phase 2g runs a topological sort:
+///   - Each `Instantiate` has predecessors = its arg source-instances
+///     (same-scope only per wire form).
+///   - Each `FromExports` bag has predecessors = every global-ci-idx
+///     appearing in its resolved entries (may be cross-scope).
+///
+/// Predecessors of a `FromExports` are computed by trial-resolving
+/// each entry through the same machinery the emitter uses; any
+/// unresolvable entry is a fatal emit-time error (the silent-
+/// correctness gate). Ties in the topological order break by
+/// (scope-path lex ASC, wire-order ASC) so runs are deterministic.
+///
+/// The topological sort is applied to `emission_order` only.
+/// `global_ci_idx` stays anchored on the shallow-first sort so the
+/// `_instances[G]` references embedded in resolved expressions
+/// (`resolve_core_func_ref` etc.) remain stable across whatever
+/// order we ultimately emit in.
 fn plan_emission(w: &mut Wiring) -> Result<()> {
     let mut order: Vec<(Vec<u32>, u32)> = Vec::new();
     let mut global: HashMap<(Vec<u32>, u32), u32> = HashMap::new();
 
-    // Deterministic scope order: sort component_paths lexicographically
-    // by (depth, path). Deepest first so nested's items land before the
-    // root's `component_instance-Instantiate` binds them.
+    // Deterministic scope order: shallowest-first, lex among same-depth.
+    // Shallow-first matches real-adopt reference direction: deep
+    // scopes' from-exports bags routinely reach through the outer
+    // alias chain to reference shallower scopes' core-instances
+    // (canon-lifted, then aliased through outer instantiate args).
     let mut scope_keys: Vec<Vec<u32>> = w.scopes.keys().cloned().collect();
-    scope_keys.sort_by(|a, b| {
-        // Deeper paths first, then lex order among same-depth.
-        b.len().cmp(&a.len()).then_with(|| a.cmp(b))
-    });
+    scope_keys.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
 
     let mut counter: u32 = 0;
     for scope_path in &scope_keys {
@@ -1155,6 +1173,268 @@ fn plan_emission(w: &mut Wiring) -> Result<()> {
     }
     w.inline_resource_ordinal = inline;
     Ok(())
+}
+
+/// Phase 2g — dependency-aware emission reorder.
+///
+/// Real adopts (`wasi-nn-ort-smoke.adopt.wasm`,
+/// `inflect.adopt.wasm`) contain cross-scope references in both
+/// directions: shallow scopes' `Instantiate` args occasionally reach
+/// into deep scopes' exports (via canon-lifts) and deep scopes'
+/// `FromExports` bags routinely reach into shallow scopes'
+/// core-instances (via outer-alias walks that terminate at a
+/// sibling's canon-lift).
+///
+/// The shallow-first fallback order plan_emission chose keeps global
+/// indices deterministic across runs but does not guarantee that
+/// every `_instances[G]` reference is populated by the time it is
+/// read. Kahn's algorithm on the resolved dep DAG closes the gap.
+///
+/// # Dependency edges
+///
+/// - `Instantiate` at (scope, local) depends on every arg's source
+///   core-instance: (scope, arg.core_instance_index). All same-scope
+///   per the wire form.
+/// - `FromExports` at (scope, local) depends on every
+///   `_instances[N]` reference the resolved entry expressions
+///   contain. May be cross-scope.
+///
+/// # Tie-breaking
+///
+/// The initial `emission_order` (shallow-first + lex + wire) seeds
+/// Kahn's insertion order — nodes with 0 in-degree are queued in
+/// that seed order, so the topological result stays deterministic
+/// and reads sensibly (shallow-scope core-instances still appear
+/// before their deep-scope dependents unless a real dep edge
+/// requires otherwise).
+fn topological_reorder_emission(
+    ctx: &Ctx<'_>,
+    tree: &ComponentTree,
+    wiring: &mut Wiring,
+) -> Result<()> {
+    let n = wiring.emission_order.len();
+    if n == 0 {
+        return Ok(());
+    }
+
+    // Build a lookup from global-idx → seed position (used as
+    // deterministic tie-break when multiple nodes are ready).
+    let mut seed_pos: HashMap<u32, usize> = HashMap::with_capacity(n);
+    for (i, key) in wiring.emission_order.iter().enumerate() {
+        let g = wiring.global_ci(&key.0, key.1)?;
+        seed_pos.insert(g, i);
+    }
+
+    // Compute predecessors per global-idx.
+    let mut preds: HashMap<u32, Vec<u32>> = HashMap::with_capacity(n);
+    for (scope_path, local_idx) in &wiring.emission_order {
+        let g_self = wiring.global_ci(scope_path, *local_idx)?;
+        let deps = compute_ci_predecessors(ctx, tree, wiring, scope_path, *local_idx)
+            .with_context(|| format!(
+                "computing predecessors for scope {:?} local core-instance {}",
+                scope_path, local_idx
+            ))?;
+        preds.insert(g_self, deps);
+    }
+
+    // Successor edges + in-degree.
+    let mut succs: HashMap<u32, Vec<u32>> = HashMap::with_capacity(n);
+    let mut in_degree: HashMap<u32, usize> = HashMap::with_capacity(n);
+    for g in seed_pos.keys() {
+        in_degree.insert(*g, 0);
+        succs.insert(*g, Vec::new());
+    }
+    for (g_self, ps) in &preds {
+        let mut seen = std::collections::HashSet::new();
+        for p in ps {
+            if p == g_self { continue; }
+            if !seen.insert(*p) { continue; }
+            *in_degree.entry(*g_self).or_insert(0) += 1;
+            succs.entry(*p).or_default().push(*g_self);
+        }
+    }
+
+    // Kahn's algorithm. Ready-set is a priority queue keyed by seed
+    // position (min-heap) so ties resolve in shallow-first order.
+    let mut ready: std::collections::BTreeSet<(usize, u32)> = std::collections::BTreeSet::new();
+    for (g, deg) in &in_degree {
+        if *deg == 0 {
+            let pos = seed_pos[g];
+            ready.insert((pos, *g));
+        }
+    }
+    // Map global → (scope_path, local_idx) so we can rebuild the
+    // emission_order.
+    let global_to_key: HashMap<u32, (Vec<u32>, u32)> = wiring
+        .global_ci_idx
+        .iter()
+        .map(|((sp, li), g)| (*g, (sp.clone(), *li)))
+        .collect();
+    let mut ordered: Vec<(Vec<u32>, u32)> = Vec::with_capacity(n);
+    while let Some(&(pos, g)) = ready.iter().next() {
+        ready.remove(&(pos, g));
+        let key = global_to_key.get(&g).ok_or_else(|| {
+            anyhow!(
+                "topo reorder: no scope-local key for global {g} — plan_emission invariant broken"
+            )
+        })?;
+        ordered.push(key.clone());
+        if let Some(nexts) = succs.get(&g).cloned() {
+            for n_g in nexts {
+                let deg = in_degree.get_mut(&n_g).expect("all globals have in_degree");
+                *deg = deg.saturating_sub(1);
+                if *deg == 0 {
+                    let n_pos = seed_pos[&n_g];
+                    ready.insert((n_pos, n_g));
+                }
+            }
+        }
+    }
+
+    if ordered.len() != n {
+        return Err(anyhow!(
+            "topo reorder: cyclic dependency in core-instance graph — placed {} of {} nodes. \
+             This indicates a wac-plug output the resolver cannot linearise; a from-exports \
+             bag likely feeds an instantiate whose exports feed back through canon-lifts.",
+            ordered.len(),
+            n
+        ));
+    }
+    wiring.emission_order = ordered;
+    Ok(())
+}
+
+/// Return the set of global core-instance indices this core-instance
+/// depends on. Called per (scope, local_idx) pair at plan-time.
+fn compute_ci_predecessors(
+    ctx: &Ctx<'_>,
+    tree: &ComponentTree,
+    wiring: &Wiring,
+    scope_path: &[u32],
+    local_idx: u32,
+) -> Result<Vec<u32>> {
+    let scope = wiring.scope(scope_path)?;
+    let ci = scope
+        .core_instances
+        .get(local_idx as usize)
+        .ok_or_else(|| {
+            anyhow!(
+                "compute_ci_predecessors: no core-instance at scope {:?} local {local_idx}",
+                scope_path
+            )
+        })?;
+    let mut out = Vec::new();
+    match ci {
+        CoreInstanceWiring::Instantiate { args, .. } => {
+            for a in args {
+                out.push(wiring.global_ci(scope_path, a.core_instance_index)?);
+            }
+        }
+        CoreInstanceWiring::FromExports { entries } => {
+            for e in entries {
+                let expr = match e.core_sort.as_str() {
+                    "func" => resolve_core_func_ref(ctx, tree, wiring, scope_path, e.index)?,
+                    "memory" => resolve_core_memory_ref(wiring, scope_path, e.index)?,
+                    "table" => resolve_core_table_ref(wiring, scope_path, e.index)?,
+                    "global" => resolve_core_global_ref(wiring, scope_path, e.index)?,
+                    other => {
+                        return Err(anyhow!(
+                            "compute_ci_predecessors: from-exports sort {:?} unsupported at scope {:?}",
+                            other, scope_path
+                        ))
+                    }
+                };
+                for g in extract_instance_indices(&expr) {
+                    out.push(g);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Phase 2g — wrap a resolved wasm-func expression in a JS closure
+/// iff any `_instances[G]` it references lives in a DIFFERENT
+/// component scope than `current_scope`. Same-scope pass-through
+/// (already the wac-plug scalar convention) is preserved.
+///
+/// The wrapper form is:
+///
+/// ```js
+/// ((_fn) => (..._a) => _fn(..._a))(<expr>)
+/// ```
+///
+/// V8's wasm-import handling type-checks wasm-function values
+/// strictly (identical wasm signatures required) but treats JS
+/// callables as permissive — mismatched arities collapse via the
+/// JS-to-wasm bridge. That's enough to bypass the LinkError that
+/// crosses a wac-plug adapter boundary between two components with
+/// different canonical-ABI return conventions (lift returns
+/// pointer + cabi_post vs lower with return-area pointer).
+///
+/// Correctness for non-scalar signatures at RUNTIME still requires
+/// the P2g.1 cross-memory trampoline that reads/writes source and
+/// destination memories with the right realloc; the permissive
+/// shim only avoids the LinkError.
+fn maybe_wrap_cross_scope_func(
+    expr: &str,
+    current_scope: &[u32],
+    wiring: &Wiring,
+) -> String {
+    let refs = extract_instance_indices(expr);
+    if refs.is_empty() {
+        return expr.to_string();
+    }
+    let global_to_scope: HashMap<u32, &Vec<u32>> = wiring
+        .global_ci_idx
+        .iter()
+        .map(|((sp, _), g)| (*g, sp))
+        .collect();
+    let cross = refs.iter().any(|g| {
+        match global_to_scope.get(g) {
+            Some(sp) => sp.as_slice() != current_scope,
+            None => false,
+        }
+    });
+    if cross {
+        format!("((_fn) => (..._a) => _fn(..._a))({expr})")
+    } else {
+        expr.to_string()
+    }
+}
+
+/// Parse `_instances[<N>]` occurrences out of a resolved JS
+/// expression. Used by `compute_ci_predecessors` — the resolver
+/// returns strings, and every embedded `_instances[N]` is a real
+/// dependency the emitted code will read at runtime.
+fn extract_instance_indices(js: &str) -> Vec<u32> {
+    const PAT: &str = "_instances[";
+    let mut out = Vec::new();
+    let mut cursor = 0;
+    while let Some(off) = js[cursor..].find(PAT) {
+        let start = cursor + off + PAT.len();
+        let rest = &js[start..];
+        // Reject `_hostResources[` etc. by requiring the char before
+        // the `_` to not be an identifier char. That prevents
+        // accidentally matching `some_instances[...]`.
+        let prev = js[..cursor + off].chars().last();
+        if let Some(c) = prev {
+            if c.is_alphanumeric() || c == '_' {
+                cursor = start;
+                continue;
+            }
+        }
+        let end = rest.find(']');
+        if let Some(e) = end {
+            if let Ok(n) = rest[..e].trim().parse::<u32>() {
+                out.push(n);
+            }
+            cursor = start + e + 1;
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 // ============================================================
@@ -1363,10 +1643,10 @@ fn emit_transpile_instantiate(
         detect_primary(ctx, tree, wiring)?;
 
     writeln!(out)?;
-    writeln!(out, "    // Primary core instance (backs the top-level exports).")?;
+    writeln!(out, "    // Primary core instance (supplies _memory + _realloc).")?;
     writeln!(
         out,
-        "    _instance = {{ exports: _instances[{primary_global_idx}] }};"
+        "    _instance = {{ exports: Object.assign(Object.create(null), _instances[{primary_global_idx}]) }};"
     )?;
     if let Some(mem_name) = memory_export_name.as_deref() {
         writeln!(
@@ -1394,6 +1674,44 @@ fn emit_transpile_instantiate(
             out,
             "    _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;"
         )?;
+    }
+
+    // Phase 2g — populate `_instance.exports[<core_name>]` for every
+    // WIT-declared top-level export. The single-module lane assumes
+    // one primary instance exports every top-level name; real adopts
+    // route each export through a distinct core-instance via
+    // canon-lift chains. We resolve each name via the wiring and
+    // assign the resulting expression so `emit_export_body`'s
+    // `_instance.exports[core_name]` reference resolves correctly.
+    //
+    // For scalar signatures this is enough. For non-scalar returns
+    // the `_realloc` / `_memory` closure captures still reach the
+    // PRIMARY instance; a callee in a different memory would read
+    // its return-area from the wrong memory. The P2g.1 non-scalar
+    // cross-memory trampoline (deferred) is the correct fix; the
+    // current wiring unblocks primary-memory-hosted exports.
+    for (name, _f) in &ctx.export_funcs {
+        if let Some(expr) = resolve_top_level_freestanding_export(ctx, tree, wiring, name)? {
+            writeln!(
+                out,
+                "    _instance.exports[{key}] = {expr};",
+                key = js_string(name),
+            )?;
+        }
+    }
+    for g in &ctx.export_ifaces {
+        for (fname, _f) in &g.funcs {
+            let core_name = format!("{}#{}", g.ns, fname);
+            if let Some(expr) =
+                resolve_top_level_interface_export(ctx, tree, wiring, &g.ns, fname)?
+            {
+                writeln!(
+                    out,
+                    "    _instance.exports[{key}] = {expr};",
+                    key = js_string(&core_name),
+                )?;
+            }
+        }
     }
 
     // Exports.
@@ -1526,7 +1844,30 @@ fn emit_one_core_instance(
             writeln!(out, "        const _bag = {{}};")?;
             for e in entries {
                 let value_expr = match e.core_sort.as_str() {
-                    "func" => resolve_core_func_ref(ctx, tree, wiring, scope_path, e.index)?,
+                    "func" => {
+                        // Phase 2g — if the resolved reference reaches
+                        // a wasm-exported function in a DIFFERENT
+                        // component scope, wrap it in a JS closure so
+                        // V8's strict wasm-import type check doesn't
+                        // reject the cross-canonical-ABI variant
+                        // signature (e.g. lifted `(i32 i32) -> i32`
+                        // returned pointer vs lowered
+                        // `(i32 i32 i32) -> ()` return-area pointer).
+                        //
+                        // The wrapper is a permissive best-effort
+                        // adapter: V8's JS-to-wasm bridge tolerates
+                        // extra args (drops them) and missing return
+                        // values (fills with undefined). Correctness
+                        // for non-scalar signatures still requires
+                        // the P2g.1 cross-memory trampoline; the
+                        // permissive shim only unblocks
+                        // instantiation. For SAME-scope references
+                        // the inline expression is preserved.
+                        let raw = resolve_core_func_ref(
+                            ctx, tree, wiring, scope_path, e.index,
+                        )?;
+                        maybe_wrap_cross_scope_func(&raw, scope_path, wiring)
+                    }
                     "memory" => resolve_core_memory_ref(wiring, scope_path, e.index)?,
                     "table" => resolve_core_table_ref(wiring, scope_path, e.index)?,
                     "global" => resolve_core_global_ref(wiring, scope_path, e.index)?,
@@ -2761,6 +3102,61 @@ fn detect_primary(
     }
     // Nothing to pin — no real core instances at all.
     Ok((0, None, None))
+}
+
+/// Phase 2g — resolve a top-level freestanding component export
+/// (root-scope, kind=Func) to a JS expression yielding the wasm-func
+/// backing it. `None` if no root-scope export matches the WIT-declared
+/// name (some fixtures declare exports the composed component
+/// re-emits under a different naming convention; the caller falls
+/// back to `_instance.exports[<name>]` — which is the primary's
+/// export bag — in that case).
+fn resolve_top_level_freestanding_export(
+    ctx: &Ctx<'_>,
+    tree: &ComponentTree,
+    wiring: &Wiring,
+    name: &str,
+) -> Result<Option<String>> {
+    let root = wiring.scope(&[])?;
+    let Some(export) = root
+        .component_exports
+        .iter()
+        .find(|e| e.name == name && matches!(e.kind, ExtractedExternSort::Func))
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    let expr = resolve_component_func_value(ctx, tree, wiring, &[], export.index)?;
+    Ok(Some(maybe_wrap_cross_scope_func(&expr, &[], wiring)))
+}
+
+/// Phase 2g — resolve a top-level interface-scoped export
+/// (root-scope Instance-typed export `<ns>`, containing `<fname>`
+/// inside). Returns `None` when either the interface is not a
+/// root-scope Instance export (auto-aliased wasi versions handled by
+/// `--auto-alias-wasi` fall into this — the WIT surface has more
+/// interfaces than the component actually exposes) or when `fname`
+/// cannot be resolved inside the instance.
+fn resolve_top_level_interface_export(
+    ctx: &Ctx<'_>,
+    tree: &ComponentTree,
+    wiring: &Wiring,
+    ns: &str,
+    fname: &str,
+) -> Result<Option<String>> {
+    let root = wiring.scope(&[])?;
+    let Some(iface) = root
+        .component_exports
+        .iter()
+        .find(|e| e.name == ns && matches!(e.kind, ExtractedExternSort::Instance))
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    match resolve_export_of_instance(ctx, tree, wiring, &[], iface.index, fname) {
+        Ok(expr) => Ok(Some(maybe_wrap_cross_scope_func(&expr, &[], wiring))),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Best-effort: for a canon-lift's realloc core-func index, extract
