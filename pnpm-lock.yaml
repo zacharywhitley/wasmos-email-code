@@ -1669,6 +1669,15 @@ importers:
         specifier: ^3.4.0
         version: 3.5.40(typescript@5.9.3)
 
+  packages/wasi-plugins:
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11))
+
   tests/browser:
     devDependencies:
       '@playwright/test':

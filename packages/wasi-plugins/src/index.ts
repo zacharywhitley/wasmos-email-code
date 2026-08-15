@@ -1,0 +1,140 @@
+/**
+ * `@wasmos/wasi-plugins`
+ *
+ * In-repo WASI Preview 2 plugin implementations for the elena-wasm
+ * runtime-guest bridge. Ported verbatim from `@tegmentum/wasi-polyfill`
+ * (MIT) — see `ATTRIBUTION.md` for provenance.
+ *
+ * # Public API
+ *
+ * This module exposes two layers:
+ *
+ * 1. **Plugin factories** (added one-per-commit as the port lands):
+ *    `createCliPlugin`, `createClocksPlugin`, `createIoPlugin`,
+ *    `createFilesystemPlugin`, `createRandomPlugin` each return a
+ *    {@link PluginBundle} — a list of `WasiPlugin` objects (one per
+ *    WIT interface) plus an optional {@link PolicyConfig} fragment
+ *    carrying the option shape's per-interface configuration
+ *    (preopens / mkdirs / env). The runtime-guest bridge's
+ *    `createStandardPolyfill` composes bundles into a `Polyfill` by
+ *    registering all `plugins` and merging every bundle's
+ *    `policyConfig` into a single {@link ConfigurablePolicy}.
+ *
+ * 2. **Polyfill shell.** `Polyfill`, `createPolyfill`, `createPolicy`,
+ *    `createSafePolicy`, `createCliPolicy`, plus the underlying
+ *    `WasiPlugin` / `WasiInterface` / `PluginInstance` types. Callers
+ *    with non-standard needs (extra plugins, custom policy, custom
+ *    resource context) build their own polyfill by hand instead of
+ *    going through the standard-bundle factories.
+ *
+ * Both layers speak the same `PluginInstance.getImports()` protocol
+ * that the runtime-guest bridge's `buildWasiImpls` walker consumes —
+ * a flat `Record<string, Function>` keyed by canonical-ABI WIT names
+ * (`get-environment`, `[method]descriptor.read-via-stream`, etc.).
+ * See `packages/runtime-guest-bridge/src/wasi-provider.ts` for the
+ * consuming code.
+ */
+
+import type { WasiPlugin } from './core/types.js'
+import type { PolicyConfig } from './core/policy.js'
+
+// ---------------------------------------------------------------------------
+// Public core / shell exports — mirrors the surface `@tegmentum/wasi-polyfill`
+// exposed at `/wasip2` for the bits the runtime-guest bridge actually uses.
+// ---------------------------------------------------------------------------
+
+// Types
+export type {
+  WasiInterface,
+  WasiPlugin,
+  PluginConfig,
+  PluginInstance,
+  Implementation,
+  ImplementationFactory,
+  Policy,
+  PluginOverride,
+  PolyfillConfig,
+} from './core/types.js'
+
+export {
+  parseInterfaceString,
+  formatInterfaceString,
+  interfaceKey,
+  interfaceMatches,
+} from './core/types.js'
+
+// Plugin Registry
+export {
+  PluginRegistry,
+  globalRegistry,
+  registerPlugin,
+  registerLazyPlugin,
+} from './core/plugin-registry.js'
+
+// Resource Context (per-polyfill plugin state isolation)
+export {
+  ResourceContext,
+  globalResourceContext,
+  contextFromConfig,
+} from './core/resource-context.js'
+
+// Policy
+export type { PolicyConfig } from './core/policy.js'
+export {
+  DenyAllPolicy,
+  AllowAllPolicy,
+  ConfigurablePolicy,
+  createPolicy,
+  createSafePolicy,
+  createCliPolicy,
+  mergePolicies,
+} from './core/policy.js'
+
+// Polyfill
+export type { GetImportsOptions, ImportResult } from './core/polyfill.js'
+export { Polyfill, createPolyfill } from './core/polyfill.js'
+
+// Errors
+export {
+  WasiErrorCode,
+  WasiError,
+  PluginNotFoundError,
+  PolicyDeniedError,
+  ImplementationNotFoundError,
+  ManifestError,
+} from './shared/errors.js'
+
+// Handle registry — the shared primitive plugin backends (impl-memory) build
+// on. Re-exported so downstream code that wants to build a custom backend
+// against the same primitive doesn't have to reach into a subpath.
+export { HandleRegistry, WeakHandleRegistry } from './shared/registry.js'
+
+// ---------------------------------------------------------------------------
+// Plugin-family factories — the standard-bundle surface the runtime-guest
+// bridge composes via its `createStandardPolyfill`. Each factory is added
+// alongside its plugin family in a follow-up commit.
+// ---------------------------------------------------------------------------
+
+/**
+ * A bundle returned by a `createXxxPlugin` factory: an array of
+ * `WasiPlugin`s (one per WIT interface the family covers) plus an
+ * optional `PolicyConfig` fragment carrying the factory's option shape
+ * translated into the per-interface configuration a
+ * {@link ConfigurablePolicy} understands.
+ *
+ * The runtime-guest bridge composes bundles by concatenating every
+ * `plugins` array and shallow-merging every `policyConfig` fragment
+ * into a single `ConfigurablePolicy(mergedConfig)`. Interface allow-
+ * lists are additive; `preopens`, `mkdirs`, and `env` are taken from
+ * whichever bundle supplied them.
+ */
+export interface PluginBundle {
+  /** Plugins to register on the polyfill. */
+  plugins: WasiPlugin[]
+  /**
+   * PolicyConfig fragment to merge into the assembled polyfill's
+   * policy. Optional — a bundle with no per-interface config (io,
+   * clocks, random) omits this.
+   */
+  policyConfig?: PolicyConfig
+}

@@ -1,0 +1,32 @@
+{
+  "name": "@wasmos/wasi-plugins",
+  "version": "0.1.0",
+  "private": true,
+  "description": "In-repo WASI Preview 2 plugin implementations (cli/clocks/io/filesystem/random) — the runtime-guest bridge's implementation source. Ported verbatim from @tegmentum/wasi-polyfill (MIT) and repackaged so elena-wasm owns the WASI plumbing directly, retiring the wasi-polyfill file link. See ATTRIBUTION.md.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "ATTRIBUTION.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.10"
+  }
+}

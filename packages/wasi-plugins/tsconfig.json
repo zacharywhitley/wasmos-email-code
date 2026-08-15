@@ -1,0 +1,25 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "./dist",
+    "rootDir": "./src",
+    // Sources under `src/` are ported verbatim from
+    // `@tegmentum/wasi-polyfill` — see `ATTRIBUTION.md`. That package's
+    // tsconfig does NOT set `verbatimModuleSyntax`, so many of its type
+    // imports use the plain `import { X }` form. We relax the flag here
+    // to preserve the port's verbatim shape (mechanically converting
+    // every type-only import would create merge-drift when we resync
+    // with upstream). `isolatedModules` still guarantees per-file
+    // transpilation, so the practical downside is nil.
+    "verbatimModuleSyntax": false,
+    // Same rationale: upstream does not enable this and several
+    // reasonable-looking property accesses (`options.foo`) rely on
+    // implicit signatures.
+    "noPropertyAccessFromIndexSignature": false,
+    // Upstream tolerates implicit `any` on a handful of internal
+    // helpers.
+    "noUncheckedIndexedAccess": false
+  },
+  "include": ["src/**/*"],
+  "exclude": ["src/**/*.test.ts", "src/__tests__/**"]
+}
