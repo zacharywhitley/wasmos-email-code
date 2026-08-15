@@ -41,6 +41,7 @@ import { cliPlugins } from './plugins/cli/index.js'
 import { clocksPlugins } from './plugins/clocks/index.js'
 import { filesystemPlugins } from './plugins/filesystem/index.js'
 import { ioPlugins } from './plugins/io/index.js'
+import { randomPlugins } from './plugins/random/index.js'
 
 // ---------------------------------------------------------------------------
 // Public core / shell exports — mirrors the surface `@tegmentum/wasi-polyfill`
@@ -251,4 +252,19 @@ export function createFilesystemPlugin(
     policyConfig:
       Object.keys(policyConfig).length > 0 ? policyConfig : undefined,
   }
+}
+
+/**
+ * Build the wasi:random plugin family (random, insecure,
+ * insecure-seed). Zero-option — the default `crypto` implementation
+ * is backed by the Web Crypto API, present in Node 20+ and every
+ * modern browser.
+ *
+ * The `seeded` implementations (deterministic xorshift128+ backed by
+ * `SeededRandom` in `runtime/provider.ts`) are also ported and can be
+ * opted into by building the polyfill by hand and passing a matching
+ * `PluginOverride`.
+ */
+export function createRandomPlugin(): PluginBundle {
+  return { plugins: randomPlugins }
 }
