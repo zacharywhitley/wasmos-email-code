@@ -46,6 +46,10 @@ pub use capability_router::{
     encode_translated_caps_frame, AllowAllRouterTestOnly, CapabilityRouter,
     RejectAllRouter, RouterError, SharedCapabilityRouter, TranslatedCap,
 };
+pub use cm_hosted_linker::{
+    install_host_provider_dispatcher, CallbackRegistry, CmHostedLinker,
+    ProviderCallback,
+};
 
 /// wit-bindgen output for the aggregated `wasmcm-host-full` world.
 ///

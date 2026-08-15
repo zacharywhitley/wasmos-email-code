@@ -166,7 +166,7 @@ impl CmHostedLinker {
     pub fn new() -> wasmtime::Result<Self> {
         let mut inner = HostedLinker::new()?;
         let callbacks = CallbackRegistry::new();
-        install_shadowing_dispatcher(&mut inner.linker, callbacks.clone())?;
+        install_host_provider_dispatcher(&mut inner.linker, callbacks.clone())?;
         Ok(Self { inner, callbacks })
     }
 
@@ -200,24 +200,65 @@ impl std::ops::DerefMut for CmHostedLinker {
     }
 }
 
-/// Register real `wasmcm_host_call_v2` (+ v1 alias) bindings on
-/// `linker`, shadowing the trap-stubs from
+/// Install real host-provider callback dispatch onto `linker`,
+/// shadowing the trap-stubs and always-error stubs from
 /// `hosts/rust::install_primitives`. The closures capture the
 /// shared [`CallbackRegistry`] so per-call lookups need no
 /// wasmtime-store borrow.
 ///
-/// Dispatch protocol per the runtime-guest's C-ABI docstring on
-/// `wasmcm_host_call_v2`:
+/// # Why THREE bindings?
 ///
-/// - args_frame_ptr / args_frame_len — guest-memory range containing
-///   the args-frame bytes. Copied verbatim into a `Vec<u8>` for
-///   the callback.
+/// The runtime-guest routes host-provider callback dispatch through
+/// either a raw-extern `env.wasmcm_host_call_v2` wire (ADR-017
+/// `trampoline-inline` fast path) OR a WIT-wire
+/// `wasmos:host/embedder-callbacks@0.1.0::host-call` binding
+/// (default, wit-bindings-generated). The two wires speak different
+/// error/result-encoding shapes but the same
+/// `(provider_handle, func_idx, args_bytes) -> Result<result_bytes,
+/// diagnostic>` semantics. This function shadows BOTH wires (plus
+/// the v1 alias of the raw extern) so a consumer's dispatch chain
+/// works regardless of which wire the runtime-guest happens to be
+/// built for.
+///
+/// See `docs/decisions/ADR-017-trampoline-inline-per-import-seam.md`
+/// and `docs/reviews/2026-08-15-structural-review.md` §1 for the
+/// parallel-wire rationale.
+///
+/// # When to call this directly
+///
+/// [`CmHostedLinker::new`] already calls this against the linker
+/// it constructs. Call it directly only when building a
+/// `wasmtime::Linker<HostState>` outside CmHostedLinker (e.g.
+/// custom embedder shells that want the ambient
+/// `wasmcm_host::install_primitives` stubs replaced with real
+/// callback dispatch).
+///
+/// # Dispatch protocol
+///
+/// Raw extern (`env.wasmcm_host_call_v2` + `env.wasmcm_host_call`
+/// alias) per the runtime-guest's C-ABI docstring:
+/// - args_frame_ptr / args_frame_len — guest-memory range
+///   containing the args-frame bytes. Copied verbatim into a
+///   `Vec<u8>` for the callback.
 /// - out_results_ptr / out_results_len_ptr — guest u32 slots the
 ///   dispatcher writes back with `(alloc_ptr, alloc_len)` for the
 ///   result buffer.
 /// - out_err_ptr — guest 16-byte err struct slot. `HOST_OK` on
 ///   success; a coded error tag on failure.
-fn install_shadowing_dispatcher(
+///
+/// WIT wire (`wasmos:host/embedder-callbacks@0.1.0::host-call`)
+/// per wit-bindgen's canonical `result<list<u8>, string>` shape:
+/// the callback's result_bytes are allocated in runtime-guest
+/// memory via `cabi_realloc` (NOT `wasmcm_alloc`) because wit-
+/// bindgen on the runtime-guest side takes ownership of the
+/// returned buffer via `Vec::from_raw_parts` and drops through the
+/// Rust global allocator. See F.6e Gap 2 fix at commit `5bf0619`.
+///
+/// # Errors
+/// Wasmtime error surfaced from binding registration. Requires
+/// `linker.allow_shadowing(true)` to have been enabled (this fn
+/// enables it explicitly at the top).
+pub fn install_host_provider_dispatcher(
     linker: &mut wasmtime::Linker<wasmcm_host::HostState>,
     callbacks: CallbackRegistry,
 ) -> wasmtime::Result<()> {
@@ -696,7 +737,7 @@ mod tests {
 
     #[test]
     fn cm_hosted_linker_constructs_cleanly() {
-        // Bare construction proves install_shadowing_dispatcher
+        // Bare construction proves install_host_provider_dispatcher
         // succeeded (any binding-registration error surfaces as
         // a wasmtime error from HostedLinker::new -> CmHostedLinker::new).
         let cm = CmHostedLinker::new().expect("construct");
