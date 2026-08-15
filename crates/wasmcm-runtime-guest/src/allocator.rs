@@ -54,7 +54,7 @@ use core::ptr;
 /// stored).
 ///
 /// Wall 22 revisit (2026-08-13): the M11 nomic-embed-text-v1.5
-/// bundle's `model.onnx` is ~133 MiB. Even with the wall-19
+/// bundle's `model.onnx` is ~500 MiB. Even with the wall-19
 /// TAG_LIST_U8_VIEW fast path (per-element overhead back to ~1×),
 /// stacking the raw model bytes on top of surrounding call frames
 /// blew the 128 MiB cap the wall-21 sizing landed on. Cognition's
@@ -62,9 +62,26 @@ use core::ptr;
 /// "dispatch scratch exhausted encoding callback args" the moment
 /// the composed `embed.adopt.wasm` fired
 /// `host:onnx-runtime.session.load(model-bytes)`. Doubling to
-/// 256 MiB comfortably fits the nomic model plus a decoder-sized
-/// second bundle in the same lifetime; the M12 e5-small-v2
-/// (~130 MiB combined ONNX + tokenizer) also lands here.
+/// 256 MiB was the first-pass mitigation; it still fell short of a
+/// naïve encode (`need 547310291, cursor 360, cap 268435456` — the
+/// scratch memcpy alone doubled the footprint) and the real fix
+/// landed as the zero-copy `host_callback_dispatch` path
+/// (see `exports.rs` Wall-22 doc-comment) that skips the scratch
+/// buffer entirely and passes the heap-owned frame pointer to the
+/// host extern directly. This 256 MiB sizing now only has to
+/// cover surrounding call frames (out-slots, err-slot, any
+/// non-fast-path encodes) rather than the model bytes themselves,
+/// so it also comfortably absorbs the M12 e5-small-v2
+/// (~130 MiB combined ONNX + tokenizer).
+///
+/// Wall 28b (2026-08-15): `DISPATCH_STACK_BYTES` still caps the
+/// legacy shared arena (region 0) that pre-Wall-28b callers use.
+/// Concurrent-JSPI fibers can each take a per-fiber heap-backed
+/// region via `scratch_enter_call` — those grow on demand and are
+/// not bounded by this constant. NOTE: the C-ABI exports for
+/// `scratch_enter_call` / `scratch_exit_call` are currently
+/// withheld (see the exports.rs hot-fix); per-fiber isolation is
+/// silently disabled until the interpreter follow-up lands.
 const DISPATCH_STACK_BYTES: usize = 256 * 1024 * 1024;
 
 #[repr(C, align(16))]

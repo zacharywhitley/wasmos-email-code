@@ -47,6 +47,7 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wasmcm_adapter_gen::{generate_lift_adapter, GenError, TypeResolver};
 use wasmcm_canonical::{
@@ -388,6 +389,45 @@ pub struct Runtime<E: HostEngine> {
     /// [`InstanceOwner`]s.  See
     /// [`crate::reentrancy`] for the enforcement contract.
     reentrancy: reentrancy::ReentrancyGuard,
+    /// R3-Lower B1.2 + B1.3 (ADR-009 Phase 2): cumulative count of
+    /// canon-lower trampoline invocations that took the precompiled
+    /// [`plan::MarshalPlan`] fast path — `plan::lift_params_via_plan`
+    /// + `plan::lower_result_via_plan` in place of the interpreter's
+    /// [`marshal::lift_flat_component_value_memfree`] /
+    /// [`marshal::lower_flat_component_value_memfree`] tree-walk.
+    ///
+    /// Bumped inside the closure body minted by
+    /// [`Self::mint_host_callback_handle_with_local`] (B1.2, scalar /
+    /// memfree-aggregate flat wire) AND
+    /// [`Self::mint_host_callback_handle_memfull`] (B1.3, spill-only
+    /// signatures whose leaves are still memfree — the plan drives the
+    /// non-spilled side; the retptr side stays on `load_value_at_dyn`
+    /// / `store_value_at_dyn`). A single call bumps `used` when the
+    /// plan was buildable at mint time AND the trampoline body invoked
+    /// at least one of the plan helpers.
+    ///
+    /// Held as `Arc<AtomicUsize>` because the trampoline closure is
+    /// `'static + Send + Sync` — the counter outlives the mint call
+    /// and multiple trampolines share the runtime-scoped view.
+    ///
+    /// Symmetric to [`Self::trampoline_plan_fallback_count`]; together
+    /// they account for every `with_local` + `memfull` trampoline
+    /// dispatch.
+    trampoline_plan_used_count: Arc<AtomicUsize>,
+    /// R3-Lower B1.2 + B1.3 (ADR-009 Phase 2): cumulative count of
+    /// canon-lower trampoline invocations that fell through to the
+    /// interpreter path — either because
+    /// [`plan::MarshalPlan::try_build`] returned `None` (shape outside
+    /// the R3 covered surface: memory-mode `string` / `list<T>` /
+    /// `stream` / `future` leaf) at mint time, because
+    /// [`Self::marshal_plan_enabled`] was false at mint time, or (in
+    /// the memfull path) because both sides of the wire spilled to
+    /// guest memory and neither plan helper could contribute.
+    ///
+    /// Symmetric to [`Self::trampoline_plan_used_count`]; see that
+    /// field's docstring for the sharing / lifetime rationale and the
+    /// per-call accounting rule.
+    trampoline_plan_fallback_count: Arc<AtomicUsize>,
 }
 
 /// Look up the [`TypeDef`] at a component-level [`TypeIdx`].
@@ -2541,6 +2581,8 @@ impl<E: HostEngine> Runtime<E> {
             plan_enabled: true,
             reentrancy: reentrancy::ReentrancyGuard::new(),
             async_task: Arc::new(nospin::Mutex::new(AsyncTaskTable::default())),
+            trampoline_plan_used_count: Arc::new(AtomicUsize::new(0)),
+            trampoline_plan_fallback_count: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -2593,6 +2635,42 @@ impl<E: HostEngine> Runtime<E> {
     #[must_use]
     pub fn adapter_cache_len(&self) -> usize {
         self.adapter_cache.len()
+    }
+
+    /// R3-Lower B1.2 (ADR-009 Phase 2): cumulative count of canon-lower
+    /// trampoline invocations that took the [`plan::MarshalPlan`] fast
+    /// path (built by [`Self::mint_host_callback_handle_with_local`]
+    /// at mint time and used in the trampoline closure at call time
+    /// via [`plan::lift_params_via_plan`] + [`plan::lower_result_via_plan`]).
+    ///
+    /// Together with [`Self::trampoline_plan_fallback_count`], this
+    /// covers every `with_local` (memfree) trampoline dispatch: fast
+    /// path when the plan built, fallback when it didn't. Zero on a
+    /// fresh runtime; increments unconditionally when the plan
+    /// short-circuits the interpreter walker.
+    ///
+    /// This is R3-Lower's honest observability wire — for a plan-
+    /// covered signature (scalar / record / tuple / enum / flags /
+    /// own / borrow), this counter equals the total call count for
+    /// that trampoline. For memory-mode / variant / option / result
+    /// signatures the plan is not built at mint time and every call
+    /// increments the fallback counter instead. See ADR-009 §Phase 2.
+    #[must_use]
+    pub fn trampoline_plan_used_count(&self) -> usize {
+        self.trampoline_plan_used_count.load(Ordering::Relaxed)
+    }
+
+    /// R3-Lower B1.2 (ADR-009 Phase 2): cumulative count of canon-lower
+    /// trampoline invocations that fell through to the interpreter
+    /// path — either because the plan build returned `None` for a
+    /// shape outside the R3 covered surface at mint time, or because
+    /// [`Self::marshal_plan_enabled`] was false at mint time.
+    ///
+    /// Symmetric to [`Self::trampoline_plan_used_count`]; see that
+    /// method's docstring for the observability contract.
+    #[must_use]
+    pub fn trampoline_plan_fallback_count(&self) -> usize {
+        self.trampoline_plan_fallback_count.load(Ordering::Relaxed)
     }
 
     /// ADR-015 test helper (`#[doc(hidden)]`, not part of the stable
@@ -5833,6 +5911,7 @@ impl<E: HostEngine> Runtime<E> {
                 func_ty.params.iter().map(|(_, vt)| vt.clone()).collect();
             return self.mint_host_callback_handle_memfull(
                 component,
+                func_ty,
                 core_ty,
                 param_shapes,
                 &param_types,
@@ -5862,6 +5941,69 @@ impl<E: HostEngine> Runtime<E> {
             Some(ValShape::Aggregate { flat, .. }) => flat.len(),
             Some(ValShape::MemoryMode { flat, .. }) => flat.len(),
         };
+        // R3-Lower B1.2 (ADR-009 Phase 2): try to precompile a marshal
+        // plan for this trampoline's func signature. When the plan
+        // builds, the closure body swaps
+        // `marshal::lift_flat_component_value_memfree` /
+        // `marshal::lower_flat_component_value_memfree` for
+        // `plan::lift_params_via_plan` / `plan::lower_result_via_plan`
+        // — a linear op-tape walk rather than a recursive tree walk.
+        //
+        // Honors `self.plan_enabled` so bench harnesses can isolate the
+        // plan's contribution via [`Self::set_marshal_plan_enabled`].
+        //
+        // Plan-build errors (broken IR) fold to `None` so the
+        // interpreter path stays authoritative — mirroring the export
+        // path's policy at `bind_local_export`.
+        //
+        // R3-Lower G7 (2026-08-13): route through the local_types-aware
+        // [`plan::MarshalPlan::try_build_with_local`] so aggregate Refs
+        // whose `TypeIdx` addresses the interface-local type space
+        // resolve against the interface's local slots before falling
+        // through to `component.types_by_idx`. Phase 2 also threads
+        // `local_to_outer_res` + `resources` so `own<T>` / `borrow<T>`
+        // targets addressing local slots get their `ResourceId`
+        // resolved at build time (via `resolve_local_own_borrow_id`)
+        // and baked into `LeafKind::OwnById` / `LeafKind::BorrowById`
+        // (executor uses `wire_of_by_id_pub` / `adopt_wire_handle_by_id_pub`,
+        // bypassing `type_idx_to_id`).
+        //
+        // See `docs/wasmcm-interpreter-replacement-plan.md` §5.5.3.
+        let local_types_for_plan: Option<&[Option<TypeDef>]> = if local_types.is_empty() {
+            None
+        } else {
+            Some(local_types)
+        };
+        let local_to_outer_res_for_plan: Option<&[Option<TypeIdx>]> =
+            if local_to_outer_res.is_empty() {
+                None
+            } else {
+                Some(local_to_outer_res)
+            };
+        let marshal_plan: Option<Arc<plan::MarshalPlan>> = if self.plan_enabled {
+            plan::MarshalPlan::try_build_with_local(
+                component,
+                func_ty,
+                local_types_for_plan,
+                local_to_outer_res_for_plan,
+                Some(resources),
+            )
+            .unwrap_or(None)
+            .map(Arc::new)
+        } else {
+            None
+        };
+        // R3-Lower B1.2: capture the shared runtime-scoped counters
+        // (fast-path vs interpreter-fallback). These bump per call from
+        // inside the `'static` trampoline closure, so an `Arc<Atomic*>`
+        // is the natural shape — the counter view is owned by the
+        // runtime and every trampoline this mint pass produces shares
+        // the same handle. See the field docstrings on
+        // [`Runtime::trampoline_plan_used_count`] for the observability
+        // contract.
+        let plan_used_counter: Arc<AtomicUsize> = Arc::clone(&self.trampoline_plan_used_count);
+        let plan_fallback_counter: Arc<AtomicUsize> =
+            Arc::clone(&self.trampoline_plan_fallback_count);
         // Capture what the trampoline needs at call time.
         let dispatch_captured = dispatch;
         let resources_captured = resources.clone();
@@ -5869,6 +6011,7 @@ impl<E: HostEngine> Runtime<E> {
         let param_shapes_captured = param_shapes;
         let result_shape_captured = result_shape;
         let param_flat_lens_captured = param_flat_lens;
+        let marshal_plan_captured = marshal_plan;
         // Snapshot the interface-local type-space override so the
         // trampoline can resolve local Refs at call time.  Cloned into
         // an owned Vec because the closure is `'static`.
@@ -5895,6 +6038,101 @@ impl<E: HostEngine> Runtime<E> {
                     } else {
                         Some(&local_to_outer_res_captured)
                     };
+                // R3-Lower B1.2 (ADR-009 Phase 2) fast path — when
+                // `MarshalPlan::try_build` accepted this trampoline's
+                // signature at mint time, drive the flat wire through
+                // the precompiled leaf-op tape instead of the
+                // interpreter's recursive tree walk. Byte-identical
+                // result to the fallback path below (proven by the
+                // `lower ∘ lift_params_via_plan = identity` and
+                // `lift ∘ lower_result_via_plan = identity` round-trip
+                // tests in `plan::tests`); the win is a shorter
+                // per-call code path (no recursive `flatten_vt`, no
+                // per-label String allocation, no `CoreValue -> Value`
+                // intermediate Vec, no `resolve_type_def` walk).
+                //
+                // Wall 27 discipline: the plan helpers acquire the
+                // resource registry lock only inside a single leaf
+                // op (`own` / `borrow`) via `ResourceCtx::with_registry`
+                // — the same locking discipline as the fallback
+                // walker. No wasmcm-owned guard survives across the
+                // JS host dispatch between `lift_params_via_plan` and
+                // `lower_result_via_plan`. See `plan.rs` module doc
+                // and the wall-27 comment on `lift_params_via_plan`.
+                if let Some(plan) = &marshal_plan_captured {
+                    plan_used_counter.fetch_add(1, Ordering::Relaxed);
+                    let cm_args: Vec<ComponentValue> = {
+                        let mut resources_ctx = marshal::ResourceCtx {
+                            resources: &resources_captured,
+                            local_to_outer_res: l2o_ref,
+                        };
+                        plan::lift_params_via_plan(plan, args, &mut resources_ctx).map_err(
+                            |e| {
+                                wasmcm_host_api::Error::Invalid(alloc::format!(
+                                    "wasmcm canon-lower trampoline: \
+                                     lift_params_via_plan: {e:?}"
+                                ))
+                            },
+                        )?
+                    };
+                    let cm_out = (dispatch_captured)(func_idx_in_interface, &cm_args)
+                        .map_err(|e| {
+                            wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                                alloc::format!(
+                                    "wasmcm HostCallback dispatch \
+                                     (func_idx={func_idx_in_interface}) trapped: {e}",
+                                ),
+                            ))
+                        })?;
+                    let out = match (&result_shape_captured, cm_out.len()) {
+                        (None, 0) => Vec::new(),
+                        (Some(_), 1) => {
+                            let mut resources_ctx = marshal::ResourceCtx {
+                                resources: &resources_captured,
+                                local_to_outer_res: l2o_ref,
+                            };
+                            let cvs = plan::lower_result_via_plan(
+                                plan,
+                                &cm_out[0],
+                                &mut resources_ctx,
+                            )
+                            .map_err(|e| {
+                                wasmcm_host_api::Error::Invalid(alloc::format!(
+                                    "wasmcm canon-lower trampoline: \
+                                     lower_result_via_plan: {e:?}"
+                                ))
+                            })?;
+                            if cvs.len() != result_flat_len {
+                                return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                    "wasmcm canon-lower trampoline (plan): lowered result \
+                                     produced {n} flat slots but the interface declares \
+                                     {result_flat_len}",
+                                    n = cvs.len(),
+                                )));
+                            }
+                            cvs
+                        }
+                        (None, n) => {
+                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm canon-lower trampoline (plan): interface declared \
+                                 no result but dispatcher returned {n} values",
+                            )));
+                        }
+                        (Some(_), n) => {
+                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm canon-lower trampoline (plan): interface declared \
+                                 one result but dispatcher returned {n} values",
+                            )));
+                        }
+                    };
+                    return Ok(out);
+                }
+                // Interpreter fallback path — no plan for this shape
+                // (or `set_marshal_plan_enabled(false)` was in force at
+                // mint time). Bumps the fallback counter so the two
+                // counters together account for every `with_local`
+                // trampoline invocation.
+                plan_fallback_counter.fetch_add(1, Ordering::Relaxed);
                 // Lift each param off the flat wire.  Scalars still
                 // ride the historical fast path; aggregates recurse
                 // through the memory-free walker in `marshal`.
@@ -6776,6 +7014,15 @@ impl<E: HostEngine> Runtime<E> {
     fn mint_host_callback_handle_memfull(
         &mut self,
         component: &Arc<Component>,
+        // R3-Lower B1.3 (ADR-009 Phase 2): the CM-level `FuncType` is
+        // threaded through so [`plan::MarshalPlan::try_build`] can
+        // compile a per-signature plan at mint time. `param_types` +
+        // `result_shape` already carry enough for the memfull walker,
+        // but the plan builder needs the whole `FuncType` (param names
+        // aren't consulted, but the plan API takes the full struct so
+        // the same builder serves the export / with_local / memfull
+        // mint sites uniformly).
+        func_ty: &wasmcm_ir::FuncType,
         core_ty: wasmcm_host_api::FuncType,
         param_shapes: Vec<ValShape>,
         // M15.7d: raw CM-level `ValType` for each param. Parallel to
@@ -6871,6 +7118,79 @@ impl<E: HostEngine> Runtime<E> {
                 Some(ValShape::MemoryMode { flat, .. }) => flat.len(),
             }
         };
+        // R3-Lower B1.3 (ADR-009 Phase 2): try to precompile a marshal
+        // plan for this memfull trampoline's func signature. Mirrors
+        // the with_local mint's B1.2 wiring (see the R3-Lower comment
+        // at the top of the closure body for the per-side dispatch
+        // strategy).
+        //
+        // The memfull path is entered when the trampoline's signature
+        // has at least one of: a memory-mode leaf (`string` /
+        // `list<T>` / `stream` / `future`), a params flat sequence
+        // that exceeds `MAX_FLAT_PARAMS`, or a results flat sequence
+        // that exceeds `MAX_FLAT_RESULTS`. `MarshalPlan::try_build`
+        // refuses memory-mode leaves at the val-op level, so any
+        // memfull trampoline whose plan build returned `Some` was
+        // entered SOLELY on spill grounds — every leaf is memfree, but
+        // the flat width forced the canonical retptr protocol. That is
+        // the exact case the per-side plan dispatch below handles: it
+        // uses `lift_params_via_plan` when params fit flat (drives the
+        // full args slice) and `lower_result_via_plan` when the result
+        // fits flat (drives the CM result value onto the flat wire).
+        // Whichever side spilled retains the interpreter path
+        // (`load_value_at_dyn` for the params-spill retptr,
+        // `store_value_at_dyn` for the results-spill retptr) because
+        // the plan helpers only speak the flat wire.
+        //
+        // Honors `self.plan_enabled` so bench harnesses can isolate
+        // the plan's contribution via
+        // [`Self::set_marshal_plan_enabled`]. Plan-build errors
+        // (broken IR) fold to `None` so the interpreter path stays
+        // authoritative — mirroring the with_local mint's policy.
+        // R4 + G7 combined (2026-08-13): memfull mint gets
+        // `try_build_memfull_with_local` — accepts every R3 memfree
+        // leaf PLUS list<u8> / string / list<T>-scalar (R4) AND
+        // resolves interface-local Refs / bakes local own/borrow
+        // ResourceIds (G7 Phase 1 + Phase 2). Plans that end up
+        // requiring memory dispatch through `lift_params_via_plan_memfull`
+        // / `lower_result_via_plan_memfull` (which take the trampoline's
+        // engine + memory + realloc via `plan::MemfullCtx`); memfree
+        // plans keep using the existing `lift_params_via_plan` /
+        // `lower_result_via_plan` fast path.
+        let local_types_for_plan: Option<&[Option<TypeDef>]> = if local_types.is_empty() {
+            None
+        } else {
+            Some(local_types)
+        };
+        let local_to_outer_res_for_plan: Option<&[Option<TypeIdx>]> =
+            if local_to_outer_res.is_empty() {
+                None
+            } else {
+                Some(local_to_outer_res)
+            };
+        let marshal_plan: Option<Arc<plan::MarshalPlan>> = if self.plan_enabled {
+            plan::MarshalPlan::try_build_memfull_with_local(
+                component,
+                func_ty,
+                mem_ctx.string_encoding,
+                local_types_for_plan,
+                local_to_outer_res_for_plan,
+                Some(resources),
+            )
+            .unwrap_or(None)
+            .map(Arc::new)
+        } else {
+            None
+        };
+        // R3-Lower B1.3: reuse the SAME runtime-scoped counters that
+        // the with_local mint wires (B1.2). Single accounting across
+        // both trampoline flavors: `used` bumps when at least one of
+        // the two plan helpers actually ran for this invocation;
+        // `fallback` bumps otherwise. See the field docstrings on
+        // `Runtime::trampoline_plan_used_count` for the contract.
+        let plan_used_counter: Arc<AtomicUsize> = Arc::clone(&self.trampoline_plan_used_count);
+        let plan_fallback_counter: Arc<AtomicUsize> =
+            Arc::clone(&self.trampoline_plan_fallback_count);
         // Capture what the trampoline needs at call time.
         let dispatch_captured = dispatch;
         let resources_captured = resources.clone();
@@ -6878,6 +7198,7 @@ impl<E: HostEngine> Runtime<E> {
         let param_shapes_captured = param_shapes;
         let result_shape_captured = result_shape;
         let param_flat_lens_captured = param_flat_lens;
+        let marshal_plan_captured = marshal_plan;
         let local_types_captured: Vec<Option<TypeDef>> = local_types.to_vec();
         // M15.7d: capture the raw CM ValTypes + per-param offsets
         // used by the params-spill call path to drive
@@ -6992,11 +7313,28 @@ impl<E: HostEngine> Runtime<E> {
                 } else {
                     (None, args, None)
                 };
+                // R3-Lower B1.3 (ADR-009 Phase 2) per-call plan-usage
+                // tracker.  Set to true whenever either of the two
+                // per-side plan helpers runs (`lift_params_via_plan`
+                // on the params side, `lower_result_via_plan` on the
+                // results side).  A single call bumps `used` when
+                // this ends true and `fallback` otherwise — see the
+                // matching field docstrings on
+                // `Runtime::trampoline_plan_used_count`.
+                let mut plan_hit_any = false;
                 let cm_args: Vec<ComponentValue> = if let Some(retptr) = params_retptr {
                     // M15.7d params-spill path: the CM-level params
                     // live packed as a heterogeneous tuple in guest
                     // memory at `retptr`; walk each per its raw
                     // ValType and precomputed byte offset.
+                    //
+                    // R3-Lower B1.3: plan helpers only speak the
+                    // flat wire, so the params-spill retptr protocol
+                    // stays on the interpreter path (plan is skipped
+                    // for the params side even when
+                    // `marshal_plan_captured` is `Some`).  The
+                    // results side may still take the plan fast path
+                    // below if it did not spill.
                     let mut resources_ctx = marshal::ResourceCtx {
                         resources: &resources_captured,
                         local_to_outer_res: l2o_ref,
@@ -7033,6 +7371,49 @@ impl<E: HostEngine> Runtime<E> {
                         out.push(v);
                     }
                     out
+                } else if let Some(plan) = &marshal_plan_captured {
+                    // R3-Lower B1.3 fast path (params side). R4
+                    // (2026-08-13) extends this to memfull-leaf plans
+                    // by routing through
+                    // `lift_params_via_plan_memfull` when the plan
+                    // requires memory access (`list<u8>` / `string` /
+                    // `list<T>` scalar leaves); memfree plans stay on
+                    // the existing `lift_params_via_plan` fast path.
+                    //
+                    // Wall 27 (ADR-015) discipline: neither variant
+                    // acquires the resource-registry lock outside a
+                    // single leaf op, and the R4 memfull leaves fire
+                    // `engine.memory_read` / `engine.call` for
+                    // `cabi_realloc` — neither takes a wasmcm-owned
+                    // guard, so nothing survives across the JS host
+                    // dispatch that fires below.
+                    plan_hit_any = true;
+                    let mut resources_ctx = marshal::ResourceCtx {
+                        resources: &resources_captured,
+                        local_to_outer_res: l2o_ref,
+                    };
+                    let lift_res = if plan.requires_memory() {
+                        let mcx = plan::MemfullCtx {
+                            engine: engine_dyn,
+                            memory,
+                            realloc,
+                            encoding,
+                        };
+                        plan::lift_params_via_plan_memfull(
+                            plan,
+                            param_args,
+                            &mut resources_ctx,
+                            mcx,
+                        )
+                    } else {
+                        plan::lift_params_via_plan(plan, param_args, &mut resources_ctx)
+                    };
+                    lift_res.map_err(|e| {
+                        wasmcm_host_api::Error::Invalid(alloc::format!(
+                            "wasmcm canon-lower trampoline (memfull): \
+                             lift_params_via_plan: {e:?}"
+                        ))
+                    })?
                 } else {
                     // Wall 27: build the ctx unguarded — leaf ops
                     // lock briefly via `with_registry`.
@@ -7185,43 +7566,112 @@ impl<E: HostEngine> Runtime<E> {
                              retptr={retptr:#x}: {e}"
                         ))
                     })?;
+                    // R3-Lower B1.3: results side used
+                    // `store_value_at_dyn` (interpreter). Bump the
+                    // single per-call counter based on whether
+                    // params-side already took the plan fast path.
+                    if plan_hit_any {
+                        plan_used_counter.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        plan_fallback_counter.fetch_add(1, Ordering::Relaxed);
+                    }
                     return Ok(Vec::new());
                 }
                 let out = match (&result_shape_captured, cm_out.len()) {
                     (None, 0) => Vec::new(),
                     (Some(ValShape::Scalar(k)), 1) => {
+                        // R3-Lower B1.3: a bare scalar result skips
+                        // both the interpreter walker AND the plan
+                        // helper — scalars have a trivial single-slot
+                        // conversion. Keep plan_hit_any unchanged.
                         let v = component_value_to_scalar(&cm_out[0], *k)
                             .map_err(wasmcm_host_api::Error::Invalid)?;
                         alloc::vec![v]
                     }
                     (Some(ValShape::Aggregate { vt, .. }), 1) => {
-                        // Wall 27: build the ctx unguarded — leaf ops
-                        // lock briefly via `with_registry`.
-                        let mut resources_ctx = marshal::ResourceCtx {
-                            resources: &resources_captured,
-                            local_to_outer_res: l2o_ref,
-                        };
-                        let cvs = marshal::lower_flat_component_value_memfree(
-                            &component_captured,
-                            local_ref,
-                            vt,
-                            &cm_out[0],
-                            &mut resources_ctx,
-                        )
-                        .map_err(|e| {
-                            wasmcm_host_api::Error::Invalid(alloc::format!(
-                                "wasmcm canon-lower trampoline: lower aggregate \
-                                 (memfree): {e}"
-                            ))
-                        })?;
-                        if cvs.len() != result_flat_len {
-                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
-                                "wasmcm canon-lower trampoline: lowered aggregate produced \
-                                 {n} flat slots but the interface declares {result_flat_len}",
-                                n = cvs.len(),
-                            )));
+                        if let Some(plan) = &marshal_plan_captured {
+                            // R3-Lower B1.3 / R4 (2026-08-13) fast
+                            // path (results side). Memfree plans
+                            // drive the CM result value onto the flat
+                            // wire through `lower_result_via_plan`;
+                            // R4 memfull plans (list<u8>/string/
+                            // list<T> scalar leaves) go through
+                            // `lower_result_via_plan_memfull` which
+                            // additionally invokes `cabi_realloc` +
+                            // `memory_write` for the memfull leaves.
+                            //
+                            // Wall 27 discipline: identical to the
+                            // params-side fast path — no wasmcm-owned
+                            // guard survives across a leaf op.
+                            plan_hit_any = true;
+                            let mut resources_ctx = marshal::ResourceCtx {
+                                resources: &resources_captured,
+                                local_to_outer_res: l2o_ref,
+                            };
+                            let lower_res = if plan.requires_memory() {
+                                let mcx = plan::MemfullCtx {
+                                    engine: engine_dyn,
+                                    memory,
+                                    realloc,
+                                    encoding,
+                                };
+                                plan::lower_result_via_plan_memfull(
+                                    plan,
+                                    &cm_out[0],
+                                    &mut resources_ctx,
+                                    mcx,
+                                )
+                            } else {
+                                plan::lower_result_via_plan(
+                                    plan,
+                                    &cm_out[0],
+                                    &mut resources_ctx,
+                                )
+                            };
+                            let cvs = lower_res.map_err(|e| {
+                                wasmcm_host_api::Error::Invalid(alloc::format!(
+                                    "wasmcm canon-lower trampoline (memfull): \
+                                     lower_result_via_plan: {e:?}"
+                                ))
+                            })?;
+                            if cvs.len() != result_flat_len {
+                                return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                    "wasmcm canon-lower trampoline (memfull, plan): \
+                                     lowered result produced {n} flat slots but the \
+                                     interface declares {result_flat_len}",
+                                    n = cvs.len(),
+                                )));
+                            }
+                            cvs
+                        } else {
+                            // Wall 27: build the ctx unguarded — leaf
+                            // ops lock briefly via `with_registry`.
+                            let mut resources_ctx = marshal::ResourceCtx {
+                                resources: &resources_captured,
+                                local_to_outer_res: l2o_ref,
+                            };
+                            let cvs = marshal::lower_flat_component_value_memfree(
+                                &component_captured,
+                                local_ref,
+                                vt,
+                                &cm_out[0],
+                                &mut resources_ctx,
+                            )
+                            .map_err(|e| {
+                                wasmcm_host_api::Error::Invalid(alloc::format!(
+                                    "wasmcm canon-lower trampoline: lower aggregate \
+                                     (memfree): {e}"
+                                ))
+                            })?;
+                            if cvs.len() != result_flat_len {
+                                return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                    "wasmcm canon-lower trampoline: lowered aggregate produced \
+                                     {n} flat slots but the interface declares {result_flat_len}",
+                                    n = cvs.len(),
+                                )));
+                            }
+                            marshal::to_host_values(cvs)
                         }
-                        marshal::to_host_values(cvs)
                     }
                     (Some(ValShape::MemoryMode { vt, .. }), 1) => {
                         // Wall 27: build the ctx unguarded — leaf ops
@@ -7230,31 +7680,77 @@ impl<E: HostEngine> Runtime<E> {
                             resources: &resources_captured,
                             local_to_outer_res: l2o_ref,
                         };
-                        let cvs = marshal::lower_flat_component_value_memfull(
-                            engine_dyn,
-                            memory,
-                            realloc,
-                            encoding,
-                            &component_captured,
-                            local_ref,
-                            vt,
-                            &cm_out[0],
-                            &mut resources_ctx,
-                        )
-                        .map_err(|e| {
-                            wasmcm_host_api::Error::Invalid(alloc::format!(
-                                "wasmcm canon-lower trampoline: lower aggregate \
-                                 (memfull): {e}"
-                            ))
-                        })?;
-                        if cvs.len() != result_flat_len {
-                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
-                                "wasmcm canon-lower trampoline: lowered memfull produced \
-                                 {n} flat slots but the interface declares {result_flat_len}",
-                                n = cvs.len(),
-                            )));
+                        // R4 (2026-08-13): if the plan built for this
+                        // signature accepted a memfull result leaf,
+                        // drive the CM result value onto the flat
+                        // wire via `lower_result_via_plan_memfull`
+                        // (list<u8>/string/list<T>-scalar allocate +
+                        // memory_write in one plan-op) instead of
+                        // walking the interpreter's recursive
+                        // `lower_flat_component_value_memfull` walker.
+                        if let Some(plan) = marshal_plan_captured
+                            .as_ref()
+                            .filter(|p| p.requires_memory())
+                        {
+                            plan_hit_any = true;
+                            let mcx = plan::MemfullCtx {
+                                engine: engine_dyn,
+                                memory,
+                                realloc,
+                                encoding,
+                            };
+                            let cvs = plan::lower_result_via_plan_memfull(
+                                plan,
+                                &cm_out[0],
+                                &mut resources_ctx,
+                                mcx,
+                            )
+                            .map_err(|e| {
+                                wasmcm_host_api::Error::Invalid(alloc::format!(
+                                    "wasmcm canon-lower trampoline: \
+                                     lower_result_via_plan_memfull: {e:?}"
+                                ))
+                            })?;
+                            if cvs.len() != result_flat_len {
+                                return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                    "wasmcm canon-lower trampoline (memfull, plan): \
+                                     lowered result produced {n} flat slots but the \
+                                     interface declares {result_flat_len}",
+                                    n = cvs.len(),
+                                )));
+                            }
+                            // Produce the plan's flat wire as this
+                            // arm's value; the outer match's
+                            // `plan_hit_any` bookkeeping (below)
+                            // handles the counter bump.
+                            cvs
+                        } else {
+                            let cvs = marshal::lower_flat_component_value_memfull(
+                                engine_dyn,
+                                memory,
+                                realloc,
+                                encoding,
+                                &component_captured,
+                                local_ref,
+                                vt,
+                                &cm_out[0],
+                                &mut resources_ctx,
+                            )
+                            .map_err(|e| {
+                                wasmcm_host_api::Error::Invalid(alloc::format!(
+                                    "wasmcm canon-lower trampoline: lower aggregate \
+                                     (memfull): {e}"
+                                ))
+                            })?;
+                            if cvs.len() != result_flat_len {
+                                return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                    "wasmcm canon-lower trampoline: lowered memfull produced \
+                                     {n} flat slots but the interface declares {result_flat_len}",
+                                    n = cvs.len(),
+                                )));
+                            }
+                            marshal::to_host_values(cvs)
                         }
-                        marshal::to_host_values(cvs)
                     }
                     (None, n) => {
                         return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
@@ -7269,6 +7765,16 @@ impl<E: HostEngine> Runtime<E> {
                         )));
                     }
                 };
+                // R3-Lower B1.3 single per-call counter bump: `used`
+                // if either side of the wire took a plan helper,
+                // `fallback` otherwise. Together with the with_local
+                // mint's bumps this pair accounts for every canon-
+                // lower trampoline invocation the runtime services.
+                if plan_hit_any {
+                    plan_used_counter.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    plan_fallback_counter.fetch_add(1, Ordering::Relaxed);
+                }
                 Ok(out)
             },
         );

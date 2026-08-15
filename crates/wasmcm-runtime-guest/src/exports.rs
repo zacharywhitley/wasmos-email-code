@@ -2511,20 +2511,37 @@ fn host_callback_dispatch(
         );
     }
     // Encode args into a codec frame. `encode_frame` returns a
-    // heap-owned Vec — we copy into dispatch scratch so the host
-    // extern reads from guest memory and can (in principle) memcpy
-    // the bytes out through its own guest-memory-view API.
+    // heap-owned `Vec` whose buffer lives in wasm linear memory,
+    // exactly the same address space the dispatch-scratch region
+    // sits in — so the host extern can `mem.readBytes(ptr, len)` it
+    // through its guest-memory-view API without a scratch detour.
+    //
+    // Wall 22 revisit (2026-08-13): we used to `dispatch_alloc` a
+    // scratch buffer of `args_frame.len()` and `copy_nonoverlapping`
+    // the frame into it. That doubled the memory footprint on the
+    // encode side (heap Vec + scratch copy), and M11's
+    // `nomic-embed-text-v1.5` bundle — whose `model.onnx` runs
+    // ~500 MiB — pushed the copy past the 256 MiB scratch cap
+    // (Wall 21 doubled it from 128 MiB) and blew up as
+    // "dispatch scratch exhausted encoding callback args". Skipping
+    // the memcpy lets a ~half-gigabyte payload ride on
+    // ~half-gigabyte of wasm memory instead of ~one gigabyte.
+    //
+    // Lifetime: `args_frame` is a stack-local owning the buffer for
+    // the whole `host_callback_dispatch` scope, which brackets the
+    // synchronous `h::wasmcm_host_call{,_v2}` extern call. That
+    // extern can suspend under JSPI while the host reads the buffer,
+    // and per ADR-017 §"Wall-27 JSPI re-entry safety" Rust's stack
+    // (including any owning locals rooted in the wasm heap) is
+    // preserved across suspend/resume — the pointer stays valid the
+    // whole time the host needs it. On normal or error return the
+    // `Vec` drops naturally and its heap slot is reclaimed by
+    // whichever `#[global_allocator]` the crate graph is using; no
+    // paired `dispatch_free(args_ptr, ...)` — that would corrupt the
+    // bump cursor by trying to LIFO-pop a slot that was never
+    // scratch-allocated.
     let args_frame = codec::encode_frame(args);
-    // SAFETY: caller size + align; the frame body starts on 4-byte
-    // alignment via the u32 header.
-    let args_ptr = unsafe { dispatch_alloc(args_frame.len(), 4) };
-    if args_ptr.is_null() {
-        return Err(host_error("dispatch scratch exhausted encoding callback args"));
-    }
-    // SAFETY: buffer just allocated at exactly this length.
-    unsafe {
-        core::ptr::copy_nonoverlapping(args_frame.as_ptr(), args_ptr, args_frame.len());
-    }
+    let args_ptr = args_frame.as_ptr() as *mut u8;
     // Two u32 out-slots for the host-allocated results frame, plus
     // the 16-byte err slot.
     let out_ptr_slot = unsafe { dispatch_alloc(4, 4) };
@@ -2541,7 +2558,8 @@ fn host_callback_dispatch(
         if !out_ptr_slot.is_null() {
             unsafe { dispatch_free(out_ptr_slot, 4) };
         }
-        unsafe { dispatch_free(args_ptr, args_frame.len()) };
+        // `args_ptr` points into the `args_frame` heap Vec — no
+        // scratch pop; the Vec drops on scope exit.
         return Err(host_error("dispatch scratch exhausted for callback out-slots"));
     }
     // Zero the out-slots so a host that fails without writing them
@@ -2616,11 +2634,11 @@ fn host_callback_dispatch(
         } else {
             alloc::format!("wasmcm_host_call returned tag {tag}")
         };
-        // LIFO free.
+        // LIFO free the scratch we own. `args_ptr` points into the
+        // heap Vec `args_frame` — dropped on scope exit, not popped.
         unsafe { dispatch_free(err_slot, 16) };
         unsafe { dispatch_free(out_len_slot, 4) };
         unsafe { dispatch_free(out_ptr_slot, 4) };
-        unsafe { dispatch_free(args_ptr, args_frame.len()) };
         return Err(host_error(&msg));
     }
     let result_ptr = unsafe { core::ptr::read_unaligned(out_ptr_slot.cast::<u32>()) };
@@ -2637,11 +2655,11 @@ fn host_callback_dispatch(
             Err(e) => {
                 // LIFO free the scratch we own, then also the
                 // host-side buffer (contract: caller frees).
+                // `args_ptr` = heap Vec — dropped on scope exit.
                 unsafe { dispatch_free(err_slot, 16) };
                 unsafe { dispatch_free(out_len_slot, 4) };
                 unsafe { dispatch_free(out_ptr_slot, 4) };
                 unsafe { dispatch_free(result_ptr as *mut u8, result_len as usize) };
-                unsafe { dispatch_free(args_ptr, args_frame.len()) };
                 return Err(host_error(&alloc::format!(
                     "wasmcm_host_call result frame decode failed: {e:?}"
                 )));
@@ -2655,7 +2673,8 @@ fn host_callback_dispatch(
     unsafe { dispatch_free(err_slot, 16) };
     unsafe { dispatch_free(out_len_slot, 4) };
     unsafe { dispatch_free(out_ptr_slot, 4) };
-    unsafe { dispatch_free(args_ptr, args_frame.len()) };
+    // `args_ptr` points into the heap Vec (Wall 22 zero-copy) — the
+    // Vec drops on scope exit; no paired `dispatch_free`.
     unsafe {
         crate::diag::record(
             crate::diag::op::HOST_CALLBACK_EXIT,
@@ -3278,6 +3297,94 @@ pub extern "C" fn wasmcm_set_imported_resource_drop_observer(
             0
         }
     }
+}
+
+// -----------------------------------------------------------------------------
+// R3-Lower observability + A/B knob (ADR-009 Phase 2).
+//
+// These three externs are the raw-C-ABI mirror of the Rust surface
+// documented on `wasmcm_runtime::Runtime` in
+// `crates/wasmcm-runtime/src/lib.rs`:
+//
+//   * `Runtime::set_marshal_plan_enabled(bool)` — mint-time A/B knob
+//     that forces every subsequent `mint_host_callback_handle_*`
+//     invocation onto the interpreter fallback. Callers set this to
+//     `false` BEFORE `wasmcm_instantiate_with_imports_v2` to isolate
+//     the R3-Lower contribution from other trampoline cost.
+//   * `Runtime::trampoline_plan_used_count()` — count of
+//     `mint_host_callback_handle_*` invocations that lifted args
+//     (and lowered results) via the pre-computed MarshalPlan.
+//   * `Runtime::trampoline_plan_fallback_count()` — count of
+//     invocations that took the interpreter tree-walk fallback.
+//
+// G13 discipline: cognition's bench harness reads used_count before
+// vs after a real workload iteration to prove the fast path fires
+// on the exact WIT shapes cognition exercises (browser:webgpu@0.8.0,
+// host:onnx-runtime, wasi-nn provider callbacks). Without that
+// verification the A/B measurement is unattributable.
+// -----------------------------------------------------------------------------
+
+/// Toggle the MarshalPlan fast path for subsequent trampoline mints.
+///
+/// Returns `1` on success (the toggle was applied), `0` on failure
+/// (currently no failure path — reserved). Passing `enabled=0`
+/// forces every future `mint_host_callback_handle_*` to build no
+/// plan and dispatch through the interpreter fallback (`marshal::
+/// lift_flat_component_value_memfree` + friends). Passing
+/// `enabled=1` restores the default (plan built when the signature
+/// is on the R3 covered surface).
+///
+/// The toggle affects mint time, not per-call time — callers must
+/// set this BEFORE `wasmcm_instantiate_with_imports_v2` for it to
+/// apply to that instance's imports. Trampolines already minted
+/// under the previous toggle keep the path they were minted with.
+///
+/// # Safety
+///
+/// Trivial: forwards a boolean into `Runtime::set_marshal_plan_enabled`
+/// under the [`with_state`] borrow.
+#[no_mangle]
+pub extern "C" fn wasmcm_set_marshal_plan_enabled(enabled: u32) -> u32 {
+    with_state(|state| {
+        state.runtime.set_marshal_plan_enabled(enabled != 0);
+    });
+    1
+}
+
+/// Return the current running total of trampoline invocations that
+/// took the MarshalPlan fast path. Together with
+/// [`wasmcm_trampoline_plan_fallback_count`] this accounts for every
+/// `mint_host_callback_handle_*` invocation the runtime services;
+/// their sum is the total guest→host trampoline count since state
+/// init (or the last `wasmcm_shutdown`).
+///
+/// Wraps `Runtime::trampoline_plan_used_count`.
+///
+/// # Safety
+///
+/// Trivial: reads a `AtomicUsize::load(Relaxed)` and truncates to
+/// u32 (bench harnesses never exceed 2^32 trampoline invocations
+/// in a single run; a saturating truncation is fine for
+/// observability).
+#[no_mangle]
+pub extern "C" fn wasmcm_trampoline_plan_used_count() -> u32 {
+    with_state(|state| state.runtime.trampoline_plan_used_count() as u32)
+}
+
+/// Return the current running total of trampoline invocations that
+/// took the interpreter fallback (either because the signature is
+/// off the R3 covered surface — memory-mode leaf, ref-only variant,
+/// ... — or because the caller had disabled the plan via
+/// [`wasmcm_set_marshal_plan_enabled`]).
+///
+/// Wraps `Runtime::trampoline_plan_fallback_count`.
+///
+/// # Safety
+///
+/// Same as [`wasmcm_trampoline_plan_used_count`].
+#[no_mangle]
+pub extern "C" fn wasmcm_trampoline_plan_fallback_count() -> u32 {
+    with_state(|state| state.runtime.trampoline_plan_fallback_count() as u32)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

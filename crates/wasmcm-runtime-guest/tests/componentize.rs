@@ -308,21 +308,24 @@ fn component_blob_is_deterministic() {
 // rows + associated code bodies shift the deterministic SHA.
 //
 // nm3 imported-resource-drop observer refresh (2026-08-14):
-// added `wasmcm_set_imported_resource_drop_observer` C-ABI
-// export + supporting observer plumbing so an embedder can
-// react to imported-resource drops (paired with `b633bc5`).
-// New export row + code body shift the deterministic SHA.
+// added `wasmcm_set_imported_resource_drop_observer` C-ABI export.
 //
 // ADR-0026 Wall 8 Layer 3 refresh (2026-08-13, cherry-picked onto
-// main atop nm3 on 2026-08-15): the alias-chase resolver in
-// `wasmcm-runtime` now routes `Alias::InstanceExport { sort: Type, .. }`
-// through the Ref-rewriting projection helper
-// (`project_instance_body_type_export_inlined`) so its returned
-// TypeDef's inner Refs are scope-safe. Combined nm3+Wall-8L3 state
-// yields a new deterministic SHA — refresh required post-merge (both
-// candidates below are stale; the value below is the pre-Wall-8L3
-// nm3-only SHA, kept until a follow-up regenerates against the
-// combined state).
+// main atop nm3 on 2026-08-15): alias-chase resolver routes
+// `Alias::InstanceExport { sort: Type, .. }` through the
+// Ref-rewriting projection helper so its returned TypeDef's inner
+// Refs are scope-safe.
+//
+// R3-Lower/R4/R4.N/zero-copy merge (2026-08-15): eaee02f merged into
+// main brings the marshal-plan wire (`wasmcm_set_marshal_plan_enabled`,
+// `wasmcm_trampoline_plan_{used,fallback}_count` C-ABI exports) plus
+// Wall 22 zero-copy `host_callback_dispatch` (skips the args-frame
+// memcpy). Also brings the Wall-1 hot-fix: `wasmcm_scratch_enter_call`
+// / `wasmcm_scratch_exit_call` exports withheld pending an interpreter
+// follow-up. Combined nm3 + Wall-8L3 + R3-Lower/R4 + zero-copy + hot-fix
+// state means both pre-merge SHA candidates are stale — the value below
+// is the pre-Wall-8L3 nm3-only baseline, kept until follow-up
+// regenerates against the merged state.
 const EXPECTED_TASK36_SHA: &str =
     "8cff24e537e08115d885ccc2afd024394afce6a80cbaed6860a699a3ba391a4f";
 
@@ -337,9 +340,8 @@ const EXPECTED_TASK36_SHA: &str =
 // ADR-0026 delta since the fix branch's original build shifts the
 // deterministic bytes, so both receipts move together).
 // Refreshed 2026-08-12 for ADR-0026 §F.6e step 4a exports.
-// Refreshed 2026-08-14 for nm3
-// `wasmcm_set_imported_resource_drop_observer` C-ABI export.
-// See EXPECTED_TASK36_SHA comment above: combined nm3+Wall-8L3 state
+// Refreshed 2026-08-14 for nm3 export.
+// See EXPECTED_TASK36_SHA comment above: combined post-merge state
 // makes this value stale — follow-up regeneration required.
 const PRE_WASM_OPT_SHA: &str =
     "0facdf88f2786d3cb620d258d496a877bc46d60aa1b02dece441c27906f7f83f";
