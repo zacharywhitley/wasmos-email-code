@@ -404,11 +404,27 @@ struct CompInstFromExportsEntry {
 /// How a component-type slot was minted. Used to resolve canon
 /// `resource.drop` back to the imported resource's (ns, wit_name) pair.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 enum CompTypeProv {
     /// Aliased in from a component-instance's export.
     AliasedFromInstance {
         component_instance_index: u32,
         name: String,
+    },
+    /// Aliased in from an outer enclosing component. `count` says how
+    /// far to walk (1 == immediate parent); `index` is the slot in
+    /// that outer scope's component-type index space. Populated by
+    /// `ComponentAlias::Outer { kind: Type, .. }`.
+    OuterAlias { count: u32, index: u32 },
+    /// A resource-type import at this scope (`ComponentTypeRef::Type`
+    /// in a `ComponentImportSection`). The `import_name` is the
+    /// declared import name at THIS scope (the outer scope's
+    /// component-instantiate arg satisfies this import); the
+    /// `import_index` position is used by the outer resolver to walk
+    /// the activating instantiate's args.
+    Import {
+        import_name: String,
+        import_index: u32,
     },
     /// Anything else.
     Other,
@@ -686,7 +702,20 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                             }
                             _ => {}
                         },
-                        wasmparser::ComponentAlias::Outer { .. } => {}
+                        wasmparser::ComponentAlias::Outer { kind, count, index } => {
+                            // Only Type outer-aliases are tracked
+                            // today (the resource.drop resolver needs
+                            // them). Other outer-alias kinds
+                            // (core-module, core-type, component)
+                            // are silently discarded — extend when a
+                            // fixture demands.
+                            if let wasmparser::ComponentOuterAliasKind::Type = kind {
+                                scope
+                                    .comp_type_provenance
+                                    .push(CompTypeProv::OuterAlias { count, index });
+                            }
+                            let _ = (count, index);
+                        }
                     }
                 }
             }
@@ -723,7 +752,10 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                             });
                         }
                         wasmparser::ComponentTypeRef::Type(_) => {
-                            scope.comp_type_provenance.push(CompTypeProv::Other);
+                            scope.comp_type_provenance.push(CompTypeProv::Import {
+                                import_name: entry.name.name.to_string(),
+                                import_index: *ctr,
+                            });
                         }
                         _ => {}
                     }
@@ -1326,35 +1358,12 @@ fn resolve_core_func_ref(
             resolve_component_func_lower(ctx, tree, wiring, scope_path, *component_func_index)
         }
         CoreFuncProv::ResourceDrop { resource_type_index } => {
-            let scope = wiring.scope(scope_path)?;
-            let type_prov = scope
-                .comp_type_provenance
-                .get(*resource_type_index as usize)
-                .ok_or_else(|| {
-                    anyhow!(
-                        "transpile: resource.drop on type {resource_type_index} \
-                         but no provenance recorded in scope {:?}",
-                        scope_path
-                    )
-                })?;
-            match type_prov {
-                CompTypeProv::AliasedFromInstance {
-                    component_instance_index,
-                    name,
-                } => {
-                    let ns = resolve_instance_ns(wiring, scope_path, *component_instance_index)?;
-                    Ok(format!(
-                        "_wasmImports[{ns_key}][{drop_key}]",
-                        ns_key = js_string(&ns),
-                        drop_key = js_string(&format!("[resource-drop]{name}")),
-                    ))
-                }
-                CompTypeProv::Other => Err(anyhow!(
-                    "transpile: resource.drop on inline/outer-aliased type {resource_type_index} \
-                     not supported (scope {:?})",
-                    scope_path
-                )),
-            }
+            let (ns, name) = resolve_resource_type(wiring, scope_path, *resource_type_index)?;
+            Ok(format!(
+                "_wasmImports[{ns_key}][{drop_key}]",
+                ns_key = js_string(&ns),
+                drop_key = js_string(&format!("[resource-drop]{name}")),
+            ))
         }
         CoreFuncProv::Other => Err(anyhow!(
             "transpile: core-func {core_func_index} in scope {:?} was minted by an unsupported \
@@ -1762,6 +1771,155 @@ fn resolve_instance_indirection(
         _ => Err(anyhow!(
             "transpile: instance-indirection through {:?} (comp-inst {comp_instance_idx}) \
              expected Instantiate provenance, got other kind",
+            scope_path
+        )),
+    }
+}
+
+/// Resolve a component-type slot at `scope_path` back to the
+/// `(import_namespace, wit_resource_name)` pair naming the imported
+/// resource. Walks through:
+///
+/// - `AliasedFromInstance` — the type comes from an outer
+///   component-instance's exports; the instance's `Import`
+///   provenance names the (`ns`, `name`) directly, or it points at
+///   another instance we walk transitively.
+/// - `OuterAlias` — the type came from an enclosing scope's type
+///   space; walk `count` levels outward and recurse on that scope's
+///   type provenance.
+/// - `Import` at the current scope — for a nested scope this means
+///   the type came in via the outer instantiate's type arg; walk to
+///   the outer scope's arg source (a Type sortidx) and recurse.
+fn resolve_resource_type(
+    wiring: &Wiring,
+    scope_path: &[u32],
+    type_index: u32,
+) -> Result<(String, String)> {
+    let scope = wiring.scope(scope_path)?;
+    let type_prov = scope
+        .comp_type_provenance
+        .get(type_index as usize)
+        .ok_or_else(|| {
+            anyhow!(
+                "transpile: no type-provenance for type {type_index} in scope {:?}",
+                scope_path
+            )
+        })?
+        .clone();
+    match type_prov {
+        CompTypeProv::AliasedFromInstance {
+            component_instance_index,
+            name,
+        } => {
+            // Look up the source component-instance's namespace. Handle
+            // the top-level Import case (most common) directly; otherwise
+            // walk through Instantiate/AliasedFromInstance chains.
+            let ns = resolve_instance_ns_deep(wiring, scope_path, component_instance_index)?;
+            Ok((ns, name))
+        }
+        CompTypeProv::OuterAlias { count, index } => {
+            // Walk `count` levels outward and recurse.
+            let outer = outer_scope_at_count(scope_path, count)?;
+            resolve_resource_type(wiring, &outer, index)
+        }
+        CompTypeProv::Import {
+            import_name,
+            import_index,
+        } => {
+            // Nested-scope resource-type import — outer instantiate
+            // arg for this import is the source.
+            if scope_path.is_empty() {
+                // Root-scope resource-type import: the WIT-world's
+                // top-level typed import — the imported resource lives
+                // under the enclosing instance's namespace. wit-parser
+                // gives us the mapping; here we return the import name
+                // directly which the emitter uses as `ns`.
+                return Ok((import_name, "$root-resource".to_string()));
+            }
+            let (outer_path, outer_rec) = find_activating_instantiate(wiring, scope_path)?;
+            let arg = outer_rec
+                .args
+                .iter()
+                .find(|a| a.name == import_name)
+                .ok_or_else(|| {
+                    anyhow!(
+                        "transpile: nested scope {:?} type-imports {:?} but outer scope {:?} \
+                         instantiate has no matching arg (import_index={})",
+                        scope_path,
+                        import_name,
+                        outer_path,
+                        import_index
+                    )
+                })?;
+            let _ = import_index;
+            match arg.sort {
+                ExtractedExternSort::Type => {
+                    resolve_resource_type(wiring, &outer_path, arg.index)
+                }
+                other => Err(anyhow!(
+                    "transpile: nested type-import {import_name:?} at scope {:?} but outer arg is {:?}",
+                    scope_path,
+                    other
+                )),
+            }
+        }
+        CompTypeProv::Other => Err(anyhow!(
+            "transpile: resource type {type_index} at scope {:?} has unknown provenance \
+             (defined-inline / other) — not routable",
+            scope_path
+        )),
+    }
+}
+
+/// Walk `count` levels outward from `scope_path`. `count == 0` means
+/// the current scope. `count == 1` means the immediate parent. The
+/// wasmparser Outer alias semantics: `count == 0` = current
+/// component, `count == 1` = parent. We match that convention.
+fn outer_scope_at_count(scope_path: &[u32], count: u32) -> Result<Vec<u32>> {
+    let steps = count as usize;
+    if steps > scope_path.len() {
+        return Err(anyhow!(
+            "transpile: outer-alias count {count} exceeds scope depth ({}) at scope {:?}",
+            scope_path.len(),
+            scope_path
+        ));
+    }
+    Ok(scope_path[..scope_path.len() - steps].to_vec())
+}
+
+/// Like [`resolve_instance_ns`] but walks through Instantiate +
+/// AliasedFromInstance chains transitively to find the ultimate
+/// namespace.
+fn resolve_instance_ns_deep(
+    wiring: &Wiring,
+    scope_path: &[u32],
+    comp_instance_idx: u32,
+) -> Result<String> {
+    let scope = wiring.scope(scope_path)?;
+    let cip = scope
+        .comp_instance_provenance
+        .get(comp_instance_idx as usize)
+        .ok_or_else(|| {
+            anyhow!(
+                "transpile: component-instance {comp_instance_idx} has no provenance in scope {:?}",
+                scope_path
+            )
+        })?
+        .clone();
+    match cip {
+        CompInstanceProv::Import { name, .. } => Ok(name),
+        CompInstanceProv::AliasedFromInstance {
+            component_instance_index,
+            name: _,
+        } => {
+            // Aliased-from-instance for a namespace lookup: unusual;
+            // most wac-plug shapes don't chain instances this way for
+            // resource-drop resolution. Walk to the source.
+            resolve_instance_ns_deep(wiring, scope_path, component_instance_index)
+        }
+        _ => Err(anyhow!(
+            "transpile: component-instance {comp_instance_idx} in scope {:?} is not \
+             namespace-resolvable (Instantiate / FromExports / Other) — Phase 2f",
             scope_path
         )),
     }
