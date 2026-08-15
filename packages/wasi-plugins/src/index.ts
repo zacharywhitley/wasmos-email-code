@@ -37,6 +37,7 @@
 
 import type { WasiPlugin } from './core/types.js'
 import type { PolicyConfig } from './core/policy.js'
+import { ioPlugins } from './plugins/io/index.js'
 
 // ---------------------------------------------------------------------------
 // Public core / shell exports — mirrors the surface `@tegmentum/wasi-polyfill`
@@ -137,4 +138,17 @@ export interface PluginBundle {
    * clocks, random) omits this.
    */
   policyConfig?: PolicyConfig
+}
+
+/**
+ * Build the wasi:io plugin family (poll, streams, error). Zero-option —
+ * the default implementations use in-memory registries backed by the
+ * per-polyfill `ResourceContext`.
+ *
+ * `wasi:io` is the foundational family the cli / filesystem / clocks
+ * families depend on for pollables + streams — assemble it first when
+ * composing a polyfill by hand.
+ */
+export function createIoPlugin(): PluginBundle {
+  return { plugins: ioPlugins }
 }
