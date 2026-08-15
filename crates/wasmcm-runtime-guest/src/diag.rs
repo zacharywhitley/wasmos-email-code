@@ -115,6 +115,20 @@ pub mod op {
     /// `data0 = raw_ptr_as_u64`, `data1 = tag` (10 = instance_ptr,
     /// 11 = engine_ptr, 12 = component_ptr, ...).
     pub const RAW_PTR_CAPTURE: u32 = 40;
+    /// `state.instances.push(...)` about to fire. `data0 = old_len`,
+    /// `data1 = old_capacity`.
+    pub const INSTANCES_PUSH: u32 = 50;
+    /// After push. `data0 = new_len`, `data1 = new_capacity`.
+    /// If `new_capacity` != prior `INSTANCES_PUSH.data1`, the Vec
+    /// reallocated — every raw-pointer capture from a prior fiber is
+    /// now dangling.
+    pub const INSTANCES_PUSHED: u32 = 51;
+    /// Component registered — Vec push. Same shape as INSTANCES_*.
+    pub const COMPONENTS_PUSH: u32 = 52;
+    pub const COMPONENTS_PUSHED: u32 = 53;
+    /// Host provider registered.
+    pub const HOST_PROVIDERS_PUSH: u32 = 54;
+    pub const HOST_PROVIDERS_PUSHED: u32 = 55;
 }
 
 /// Ring capacity. Power of two; wraparound is legal (`seq` distinguishes).

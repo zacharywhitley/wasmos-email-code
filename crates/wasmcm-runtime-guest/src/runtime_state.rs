@@ -183,7 +183,22 @@ impl RuntimeState {
     /// interface id.
     pub fn register_host_provider(&mut self, entry: HostProviderEntry) -> HostProviderHandle {
         let idx = self.host_providers.len();
+        // SAFETY: single-threaded wasm; leaf diag record.
+        unsafe {
+            crate::diag::record(
+                crate::diag::op::HOST_PROVIDERS_PUSH,
+                idx as u64,
+                self.host_providers.capacity() as u64,
+            );
+        }
         self.host_providers.push(Some(entry));
+        unsafe {
+            crate::diag::record(
+                crate::diag::op::HOST_PROVIDERS_PUSHED,
+                self.host_providers.len() as u64,
+                self.host_providers.capacity() as u64,
+            );
+        }
         #[allow(clippy::cast_possible_truncation)]
         HostProviderHandle(idx as u32)
     }
@@ -219,7 +234,21 @@ impl RuntimeState {
     /// Register a parsed component, returning a fresh handle.
     pub fn register_component(&mut self, component: Arc<Component>) -> ComponentHandle {
         let idx = self.components.len();
+        unsafe {
+            crate::diag::record(
+                crate::diag::op::COMPONENTS_PUSH,
+                idx as u64,
+                self.components.capacity() as u64,
+            );
+        }
         self.components.push(Some(component));
+        unsafe {
+            crate::diag::record(
+                crate::diag::op::COMPONENTS_PUSHED,
+                self.components.len() as u64,
+                self.components.capacity() as u64,
+            );
+        }
         #[allow(clippy::cast_possible_truncation)]
         ComponentHandle(idx as u32)
     }
@@ -235,7 +264,21 @@ impl RuntimeState {
         instance: RuntimeInstance,
     ) -> InstanceHandleGuest {
         let idx = self.instances.len();
+        unsafe {
+            crate::diag::record(
+                crate::diag::op::INSTANCES_PUSH,
+                idx as u64,
+                self.instances.capacity() as u64,
+            );
+        }
         self.instances.push(Some((component, instance)));
+        unsafe {
+            crate::diag::record(
+                crate::diag::op::INSTANCES_PUSHED,
+                self.instances.len() as u64,
+                self.instances.capacity() as u64,
+            );
+        }
         // Mirror-slot on the parallel grants vec — None because
         // this path is the pre-F.6a "no grants attached" variant.
         self.instance_grants.push(None);
