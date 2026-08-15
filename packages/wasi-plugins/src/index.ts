@@ -247,6 +247,22 @@ export function createFilesystemPlugin(
   const policyConfig: PolicyConfig = {}
   if (options?.preopens !== undefined) policyConfig.preopens = options.preopens
   if (options?.mkdirs !== undefined) policyConfig.mkdirs = options.mkdirs
+  // When the caller supplies preopens, override the preopens plugin to
+  // the `memory` implementation — the plugin's compiled-in default is
+  // `empty` (returns no directories) for security, and the caller
+  // asking for preopens is unambiguously opting out of that default.
+  if (options?.preopens !== undefined) {
+    policyConfig.overrides = [
+      {
+        interface: {
+          package: 'wasi:filesystem',
+          name: 'preopens',
+          version: '0.2.0',
+        },
+        implementation: 'memory',
+      },
+    ]
+  }
   return {
     plugins: filesystemPlugins,
     policyConfig:
