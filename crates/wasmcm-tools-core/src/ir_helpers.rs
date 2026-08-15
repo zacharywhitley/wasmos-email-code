@@ -32,9 +32,9 @@
 use core::fmt::Write as _;
 
 use wasmcm_ir::{
-    Component, ComponentTypeExtern, DefValType, DefinedResource, ExternName, FuncType,
-    InstanceTypeBody, InstanceTypeDecl, PrimValType, RecordField, ResourceType, TypeBound, TypeDef,
-    TypeIdx, ValType, VariantCase,
+    Alias, Component, ComponentTypeExtern, DefValType, DefinedResource, ExternName, ExternType,
+    FuncType, InstanceTypeBody, InstanceTypeDecl, Origin, PrimValType, RecordField, ResourceType,
+    SortTag, TypeBound, TypeDef, TypeIdx, ValType, VariantCase,
 };
 
 /// Look up a [`TypeIdx`] in the enclosing instance-body's local type
@@ -88,6 +88,142 @@ pub fn resolve_func(c: &Component, idx: TypeIdx) -> Option<&FuncType> {
         TypeDef::Func(f) => Some(f),
         _ => None,
     }
+}
+
+/// Enumerate the resource types the imported instance at
+/// `import_ord` contributes to the outer component's type-index
+/// space, as `(resource_name, component_typeidx)` pairs.
+///
+/// Backs the `resources` field the JSON emitter writes alongside
+/// `signature` for each `kind: "instance"` import. The `typeIdx`
+/// values match what
+/// `wasmcm_runtime::RuntimeInstance::set_imported_resource_drop_observer`
+/// accepts on the runtime side — they are the outer-component
+/// `TypeIdx` values whose `types_by_idx` entry has `Origin::Alias`
+/// projecting an imported-resource export from the named import's
+/// instance body.
+///
+/// Returns an empty vec when the import ordinal is out of range,
+/// the import is not an instance, or the instance body carries no
+/// resource types projected via alias into the outer scope.
+///
+/// The walker considers three shapes of resource export inside the
+/// instance body — all treated as resources:
+///
+/// * `Export { ty: Type(SubResource) }` — abstract resource import.
+/// * `Export { ty: Type(Eq(K)) }` where local type `K` is
+///   `TypeDef::Resource(_)` — inline resource with `type ... eq K`
+///   projection.
+/// * `Export { ty: Type(Eq(K)) }` where local type `K` is
+///   `TypeDef::Defined(_)` — declined; this is a type-alias, not
+///   a resource.
+#[must_use]
+pub fn imported_instance_resources(c: &Component, import_ord: u32) -> Vec<(String, u32)> {
+    // Pre-collect the imported instance body's resource export names
+    // (kept as StringId → true) so the outer alias walk below can
+    // skip non-resource aliased exports (e.g. type aliases from the
+    // same instance body).
+    let Some(import) = c.imports.get(import_ord as usize) else {
+        return Vec::new();
+    };
+    let ExternType::Instance(inst_ty_idx) = import.ty else {
+        return Vec::new();
+    };
+    let Some(inst_body) = resolve_instance_body(c, inst_ty_idx) else {
+        return Vec::new();
+    };
+    // First pass over the instance body: build the local type space
+    // (Type decls extend a fresh space starting at 0) so we can
+    // classify `Export { ty: Type(Eq(K)) }` by chasing K.
+    let mut local_types: Vec<Option<&TypeDef>> = Vec::new();
+    for decl in inst_body.decls.iter() {
+        match decl {
+            InstanceTypeDecl::Type(td) => local_types.push(Some(&**td)),
+            InstanceTypeDecl::Alias(_) => local_types.push(None),
+            InstanceTypeDecl::Export { ty, .. } => {
+                if let ComponentTypeExtern::Type(bound) = ty {
+                    let entry = match bound {
+                        TypeBound::Eq(target) => local_types
+                            .get(target.0 as usize)
+                            .copied()
+                            .flatten(),
+                        TypeBound::SubResource => None,
+                    };
+                    local_types.push(entry);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut resource_export_names: std::collections::BTreeMap<u32, ()> =
+        std::collections::BTreeMap::new();
+    let mut local_idx: usize = 0;
+    for decl in inst_body.decls.iter() {
+        match decl {
+            InstanceTypeDecl::Type(_) | InstanceTypeDecl::Alias(_) => {
+                local_idx += 1;
+            }
+            InstanceTypeDecl::Export { name, ty } => {
+                if let ComponentTypeExtern::Type(bound) = ty {
+                    let is_resource = match bound {
+                        TypeBound::SubResource => true,
+                        TypeBound::Eq(target) => matches!(
+                            local_types.get(target.0 as usize).copied().flatten(),
+                            Some(TypeDef::Resource(_))
+                        ),
+                    };
+                    if is_resource {
+                        resource_export_names.insert(name.0, ());
+                    }
+                    local_idx += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    let _ = local_idx; // silence unused-mut when compiled without walker
+    // Second pass: walk `types_by_idx` for outer aliases into this
+    // import's instance body and collect the matching resource exports.
+    // A component may project the same resource under multiple outer
+    // TypeIdx values (aliasing chain); dedupe by name — first typeIdx
+    // wins so the emitted resources array is stable.
+    let mut seen: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    let mut out: Vec<(String, u32)> = Vec::new();
+    for (idx, resolved) in c.types_by_idx.iter().enumerate() {
+        let Origin::Alias(alias_k) = resolved.origin else {
+            continue;
+        };
+        let Some(Alias::InstanceExport {
+            sort: SortTag::Type,
+            instance,
+            name,
+        }) = c.aliases.get(alias_k as usize)
+        else {
+            continue;
+        };
+        let Some(instance_entry) = c.instances_by_idx.get(*instance as usize) else {
+            continue;
+        };
+        let src_import = match instance_entry.origin {
+            Origin::Import(k) => k,
+            _ => continue,
+        };
+        if src_import != import_ord {
+            continue;
+        }
+        if !resource_export_names.contains_key(&name.0) {
+            continue;
+        }
+        if !seen.insert(name.0) {
+            continue;
+        }
+        let Some(name_str) = c.strings.get(*name) else {
+            continue;
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        out.push((String::from(name_str), idx as u32));
+    }
+    out
 }
 
 /// Format an extern-name for the top-level `import <..>` / `export

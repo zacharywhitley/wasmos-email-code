@@ -324,8 +324,16 @@ fn component_blob_is_deterministic() {
 // memcpy). Wall-1 hot-fix (c5c49aa) withheld
 // `wasmcm_scratch_{enter,exit}_call` exports pending interpreter
 // follow-up. Regenerated against the merged binary.
+//
+// FU-1 refresh (2026-08-15): `wasmcm_tools_core::component_json::
+// emit_json` now emits a `resources: [{name, typeIdx}]` array on
+// each `kind: "instance"` import, exercising a new `ir_helpers::
+// imported_instance_resources` walker. The introspect FFI
+// (`wasmcm_instance_introspect`) reaches the same emitter so the
+// guest bytes shift; regenerated post-wasm-opt against the
+// FU-1 landing.
 const EXPECTED_TASK36_SHA: &str =
-    "29897f1a1c09df117cd30dd79bd554cdda4bdbf785723ce1e86d31b924470775";
+    "2203e969961f68caba0e6543e8ac0a9c52096902fe6486cf405ec727c15afd3b";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -341,8 +349,11 @@ const EXPECTED_TASK36_SHA: &str =
 // Regenerated 2026-08-15 against wasm-cm cc152c0 (merge of eaee02f
 // into main; see EXPECTED_TASK36_SHA comment above for the workstreams
 // this build carries).
+// FU-1 refresh (2026-08-15): resources[] emission in
+// `wasmcm_tools_core::component_json::emit_json`; see
+// EXPECTED_TASK36_SHA comment above.
 const PRE_WASM_OPT_SHA: &str =
-    "8cd6dd5c7e761921f1222e5a82a01e7f124b298f27111ffd8b802b713cf014b9";
+    "adf331b5b8ea6c6a884ec8863c00a7d8247919a5c99b9bf971bb74bc45fea939";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {
