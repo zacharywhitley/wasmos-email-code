@@ -2,6 +2,36 @@
 //! `wasmcm_runtime_guest.wasm`. Installed onto a
 //! `wasmtime::Linker<HostState>` by [`install_primitives`].
 //!
+//! # Navigation — parallel wires (raw-extern + WIT-wire)
+//!
+//! Many host primitives exist as TWO bindings on the linker: a raw-
+//! extern `env.<name>` variant AND a WIT-wire dual under
+//! `wasmos:host/transport@0.1.0::<name-with-dashes>` or
+//! `wasmos:host/embedder-callbacks@0.1.0::<name>`. The two paths were
+//! introduced in parallel during the ADR-008 raw-C-ABI + WIT-canonical
+//! split; the runtime-guest picks which to call based on generated
+//! wit-bindings vs `--features trampoline-inline`.
+//!
+//! **This file's raw-extern side is 90% functional but a handful of
+//! host-provider-callback primitives are stubs;** their WIT-wire
+//! duals below carry the real implementation. If you're diagnosing a
+//! callback that trips `HOST_ERR_UNSUPPORTED` or "no
+//! HostCallbackDispatcher registered", check the WIT-wire dual before
+//! assuming the primitive is missing.
+//!
+//! | Primitive | raw-extern (env.*) | WIT-wire dual |
+//! |---|---|---|
+//! | Callback mint (sync) | `host_create_host_func` **STUB** (L~731) | `WIT_TRANSPORT_MODULE::host-create-host-func` **functional** (L~1329) |
+//! | Callback mint (suspending) | `host_create_host_func_suspending` **STUB** (L~749) | `WIT_TRANSPORT_MODULE::host-create-host-func-suspending` **functional** (L~1357) |
+//! | Instantiate w/ imports | `host_instantiate_with_imports` **STUB for non-empty** (L~763) | `WIT_TRANSPORT_MODULE::host-instantiate-with-imports` **functional** (L~1021, `dispatch_m12c_callback` body) |
+//! | Host-provider callback dispatch | `env.wasmcm_host_call_v2` — bound elsewhere (`hosts/rust-cm::CmHostedLinker`); this crate does NOT provide it | `WIT_EMBEDDER_CALLBACKS_MODULE::host-call` **always-error stub** (L~1979) — CmHostedLinker shadows both |
+//!
+//! See ADR-017 (`docs/decisions/ADR-017-trampoline-inline-per-import-seam.md`)
+//! for the raw-extern-vs-WIT-wire rationale and the
+//! `trampoline-inline` feature. See
+//! `docs/reviews/2026-08-15-structural-review.md` §1-2 for the
+//! motivation behind this NAV block.
+//!
 //! # Pattern
 //!
 //! Each closure receives `Caller<'_, HostState>`. We reach the caller's
