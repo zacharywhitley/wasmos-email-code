@@ -228,6 +228,66 @@ pub extern "C" fn wasmcm_scratch_exit_call(handle: u32) {
     unsafe { scratch_exit_call(handle) };
 }
 
+/// Wall 28e diag: turn the trace-ring recorder on. See
+/// [`crate::diag`] for the taxonomy of events and the ring semantics.
+///
+/// # Safety
+///
+/// Single-threaded wasm; leaf mutation.
+#[no_mangle]
+pub extern "C" fn wasmcm_diag_enable() {
+    // SAFETY: single-threaded wasm.
+    unsafe { crate::diag::enable() };
+}
+
+/// Wall 28e diag: turn the recorder off (ring contents preserved).
+///
+/// # Safety
+///
+/// Single-threaded wasm; leaf mutation.
+#[no_mangle]
+pub extern "C" fn wasmcm_diag_disable() {
+    // SAFETY: single-threaded wasm.
+    unsafe { crate::diag::disable() };
+}
+
+/// Wall 28e diag: reset the ring to empty. Useful before a targeted
+/// repro run so a subsequent `wasmcm_diag_dump` returns only that
+/// run's events.
+///
+/// # Safety
+///
+/// Single-threaded wasm; mutates the ring buffer.
+#[no_mangle]
+pub extern "C" fn wasmcm_diag_clear() {
+    // SAFETY: single-threaded wasm.
+    unsafe { crate::diag::clear() };
+}
+
+/// Wall 28e diag: copy the ring into a caller-supplied buffer. The
+/// caller allocates `out_cap` bytes via `wasmcm_alloc`, hands the
+/// pointer here, then reads back one `DiagEntry` (32 bytes each)
+/// per slot. Returns the number of NON-EMPTY entries — a full ring
+/// returns `RING_CAP` (2048).
+///
+/// The buffer should be `RING_CAP * 32 = 65536` bytes. Smaller
+/// buffers get truncated to their capacity.
+///
+/// See [`crate::diag`] for the entry layout + op-code taxonomy.
+///
+/// # Safety
+///
+/// `out_ptr` must reference a writable region of at least `out_cap`
+/// bytes. Single-threaded wasm.
+#[no_mangle]
+pub extern "C" fn wasmcm_diag_dump(out_ptr: u32, out_cap: u32) -> u32 {
+    // SAFETY: caller warrants the buffer range.
+    #[allow(clippy::cast_possible_truncation)]
+    unsafe {
+        crate::diag::dump(out_ptr as *mut u8, out_cap as usize) as u32
+    }
+}
+
 /// Invoke the callback whose id was assigned at binding time.
 ///
 /// See `docs/dispatcher-frame.md`.
@@ -1115,6 +1175,15 @@ pub extern "C" fn wasmcm_call_export_v2(
     arg_frame_len: u32,
     out_err_ptr: u32,
 ) -> u32 {
+    // Wall 28e diag: record entry with the fiber's scratch handle.
+    // SAFETY: single-threaded wasm; no-op when diag disabled.
+    unsafe {
+        crate::diag::record(
+            crate::diag::op::CALL_EXPORT_ENTER,
+            u64::from(instance_handle),
+            u64::from(arg_frame_len),
+        );
+    }
     // Wall 28b: the JS loader (`wasmcm-runtime-guest-loader.mjs`
     // `#callExportAsync` / `#callExportSync`) has already called
     // `wasmcm_scratch_enter_call` before invoking us — the ACTIVE
@@ -1133,6 +1202,13 @@ pub extern "C" fn wasmcm_call_export_v2(
             "export name is not valid utf-8",
             0,
         );
+        unsafe {
+            crate::diag::record(
+                crate::diag::op::CALL_EXPORT_EXIT_ERR,
+                u64::from(instance_handle),
+                u64::from(h::HOST_ERR_INVALID),
+            );
+        }
         return 0;
     };
 
@@ -1148,6 +1224,13 @@ pub extern "C" fn wasmcm_call_export_v2(
         Ok(a) => a,
         Err(e) => {
             write_err(out_err_ptr, h::HOST_ERR_INVALID, &e.to_string(), 0);
+            unsafe {
+                crate::diag::record(
+                    crate::diag::op::CALL_EXPORT_EXIT_ERR,
+                    u64::from(instance_handle),
+                    u64::from(h::HOST_ERR_INVALID),
+                );
+            }
             return 0;
         }
     };
@@ -1190,8 +1273,30 @@ pub extern "C" fn wasmcm_call_export_v2(
             "instance handle out of range",
             0,
         );
+        unsafe {
+            crate::diag::record(
+                crate::diag::op::CALL_EXPORT_EXIT_ERR,
+                u64::from(instance_handle),
+                u64::from(h::HOST_ERR_INVALID_HANDLE),
+            );
+        }
         return 0;
     };
+    // Wall 28e diag: record the raw pointers captured for the
+    // Wall 27 dance. If these dangle across a suspend, that's the
+    // bug we're hunting.
+    unsafe {
+        crate::diag::record(
+            crate::diag::op::RAW_PTR_CAPTURE,
+            instance_ptr as usize as u64,
+            10, // tag: instance_ptr
+        );
+        crate::diag::record(
+            crate::diag::op::RAW_PTR_CAPTURE,
+            engine_ptr as usize as u64,
+            11, // tag: engine_ptr
+        );
+    }
 
     // SAFETY: with_state borrow has been dropped; the raw pointers
     // remain valid per the invariant documented above. `call_export`
@@ -1213,11 +1318,23 @@ pub extern "C" fn wasmcm_call_export_v2(
                     alloc::format!("in call_export('{name}'): {msg}")
                 };
                 write_err(out_err_ptr, tag, &prefixed, sub);
+                crate::diag::record(
+                    crate::diag::op::CALL_EXPORT_EXIT_ERR,
+                    u64::from(instance_handle),
+                    u64::from(tag),
+                );
                 return 0;
             }
         }
     };
     if results.is_empty() {
+        unsafe {
+            crate::diag::record(
+                crate::diag::op::CALL_EXPORT_EXIT_OK,
+                u64::from(instance_handle),
+                0,
+            );
+        }
         return 0;
     }
     // Encode into a Vec, then copy into this fiber's scratch region.
@@ -1236,6 +1353,13 @@ pub extern "C" fn wasmcm_call_export_v2(
             "dispatch scratch exhausted encoding result frame",
             0,
         );
+        unsafe {
+            crate::diag::record(
+                crate::diag::op::CALL_EXPORT_EXIT_ERR,
+                u64::from(instance_handle),
+                u64::from(h::HOST_ERR_IO),
+            );
+        }
         return 0;
     }
     unsafe {
@@ -1243,6 +1367,13 @@ pub extern "C" fn wasmcm_call_export_v2(
     }
     // Region lifecycle is managed by the JS loader — it will call
     // `wasmcm_scratch_exit_call(handle)` after we return.
+    unsafe {
+        crate::diag::record(
+            crate::diag::op::CALL_EXPORT_EXIT_OK,
+            u64::from(instance_handle),
+            ptr as usize as u64,
+        );
+    }
     ptr as u32
 }
 
@@ -2384,6 +2515,16 @@ fn host_callback_dispatch(
     func_idx: u32,
     args: &[ComponentValue],
 ) -> Result<alloc::vec::Vec<ComponentValue>, RuntimeError> {
+    // Wall 28e diag: this is the raw-extern path (ADR-017 fast path);
+    // wit_bindings has its own dispatcher. Girder's `girder:actor/host`
+    // routes through THIS via the CmHostedLinker chain.
+    unsafe {
+        crate::diag::record(
+            crate::diag::op::HOST_CALLBACK_ENTER,
+            (u64::from(provider_handle) << 32) | u64::from(func_idx),
+            args.len() as u64,
+        );
+    }
     // Encode args into a codec frame. `encode_frame` returns a
     // heap-owned Vec — we copy into dispatch scratch so the host
     // extern reads from guest memory and can (in principle) memcpy
@@ -2530,6 +2671,13 @@ fn host_callback_dispatch(
     unsafe { dispatch_free(out_len_slot, 4) };
     unsafe { dispatch_free(out_ptr_slot, 4) };
     unsafe { dispatch_free(args_ptr, args_frame.len()) };
+    unsafe {
+        crate::diag::record(
+            crate::diag::op::HOST_CALLBACK_EXIT,
+            u64::from(provider_handle),
+            results.len() as u64,
+        );
+    }
     Ok(results)
 }
 

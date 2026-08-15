@@ -1,0 +1,229 @@
+//! Wall 28e diagnostic trace ring. Post-mortem observability for
+//! concurrent-JSPI-stack corruption in the runtime-guest.
+//!
+//! # Why this exists
+//!
+//! `girder`'s `loop_recv_reply` scenario reliably traps `memory access
+//! out of bounds` deep inside the runtime-guest interpreter (not the
+//! workload). Three independent mitigations targeting the plausible
+//! concurrency vectors have been ruled out empirically:
+//!
+//! - Wall 28 / 28b: per-fiber scratch regions (scratch corruption
+//!   ruled out).
+//! - Wall 28c: JS-side suspend-aware execLock (verified interleaves
+//!   correctly; trap still fires — concurrency at the callExport
+//!   granularity ruled out).
+//! - Wall 28d: pre-reserve `state.instances` Vec capacity (documented
+//!   Wall 27 UB window closed; trap still fires).
+//!
+//! The corruption must be inside `RuntimeInstance` or `HostEngineWasm`
+//! state mutated during a call that a concurrent fiber observes
+//! clobbered on resume. Reasoning from the wasm-level stack trace
+//! alone has hit a wall — this ring gives us structured evidence.
+//!
+//! # What it records
+//!
+//! Ring of [`DiagEntry`] rows, each stamped with:
+//!
+//! - `seq`: monotonic counter, oldest-to-newest.
+//! - `fiber`: the active scratch handle at the time of the event
+//!   (0 = shared arena). This is the closest thing to a "fiber id"
+//!   the runtime-guest has after Wall 28b.
+//! - `op`: an opcode ([`DiagOp`]) naming the checkpoint.
+//! - `data0` / `data1`: op-specific payloads (instance id, cache
+//!   key hash, Vec ptr/len, whatever's useful for the specific op).
+//!
+//! # How to use it
+//!
+//! Instrument call-boundary hooks in `wasmcm_call_export_v2` and any
+//! runtime-internal mutation the trap might depend on. After a
+//! `loop_recv_reply` failure, call [`crate::exports::wasmcm_diag_dump`]
+//! (a new export defined alongside the ring) from the JS harness and
+//! parse the returned frame to identify the specific mutation pattern
+//! that broke.
+//!
+//! # Not `Sync`
+//!
+//! wasm32-unknown-unknown is single-threaded; the ring lives in a
+//! `static mut` for zero overhead when disabled.
+
+use core::cell::UnsafeCell;
+
+/// One trace-ring entry. 32 bytes for a stable wire layout the JS
+/// side reads directly from wasm memory. `#[repr(C)]`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DiagEntry {
+    /// Monotonic seq — helps a reader align dumps across multiple
+    /// snapshots and see wraparound.
+    pub seq: u64,
+    /// Op code — see [`DiagOp`] for the taxonomy.
+    pub op: u32,
+    /// Active scratch handle at record time. 0 = shared arena
+    /// (a caller that never entered a per-fiber region);
+    /// n ≥ 1 = per-fiber region.
+    pub fiber: u32,
+    /// Op-specific payload. Interpretation documented on [`DiagOp`].
+    pub data0: u64,
+    /// Op-specific payload #2.
+    pub data1: u64,
+}
+
+impl DiagEntry {
+    const ZERO: Self = Self {
+        seq: 0,
+        op: 0,
+        fiber: 0,
+        data0: 0,
+        data1: 0,
+    };
+}
+
+/// Op taxonomy. Add entries as instrumentation grows. Numbers are
+/// stable — a JS reader keys off them, so extend at the tail rather
+/// than inserting.
+pub mod op {
+    /// Entry to `wasmcm_call_export_v2`. `data0 = instance_handle`,
+    /// `data1 = arg_frame_len`.
+    pub const CALL_EXPORT_ENTER: u32 = 1;
+    /// Exit from `wasmcm_call_export_v2`, success path. `data0 =
+    /// instance_handle`, `data1 = result_ptr` (0 for empty result).
+    pub const CALL_EXPORT_EXIT_OK: u32 = 2;
+    /// Exit from `wasmcm_call_export_v2`, error path. `data0 =
+    /// instance_handle`, `data1 = err tag`.
+    pub const CALL_EXPORT_EXIT_ERR: u32 = 3;
+    /// About to invoke `Runtime::instantiate_with_imports` from the
+    /// WIT-side path. `data0 = component_handle`, `data1 = import_count`.
+    pub const WIT_INSTANTIATE_ENTER: u32 = 10;
+    /// Returned from `Runtime::instantiate_with_imports`. `data0 =
+    /// instance_handle` (0 on error), `data1 = ok? 1 : 0`.
+    pub const WIT_INSTANTIATE_EXIT: u32 = 11;
+    /// About to invoke `RuntimeInstance::call_export` from the WIT-side
+    /// path. `data0 = instance_slot`, `data1 = args_len`.
+    pub const WIT_CALL_EXPORT_ENTER: u32 = 20;
+    /// Returned from `RuntimeInstance::call_export`. `data0 =
+    /// instance_slot`, `data1 = ok? 1 : 0`.
+    pub const WIT_CALL_EXPORT_EXIT: u32 = 21;
+    /// Host callback dispatched (embedder-callbacks::host-call about
+    /// to fire). `data0 = (provider_handle << 32) | func_idx`,
+    /// `data1 = args_len`.
+    pub const HOST_CALLBACK_ENTER: u32 = 30;
+    /// Host callback returned. `data0 = provider_handle`,
+    /// `data1 = ok? result_len : ~err_len`.
+    pub const HOST_CALLBACK_EXIT: u32 = 31;
+    /// Pointer capture for a Wall 27 raw-pointer-into-state pattern.
+    /// `data0 = raw_ptr_as_u64`, `data1 = tag` (10 = instance_ptr,
+    /// 11 = engine_ptr, 12 = component_ptr, ...).
+    pub const RAW_PTR_CAPTURE: u32 = 40;
+}
+
+/// Ring capacity. Power of two; wraparound is legal (`seq` distinguishes).
+pub const RING_CAP: usize = 2048;
+
+#[repr(C, align(16))]
+struct DiagRing {
+    entries: UnsafeCell<[DiagEntry; RING_CAP]>,
+}
+
+unsafe impl Sync for DiagRing {}
+
+static DIAG_RING: DiagRing = DiagRing {
+    entries: UnsafeCell::new([DiagEntry::ZERO; RING_CAP]),
+};
+static mut DIAG_CURSOR: usize = 0;
+static mut DIAG_SEQ: u64 = 0;
+static mut DIAG_ENABLED: bool = false;
+
+/// Turn recording on. Idempotent; safe to call from JS at any time.
+///
+/// # Safety
+///
+/// Single-threaded wasm; leaf write.
+pub unsafe fn enable() {
+    DIAG_ENABLED = true;
+}
+
+/// Turn recording off. Doesn't clear the ring — a subsequent
+/// [`dump`] still sees the last N events.
+///
+/// # Safety
+///
+/// Single-threaded wasm; leaf write.
+pub unsafe fn disable() {
+    DIAG_ENABLED = false;
+}
+
+/// Record one event. Cheap and inlined-ish. No-op when disabled.
+///
+/// # Safety
+///
+/// Single-threaded wasm; mutates the module-local ring cursor.
+#[inline]
+pub unsafe fn record(op: u32, data0: u64, data1: u64) {
+    if !DIAG_ENABLED {
+        return;
+    }
+    let fiber = crate::allocator::scratch_get_active();
+    DIAG_SEQ = DIAG_SEQ.wrapping_add(1);
+    let entry = DiagEntry {
+        seq: DIAG_SEQ,
+        op,
+        fiber,
+        data0,
+        data1,
+    };
+    let entries = &mut *DIAG_RING.entries.get();
+    entries[DIAG_CURSOR] = entry;
+    DIAG_CURSOR = (DIAG_CURSOR + 1) & (RING_CAP - 1);
+}
+
+/// Copy the ring's current contents into a caller-supplied buffer of
+/// `RING_CAP` [`DiagEntry`]s. Oldest-first. Entries with seq == 0 are
+/// empty slots (ring not full yet). Returns the number of NON-EMPTY
+/// entries written.
+///
+/// The buffer is expected to be `RING_CAP * size_of::<DiagEntry>()`
+/// bytes = `2048 * 32 = 65536` bytes. Any smaller buffer truncates.
+///
+/// # Safety
+///
+/// `out_ptr` must point at a writable region of at least `out_cap`
+/// bytes. Single-threaded wasm.
+pub unsafe fn dump(out_ptr: *mut u8, out_cap: usize) -> usize {
+    let entry_size = core::mem::size_of::<DiagEntry>();
+    let n = core::cmp::min(RING_CAP, out_cap / entry_size);
+    if n == 0 {
+        return 0;
+    }
+    let entries = &*DIAG_RING.entries.get();
+    // Emit oldest-first: start from DIAG_CURSOR (the next-to-write slot,
+    // i.e. the oldest live slot in a full ring) and wrap.
+    let mut written = 0usize;
+    let mut nonzero = 0usize;
+    for i in 0..n {
+        let src_idx = (DIAG_CURSOR + i) & (RING_CAP - 1);
+        let src = entries[src_idx];
+        let dst = out_ptr.add(written * entry_size).cast::<DiagEntry>();
+        dst.write_unaligned(src);
+        if src.seq != 0 {
+            nonzero += 1;
+        }
+        written += 1;
+    }
+    let _ = written;
+    nonzero
+}
+
+/// Reset the ring to empty. Useful before a targeted repro run.
+///
+/// # Safety
+///
+/// Single-threaded wasm.
+pub unsafe fn clear() {
+    let entries = &mut *DIAG_RING.entries.get();
+    for e in entries.iter_mut() {
+        *e = DiagEntry::ZERO;
+    }
+    DIAG_CURSOR = 0;
+    DIAG_SEQ = 0;
+}

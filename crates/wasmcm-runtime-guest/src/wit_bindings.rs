@@ -441,8 +441,22 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
         // entry-point calls that reach `with_state` would trap on
         // RefCell double-borrow. Mirrors
         // `crate::exports::wasmcm_instantiate_with_imports_v2`.
+        unsafe {
+            crate::diag::record(
+                crate::diag::op::WIT_INSTANTIATE_ENTER,
+                0, // component_handle unavailable here; imports vec length is the discriminator
+                import_map.len() as u64,
+            );
+        }
         let runtime_ptr: *mut wasmcm_runtime::Runtime<crate::host_engine::HostEngineWasm> =
             with_state(|state| &mut state.runtime as *mut _);
+        unsafe {
+            crate::diag::record(
+                crate::diag::op::RAW_PTR_CAPTURE,
+                runtime_ptr as usize as u64,
+                12, // tag: runtime_ptr (from instantiate)
+            );
+        }
         // SAFETY: raw pointer to the singleton's `runtime` field.
         // Valid on wasm32-unknown-unknown as long as `GLOBAL.inner` is
         // not cleared during the call — no code path does that.
@@ -452,9 +466,25 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
         match instantiate_result {
             Ok(inst) => {
                 let handle = with_state(|state| state.register_instance(arc_parsed, inst));
+                unsafe {
+                    crate::diag::record(
+                        crate::diag::op::WIT_INSTANTIATE_EXIT,
+                        handle.0 as u64,
+                        1,
+                    );
+                }
                 Ok(RuntimeInstance::new(RuntimeInstanceImpl { slot: handle }))
             }
-            Err(e) => Err(map_runtime_err(&e)),
+            Err(e) => {
+                unsafe {
+                    crate::diag::record(
+                        crate::diag::op::WIT_INSTANTIATE_EXIT,
+                        0,
+                        0,
+                    );
+                }
+                Err(map_runtime_err(&e))
+            }
         }
     }
 
@@ -507,9 +537,39 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
         // (single-threaded) as long as `state.instances` is not
         // reallocated and `GLOBAL.inner` is not cleared. Re-entering
         // callers observed on the adopt pipeline touch neither.
+        //
+        // Wall 28e diag: pin the raw pointers we're about to hold
+        // across a potentially-suspending call so a post-mortem dump
+        // shows whether they matched what we captured earlier or
+        // moved due to a concurrent Vec growth.
+        unsafe {
+            crate::diag::record(
+                crate::diag::op::WIT_CALL_EXPORT_ENTER,
+                slot as u64,
+                decoded_args.len() as u64,
+            );
+            crate::diag::record(
+                crate::diag::op::RAW_PTR_CAPTURE,
+                instance_ptr as usize as u64,
+                10, // tag: instance_ptr
+            );
+            crate::diag::record(
+                crate::diag::op::RAW_PTR_CAPTURE,
+                engine_ptr as usize as u64,
+                11, // tag: engine_ptr
+            );
+        }
         let call_result = unsafe {
             (*instance_ptr).call_export(&mut *engine_ptr, &name, &decoded_args)
         };
+        let ok = call_result.is_ok();
+        unsafe {
+            crate::diag::record(
+                crate::diag::op::WIT_CALL_EXPORT_EXIT,
+                slot as u64,
+                if ok { 1 } else { 0 },
+            );
+        }
         match call_result {
             Ok(results) => Ok(codec::encode_frame(&results)),
             Err(e) => Err(map_runtime_err(&e)),
@@ -620,7 +680,34 @@ fn host_callback_dispatch_wit(
     use crate::codec;
 
     let args_frame = codec::encode_frame(args);
-    match wasmos::host::embedder_callbacks::host_call(provider_handle, func_idx, &args_frame) {
+    // Wall 28e diag: the JSPI suspend happens INSIDE embedder_callbacks::host_call.
+    // Pin fiber id + call shape before + after so a dump reveals whether the
+    // same fiber's state is intact on resume.
+    unsafe {
+        crate::diag::record(
+            crate::diag::op::HOST_CALLBACK_ENTER,
+            (u64::from(provider_handle) << 32) | u64::from(func_idx),
+            args_frame.len() as u64,
+        );
+    }
+    let result = wasmos::host::embedder_callbacks::host_call(provider_handle, func_idx, &args_frame);
+    match &result {
+        Ok(rf) => unsafe {
+            crate::diag::record(
+                crate::diag::op::HOST_CALLBACK_EXIT,
+                u64::from(provider_handle),
+                rf.len() as u64,
+            );
+        },
+        Err(msg) => unsafe {
+            crate::diag::record(
+                crate::diag::op::HOST_CALLBACK_EXIT,
+                u64::from(provider_handle),
+                !(msg.len() as u64), // bitwise-not to mark err
+            );
+        },
+    }
+    match result {
         Ok(result_frame) => codec::decode_frame(&result_frame).map_err(|e| {
             wasmcm_runtime::RuntimeError::Engine(wasmcm_host_api::Error::Io(alloc::format!(
                 "host-call result frame decode failed: {e:?}"

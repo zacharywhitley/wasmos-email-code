@@ -66,6 +66,7 @@ extern crate alloc;
 
 pub mod allocator;
 pub mod codec;
+pub mod diag;
 pub mod dispatch;
 pub mod exports;
 pub mod host_engine;
