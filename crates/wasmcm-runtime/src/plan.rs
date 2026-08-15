@@ -3228,6 +3228,13 @@ mod tests {
             owner: wasmcm_resources::InstanceOwner::new(0),
             type_idx_to_id: Arc::new(BTreeMap::new()),
             types_with_rep_import: Arc::new(BTreeSet::new()),
+            // nm3 imported-resource-drop observer (main @b633bc5).
+            // Test-only synthesizer path — empty map is sufficient
+            // (no imported-drop observers to fire in the plan-emit
+            // tests here).
+            imported_drop_observers: Arc::new(
+                crate::nospin::Mutex::new(BTreeMap::new()),
+            ),
         }
     }
 
