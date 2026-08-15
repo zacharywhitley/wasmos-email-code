@@ -2586,4 +2586,126 @@ class RuntimeGuestDriver {
       this.free(errPtr, 16);
     }
   }
+
+  /**
+   * FU-1 (2026-08-15) — introspect the parsed component behind
+   * `instanceHandle` and return its WIT manifest as a JS object.
+   *
+   * Wraps the two-call length-probe discipline of the raw
+   * `wasmcm_instance_introspect` export:
+   *   * first call: `out_ptr = out_cap = 0` → returns the byte length
+   *     of the rendered JSON.
+   *   * second call: allocate a scratch buffer sized to that length,
+   *     pass it in, and copy the bytes out.
+   *
+   * The returned object mirrors the JSON emitted by
+   * `wasmcm_tools_core::component_json::emit_json` (see the type
+   * declaration `ComponentIntrospection` in the sibling `.d.mts`):
+   *
+   *   {
+   *     "world": string,
+   *     "package": string,
+   *     "imports": [
+   *       {
+   *         "name": string,
+   *         "kind": "instance" | "func" | "type" | ...,
+   *         "signature": string,
+   *         "resources"?: [{ "name": string, "typeIdx": number }, ...]
+   *       },
+   *       ...
+   *     ],
+   *     "exports": [ ...same shape... ]
+   *   }
+   *
+   * The `resources` field is present only on `kind: "instance"` imports
+   * whose interface contributes imported-resource types to the outer
+   * component's type-index space. Consumers use those `typeIdx` values
+   * to drive per-resource observer registration via
+   * {@link RuntimeGuestDriver#onImportedResourceDrop}.
+   *
+   * Throws a plain `Error` if:
+   *   * `instanceHandle` names no live instance (raw export returns 0),
+   *   * the JSON body fails to parse (would indicate a wasm-cm
+   *     regression — surfaced verbatim so the caller can log it).
+   *
+   * Pure guest work — identical shape on both sync and JSPI drivers,
+   * NOT `WebAssembly.promising`-wrapped.
+   *
+   * @param {number} instanceHandle
+   * @returns {object} parsed manifest JSON (see JSDoc / `.d.mts`).
+   */
+  introspect(instanceHandle) {
+    if (typeof this.ex.wasmcm_instance_introspect !== "function") {
+      throw new Error(
+        "RuntimeGuestDriver.introspect: runtime-guest is missing the " +
+          "`wasmcm_instance_introspect` export — rebuild the runtime-guest " +
+          "wasm against a wasm-cm build that ships the introspect FFI.",
+      );
+    }
+    const handle = instanceHandle >>> 0;
+    // Probe: out_ptr=0, out_cap=0 → returns needed byte count.
+    // A zero return means an unknown / stale instance handle.
+    const needed = this.ex.wasmcm_instance_introspect(handle, 0, 0) >>> 0;
+    if (needed === 0) {
+      throw new Error(
+        `RuntimeGuestDriver.introspect: unknown instance handle ${handle}`,
+      );
+    }
+    // Prefer dispatch-scratch for the copy buffer; on payloads bigger
+    // than the 64 KiB cap fall through to cabi_realloc — the introspect
+    // JSON for real-world components (`wasi:io/streams`, `wasi:cli/*`,
+    // `wasi:filesystem/*`, etc.) is a few KiB, well within the cap,
+    // but a maximally-imported component could conceivably exceed it.
+    let bufPtr = this.ex.wasmcm_alloc(needed, 1) >>> 0;
+    let usedCabiRealloc = false;
+    if (bufPtr === 0) {
+      const cabiRealloc = this.ex.cabi_realloc;
+      if (typeof cabiRealloc !== "function") {
+        throw new Error(
+          `RuntimeGuestDriver.introspect: introspect JSON is ${needed} B ` +
+            "which exceeds the runtime-guest dispatch-scratch cap (64 KiB), " +
+            "and the runtime-guest exposes no cabi_realloc export to fall back on",
+        );
+      }
+      bufPtr = cabiRealloc(0, 0, 1, needed) >>> 0;
+      if (bufPtr === 0) {
+        throw new Error(
+          `RuntimeGuestDriver.introspect: cabi_realloc failed to allocate ${needed} B ` +
+            "for introspect JSON buffer",
+        );
+      }
+      usedCabiRealloc = true;
+    }
+    try {
+      const written = this.ex.wasmcm_instance_introspect(handle, bufPtr, needed) >>> 0;
+      if (written !== needed) {
+        throw new Error(
+          `RuntimeGuestDriver.introspect: short write — wanted ${needed} B, got ${written} B`,
+        );
+      }
+      const text = this.mem.readString(bufPtr, needed);
+      try {
+        return JSON.parse(text);
+      } catch (parseErr) {
+        // Preserve the raw text on the error object so a caller can log
+        // it — a malformed JSON body would indicate a wasm-cm emitter
+        // regression rather than a runtime concern.
+        const wrapped = new Error(
+          `RuntimeGuestDriver.introspect: JSON.parse failed for ` +
+            `wasmcm_instance_introspect output (${needed} bytes): ` +
+            String(parseErr && parseErr.message ? parseErr.message : parseErr),
+        );
+        wrapped.cause = parseErr;
+        wrapped.rawText = text;
+        throw wrapped;
+      }
+    } finally {
+      if (usedCabiRealloc) {
+        // cabi_realloc frees when `new_size` is zero.
+        this.ex.cabi_realloc(bufPtr, needed, 1, 0);
+      } else {
+        this.free(bufPtr, needed);
+      }
+    }
+  }
 }

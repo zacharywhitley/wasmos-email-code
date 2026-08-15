@@ -48,6 +48,64 @@ export interface DecomposeManifest {
   core_modules: DecomposeManifestEntry[];
 }
 
+/**
+ * A single imported-resource type surfaced by
+ * {@link RuntimeGuestDriverBase.introspect} on `kind: "instance"`
+ * imports whose WIT interface contributes resource types to the outer
+ * component's type-index space.
+ *
+ * `typeIdx` is the component-scope TypeIdx the runtime accepts on
+ * {@link RuntimeGuestDriverBase.onImportedResourceDrop}; consumers
+ * build an `(iface, resource) → typeIdx` map at boot time from an
+ * `introspect()` snapshot and drive per-resource observer registration.
+ */
+export interface ComponentImportResource {
+  name: string;
+  typeIdx: number;
+}
+
+/**
+ * A single top-level import or export in a
+ * {@link ComponentIntrospection} manifest. Emitted verbatim by
+ * `wasmcm_tools_core::component_json::emit_json` in wasm-cm.
+ *
+ * `resources` is present only on `kind: "instance"` imports whose
+ * interface contributes imported-resource types — see
+ * {@link ComponentImportResource}.
+ */
+export interface ComponentExternEntry {
+  name: string;
+  kind:
+    | "instance"
+    | "func"
+    | "type"
+    | "component"
+    | "core-module"
+    | "value"
+    | "unknown";
+  signature: string;
+  resources?: ComponentImportResource[];
+}
+
+/**
+ * Parsed JSON manifest returned by
+ * {@link RuntimeGuestDriverBase.introspect}. Mirrors the schema
+ * documented on wasm-cm's `wasmcm_tools_core::component_json` module:
+ * a `world` / `package` header plus arrays of typed import/export
+ * entries.
+ *
+ * The manifest is a snapshot of the parsed component's IR at
+ * introspection time — safe to cache for the lifetime of the
+ * instance handle. Two `introspect()` calls on the same handle
+ * return byte-identical objects.
+ */
+export interface ComponentIntrospection {
+  world: string;
+  package: string;
+  imports: ComponentExternEntry[];
+  exports: ComponentExternEntry[];
+}
+
 // -----------------------------------------------------------------
 // Driver — the raw-C-ABI-shaped harness the loader returns.
 // -----------------------------------------------------------------
@@ -211,6 +269,32 @@ interface RuntimeGuestDriverBase {
     typeIdx: number,
     cb: ((handle: number) => void) | null,
   ): void;
+
+  /**
+   * FU-1 (2026-08-15) — introspect the parsed component behind
+   * `instanceHandle` and return its WIT manifest as a typed JS object.
+   *
+   * Wraps the two-call length-probe of the raw
+   * `wasmcm_instance_introspect` FFI: first probes for the byte length,
+   * then allocates a scratch buffer and copies the JSON out and
+   * `JSON.parse`s it into the returned {@link ComponentIntrospection}.
+   *
+   * Consumers of this method typically feed the returned manifest to
+   * `buildResolveTypeIdxFromIntrospect` (in `@wasmos/runtime-guest-bridge`)
+   * to build an `(iface, resource) → typeIdx` map for driving
+   * per-resource observer registration via
+   * {@link RuntimeGuestDriverBase.onImportedResourceDrop}.
+   *
+   * Throws a plain `Error` (NOT `RuntimeGuestError`) when:
+   *   * `instanceHandle` names no live instance (raw export returns 0),
+   *   * `JSON.parse` fails — the raw text is attached to the error as
+   *     `.rawText` so a caller can log it for wasm-cm-side debugging,
+   *   * the runtime-guest predates the FFI (missing export).
+   *
+   * Pure guest work — identical shape on both sync and JSPI drivers,
+   * NOT `WebAssembly.promising`-wrapped.
+   */
+  introspect(instanceHandle: number): ComponentIntrospection;
 }
 
 /**

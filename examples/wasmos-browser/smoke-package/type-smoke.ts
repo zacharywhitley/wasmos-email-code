@@ -26,6 +26,9 @@ import {
   type RuntimeImportBinding,
   type DecomposeManifest,
   type BootRuntimeGuestOptions,
+  type ComponentIntrospection,
+  type ComponentExternEntry,
+  type ComponentImportResource,
 } from '@tegmentum/wasmos-browser';
 
 // -----------------------------------------------------------------
@@ -89,6 +92,33 @@ function exerciseDriver(driver: RuntimeGuestDriver): void {
   // low-level scratch alloc/free are on the driver surface too
   const p = driver.alloc(16, 4);
   driver.free(p, 16);
+
+  // FU-1 (2026-08-15): introspect returns a typed ComponentIntrospection
+  // manifest. The `resources` field is present only on `kind: "instance"`
+  // imports whose interface contributes imported-resource types.
+  const introspect: ComponentIntrospection = driver.introspect(instanceHandle);
+  const world: string = introspect.world;
+  const pkg: string = introspect.package;
+  const imports: readonly ComponentExternEntry[] = introspect.imports;
+  const exports: readonly ComponentExternEntry[] = introspect.exports;
+  void world;
+  void pkg;
+  void exports;
+  for (const entry of imports) {
+    const _name: string = entry.name;
+    const _signature: string = entry.signature;
+    void _name;
+    void _signature;
+    if (entry.kind === 'instance' && entry.resources) {
+      const resources: readonly ComponentImportResource[] = entry.resources;
+      for (const res of resources) {
+        const _res_name: string = res.name;
+        const _typeIdx: number = res.typeIdx;
+        void _res_name;
+        void _typeIdx;
+      }
+    }
+  }
 }
 
 // -----------------------------------------------------------------

@@ -34,6 +34,9 @@ export type {
   ComponentGuestJspiBoot,
   ComponentGuestAnyBoot,
   BootComponentGuestOptions,
+  ComponentIntrospection,
+  ComponentExternEntry,
+  ComponentImportResource,
 } from "./wasmcm-runtime-guest-loader.mjs";
 
 /**
