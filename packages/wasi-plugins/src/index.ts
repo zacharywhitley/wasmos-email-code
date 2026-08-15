@@ -39,6 +39,7 @@ import type { WasiPlugin } from './core/types.js'
 import type { PolicyConfig } from './core/policy.js'
 import { cliPlugins } from './plugins/cli/index.js'
 import { clocksPlugins } from './plugins/clocks/index.js'
+import { filesystemPlugins } from './plugins/filesystem/index.js'
 import { ioPlugins } from './plugins/io/index.js'
 
 // ---------------------------------------------------------------------------
@@ -205,4 +206,49 @@ export function createCliPlugin(
  */
 export function createClocksPlugin(): PluginBundle {
   return { plugins: clocksPlugins }
+}
+
+/**
+ * Options for {@link createFilesystemPlugin}.
+ */
+export interface CreateFilesystemPluginOptions {
+  /**
+   * Directories to preopen (surface as `wasi:filesystem/preopens`
+   * entries the guest can access). Typically `[{ path: "/" }]` for an
+   * in-memory root. When omitted the preopens plugin defaults to the
+   * `empty` implementation and the guest sees no preopened dirs.
+   */
+  preopens?: Array<{ path: string }>
+  /**
+   * Directories to pre-create in the in-memory filesystem at startup.
+   * Useful for guests whose `mkdir` is non-recursive and expect a
+   * parent dir to exist (e.g. DuckDB creating `~/.duckdb/extension_data`
+   * on extension LOAD).
+   */
+  mkdirs?: string[]
+}
+
+/**
+ * Build the wasi:filesystem plugin family (types, preopens) with an
+ * in-memory backend.
+ *
+ * The bundle's `policyConfig.preopens` + `policyConfig.mkdirs` flow
+ * through `ConfigurablePolicy.configure` into the filesystem-types +
+ * filesystem-preopens plugins' per-instance configs.
+ *
+ * NOTE: OPFS, IndexedDB, and overlay backends from the upstream
+ * `@tegmentum/wasi-polyfill` are intentionally not ported into this
+ * package — see `plugins/filesystem/index.ts` for the rationale.
+ */
+export function createFilesystemPlugin(
+  options?: CreateFilesystemPluginOptions,
+): PluginBundle {
+  const policyConfig: PolicyConfig = {}
+  if (options?.preopens !== undefined) policyConfig.preopens = options.preopens
+  if (options?.mkdirs !== undefined) policyConfig.mkdirs = options.mkdirs
+  return {
+    plugins: filesystemPlugins,
+    policyConfig:
+      Object.keys(policyConfig).length > 0 ? policyConfig : undefined,
+  }
 }
