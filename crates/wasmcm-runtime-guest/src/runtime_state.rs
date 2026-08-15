@@ -139,12 +139,42 @@ pub struct RuntimeState {
 
 impl RuntimeState {
     fn new() -> Self {
+        // Wall 28d — pre-reserve capacity on the mutation-sensitive
+        // Vecs. Every guest export whose Wall-27 raw-pointer-into-Vec
+        // pattern captures `&mut state.instances[i]` or
+        // `&mut state.host_providers[i]` (see `wit_bindings.rs:494`
+        // and `exports.rs:1169`) documents an "as long as the Vec
+        // does not reallocate" invariant. That invariant is
+        // vulnerable to the exact pattern girder's loop-actor
+        // scenario exercises: an already-parked JSPI fiber whose
+        // captured pointer is now in a freed Vec buffer, because a
+        // second spawn pushed and grew the Vec while the first fiber
+        // was suspended. The captured pointer dangles; the resumed
+        // fiber's next dereference traps `memory access out of
+        // bounds` deep inside the runtime-guest interpreter.
+        //
+        // A future fix wraps the payload in Box for stable inner
+        // addresses regardless of outer growth; this pre-reservation
+        // is the minimal-diff mitigation that unblocks realistic
+        // workloads without changing types. 128 slots exceeds any
+        // real-world concurrent-instance count I've observed —
+        // girder's loop_recv_reply peaks at 2, adopt-mode's compose
+        // fixture at ~10. Bump if you hit it in practice.
+        const PREALLOC: usize = 128;
+        let mut components = alloc::vec::Vec::with_capacity(PREALLOC);
+        components.push(None);
+        let mut instances = alloc::vec::Vec::with_capacity(PREALLOC);
+        instances.push(None);
+        let mut instance_grants = alloc::vec::Vec::with_capacity(PREALLOC);
+        instance_grants.push(None);
+        let mut host_providers = alloc::vec::Vec::with_capacity(PREALLOC);
+        host_providers.push(None);
         Self {
             runtime: Runtime::new(HostEngineWasm::new()),
-            components: alloc::vec![None],
-            instances: alloc::vec![None],
-            instance_grants: alloc::vec![None],
-            host_providers: alloc::vec![None],
+            components,
+            instances,
+            instance_grants,
+            host_providers,
         }
     }
 
