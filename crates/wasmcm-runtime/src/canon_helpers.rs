@@ -41,6 +41,36 @@ use crate::{
     marshal, resolve_type_def, val_shape_of, RuntimeError, ScalarKind, ValShape,
 };
 
+/// Build the wasmcm-host-api core [`wasmcm_host_api::FuncType`] for a
+/// canon-lower target's CM func signature, alongside the per-param /
+/// result [`ValShape`] classification the trampoline needs at call
+/// time.
+///
+/// Holdout-3: widened past the scalar-only ceiling.  Params / results
+/// whose transitive flat form is memory-free (records / tuples /
+/// variants / options / results / enums / flags / own / borrow) also
+/// flow through, with each aggregate contributing its full flat
+/// sequence to the emitted [`wasmcm_host_api::FuncType`].  `string` /
+/// `list<T>` / any aggregate holding one is classified as
+/// [`ValShape::MemoryMode`] and rides the widened memfull trampoline.
+///
+/// M7 wall #1 (retptr protocol): the emitted core signature honours
+/// the canonical-ABI `flatten_functype(opts, ft, 'lower')` spill rule.
+/// When the concatenated result flat sequence exceeds
+/// [`wasmcm_canonical::MAX_FLAT_RESULTS`] the results are moved out
+/// of the return-value list and reported through a synthetic `i32`
+/// retptr appended to the params, matching the shim shape wit-
+/// component / wit-bindgen emit for a canon-lowered import whose
+/// result does not fit into a single flat slot. The
+/// [`LowerCoreSignature::results_spilled`] flag tells the trampoline
+/// body to write the returned [`ComponentValue`] into guest memory
+/// at the caller-supplied retptr rather than onto the flat wire.
+///
+/// The mirror rule for a params-side overflow (all params collapse
+/// into a single `[i32]` retptr into a tuple in guest memory) is
+/// classified with [`LowerCoreSignature::params_spilled`]; the
+/// current memfull trampoline body refuses that shape with a clean
+/// diagnostic — result-spill is the immediate M7 unblock.
 pub(crate) fn component_func_ty_to_core(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
