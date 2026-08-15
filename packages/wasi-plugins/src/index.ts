@@ -37,6 +37,7 @@
 
 import type { WasiPlugin } from './core/types.js'
 import type { PolicyConfig } from './core/policy.js'
+import { cliPlugins } from './plugins/cli/index.js'
 import { ioPlugins } from './plugins/io/index.js'
 
 // ---------------------------------------------------------------------------
@@ -151,4 +152,42 @@ export interface PluginBundle {
  */
 export function createIoPlugin(): PluginBundle {
   return { plugins: ioPlugins }
+}
+
+/**
+ * Options for {@link createCliPlugin}.
+ */
+export interface CreateCliPluginOptions {
+  /**
+   * Environment variables to expose through `wasi:cli/environment`.
+   * Empty when omitted; a caller that wants to inherit `process.env`
+   * (Node) or `undefined` (browser) still passes an explicit map.
+   */
+  environment?: Record<string, string>
+}
+
+/**
+ * Build the wasi:cli plugin family (environment, stdin/stdout/stderr,
+ * exit, terminal-*).
+ *
+ * The returned bundle's `policyConfig` maps `options.environment` into
+ * `PolicyConfig.env` so `ConfigurablePolicy.configure` threads it into
+ * the environment plugin's per-instance config at
+ * `getOrCreateInstance` time.
+ *
+ * Depends on the io plugin family — the stdio implementations consume
+ * `MemoryInputStream` + `WasiInputStreamWrapper` from
+ * `plugins/io/streams.ts` and register pollables against
+ * `plugins/io/pollable.ts`.
+ */
+export function createCliPlugin(
+  options?: CreateCliPluginOptions,
+): PluginBundle {
+  return {
+    plugins: cliPlugins,
+    policyConfig:
+      options?.environment !== undefined
+        ? { env: options.environment }
+        : undefined,
+  }
 }
