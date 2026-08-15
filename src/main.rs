@@ -5,8 +5,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use wit_js_bindgen::{
-    generate_typed_client, generate_with_options, load_wit, select_world, walk_component,
-    AsyncImports, EmitOptions, Role,
+    generate_typed_client, generate_with_options, load_wit, select_world, transpile_component,
+    walk_component, AsyncImports, EmitOptions, Role,
 };
 
 #[derive(Parser)]
@@ -116,6 +116,27 @@ enum Command {
         #[arg(long = "pretty")]
         pretty: bool,
     },
+
+    /// Transpile a composed component (`.wasm`) to a self-contained
+    /// `.mjs` module (Option E Phase 2c). The output base64-embeds
+    /// every core module, chains their `WebAssembly.instantiate`
+    /// calls with the correct cross-module wiring, and exposes the
+    /// top-level component exports as JS async functions.
+    ///
+    /// Unlike `--role consumer` (which emits a `.mjs` that expects
+    /// the caller to pass a `WebAssembly.Module`), the transpile
+    /// output is self-instantiating — pass only the host-side
+    /// `imports` bag when calling `instantiate()`.
+    Transpile {
+        /// Path to a composed component `.wasm`.
+        component: PathBuf,
+
+        /// Output `.mjs` path. Written as UTF-8; parent dirs are
+        /// NOT created — mirror the `-o` semantics of the legacy
+        /// `generate` verb which required the dir to exist.
+        #[arg(short = 'o', long = "out")]
+        out: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -123,8 +144,20 @@ fn main() -> Result<()> {
 
     match cli.command {
         Some(Command::Inspect { component, pretty }) => run_inspect(&component, pretty),
+        Some(Command::Transpile { component, out }) => run_transpile(&component, &out),
         None => run_generate(cli.legacy),
     }
+}
+
+fn run_transpile(component: &std::path::Path, out: &std::path::Path) -> Result<()> {
+    let bytes = fs::read(component)
+        .with_context(|| format!("failed to read component: {}", component.display()))?;
+    let js = transpile_component(&bytes)
+        .with_context(|| format!("transpile failed for: {}", component.display()))?;
+    fs::write(out, js.as_bytes())
+        .with_context(|| format!("failed to write transpile output: {}", out.display()))?;
+    eprintln!("wrote {}", out.display());
+    Ok(())
 }
 
 fn run_generate(args: LegacyArgs) -> Result<()> {

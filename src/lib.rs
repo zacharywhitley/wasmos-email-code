@@ -146,3 +146,37 @@ pub fn generate_with_options(
         role,
     })
 }
+
+/// Emit a self-contained JS module for a composed component
+/// (Option E Phase 2c).
+///
+/// Unlike [`generate_with_options`], this consumes the composed
+/// component's raw bytes directly and produces a `.mjs` that
+/// base64-embeds every core module, chains their
+/// `WebAssembly.instantiate` calls with the correct cross-module
+/// wiring, and exposes the top-level component exports as JS async
+/// functions.
+///
+/// The `component_bytes` argument is the same input
+/// [`walk_component`] accepts.
+///
+/// # Errors
+///
+/// - Component bytes fail to decode as a WIT-typed component.
+/// - The transpile emitter hits a shape not yet supported
+///   (exported resources, JSPI, etc. — see
+///   `emit::transpile::reject_unsupported_for_transpile`).
+pub fn transpile_component(component_bytes: &[u8]) -> Result<String> {
+    use wit_parser::decoding::{decode, DecodedWasm};
+    let decoded = decode(component_bytes)
+        .context("failed to decode wasm component (transpile)")?;
+    let (resolve, world) = match decoded {
+        DecodedWasm::Component(resolve, world) => (resolve, world),
+        DecodedWasm::WitPackage(_, _) => {
+            return Err(anyhow!(
+                "transpile: input is a WIT package encoded as wasm, not a component"
+            ));
+        }
+    };
+    emit::transpile::emit(&resolve, world, component_bytes)
+}

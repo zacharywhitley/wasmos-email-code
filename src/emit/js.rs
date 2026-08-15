@@ -78,7 +78,7 @@ fn emit_jspi_guard(out: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn emit_type_helpers(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
+pub(crate) fn emit_type_helpers(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     let mut emitted: HashSet<String> = HashSet::new();
     emit_prim_string_helpers(out)?;
     emit_handle_layout_const(out)?;
@@ -1129,7 +1129,7 @@ fn emit_resource_method(
     Ok(())
 }
 
-fn emit_imported_resource_binds(
+pub(crate) fn emit_imported_resource_binds(
     ctx: &Ctx<'_>,
     r: &ResourceInfo<'_>,
     source_root: &str,
@@ -1292,7 +1292,7 @@ fn lower_flat_scalar_return(ctx: &Ctx<'_>, ty: &Type, expr: &str) -> String {
     }
 }
 
-fn emit_export_body(
+pub(crate) fn emit_export_body(
     ctx: &Ctx<'_>,
     core_name: &str,
     f: &Function,
@@ -1368,7 +1368,7 @@ fn emit_export_body(
     Ok(())
 }
 
-fn emit_import_body(
+pub(crate) fn emit_import_body(
     ctx: &Ctx<'_>,
     ctx_name: &str,
     source_lookup: &str,
@@ -1441,7 +1441,7 @@ fn emit_import_body(
 /// - The Promise the JS impl returns is consumed once; the wasm sees
 ///   the resolved value. Retries or reentrancy across suspension are
 ///   the caller's business.
-fn suspending_wrap(jspi: bool) -> (&'static str, &'static str) {
+pub(crate) fn suspending_wrap(jspi: bool) -> (&'static str, &'static str) {
     if jspi {
         ("new WebAssembly.Suspending(", ")")
     } else {
@@ -1511,7 +1511,7 @@ where
     Ok(())
 }
 
-fn js_string(s: &str) -> String {
+pub(crate) fn js_string(s: &str) -> String {
     let escaped: String = s
         .chars()
         .flat_map(|c| match c {

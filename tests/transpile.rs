@@ -1,0 +1,377 @@
+//! Integration tests for the Option E Phase 2c transpile emitter.
+//!
+//! Two layers:
+//!
+//! 1. **Shape assertions** on the emitter output — verify the
+//!    self-contained module structure (base64-embedded core
+//!    modules, `_makeResourceTable` scope registration, module-scope
+//!    `_ht_<slug>` companions) shows up for the right fixtures.
+//! 2. **Behavioral verification via Node subprocess** — the emitted
+//!    `.mjs` is written to a scratch dir, imported, and driven to
+//!    exercise the whole compile → instantiate → export-call path.
+//!    Skipped cleanly if `node` is not on PATH (matches
+//!    `tests/jspi.rs` + `tests/resource_table.rs` discipline).
+//!
+//! # Fixtures
+//!
+//! Three cover the Phase 2c scope:
+//!
+//! - `63-record-component.wasm` — 1 core module + 1 core instance;
+//!   validates single-instance transpile round-trip through a
+//!   record-returning canon lift.
+//! - `80-two-modules.wasm` — 2 core modules; module `$app` imports
+//!   `env.add` from module `$lib`. Validates cross-module wiring.
+//! - `81-host-imported.wasm` — 1 core module + `core:from-exports`
+//!   for a canon-lowered host trampoline. Validates the
+//!   `_wasmImports["$root"][<name>]` reference chain.
+//! - `82-imported-resource.wasm` — 1 core module + an imported
+//!   `resource session` type in `local:demo/counter`. Validates
+//!   `_makeResourceTable(0)` scope registration + the flat
+//!   `_ht_<slug>` companion + full resource-method trampoline
+//!   round-trip.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use wit_js_bindgen::transpile_component;
+
+// ── helpers ────────────────────────────────────────────────────
+
+fn fixture(name: &str) -> PathBuf {
+    // CARGO_MANIFEST_DIR is set for `cargo test` so tests can find
+    // repo-relative fixtures deterministically.
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    PathBuf::from(manifest).join("tests/fixtures/wasm").join(name)
+}
+
+fn transpile_fixture(name: &str) -> String {
+    let path = fixture(name);
+    let bytes = fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    transpile_component(&bytes)
+        .unwrap_or_else(|e| panic!("transpile {}: {e:#}", path.display()))
+}
+
+fn write_scratch(name: &str, contents: &str) -> PathBuf {
+    // Tests write into `target/tmp/transpile/` so parallel runs of
+    // different fixtures don't clobber each other.
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let dir = PathBuf::from(manifest).join("target/tmp/transpile");
+    fs::create_dir_all(&dir).expect("mkdir target/tmp/transpile");
+    let out = dir.join(name);
+    fs::write(&out, contents).unwrap_or_else(|e| panic!("write {}: {e}", out.display()));
+    out
+}
+
+fn node_available() -> bool {
+    Command::new("node")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Run a Node driver that imports the emitted transpile module.
+/// `driver` is inlined into a `-e --input-type=module` invocation
+/// and must print a sentinel line the caller `assert!`s on.
+fn run_node_driver(driver: &str) -> String {
+    let mut child = Command::new("node")
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg(driver)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn node");
+    drop(child.stdin.take());
+    let out = child.wait_with_output().expect("wait node");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        out.status.success(),
+        "node driver failed (exit {:?})\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
+        out.status.code()
+    );
+    format!("{stdout}{stderr}")
+}
+
+fn as_file_url(p: &Path) -> String {
+    format!("file://{}", p.display())
+}
+
+// ── 1. Shape assertions ────────────────────────────────────────
+
+#[test]
+fn shape_single_module_record_component() {
+    let src = transpile_fixture("63-record-component.wasm");
+    assert!(
+        src.contains("const _module_bytes_0 = _b64ToU8("),
+        "expected base64-embedded core-module 0 declaration"
+    );
+    assert!(
+        src.contains("export async function instantiate(imports = {}) {"),
+        "expected self-contained instantiate() signature (no module param)"
+    );
+    assert!(
+        src.contains("await WebAssembly.compile(_module_bytes_0)"),
+        "expected in-body compile call"
+    );
+    assert!(
+        src.contains("const _instances = new Array(1);"),
+        "expected 1-slot _instances array for single-instance fixture"
+    );
+    // The JS_RUNTIME string always DECLARES the primitive
+    // (`function _makeResourceTable(scopeIndex) { ... }`). The 63
+    // fixture has no imported resources, so no CALL like
+    // `_makeResourceTable(0);` should appear in the emitter's own
+    // output. Guard against a regression that registers a table
+    // for the wrong resource set.
+    for n in 0..8 {
+        let call = format!("_makeResourceTable({n})");
+        assert!(
+            !src.contains(&call),
+            "no _makeResourceTable({n}) call expected in a fixture without imported resources"
+        );
+    }
+}
+
+#[test]
+fn shape_multi_module_cross_wiring() {
+    let src = transpile_fixture("80-two-modules.wasm");
+    assert!(
+        src.contains("const _module_bytes_0 = _b64ToU8("),
+        "expected core-module 0"
+    );
+    assert!(
+        src.contains("const _module_bytes_1 = _b64ToU8("),
+        "expected core-module 1"
+    );
+    assert!(
+        src.contains("const _instances = new Array(2);"),
+        "expected 2 core instances"
+    );
+    // The second core instance's env namespace must bind to the
+    // first core instance's exports. This is the load-bearing
+    // cross-module wire.
+    assert!(
+        src.contains("_imports[\"env\"] = _instances[0];"),
+        "expected env namespace on core-instance 1 bound to core-instance 0's exports"
+    );
+}
+
+#[test]
+fn shape_host_imported_canon_lowered_trampoline() {
+    let src = transpile_fixture("81-host-imported.wasm");
+    // Canon-lowered host trampoline lives at
+    // `_wasmImports["$root"]["log-i32"]` per Phase 2c convention.
+    assert!(
+        src.contains("_wasmImports[\"$root\"][\"log-i32\"] = "),
+        "expected canon-lowered host trampoline for `log-i32` on $root"
+    );
+    // The synthetic core-instance 0 (from-exports) must resolve
+    // its `log` entry back to that same trampoline.
+    assert!(
+        src.contains("_bag[\"log\"] = _wasmImports[\"$root\"][\"log-i32\"];"),
+        "expected FromExports bag to point `log` at the host trampoline (silent-correctness gate)"
+    );
+}
+
+#[test]
+fn shape_imported_resource_table_registration() {
+    let src = transpile_fixture("82-imported-resource.wasm");
+    // Phase 2d packed table for the imported resource type. Scope
+    // index 0 because there is exactly one imported resource.
+    assert!(
+        src.contains("const _rt_local_demo_counter__session = _makeResourceTable(0);"),
+        "expected _makeResourceTable(0) registration for imported `session` resource"
+    );
+    // The flat handle-table companion (from emit_type_helpers)
+    // powers JS-side identity + method-dispatch trampolines. It
+    // must be emitted exactly once — a duplicate would cause the
+    // resource insert to silently target the wrong table.
+    let flat_count = src.matches("const _ht_local_demo_counter__session = _makeHandleTable();").count();
+    assert_eq!(
+        flat_count, 1,
+        "expected exactly one flat _ht_ table declaration, saw {flat_count}"
+    );
+    // Method trampoline reaches for _ht_ (not _rt_) in Phase 2c
+    // — the packed table's own/borrow discipline goes live in
+    // Phase 2e. Scope registration alone is the load-bearing bit.
+    assert!(
+        src.contains("_wasmImports[\"local:demo/counter\"][\"[method]session.increment\"]"),
+        "expected [method]session.increment trampoline emitted"
+    );
+    assert!(
+        src.contains("_wasmImports[\"local:demo/counter\"][\"[resource-drop]session\"]"),
+        "expected [resource-drop]session trampoline emitted"
+    );
+    // The synthetic core-instance's exports bag must reference
+    // both trampolines by name — that's what the core module's
+    // imports actually reach for.
+    assert!(
+        src.contains("_bag[\"[method]session.increment\"] = _wasmImports[\"local:demo/counter\"][\"[method]session.increment\"];"),
+        "expected FromExports method entry"
+    );
+    assert!(
+        src.contains("_bag[\"[resource-drop]session\"] = _wasmImports[\"local:demo/counter\"][\"[resource-drop]session\"];"),
+        "expected FromExports resource-drop entry"
+    );
+    // _hostResources.insertSession — the escape hatch for
+    // constructor-less imported resources.
+    assert!(
+        src.contains("insertSession(inst)"),
+        "expected _hostResources.insertSession helper for constructor-less resource"
+    );
+}
+
+// ── 2. Behavioral verification via Node subprocess ─────────────
+
+#[test]
+fn round_trip_single_module_through_node() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("63-record-component.wasm");
+    let mjs = write_scratch("63-record-component.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate();
+        if (!("translate" in exp)) throw new Error("expected `translate` export");
+        const out = exp.translate({{ x: 3.5, y: 4.5 }});
+        // Fixture's Rust returns constant 0 for both x/y — the
+        // canonical-ABI round-trip must faithfully lift {{x: 0, y: 0}}.
+        if (out.x !== 0 || out.y !== 0) throw new Error("wrong return: " + JSON.stringify(out));
+        console.log("SINGLE_MODULE_TRANSPILE_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("SINGLE_MODULE_TRANSPILE_OK"),
+        "driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
+#[test]
+fn round_trip_cross_module_wiring_through_node() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("80-two-modules.wasm");
+    let mjs = write_scratch("80-two-modules.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate();
+        const key = "add-then-double";
+        if (!(key in exp)) throw new Error("expected `" + key + "` export");
+        const got = exp[key](3, 5);
+        if (got !== 16) throw new Error("expected 16, got " + got);
+        // Sanity: instances[] shape is exposed so we can eyeball the
+        // wiring result from the outside.
+        const insts = exp._instances;
+        if (!insts || insts.length !== 2) throw new Error("expected 2 core instances");
+        if (typeof insts[0].add !== "function") throw new Error("expected add on lib instance");
+        console.log("CROSS_MODULE_TRANSPILE_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("CROSS_MODULE_TRANSPILE_OK"),
+        "driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
+#[test]
+fn round_trip_host_imported_trampoline_through_node() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("81-host-imported.wasm");
+    let mjs = write_scratch("81-host-imported.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const seen = [];
+        const exp = await instantiate({{
+            "log-i32": (n) => seen.push(n)
+        }});
+        const got = exp.run();
+        if (got !== 42) throw new Error("expected 42, got " + got);
+        if (seen.length !== 1 || seen[0] !== 7)
+            throw new Error("expected [7], got " + JSON.stringify(seen));
+        console.log("HOST_TRAMPOLINE_TRANSPILE_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("HOST_TRAMPOLINE_TRANSPILE_OK"),
+        "driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
+#[test]
+fn round_trip_imported_resource_through_node() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("82-imported-resource.wasm");
+    let mjs = write_scratch("82-imported-resource.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        class Session {{
+            constructor() {{ this.counter = 0; }}
+            increment() {{ this.counter++; return this.counter; }}
+        }}
+        const s = new Session();
+        const exp = await instantiate({{
+            "local:demo/counter": {{ Session }}
+        }});
+        // Call the exported iface's tick function with the JS Session
+        // instance directly — the export wrapper inserts it into
+        // _ht_ and hands the wasm a handle.
+        const got = exp["local:demo/app"].tick(s);
+        if (got !== 1 || s.counter !== 1)
+            throw new Error("expected tick=1 counter=1, got tick=" + got + " counter=" + s.counter);
+        // A second call should increment again (verifying the
+        // trampoline is stateful the way the JS impl is).
+        const again = exp["local:demo/app"].tick(s);
+        if (again !== 2 || s.counter !== 2)
+            throw new Error("second call: expected 2/2, got " + again + "/" + s.counter);
+        console.log("IMPORTED_RESOURCE_TRANSPILE_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("IMPORTED_RESOURCE_TRANSPILE_OK"),
+        "driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
+// ── 3. Guardrails on error surface ─────────────────────────────
+
+#[test]
+fn transpile_of_non_component_bytes_fails() {
+    // A bare core-module preamble is not a component.
+    let bytes = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+    let err = transpile_component(&bytes)
+        .err()
+        .expect("expected transpile to reject bare core module");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("component") || msg.contains("decode"),
+        "unexpected error: {msg}"
+    );
+}
