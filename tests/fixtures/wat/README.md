@@ -30,6 +30,69 @@ wasm-tools parse \
   -o tests/fixtures/wasm/81-host-imported.wasm
 ```
 
+## 90-nested-simple.wasm — single nested-component (Phase 2e)
+
+Direct component-form WAT ([`90-nested-simple.wat`](90-nested-simple.wat)).
+Root component defines a nested component `$inner` that holds one
+core module; root instantiates `$inner` and aliases its exported
+`add-one` back into the root's exports. Simplest possible
+nested-component shape. Exercises: descent through `ComponentSection`,
+`ComponentInstance::Instantiate` at root, alias-of-instance-export
+resolution across scopes.
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/90-nested-simple.wat \
+  -o tests/fixtures/wasm/90-nested-simple.wasm
+```
+
+## 91-wac-plug.wasm — wac-plug adapter boundary (Phase 2e)
+
+Built via `wac plug` from a hand-authored plug+socket pair. The
+socket imports `local:sock/iface-a`; the plug exports it. `wac plug`
+composes them into a self-contained component (0 top-level imports).
+Exercises the cross-scope alias resolver: the socket's canon-lower of
+`iface-a.do-add` must resolve back through the outer scope's
+instantiate args + the plug's exported instance to the plug's core-func
+export — a **scalar-only pass-through** in Phase 2e (no JS-mediated
+marshaling; the canonical-ABI lift-then-lower on a scalar signature
+is the identity bitcast, so wasm→wasm direct-call preserves value).
+
+```sh
+# Prerequisite: a working `wac` (>= 0.10) on PATH.
+cd $(mktemp -d)
+cat > socket.wit <<'WIT'
+package local:sock;
+interface iface-a { do-add: func(x: u32, y: u32) -> u32; }
+interface iface-b { add-two: func(n: u32) -> u32; }
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a { do-add: func(x: u32, y: u32) -> u32; }
+world plug { export iface-a; }
+WIT
+cat > socket.wat <<'WAT'
+(module
+  (import "local:sock/iface-a" "do-add" (func $add (param i32 i32) (result i32)))
+  (func (export "local:sock/iface-b#add-two") (param i32) (result i32)
+    local.get 0 i32.const 2 call $add)
+  (memory (export "memory") 1))
+WAT
+cat > plug.wat <<'WAT'
+(module
+  (func (export "local:sock/iface-a#do-add") (param i32 i32) (result i32)
+    local.get 0 local.get 1 i32.add)
+  (memory (export "memory") 1))
+WAT
+wasm-tools component embed --world sock socket.wit socket.wat -o socket.embed.wasm
+wasm-tools component new socket.embed.wasm -o socket.wasm
+wasm-tools component embed --world plug plug.wit plug.wat -o plug.embed.wasm
+wasm-tools component new plug.embed.wasm -o plug.wasm
+wac plug --plug plug.wasm socket.wasm -o - \
+  > $OLDPWD/tests/fixtures/wasm/91-wac-plug.wasm
+```
+
 ## 82-imported-resource.wasm — imported resource type
 
 Built via `wasm-tools component embed` + `wasm-tools component new`

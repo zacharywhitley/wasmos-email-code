@@ -360,6 +360,110 @@ fn round_trip_imported_resource_through_node() {
     );
 }
 
+// ── Phase 2e: nested-component fixtures ────────────────────────
+
+#[test]
+fn shape_nested_simple_component() {
+    let src = transpile_fixture("90-nested-simple.wasm");
+    // Nested-scope core module gets a path-prefixed identifier so
+    // multiple nested components don't collide on `_module_bytes_0`.
+    assert!(
+        src.contains("const _module_bytes_c0__0 = _b64ToU8("),
+        "expected nested-scope core-module byte blob (path-prefixed ident)"
+    );
+    // Wiring must resolve the root-level canon-lift back to the
+    // nested's core-instance memory + realloc.
+    assert!(
+        src.contains("const _instances = new Array(1);"),
+        "expected 1 flattened core-instance total"
+    );
+    // The scope comment prefix names the nested-component path so
+    // read-throughs can eyeball the flattened chain.
+    assert!(
+        src.contains("// scope [0] core-instance (module 0) -> _instances[0]"),
+        "expected scope-annotated core-instance comment"
+    );
+    // The `add-one` root export must call through the flattened
+    // primary instance.
+    assert!(
+        src.contains("_exports[\"add-one\"]"),
+        "expected `add-one` root export"
+    );
+}
+
+#[test]
+fn shape_wac_plug_cross_scope_pass_through() {
+    let src = transpile_fixture("91-wac-plug.wasm");
+    // Two nested-component core modules must appear as path-suffixed
+    // byte blobs (the plug at [0], the socket at [1]).
+    assert!(
+        src.contains("const _module_bytes_c0__0 = _b64ToU8("),
+        "expected plug's core-module byte blob at scope [0]"
+    );
+    assert!(
+        src.contains("const _module_bytes_c1__0 = _b64ToU8("),
+        "expected socket's core-module byte blob at scope [1]"
+    );
+    // The load-bearing wac-plug wiring: socket's from-exports bag
+    // must point `do-add` directly at the plug's core-func export
+    // (scalar-only pass-through — no JS trampoline in between). Wrong
+    // wiring would surface as a LinkError at instantiate time.
+    assert!(
+        src.contains("_bag[\"do-add\"] = _instances[0][\"local:sock/iface-a#do-add\"];"),
+        "expected wac-plug scalar-pass-through wiring: socket → plug core-func"
+    );
+}
+
+#[test]
+fn round_trip_wac_plug_composed_through_node() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("91-wac-plug.wasm");
+    let mjs = write_scratch("91-wac-plug.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate();
+        const got = exp["local:sock/iface-b"]["add-two"](5);
+        if (got !== 7) throw new Error("expected 7 (5+2), got " + got);
+        console.log("WAC_PLUG_TRANSPILE_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("WAC_PLUG_TRANSPILE_OK"),
+        "driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
+#[test]
+fn round_trip_nested_simple_through_node() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("90-nested-simple.wasm");
+    let mjs = write_scratch("90-nested-simple.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate();
+        const got = exp["add-one"](5);
+        if (got !== 6) throw new Error("expected 6, got " + got);
+        console.log("NESTED_SIMPLE_TRANSPILE_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("NESTED_SIMPLE_TRANSPILE_OK"),
+        "driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
 // ── 3. Guardrails on error surface ─────────────────────────────
 
 #[test]
