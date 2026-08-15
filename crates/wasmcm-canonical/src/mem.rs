@@ -717,6 +717,24 @@ where
     // parity-oracle expectation.
     let payloads: Vec<Option<FieldLayout>> = cases.iter().map(|(_, p)| *p).collect();
     let payload_off = offset.saturating_add(variant_payload_offset(&payloads));
+    // vtk-wasm task-66: the invariant the comment above promises was
+    // not being enforced — store_payload wrote only the current case's
+    // bytes, leaving the trailing bytes of the widest-payload union
+    // slot filled with whatever realloc handed back. For variant<record>
+    // lists (e.g. browser:webgpu#bind-group-entry, widest arm 32B,
+    // narrow arms 4B) this shipped up to 28B of raw heap contents per
+    // narrow-arm element across the wire and downstream lifts fed the
+    // wasm-cm resource-table freelist a garbage own-handle — the next
+    // guest allocator call then trapped OOB. Fill as the comment says.
+    let max_payload_size: u32 = payloads
+        .iter()
+        .filter_map(|p| p.map(|f| f.size))
+        .max()
+        .unwrap_or(0);
+    if max_payload_size > 0 {
+        let slot = write_slice(mem, payload_off, max_payload_size)?;
+        slot.fill(0);
+    }
     if let Some(payload_val) = payload {
         store_payload(idx, payload_val, mem, payload_off)?;
     }
