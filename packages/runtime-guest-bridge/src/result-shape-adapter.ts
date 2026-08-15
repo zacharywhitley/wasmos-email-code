@@ -1,6 +1,5 @@
 /**
- * Per-interface, per-function shape-adapter map for wasi-polyfill impls
- * whose WIT signatures return `result<T,E>`.
+ * Structural result-shape adapter for wasi-polyfill impls.
  *
  * # Why this exists
  *
@@ -39,40 +38,52 @@
  * well-established shape used throughout jco. This bridge layer is the
  * right seam to reconcile them without touching either side.
  *
- * # What this map is
+ * # Structural detection (FU-4)
  *
- * A hand-curated, per-interface, per-function allow-list. Each entry
- * names an import that the polyfill treats as throws-on-error *and*
- * the WIT declares as `result<T,E>`, along with a tag describing the
- * error variant shape the emitter expects to encode.
+ * Historically this file carried a per-function-name-curated map of
+ * `wasi:io/streams` result-returning fns (13 entries) that told the
+ * bridge which impls needed wrapping. Every future addition to the
+ * WASI throws-on-error surface required a matching entry.
  *
- * The wrap ({@link wrapResultReturningFn}) folds bare returns into
- * `{tag: "ok", val}` and folds throws into `{tag: "err", val: <E>}` by
- * running the caught value through a per-shape mapper that recovers
- * the WIT variant tag the polyfill's throw-strip erased.
+ * The map is now replaced with a two-level opt-in:
  *
- * # What this map is NOT
+ *   1. {@link RESULT_ADAPTED_INTERFACES} — per-interface-prefix flag:
+ *      does this interface use the throws-on-error convention? If yes,
+ *      every fn in it gets structurally wrapped at bridge time.
+ *   2. {@link SHOULD_NOT_WRAP} — per-interface-prefix + per-fn
+ *      exclusion list for fns inside an adapted interface that
+ *      deliberately return a non-`result<T,E>` value (typically
+ *      `own<T>` handles the emitter decoder rejects if wrapped).
  *
- * - It does NOT list `own<T>`-returning imports (e.g.
- *   `[method]input-stream.subscribe` returns `own<pollable>`). Wrapping
- *   those would break the emitter's `_encOwn` decoder — the router
- *   expects a raw handle, not `{tag,val}`.
- * - It does NOT list `wasi:filesystem/types` fns even though many
- *   return `result<T,E>` in the WIT. The wasi-polyfill filesystem
- *   plugin already returns tagged `{tag:"ok"|"err", val}` values from
- *   its impl seams (via the `ok()`/`err()` helpers in `chunk-…`).
- *   Wrapping them would DOUBLE-wrap: `{tag:"ok", val: {tag:"ok", val: T}}`.
- * - It does NOT list `wasi:cli/*`, `wasi:clocks/*`, `wasi:random/*`,
- *   `wasi:io/error`, `wasi:io/poll` — none of them return `result<T,E>`
- *   at all in the current 0.2.x WIT.
+ * The wrap itself ({@link wrapResultReturningFn}) then decides per
+ * invocation what to do with the returned value:
  *
- * # Coverage
+ *   - throw / rejection → `{tag: "err", val: recoverErrorVariant(...)}`
+ *   - already-shaped `{tag: "ok"|"err", val}` (exactly those two keys)
+ *     → pass through unchanged (protects against double-wrapping)
+ *   - anything else → `{tag: "ok", val: <returned>}`
  *
- * As of wasi-polyfill's io-streams plugin (dist tag ~2026-Q3), only
- * `wasi:io/streams` currently needs wrapping. If a future
- * wasi-polyfill plugin ships another interface with the throws-on-
- * error convention (e.g. sockets returning `result<T, error-code>`),
- * an entry here plus a per-shape error mapper is the right addition.
+ * Adding a new WASI surface with throws-on-error semantics (e.g.
+ * sockets) now costs one line in `RESULT_ADAPTED_INTERFACES` plus
+ * whatever `own<T>` fns need excluding — no per-fn allow-list.
+ *
+ * # Why not "wrap every polyfill fn" universally
+ *
+ * The emitter router treats result-returning imports (`_x.tag === "ok"
+ * ? {result,ok:true,...} : {result,ok:false,...}`) differently from
+ * non-result imports (bare-value encoders like
+ * `Uint8Array.from(_r)`). Wrapping a `getRandomBytes` return into
+ * `{tag:"ok", val: Uint8Array}` fails the `Uint8Array.from(object)`
+ * fallback silently (empty Uint8Array). The opt-in gate keeps
+ * structural wrap scoped to interfaces whose fns are all
+ * `result<T,E>` (modulo the exclusion list).
+ *
+ * # Runtime cost
+ *
+ * One typeof + property-name check per call on the returned value
+ * (see {@link isAlreadyShaped}). No deep inspection. Same order of
+ * magnitude as the old per-fn allow-list lookup, and only paid for
+ * fns in adapted interfaces.
  */
 
 /**
@@ -90,53 +101,105 @@
 export type ResultErrorShape = "stream-error";
 
 /**
- * Per-interface (version-less prefix) → per-fn WIT flat name → error
- * shape. The wasi-provider builder looks the interface up by its
- * `pkg:ns/name` prefix so a 0.2.6 caller and a 0.2.9 caller share the
- * same table.
+ * Per-interface-prefix opt-in: interfaces whose polyfill impls use
+ * the "throws on error, resolves to bare T on ok" convention. Every
+ * fn in a listed interface is wrapped structurally at bridge time
+ * (subject to {@link SHOULD_NOT_WRAP}).
  *
- * Every entry must correspond to a WIT signature that returns
- * `result<T,E>` — see the docstring at the top of this file for the
- * discipline.
+ * Keyed on the version-less `pkg:ns/name` prefix so a 0.2.6 caller
+ * and a 0.2.9 caller share the same entry — the wire shape does not
+ * shift between 0.2.x patch releases in ways the wrap cares about.
+ *
+ * Adding a new interface here is the ONLY per-interface curation
+ * needed to onboard a new throws-on-error WASI surface. No per-fn
+ * allow-list to maintain.
+ */
+export const RESULT_ADAPTED_INTERFACES: Readonly<
+  Record<string, ResultErrorShape>
+> = {
+  "wasi:io/streams": "stream-error",
+};
+
+/**
+ * Per-interface-prefix + per-fn exclusion list: fns inside an
+ * adapted interface whose polyfill impl deliberately returns a
+ * non-`result<T,E>` value (typically an `own<T>` handle for a
+ * related resource). Wrapping these would break the emitter's
+ * decoder — the router expects a raw handle, not `{tag, val}`.
+ *
+ * This is the ONLY per-fn curated data the structural adapter needs.
+ * Extends naturally to any future adapted interface that mixes
+ * result-returning ops with a handful of `own<T>` operations
+ * (subscribe-style fns, resource constructors that hand back a
+ * different resource, etc.).
+ */
+export const SHOULD_NOT_WRAP: Readonly<
+  Record<string, ReadonlySet<string>>
+> = {
+  "wasi:io/streams": new Set([
+    // Both subscribe fns return `own<pollable>`, not
+    // `result<T, stream-error>`. Wrapping their return in {tag,val}
+    // would fail the emitter's `_asOwn` decoder.
+    "[method]input-stream.subscribe",
+    "[method]output-stream.subscribe",
+  ]),
+};
+
+/**
+ * @deprecated Superseded by {@link RESULT_ADAPTED_INTERFACES} +
+ * {@link SHOULD_NOT_WRAP} + structural detection in
+ * {@link wrapResultReturningFn}. Kept as an empty export for
+ * backward compat with anyone that imported the per-fn map
+ * directly — the wrap decision is no longer driven by lookups
+ * against this table.
  */
 export const RESULT_SHAPE_ADAPTERS: Readonly<
   Record<string, Readonly<Record<string, ResultErrorShape>>>
-> = {
-  // wasi:io/streams — the interface that motivated this seam. Every
-  // input-stream / output-stream method whose WIT returns
-  // `result<T, stream-error>` is listed. `subscribe` is deliberately
-  // absent — it returns `own<pollable>`, not a result, and wrapping
-  // would break the emitter's `_encOwn` handoff.
-  "wasi:io/streams": {
-    // input-stream
-    "[method]input-stream.read": "stream-error",
-    "[method]input-stream.blocking-read": "stream-error",
-    "[method]input-stream.skip": "stream-error",
-    "[method]input-stream.blocking-skip": "stream-error",
-    // NOTE: "[method]input-stream.subscribe" is own<pollable> — NOT wrapped.
-    // output-stream
-    "[method]output-stream.check-write": "stream-error",
-    "[method]output-stream.write": "stream-error",
-    "[method]output-stream.blocking-write-and-flush": "stream-error",
-    "[method]output-stream.flush": "stream-error",
-    "[method]output-stream.blocking-flush": "stream-error",
-    "[method]output-stream.write-zeroes": "stream-error",
-    "[method]output-stream.blocking-write-zeroes-and-flush": "stream-error",
-    "[method]output-stream.splice": "stream-error",
-    "[method]output-stream.blocking-splice": "stream-error",
-    // NOTE: "[method]output-stream.subscribe" is own<pollable> — NOT wrapped.
-  },
-};
+> = Object.freeze({});
+
+/**
+ * Decide whether the polyfill fn at `(interfaceKey, flatName)`
+ * should be wrapped by {@link wrapResultReturningFn} at bridge
+ * time. Returns the {@link ResultErrorShape} to pass into the wrap
+ * on wrap, or `undefined` when the raw fn should pass through
+ * unwrapped.
+ *
+ * Wrap iff the interface is in {@link RESULT_ADAPTED_INTERFACES}
+ * AND the flat name is NOT in the interface's
+ * {@link SHOULD_NOT_WRAP} entry.
+ *
+ * `interfaceKey` is the full `pkg:ns/name@ver` form the emitter
+ * uses; the lookup strips `@ver` to canonical `pkg:ns/name` before
+ * consulting the maps.
+ */
+export function pickWrapShape(
+  interfaceKey: string,
+  flatName: string,
+): ResultErrorShape | undefined {
+  const at = interfaceKey.lastIndexOf("@");
+  const prefix = at >= 0 ? interfaceKey.slice(0, at) : interfaceKey;
+  const shape = RESULT_ADAPTED_INTERFACES[prefix];
+  if (shape === undefined) return undefined;
+  const excluded = SHOULD_NOT_WRAP[prefix];
+  if (excluded?.has(flatName)) return undefined;
+  return shape;
+}
 
 /**
  * Wrap a wasi-polyfill impl fn that uses the throws-on-error
  * convention so it returns the emitter-router-expected
  * `{tag:"ok"|"err", val}` shape.
  *
- * Handles the three shapes wasi-polyfill fns come in:
- *   - Sync bare-return → `{tag:"ok", val: <bare>}`
- *   - Sync throw       → `{tag:"err", val: <mapped>}`
- *   - Async (Promise)  → same rules resolved through the promise
+ * Structural detection at call time:
+ *
+ *   - Sync throw / Promise rejection → `{tag:"err", val:<mapped>}`
+ *     via {@link recoverErrorVariant}.
+ *   - Already-shaped return with exactly `tag` + `val` own keys
+ *     where `tag` is `"ok"` or `"err"` → passed through unchanged
+ *     (same object identity). Protects against double-wrapping when
+ *     an adapted-interface fn happens to already return the
+ *     emitter-expected shape.
+ *   - Anything else → `{tag:"ok", val:<returned>}`.
  *
  * The router itself is Promise-aware — it forwards a returned Promise
  * to the wasm-cm dispatcher's Suspending path — so returning a Promise
@@ -144,6 +207,9 @@ export const RESULT_SHAPE_ADAPTERS: Readonly<
  * impls. Sync impls stay sync (no accidental async lift that would
  * force the router down the JSPI branch when the guest expected a
  * synchronous frame).
+ *
+ * Signature is preserved from the pre-FU-4 shape for backward
+ * compat — external callers still pass `errShape` explicitly.
  */
 export function wrapResultReturningFn(
   fn: (...args: unknown[]) => unknown,
@@ -156,18 +222,58 @@ export function wrapResultReturningFn(
     } catch (thrown) {
       return { tag: "err", val: recoverErrorVariant(thrown, errShape) };
     }
-    if (out !== null && typeof out === "object" && "then" in out &&
-        typeof (out as PromiseLike<unknown>).then === "function") {
+    if (
+      out !== null &&
+      typeof out === "object" &&
+      "then" in out &&
+      typeof (out as PromiseLike<unknown>).then === "function"
+    ) {
       return (out as PromiseLike<unknown>).then(
-        (val) => ({ tag: "ok", val }),
+        (val) => wrapOkOrPassThrough(val),
         (thrown) => ({
           tag: "err",
           val: recoverErrorVariant(thrown, errShape),
         }),
       );
     }
-    return { tag: "ok", val: out };
+    return wrapOkOrPassThrough(out);
   };
+}
+
+/**
+ * Fold a bare (or already-shaped) impl return into the emitter's
+ * expected `{tag, val}` shape. Already-shaped values pass through by
+ * reference — preserving object identity means a caller that
+ * asserts `expect(fn()).toBe(precomputedTagVal)` still passes across
+ * the wrap.
+ */
+function wrapOkOrPassThrough(val: unknown): unknown {
+  if (isAlreadyShaped(val)) return val;
+  return { tag: "ok", val };
+}
+
+/**
+ * A "plain object with exactly `tag` + `val` own keys where `tag` is
+ * `"ok"` or `"err"`" — the structural signature of an already-
+ * emitter-shape-compatible return. Kept strict (exactly two own
+ * keys) to keep the false-positive space tiny: a domain object that
+ * happens to carry unrelated `tag` / `val` fields plus extras is
+ * not mistaken for a result shape.
+ *
+ * The check is intentionally shallow — no recursive shape inspection
+ * of `val`. Runtime cost: one typeof, up to two property reads, one
+ * `Object.keys().length` call. Same order of magnitude as the old
+ * per-fn allow-list lookup.
+ */
+function isAlreadyShaped(val: unknown): boolean {
+  if (val === null || typeof val !== "object") return false;
+  const o = val as { tag?: unknown; val?: unknown };
+  const t = o.tag;
+  if (t !== "ok" && t !== "err") return false;
+  if (!("val" in o)) return false;
+  // Strict: exactly two own props. Extras would suggest the caller
+  // handed us a richer domain object that isn't a WIT result shape.
+  return Object.keys(o).length === 2;
 }
 
 /**

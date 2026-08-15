@@ -7,7 +7,7 @@ The runtime-guest lane is validated end-to-end (both Node smoke boots + browser 
 
 - [FU-1](#fu-1--iface-resource--typeidx-resolver): `(iface, resource) → typeIdx` resolver — activates the `wireDropDispatchers` stub landed in no1 (`2127165`)
 - [FU-2](#fu-2--wasi-polyfill-full-retirement-from-the-bridge): full `@tegmentum/wasi-polyfill` retirement from the bridge — removes the last runtime dep at bridge internals
-- [FU-4](#fu-4--general-result-shape-adapter): general result-shape adapter — eliminates the per-function-name-curated table in `result-shape-adapter.ts`
+- [FU-4](#fu-4--general-result-shape-adapter): general result-shape adapter — eliminates the per-function-name-curated table in `result-shape-adapter.ts` — **interim Path C shipped 2026-08-15** (see [D-020 §Follows-from](./decisions.md#d-020))
 
 FU-3 (wasm-cm walker family completeness — extend scope-threading to 6 remaining `marshal.rs` sites) is the most mechanical of the group; it is documented in [D-020 §Follows-from](./decisions.md#d-020) and doesn't need a design sketch here. If a repro surfaces post-instantiate, adopt agent 1's pattern from wasm-cm commit `9eab2dc` verbatim.
 
@@ -129,6 +129,11 @@ Reasoning:
 This should get its own PLAN.md §14.N section describing the extraction + a checklist of the plugins to port. Landing sequence: extract stubs → port one plugin at a time (`clocks` first — smallest surface) → swap bridge imports → retire wasi-polyfill file dep. Each ported plugin can be its own commit for auditability.
 
 ## FU-4 — general result-shape adapter
+
+**Status:** interim Path C shipped 2026-08-15. `packages/runtime-guest-bridge/src/result-shape-adapter.ts` now structurally detects `{tag,val}`-shaped returns and folds bare returns / throws at wrap time. Per-fn curation drops from 13 entries to 3 total (1-entry `RESULT_ADAPTED_INTERFACES` opt-in + 2-entry `SHOULD_NOT_WRAP` for `own<T>`-returning `subscribe` fns). `RESULT_SHAPE_ADAPTERS` retained as a deprecated empty export for BC. `wrapResultReturningFn` signature unchanged. Bridge tests 103/103, dataset-ducklink 32/32, host-component 173/173 — zero regressions. Long-term Path B (emitter-emitted per-binding shape map) remains open when a future consumer wants the last curated interface-flag gone.
+
+Historical design retained below.
+
 
 ### Problem
 

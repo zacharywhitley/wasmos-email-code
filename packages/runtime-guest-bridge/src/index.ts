@@ -97,7 +97,10 @@ export {
 
 export {
   type ResultErrorShape,
+  RESULT_ADAPTED_INTERFACES,
   RESULT_SHAPE_ADAPTERS,
+  SHOULD_NOT_WRAP,
+  pickWrapShape,
   wrapResultReturningFn,
 } from "./result-shape-adapter.js";
 
