@@ -464,6 +464,137 @@ fn round_trip_nested_simple_through_node() {
     );
 }
 
+// ── Phase 2f: inline-defined resource + adopt smoke ────────────
+
+#[test]
+fn shape_inline_resource_table_emitted() {
+    // 92-inline-resource.wasm defines a resource type inline (with a
+    // destructor) and canon-lowers `resource.new` / `resource.rep` /
+    // `resource.drop`. Phase 2f synthesises a scope-local
+    // `_rt_inline_...` table + JS-closure drops, distinct from the
+    // imported-resource path exercised by 82-imported-resource.wasm.
+    let src = transpile_fixture("92-inline-resource.wasm");
+    assert!(
+        src.contains("const _rt_inline_root__t0 = _makeResourceTable(0);"),
+        "expected inline-resource table binding at module scope"
+    );
+    // The from-exports bag routes `new/rep/drop` to scope-local
+    // closures — no `_wasmImports[...][[resource-drop]...]` reach
+    // since the resource is guest-owned (defined inline, no host
+    // trampoline).
+    assert!(
+        src.contains("_bag[\"new\"] = ((rep) => _rscTableCreateOwn(_rt_inline_root__t0, rep));"),
+        "expected inline resource.new closure over the scope-local table"
+    );
+    assert!(
+        src.contains("_bag[\"rep\"] = ((h) => _rscTableGet(_rt_inline_root__t0, h).rep);"),
+        "expected inline resource.rep closure over the scope-local table"
+    );
+    // Drop closure invokes the destructor (the fixture declares one).
+    assert!(
+        src.contains("_bag[\"drop\"] = ((h) => { const _e = _rscTableRemove(_rt_inline_root__t0, h);"),
+        "expected inline resource.drop closure with dtor invocation over the scope-local table"
+    );
+    // Guardrail: the imported-resource host trampoline shape MUST NOT
+    // appear — inline resources aren't host-imported.
+    assert!(
+        !src.contains("[resource-drop]$root-resource"),
+        "inline resource must not emit a host-facing [resource-drop] key"
+    );
+}
+
+#[test]
+fn round_trip_inline_resource_through_node() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("92-inline-resource.wasm");
+    let mjs = write_scratch("92-inline-resource.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate();
+        const got = exp.run();
+        if (got !== 42) throw new Error("expected 42, got " + got);
+        console.log("INLINE_RESOURCE_TRANSPILE_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("INLINE_RESOURCE_TRANSPILE_OK"),
+        "driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
+/// Absolute path to a candidate adopt fixture. Optional — the test
+/// silently skips if the file is missing (cognition-side build
+/// artefact, not committed to this repo).
+fn cognition_adopt_fixture(name: &str) -> Option<PathBuf> {
+    let candidates = [
+        format!(
+            "{}/../cognition/web/public/adopt/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ),
+        format!(
+            "{}/../cognition/target/wasm32-wasip1/release/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ),
+    ];
+    candidates.into_iter().map(PathBuf::from).find(|p| p.exists())
+}
+
+#[test]
+fn adopt_transpile_smoke_wasi_nn_ort() {
+    // Passing-transpile stretch (P2f.5): the composed cognition
+    // adopt `.wasm` must transpile without emitting a typed error.
+    // Instantiation may still fail if the caller doesn't provide
+    // real host bindings — that's out of scope for this test.
+    let Some(path) = cognition_adopt_fixture("wasi-nn-ort-smoke.adopt.wasm") else {
+        eprintln!("skipping: wasi-nn-ort-smoke.adopt.wasm not present locally");
+        return;
+    };
+    let bytes = fs::read(&path).expect("read adopt fixture");
+    let src = transpile_component(&bytes)
+        .unwrap_or_else(|e| panic!("transpile {}: {e:#}", path.display()));
+    // Sanity: emitted module includes at least one core-instance +
+    // one flat `_instances[]` slot + the module has a real
+    // `instantiate` entry point.
+    assert!(
+        src.contains("export async function instantiate"),
+        "expected instantiate export in emitted module"
+    );
+    assert!(
+        src.contains("_instances = new Array("),
+        "expected core-instance array declaration"
+    );
+}
+
+#[test]
+fn adopt_transpile_smoke_inflect() {
+    let Some(path) = cognition_adopt_fixture("inflect.adopt.wasm") else {
+        eprintln!("skipping: inflect.adopt.wasm not present locally");
+        return;
+    };
+    let bytes = fs::read(&path).expect("read adopt fixture");
+    let src = transpile_component(&bytes)
+        .unwrap_or_else(|e| panic!("transpile {}: {e:#}", path.display()));
+    // Passing-transpile: DefinedInline resource resolution must
+    // route through `_rt_inline_...`, not through an undefined
+    // `_wasmImports[..."@0.2.3"]` (the wasi:io/streams@0.2.3
+    // interface is nested-scope-only for inflect.adopt.wasm).
+    assert!(
+        src.contains("_rt_inline_"),
+        "expected inline-resource table binding (inflect adopts define \
+         wasi:io/streams's input-stream/output-stream inline)"
+    );
+    assert!(
+        src.contains("export async function instantiate"),
+        "expected instantiate export"
+    );
+}
+
 // ── 3. Guardrails on error surface ─────────────────────────────
 
 #[test]

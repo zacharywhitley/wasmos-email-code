@@ -93,6 +93,25 @@ wac plug --plug plug.wasm socket.wasm -o - \
   > $OLDPWD/tests/fixtures/wasm/91-wac-plug.wasm
 ```
 
+## 92-inline-resource.wasm — inline-defined resource (Phase 2f)
+
+Direct component-form WAT ([`92-inline-resource.wat`](92-inline-resource.wat)).
+The component defines a resource type inline (`(type $t (resource
+(rep i32) (dtor (func $dtor))))`) rather than importing it, then
+canon-lowers `resource.new` / `resource.rep` / `resource.drop`
+intrinsics that a driver core module calls. Exercises the Phase 2f
+defined-inline path: the emitter synthesises a scope-local
+`_rt_inline_root__t0 = _makeResourceTable(0)` binding and routes
+each intrinsic to a self-contained JS closure over that table
+(rather than to `_wasmImports[ns][[resource-drop]name]` which only
+applies to imported resources).
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/92-inline-resource.wat \
+  -o tests/fixtures/wasm/92-inline-resource.wasm
+```
+
 ## 82-imported-resource.wasm — imported resource type
 
 Built via `wasm-tools component embed` + `wasm-tools component new`
