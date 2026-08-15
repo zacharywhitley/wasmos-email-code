@@ -38,6 +38,7 @@
 import type { WasiPlugin } from './core/types.js'
 import type { PolicyConfig } from './core/policy.js'
 import { cliPlugins } from './plugins/cli/index.js'
+import { clocksPlugins } from './plugins/clocks/index.js'
 import { ioPlugins } from './plugins/io/index.js'
 
 // ---------------------------------------------------------------------------
@@ -190,4 +191,18 @@ export function createCliPlugin(
         ? { env: options.environment }
         : undefined,
   }
+}
+
+/**
+ * Build the wasi:clocks plugin family (monotonic-clock, wall-clock).
+ * Zero-option — the default `performance` + `date` implementations
+ * are backed by `performance.now()` and `Date.now()` respectively.
+ *
+ * The `virtual` implementations (for deterministic testing) are also
+ * ported and live under `plugins/clocks/impl-virtual.ts`; opt into
+ * them by building the polyfill by hand and passing a `PluginOverride`
+ * with `implementation: "virtual"` on the corresponding interface.
+ */
+export function createClocksPlugin(): PluginBundle {
+  return { plugins: clocksPlugins }
 }
