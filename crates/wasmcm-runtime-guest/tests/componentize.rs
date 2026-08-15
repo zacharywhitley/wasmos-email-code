@@ -316,18 +316,16 @@ fn component_blob_is_deterministic() {
 // Ref-rewriting projection helper so its returned TypeDef's inner
 // Refs are scope-safe.
 //
-// R3-Lower/R4/R4.N/zero-copy merge (2026-08-15): eaee02f merged into
-// main brings the marshal-plan wire (`wasmcm_set_marshal_plan_enabled`,
+// R3-Lower/R4/R4.N/zero-copy merge refresh (cc152c0, 2026-08-15):
+// merged eaee02f into main. Brings the marshal-plan wire
+// (`wasmcm_set_marshal_plan_enabled`,
 // `wasmcm_trampoline_plan_{used,fallback}_count` C-ABI exports) plus
 // Wall 22 zero-copy `host_callback_dispatch` (skips the args-frame
-// memcpy). Also brings the Wall-1 hot-fix: `wasmcm_scratch_enter_call`
-// / `wasmcm_scratch_exit_call` exports withheld pending an interpreter
-// follow-up. Combined nm3 + Wall-8L3 + R3-Lower/R4 + zero-copy + hot-fix
-// state means both pre-merge SHA candidates are stale — the value below
-// is the pre-Wall-8L3 nm3-only baseline, kept until follow-up
-// regenerates against the merged state.
+// memcpy). Wall-1 hot-fix (c5c49aa) withheld
+// `wasmcm_scratch_{enter,exit}_call` exports pending interpreter
+// follow-up. Regenerated against the merged binary.
 const EXPECTED_TASK36_SHA: &str =
-    "8cff24e537e08115d885ccc2afd024394afce6a80cbaed6860a699a3ba391a4f";
+    "29897f1a1c09df117cd30dd79bd554cdda4bdbf785723ce1e86d31b924470775";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -340,11 +338,11 @@ const EXPECTED_TASK36_SHA: &str =
 // ADR-0026 delta since the fix branch's original build shifts the
 // deterministic bytes, so both receipts move together).
 // Refreshed 2026-08-12 for ADR-0026 §F.6e step 4a exports.
-// Refreshed 2026-08-14 for nm3 export.
-// See EXPECTED_TASK36_SHA comment above: combined post-merge state
-// makes this value stale — follow-up regeneration required.
+// Regenerated 2026-08-15 against wasm-cm cc152c0 (merge of eaee02f
+// into main; see EXPECTED_TASK36_SHA comment above for the workstreams
+// this build carries).
 const PRE_WASM_OPT_SHA: &str =
-    "0facdf88f2786d3cb620d258d496a877bc46d60aa1b02dece441c27906f7f83f";
+    "8cd6dd5c7e761921f1222e5a82a01e7f124b298f27111ffd8b802b713cf014b9";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {
