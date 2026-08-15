@@ -30,7 +30,7 @@ use wasmcm_runtime::{
 };
 
 use crate::allocator::{
-    dispatch_alloc, dispatch_free, scratch_enter_call, scratch_exit_call, scratch_get_active,
+    dispatch_alloc, dispatch_free, scratch_get_active,
     scratch_set_active,
 };
 use crate::codec;
@@ -189,44 +189,29 @@ pub extern "C" fn wasmcm_scratch_set_active(handle: u32) {
     unsafe { scratch_set_active(handle) };
 }
 
-/// Wall 28b (per-fiber heap-backed scratch): allocate a fresh heap-backed
-/// scratch region for the calling fiber and make it active. Returns the
-/// region handle (always ≥ 1). Paired with [`wasmcm_scratch_exit_call`]
-/// on the fiber's return path.
-///
-/// `capacity_hint` is a size hint the region can pre-reserve to reduce
-/// grow-and-copy cost; pass 0 to start empty and grow on demand.
-///
-/// See `wasmcm-runtime-guest-loader.mjs`'s `_scratchEnter` for the
-/// paired JS-side call; every JSPI-aware entry-point wrapper (callExport,
-/// dispatchHostCallback, etc.) captures a fresh region here so
-/// concurrent JSPI fibers each hold their own arena.
-///
-/// # Safety
-///
-/// Mutates the module-local region table. Single-threaded wasm.
-#[no_mangle]
-pub extern "C" fn wasmcm_scratch_enter_call(capacity_hint: u32) -> u32 {
-    let _ = capacity_hint; // reserved for a future pre-reserve optimisation
-    // SAFETY: single-threaded wasm; leaf mutation.
-    unsafe { scratch_enter_call() }
-}
+// Wall 28b (per-fiber heap-backed scratch) C-ABI exports intentionally
+// withheld pending an interpreter fix — see 2026-08-15 hot-fix comment
+// below. Removing these two `wasmcm_scratch_{enter,exit}_call` exports
+// makes the JS loader's `typeof ex.wasmcm_scratch_enter_call ===
+// "function"` gate fall back to a no-op, so per-fiber region isolation
+// is silently disabled and every call runs on region 0 (the shared
+// arena). That is the pre-`fde3a5a` behaviour that opencv + embed
+// pipelines depend on.
+//
+// Hot-fix (2026-08-15): commit `fde3a5a` exposed these exports and
+// exposed a latent interpreter bug — `with_state` re-entry / dispatch
+// state that is not fiber-local — surfacing as `memory access out of
+// bounds` on opencv's grayscale conversion (and previously flagged in
+// fde3a5a's own commit message on girder's `loop_recv_reply`). Bisect
+// isolated fde3a5a as the sole regression between `af8c53e` (good) and
+// `63eaae8` (main tip, bad): opencv smoke goes 12/12 → 10/1 there.
+//
+// Undoing just the two C-ABI exports is the minimal effective revert
+// (the internal `scratch_enter_call` / `scratch_exit_call` fns in
+// `crate::allocator` stay, so the machinery is ready to re-enable when
+// the follow-up interpreter fix lands). Re-add these two exports as
+// part of that landing.
 
-/// Wall 28b: release a per-fiber scratch region previously returned by
-/// [`wasmcm_scratch_enter_call`]. If the region still holds live bytes
-/// (typically a return-frame pointer the host will read + free), the
-/// region is marked retired; its backing memory persists until the
-/// host's paired `wasmcm_free` for that pointer, at which point the
-/// slot is dropped. Otherwise the region is freed immediately.
-///
-/// # Safety
-///
-/// Mutates the module-local region table. Single-threaded wasm.
-#[no_mangle]
-pub extern "C" fn wasmcm_scratch_exit_call(handle: u32) {
-    // SAFETY: single-threaded wasm; leaf mutation.
-    unsafe { scratch_exit_call(handle) };
-}
 
 /// Wall 28e diag: turn the trace-ring recorder on. See
 /// [`crate::diag`] for the taxonomy of events and the ring semantics.
