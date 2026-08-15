@@ -1418,7 +1418,7 @@ fn variant_case_flats_local(
 /// `UnknownResourceType` diagnostic those had pre-wall-12, but named
 /// with the local target to point the next-rung agent at the
 /// enclosing interface rather than at the outer type space.
-fn resolve_resource_id_local(
+pub(crate) fn resolve_resource_id_local(
     _component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     target: TypeIdx,
