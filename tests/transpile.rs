@@ -767,6 +767,149 @@ fn round_trip_cross_scope_list_u32_boundary() {
     );
 }
 
+// ── Phase 2i: cross-scope compound aggregate trampolines ────────
+
+/// Compound record ARG + compound record RETURN across the top-level
+/// export cross-scope boundary. Verifies:
+/// - `emit_flat_lower_mem` walks record fields into flat dst args,
+/// - `_lift_<slug>` compound helper handles the indirect return,
+/// - `_lower_<slug>` compound helper handles the return copy-back,
+/// - `contains_variant` upgrade doesn't over-trigger for pure-scalar
+///   records (both sides use flat encoding).
+#[test]
+fn shape_cross_scope_compound_record_trampoline_emitted() {
+    let src = transpile_fixture("96-nested-record-boundary.wasm");
+    assert!(
+        src.contains(
+            "// Phase 2h cross-scope trampoline: root -> c1 :: local:sock/iface-b#pack-and-sum"
+        ),
+        "expected top-level compound record trampoline for pack-and-sum"
+    );
+    // Field decomposition: the {x, y} record's u32 fields must be
+    // reified in JS and re-lowered as separate flat slots. The lifter
+    // yields a record literal `{ x: ..., y: ... }`.
+    assert!(
+        src.contains("x:") && src.contains("y:"),
+        "expected record field lift for {{x, y}} param"
+    );
+    // Indirect return path — the compound helper `_lift_<slug>` reads
+    // the returned pointer from dstMem, `_lower_<slug>` writes it into
+    // srcMem at the caller-provided return-area ptr.
+    assert!(
+        src.contains("_lift_") && src.contains("(dstMem, _dstRetPtr)"),
+        "expected compound helper lift from dstMem at _dstRetPtr"
+    );
+}
+
+#[test]
+fn round_trip_cross_scope_compound_record_boundary() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("96-nested-record-boundary.wasm");
+    let mjs = write_scratch("96-nested-record-boundary.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate({{}});
+        const got = exp["local:sock/iface-b"]["pack-and-sum"]({{ x: 10, y: 20 }}, 0.5);
+        if (got.sum !== 30) throw new Error("sum mismatch: " + got.sum);
+        if (Math.abs(got["scaled-x"] - 5.0) > 1e-6)
+            throw new Error("scaled-x mismatch: " + got["scaled-x"]);
+        if (Math.abs(got["scaled-y"] - 10.0) > 1e-6)
+            throw new Error("scaled-y mismatch: " + got["scaled-y"]);
+        // Second call to ensure realloc/heap re-use holds.
+        const g2 = exp["local:sock/iface-b"]["pack-and-sum"]({{ x: 1, y: 2 }}, 2.0);
+        if (g2.sum !== 3) throw new Error("g2 sum mismatch: " + g2.sum);
+        if (Math.abs(g2["scaled-x"] - 2.0) > 1e-6)
+            throw new Error("g2 scaled-x mismatch: " + g2["scaled-x"]);
+        console.log("CROSS_SCOPE_RECORD_ROUND_TRIP_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("CROSS_SCOPE_RECORD_ROUND_TRIP_OK"),
+        "compound record round-trip driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
+/// Compound variant RETURN + option<u32> PARAM (asymmetric src/dst
+/// calling convention — JS caller uses indirect for the option,
+/// wasm target uses flat per canonical ABI). Verifies the Phase 2i
+/// bridge between the two conventions.
+#[test]
+fn shape_cross_scope_variant_trampoline_emitted() {
+    let src = transpile_fixture("97-nested-variant-boundary.wasm");
+    assert!(
+        src.contains(
+            "// Phase 2h cross-scope trampoline: root -> c1 :: local:sock/iface-b#classify"
+        ),
+        "expected top-level variant/option trampoline for classify"
+    );
+    // Option is indirect on the src side (JS caller upgrades via
+    // `contains_variant`) — the trampoline lifts through the compound
+    // helper `_lift_<slug>` on srcMem. Then re-decomposes to flat args
+    // for the wasm target (which uses canonical flat encoding for the
+    // 2-slot option<u32>). Presence of `_lift_anon` followed by a disc
+    // helper `_od` and payload helper `_op` is the load-bearing shape.
+    assert!(
+        src.contains("_lift_anon") && src.contains("(srcMem, _a[0])"),
+        "expected option indirect-src lift via compound helper on srcMem"
+    );
+    assert!(
+        src.contains("const _od0 = ("),
+        "expected disc reconstruction for flat option lowering"
+    );
+    // Compound variant return: `_lift_<Shape>(dstMem, _dstRetPtr)` +
+    // `_lower_<Shape>(srcMem, srcRealloc, ...)`.
+    assert!(
+        src.contains("_lift_Shape(dstMem, _dstRetPtr)"),
+        "expected compound variant lift from dstMem"
+    );
+    assert!(
+        src.contains("_lower_Shape(srcMem, srcRealloc,"),
+        "expected compound variant lower into srcMem"
+    );
+}
+
+#[test]
+fn round_trip_cross_scope_variant_boundary() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("97-nested-variant-boundary.wasm");
+    let mjs = write_scratch("97-nested-variant-boundary.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate({{}});
+        const iface = exp["local:sock/iface-b"];
+        // threshold=10, n=5 -> small(5).
+        const r1 = iface.classify(10, 5);
+        if (r1.tag !== "small" || r1.val !== 5)
+            throw new Error("r1 mismatch: " + JSON.stringify(r1));
+        // threshold=10, n=20 -> large(20).
+        const r2 = iface.classify(10, 20);
+        if (r2.tag !== "large" || r2.val !== 20)
+            throw new Error("r2 mismatch: " + JSON.stringify(r2));
+        // No threshold, n=7 -> medium(7).
+        const r3 = iface.classify(undefined, 7);
+        if (r3.tag !== "medium" || r3.val !== 7)
+            throw new Error("r3 mismatch: " + JSON.stringify(r3));
+        console.log("CROSS_SCOPE_VARIANT_ROUND_TRIP_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("CROSS_SCOPE_VARIANT_ROUND_TRIP_OK"),
+        "compound variant round-trip driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
 /// Regression guard: `91-wac-plug.wasm`'s SCALAR-only pass-through
 /// must still emit the Phase 2g permissive shim (no P2h trampoline
 /// upgrade), and its round-trip must still succeed. Ensures the P2h

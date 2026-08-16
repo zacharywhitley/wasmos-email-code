@@ -168,6 +168,70 @@ WIT
 # tests/fixtures/wasm/94-nested-list-boundary.wasm.
 ```
 
+## 96-nested-record-boundary.wasm — cross-scope compound record (Phase 2i)
+
+Same `wac plug` shape as `94-nested-list-boundary.wasm`, but the
+top-level `iface-b#pack-and-sum` export carries a compound record
+`{ x: u32, y: u32 }` as an ARG and returns a compound record
+`{ sum: u32, scaled-x: f32, scaled-y: f32 }` (mixed-type fields,
+indirect return per canonical ABI). The wac-plug INTERNAL boundary
+(socket→plug) stays scalar-only (`iface-a.add(u32, u32) -> u32`) so
+this fixture isolates the Phase 2i compound record path to the
+top-level cross-scope trampoline (ctx-typed lookup succeeds, the
+memory-parameterized `emit_flat_lower_mem` + `lift_flat_expr_mem`
+helpers marshal fields verbatim, indirect-return path uses
+`_lift_Packed` / `_lower_Packed` compound helpers).
+
+```sh
+# Same recipe as 93 with the following WIT + WAT sources:
+cat > socket.wit <<'WIT'
+package local:sock;
+
+interface iface-a {
+  add: func(x: u32, y: u32) -> u32;
+}
+
+interface iface-b {
+  record point { x: u32, y: u32 }
+  record packed { sum: u32, scaled-x: f32, scaled-y: f32 }
+  pack-and-sum: func(p: point, scale: f32) -> packed;
+}
+
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a { add: func(x: u32, y: u32) -> u32; }
+world plug { export iface-a; }
+WIT
+# ...then embed + compose per the 93 recipe, output to
+# tests/fixtures/wasm/96-nested-record-boundary.wasm.
+```
+
+## 97-nested-variant-boundary.wasm — cross-scope variant + option (Phase 2i)
+
+Same `wac plug` shape but the top-level `iface-b#classify` export
+carries an `option<u32>` PARAM (indirect on the JS caller side per
+emit_export_body's `contains_variant` upgrade, flat on the wasm target
+per canonical ABI — trampoline bridges the mismatch) and returns a
+`variant shape { small(u32), medium(u32), large(u32) }`. Exercises
+Phase 2i's asymmetric src/dst calling-convention handling and the
+compound variant lift + lower path in the ctx-typed trampoline.
+
+```sh
+cat > socket.wit <<'WIT'
+package local:sock;
+interface iface-a { identity: func(n: u32) -> u32; }
+interface iface-b {
+  variant shape { small(u32), medium(u32), large(u32) }
+  classify: func(threshold: option<u32>, n: u32) -> shape;
+}
+world sock { import iface-a; export iface-b; }
+WIT
+# ...then embed + compose per the 93 recipe, output to
+# tests/fixtures/wasm/97-nested-variant-boundary.wasm.
+```
+
 ## 92-inline-resource.wasm — inline-defined resource (Phase 2f)
 
 Direct component-form WAT ([`92-inline-resource.wat`](92-inline-resource.wat)).

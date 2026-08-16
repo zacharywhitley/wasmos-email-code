@@ -4098,26 +4098,43 @@ fn emit_cross_scope_trampoline(
     boundary_name: &str,
     f: &wit_parser::Function,
 ) -> Result<String> {
-    // Convert the world-level WIT function to WitSig-form and delegate.
-    let params: Vec<WitPrimType> = f
-        .params
-        .iter()
-        .map(|p| wit_ty_to_prim(ctx, &p.ty))
-        .collect();
-    let result = f.result.as_ref().map(|t| wit_ty_to_prim(ctx, t));
-    emit_cross_scope_trampoline_body(
+    // Phase 2i — route the ctx-typed path through the ctx-aware body
+    // that handles compound aggregates (record/tuple/variant/option/
+    // result/list<compound>) via memory-parameterized flat lift/lower
+    // helpers. The sig-typed path continues to use the WitPrimType-based
+    // body (which degrades cleanly on compound types the extractor can't
+    // recover).
+    //
+    // src_convention_js — true when the caller of this trampoline is
+    // JS-side `emit_export_body` (its `contains_variant` heuristic
+    // upgrades option/variant params to indirect passing, even below the
+    // canonical MAX_FLAT_PARAMS threshold); false when the caller is a
+    // wasm module that follows the strict canonical rule. The dst side
+    // always uses the canonical rule since it targets a compiled wasm
+    // function.
+    let src_convention_js = src_scope_path.is_empty();
+    emit_cross_scope_trampoline_body_ctx(
+        ctx,
         src_scope_path,
         dst_scope_path,
         dst_global_ci,
         boundary_name,
-        &params,
-        result.as_ref(),
+        &f.params.iter().map(|p| p.ty).collect::<Vec<_>>(),
+        f.result.as_ref(),
+        src_convention_js,
     )
 }
 
 /// Convert a `wit_parser::Type` to the simplified `WitPrimType` used by
 /// the trampoline body emitter. Compound aggregates collapse to
 /// `Aggregate` (trampoline degrades with a fail-loud comment).
+///
+/// Phase 2h path — retained for the sig-typed body's WitPrimType
+/// discipline (compound aggregates the extractor can't recover fall
+/// through here). The ctx-typed trampoline path (`emit_cross_scope_trampoline`)
+/// bypasses this and drives the memory-parameterized flat lift/lower
+/// helpers directly for full compound support.
+#[allow(dead_code)]
 fn wit_ty_to_prim(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> WitPrimType {
     use wit_parser::{Handle, Type, TypeDefKind};
     match ty {
@@ -4446,6 +4463,270 @@ fn emit_cross_scope_trampoline_body(
     out.push_str(&return_stmts);
     write!(&mut out, "    }})")?;
     Ok(out)
+}
+
+/// Phase 2i — ctx-aware trampoline body that walks canonical-ABI-flat
+/// slots for every WIT type (including compound aggregates).
+///
+/// # Correctness discipline
+///
+/// For each parameter:
+/// 1. Read the flat slots from `srcMem` using `lift_flat_expr_mem` —
+///    produces a JS value that mirrors the original component-level type.
+/// 2. Lower the JS value into `dstMem` flat args using
+///    `emit_flat_lower_mem` — writes owning allocations (strings, lists,
+///    variant/option payload arrays) through `dstRealloc`.
+/// 3. Advance the src cursor by `flat_slots(ctx, ty)`.
+///
+/// For a non-scalar return (`flat_slots > 1` or list/string/handle/etc):
+/// canon-lift returns a pointer into dst memory. We allocate a return
+/// area in dst before calling, lift the compound value from
+/// `dstMem[_dstRetPtr]` via `_lift_<slug>`, then lower into src at
+/// `_a<last>` via `_lower_<slug>`. For scalar direct returns, the value
+/// comes back as `_target(...)`.
+///
+/// This is the trampoline formulation that unblocks compound-record and
+/// variant-typed cross-scope boundaries. Same-primitive-on-both-sides
+/// discipline is preserved: every lift uses `lift_flat_expr_mem` /
+/// `lift_expr_at`, every lower uses `emit_flat_lower_mem` /
+/// `lower_stmt_at`. No hand-rolled marshaling.
+fn emit_cross_scope_trampoline_body_ctx(
+    ctx: &Ctx<'_>,
+    src_scope_path: &[u32],
+    dst_scope_path: &[u32],
+    dst_global_ci: u32,
+    boundary_name: &str,
+    param_tys: &[wit_parser::Type],
+    result_ty: Option<&wit_parser::Type>,
+    src_convention_js: bool,
+) -> Result<String> {
+    use crate::emit::js;
+
+    let src_key = scope_key_str(src_scope_path);
+    let dst_key = scope_key_str(dst_scope_path);
+
+    // Compute return flat-slots to decide direct vs indirect.
+    let ret_flat = result_ty.map(|t| js::flat_slots(ctx, t)).unwrap_or(0);
+    let indirect_return = ret_flat > 1
+        || matches!(
+            result_ty,
+            Some(wit_parser::Type::String) | Some(wit_parser::Type::ErrorContext)
+        )
+        || result_ty
+            .map(|t| is_indirect_return_type(ctx, t))
+            .unwrap_or(false);
+
+    // Walk src cursor + build lift-then-lower per param.
+    //
+    // Per canonical ABI (mirrored in `emit_export_body` in js.rs), a
+    // param is passed INDIRECT (as a single pointer to memory) when
+    // either:
+    //   - its flat slot count > MAX_FLAT_PARAMS (16), or
+    //   - the type contains a variant/option/result somewhere.
+    // Otherwise the param is FLAT-passed, occupying `flat_slots` src
+    // slots.
+    //
+    // The trampoline must handle both — the caller-side (src) and
+    // callee-side (dst) both use the SAME rule for the same WIT type,
+    // so a flat param stays flat and an indirect param stays indirect.
+    // The trampoline just lifts + lowers through memory:
+    //   - flat: consume `flat_slots` src slots via `lift_flat_expr_mem`,
+    //     lower via `emit_flat_lower_mem`.
+    //   - indirect: consume 1 src slot (a pointer), lift the compound
+    //     from `srcMem[ptr]` via `_lift_<slug>`, allocate a fresh region
+    //     in dstMem and lower via `_lower_<slug>`, pass the dst pointer.
+    let mut prelude = String::new();
+    let mut translated_arg_exprs: Vec<String> = Vec::new();
+    let mut fresh: usize = 0;
+    let mut src_cursor: usize = 0;
+
+    for (i, ty) in param_tys.iter().enumerate() {
+        let slots = js::flat_slots(ctx, ty);
+        // Src side uses either the strict canonical rule (wasm caller)
+        // or emit_export_body's `contains_variant`-upgraded rule (JS caller).
+        let src_indirect = slots > 16
+            || (src_convention_js && js::contains_variant_public(ctx, ty));
+        // Dst side always uses the strict canonical rule (compiled wasm
+        // target follows canonical ABI, no extra heuristics).
+        let dst_indirect = slots > 16;
+
+        // Step 1: LIFT the value from src into a JS-shaped var.
+        let js_var = format!("_v{i}");
+        if src_indirect {
+            let src_ptr = format!("_a[{}]", src_cursor);
+            let lift_e = js::lift_expr_at(ctx, ty, "srcMem", &src_ptr);
+            writeln!(&mut prelude, "        const {js_var} = {lift_e};")?;
+            src_cursor += 1;
+        } else {
+            let (js_val_expr, used) =
+                js::lift_flat_expr_mem(ctx, ty, "_a", src_cursor, "srcMem");
+            debug_assert_eq!(used, slots, "lift_flat_expr_mem slot count mismatch");
+            writeln!(&mut prelude, "        const {js_var} = {js_val_expr};")?;
+            src_cursor += slots;
+        }
+
+        // Step 2: LOWER the JS var into dst — either flat args or a
+        // pointer to a fresh dst-allocated region.
+        if dst_indirect {
+            let (ty_size, ty_align) = js::return_area_layout(ctx, ty);
+            let dst_ptr = format!("_dstArg{i}");
+            writeln!(
+                &mut prelude,
+                "        const {dst_ptr} = dstRealloc(0, 0, {ty_align}, {ty_size});"
+            )?;
+            writeln!(
+                &mut prelude,
+                "        {};",
+                js::lower_stmt_at(ctx, ty, "dstMem", "dstRealloc", &dst_ptr, &js_var)
+            )?;
+            translated_arg_exprs.push(dst_ptr);
+        } else {
+            js::emit_flat_lower_mem(
+                ctx,
+                ty,
+                &js_var,
+                "        ",
+                &mut prelude,
+                &mut translated_arg_exprs,
+                &mut fresh,
+                "dstMem",
+                "dstRealloc",
+            )?;
+        }
+    }
+
+    // The trailing arg — if the caller lowered with a return-area
+    // pointer — occupies one extra src slot.
+    let mut src_ret_area_name: Option<String> = None;
+    if indirect_return {
+        src_ret_area_name = Some(format!("_a[{}]", src_cursor));
+        src_cursor += 1;
+    }
+    let _ = src_cursor;
+
+    // Build the return-value stanzas.
+    let mut return_stmts = String::new();
+    match result_ty {
+        Some(ret) => {
+            if indirect_return {
+                // The target is canon-lifted on the dst side: it returns
+                // a pointer into dstMem that carries the flat return
+                // slots. The caller (src) provided its own return-area
+                // pointer as the trailing flat arg — we lift the compound
+                // value from `dstMem[_dstRetPtr]` into a JS value and
+                // then lower into `srcMem[src_ret_area]`.
+                writeln!(
+                    &mut return_stmts,
+                    "        const _dstRetPtr = _target({});",
+                    translated_arg_exprs.join(", ")
+                )?;
+                let src_ret_area = src_ret_area_name.as_deref().unwrap_or("0");
+                let lift_e = js::lift_expr_at(ctx, ret, "dstMem", "_dstRetPtr");
+                let lower_stmt =
+                    js::lower_stmt_at(ctx, ret, "srcMem", "srcRealloc", src_ret_area, "_retVal");
+                writeln!(&mut return_stmts, "        const _retVal = {lift_e};")?;
+                writeln!(&mut return_stmts, "        {lower_stmt};")?;
+                writeln!(
+                    &mut return_stmts,
+                    "        if (_cabiPost) _cabiPost(_dstRetPtr);"
+                )?;
+            } else {
+                // Direct return (single flat slot). The value comes
+                // back as _target(...). For scalars + handles the
+                // slot is passed through verbatim. Handles need
+                // scope translation via the caller's handle-lift path
+                // but since Phase 2h uses ctx-level scope-idx for the
+                // handle type, direct-return scalars work as-is —
+                // the calling wasm interprets the returned u32 in its
+                // own table. This is unchanged from Phase 2h behavior
+                // for direct returns.
+                writeln!(
+                    &mut return_stmts,
+                    "        return _target({});",
+                    translated_arg_exprs.join(", ")
+                )?;
+            }
+        }
+        None => {
+            writeln!(
+                &mut return_stmts,
+                "        _target({});",
+                translated_arg_exprs.join(", ")
+            )?;
+        }
+    }
+
+    // Assemble the trampoline. Outer signature uses rest args so
+    // `_a[cursor]` in lifter output is a valid array-index expression.
+    let mut out = String::new();
+    writeln!(&mut out, "(function(..._a) {{")?;
+    writeln!(
+        &mut out,
+        "        // Phase 2h cross-scope trampoline: {src_key} -> {dst_key} :: {boundary_name}"
+    )?;
+    writeln!(
+        &mut out,
+        "        const srcMem = _scopeMem[{}];",
+        js_string(&src_key)
+    )?;
+    writeln!(
+        &mut out,
+        "        const srcRealloc = _scopeRealloc[{}];",
+        js_string(&src_key)
+    )?;
+    writeln!(
+        &mut out,
+        "        const dstMem = _scopeMem[{}];",
+        js_string(&dst_key)
+    )?;
+    writeln!(
+        &mut out,
+        "        const dstRealloc = _scopeRealloc[{}];",
+        js_string(&dst_key)
+    )?;
+    writeln!(
+        &mut out,
+        "        const _target = _instances[{g}][{k}];",
+        g = dst_global_ci,
+        k = js_string(boundary_name)
+    )?;
+    writeln!(
+        &mut out,
+        "        const _cabiPost = _instances[{g}][{k}];",
+        g = dst_global_ci,
+        k = js_string(&format!("cabi_post_{boundary_name}"))
+    )?;
+    out.push_str(&prelude);
+    out.push_str(&return_stmts);
+    write!(&mut out, "    }})")?;
+    Ok(out)
+}
+
+/// A return type is indirect if it flattens to more than one slot, OR
+/// if it's a compound aggregate that canon-lift always returns via a
+/// pointer regardless of flat count (records with a single scalar field
+/// still flatten to 1 slot in canon-lift's flat-return form, but
+/// wit-parser exposes them as an aggregate — safest to route through
+/// the memory-based helpers).
+fn is_indirect_return_type(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> bool {
+    use wit_parser::{Type, TypeDefKind};
+    match ty {
+        Type::String | Type::ErrorContext => true,
+        Type::Id(id) => {
+            let td = ctx.typedef(*id);
+            match &td.kind {
+                TypeDefKind::Record(_)
+                | TypeDefKind::Tuple(_)
+                | TypeDefKind::List(_)
+                | TypeDefKind::Variant(_)
+                | TypeDefKind::Option(_)
+                | TypeDefKind::Result(_) => true,
+                TypeDefKind::Type(inner) => is_indirect_return_type(ctx, inner),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
 }
 
 fn grow_u32(v: &mut Vec<u32>, target_len: usize, fill: u32) {

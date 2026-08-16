@@ -1607,6 +1607,451 @@ fn fresh_var(prefix: &str, ctr: &mut usize) -> String {
     v
 }
 
+/// Phase 2i — memory-parameterized companion to `emit_flat_lower` for
+/// cross-scope trampolines. Lowers `js_val` into `dst_mem` using
+/// `dst_realloc` for any owning allocations (strings, lists). All
+/// canonical-ABI-flat slots are appended to `arg_exprs` in order.
+///
+/// The compound-type helpers `_lift_<name>` / `_lower_<name>` already
+/// take memory as a parameter (they operate on (m, p) or (m, r, p, v)),
+/// so the whole tree of nested records/tuples/variants/options/results
+/// works with a single memory swap at the leaf String/List cases.
+pub(crate) fn emit_flat_lower_mem(
+    ctx: &Ctx<'_>,
+    ty: &Type,
+    js_val: &str,
+    indent: &str,
+    prelude: &mut String,
+    arg_exprs: &mut Vec<String>,
+    fresh: &mut usize,
+    dst_mem: &str,
+    dst_realloc: &str,
+) -> Result<()> {
+    if is_handle_type(ctx, ty) {
+        arg_exprs.push(handle_lower_expr(ctx, ty, js_val));
+        return Ok(());
+    }
+    match ty {
+        Type::Bool => arg_exprs.push(format!("({js_val}) ? 1 : 0")),
+        Type::S8 | Type::S16 | Type::S32 | Type::U8 | Type::U16 | Type::U32 => {
+            arg_exprs.push(format!("({js_val}) | 0"))
+        }
+        Type::S64 | Type::U64 => arg_exprs.push(format!("BigInt({js_val})")),
+        Type::F32 | Type::F64 => arg_exprs.push(format!("+({js_val})")),
+        Type::Char => arg_exprs.push(format!("({js_val}).codePointAt(0)")),
+        Type::String => {
+            let tmp = fresh_var("_s", fresh);
+            writeln!(
+                prelude,
+                "{indent}const {tmp} = _writeString({dst_mem}, {dst_realloc}, {js_val});"
+            )?;
+            arg_exprs.push(format!("{tmp}[0]"));
+            arg_exprs.push(format!("{tmp}[1]"));
+        }
+        Type::ErrorContext => arg_exprs.push(format!("_lowerErrorContext({js_val})")),
+        Type::Id(id) => {
+            let td = ctx.typedef(*id);
+            match &td.kind {
+                TypeDefKind::Future(_) => arg_exprs.push(format!("_lowerFuture({js_val})")),
+                TypeDefKind::Stream(_) => arg_exprs.push(format!("_lowerStream({js_val})")),
+                TypeDefKind::Record(r) => {
+                    for f in &r.fields {
+                        let fv = format!("({js_val}).{}", safe_ident(&f.name));
+                        emit_flat_lower_mem(
+                            ctx, &f.ty, &fv, indent, prelude, arg_exprs, fresh, dst_mem,
+                            dst_realloc,
+                        )?;
+                    }
+                }
+                TypeDefKind::Tuple(t) => {
+                    for (i, ty) in t.types.iter().enumerate() {
+                        let fv = format!("({js_val})[{i}]");
+                        emit_flat_lower_mem(
+                            ctx, ty, &fv, indent, prelude, arg_exprs, fresh, dst_mem, dst_realloc,
+                        )?;
+                    }
+                }
+                TypeDefKind::Enum(_) => {
+                    let name = type_slug(ctx, *id);
+                    arg_exprs.push(format!("_cases_{name}.indexOf({js_val})"));
+                }
+                TypeDefKind::Flags(f) => {
+                    let name = type_slug(ctx, *id);
+                    // Flags word-count > 1 flattens to N u32 slots. The
+                    // discriminator helper packs the whole flag set into
+                    // one integer; multi-word flags need per-word lowering.
+                    // Fallback for the multi-word case: emit a diagnostic
+                    // comment and pass zeros — same fail-loud posture as
+                    // Aggregate previously. Single-word (repr U8/U16/U32(1))
+                    // is the common case and lowers as one slot.
+                    match f.repr() {
+                        FlagsRepr::U8 | FlagsRepr::U16 | FlagsRepr::U32(1) => {
+                            arg_exprs.push(format!(
+                                "_flagsFromObj(_flags_{name}, {js_val})"
+                            ));
+                        }
+                        FlagsRepr::U32(n) => {
+                            // TODO(P2j): multi-word flags. Pack into N u32
+                            // slots by shifting the packed bits.
+                            writeln!(
+                                prelude,
+                                "{indent}/* WARNING: multi-word flags ({n} words) not yet lowered — packing as single-word will corrupt beyond bit 31. */"
+                            )?;
+                            arg_exprs.push(format!(
+                                "_flagsFromObj(_flags_{name}, {js_val})"
+                            ));
+                            for _ in 1..n {
+                                arg_exprs.push("0".to_string());
+                            }
+                        }
+                    }
+                }
+                TypeDefKind::List(_) => {
+                    let name = type_slug(ctx, *id);
+                    let tmp = fresh_var("_l", fresh);
+                    writeln!(
+                        prelude,
+                        "{indent}const {tmp} = _writeList({dst_mem}, {dst_realloc}, {js_val}, _elemSize_{name}, _elemAlign_{name}, _writeElem_{name});"
+                    )?;
+                    arg_exprs.push(format!("{tmp}[0]"));
+                    arg_exprs.push(format!("{tmp}[1]"));
+                }
+                TypeDefKind::Option(inner) => {
+                    // Slot 0 = disc (0=none, 1=some), then inner's flat slots.
+                    // Some payload: emit lift; None payload: zero-fill.
+                    let inner_slots = flat_slots(ctx, inner);
+                    let tmp_disc = fresh_var("_od", fresh);
+                    let tmp_pre = fresh_var("_op", fresh);
+                    // Build the payload prelude speculatively so we can
+                    // emit the entire "if some, lower payload" block.
+                    let mut some_prelude = String::new();
+                    let mut some_exprs: Vec<String> = Vec::new();
+                    let mut some_fresh = *fresh;
+                    emit_flat_lower_mem(
+                        ctx,
+                        inner,
+                        js_val,
+                        &format!("{indent}    "),
+                        &mut some_prelude,
+                        &mut some_exprs,
+                        &mut some_fresh,
+                        dst_mem,
+                        dst_realloc,
+                    )?;
+                    *fresh = some_fresh;
+                    // Emit disc + per-slot payload variables that both
+                    // arms populate.
+                    writeln!(
+                        prelude,
+                        "{indent}const {tmp_disc} = ({js_val}) === undefined ? 0 : 1;"
+                    )?;
+                    for i in 0..inner_slots {
+                        writeln!(prelude, "{indent}let {tmp_pre}_{i} = 0;")?;
+                    }
+                    writeln!(prelude, "{indent}if ({tmp_disc} === 1) {{")?;
+                    prelude.push_str(&some_prelude);
+                    for (i, e) in some_exprs.iter().enumerate() {
+                        writeln!(prelude, "{indent}    {tmp_pre}_{i} = {e};")?;
+                    }
+                    writeln!(prelude, "{indent}}}")?;
+                    arg_exprs.push(tmp_disc);
+                    for i in 0..inner_slots {
+                        arg_exprs.push(format!("{tmp_pre}_{i}"));
+                    }
+                }
+                TypeDefKind::Result(r) => {
+                    // Slot 0 = disc (0=ok, 1=err), then max(ok_slots, err_slots) payload slots.
+                    let ok_slots = r.ok.as_ref().map(|t| flat_slots(ctx, t)).unwrap_or(0);
+                    let err_slots = r.err.as_ref().map(|t| flat_slots(ctx, t)).unwrap_or(0);
+                    let payload_slots = ok_slots.max(err_slots);
+                    let tmp_disc = fresh_var("_rd", fresh);
+                    let tmp_pre = fresh_var("_rp", fresh);
+                    let mut ok_prelude = String::new();
+                    let mut ok_exprs: Vec<String> = Vec::new();
+                    let mut err_prelude = String::new();
+                    let mut err_exprs: Vec<String> = Vec::new();
+                    if let Some(ok_ty) = &r.ok {
+                        let mut inner_fresh = *fresh;
+                        emit_flat_lower_mem(
+                            ctx,
+                            ok_ty,
+                            &format!("({js_val}).val"),
+                            &format!("{indent}    "),
+                            &mut ok_prelude,
+                            &mut ok_exprs,
+                            &mut inner_fresh,
+                            dst_mem,
+                            dst_realloc,
+                        )?;
+                        *fresh = inner_fresh;
+                    }
+                    if let Some(err_ty) = &r.err {
+                        let mut inner_fresh = *fresh;
+                        emit_flat_lower_mem(
+                            ctx,
+                            err_ty,
+                            &format!("({js_val}).val"),
+                            &format!("{indent}    "),
+                            &mut err_prelude,
+                            &mut err_exprs,
+                            &mut inner_fresh,
+                            dst_mem,
+                            dst_realloc,
+                        )?;
+                        *fresh = inner_fresh;
+                    }
+                    writeln!(
+                        prelude,
+                        "{indent}const {tmp_disc} = ({js_val}).tag === \"ok\" ? 0 : 1;"
+                    )?;
+                    for i in 0..payload_slots {
+                        writeln!(prelude, "{indent}let {tmp_pre}_{i} = 0;")?;
+                    }
+                    writeln!(prelude, "{indent}if ({tmp_disc} === 0) {{")?;
+                    prelude.push_str(&ok_prelude);
+                    for (i, e) in ok_exprs.iter().enumerate() {
+                        writeln!(prelude, "{indent}    {tmp_pre}_{i} = {e};")?;
+                    }
+                    writeln!(prelude, "{indent}}} else {{")?;
+                    prelude.push_str(&err_prelude);
+                    for (i, e) in err_exprs.iter().enumerate() {
+                        writeln!(prelude, "{indent}    {tmp_pre}_{i} = {e};")?;
+                    }
+                    writeln!(prelude, "{indent}}}")?;
+                    arg_exprs.push(tmp_disc);
+                    for i in 0..payload_slots {
+                        arg_exprs.push(format!("{tmp_pre}_{i}"));
+                    }
+                }
+                TypeDefKind::Variant(v) => {
+                    // Slot 0 = disc, then max(case flat) slots.
+                    let payload_slots = v
+                        .cases
+                        .iter()
+                        .filter_map(|c| c.ty.as_ref())
+                        .map(|t| flat_slots(ctx, t))
+                        .max()
+                        .unwrap_or(0);
+                    let name = type_slug(ctx, *id);
+                    let tmp_disc = fresh_var("_vd", fresh);
+                    let tmp_pre = fresh_var("_vp", fresh);
+                    writeln!(
+                        prelude,
+                        "{indent}const {tmp_disc} = _cases_{name}.indexOf(({js_val}).tag);"
+                    )?;
+                    for i in 0..payload_slots {
+                        writeln!(prelude, "{indent}let {tmp_pre}_{i} = 0;")?;
+                    }
+                    writeln!(prelude, "{indent}switch ({tmp_disc}) {{")?;
+                    for (i, c) in v.cases.iter().enumerate() {
+                        writeln!(prelude, "{indent}    case {i}: {{")?;
+                        if let Some(ct) = &c.ty {
+                            let mut inner_prelude = String::new();
+                            let mut inner_exprs: Vec<String> = Vec::new();
+                            let mut inner_fresh = *fresh;
+                            emit_flat_lower_mem(
+                                ctx,
+                                ct,
+                                &format!("({js_val}).val"),
+                                &format!("{indent}        "),
+                                &mut inner_prelude,
+                                &mut inner_exprs,
+                                &mut inner_fresh,
+                                dst_mem,
+                                dst_realloc,
+                            )?;
+                            *fresh = inner_fresh;
+                            prelude.push_str(&inner_prelude);
+                            for (si, e) in inner_exprs.iter().enumerate() {
+                                writeln!(prelude, "{indent}        {tmp_pre}_{si} = {e};")?;
+                            }
+                        }
+                        writeln!(prelude, "{indent}        break;")?;
+                        writeln!(prelude, "{indent}    }}")?;
+                    }
+                    writeln!(prelude, "{indent}}}")?;
+                    arg_exprs.push(tmp_disc);
+                    for i in 0..payload_slots {
+                        arg_exprs.push(format!("{tmp_pre}_{i}"));
+                    }
+                }
+                TypeDefKind::Type(inner) => emit_flat_lower_mem(
+                    ctx, inner, js_val, indent, prelude, arg_exprs, fresh, dst_mem, dst_realloc,
+                )?,
+                _ => arg_exprs.push(format!(
+                    "/* flat-lower-mem unhandled: {} */ 0",
+                    td.kind.as_str()
+                )),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Phase 2i — memory-parameterized companion to `lift_flat_expr` for
+/// cross-scope trampolines. Reads canonical-ABI-flat slots from `arr`
+/// starting at `cursor`, returning `(js_expr, slots_consumed)` where
+/// String/List reads go through `src_mem`.
+///
+/// Compound helpers `_lift_<name>(m, p)` are already memory-parameterized;
+/// only the top-level flat lift (String, List, and recursive walks) needs
+/// the memory swap here.
+pub(crate) fn lift_flat_expr_mem(
+    ctx: &Ctx<'_>,
+    ty: &Type,
+    arr: &str,
+    cursor: usize,
+    src_mem: &str,
+) -> (String, usize) {
+    if is_handle_type(ctx, ty) {
+        return (handle_lift_expr(ctx, ty, &format!("{arr}[{cursor}]")), 1);
+    }
+    match ty {
+        Type::Bool => (format!("{arr}[{cursor}] !== 0"), 1),
+        Type::S8 => (format!("(({arr}[{cursor}] << 24) >> 24)"), 1),
+        Type::S16 => (format!("(({arr}[{cursor}] << 16) >> 16)"), 1),
+        Type::S32 => (format!("({arr}[{cursor}] | 0)"), 1),
+        Type::U8 => (format!("({arr}[{cursor}] & 0xff)"), 1),
+        Type::U16 => (format!("({arr}[{cursor}] & 0xffff)"), 1),
+        Type::U32 => (format!("({arr}[{cursor}] >>> 0)"), 1),
+        Type::S64 | Type::U64 => (format!("{arr}[{cursor}]"), 1),
+        Type::F32 | Type::F64 => (format!("{arr}[{cursor}]"), 1),
+        Type::Char => (format!("String.fromCodePoint({arr}[{cursor}])"), 1),
+        Type::String => (
+            format!(
+                "_readString({src_mem}, {arr}[{cursor}], {arr}[{}])",
+                cursor + 1
+            ),
+            2,
+        ),
+        Type::ErrorContext => (format!("_liftErrorContext({arr}[{cursor}])"), 1),
+        Type::Id(id) => {
+            let td = ctx.typedef(*id);
+            match &td.kind {
+                TypeDefKind::Future(_) => (format!("_liftFuture({arr}[{cursor}])"), 1),
+                TypeDefKind::Stream(_) => (format!("_liftStream({arr}[{cursor}])"), 1),
+                TypeDefKind::Record(r) => {
+                    let mut used = 0usize;
+                    let mut parts = Vec::new();
+                    for f in &r.fields {
+                        let (expr, n) =
+                            lift_flat_expr_mem(ctx, &f.ty, arr, cursor + used, src_mem);
+                        parts.push(format!("{}: {expr}", safe_ident(&f.name)));
+                        used += n;
+                    }
+                    (format!("{{ {} }}", parts.join(", ")), used)
+                }
+                TypeDefKind::Tuple(t) => {
+                    let mut used = 0usize;
+                    let mut parts = Vec::new();
+                    for ty in &t.types {
+                        let (expr, n) = lift_flat_expr_mem(ctx, ty, arr, cursor + used, src_mem);
+                        parts.push(expr);
+                        used += n;
+                    }
+                    (format!("[{}]", parts.join(", ")), used)
+                }
+                TypeDefKind::Enum(_) => {
+                    let name = type_slug(ctx, *id);
+                    (format!("_cases_{name}[{arr}[{cursor}]]"), 1)
+                }
+                TypeDefKind::Flags(f) => {
+                    let name = type_slug(ctx, *id);
+                    let words = match f.repr() {
+                        FlagsRepr::U8 | FlagsRepr::U16 => 1,
+                        FlagsRepr::U32(n) => n,
+                    };
+                    // Single-word: reify directly from the one slot.
+                    // Multi-word: only bit-range up to word 0 is decoded;
+                    // matches emit_flat_lower_mem's fail-loud posture.
+                    (
+                        format!("_flagsToObj(_flags_{name}, {arr}[{cursor}])"),
+                        words,
+                    )
+                }
+                TypeDefKind::List(_) => {
+                    let name = type_slug(ctx, *id);
+                    (
+                        format!(
+                            "_readList({src_mem}, {arr}[{cursor}], {arr}[{}], _elemSize_{name}, _elemAlign_{name}, _readElem_{name})",
+                            cursor + 1
+                        ),
+                        2,
+                    )
+                }
+                TypeDefKind::Type(inner) => lift_flat_expr_mem(ctx, inner, arr, cursor, src_mem),
+                TypeDefKind::Option(inner) => {
+                    let inner_slots = flat_slots(ctx, inner);
+                    let (some_expr, _) =
+                        lift_flat_expr_mem(ctx, inner, arr, cursor + 1, src_mem);
+                    let expr = format!(
+                        "(({arr}[{cursor}]) === 0 ? undefined : ({some_expr}))"
+                    );
+                    (expr, 1 + inner_slots)
+                }
+                TypeDefKind::Result(r) => {
+                    let ok_slots = r.ok.as_ref().map(|t| flat_slots(ctx, t)).unwrap_or(0);
+                    let err_slots = r.err.as_ref().map(|t| flat_slots(ctx, t)).unwrap_or(0);
+                    let payload_slots = ok_slots.max(err_slots);
+                    let ok_expr = match &r.ok {
+                        Some(t) => {
+                            let (e, _) =
+                                lift_flat_expr_mem(ctx, t, arr, cursor + 1, src_mem);
+                            format!("{{ tag: \"ok\", val: {e} }}")
+                        }
+                        None => "{ tag: \"ok\" }".to_string(),
+                    };
+                    let err_expr = match &r.err {
+                        Some(t) => {
+                            let (e, _) =
+                                lift_flat_expr_mem(ctx, t, arr, cursor + 1, src_mem);
+                            format!("{{ tag: \"err\", val: {e} }}")
+                        }
+                        None => "{ tag: \"err\" }".to_string(),
+                    };
+                    let expr = format!(
+                        "(({arr}[{cursor}]) === 0 ? ({ok_expr}) : ({err_expr}))"
+                    );
+                    (expr, 1 + payload_slots)
+                }
+                TypeDefKind::Variant(v) => {
+                    let payload_slots = v
+                        .cases
+                        .iter()
+                        .filter_map(|c| c.ty.as_ref())
+                        .map(|t| flat_slots(ctx, t))
+                        .max()
+                        .unwrap_or(0);
+                    let arms: Vec<String> = v
+                        .cases
+                        .iter()
+                        .map(|c| {
+                            let tag = js_string(&c.name);
+                            match &c.ty {
+                                Some(t) => {
+                                    let (e, _) =
+                                        lift_flat_expr_mem(ctx, t, arr, cursor + 1, src_mem);
+                                    format!("() => ({{ tag: {tag}, val: {e} }})")
+                                }
+                                None => format!("() => ({{ tag: {tag} }})"),
+                            }
+                        })
+                        .collect();
+                    let expr = format!(
+                        "([{}][{arr}[{cursor}]]())",
+                        arms.join(", ")
+                    );
+                    (expr, 1 + payload_slots)
+                }
+                _ => (
+                    format!("/* flat-lift-mem unhandled: {} */ null", td.kind.as_str()),
+                    1,
+                ),
+            }
+        }
+    }
+}
+
 fn lift_flat_expr(ctx: &Ctx<'_>, ty: &Type, arr: &str, cursor: usize) -> (String, usize) {
     if is_handle_type(ctx, ty) {
         return (handle_lift_expr(ctx, ty, &format!("{arr}[{cursor}]")), 1);
@@ -1852,6 +2297,35 @@ fn lower_stmt(ctx: &Ctx<'_>, ty: &Type, m: &str, r: &str, p: &str, v: &str) -> S
     }
 }
 
+/// Phase 2i — return-area size / align for a WIT return type. Used by
+/// the cross-scope trampoline emitter to size the destination-side
+/// return area it allocates before calling the target, and to align
+/// the source-side read-back into the caller-provided return area.
+pub(crate) fn return_area_layout(ctx: &Ctx<'_>, ty: &Type) -> (usize, usize) {
+    (size_of(ctx, ty), align_of(ctx, ty).max(1))
+}
+
+/// Phase 2i — memory-parameterized wrappers over `lift_expr` and
+/// `lower_stmt`. These are used by the trampoline emitter to marshal
+/// indirect-return values (which live at pointer `_dstRetPtr` on the
+/// destination side). Existing `lift_expr` / `lower_stmt` already thread
+/// the memory + realloc through as `m` / `r` parameters, so these are
+/// straight re-exports for the callers.
+pub(crate) fn lift_expr_at(ctx: &Ctx<'_>, ty: &Type, mem: &str, ptr: &str) -> String {
+    lift_expr(ctx, ty, mem, ptr)
+}
+
+pub(crate) fn lower_stmt_at(
+    ctx: &Ctx<'_>,
+    ty: &Type,
+    mem: &str,
+    realloc: &str,
+    ptr: &str,
+    val: &str,
+) -> String {
+    lower_stmt(ctx, ty, mem, realloc, ptr, val)
+}
+
 fn is_handle_type(ctx: &Ctx<'_>, ty: &Type) -> bool {
     if let Type::Id(id) = ty {
         let td = ctx.typedef(*id);
@@ -1926,6 +2400,10 @@ fn short_name(full: &str) -> String {
         Some(i) => full[i + 1..].to_string(),
         None => full.to_string(),
     }
+}
+
+pub(crate) fn contains_variant_public(ctx: &Ctx<'_>, ty: &Type) -> bool {
+    contains_variant(ctx, ty)
 }
 
 fn contains_variant(ctx: &Ctx<'_>, ty: &Type) -> bool {
