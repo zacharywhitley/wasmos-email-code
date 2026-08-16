@@ -405,6 +405,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5769a29f799fbab136aaf65b4fe5384cd7d93fe6fc9ba0dcb6c8382a1f16e27"
 dependencies = [
  "bitflags",
+ "hashbrown",
  "indexmap",
  "semver",
 ]
@@ -433,6 +434,8 @@ dependencies = [
  "heck",
  "indexmap",
  "insta",
+ "serde_json",
+ "wasmparser",
  "wit-parser",
 ]
 

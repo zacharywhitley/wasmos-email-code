@@ -1,0 +1,370 @@
+# Hand-authored fixtures for the Option E Phase 2c transpile tests
+
+Every fixture in `tests/fixtures/wasm/8*.wasm` is hand-authored (no
+compiler emission) so the transpile test suite can drive the emitter
+through known-shape corners without depending on cargo-component or a
+Rust guest toolchain.
+
+## 80-two-modules.wasm — cross-module wiring
+
+Direct component-form WAT (this file:
+[`80-two-modules.wat`](80-two-modules.wat)). Two core modules; module
+`$app` imports `env.add` from module `$lib`. Rebuild:
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/80-two-modules.wat \
+  -o tests/fixtures/wasm/80-two-modules.wasm
+```
+
+## 81-host-imported.wasm — canon-lowered host trampoline
+
+Direct component-form WAT ([`81-host-imported.wat`](81-host-imported.wat)).
+Component-level import `log-i32` is `canon lower`-ed into a synthetic
+core instance whose `log` export the core module imports as
+`env.log`. Rebuild:
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/81-host-imported.wat \
+  -o tests/fixtures/wasm/81-host-imported.wasm
+```
+
+## 90-nested-simple.wasm — single nested-component (Phase 2e)
+
+Direct component-form WAT ([`90-nested-simple.wat`](90-nested-simple.wat)).
+Root component defines a nested component `$inner` that holds one
+core module; root instantiates `$inner` and aliases its exported
+`add-one` back into the root's exports. Simplest possible
+nested-component shape. Exercises: descent through `ComponentSection`,
+`ComponentInstance::Instantiate` at root, alias-of-instance-export
+resolution across scopes.
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/90-nested-simple.wat \
+  -o tests/fixtures/wasm/90-nested-simple.wasm
+```
+
+## 91-wac-plug.wasm — wac-plug adapter boundary (Phase 2e)
+
+Built via `wac plug` from a hand-authored plug+socket pair. The
+socket imports `local:sock/iface-a`; the plug exports it. `wac plug`
+composes them into a self-contained component (0 top-level imports).
+Exercises the cross-scope alias resolver: the socket's canon-lower of
+`iface-a.do-add` must resolve back through the outer scope's
+instantiate args + the plug's exported instance to the plug's core-func
+export — a **scalar-only pass-through** in Phase 2e (no JS-mediated
+marshaling; the canonical-ABI lift-then-lower on a scalar signature
+is the identity bitcast, so wasm→wasm direct-call preserves value).
+
+```sh
+# Prerequisite: a working `wac` (>= 0.10) on PATH.
+cd $(mktemp -d)
+cat > socket.wit <<'WIT'
+package local:sock;
+interface iface-a { do-add: func(x: u32, y: u32) -> u32; }
+interface iface-b { add-two: func(n: u32) -> u32; }
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a { do-add: func(x: u32, y: u32) -> u32; }
+world plug { export iface-a; }
+WIT
+cat > socket.wat <<'WAT'
+(module
+  (import "local:sock/iface-a" "do-add" (func $add (param i32 i32) (result i32)))
+  (func (export "local:sock/iface-b#add-two") (param i32) (result i32)
+    local.get 0 i32.const 2 call $add)
+  (memory (export "memory") 1))
+WAT
+cat > plug.wat <<'WAT'
+(module
+  (func (export "local:sock/iface-a#do-add") (param i32 i32) (result i32)
+    local.get 0 local.get 1 i32.add)
+  (memory (export "memory") 1))
+WAT
+wasm-tools component embed --world sock socket.wit socket.wat -o socket.embed.wasm
+wasm-tools component new socket.embed.wasm -o socket.wasm
+wasm-tools component embed --world plug plug.wit plug.wat -o plug.embed.wasm
+wasm-tools component new plug.embed.wasm -o plug.wasm
+wac plug --plug plug.wasm socket.wasm -o - \
+  > $OLDPWD/tests/fixtures/wasm/91-wac-plug.wasm
+```
+
+## 93-nested-string-boundary.wasm — cross-scope string trampoline (Phase 2h)
+
+Same `wac plug` shape as `91-wac-plug.wasm` but with STRING-typed
+args and results, so the composed component exercises the Phase 2h
+non-scalar cross-scope trampoline emitter. The plug echoes the input
+string via `memory.copy`; the socket wraps `greet` and re-exports it
+as `iface-b.welcome`. `wac plug` composes them so the socket's
+canon-lower of `iface-a.greet` reaches back to the plug's
+canon-lifted export across two component memories.
+
+Verifies the P2h correctness gate: JS user calls
+`exp["local:sock/iface-b"].welcome("hello world")` → root's memory
+receives "hello world" → top-level trampoline lifts from root and
+lowers into socket → socket's welcome invokes greet through the
+socket→plug trampoline that lifts from socket and lowers into plug →
+plug echoes; the returned string is patched back through both
+trampolines to the caller's return area in root's memory. Round-trip
+is bytes-exact: no zeros, no reordering, no truncation.
+
+The WAT is split into two files
+([`93-plug.wat`](93-plug.wat) + [`93-socket.wat`](93-socket.wat))
+because `wac plug` needs two components. Rebuild:
+
+```sh
+wac_root=$(mktemp -d)
+cp tests/fixtures/wat/93-plug.wat "$wac_root/plug.wat"
+cp tests/fixtures/wat/93-socket.wat "$wac_root/socket.wat"
+cd "$wac_root"
+cat > socket.wit <<'WIT'
+package local:sock;
+interface iface-a { greet: func(name: string) -> string; }
+interface iface-b { welcome: func(who: string) -> string; }
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a { greet: func(name: string) -> string; }
+world plug { export iface-a; }
+WIT
+wasm-tools component embed --world sock socket.wit socket.wat -o socket.embed.wasm
+wasm-tools component new socket.embed.wasm -o socket.wasm
+wasm-tools component embed --world plug plug.wit plug.wat -o plug.embed.wasm
+wasm-tools component new plug.embed.wasm -o plug.wasm
+wac plug --plug plug.wasm socket.wasm -o \
+  $OLDPWD/tests/fixtures/wasm/93-nested-string-boundary.wasm
+```
+
+## 94-nested-list-boundary.wasm — cross-scope list<u32> trampoline (Phase 2h)
+
+Same `wac plug` shape as `93-nested-string-boundary.wasm` but the
+boundary carries `list<u32>` — the trampoline exercises the POD-list
+memcpy path (per-element size = 4, alignment = 4) rather than the
+UTF-8 string path.
+
+The plug's `sum` reduces the list; the socket's `pass` forwards
+without transformation. Verifies bytes-exact list transfer across
+component memories.
+
+```sh
+# Same recipe as 93 with the following WIT + WAT sources:
+cat > socket.wit <<'WIT'
+package local:sock;
+interface iface-a { sum: func(xs: list<u32>) -> u32; }
+interface iface-b { pass: func(xs: list<u32>) -> u32; }
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a { sum: func(xs: list<u32>) -> u32; }
+world plug { export iface-a; }
+WIT
+# ...then embed + compose per the 93 recipe, output to
+# tests/fixtures/wasm/94-nested-list-boundary.wasm.
+```
+
+## 96-nested-record-boundary.wasm — cross-scope compound record (Phase 2i)
+
+Same `wac plug` shape as `94-nested-list-boundary.wasm`, but the
+top-level `iface-b#pack-and-sum` export carries a compound record
+`{ x: u32, y: u32 }` as an ARG and returns a compound record
+`{ sum: u32, scaled-x: f32, scaled-y: f32 }` (mixed-type fields,
+indirect return per canonical ABI). The wac-plug INTERNAL boundary
+(socket→plug) stays scalar-only (`iface-a.add(u32, u32) -> u32`) so
+this fixture isolates the Phase 2i compound record path to the
+top-level cross-scope trampoline (ctx-typed lookup succeeds, the
+memory-parameterized `emit_flat_lower_mem` + `lift_flat_expr_mem`
+helpers marshal fields verbatim, indirect-return path uses
+`_lift_Packed` / `_lower_Packed` compound helpers).
+
+```sh
+# Same recipe as 93 with the following WIT + WAT sources:
+cat > socket.wit <<'WIT'
+package local:sock;
+
+interface iface-a {
+  add: func(x: u32, y: u32) -> u32;
+}
+
+interface iface-b {
+  record point { x: u32, y: u32 }
+  record packed { sum: u32, scaled-x: f32, scaled-y: f32 }
+  pack-and-sum: func(p: point, scale: f32) -> packed;
+}
+
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a { add: func(x: u32, y: u32) -> u32; }
+world plug { export iface-a; }
+WIT
+# ...then embed + compose per the 93 recipe, output to
+# tests/fixtures/wasm/96-nested-record-boundary.wasm.
+```
+
+## 97-nested-variant-boundary.wasm — cross-scope variant + option (Phase 2i)
+
+Same `wac plug` shape but the top-level `iface-b#classify` export
+carries an `option<u32>` PARAM (indirect on the JS caller side per
+emit_export_body's `contains_variant` upgrade, flat on the wasm target
+per canonical ABI — trampoline bridges the mismatch) and returns a
+`variant shape { small(u32), medium(u32), large(u32) }`. Exercises
+Phase 2i's asymmetric src/dst calling-convention handling and the
+compound variant lift + lower path in the ctx-typed trampoline.
+
+```sh
+cat > socket.wit <<'WIT'
+package local:sock;
+interface iface-a { identity: func(n: u32) -> u32; }
+interface iface-b {
+  variant shape { small(u32), medium(u32), large(u32) }
+  classify: func(threshold: option<u32>, n: u32) -> shape;
+}
+world sock { import iface-a; export iface-b; }
+WIT
+# ...then embed + compose per the 93 recipe, output to
+# tests/fixtures/wasm/97-nested-variant-boundary.wasm.
+```
+
+## 98-sig-typed-record-boundary.wasm — sig-typed compound record (Phase 2j)
+
+Same `wac plug` shape but this time the compound record boundary is
+placed on the wac-plug INTERNAL boundary (socket→plug, `iface-a`).
+The world exposes only `iface-b.sum-of-packed(x, y, scale) -> u32`,
+a scalar-only signature — so the ctx-typed trampoline path never
+sees the compound. The socket's ComponentImportSection is the ONLY
+place the compound WIT record types are recoverable, which forces
+the wasmparser sig extractor's compound-with-fields path (Phase 2j's
+`RecordPod`) rather than the ctx-typed path (Phase 2i.1's ctx-aware
+body).
+
+The plug's `iface-a.pack-and-sum(point, scale) -> packed` returns a
+12-byte compound `{sum: u32, scaled-x: f32, scaled-y: f32}`. The
+socket calls it internally and returns just the `sum` field. Before
+Phase 2j the sig-typed trampoline hardcoded a 16-byte memcpy of the
+return-area, which was silent over-read + over-write for records
+smaller than 16 bytes. Phase 2j's `RecordPod { size, align, ... }`
+tracks the exact byte size (12) and emits the correct memcpy.
+
+```sh
+# Same recipe as 93 with the following WIT + WAT sources:
+cat > socket.wit <<'WIT'
+package local:sock;
+
+interface iface-a {
+  record point { x: u32, y: u32 }
+  record packed { sum: u32, scaled-x: f32, scaled-y: f32 }
+  pack-and-sum: func(p: point, scale: f32) -> packed;
+}
+
+interface iface-b {
+  sum-of-packed: func(x: u32, y: u32, scale: f32) -> u32;
+}
+
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a {
+  record point { x: u32, y: u32 }
+  record packed { sum: u32, scaled-x: f32, scaled-y: f32 }
+  pack-and-sum: func(p: point, scale: f32) -> packed;
+}
+world plug { export iface-a; }
+WIT
+# ...then embed + compose per the 93 recipe, output to
+# tests/fixtures/wasm/98-sig-typed-record-boundary.wasm.
+```
+
+## 99-jspi-async-import.wasm — JSPI async import (Phase 2k.2)
+
+Direct component-form WAT ([`99-jspi-async-import.wat`](99-jspi-async-import.wat)).
+The component-form analog of `tests/jspi/mod.wasm` (which lives outside
+`tests/fixtures/wasm/` because tests/jspi.rs drives it through the
+plain-wasm `generate` path, not the component-form transpile path).
+One world-level freestanding import `async-double(x: u32) -> u32` +
+one export `call(x) -> u32` that forwards its argument. Sync-typed on
+both sides in WIT — the JS impl is what's actually async. When the
+transpile emitter is invoked with `--async-imports=async-double`,
+the emitted JS binding wraps the impl in
+`new WebAssembly.Suspending(async (...args) => {...})` and the
+Phase 2k.2 round-trip test drives it under `WebAssembly.promising`
+to prove the wasm frame suspends cleanly and resumes with the
+resolved value.
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/99-jspi-async-import.wat \
+  -o tests/fixtures/wasm/99-jspi-async-import.wasm
+```
+
+## 92-inline-resource.wasm — inline-defined resource (Phase 2f)
+
+Direct component-form WAT ([`92-inline-resource.wat`](92-inline-resource.wat)).
+The component defines a resource type inline (`(type $t (resource
+(rep i32) (dtor (func $dtor))))`) rather than importing it, then
+canon-lowers `resource.new` / `resource.rep` / `resource.drop`
+intrinsics that a driver core module calls. Exercises the Phase 2f
+defined-inline path: the emitter synthesises a scope-local
+`_rt_inline_root__t0 = _makeResourceTable(0)` binding and routes
+each intrinsic to a self-contained JS closure over that table
+(rather than to `_wasmImports[ns][[resource-drop]name]` which only
+applies to imported resources).
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/92-inline-resource.wat \
+  -o tests/fixtures/wasm/92-inline-resource.wasm
+```
+
+## 82-imported-resource.wasm — imported resource type
+
+Built via `wasm-tools component embed` + `wasm-tools component new`
+from a WIT world + a core-wasm text source. Not committed as WAT
+since the source is two files (WIT + core WAT) — recorded here as
+a shell fragment for regeneration.
+
+```sh
+cat > /tmp/counter.wit <<'WIT'
+package local:demo;
+
+interface counter {
+  resource session {
+    increment: func() -> u32;
+  }
+}
+
+interface app {
+  use counter.{session};
+  tick: func(h: borrow<session>) -> u32;
+}
+
+world w {
+  import counter;
+  export app;
+}
+WIT
+
+cat > /tmp/counter.wat <<'WAT'
+(module
+  (import "local:demo/counter" "[method]session.increment" (func $inc (param i32) (result i32)))
+  (import "local:demo/counter" "[resource-drop]session"    (func $drop (param i32)))
+  (memory (export "memory") 1)
+  (func (export "local:demo/app#tick") (param i32) (result i32)
+    local.get 0
+    call $inc)
+)
+WAT
+
+wasm-tools component embed --world w /tmp/counter.wit /tmp/counter.wat \
+  -o /tmp/counter.embed.wasm
+
+wasm-tools component new /tmp/counter.embed.wasm \
+  -o tests/fixtures/wasm/82-imported-resource.wasm
+```

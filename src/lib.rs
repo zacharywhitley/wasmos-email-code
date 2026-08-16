@@ -10,10 +10,12 @@ use anyhow::{anyhow, Context, Result};
 use wit_parser::decoding::{decode, DecodedWasm};
 use wit_parser::{Resolve, WorldId};
 
+pub mod component;
 pub mod emit;
 pub mod marshal;
 pub mod names;
 
+pub use component::{walk as walk_component, ComponentTree, WalkError};
 pub use emit::{AsyncImports, EmitOptions, Role};
 pub use emit::typed_client::{generate as generate_typed_client, GeneratedClient};
 
@@ -143,4 +145,55 @@ pub fn generate_with_options(
         ts,
         role,
     })
+}
+
+/// Emit a self-contained JS module for a composed component
+/// (Option E Phase 2c).
+///
+/// Unlike [`generate_with_options`], this consumes the composed
+/// component's raw bytes directly and produces a `.mjs` that
+/// base64-embeds every core module, chains their
+/// `WebAssembly.instantiate` calls with the correct cross-module
+/// wiring, and exposes the top-level component exports as JS async
+/// functions.
+///
+/// The `component_bytes` argument is the same input
+/// [`walk_component`] accepts.
+///
+/// # Errors
+///
+/// - Component bytes fail to decode as a WIT-typed component.
+/// - The transpile emitter hits a shape not yet supported
+///   (exported resources, etc. — see
+///   `emit::transpile::reject_unsupported_for_transpile`).
+pub fn transpile_component(component_bytes: &[u8]) -> Result<String> {
+    transpile_component_with_options(component_bytes, EmitOptions::default())
+}
+
+/// Same as [`transpile_component`] plus emission-time knobs. The load-
+/// bearing knob for Phase 2k is `EmitOptions::async_imports`, which
+/// wraps matched imports in `WebAssembly.Suspending` so a Promise-
+/// returning JS impl suspends the calling wasm frame (JSPI) instead
+/// of getting mis-lowered as an opaque object.
+///
+/// See `docs/wasmcm-interpreter-replacement-option-e-phase2k.md`
+/// (cognition side) for the wiring narrative and the canonical
+/// consumer shape (`tests/jspi/run.mjs`) for how to invoke a
+/// promising-wrapped export.
+pub fn transpile_component_with_options(
+    component_bytes: &[u8],
+    options: EmitOptions,
+) -> Result<String> {
+    use wit_parser::decoding::{decode, DecodedWasm};
+    let decoded = decode(component_bytes)
+        .context("failed to decode wasm component (transpile)")?;
+    let (resolve, world) = match decoded {
+        DecodedWasm::Component(resolve, world) => (resolve, world),
+        DecodedWasm::WitPackage(_, _) => {
+            return Err(anyhow!(
+                "transpile: input is a WIT package encoded as wasm, not a component"
+            ));
+        }
+    };
+    emit::transpile::emit_with_options(&resolve, world, component_bytes, options)
 }

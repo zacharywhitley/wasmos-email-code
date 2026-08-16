@@ -153,6 +153,135 @@ function _lowerStream(iter) {
     return _streamTable.insert(it);
 }
 
+// Option E Phase 2d — packed resource-table primitive.
+//
+// Runs parallel to _makeHandleTable (single-module lane, no own/borrow).
+// Used only by the per-component transpile emitter (Phase 2c+ will wire).
+//
+// Semantic contract this primitive fulfills, per canonical ABI:
+//   - own vs borrow distinction: owned handles must be dropped by the
+//     scope that created them; borrowed handles must not. Wrong flag
+//     is silent use-after-free — the primitive stores the flag; caller
+//     must consult it before dropping.
+//   - scope-index registration: every table registers itself in
+//     HANDLE_TABLES[scopeIndex] so cross-scope machinery (Phase 2c
+//     cross-module wiring) can resolve tables by scope index.
+//   - JS-side identity preservation: a rep passed to guest and
+//     returned yields the same JS wrapper via captureTable (rep <->
+//     wrapper bidirectional lookup).
+//
+// T_FLAG is exposed as a module-scope constant so future emitter
+// wiring that stores/loads packed rep-with-flag values through wasm
+// memory can share the bit convention with the runtime primitive.
+const T_FLAG = 1 << 30;
+
+const HANDLE_TABLES = [];
+
+function _makeResourceTable(scopeIndex) {
+    if (typeof scopeIndex !== "number" || scopeIndex < 0 || (scopeIndex | 0) !== scopeIndex) {
+        throw new Error("_makeResourceTable: scopeIndex must be a non-negative integer");
+    }
+    const t = {
+        scopeIndex,
+        slots: [null], // slot 0 reserved (handle 0 is invalid)
+        free: [],
+        repToWrapper: new Map(),
+        wrapperToRep: new Map(),
+    };
+    HANDLE_TABLES[scopeIndex] = t;
+    return t;
+}
+
+function _rscTableCreate(t, rep, owned) {
+    const entry = { rep, owned: !!owned };
+    if (t.free.length > 0) {
+        const h = t.free.pop();
+        t.slots[h] = entry;
+        return h;
+    }
+    t.slots.push(entry);
+    return t.slots.length - 1;
+}
+
+function _rscTableCreateOwn(t, rep)    { return _rscTableCreate(t, rep, true); }
+function _rscTableCreateBorrow(t, rep) { return _rscTableCreate(t, rep, false); }
+
+function _rscTableGet(t, handle) {
+    if (handle === 0) throw new Error("resource handle 0 is reserved");
+    const e = t.slots[handle];
+    if (e == null) {
+        throw new Error("resource handle " + handle + " not present in scope " + t.scopeIndex + " (freed or out-of-range)");
+    }
+    return e;
+}
+
+function _rscTableRemove(t, handle) {
+    if (handle === 0) throw new Error("resource handle 0 is reserved");
+    const e = t.slots[handle];
+    if (e == null) {
+        throw new Error("resource handle " + handle + " not present in scope " + t.scopeIndex + " (freed or out-of-range)");
+    }
+    t.slots[handle] = null;
+    t.free.push(handle);
+    return e;
+}
+
+function _rscCaptureSet(t, rep, wrapper) {
+    t.repToWrapper.set(rep, wrapper);
+    t.wrapperToRep.set(wrapper, rep);
+    return wrapper;
+}
+function _rscCaptureGetWrapper(t, rep)    { return t.repToWrapper.get(rep); }
+function _rscCaptureGetRep(t, wrapper)    { return t.wrapperToRep.get(wrapper); }
+function _rscCaptureDelete(t, rep) {
+    const w = t.repToWrapper.get(rep);
+    if (w !== undefined) {
+        t.repToWrapper.delete(rep);
+        t.wrapperToRep.delete(w);
+    }
+}
+
+// Option E Phase 2h — cross-scope memory translation helpers.
+//
+// A cross-scope call between two composed sub-components carries
+// canonical-ABI pointers in the CALLER's memory. The callee, running
+// against its own linear memory, cannot dereference those pointers
+// directly — silent corruption on strings, lists, records, and handles.
+// The per-boundary trampolines the emitter generates for non-scalar
+// signatures use these helpers to copy bytes across memories using each
+// side's own realloc, and to translate resource handles between
+// scope-indexed handle tables.
+//
+// _copyBytes: memcpy across two WebAssembly.Memory buffers. Both sides
+// hold their own Uint8Array views over the shared buffer, so a slice
+// from source pasted into destination is the correct semantic move.
+function _copyBytes(srcMem, srcOff, dstMem, dstOff, len) {
+    if (len === 0) return;
+    const s = new Uint8Array(srcMem.buffer, srcOff, len);
+    new Uint8Array(dstMem.buffer, dstOff, len).set(s);
+}
+
+// _translateHandle: given a handle in the source scope's table, look up
+// its rep and mint a fresh handle in the destination scope's table. The
+// own/borrow flag propagates — an owned handle stays owned on the other
+// side (the caller relinquished ownership), a borrow stays a borrow.
+// Returns the destination-scope handle.
+//
+// P2h.2 correctness gate. Getting own/borrow wrong = use-after-free.
+function _translateHandle(srcScopeIndex, dstScopeIndex, handle, borrowOverride) {
+    const srcTable = HANDLE_TABLES[srcScopeIndex];
+    const dstTable = HANDLE_TABLES[dstScopeIndex];
+    if (!srcTable) throw new Error("_translateHandle: no source handle table for scope " + srcScopeIndex);
+    if (!dstTable) throw new Error("_translateHandle: no destination handle table for scope " + dstScopeIndex);
+    const entry = _rscTableGet(srcTable, handle);
+    // The borrowOverride parameter lets the WIT-declared borrow/own
+    // discipline dictate the resulting flag regardless of the src
+    // entry's flag — a borrow<T> arg is always borrowed on both sides
+    // even if the caller happened to own the source-scope handle.
+    const owned = (typeof borrowOverride === "boolean") ? !borrowOverride : !!entry.owned;
+    return _rscTableCreate(dstTable, entry.rep, owned);
+}
+
 const _size_prim_string = 8;
 const _align_prim_string = 4;
 function _lift_prim_string(m, p) {
