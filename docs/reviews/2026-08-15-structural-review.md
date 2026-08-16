@@ -102,18 +102,28 @@ Documentation coverage:
 
 ### 5. Cross-repo ADR convention divergence
 
-wasm-cm: `docs/decisions/ADR-NNN-slug.md`
-wasmos: `docs/adr/NNNN-slug.md`
+wasm-cm: `docs/decisions/ADR-NNN-slug.md` (3-digit, `ADR-` prefix, 18 files).
+wasmos: `docs/adr/NNNN-slug.md` (4-digit, no prefix in the filename but body text writes `ADR-NNNN`, 24 files).
 
-Both are internally consistent. Cross-referencing between the two repos (as ADR-0026 does when it references wasm-cm ADR-017) requires knowing both conventions.
+Both are internally consistent. Cross-referencing between the two repos (as wasmos ADR-0026 does when it references wasm-cm ADR-017) requires knowing both conventions.
 
-**Not landing this cycle.** Fix requires either repo-side rename (breaking). Best surfaced to the team as "consider aligning" — no action.
+**Audit 2026-08-16 (fork).** Cross-refs are minor (5-10 direction wasmos→wasm-cm, near-zero the other way) — not a maintenance drag. A mass rename to align conventions costs more than it saves. **But the audit surfaced two real wasmos-internal bugs to fix**:
+
+1. **Duplicate ordinal `0021`** — both `0021-cm-linker-sharing.md` (2026-08-05, Accepted) and `0021-wasmos-host-capability-authority.md` (2026-08-04, Proposed) claim slot 0021. Bare `ADR-0021` references in prose become genuinely ambiguous.
+2. **File-vs-body prefix drift** — wasmos filenames use `NNNN-slug.md` but body text writes `ADR-NNNN`. Stylistic, not functional.
+
+**Landed 2026-08-16 on wasmos main:** duplicate-ordinal fix — `0021-cm-linker-sharing.md` renumbered to `0022-cm-linker-sharing.md` (the earlier-dated capability-authority ADR keeps 0021). Every external reference updated in the same commit. The file/body prefix drift is left as a note; touching it would be a much larger stylistic pass.
 
 ### 6. Three-JS-hosts unclear
 
 `hosts/js`, `hosts/js-cm`, `hosts/js-cm-decoder` — three JS hosts. Naming doesn't distinguish live from superseded. Not part of the Cargo workspace, so this reviewer couldn't verify via cargo tooling.
 
-**Not landing this cycle.** Needs JS-host owner input. Team recommendation: retain if all three are live; add a `hosts/js*/README.md` per-directory clarifying scope; consolidate if any are superseded.
+**Audit 2026-08-16 (fork).** All three are actively used and distinct:
+- `hosts/js` — layer-1 (`wasmcm:host/core-engine`, 46 `env.host_*` primitives). 1,646 LOC, 9 commits in last 60 days.
+- `hosts/js-cm` — layer-2 (`wasmcm:host/component-runtime`); depends on `hosts/js` via `file:../js`. 5,955 LOC, 10 commits in last 60 days.
+- `hosts/js-cm-decoder` — independent (zero-dep decoder for CM binaries into core-module bytes + canon ops). 1,274 LOC, narrow-surface utility.
+
+Each directory already has a scope-clarifying README (the very thing the review's team-recommendation asked for), so the finding is **resolved by verification** — no action required.
 
 ## Recommendations summary
 
