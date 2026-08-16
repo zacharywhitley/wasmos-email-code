@@ -1944,7 +1944,7 @@ fn contains_variant(ctx: &Ctx<'_>, ty: &Type) -> bool {
     }
 }
 
-fn flat_slots(ctx: &Ctx<'_>, ty: &Type) -> usize {
+pub fn flat_slots(ctx: &Ctx<'_>, ty: &Type) -> usize {
     if is_handle_type(ctx, ty) {
         return 1;
     }

@@ -241,6 +241,47 @@ function _rscCaptureDelete(t, rep) {
     }
 }
 
+// Option E Phase 2h — cross-scope memory translation helpers.
+//
+// A cross-scope call between two composed sub-components carries
+// canonical-ABI pointers in the CALLER's memory. The callee, running
+// against its own linear memory, cannot dereference those pointers
+// directly — silent corruption on strings, lists, records, and handles.
+// The per-boundary trampolines the emitter generates for non-scalar
+// signatures use these helpers to copy bytes across memories using each
+// side's own realloc, and to translate resource handles between
+// scope-indexed handle tables.
+//
+// _copyBytes: memcpy across two WebAssembly.Memory buffers. Both sides
+// hold their own Uint8Array views over the shared buffer, so a slice
+// from source pasted into destination is the correct semantic move.
+function _copyBytes(srcMem, srcOff, dstMem, dstOff, len) {
+    if (len === 0) return;
+    const s = new Uint8Array(srcMem.buffer, srcOff, len);
+    new Uint8Array(dstMem.buffer, dstOff, len).set(s);
+}
+
+// _translateHandle: given a handle in the source scope's table, look up
+// its rep and mint a fresh handle in the destination scope's table. The
+// own/borrow flag propagates — an owned handle stays owned on the other
+// side (the caller relinquished ownership), a borrow stays a borrow.
+// Returns the destination-scope handle.
+//
+// P2h.2 correctness gate. Getting own/borrow wrong = use-after-free.
+function _translateHandle(srcScopeIndex, dstScopeIndex, handle, borrowOverride) {
+    const srcTable = HANDLE_TABLES[srcScopeIndex];
+    const dstTable = HANDLE_TABLES[dstScopeIndex];
+    if (!srcTable) throw new Error("_translateHandle: no source handle table for scope " + srcScopeIndex);
+    if (!dstTable) throw new Error("_translateHandle: no destination handle table for scope " + dstScopeIndex);
+    const entry = _rscTableGet(srcTable, handle);
+    // The borrowOverride parameter lets the WIT-declared borrow/own
+    // discipline dictate the resulting flag regardless of the src
+    // entry's flag — a borrow<T> arg is always borrowed on both sides
+    // even if the caller happened to own the source-scope handle.
+    const owned = (typeof borrowOverride === "boolean") ? !borrowOverride : !!entry.owned;
+    return _rscTableCreate(dstTable, entry.rep, owned);
+}
+
 const _size_prim_string = 8;
 const _align_prim_string = 4;
 function _lift_prim_string(m, p) {

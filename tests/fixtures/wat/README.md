@@ -93,6 +93,81 @@ wac plug --plug plug.wasm socket.wasm -o - \
   > $OLDPWD/tests/fixtures/wasm/91-wac-plug.wasm
 ```
 
+## 93-nested-string-boundary.wasm — cross-scope string trampoline (Phase 2h)
+
+Same `wac plug` shape as `91-wac-plug.wasm` but with STRING-typed
+args and results, so the composed component exercises the Phase 2h
+non-scalar cross-scope trampoline emitter. The plug echoes the input
+string via `memory.copy`; the socket wraps `greet` and re-exports it
+as `iface-b.welcome`. `wac plug` composes them so the socket's
+canon-lower of `iface-a.greet` reaches back to the plug's
+canon-lifted export across two component memories.
+
+Verifies the P2h correctness gate: JS user calls
+`exp["local:sock/iface-b"].welcome("hello world")` → root's memory
+receives "hello world" → top-level trampoline lifts from root and
+lowers into socket → socket's welcome invokes greet through the
+socket→plug trampoline that lifts from socket and lowers into plug →
+plug echoes; the returned string is patched back through both
+trampolines to the caller's return area in root's memory. Round-trip
+is bytes-exact: no zeros, no reordering, no truncation.
+
+The WAT is split into two files
+([`93-plug.wat`](93-plug.wat) + [`93-socket.wat`](93-socket.wat))
+because `wac plug` needs two components. Rebuild:
+
+```sh
+wac_root=$(mktemp -d)
+cp tests/fixtures/wat/93-plug.wat "$wac_root/plug.wat"
+cp tests/fixtures/wat/93-socket.wat "$wac_root/socket.wat"
+cd "$wac_root"
+cat > socket.wit <<'WIT'
+package local:sock;
+interface iface-a { greet: func(name: string) -> string; }
+interface iface-b { welcome: func(who: string) -> string; }
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a { greet: func(name: string) -> string; }
+world plug { export iface-a; }
+WIT
+wasm-tools component embed --world sock socket.wit socket.wat -o socket.embed.wasm
+wasm-tools component new socket.embed.wasm -o socket.wasm
+wasm-tools component embed --world plug plug.wit plug.wat -o plug.embed.wasm
+wasm-tools component new plug.embed.wasm -o plug.wasm
+wac plug --plug plug.wasm socket.wasm -o \
+  $OLDPWD/tests/fixtures/wasm/93-nested-string-boundary.wasm
+```
+
+## 94-nested-list-boundary.wasm — cross-scope list<u32> trampoline (Phase 2h)
+
+Same `wac plug` shape as `93-nested-string-boundary.wasm` but the
+boundary carries `list<u32>` — the trampoline exercises the POD-list
+memcpy path (per-element size = 4, alignment = 4) rather than the
+UTF-8 string path.
+
+The plug's `sum` reduces the list; the socket's `pass` forwards
+without transformation. Verifies bytes-exact list transfer across
+component memories.
+
+```sh
+# Same recipe as 93 with the following WIT + WAT sources:
+cat > socket.wit <<'WIT'
+package local:sock;
+interface iface-a { sum: func(xs: list<u32>) -> u32; }
+interface iface-b { pass: func(xs: list<u32>) -> u32; }
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a { sum: func(xs: list<u32>) -> u32; }
+world plug { export iface-a; }
+WIT
+# ...then embed + compose per the 93 recipe, output to
+# tests/fixtures/wasm/94-nested-list-boundary.wasm.
+```
+
 ## 92-inline-resource.wasm — inline-defined resource (Phase 2f)
 
 Direct component-form WAT ([`92-inline-resource.wat`](92-inline-resource.wat)).

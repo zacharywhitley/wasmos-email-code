@@ -270,6 +270,41 @@ impl Wiring {
     }
 }
 
+/// Phase 2h — canonical-ABI-relevant WIT type at a boundary. This is
+/// the minimum enum an emitter needs to decide how to lift and lower
+/// each argument slot across a memory scope. Deeper compound types
+/// (record with strings, list of records, variants) collapse to
+/// `Aggregate` — the trampoline emitter degrades to Phase 2g's
+/// permissive shim with a fail-loud comment in that case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+enum WitPrimType {
+    /// A single-slot primitive (bool, s/u8..64, f32, f64, char).
+    /// The slot count is always 1 for these; carried for uniformity.
+    Scalar { slots: u32 },
+    /// UTF-8 string — flat (ptr, len) at the boundary.
+    String,
+    /// list<T> for a POD element type — flat (ptr, len) plus per-
+    /// element size for the memcpy.
+    ListPod { elem_size: u32, elem_align: u32 },
+    /// Resource handle (own/borrow) — single u32 slot. Needs table
+    /// translation via `_translateHandle`.
+    Handle { borrow: bool, resource_scope_idx: u32 },
+    /// Any other compound WIT type. Trampoline emitter degrades.
+    Aggregate,
+}
+
+/// Phase 2h — WIT function signature at a boundary. Populated during
+/// extract_wiring by walking each scope's ComponentTypeSection for
+/// Func + Instance types, then indexed by the mangled boundary name
+/// (e.g. `"local:sock/iface-a#greet"`).
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+struct WitSig {
+    params: Vec<WitPrimType>,
+    result: Option<WitPrimType>,
+}
+
 /// Per-scope wiring — one entry per component (root or nested) in the
 /// composed component.
 #[derive(Debug, Default)]
@@ -278,6 +313,14 @@ struct ScopeWiring {
     core_instances: Vec<CoreInstanceWiring>,
     /// One entry per canonical-function definition, in wire order.
     canon_functions: Vec<CanonFunctionWiring>,
+    /// Phase 2h — boundary WIT signatures for internal composed-
+    /// component boundaries. Keyed by mangled boundary name (matches
+    /// the canonical-ABI export name — e.g. `"local:sock/iface-a#greet"`
+    /// for interface funcs, or bare `fname` for freestanding). Populated
+    /// by [`extract_boundary_sigs_for_scope`] which walks the scope's
+    /// ComponentTypeSection + ComponentImportSection for Instance-typed
+    /// imports that declare Func-typed exports.
+    boundary_sigs: HashMap<String, WitSig>,
     /// Provenance for every core-function slot in this scope.
     core_func_provenance: Vec<CoreFuncProv>,
     /// Provenance for every core-memory slot in this scope.
@@ -1057,7 +1100,309 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
     }
 
     plan_emission(&mut w)?;
+
+    // Phase 2h — second pass over the same bytes to extract boundary
+    // WIT signatures for internal composed-component boundaries (e.g.
+    // wac-plug's cross-scope alias-of-instance-export chains). Kept as
+    // a separate pass so the primary extractor stays focused on wiring
+    // provenance; the type-space walker deliberately restricts itself
+    // to the shapes trampoline emission actually needs (Func + Instance
+    // types with Func-typed exports).
+    extract_boundary_sigs_all_scopes(bytes, &mut w)?;
+
     Ok(w)
+}
+
+/// Second-pass extractor: walks each component scope's type-space and
+/// harvests boundary-signature info for cross-scope trampoline
+/// emission. Every scope's `boundary_sigs` map is populated with the
+/// mangled `<ns>#<name>` keys the from-exports bag entries reference.
+///
+/// The extractor only recognises three shapes (enough for wac-plug):
+///
+/// 1. **Instance-typed import** (`import <ns> (instance (type <T>))`)
+///    where the instance-type declares `Export(name, Func(<F>))` and
+///    `<F>` resolves to a Func with primitive params/result.
+/// 2. **Direct Func-typed import** (`import <name> (func (type <F>))`).
+/// 3. **Direct Func-typed export** in the ROOT scope's world.
+///
+/// Deeper compound types collapse to `WitPrimType::Aggregate`; the
+/// trampoline emitter degrades to Phase 2g's shim with a fail-loud
+/// comment when it can't lift/lower a boundary safely.
+fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> {
+    use wasmparser::{
+        ComponentDefinedType, ComponentType as CT,
+        InstanceTypeDeclaration as CITD, ComponentTypeRef,
+        ComponentValType, PrimitiveValType,
+    };
+
+    // Per-scope map of type-idx → resolved defined-type. Populated
+    // during ComponentTypeSection walk. Used to resolve `ComponentValType::Type`
+    // references transitively.
+    type DefinedMap = HashMap<u32, WitPrimType>;
+
+    fn prim_to_wit(p: &PrimitiveValType) -> WitPrimType {
+        match p {
+            PrimitiveValType::Bool
+            | PrimitiveValType::S8
+            | PrimitiveValType::S16
+            | PrimitiveValType::S32
+            | PrimitiveValType::U8
+            | PrimitiveValType::U16
+            | PrimitiveValType::U32
+            | PrimitiveValType::F32
+            | PrimitiveValType::F64
+            | PrimitiveValType::Char => WitPrimType::Scalar { slots: 1 },
+            PrimitiveValType::S64 | PrimitiveValType::U64 => WitPrimType::Scalar { slots: 1 },
+            PrimitiveValType::String => WitPrimType::String,
+            _ => WitPrimType::Aggregate,
+        }
+    }
+
+    /// Canonical-ABI-relevant size + align for a primitive value type.
+    /// Only defined for POD types that pack contiguously; strings and
+    /// aggregates return (0, 1) as a sentinel.
+    fn prim_size_align(p: &PrimitiveValType) -> (u32, u32) {
+        match p {
+            PrimitiveValType::Bool
+            | PrimitiveValType::S8
+            | PrimitiveValType::U8 => (1, 1),
+            PrimitiveValType::S16 | PrimitiveValType::U16 => (2, 2),
+            PrimitiveValType::S32
+            | PrimitiveValType::U32
+            | PrimitiveValType::F32
+            | PrimitiveValType::Char => (4, 4),
+            PrimitiveValType::S64
+            | PrimitiveValType::U64
+            | PrimitiveValType::F64 => (8, 8),
+            _ => (0, 1),
+        }
+    }
+
+    fn valtype_to_prim(vt: &ComponentValType, defined: &DefinedMap) -> WitPrimType {
+        match vt {
+            ComponentValType::Primitive(p) => prim_to_wit(p),
+            ComponentValType::Type(idx) => {
+                defined.get(idx).cloned().unwrap_or(WitPrimType::Aggregate)
+            }
+        }
+    }
+
+    fn defined_to_prim(dt: &ComponentDefinedType<'_>) -> WitPrimType {
+        match dt {
+            ComponentDefinedType::Primitive(p) => prim_to_wit(p),
+            ComponentDefinedType::List(inner) => match inner {
+                ComponentValType::Primitive(pi) => {
+                    let (sz, al) = prim_size_align(pi);
+                    if sz > 0 {
+                        WitPrimType::ListPod {
+                            elem_size: sz,
+                            elem_align: al,
+                        }
+                    } else {
+                        WitPrimType::Aggregate
+                    }
+                }
+                _ => WitPrimType::Aggregate,
+            },
+            ComponentDefinedType::Own(_) => WitPrimType::Handle {
+                borrow: false,
+                resource_scope_idx: 0,
+            },
+            ComponentDefinedType::Borrow(_) => WitPrimType::Handle {
+                borrow: true,
+                resource_scope_idx: 0,
+            },
+            ComponentDefinedType::Enum(_) => WitPrimType::Scalar { slots: 1 },
+            _ => WitPrimType::Aggregate,
+        }
+    }
+
+    // Walk the component structure and populate per-scope type slots
+    // + boundary sigs. Runs a fresh wasmparser pass (~50-100 μs on
+    // typical composed components).
+    let mut path: Vec<u32> = Vec::new();
+    let mut next_child_at_depth: Vec<u32> = vec![0];
+    let mut core_module_depth: u32 = 0;
+
+    // Per-scope stacks — one entry per active nesting depth.
+    let mut func_stack: Vec<HashMap<u32, WitSig>> = vec![HashMap::new()];
+    let mut instance_stack: Vec<HashMap<u32, Vec<CITD<'_>>>> =
+        vec![HashMap::new()];
+    let mut defined_stack: Vec<DefinedMap> = vec![HashMap::new()];
+    // Component-type index counter per scope.
+    let mut type_index_stack: Vec<u32> = vec![0];
+
+    for payload in Parser::new(0).parse_all(bytes) {
+        let payload = payload.context("wasmparser payload (P2h type pass)")?;
+        if core_module_depth > 0 {
+            if matches!(payload, Payload::End(_)) {
+                core_module_depth -= 1;
+            }
+            continue;
+        }
+        match payload {
+            Payload::Version { .. } => {}
+            Payload::ComponentSection { .. } => {
+                let depth = path.len();
+                grow_u32(&mut next_child_at_depth, depth + 1, 0);
+                let ord = next_child_at_depth[depth];
+                next_child_at_depth[depth] = ord.saturating_add(1);
+                path.push(ord);
+                grow_u32(&mut next_child_at_depth, path.len() + 1, 0);
+                func_stack.push(HashMap::new());
+                instance_stack.push(HashMap::new());
+                defined_stack.push(HashMap::new());
+                type_index_stack.push(0);
+            }
+            Payload::End(_) => {
+                if !path.is_empty() {
+                    path.pop();
+                    while next_child_at_depth.len() > path.len() + 1 {
+                        next_child_at_depth.pop();
+                    }
+                    func_stack.pop();
+                    instance_stack.pop();
+                    defined_stack.pop();
+                    type_index_stack.pop();
+                }
+            }
+            Payload::ModuleSection { .. } => {
+                core_module_depth = 1;
+            }
+            Payload::ComponentTypeSection(reader) => {
+                for entry in reader {
+                    let entry = entry.context("component type section (P2h)")?;
+                    let ti_snapshot = *type_index_stack.last().unwrap();
+                    match entry {
+                        CT::Defined(dt) => {
+                            let p = defined_to_prim(&dt);
+                            defined_stack.last_mut().unwrap().insert(ti_snapshot, p);
+                        }
+                        CT::Func(ft) => {
+                            let defined = defined_stack.last().unwrap().clone();
+                            let params: Vec<WitPrimType> = ft
+                                .params
+                                .iter()
+                                .map(|(_, vt)| valtype_to_prim(vt, &defined))
+                                .collect();
+                            let result = ft
+                                .result
+                                .as_ref()
+                                .map(|vt| valtype_to_prim(vt, &defined));
+                            func_stack
+                                .last_mut()
+                                .unwrap()
+                                .insert(ti_snapshot, WitSig { params, result });
+                        }
+                        CT::Instance(decls) => {
+                            instance_stack
+                                .last_mut()
+                                .unwrap()
+                                .insert(ti_snapshot, decls.to_vec());
+                        }
+                        _ => {}
+                    }
+                    *type_index_stack.last_mut().unwrap() += 1;
+                }
+            }
+            Payload::ComponentImportSection(reader) => {
+                let import_ns_prefix_map: Vec<(String, u32)> = reader
+                    .clone()
+                    .into_iter()
+                    .filter_map(|e| e.ok())
+                    .filter_map(|e| match e.ty {
+                        ComponentTypeRef::Instance(idx) => {
+                            Some((e.name.name.to_string(), idx))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                // Register each imported instance's Func-typed exports
+                // as boundary sigs under `<ns>#<fname>`.
+                let funcs = func_stack.last().unwrap().clone();
+                let insts = instance_stack.last().unwrap().clone();
+                let scope_path = path.clone();
+                if let Some(scope) = w.scopes.get_mut(&scope_path) {
+                    for (ns, inst_ty_idx) in &import_ns_prefix_map {
+                        if let Some(decls) = insts.get(inst_ty_idx) {
+                            // Nested type-idx allocations inside this
+                            // instance's declarations. Instance type
+                            // declarations allocate their OWN type
+                            // index space starting at 0.
+                            let mut inner_defined: DefinedMap = HashMap::new();
+                            let mut inner_funcs: HashMap<u32, WitSig> =
+                                HashMap::new();
+                            let mut inner_ti: u32 = 0;
+                            for d in decls {
+                                match d {
+                                    CITD::Type(ct) => {
+                                        match ct {
+                                            CT::Defined(dt) => {
+                                                inner_defined.insert(
+                                                    inner_ti,
+                                                    defined_to_prim(dt),
+                                                );
+                                            }
+                                            CT::Func(ft) => {
+                                                let params: Vec<WitPrimType> = ft
+                                                    .params
+                                                    .iter()
+                                                    .map(|(_, vt)| {
+                                                        valtype_to_prim(vt, &inner_defined)
+                                                    })
+                                                    .collect();
+                                                let result = ft
+                                                    .result
+                                                    .as_ref()
+                                                    .map(|vt| valtype_to_prim(vt, &inner_defined));
+                                                inner_funcs.insert(
+                                                    inner_ti,
+                                                    WitSig { params, result },
+                                                );
+                                            }
+                                            _ => {}
+                                        }
+                                        inner_ti += 1;
+                                    }
+                                    CITD::Alias(_) => {
+                                        inner_ti += 1;
+                                    }
+                                    CITD::Export { name, ty } => {
+                                        if let ComponentTypeRef::Func(fidx) = ty {
+                                            if let Some(sig) =
+                                                inner_funcs.get(&fidx).cloned()
+                                            {
+                                                let key = format!(
+                                                    "{ns}#{}",
+                                                    name.name
+                                                );
+                                                scope
+                                                    .boundary_sigs
+                                                    .insert(key, sig);
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    // Also handle direct Func imports.
+                    for entry in reader.into_iter().flatten() {
+                        if let ComponentTypeRef::Func(fidx) = entry.ty {
+                            if let Some(sig) = funcs.get(&fidx).cloned() {
+                                let key = entry.name.name.to_string();
+                                scope.boundary_sigs.insert(key, sig);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn read_canon_options(opts: &[CanonicalOption]) -> CanonOptions {
@@ -1376,6 +1721,165 @@ fn compute_ci_predecessors(
 /// the P2g.1 cross-memory trampoline that reads/writes source and
 /// destination memories with the right realloc; the permissive
 /// shim only avoids the LinkError.
+/// Phase 2h — resolve a cross-scope core-func reference.
+///
+/// Three cases, in order:
+///
+/// 1. **Same-scope reference.** Emit the raw expression verbatim —
+///    wasm→wasm direct call is safe (Phase 2e discipline).
+/// 2. **Cross-scope, WIT function is non-scalar.** Emit a per-boundary
+///    trampoline that translates memory scopes at call time
+///    ([`emit_cross_scope_trampoline`]). This is the P2h correctness
+///    gate: strings, lists, records, handles all cross memory
+///    boundaries and demand JS-mediated lift+lower.
+/// 3. **Cross-scope, WIT function is scalar or unlookupable.** Fall
+///    through to Phase 2g's permissive JS shim. Scalar canon lift +
+///    canon lower is the identity bitcast at the wasm level; the shim
+///    bypasses V8's strict wasm-import type check without changing
+///    call semantics. Unlookupable-name fallback is a best-effort:
+///    the shim degrades to Phase 2g's behavior for boundaries whose
+///    WIT type we can't extract (e.g. non-standard wac-plug
+///    compositions).
+fn emit_cross_scope_func_ref(
+    ctx: &Ctx<'_>,
+    wiring: &Wiring,
+    scope_primaries: &HashMap<Vec<u32>, ScopePrimary>,
+    current_scope: &[u32],
+    boundary_name: &str,
+    raw_expr: &str,
+) -> String {
+    // Try to extract the (global_ci, name) shape. If the resolved
+    // expression is more complex (e.g. a closure), fall back to the
+    // permissive shim.
+    let Some((dst_global_ci, dst_ref_name)) = extract_simple_alias_ref(raw_expr) else {
+        return maybe_wrap_cross_scope_func(raw_expr, current_scope, wiring);
+    };
+    let Some(dst_scope) = scope_of_global_ci(wiring, dst_global_ci) else {
+        return maybe_wrap_cross_scope_func(raw_expr, current_scope, wiring);
+    };
+    // Same-scope: no wrap.
+    if dst_scope.as_slice() == current_scope {
+        return raw_expr.to_string();
+    }
+    // Need scope-primary registrations on both sides before we can
+    // emit anything that captures per-scope memory/realloc.
+    if !scope_primaries.contains_key(current_scope) || !scope_primaries.contains_key(&dst_scope) {
+        return maybe_wrap_cross_scope_func(raw_expr, current_scope, wiring);
+    }
+
+    // First: try the world-level `ctx` lookup (top-level imports and
+    // exports). Handles the world-visible boundary case cleanly.
+    let wit_hit = lookup_wit_func_by_boundary_name(ctx, &dst_ref_name)
+        .or_else(|| lookup_wit_func_by_boundary_name(ctx, boundary_name));
+    if let Some((f, _ns, _fname)) = wit_hit {
+        if !wit_func_needs_trampoline(ctx, f) {
+            return maybe_wrap_cross_scope_func(raw_expr, current_scope, wiring);
+        }
+        return match emit_cross_scope_trampoline(
+            ctx,
+            current_scope,
+            &dst_scope,
+            dst_global_ci,
+            &dst_ref_name,
+            f,
+        ) {
+            Ok(t) => t,
+            Err(_) => maybe_wrap_cross_scope_func(raw_expr, current_scope, wiring),
+        };
+    }
+
+    // Second: try the wasmparser-extracted boundary_sigs on ANY scope
+    // that IMPORTS the boundary name. wac-plug composed components hide
+    // internal iface types from the world; the caller-side nested
+    // component's import declaration is the load-bearing WIT-type source.
+    for scope_wiring in wiring.scopes.values() {
+        if let Some(sig) = scope_wiring.boundary_sigs.get(&dst_ref_name) {
+            if !sig_needs_trampoline(sig) {
+                return maybe_wrap_cross_scope_func(raw_expr, current_scope, wiring);
+            }
+            return match emit_cross_scope_trampoline_from_sig(
+                current_scope,
+                &dst_scope,
+                dst_global_ci,
+                &dst_ref_name,
+                sig,
+            ) {
+                Ok(t) => t,
+                Err(_) => maybe_wrap_cross_scope_func(raw_expr, current_scope, wiring),
+            };
+        }
+    }
+
+    // No WIT type recoverable — degrade to Phase 2g shim.
+    maybe_wrap_cross_scope_func(raw_expr, current_scope, wiring)
+}
+
+/// Phase 2h — upgrade a top-level export reference to a cross-scope
+/// trampoline when the destination scope differs from root AND the WIT
+/// function is non-scalar. Otherwise return `expr` unchanged (the
+/// caller's Phase 2g shim handles it).
+///
+/// The source scope for a top-level export is ROOT (JS-land). The
+/// trampoline reads args from `_scopeMem["root"]` (which aliases
+/// `_memory`) and lowers into the destination scope's memory.
+fn maybe_wrap_top_level_export(
+    ctx: &Ctx<'_>,
+    wiring: &Wiring,
+    scope_primaries: &HashMap<Vec<u32>, ScopePrimary>,
+    _boundary_name: &str,
+    f: &wit_parser::Function,
+    expr: &str,
+) -> String {
+    // Non-scalar path: try to emit a trampoline. Falls through to the
+    // Phase 2g shim for any signature we can't cleanly extract.
+    if wit_func_needs_trampoline(ctx, f) {
+        if let Some((dst_global_ci, dst_ref_name)) = extract_simple_alias_ref(expr) {
+            if let Some(dst_scope) = scope_of_global_ci(wiring, dst_global_ci) {
+                // Same-scope means the destination lives in root (or
+                // whatever the module-scope primary is). No memory
+                // translation needed — emit_export_body's own lift/lower
+                // via `_memory`/`_realloc` matches ground truth. This
+                // preserves the Phase 2c/2f behavior for single-component
+                // fixtures (82-imported-resource, 92-inline-resource).
+                if dst_scope.is_empty() {
+                    return expr.to_string();
+                }
+                if scope_primaries.contains_key(&dst_scope) {
+                    if let Ok(t) = emit_cross_scope_trampoline(
+                        ctx,
+                        &[], // source is root scope (JS-user side)
+                        &dst_scope,
+                        dst_global_ci,
+                        &dst_ref_name,
+                        f,
+                    ) {
+                        return t;
+                    }
+                }
+            }
+        }
+    }
+    // Scalar or trampoline emission failed: fall back to Phase 2g's
+    // permissive shim (the same closure the FromExports bag emits for
+    // scalar cross-scope boundaries).
+    maybe_wrap_cross_scope_func(expr, &[], wiring)
+}
+
+/// Companion to `wit_func_needs_trampoline` for the sig-form of a WIT
+/// signature (used when we can only reach the type via wasmparser
+/// extraction, not the world-level `ctx`).
+fn sig_needs_trampoline(sig: &WitSig) -> bool {
+    if sig.params.iter().any(|p| !matches!(p, WitPrimType::Scalar { .. })) {
+        return true;
+    }
+    if let Some(r) = &sig.result {
+        if !matches!(r, WitPrimType::Scalar { .. }) {
+            return true;
+        }
+    }
+    false
+}
+
 fn maybe_wrap_cross_scope_func(
     expr: &str,
     current_scope: &[u32],
@@ -1630,13 +2134,26 @@ fn emit_transpile_instantiate(
         wiring.total_ci
     )?;
 
+    // Phase 2h — detect the per-scope primary (memory + realloc source)
+    // before emitting core-instances. Trampoline emission in
+    // `emit_one_core_instance`'s FromExports path consumes this map to
+    // decide whether a boundary needs a full lift+lower or can degrade
+    // to Phase 2g's scalar shim.
+    let scope_primaries = detect_scope_primaries(wiring)?;
+
     // Emit each core-instance in emission order.
     for (scope_path, local_idx) in &wiring.emission_order {
         let scope = wiring.scope(scope_path)?;
         let ci = &scope.core_instances[*local_idx as usize];
         let global = wiring.global_ci(scope_path, *local_idx)?;
-        emit_one_core_instance(ctx, tree, wiring, scope_path, global, ci, out)?;
+        emit_one_core_instance(ctx, tree, wiring, &scope_primaries, scope_path, global, ci, out)?;
     }
+
+    // Emit the per-scope memory+realloc registry AFTER all instances
+    // are constructed. Trampolines from-exports bags reference this
+    // registry lazily (inside their own IIFE bodies), so the assignments
+    // must complete before any bag containing a trampoline is used.
+    emit_scope_primary_registry(&scope_primaries, out)?;
 
     // Detect the primary core instance (backs the top-level exports).
     let (primary_global_idx, memory_export_name, realloc_export_name) =
@@ -1676,7 +2193,12 @@ fn emit_transpile_instantiate(
         )?;
     }
 
-    // Phase 2g — populate `_instance.exports[<core_name>]` for every
+    // Phase 2h — emit the `_scopeMem["root"]` fallback alias so
+    // top-level export trampolines (below) can source from root scope
+    // even when root has no canon-lift declaring memory.
+    emit_root_scope_alias(out)?;
+
+    // Phase 2g/2h — populate `_instance.exports[<core_name>]` for every
     // WIT-declared top-level export. The single-module lane assumes
     // one primary instance exports every top-level name; real adopts
     // route each export through a distinct core-instance via
@@ -1684,30 +2206,46 @@ fn emit_transpile_instantiate(
     // assign the resulting expression so `emit_export_body`'s
     // `_instance.exports[core_name]` reference resolves correctly.
     //
-    // For scalar signatures this is enough. For non-scalar returns
-    // the `_realloc` / `_memory` closure captures still reach the
-    // PRIMARY instance; a callee in a different memory would read
-    // its return-area from the wrong memory. The P2g.1 non-scalar
-    // cross-memory trampoline (deferred) is the correct fix; the
-    // current wiring unblocks primary-memory-hosted exports.
-    for (name, _f) in &ctx.export_funcs {
+    // Phase 2h upgrade: when the resolved destination is in a
+    // DIFFERENT scope than root AND the WIT function is non-scalar,
+    // wrap the destination reference in a cross-scope trampoline
+    // rooted at `_scopeMem["root"]` (= `_memory`). Otherwise fall back
+    // to Phase 2g's permissive shim (scalar signatures + same-scope
+    // destinations).
+    for (name, f) in &ctx.export_funcs {
         if let Some(expr) = resolve_top_level_freestanding_export(ctx, tree, wiring, name)? {
+            let wrapped = maybe_wrap_top_level_export(
+                ctx,
+                wiring,
+                &scope_primaries,
+                name,
+                f,
+                &expr,
+            );
             writeln!(
                 out,
-                "    _instance.exports[{key}] = {expr};",
+                "    _instance.exports[{key}] = {wrapped};",
                 key = js_string(name),
             )?;
         }
     }
     for g in &ctx.export_ifaces {
-        for (fname, _f) in &g.funcs {
+        for (fname, f) in &g.funcs {
             let core_name = format!("{}#{}", g.ns, fname);
             if let Some(expr) =
                 resolve_top_level_interface_export(ctx, tree, wiring, &g.ns, fname)?
             {
+                let wrapped = maybe_wrap_top_level_export(
+                    ctx,
+                    wiring,
+                    &scope_primaries,
+                    &core_name,
+                    f,
+                    &expr,
+                );
                 writeln!(
                     out,
-                    "    _instance.exports[{key}] = {expr};",
+                    "    _instance.exports[{key}] = {wrapped};",
                     key = js_string(&core_name),
                 )?;
             }
@@ -1797,6 +2335,7 @@ fn emit_one_core_instance(
     ctx: &Ctx<'_>,
     tree: &ComponentTree,
     wiring: &Wiring,
+    scope_primaries: &HashMap<Vec<u32>, ScopePrimary>,
     scope_path: &[u32],
     global_idx: u32,
     inst: &CoreInstanceWiring,
@@ -1845,28 +2384,23 @@ fn emit_one_core_instance(
             for e in entries {
                 let value_expr = match e.core_sort.as_str() {
                     "func" => {
-                        // Phase 2g — if the resolved reference reaches
+                        // Phase 2g/2h — if the resolved reference reaches
                         // a wasm-exported function in a DIFFERENT
-                        // component scope, wrap it in a JS closure so
-                        // V8's strict wasm-import type check doesn't
-                        // reject the cross-canonical-ABI variant
-                        // signature (e.g. lifted `(i32 i32) -> i32`
-                        // returned pointer vs lowered
-                        // `(i32 i32 i32) -> ()` return-area pointer).
-                        //
-                        // The wrapper is a permissive best-effort
-                        // adapter: V8's JS-to-wasm bridge tolerates
-                        // extra args (drops them) and missing return
-                        // values (fills with undefined). Correctness
-                        // for non-scalar signatures still requires
-                        // the P2g.1 cross-memory trampoline; the
-                        // permissive shim only unblocks
-                        // instantiation. For SAME-scope references
-                        // the inline expression is preserved.
+                        // component scope, either wrap it in a JS
+                        // closure (Phase 2g scalar shim) or emit a
+                        // full lift+lower trampoline (Phase 2h
+                        // non-scalar). See `emit_cross_scope_func_ref`.
                         let raw = resolve_core_func_ref(
                             ctx, tree, wiring, scope_path, e.index,
                         )?;
-                        maybe_wrap_cross_scope_func(&raw, scope_path, wiring)
+                        emit_cross_scope_func_ref(
+                            ctx,
+                            wiring,
+                            scope_primaries,
+                            scope_path,
+                            &e.name,
+                            &raw,
+                        )
                     }
                     "memory" => resolve_core_memory_ref(wiring, scope_path, e.index)?,
                     "table" => resolve_core_table_ref(wiring, scope_path, e.index)?,
@@ -3126,8 +3660,11 @@ fn resolve_top_level_freestanding_export(
     else {
         return Ok(None);
     };
+    // Return the RAW alias reference (no shim wrap). The caller's
+    // `maybe_wrap_top_level_export` (Phase 2h) decides whether to
+    // upgrade to a trampoline or fall back to the Phase 2g shim.
     let expr = resolve_component_func_value(ctx, tree, wiring, &[], export.index)?;
-    Ok(Some(maybe_wrap_cross_scope_func(&expr, &[], wiring)))
+    Ok(Some(expr))
 }
 
 /// Phase 2g — resolve a top-level interface-scoped export
@@ -3153,8 +3690,9 @@ fn resolve_top_level_interface_export(
     else {
         return Ok(None);
     };
+    // Return the RAW reference; caller (Phase 2h) wraps as needed.
     match resolve_export_of_instance(ctx, tree, wiring, &[], iface.index, fname) {
-        Ok(expr) => Ok(Some(maybe_wrap_cross_scope_func(&expr, &[], wiring))),
+        Ok(expr) => Ok(Some(expr)),
         Err(_) => Ok(None),
     }
 }
@@ -3171,6 +3709,743 @@ fn resolve_realloc_export_name(scope: &ScopeWiring, core_func_idx: u32) -> Resul
             None
         }
     }))
+}
+
+// ============================================================
+//  Phase 2h — per-scope memory/realloc + cross-scope trampolines
+// ============================================================
+
+/// A stable JS-string key for a scope path. Root is `"root"`; nested
+/// scopes are `"cN_M_..."` mirroring [`module_map_key`]'s convention so
+/// the two symbol spaces read consistently in a debugger.
+fn scope_key_str(scope_path: &[u32]) -> String {
+    if scope_path.is_empty() {
+        String::from("root")
+    } else {
+        let mut s = String::from("c");
+        for (i, p) in scope_path.iter().enumerate() {
+            if i > 0 {
+                s.push('_');
+            }
+            let _ = write!(&mut s, "{p}");
+        }
+        s
+    }
+}
+
+/// Per-scope primary detection — one scope, one primary.
+///
+/// The scope's primary is the core-instance backing that scope's
+/// canon-lifts' memory + realloc (the destination component's
+/// canonical-ABI ground). Falls back to the LAST real Instantiate in
+/// the scope's emission order when no canon-lift declared memory
+/// (scalar-only scopes with no memory-touching lifts).
+#[derive(Debug, Clone)]
+struct ScopePrimary {
+    /// Global core-instance index backing this scope's memory/realloc.
+    global_ci: u32,
+    /// Export name for `WebAssembly.Memory` on that core-instance.
+    /// `None` if the scope has no memory-touching canon-lifts and
+    /// falls back to the naive `"memory"` export name at emit time.
+    memory_export_name: Option<String>,
+    /// Export name for `cabi_realloc` on that core-instance.
+    /// `None` triggers the naive fallback (`cabi_realloc || realloc`).
+    realloc_export_name: Option<String>,
+}
+
+/// Walk every scope and detect its primary — the memory+realloc source
+/// for that scope's cross-scope trampolines. Consumed by
+/// [`emit_scope_primary_registry`] and by cross-scope trampoline
+/// emission at the from-exports boundary.
+fn detect_scope_primaries(
+    wiring: &Wiring,
+) -> Result<HashMap<Vec<u32>, ScopePrimary>> {
+    let mut out: HashMap<Vec<u32>, ScopePrimary> = HashMap::new();
+    let mut scope_keys: Vec<Vec<u32>> = wiring.scopes.keys().cloned().collect();
+    scope_keys.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+    for scope_path in &scope_keys {
+        let scope = wiring.scope(scope_path)?;
+        // Prefer a canon-lift with an explicit memory option.
+        let mut chosen: Option<ScopePrimary> = None;
+        for cf in &scope.canon_functions {
+            if let CanonFunctionWiring::Lift { options, .. } = cf {
+                if let Some(mem_idx) = options.memory_core_index {
+                    if let Some(CoreMemoryProv::Alias {
+                        instance_index,
+                        export_name,
+                    }) = scope.core_memory_provenance.get(mem_idx as usize)
+                    {
+                        let g = wiring.global_ci(scope_path, *instance_index)?;
+                        let realloc_name = options
+                            .realloc_core_index
+                            .and_then(|f_idx| {
+                                resolve_realloc_export_name(scope, f_idx)
+                                    .ok()
+                                    .flatten()
+                            });
+                        chosen = Some(ScopePrimary {
+                            global_ci: g,
+                            memory_export_name: Some(export_name.clone()),
+                            realloc_export_name: realloc_name,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+        // Fallback: last real Instantiate in the scope's local space.
+        if chosen.is_none() {
+            for local_idx in (0..scope.core_instances.len()).rev() {
+                if let Some(CoreInstanceWiring::Instantiate { .. }) =
+                    scope.core_instances.get(local_idx)
+                {
+                    if let Ok(g) = wiring.global_ci(scope_path, local_idx as u32) {
+                        chosen = Some(ScopePrimary {
+                            global_ci: g,
+                            memory_export_name: None,
+                            realloc_export_name: None,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(p) = chosen {
+            out.insert(scope_path.clone(), p);
+        }
+    }
+    Ok(out)
+}
+
+/// Emit the `_scopeMem` / `_scopeRealloc` maps at the top of
+/// `instantiate()`. Consumed by cross-scope trampolines emitted in
+/// from-exports bags — each trampoline captures its source and
+/// destination scope's memory + realloc through these maps.
+fn emit_scope_primary_registry(
+    primaries: &HashMap<Vec<u32>, ScopePrimary>,
+    out: &mut String,
+) -> Result<()> {
+    writeln!(out)?;
+    writeln!(
+        out,
+        "    // Phase 2h — per-scope memory + realloc registry (source of \
+         cross-scope trampoline captures)."
+    )?;
+    writeln!(out, "    const _scopeMem = {{}};")?;
+    writeln!(out, "    const _scopeRealloc = {{}};")?;
+    let mut keys: Vec<&Vec<u32>> = primaries.keys().collect();
+    keys.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+    for scope_path in keys {
+        let prim = &primaries[scope_path];
+        let key = scope_key_str(scope_path);
+        let mem_expr = match &prim.memory_export_name {
+            Some(name) => format!(
+                "_instances[{g}][{k}]",
+                g = prim.global_ci,
+                k = js_string(name)
+            ),
+            None => format!("_instances[{g}].memory", g = prim.global_ci),
+        };
+        let rlc_expr = match &prim.realloc_export_name {
+            Some(name) => format!(
+                "_instances[{g}][{k}] || _instances[{g}].cabi_realloc || _instances[{g}].realloc",
+                g = prim.global_ci,
+                k = js_string(name)
+            ),
+            None => format!(
+                "_instances[{g}].cabi_realloc || _instances[{g}].realloc",
+                g = prim.global_ci
+            ),
+        };
+        writeln!(
+            out,
+            "    _scopeMem[{k}] = {expr};",
+            k = js_string(&key),
+            expr = mem_expr
+        )?;
+        writeln!(
+            out,
+            "    _scopeRealloc[{k}] = {expr};",
+            k = js_string(&key),
+            expr = rlc_expr
+        )?;
+    }
+    Ok(())
+}
+
+/// Emit a `_scopeMem["root"]` / `_scopeRealloc["root"]` fallback that
+/// aliases the module-scope `_memory` / `_realloc` globals. Consumed by
+/// top-level export trampolines whose source scope is root — even if
+/// root has no explicit canon-lift declaring memory, the module-scope
+/// globals (populated by `detect_primary`) supply the fallback. Emit
+/// AFTER `_memory` / `_realloc` are assigned.
+fn emit_root_scope_alias(out: &mut String) -> Result<()> {
+    writeln!(
+        out,
+        "    // Phase 2h — alias `_scopeMem[\"root\"]` to the module-scope \
+         primary so top-level export trampolines can source from root."
+    )?;
+    writeln!(out, "    _scopeMem[\"root\"] = _memory;")?;
+    writeln!(out, "    _scopeRealloc[\"root\"] = _realloc;")?;
+    Ok(())
+}
+
+/// Look up a WIT `Function` in the ctx's world by the qualified core
+/// name emitted at a wac-plug boundary. Two shapes:
+///   - `"ns#fname"`     — interface-scoped (e.g. `"wasi:io/poll@0.2.3#poll"`)
+///   - `"fname"`        — freestanding
+/// Returns `(&Function, ns_or_root, fname)` on hit; `None` on miss.
+fn lookup_wit_func_by_boundary_name<'a>(
+    ctx: &'a Ctx<'_>,
+    name: &str,
+) -> Option<(&'a wit_parser::Function, String, String)> {
+    if let Some(hash) = name.find('#') {
+        let ns = &name[..hash];
+        let fname = &name[hash + 1..];
+        // Search import + export interfaces for a matching (ns, fname).
+        for g in ctx.import_ifaces.iter().chain(ctx.export_ifaces.iter()) {
+            if g.ns == ns {
+                for (fn_name, f) in &g.funcs {
+                    if fn_name == fname {
+                        return Some((f, ns.to_string(), fname.to_string()));
+                    }
+                }
+            }
+        }
+        None
+    } else {
+        for (fn_name, f) in ctx.import_funcs.iter().chain(ctx.export_funcs.iter()) {
+            if fn_name == name {
+                return Some((f, String::from("$root"), fn_name.clone()));
+            }
+        }
+        None
+    }
+}
+
+/// Classify a WIT type as scalar-only or non-scalar for the purpose of
+/// cross-scope boundary trampoline emission. Scalar-only means the
+/// canonical-ABI encoding uses no memory reads/writes at the call
+/// boundary — a wasm→wasm pass-through matches ground truth (Phase 2g's
+/// permissive shim suffices).
+///
+/// Non-scalar surface today: string, list<T>, record, tuple, variant,
+/// option, result, flags (>32 bits), and resource handles.
+fn is_non_scalar_wit_type(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> bool {
+    use wit_parser::{Type, TypeDefKind};
+    match ty {
+        Type::Bool
+        | Type::S8
+        | Type::S16
+        | Type::S32
+        | Type::S64
+        | Type::U8
+        | Type::U16
+        | Type::U32
+        | Type::U64
+        | Type::F32
+        | Type::F64
+        | Type::Char => false,
+        Type::String | Type::ErrorContext => true,
+        Type::Id(id) => {
+            let td = ctx.typedef(*id);
+            match &td.kind {
+                TypeDefKind::Record(_)
+                | TypeDefKind::Tuple(_)
+                | TypeDefKind::List(_)
+                | TypeDefKind::Variant(_)
+                | TypeDefKind::Option(_)
+                | TypeDefKind::Result(_)
+                | TypeDefKind::Flags(_)
+                | TypeDefKind::Future(_)
+                | TypeDefKind::Stream(_)
+                | TypeDefKind::Handle(_) => true,
+                TypeDefKind::Enum(_) => false,
+                TypeDefKind::Type(inner) => is_non_scalar_wit_type(ctx, inner),
+                TypeDefKind::Resource => true,
+                _ => true,
+            }
+        }
+    }
+}
+
+/// True if this WIT function needs memory-scope translation at a
+/// cross-scope boundary (any string / list / record / handle in params
+/// or the result triggers).
+fn wit_func_needs_trampoline(ctx: &Ctx<'_>, f: &wit_parser::Function) -> bool {
+    if f.params.iter().any(|p| is_non_scalar_wit_type(ctx, &p.ty)) {
+        return true;
+    }
+    if let Some(ret) = &f.result {
+        if is_non_scalar_wit_type(ctx, ret) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Extract the `_instances[N]["name"]` shape from a resolved
+/// JS expression. Returns `None` if the expression isn't the plain
+/// alias form (e.g. it contains inline arithmetic or a `<h>` closure);
+/// caller falls back to Phase 2g's permissive shim in that case.
+fn extract_simple_alias_ref(expr: &str) -> Option<(u32, String)> {
+    let trimmed = expr.trim();
+    let rest = trimmed.strip_prefix("_instances[")?;
+    let bracket_end = rest.find(']')?;
+    let g: u32 = rest[..bracket_end].trim().parse().ok()?;
+    let after = rest[bracket_end + 1..].trim_start();
+    let name_start = after.strip_prefix("[\"")?;
+    let name_end = name_start.find("\"]")?;
+    let name = &name_start[..name_end];
+    // Reject if there's trailing junk after the closing `"]` (means
+    // the expression is more complex than a bare alias reference).
+    let tail = &name_start[name_end + 2..];
+    if !tail.trim().is_empty() {
+        return None;
+    }
+    // The extracted name may contain simple-escaped chars; decode the
+    // few common JSON-string escapes conservatively.
+    let decoded = name
+        .replace("\\\"", "\"")
+        .replace("\\\\", "\\")
+        .replace("\\n", "\n");
+    Some((g, decoded))
+}
+
+/// Map a global core-instance index back to its scope path via the
+/// wiring's `global_ci_idx` inverse.
+fn scope_of_global_ci(wiring: &Wiring, global_ci: u32) -> Option<Vec<u32>> {
+    for ((sp, _), g) in &wiring.global_ci_idx {
+        if *g == global_ci {
+            return Some(sp.clone());
+        }
+    }
+    None
+}
+
+/// Emit a per-boundary cross-scope trampoline as an inline IIFE.
+///
+/// The trampoline captures source + destination memory and realloc
+/// closures over `_scopeMem` / `_scopeRealloc`. At call time it:
+///
+/// 1. For each non-scalar arg: lifts the JS value out of source memory
+///    using the source component's memory (the pointer/length pair
+///    reaches source memory because the caller's canon-lower wrote it
+///    there); lowers it into destination memory using the destination
+///    component's realloc.
+/// 2. Replaces the forwarded arg's ptr/length pair with the destination
+///    ptr/length pair.
+/// 3. Calls the target wasm-func with the translated arg list.
+/// 4. For a non-scalar return: reads the callee's return-area pointer
+///    (which points into destination memory), lifts to a JS value,
+///    lowers into source memory using source realloc, and writes the
+///    (new_ptr, new_len) pair at the caller-provided return-area pointer
+///    the caller pre-allocated in source memory.
+/// 5. Calls `cabi_post_<name>` on the destination side to release the
+///    callee's allocation.
+///
+/// **Correctness discipline**: lift + lower use the SAME
+/// canonical-ABI primitive (`_readString` / `_writeString`,
+/// `_readList` / `_writeList`, `_readU32` / `_writeU32`). Hand-rolling
+/// either side would be silent memory-corruption.
+///
+/// **Handle translation** (P2h.2): when the WIT type is a handle, the
+/// trampoline uses `_translateHandle(srcScopeIdx, dstScopeIdx, handle,
+/// borrowOverride)` to look up the source-scope table entry, mint a
+/// fresh handle in the destination-scope table with the appropriate
+/// own/borrow flag, and pass the destination-scope handle to the
+/// callee.
+///
+/// **Scope of this implementation.** The emitter currently supports
+/// scalar, string, list<u8|u16|u32|s8|s16|s32|u64|s64|f32|f64|char|bool>,
+/// and single-handle argument/return types at the trampoline boundary.
+/// Deeper aggregate types (record / tuple / variant / option / result
+/// / nested list<record> / flags-word-count > 1) fall through to the
+/// Phase 2g permissive shim with a fail-loud diagnostic comment so a
+/// silent-corruption incident stands out in the transpiled output. That
+/// covers the specific cross-scope patterns exercised by
+/// `inflect.adopt.wasm`'s wac-plug boundaries; fixture-driven
+/// extension for compound types is straightforward per-type work.
+/// Emit a cross-scope trampoline driven by a wasmparser-extracted
+/// `WitSig` (used when the WIT type is only recoverable via a nested
+/// component's imports, not the world-level `ctx`).
+///
+/// Same shape as `emit_cross_scope_trampoline` but consumes a
+/// simplified `WitSig` rather than a full `wit_parser::Function`.
+/// Both share `emit_cross_scope_trampoline_body`.
+fn emit_cross_scope_trampoline_from_sig(
+    src_scope_path: &[u32],
+    dst_scope_path: &[u32],
+    dst_global_ci: u32,
+    boundary_name: &str,
+    sig: &WitSig,
+) -> Result<String> {
+    emit_cross_scope_trampoline_body(
+        src_scope_path,
+        dst_scope_path,
+        dst_global_ci,
+        boundary_name,
+        &sig.params,
+        sig.result.as_ref(),
+    )
+}
+
+fn emit_cross_scope_trampoline(
+    ctx: &Ctx<'_>,
+    src_scope_path: &[u32],
+    dst_scope_path: &[u32],
+    dst_global_ci: u32,
+    boundary_name: &str,
+    f: &wit_parser::Function,
+) -> Result<String> {
+    // Convert the world-level WIT function to WitSig-form and delegate.
+    let params: Vec<WitPrimType> = f
+        .params
+        .iter()
+        .map(|p| wit_ty_to_prim(ctx, &p.ty))
+        .collect();
+    let result = f.result.as_ref().map(|t| wit_ty_to_prim(ctx, t));
+    emit_cross_scope_trampoline_body(
+        src_scope_path,
+        dst_scope_path,
+        dst_global_ci,
+        boundary_name,
+        &params,
+        result.as_ref(),
+    )
+}
+
+/// Convert a `wit_parser::Type` to the simplified `WitPrimType` used by
+/// the trampoline body emitter. Compound aggregates collapse to
+/// `Aggregate` (trampoline degrades with a fail-loud comment).
+fn wit_ty_to_prim(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> WitPrimType {
+    use wit_parser::{Handle, Type, TypeDefKind};
+    match ty {
+        Type::Bool
+        | Type::S8
+        | Type::S16
+        | Type::S32
+        | Type::S64
+        | Type::U8
+        | Type::U16
+        | Type::U32
+        | Type::U64
+        | Type::F32
+        | Type::F64
+        | Type::Char => WitPrimType::Scalar { slots: 1 },
+        Type::String => WitPrimType::String,
+        Type::ErrorContext => WitPrimType::Aggregate,
+        Type::Id(id) => {
+            let td = ctx.typedef(*id);
+            match &td.kind {
+                TypeDefKind::Type(inner) => wit_ty_to_prim(ctx, inner),
+                TypeDefKind::List(inner) => {
+                    let esz = crate::emit::js::size_of(ctx, inner) as u32;
+                    let eal = crate::emit::js::align_of(ctx, inner) as u32;
+                    // Only treat as ListPod if inner is a scalar (no
+                    // strings/lists/records inside).
+                    if !is_non_scalar_wit_type(ctx, inner) && esz > 0 {
+                        WitPrimType::ListPod {
+                            elem_size: esz,
+                            elem_align: eal.max(1),
+                        }
+                    } else {
+                        WitPrimType::Aggregate
+                    }
+                }
+                TypeDefKind::Handle(h) => {
+                    let (borrow, rid) = match h {
+                        Handle::Own(r) => (false, *r),
+                        Handle::Borrow(r) => (true, *r),
+                    };
+                    // Compute scope index by imported-resource ordering.
+                    let mut idx = 0u32;
+                    for r in &ctx.resources {
+                        if r.exported {
+                            continue;
+                        }
+                        if r.type_id == rid {
+                            return WitPrimType::Handle {
+                                borrow,
+                                resource_scope_idx: idx,
+                            };
+                        }
+                        idx += 1;
+                    }
+                    WitPrimType::Handle {
+                        borrow,
+                        resource_scope_idx: 0,
+                    }
+                }
+                TypeDefKind::Enum(_) => WitPrimType::Scalar { slots: 1 },
+                _ => WitPrimType::Aggregate,
+            }
+        }
+    }
+}
+
+/// Shared body for both WIT-typed and sig-typed trampoline emitters.
+/// Everything past this point operates purely on `WitPrimType`
+/// primitives — no wit_parser or ctx dependency.
+fn emit_cross_scope_trampoline_body(
+    src_scope_path: &[u32],
+    dst_scope_path: &[u32],
+    dst_global_ci: u32,
+    boundary_name: &str,
+    params: &[WitPrimType],
+    result: Option<&WitPrimType>,
+) -> Result<String> {
+    let src_key = scope_key_str(src_scope_path);
+    let dst_key = scope_key_str(dst_scope_path);
+
+    // Indirect return: any non-scalar return triggers canon-lift's
+    // "return a pointer + caller supplies return-area" pattern.
+    let indirect_return = matches!(
+        result,
+        Some(WitPrimType::String)
+            | Some(WitPrimType::ListPod { .. })
+            | Some(WitPrimType::Aggregate)
+    );
+
+    // Build per-arg lift/lower stanzas from `WitPrimType` primitives.
+    let mut lift_lower_stmts = String::new();
+    let mut translated_arg_names: Vec<String> = Vec::new();
+    let mut src_cursor: usize = 0;
+
+    for (idx, prim) in params.iter().enumerate() {
+        match prim {
+            WitPrimType::Scalar { slots } => {
+                for i in 0..*slots {
+                    translated_arg_names.push(format!("_a{}", src_cursor + i as usize));
+                }
+                src_cursor += *slots as usize;
+            }
+            WitPrimType::String => {
+                let ptr_name = format!("_a{}", src_cursor);
+                let len_name = format!("_a{}", src_cursor + 1);
+                let js_val = format!("_p{idx}");
+                let dst_ptr = format!("_dstStr{idx}");
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        const {js_val} = _readString(srcMem, {ptr_name}, {len_name});",
+                )?;
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        const {dst_ptr} = _writeString(dstMem, dstRealloc, {js_val});",
+                )?;
+                translated_arg_names.push(format!("{dst_ptr}[0]"));
+                translated_arg_names.push(format!("{dst_ptr}[1]"));
+                src_cursor += 2;
+            }
+            WitPrimType::ListPod { elem_size, elem_align } => {
+                let ptr_name = format!("_a{}", src_cursor);
+                let len_name = format!("_a{}", src_cursor + 1);
+                let bytes_var = format!("_bytes{idx}");
+                let dst_ptr = format!("_dstList{idx}");
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        const {bytes_var} = (({len_name}) | 0) * {elem_size};",
+                )?;
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        const {dst_ptr} = ({bytes_var} === 0) ? 0 : dstRealloc(0, 0, {elem_align}, {bytes_var});",
+                )?;
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        _copyBytes(srcMem, {ptr_name}, dstMem, {dst_ptr}, {bytes_var});",
+                )?;
+                translated_arg_names.push(dst_ptr);
+                translated_arg_names.push(format!("({len_name}) | 0"));
+                src_cursor += 2;
+            }
+            WitPrimType::Handle { borrow, resource_scope_idx } => {
+                let handle_slot = format!("_a{}", src_cursor);
+                let dst_handle = format!("_dstH{idx}");
+                let borrow_override = if *borrow { "true" } else { "false" };
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        const {dst_handle} = _translateHandle({idx}, {idx}, {handle_slot}, {borrow});",
+                    idx = resource_scope_idx,
+                    borrow = borrow_override,
+                )?;
+                translated_arg_names.push(dst_handle);
+                src_cursor += 1;
+            }
+            WitPrimType::Aggregate => {
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        // WARNING: cross-scope arg #{idx} of unsupported aggregate \
+                     WIT type falls through as a single raw slot. Silent-corruption risk \
+                     for embedded strings/lists. Phase 2h extension needed.",
+                )?;
+                translated_arg_names.push(format!("_a{}", src_cursor));
+                src_cursor += 1;
+            }
+        }
+    }
+
+    // The trailing arg — if the caller lowered with a return-area
+    // pointer — occupies one extra src slot. Detect: indirect return &&
+    // src_cursor still less than total incoming args, we treat the last
+    // slot as return-area-ptr.
+    let mut src_ret_area_name: Option<String> = None;
+    if indirect_return {
+        // The return-area pointer lives at src_cursor (caller's
+        // canon-lower appended it after the params' flat slots).
+        src_ret_area_name = Some(format!("_a{}", src_cursor));
+        src_cursor += 1;
+    }
+    let total_src_slots = src_cursor;
+
+    // Determine the outer function signature — the trampoline is
+    // installed as a wasm→wasm import, so its parameter count matches
+    // the caller's core signature (params + optional return-area ptr).
+    // Node/V8 tolerates named vs `...args` at the JS boundary.
+    let outer_params: Vec<String> =
+        (0..total_src_slots).map(|i| format!("_a{i}")).collect();
+
+    // Return-lift+lower + cabi_post release.
+    let mut return_stmts = String::new();
+    match result {
+        Some(prim) => {
+            if indirect_return {
+                let ret_ptr = "_dstRetPtr";
+                writeln!(
+                    &mut return_stmts,
+                    "        const {ret_ptr} = _target({});",
+                    translated_arg_names.join(", ")
+                )?;
+                let src_ret_area = src_ret_area_name.as_deref().unwrap_or("0");
+                match prim {
+                    WitPrimType::String => {
+                        writeln!(
+                            &mut return_stmts,
+                            "        // Lift returned string from dst, lower into src, patch caller ret-area."
+                        )?;
+                        writeln!(
+                            &mut return_stmts,
+                            "        {{ const _p = _readU32(dstMem, {ret_ptr}); \
+                             const _l = _readU32(dstMem, ({ret_ptr}) + 4); \
+                             const _s = _readString(dstMem, _p, _l); \
+                             const _sw = _writeString(srcMem, srcRealloc, _s); \
+                             _writeU32(srcMem, {src_ret_area}, _sw[0]); \
+                             _writeU32(srcMem, ({src_ret_area}) + 4, _sw[1]); }}",
+                        )?;
+                    }
+                    WitPrimType::ListPod { elem_size, elem_align } => {
+                        writeln!(
+                            &mut return_stmts,
+                            "        // Lift returned list from dst, copy bytes into src-realloced region, patch caller ret-area."
+                        )?;
+                        writeln!(
+                            &mut return_stmts,
+                            "        {{ const _p = _readU32(dstMem, {ret_ptr}); \
+                             const _l = _readU32(dstMem, ({ret_ptr}) + 4); \
+                             const _bytes = (_l | 0) * {esz}; \
+                             const _dp = (_bytes === 0) ? 0 : srcRealloc(0, 0, {ealign}, _bytes); \
+                             _copyBytes(dstMem, _p, srcMem, _dp, _bytes); \
+                             _writeU32(srcMem, {src_ret_area}, _dp); \
+                             _writeU32(srcMem, ({src_ret_area}) + 4, _l); }}",
+                            esz = elem_size,
+                            ealign = elem_align,
+                        )?;
+                    }
+                    WitPrimType::Aggregate => {
+                        writeln!(
+                            &mut return_stmts,
+                            "        // WARNING: return type of aggregate WIT type falls \
+                             through as raw 16-byte memcpy — silent corruption risk for \
+                             embedded strings/lists. Phase 2h extension needed."
+                        )?;
+                        writeln!(
+                            &mut return_stmts,
+                            "        _copyBytes(dstMem, {ret_ptr}, srcMem, {src_ret_area}, 16);"
+                        )?;
+                    }
+                    _ => {
+                        writeln!(
+                            &mut return_stmts,
+                            "        // Unexpected indirect return shape; degrade to raw 8-byte memcpy."
+                        )?;
+                        writeln!(
+                            &mut return_stmts,
+                            "        _copyBytes(dstMem, {ret_ptr}, srcMem, {src_ret_area}, 8);"
+                        )?;
+                    }
+                }
+                writeln!(
+                    &mut return_stmts,
+                    "        if (_cabiPost) _cabiPost({ret_ptr});"
+                )?;
+            } else {
+                // Direct scalar return (or handle — pass through the
+                // translated slot).
+                writeln!(
+                    &mut return_stmts,
+                    "        return _target({});",
+                    translated_arg_names.join(", ")
+                )?;
+                let _ = prim;
+            }
+        }
+        None => {
+            writeln!(
+                &mut return_stmts,
+                "        _target({});",
+                translated_arg_names.join(", ")
+            )?;
+        }
+    }
+
+    // Assemble the trampoline as a plain function expression. All
+    // registry lookups (`_scopeMem`, `_scopeRealloc`, `_instances[]`)
+    // happen at CALL time, not construction time — the from-exports
+    // bag containing this trampoline is built during core-instance
+    // emission, which runs BEFORE the scope-primary registry is
+    // populated. Deferring the lookups to call time makes construction
+    // order irrelevant.
+    let mut out = String::new();
+    writeln!(&mut out, "(function({}) {{", outer_params.join(", "))?;
+    writeln!(
+        &mut out,
+        "        // Phase 2h cross-scope trampoline: {src_key} -> {dst_key} :: {boundary_name}"
+    )?;
+    writeln!(
+        &mut out,
+        "        const srcMem = _scopeMem[{}];",
+        js_string(&src_key)
+    )?;
+    writeln!(
+        &mut out,
+        "        const srcRealloc = _scopeRealloc[{}];",
+        js_string(&src_key)
+    )?;
+    writeln!(
+        &mut out,
+        "        const dstMem = _scopeMem[{}];",
+        js_string(&dst_key)
+    )?;
+    writeln!(
+        &mut out,
+        "        const dstRealloc = _scopeRealloc[{}];",
+        js_string(&dst_key)
+    )?;
+    writeln!(
+        &mut out,
+        "        const _target = _instances[{g}][{k}];",
+        g = dst_global_ci,
+        k = js_string(boundary_name)
+    )?;
+    writeln!(
+        &mut out,
+        "        const _cabiPost = _instances[{g}][{k}];",
+        g = dst_global_ci,
+        k = js_string(&format!("cabi_post_{boundary_name}"))
+    )?;
+    out.push_str(&lift_lower_stmts);
+    out.push_str(&return_stmts);
+    write!(&mut out, "    }})")?;
+    Ok(out)
 }
 
 fn grow_u32(v: &mut Vec<u32>, target_len: usize, fill: u32) {

@@ -600,6 +600,196 @@ fn adopt_transpile_smoke_inflect() {
     );
 }
 
+// ── Phase 2h: cross-scope non-scalar trampolines ───────────────
+
+#[test]
+fn shape_cross_scope_string_trampoline_emitted() {
+    // 93-nested-string-boundary.wasm is a wac-plug composition of
+    // socket + plug where the plug exports `greet(name: string) ->
+    // string` and the socket imports it. The cross-scope boundary
+    // carries UTF-8 strings that must lift from one component's
+    // memory and lower into the other's — the P2h trampoline is
+    // the correctness gate.
+    let src = transpile_fixture("93-nested-string-boundary.wasm");
+    // Per-scope memory + realloc registry is the load-bearing
+    // infrastructure for cross-scope trampolines.
+    assert!(
+        src.contains("const _scopeMem = {};"),
+        "expected `_scopeMem` registry declaration"
+    );
+    assert!(
+        src.contains("const _scopeRealloc = {};"),
+        "expected `_scopeRealloc` registry declaration"
+    );
+    // Root-scope alias must fall through to the module-scope
+    // `_memory` global so top-level export trampolines can source
+    // from root even when root has no explicit canon-lift memory.
+    assert!(
+        src.contains("_scopeMem[\"root\"] = _memory;"),
+        "expected `_scopeMem[\"root\"]` = `_memory` fallback alias"
+    );
+    // The load-bearing string boundary: the socket's from-exports
+    // bag entry for iface-a#greet must resolve to a per-boundary
+    // trampoline that lifts from socket (c1) memory and lowers into
+    // plug (c0) memory. Look for the trampoline header comment as
+    // the load-bearing shape assertion.
+    assert!(
+        src.contains(
+            "// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#greet"
+        ),
+        "expected inner cross-scope trampoline for socket->plug greet call"
+    );
+    // The top-level welcome export must ALSO trampoline (root JS
+    // user's memory != socket memory).
+    assert!(
+        src.contains(
+            "// Phase 2h cross-scope trampoline: root -> c1 :: local:sock/iface-b#welcome"
+        ),
+        "expected top-level cross-scope trampoline for root->socket welcome"
+    );
+    // Both trampolines must invoke `_readString` (source-side lift)
+    // and `_writeString` (destination-side lower) — the correctness
+    // discipline that says the SAME primitive is used on both sides.
+    assert!(
+        src.contains("_readString(srcMem, "),
+        "expected trampoline to call _readString on source memory"
+    );
+    assert!(
+        src.contains("_writeString(dstMem, dstRealloc, "),
+        "expected trampoline to call _writeString on destination memory + realloc"
+    );
+}
+
+#[test]
+fn round_trip_cross_scope_string_boundary_bytes_exact() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("93-nested-string-boundary.wasm");
+    let mjs = write_scratch("93-nested-string-boundary.mjs", &src);
+    // Round-trip through TWO cross-scope trampolines (root -> socket
+    // -> plug -> socket -> root) — a UTF-8 string with multi-byte
+    // codepoints tests that the byte-exact copy discipline holds
+    // through both trampolines. If any lift/lower pair is
+    // asymmetric the returned string is truncated or garbled.
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate({{}});
+        const inputs = [
+            "hello world",
+            "",                                   // empty string
+            "καλημέρα",                            // multi-byte utf-8
+            "🦀 rust + 🦋 wasm",                    // 4-byte codepoints
+            "a".repeat(1024),                     // longer than most stack allocations
+        ];
+        for (const s of inputs) {{
+            const got = exp["local:sock/iface-b"].welcome(s);
+            if (got !== s) {{
+                throw new Error("bytes-exact round-trip failed: input=" +
+                    JSON.stringify(s) + " got=" + JSON.stringify(got));
+            }}
+        }}
+        console.log("CROSS_SCOPE_STRING_ROUND_TRIP_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("CROSS_SCOPE_STRING_ROUND_TRIP_OK"),
+        "cross-scope round-trip driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
+#[test]
+fn shape_cross_scope_list_u32_trampoline_emitted() {
+    // 94-nested-list-boundary.wasm exercises list<u32> as the
+    // non-scalar type. The trampoline must lift (ptr, len) from
+    // source memory, copy `len * 4` bytes into destination memory
+    // using a matching-alignment realloc call, then hand off the
+    // destination pointer pair to the callee.
+    let src = transpile_fixture("94-nested-list-boundary.wasm");
+    assert!(
+        src.contains(
+            "// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#sum"
+        ),
+        "expected inner list<u32> trampoline for socket->plug sum call"
+    );
+    // The load-bearing memcpy path — `_copyBytes` is the
+    // canonical-ABI-correct primitive for POD list transfer.
+    assert!(
+        src.contains("_copyBytes(srcMem,"),
+        "expected trampoline to memcpy list bytes from source memory"
+    );
+    // Element size for list<u32> is 4; the trampoline body should
+    // multiply length by 4 to compute the byte count.
+    assert!(
+        src.contains("* 4"),
+        "expected list<u32> element size multiplier in trampoline"
+    );
+}
+
+#[test]
+fn round_trip_cross_scope_list_u32_boundary() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("94-nested-list-boundary.wasm");
+    let mjs = write_scratch("94-nested-list-boundary.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate({{}});
+        const cases = [
+            [1, 2, 3, 4],
+            [],
+            [42],
+            Array.from({{length: 100}}, (_, i) => i + 1),
+        ];
+        for (const xs of cases) {{
+            const got = exp["local:sock/iface-b"].pass(new Uint32Array(xs));
+            const expected = xs.reduce((a, b) => (a + b) >>> 0, 0);
+            if (got !== expected) {{
+                throw new Error("list<u32> round-trip: expected " + expected +
+                    " got " + got + " for xs=" + JSON.stringify(xs));
+            }}
+        }}
+        console.log("CROSS_SCOPE_LIST_U32_ROUND_TRIP_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("CROSS_SCOPE_LIST_U32_ROUND_TRIP_OK"),
+        "list<u32> round-trip driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
+/// Regression guard: `91-wac-plug.wasm`'s SCALAR-only pass-through
+/// must still emit the Phase 2g permissive shim (no P2h trampoline
+/// upgrade), and its round-trip must still succeed. Ensures the P2h
+/// non-scalar detection doesn't over-trigger on scalar signatures.
+#[test]
+fn phase2h_leaves_scalar_wac_plug_unchanged() {
+    let src = transpile_fixture("91-wac-plug.wasm");
+    // Scalar signature — no `_readString` / `_writeString` calls
+    // should appear inside the wac-plug wiring. (The runtime
+    // declares them at module scope regardless; check only per-line
+    // patterns that would indicate a trampoline emitted.)
+    assert!(
+        !src.contains("Phase 2h cross-scope trampoline"),
+        "expected no P2h trampoline for scalar wac-plug boundary"
+    );
+    // The Phase 2g permissive shim MUST still appear — the
+    // fixture proves scalar cross-scope pass-through works.
+    assert!(
+        src.contains("((_fn) => (..._a) => _fn(..._a))(_instances[0]"),
+        "expected Phase 2g scalar shim for scalar wac-plug boundary"
+    );
+}
+
 // ── Phase 2g: adopt end-to-end instantiation ───────────────────
 
 /// Phase 2g stretch: transpile a real cognition adopt, instantiate
