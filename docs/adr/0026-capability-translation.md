@@ -9,7 +9,7 @@
   `docs/adr/0011-capability-authority-procedures.md` (the authority side; every translated cap flows through `CapabilityAuthority::check`),
   `docs/adr/0012-capability-naming-grammar.md` (the wasmos-native cap-string grammar the WIT `capability{name}` field maps into),
   `docs/adr/0014-workflow-substrate.md` §S4 (existing `bulk-grant` — the authority-side complement to per-instantiate cap requests),
-  `docs/adr/0021-cm-linker-sharing.md` (LinkerBuilder — the native-lane analogue of the router this ADR introduces on the WasmCM lane),
+  `docs/adr/0022-cm-linker-sharing.md` (LinkerBuilder — the native-lane analogue of the router this ADR introduces on the WasmCM lane; renumbered 2026-08-16 from 0021),
   `../wasm-cm/hosts/rust-cm/src/lib.rs:1341-1373` (the empty-caps rejection this ADR closes),
   `../wasm-cm/wit/adr-014/component-runtime.wit:85` (the `capability` WIT record whose interpretation this ADR pins)
 - **Related memory:** —
@@ -66,7 +66,7 @@ The router seam lives on wasm-cm because that is where the
 non-empty-caps rejection lives; the concrete impl lives on
 wasmos-runtime because that is where `CapabilityAuthority` and the
 ADR-0012 cap-string grammar live. Same dependency-inversion shape
-as ADR-0021's `LinkerBuilder<S>` uses for the native lane, applied
+as ADR-0022's `LinkerBuilder<S>` uses for the native lane, applied
 to the WasmCM lane.
 
 ### The name mapping
@@ -174,7 +174,7 @@ match what the operator authorised.
 
 ### Native-lane parity
 
-The native lane uses the ADR-0021 `LinkerBuilder<S>` seam, not the
+The native lane uses the ADR-0022 `LinkerBuilder<S>` seam, not the
 router. Parity — "honour policy-json caps on the native lane too"
 — means: `handle_instantiate` builds a per-instantiate variant of
 the linker that registers only the requested + authorised caps,
@@ -183,7 +183,7 @@ instead of registering the full Layer-1 set unconditionally.
 Concretely: `LinkerBuilder<S>` grows an optional `add_to_linker_scoped(
 &self, linker, requested_caps)` method that consults the same
 `CapabilityAuthority` and skips registration for any cap the
-principal does not hold. The ADR-0021 default full-linker path
+principal does not hold. The ADR-0022 default full-linker path
 stays the default; the scoped path is opt-in via the same
 policy-json entry point Slice F.4 wires.
 
@@ -196,7 +196,7 @@ same principal + cap-string + constraints. Operators auditing
 **Why a trait, not a callback function.** The router holds state
 (the wasmos side needs an `Arc<CapabilityAuthority>` + tenant + audit
 sink). A trait is the natural shape for stateful pluggability. Same
-reason `LinkerBuilder<S>` is a trait in ADR-0021.
+reason `LinkerBuilder<S>` is a trait in ADR-0022.
 
 **Why the router lives on wasm-cm, not wasmos-runtime.** The
 non-empty-caps rejection lives on wasm-cm. Every consumer of
@@ -210,7 +210,7 @@ would force each embedder to re-implement the interception logic.
 plumbing are wasmos-native concepts. wasm-cm cannot import them
 without acquiring a dep on the wasmos stack — the same cycle
 argument that keeps the CM crate `wasmos-runtime`-free (ADR-0010
-§Rationale, ADR-0021 §Rationale). Trait+impl split closes that
+§Rationale, ADR-0022 §Rationale). Trait+impl split closes that
 cycle: wasm-cm holds the trait, wasmos-runtime supplies the impl.
 
 **Why name = ADR-0012 cap-string verbatim.** Alternative was a
@@ -289,7 +289,7 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   `LaneDispatcher::instantiate` via a new signature parameter.
 
 **Substrate ripples.**
-- ADR-0021 `LinkerBuilder<S>` grows the optional scoped variant.
+- ADR-0022 `LinkerBuilder<S>` grows the optional scoped variant.
 - ADR-0010 §Slice F gets marked landed on both lanes.
 
 **Testing.**

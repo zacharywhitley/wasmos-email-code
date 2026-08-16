@@ -108,7 +108,7 @@ pub struct ComponentManager<S: Send + 'static = ()> {
     /// updated atomically per `invoke` — the cache stores the
     /// result of the same call that mutated the registry.
     pub(crate) state: Mutex<State<S>>,
-    /// ADR-0021 C.2b — the embedder-supplied linker builder used
+    /// ADR-0022 C.2b — the embedder-supplied linker builder used
     /// by every `handle_instantiate` call to build the fresh
     /// `Linker<S>` and hand back a fresh `S` for the sub-store.
     /// [`ComponentManager::new`] / [`ComponentManager::default`]

@@ -1,4 +1,11 @@
-# ADR 0021 — CM linker sharing: dependency-inverted `LinkerBuilder`
+# ADR 0022 — CM linker sharing: dependency-inverted `LinkerBuilder`
+
+<!-- Renumbered 2026-08-16 from ADR-0021 to close a duplicate-ordinal
+     collision with `0021-wasmos-host-capability-authority.md` (that
+     ADR predates this one by a day and keeps the 0021 slot). Every
+     external reference has been updated in the same commit. See the
+     wasm-cm 2026-08-15 structural review §5 for the audit that
+     surfaced the collision. -->
 
 - **Status:** Accepted (C.2a, C.2b, C.2c, Slice D landed on native lane; WasmCM-lane dispatch defers to ADR-0010 §Slice D, invariant scaffold-tested)
 - **Date:** 2026-08-05
@@ -180,7 +187,7 @@ through `instantiate_component`, so the linker they receive is
 whatever the builder registered. No lane-specific fork — Layer-1 caps
 work identically on the native and WasmCM lanes because the linker is
 built by the same trait impl. This is the discipline ADR-0004 §Rollout
-step 3 argues for; ADR-0021's shape is what makes it fall out
+step 3 argues for; this ADR's shape is what makes it fall out
 uniformly at the CM boundary.
 
 **Downstream observability.** The audit + metrics wiring already on

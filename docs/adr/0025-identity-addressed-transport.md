@@ -7,7 +7,7 @@
 - **Related docs (this repo):**
   `docs/adr/0004-portable-adapter-owns-capability-semantics.md` (Layer-1 uniform `wasmos:host/*` — the discipline this ADR extends with a new primitive),
   `docs/adr/0012-capability-naming-grammar.md` (cap-string grammar that gives us the "identity" half of identity-addressed transport),
-  `docs/adr/0021-cm-linker-sharing.md` (the wiring path any new Layer-1 cap must ride through; this ADR is gated on it),
+  `docs/adr/0022-cm-linker-sharing.md` (the wiring path any new Layer-1 cap must ride through; this ADR is gated on it),
   `docs/adr/0018-wasmos-host-invocation-context.md` (per-invocation identity + grants the transport will authenticate against),
   `wit/deps/wasmos-host/http.wit` + `wit/deps/wasmos-host/websocket.wit` + `wit/deps/wasmos-host/kv.wit` (the sibling Layer-1 interfaces this one joins),
   `crates/wasmos-chronos-openraft-store/Cargo.toml` (the isolated-workspace pattern the new transport crate must copy)
@@ -122,7 +122,7 @@ pub trait TransportProvider: Send + Sync + 'static {
 }
 ```
 
-`RuntimeLinkerBuilder` (per ADR-0021) registers
+`RuntimeLinkerBuilder` (per ADR-0022) registers
 `wasmos:host/network` and injects a `TransportRegistry` populated by
 the bootstrap. The registry consults providers in order — iroh,
 zenoh, wireguard, an HTTP-tunnel fallback — first match wins.
@@ -187,7 +187,7 @@ top-level `Cargo.toml`, linked as a path dep by opt-in embedders.
 **Runtime side.**
 - `crates/wasmos-runtime/src/net/` grows the `TransportRegistry` +
   `TransportProvider` trait + `wasmos:host/network` linker
-  registration. `RuntimeLinkerBuilder` (ADR-0021) picks it up.
+  registration. `RuntimeLinkerBuilder` (ADR-0022) picks it up.
 - No dep on `wasmos-transport-iroh` from `wasmos-runtime`.
   Embedders that want iroh add `wasmos-transport-iroh` as a path
   dep and register the provider at bootstrap.
@@ -389,7 +389,7 @@ choices under the uniform `wasmos:host/network` seam.
   `wit/deps/wasmos-host/network.wit`. Land `TransportRegistry` +
   `TransportProvider` trait + a `NullTransport` provider that always
   returns `unresolved`. Wire it through `RuntimeLinkerBuilder`
-  behind an off-by-default `network` feature. Gated on ADR-0021
+  behind an off-by-default `network` feature. Gated on ADR-0022
   landing.
 - **S2 — iroh provider (real).** New crate
   `wasmos-transport-iroh`; isolated workspace root. Implements

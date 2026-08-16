@@ -28,7 +28,7 @@
 //! - **Lane selection.** Every real load is tagged
 //!   [`LaneHint::Native`] — Slice C is still the native lane only.
 //!   The WasmCM lane arrives with ADR-0010 §Slice D and will set
-//!   [`LaneHint::WasmCm`] here. The ADR-0021 §Slice D invariant —
+//!   [`LaneHint::WasmCm`] here. The ADR-0022 §Slice D invariant —
 //!   "whatever lane a record carries, `handle_instantiate` uses the
 //!   embedder's `LinkerBuilder`" — is already locked in by the
 //!   scaffold test
@@ -52,7 +52,7 @@ use wasmtime::{Engine, Store};
 
 use crate::registry::{Compiled, ComponentRecord, LaneHint, Registry};
 
-/// ADR-0021 §Decision seam for CM linker sharing.
+/// ADR-0022 §Decision seam for CM linker sharing.
 ///
 /// A `LinkerBuilder<S>` is what the embedder implements to populate
 /// the `wasmtime::component::Linker<S>` that
@@ -81,7 +81,7 @@ use crate::registry::{Compiled, ComponentRecord, LaneHint, Registry};
 /// `RuntimeLinkerBuilder<HostState>` on the `wasmos-runtime` side
 /// that registers exactly `wasmos:host/timers`.
 ///
-/// See `docs/adr/0021-cm-linker-sharing.md` §Decision for the full
+/// See `docs/adr/0022-cm-linker-sharing.md` §Decision for the full
 /// rationale + rejected alternatives.
 pub trait LinkerBuilder<S>: Send + Sync + 'static {
     /// Populate `linker` with every capability the CM's guest
@@ -212,7 +212,7 @@ impl<S: Default + Send + 'static> LinkerBuilder<S> for NullLinkerBuilder<S> {
 /// [`InstantiateResult<S>`]'s `Store<S>` MUST have been constructed
 /// via `builder.build_store_state()`, and the linker used to
 /// instantiate MUST have been populated via `builder.add_to_linker()`.
-/// This is the ADR-0021 §Slice D invariant — the LinkerBuilder is
+/// This is the ADR-0022 §Slice D invariant — the LinkerBuilder is
 /// lane-agnostic. The scaffold test
 /// `procedures::tests::wasm_cm_lane_tag_still_routes_through_linker_builder`
 /// enforces it across dispatcher implementations.
@@ -466,7 +466,7 @@ pub enum LoaderError {
 /// `Store { .. }` which is noisy; the placeholder here matches the
 /// [`crate::registry::InstanceRecord`] convention.
 ///
-/// ADR-0021 C.2b — generic on the store-data type `S` (default
+/// ADR-0022 C.2b — generic on the store-data type `S` (default
 /// `S = ()`), matching [`crate::registry::InstanceRecord<S>`].
 pub enum InstantiateResult<S: Send + 'static = ()> {
     /// Native wasmtime lane result — the sub-store owns the instance
@@ -640,7 +640,7 @@ pub fn compile_component(
 /// Slice-C instantiation: build a fresh sub-store, run
 /// `Linker::instantiate`, hand back the live pair.
 ///
-/// ADR-0021 C.2b — takes a `builder: &dyn LinkerBuilder<S>` so the
+/// ADR-0022 C.2b — takes a `builder: &dyn LinkerBuilder<S>` so the
 /// embedder can populate the fresh `Linker<S>` with whatever
 /// `wasmos:host/*` (or other) capabilities the composed guest is
 /// expected to import, and so `Store<S>`'s data is whatever the
@@ -660,7 +660,7 @@ pub fn compile_component(
 /// Uses the sync `Linker::instantiate` — enough for components
 /// whose start section does not invoke async host imports. Guests
 /// whose `run` (or other exports) exercise async imports go through
-/// `.call_async(...)` from the caller (see the ADR-0021 §Rollout
+/// `.call_async(...)` from the caller (see the ADR-0022 §Rollout
 /// C.2b smoke test in `wasmos-runtime` for the shape).
 ///
 /// # Errors
@@ -778,7 +778,7 @@ pub fn instantiate_component_scoped_with_grants<S: Send + 'static>(
 ///
 /// The sync sibling stays the CM's CALL path because
 /// `ProcedureProvider::invoke` is sync; this async helper is the
-/// entry point ADR-0021 §Rollout C.2b's smoke test uses to prove a
+/// entry point ADR-0022 §Rollout C.2b's smoke test uses to prove a
 /// real `wasmos:host/timers/monotonic-now-nanos` call reaches the
 /// host handler.
 ///
@@ -975,7 +975,7 @@ mod tests {
         Engine::new(&cfg).expect("engine")
     }
 
-    /// ADR-0021 C.2a — the null builder registers nothing on the
+    /// ADR-0022 C.2a — the null builder registers nothing on the
     /// linker and hands back `S::default()`. Exercises the trait
     /// object path an embedder would consume.
     #[test]

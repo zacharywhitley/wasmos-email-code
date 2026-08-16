@@ -452,7 +452,7 @@ fn handle_instantiate<S: Send + 'static>(
     // back to `loader::instantiate_component` (unchanged Slice-C
     // behaviour); the WasmCm arm is where the wasm-cm runtime-guest
     // path enters when a real dispatcher is wired (D.3 stub, D.4
-    // real). Either way, the ADR-0021 Slice D invariant holds — the
+    // real). Either way, the ADR-0022 Slice D invariant holds — the
     // returned `Store<S>` is constructed via
     // `cm.linker_builder.build_store_state()` and the linker was
     // populated via `cm.linker_builder.add_to_linker()`. The scaffold
@@ -703,7 +703,7 @@ fn handle_start<S: Send + 'static>(
     // — `loader::load` compiles via `wasmtime::component::Component
     // ::from_binary` with sha256/size + honours the lane-selection
     // provenance override, and `cm.lane_dispatcher.instantiate`
-    // routes through the ADR-0021 LinkerBuilder to produce a live
+    // routes through the ADR-0022 LinkerBuilder to produce a live
     // sub-store on the native lane or a `WasmCmInstance` on the
     // WasmCm lane. On any failure, the workflow transitions to
     // Failed with an error payload but the CALL still returns the
@@ -821,7 +821,7 @@ fn handle_start<S: Send + 'static>(
 
     // Step 2 — real instantiate through the lane dispatcher. Same
     // dispatch path as `handle_instantiate` uses — see that
-    // function's ADR-0021 §Slice D invariant comment for the
+    // function's ADR-0022 §Slice D invariant comment for the
     // LinkerBuilder pass-through rationale.
     let (compiled_arc, lane, source_envelope) = {
         let state = match cm.state.lock() {
@@ -1975,13 +1975,13 @@ mod tests {
         assert_eq!(err, ProcedureError::NotFound);
     }
 
-    /// ADR-0021 §Rollout §Slice D — scaffold test that locks in the
+    /// ADR-0022 §Rollout §Slice D — scaffold test that locks in the
     /// design invariant "WasmCM lane's `instantiate_component` routes
     /// through the same `LinkerBuilder` as the native lane". The real
-    /// WasmCM-lane dispatch itself is out of scope for ADR-0021 (it
+    /// WasmCM-lane dispatch itself is out of scope for ADR-0022 (it
     /// lands with ADR-0010 §Slice D — see
     /// `crates/wasmos-component-manager/src/loader.rs` module docs).
-    /// Slice D of ADR-0021 is the *invariant test*: whatever lane a
+    /// Slice D of ADR-0022 is the *invariant test*: whatever lane a
     /// record's `LaneHint` names, `handle_instantiate` must call the
     /// embedder's `LinkerBuilder`.
     ///
@@ -2021,7 +2021,7 @@ mod tests {
         }
 
         /// Test dispatcher that routes BOTH Native and WasmCm through
-        /// the native path — proving the ADR-0021 §Slice D invariant
+        /// the native path — proving the ADR-0022 §Slice D invariant
         /// (LinkerBuilder is called regardless of lane tag) under the
         /// D.2 dispatch layer. A production embedder that wires a
         /// real wasm-cm-aware dispatcher must also route WasmCm
@@ -2102,7 +2102,7 @@ mod tests {
         );
 
         // Drive instantiate. The record now carries
-        // `LaneHint::WasmCm`; the ADR-0021 Slice D invariant is
+        // `LaneHint::WasmCm`; the ADR-0022 Slice D invariant is
         // that `handle_instantiate` still calls the LinkerBuilder.
         cm.invoke(
             "instantiate",
@@ -2117,7 +2117,7 @@ mod tests {
         assert_eq!(
             counter.load(Ordering::SeqCst),
             1,
-            "ADR-0021 Slice D invariant — WasmCm-tagged instantiate \
+            "ADR-0022 Slice D invariant — WasmCm-tagged instantiate \
              must invoke the LinkerBuilder exactly once (native-lane \
              behaviour), so `wasmos:host/*` caps compose identically \
              on both lanes"
