@@ -34,7 +34,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use wit_js_bindgen::transpile_component;
+use wit_js_bindgen::{
+    transpile_component, transpile_component_with_options, AsyncImports, EmitOptions,
+};
 
 // ── helpers ────────────────────────────────────────────────────
 

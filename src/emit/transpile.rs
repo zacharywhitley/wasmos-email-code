@@ -110,8 +110,8 @@ use wit_parser::{Resolve, WorldId};
 
 use crate::component::{walk, ComponentTree};
 use crate::emit::js::{
-    emit_export_body, emit_import_body, emit_imported_resource_binds, emit_type_helpers,
-    js_string,
+    emit_export_body, emit_import_body, emit_imported_resource_binds, emit_jspi_guard,
+    emit_type_helpers, js_string, suspending_wrap,
 };
 use crate::emit::{Ctx, EmitOptions};
 use crate::marshal::JS_RUNTIME;
@@ -119,13 +119,36 @@ use crate::marshal::JS_RUNTIME;
 /// Emit a self-contained `.mjs` module that instantiates every core
 /// module of `component_bytes` and exposes the top-level component
 /// exports as JS async functions. See module-level docs.
+///
+/// Uses `EmitOptions::default()` — for JSPI (`--async-imports`) support
+/// or other emission knobs, use [`emit_with_options`].
 pub fn emit(resolve: &Resolve, world: WorldId, component_bytes: &[u8]) -> Result<String> {
+    emit_with_options(resolve, world, component_bytes, EmitOptions::default())
+}
+
+/// Same as [`emit`] plus emission-time knobs — the transpile analog of
+/// [`crate::emit::js::emit_with_options`]. Load-bearing knob for
+/// Phase 2k is `EmitOptions::async_imports` (JSPI wrapping): each
+/// matched import gets a `new WebAssembly.Suspending(async ...)` wrap
+/// so a `Promise`-returning JS impl suspends the wasm caller instead
+/// of being silently mis-lowered as an object.
+///
+/// Callers that need the resulting exports to actually suspend must
+/// invoke the raw wasm export via `WebAssembly.promising(...)` — see
+/// the escape hatch on `_exports._instance.exports[...]` and the
+/// `tests/jspi/run.mjs` driver for the canonical shape.
+pub fn emit_with_options(
+    resolve: &Resolve,
+    world: WorldId,
+    component_bytes: &[u8],
+    options: EmitOptions,
+) -> Result<String> {
     let tree = walk(component_bytes)
         .map_err(|e| anyhow!("component walker: {e}"))?;
     let mut wiring = extract_wiring(component_bytes)
         .context("failed to extract cross-module wiring from component")?;
 
-    let ctx = Ctx::build_with(resolve, world, EmitOptions::default())?;
+    let ctx = Ctx::build_with(resolve, world, options)?;
     reject_unsupported_for_transpile(&ctx)?;
 
     // Phase 2g: topologically reorder emission_order so cross-scope
@@ -161,10 +184,20 @@ pub fn emit(resolve: &Resolve, world: WorldId, component_bytes: &[u8]) -> Result
         reachable,
         wiring.scopes.len()
     )?;
+    if !ctx.options.async_imports.is_empty() {
+        writeln!(out, "// jspi: --async-imports supplied")?;
+    }
     writeln!(out)?;
 
     out.push_str(JS_RUNTIME);
     writeln!(out)?;
+
+    // Phase 2k — fail-loud at module load if the host lacks JSPI
+    // (`WebAssembly.Suspending` + `.promising`). Emitted only when the
+    // caller opted into `--async-imports`.
+    if !ctx.options.async_imports.is_empty() {
+        emit_jspi_guard(&mut out)?;
+    }
 
     emit_base64_decoder(&mut out)?;
     emit_module_byte_blobs(&tree, &mut out)?;
@@ -2138,11 +2171,14 @@ fn reject_unsupported_for_transpile(ctx: &Ctx<'_>) -> Result<()> {
             r.wit_name
         ));
     }
-    if !ctx.options.async_imports.is_empty() {
-        return Err(anyhow!(
-            "transpile: --async-imports (JSPI wrapping) not yet supported in transpile mode"
-        ));
-    }
+    // Phase 2k — `--async-imports` (JSPI wrapping) is now supported for
+    // transpile mode. The wrap discipline mirrors the js.rs
+    // consumer/implementer emitters: each matched import is wrapped in
+    // `new WebAssembly.Suspending(async ...)` and `emit_import_body` is
+    // called with `jspi=true` so the JS impl call is awaited before the
+    // return value is lowered. The corresponding wasm-side export must
+    // be invoked through `WebAssembly.promising` to actually suspend
+    // (canonical shape lives in `tests/jspi/run.mjs`).
     Ok(())
 }
 
@@ -2249,14 +2285,16 @@ fn emit_transpile_instantiate(
     writeln!(out, "    _wasmImports[\"$root\"] = {{}};")?;
     for (name, f) in &ctx.import_funcs {
         let src_lookup = format!("imports[{}]", js_string(name));
-        let prefix = if f.kind.is_async() { "async " } else { "" };
+        let jspi = ctx.options.async_imports.matches("$root", name);
+        let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
+        let (open, close) = suspending_wrap(jspi);
         writeln!(
             out,
-            "    _wasmImports[\"$root\"][{}] = {prefix}(...args) => {{",
+            "    _wasmImports[\"$root\"][{}] = {open}{prefix}(...args) => {{",
             js_string(name)
         )?;
-        emit_import_body(ctx, name, &src_lookup, f, "        ", false, out)?;
-        writeln!(out, "    }};")?;
+        emit_import_body(ctx, name, &src_lookup, f, "        ", jspi, out)?;
+        writeln!(out, "    }}{close};")?;
     }
     for g in &ctx.import_ifaces {
         writeln!(out, "    _wasmImports[{}] = {{}};", js_string(&g.ns))?;
@@ -2266,16 +2304,18 @@ fn emit_transpile_instantiate(
                 js_string(&g.ns),
                 js_string(fname)
             );
-            let prefix = if f.kind.is_async() { "async " } else { "" };
+            let jspi = ctx.options.async_imports.matches(&g.ns, fname);
+            let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
+            let (open, close) = suspending_wrap(jspi);
             writeln!(
                 out,
-                "    _wasmImports[{}][{}] = {prefix}(...args) => {{",
+                "    _wasmImports[{}][{}] = {open}{prefix}(...args) => {{",
                 js_string(&g.ns),
                 js_string(fname)
             )?;
             let ctx_name = format!("{}.{fname}", g.ns);
-            emit_import_body(ctx, &ctx_name, &src_lookup, f, "        ", false, out)?;
-            writeln!(out, "    }};")?;
+            emit_import_body(ctx, &ctx_name, &src_lookup, f, "        ", jspi, out)?;
+            writeln!(out, "    }}{close};")?;
         }
         for rid in &g.resources {
             if let Some(r) = ctx.resource_for(*rid) {

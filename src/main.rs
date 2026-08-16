@@ -5,8 +5,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use wit_js_bindgen::{
-    generate_typed_client, generate_with_options, load_wit, select_world, transpile_component,
-    walk_component, AsyncImports, EmitOptions, Role,
+    generate_typed_client, generate_with_options, load_wit, select_world,
+    transpile_component_with_options, walk_component, AsyncImports, EmitOptions, Role,
 };
 
 #[derive(Parser)]
@@ -136,6 +136,19 @@ enum Command {
         /// `generate` verb which required the dir to exist.
         #[arg(short = 'o', long = "out")]
         out: PathBuf,
+
+        /// Imports whose JS implementations should be wrapped in
+        /// `WebAssembly.Suspending` (JSPI). Same grammar as the
+        /// legacy `generate` verb's `--async-imports` — see that
+        /// help text for the full spec. Wrapping is a no-op on
+        /// interfaces not present in the composed component; the
+        /// matcher fails soft.
+        ///
+        /// The emitted module fails loud at load time if
+        /// `WebAssembly.Suspending` isn't available on the host —
+        /// mirror the js.rs consumer/implementer discipline.
+        #[arg(long = "async-imports", value_delimiter = ',')]
+        async_imports: Vec<String>,
     },
 }
 
@@ -144,15 +157,29 @@ fn main() -> Result<()> {
 
     match cli.command {
         Some(Command::Inspect { component, pretty }) => run_inspect(&component, pretty),
-        Some(Command::Transpile { component, out }) => run_transpile(&component, &out),
+        Some(Command::Transpile {
+            component,
+            out,
+            async_imports,
+        }) => run_transpile(&component, &out, &async_imports),
         None => run_generate(cli.legacy),
     }
 }
 
-fn run_transpile(component: &std::path::Path, out: &std::path::Path) -> Result<()> {
+fn run_transpile(
+    component: &std::path::Path,
+    out: &std::path::Path,
+    async_imports: &[String],
+) -> Result<()> {
     let bytes = fs::read(component)
         .with_context(|| format!("failed to read component: {}", component.display()))?;
-    let js = transpile_component(&bytes)
+    let async_imports = AsyncImports::from_specs(async_imports.iter())
+        .context("failed to parse --async-imports")?;
+    let options = EmitOptions {
+        async_imports,
+        auto_alias_wasi: false,
+    };
+    let js = transpile_component_with_options(&bytes, options)
         .with_context(|| format!("transpile failed for: {}", component.display()))?;
     fs::write(out, js.as_bytes())
         .with_context(|| format!("failed to write transpile output: {}", out.display()))?;

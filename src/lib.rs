@@ -164,9 +164,26 @@ pub fn generate_with_options(
 ///
 /// - Component bytes fail to decode as a WIT-typed component.
 /// - The transpile emitter hits a shape not yet supported
-///   (exported resources, JSPI, etc. — see
+///   (exported resources, etc. — see
 ///   `emit::transpile::reject_unsupported_for_transpile`).
 pub fn transpile_component(component_bytes: &[u8]) -> Result<String> {
+    transpile_component_with_options(component_bytes, EmitOptions::default())
+}
+
+/// Same as [`transpile_component`] plus emission-time knobs. The load-
+/// bearing knob for Phase 2k is `EmitOptions::async_imports`, which
+/// wraps matched imports in `WebAssembly.Suspending` so a Promise-
+/// returning JS impl suspends the calling wasm frame (JSPI) instead
+/// of getting mis-lowered as an opaque object.
+///
+/// See `docs/wasmcm-interpreter-replacement-option-e-phase2k.md`
+/// (cognition side) for the wiring narrative and the canonical
+/// consumer shape (`tests/jspi/run.mjs`) for how to invoke a
+/// promising-wrapped export.
+pub fn transpile_component_with_options(
+    component_bytes: &[u8],
+    options: EmitOptions,
+) -> Result<String> {
     use wit_parser::decoding::{decode, DecodedWasm};
     let decoded = decode(component_bytes)
         .context("failed to decode wasm component (transpile)")?;
@@ -178,5 +195,5 @@ pub fn transpile_component(component_bytes: &[u8]) -> Result<String> {
             ));
         }
     };
-    emit::transpile::emit(&resolve, world, component_bytes)
+    emit::transpile::emit_with_options(&resolve, world, component_bytes, options)
 }

@@ -64,7 +64,7 @@ pub fn emit_with_options(
 /// Runs at module load — before instantiation — so a runtime without
 /// JSPI never gets far enough to hand the bindings a promise-returning
 /// import and see it dropped on the floor.
-fn emit_jspi_guard(out: &mut String) -> Result<()> {
+pub(crate) fn emit_jspi_guard(out: &mut String) -> Result<()> {
     writeln!(
         out,
         "if (typeof WebAssembly === \"undefined\" || typeof WebAssembly.Suspending !== \"function\") {{"
@@ -1142,11 +1142,20 @@ pub(crate) fn emit_imported_resource_binds(
         r.ts_class
     );
     let indent = "        ";
+    // Phase 2k — per-method JSPI wrap. `[method]session.run` and friends
+    // are dispatched off `_wasmImports[<ns>]["[method]<wit_name>.<short>"]`,
+    // so the matcher key is that full `[method]…` string. Constructors
+    // and statics get the same treatment for completeness — the wrapper
+    // stays a no-op unless the caller opted in.
+    let jspi_matches = |core_name: &str| ctx.options.async_imports.matches(&ns, core_name);
     if let Some(c) = r.constructor {
         let core = format!("[constructor]{}", r.wit_name);
+        let jspi = jspi_matches(&core);
+        let (open, close) = suspending_wrap(jspi);
+        let prefix = if jspi { "async " } else { "" };
         writeln!(
             out,
-            "    _wasmImports[{ns_key}][{}] = (...args) => {{",
+            "    _wasmImports[{ns_key}][{}] = {open}{prefix}(...args) => {{",
             js_string(&core)
         )?;
         let mut lifted = Vec::new();
@@ -1165,20 +1174,34 @@ pub(crate) fn emit_imported_resource_binds(
             "{indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
             r.ts_class
         )?;
-        writeln!(
-            out,
-            "{indent}const _inst = new _cls({});",
-            lifted.join(", ")
-        )?;
+        // Constructors are typically synchronous even when other methods
+        // suspend; but if the user opted in, honour it and await the
+        // constructor's return before recording the handle.
+        if jspi {
+            writeln!(
+                out,
+                "{indent}const _inst = await (async () => new _cls({}))();",
+                lifted.join(", ")
+            )?;
+        } else {
+            writeln!(
+                out,
+                "{indent}const _inst = new _cls({});",
+                lifted.join(", ")
+            )?;
+        }
         writeln!(out, "{indent}return _ht_{}.insert(_inst);", r.slug)?;
-        writeln!(out, "    }};")?;
+        writeln!(out, "    }}{close};")?;
     }
     for m in &r.methods {
         let short = short_name(&m.name);
         let core = format!("[method]{}.{}", r.wit_name, short);
+        let jspi = jspi_matches(&core);
+        let (open, close) = suspending_wrap(jspi);
+        let prefix = if jspi { "async " } else { "" };
         writeln!(
             out,
-            "    _wasmImports[{ns_key}][{}] = (...args) => {{",
+            "    _wasmImports[{ns_key}][{}] = {open}{prefix}(...args) => {{",
             js_string(&core)
         )?;
         writeln!(
@@ -1193,16 +1216,24 @@ pub(crate) fn emit_imported_resource_binds(
             lifted.push(expr);
             cursor += n;
         }
-        let call = format!("_self.{}({})", safe_ident(&short), lifted.join(", "));
+        let raw_call = format!("_self.{}({})", safe_ident(&short), lifted.join(", "));
+        let call = if jspi {
+            format!("(await {raw_call})")
+        } else {
+            raw_call
+        };
         emit_import_result(ctx, &call, &m.result, cursor, indent, out)?;
-        writeln!(out, "    }};")?;
+        writeln!(out, "    }}{close};")?;
     }
     for s in &r.statics {
         let short = short_name(&s.name);
         let core = format!("[static]{}.{}", r.wit_name, short);
+        let jspi = jspi_matches(&core);
+        let (open, close) = suspending_wrap(jspi);
+        let prefix = if jspi { "async " } else { "" };
         writeln!(
             out,
-            "    _wasmImports[{ns_key}][{}] = (...args) => {{",
+            "    _wasmImports[{ns_key}][{}] = {open}{prefix}(...args) => {{",
             js_string(&core)
         )?;
         let mut lifted = Vec::new();
@@ -1221,9 +1252,14 @@ pub(crate) fn emit_imported_resource_binds(
             "{indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
             r.ts_class
         )?;
-        let call = format!("_cls.{}({})", safe_ident(&short), lifted.join(", "));
+        let raw_call = format!("_cls.{}({})", safe_ident(&short), lifted.join(", "));
+        let call = if jspi {
+            format!("(await {raw_call})")
+        } else {
+            raw_call
+        };
         emit_import_result(ctx, &call, &s.result, cursor, indent, out)?;
-        writeln!(out, "    }};")?;
+        writeln!(out, "    }}{close};")?;
     }
     let drop_core = format!("[resource-drop]{}", r.wit_name);
     writeln!(
