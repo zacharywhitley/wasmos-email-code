@@ -13,7 +13,7 @@
  *
  * This bridge fills the two runtime gaps the emitter leaves open:
  *
- *   - {@link buildWasiImpls}: convert a `@tegmentum/wasi-polyfill`
+ *   - {@link buildWasiImpls}: convert a `@wasmos/wasi-plugins`
  *     `Polyfill` instance's per-interface plugin implementations
  *     into the `impls` shape the emitter's `registerHostProviders`
  *     expects (interface-string keys, lowerCamelCase function keys,

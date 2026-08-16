@@ -19,7 +19,7 @@
  * ```
  *
  * i.e. the router *unconditionally* dereferences `.tag` and `.val` on
- * whatever the impl returned. `@tegmentum/wasi-polyfill`'s io streams
+ * whatever the impl returned. `@wasmos/wasi-plugins`'s io streams
  * plugin, however, uses the alternate "throws on error" convention:
  *
  *   - Ok  → resolve to the bare `T` value (or `undefined` for `result<_,E>`)

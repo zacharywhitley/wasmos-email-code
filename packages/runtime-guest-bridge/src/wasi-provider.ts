@@ -1,7 +1,7 @@
 /**
  * WASI byte-frame provider factory.
  *
- * Adapts `@tegmentum/wasi-polyfill`'s per-interface plugin
+ * Adapts `@wasmos/wasi-plugins`'s per-interface plugin
  * implementations onto the tagged byte-frame provider protocol the
  * `--role runtime-guest` emitter expects. The two protocols meet in
  * the middle:
@@ -76,13 +76,15 @@
 import {
   createPolicy,
   createPolyfill,
+  createCliPlugin,
+  createClocksPlugin,
+  createFilesystemPlugin,
+  createIoPlugin,
+  createRandomPlugin,
+  type PluginBundle,
+  type PolicyConfig,
   type Polyfill,
-} from "@tegmentum/wasi-polyfill/wasip2";
-import { cliPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/cli";
-import { clocksPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/clocks";
-import { filesystemPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/filesystem";
-import { ioPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/io";
-import { randomPlugins } from "@tegmentum/wasi-polyfill/wasip2/plugins/random";
+} from "@wasmos/wasi-plugins";
 import type { RuntimeGuestDriver } from "./driver-types.js";
 import { parseWitFlatName, safeIdent } from "./naming.js";
 import {
@@ -177,7 +179,7 @@ export interface BuildWasiImplsOptions {
  * component's WASI imports.
  *
  * ```ts
- * import { createPolyfill, createSafePolicy } from "@tegmentum/wasi-polyfill/wasip2";
+ * import { createPolyfill, createSafePolicy } from "@wasmos/wasi-plugins";
  * import { buildWasiImpls } from "@wasmos/runtime-guest-bridge";
  * import { registerHostProviders } from "./my-component.runtime-guest.mjs";
  *
@@ -939,27 +941,29 @@ export interface CreateStandardPolyfillOptions {
 }
 
 /**
- * Build a wasi-polyfill instance with the standard plugin bundle
+ * Build a `Polyfill` instance with the standard plugin bundle
  * registered — the smallest set that satisfies a generic wasip2
  * component's wasi:cli / wasi:filesystem / wasi:io / wasi:clocks /
- * wasi:random imports through in-memory / virtual backends.
+ * wasi:random imports through in-memory backends.
  *
  * Prefer this factory over hand-constructing a polyfill unless you
  * need a non-standard bundle (extra plugins, a custom policy, or a
  * plugin implementation swap) — in that case build the polyfill
  * yourself and pass it via `createWasiProviders({ polyfill })`.
  *
- * Uses STATIC top-level imports for the wasi-polyfill entry point and
- * each plugin sub-path (`@tegmentum/wasi-polyfill/wasip2/plugins/*`).
- * Variable-held dynamic-import specifiers cannot be statically
- * analyzed by Vite (or any bundler), so a previous
- * `import(`…/${plugin}`)` shape only resolved under pnpm-workspace
- * flattening and broke under Vite + npm `file:` links. Static imports
- * make the specifier a first-class module reference every bundler can
- * rewrite into a browser-resolvable URL, at the cost of eagerly
- * loading the full standard bundle for every consumer — that matches
- * the "standard" in the name; consumers wanting a leaner surface
- * assemble their own polyfill and skip this factory.
+ * Assembly composes the five per-family `PluginBundle`s exposed by
+ * `@wasmos/wasi-plugins` — `createCliPlugin` / `createClocksPlugin` /
+ * `createIoPlugin` / `createFilesystemPlugin` / `createRandomPlugin` —
+ * by shallow-merging every bundle's `policyConfig` fragment into a
+ * single `ConfigurablePolicy` config, concatenating every bundle's
+ * `plugins` list, and registering the result on a fresh polyfill.
+ *
+ * The bundle imports are STATIC top-level references so a bundler
+ * (Vite, esbuild, webpack) can resolve them at build time and tree-
+ * shake unused sub-modules — the previous shape's
+ * `import(`…/plugins/${name}`)` variable-held specifier only resolved
+ * under pnpm-workspace flattening and broke under Vite + npm `file:`
+ * links.
  *
  * ```ts
  * import { createStandardPolyfill, createWasiProviders } from "@wasmos/runtime-guest-bridge";
@@ -973,30 +977,51 @@ export interface CreateStandardPolyfillOptions {
 export async function createStandardPolyfill(
   options: CreateStandardPolyfillOptions = {},
 ): Promise<Polyfill> {
-  // Allow all interfaces + fold caller filesystem/env config into the
-  // policy so the plugin instances pick them up on first
-  // `getImports`. The bridge does not attempt to validate — a wrong
-  // shape surfaces legibly on first boot.
-  const policy = createPolicy({
-    defaultAllow: true,
-    preopens: options.filesystem?.preopens,
-    mkdirs: options.filesystem?.mkdirs,
-    env: options.environment,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const polyfill = createPolyfill({ policy } as any);
+  const bundles: PluginBundle[] = [
+    createCliPlugin(
+      options.environment !== undefined
+        ? { environment: options.environment }
+        : undefined,
+    ),
+    createClocksPlugin(),
+    createIoPlugin(),
+    createFilesystemPlugin(options.filesystem),
+    createRandomPlugin(),
+  ];
 
-  // Register the standard plugin bundle. Each plugin advertises a
+  // Compose the bundles: shallow-merge every `policyConfig` fragment
+  // and concatenate every `plugins` list. `env` merges shallowly so a
+  // caller that later assembles bundles from multiple sources gets
+  // union-of-keys semantics; `preopens`, `mkdirs`, and `overrides`
+  // are taken last-writer-wins / concatenated, matching what the
+  // upstream `ConfigurablePolicy` understands.
+  const mergedConfig: PolicyConfig = { defaultAllow: true };
+  const allPlugins = [];
+  const overrides = [];
+  for (const bundle of bundles) {
+    allPlugins.push(...bundle.plugins);
+    const pc = bundle.policyConfig;
+    if (!pc) continue;
+    if (pc.env && typeof pc.env === "object") {
+      const existing =
+        mergedConfig.env && typeof mergedConfig.env === "object"
+          ? mergedConfig.env
+          : {};
+      mergedConfig.env = { ...existing, ...pc.env };
+    }
+    if (pc.preopens !== undefined) mergedConfig.preopens = pc.preopens;
+    if (pc.mkdirs !== undefined) mergedConfig.mkdirs = pc.mkdirs;
+    if (pc.overrides) overrides.push(...pc.overrides);
+  }
+  if (overrides.length) mergedConfig.overrides = overrides;
+
+  const policy = createPolicy(mergedConfig);
+  const polyfill = createPolyfill({ policy });
+
+  // Register the merged plugin list. Each plugin advertises a
   // package/name/version; the polyfill's version-agnostic resolver
   // handles callers who query at a different 0.2.x tag.
-  for (const plugin of [
-    ...cliPlugins,
-    ...filesystemPlugins,
-    ...ioPlugins,
-    ...clocksPlugins,
-    ...randomPlugins,
-  ]) {
+  for (const plugin of allPlugins) {
     polyfill.registerPlugin(plugin);
   }
 

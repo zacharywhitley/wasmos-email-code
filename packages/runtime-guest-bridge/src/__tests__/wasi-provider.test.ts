@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Polyfill } from "@tegmentum/wasi-polyfill/wasip2";
+import type { Polyfill } from "@wasmos/wasi-plugins";
 import type { RuntimeGuestDriver } from "../driver-types.js";
 import {
   buildResolveTypeIdxFromIntrospect,

@@ -2,7 +2,7 @@
   "name": "@wasmos/runtime-guest-bridge",
   "version": "0.1.0",
   "private": true,
-  "description": "Runtime scaffolding for wit-js-bindgen `--role runtime-guest` emitted JS bindings. Adapts @tegmentum/wasi-polyfill's per-interface plugin implementations onto the byte-frame provider protocol expected by @tegmentum/wasmos-browser's runtime-guest driver, and provides host-side resource handle-table + dispatch primitives. This package is the browser-lane replacement for jco + wasi-polyfill's canonical-ABI import path: the runtime-guest driver runs a portable wasm-cm executor that does its own component unbundling and speaks a self-describing tagged byte-frame codec (25 tags) across the host boundary — no jco decomposition step needed.",
+  "description": "Runtime scaffolding for wit-js-bindgen `--role runtime-guest` emitted JS bindings. Adapts @wasmos/wasi-plugins's per-interface plugin implementations onto the byte-frame provider protocol expected by @tegmentum/wasmos-browser's runtime-guest driver, and provides host-side resource handle-table + dispatch primitives. This package is the browser-lane replacement for jco + wasi-polyfill's canonical-ABI import path: the runtime-guest driver runs a portable wasm-cm executor that does its own component unbundling and speaks a self-describing tagged byte-frame codec (25 tags) across the host boundary — no jco decomposition step needed.",
   "license": "(MIT OR Apache-2.0)",
   "type": "module",
   "sideEffects": false,
@@ -25,7 +25,7 @@
     "lint": "echo 'no lint yet'"
   },
   "dependencies": {
-    "@tegmentum/wasi-polyfill": "file:../../../wasi-polyfill"
+    "@wasmos/wasi-plugins": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3",
