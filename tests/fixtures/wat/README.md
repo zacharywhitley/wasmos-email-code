@@ -282,6 +282,28 @@ WIT
 # tests/fixtures/wasm/98-sig-typed-record-boundary.wasm.
 ```
 
+## 99-jspi-async-import.wasm — JSPI async import (Phase 2k.2)
+
+Direct component-form WAT ([`99-jspi-async-import.wat`](99-jspi-async-import.wat)).
+The component-form analog of `tests/jspi/mod.wasm` (which lives outside
+`tests/fixtures/wasm/` because tests/jspi.rs drives it through the
+plain-wasm `generate` path, not the component-form transpile path).
+One world-level freestanding import `async-double(x: u32) -> u32` +
+one export `call(x) -> u32` that forwards its argument. Sync-typed on
+both sides in WIT — the JS impl is what's actually async. When the
+transpile emitter is invoked with `--async-imports=async-double`,
+the emitted JS binding wraps the impl in
+`new WebAssembly.Suspending(async (...args) => {...})` and the
+Phase 2k.2 round-trip test drives it under `WebAssembly.promising`
+to prove the wasm frame suspends cleanly and resumes with the
+resolved value.
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/99-jspi-async-import.wat \
+  -o tests/fixtures/wasm/99-jspi-async-import.wasm
+```
+
 ## 92-inline-resource.wasm — inline-defined resource (Phase 2f)
 
 Direct component-form WAT ([`92-inline-resource.wat`](92-inline-resource.wat)).

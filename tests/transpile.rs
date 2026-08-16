@@ -1411,6 +1411,243 @@ fn adopt_wasi_nn_ort_real_ort_load_round_trip() {
     );
 }
 
+// ── Phase 2k.2: JSPI (`--async-imports`) through transpile ─────
+
+/// Shape assertion: the tiny 99-jspi-async-import fixture is the
+/// component-form analog of `tests/jspi/mod.wasm` (a plain wasm
+/// module driven through the `generate` / consumer path). Phase 2k.2
+/// exercises the same wrapping discipline through the transpile
+/// emitter — with `--async-imports=async-double` on this fixture:
+///
+///   - The JSPI availability guard MUST be emitted at module load.
+///   - The `$root.async-double` binding MUST be wrapped in
+///     `new WebAssembly.Suspending(async (...args) => { ... })`.
+///   - The awaited call to `imports["async-double"]` MUST appear
+///     inside the wrap body (mirrors the assertion in tests/jspi.rs).
+///
+/// This is the shape guardrail for Phase 2k.1's `--async-imports`
+/// wiring landing in transpile mode. The end-to-end round-trip that
+/// proves the wrap actually suspends a wasm frame lives in the
+/// companion test `jspi_round_trip_transpile_pipeline_via_promising`.
+#[test]
+fn shape_transpile_async_imports_emits_suspending_wrap() {
+    let path = fixture("99-jspi-async-import.wasm");
+    let bytes = fs::read(&path).expect("read 99 fixture");
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
+        ..EmitOptions::default()
+    };
+    let js = transpile_component_with_options(&bytes, opts)
+        .unwrap_or_else(|e| panic!("transpile 99: {e:#}"));
+    // Guard block at load time.
+    assert!(
+        js.contains("--async-imports requires WebAssembly.Suspending"),
+        "expected JSPI availability guard in emitted transpile module"
+    );
+    // The Suspending wrap on the world-freestanding `async-double`.
+    assert!(
+        js.contains(
+            r#"_wasmImports["$root"]["async-double"] = new WebAssembly.Suspending(async (...args) => {"#
+        ),
+        "expected async-double wrapped in WebAssembly.Suspending;\nemitted:\n{js}"
+    );
+    // The awaited call to the user-supplied JS impl. Matches the
+    // consumer-mode assertion in tests/jspi.rs::async_imports_wraps_named_import_in_suspending.
+    assert!(
+        js.contains("await ((imports[\"async-double\"])"),
+        "expected the wrapped dispatch to await the JS impl"
+    );
+    // The generated stanza is comment-tagged so a reader can spot
+    // that --async-imports actually took effect for this run.
+    assert!(
+        js.contains("// jspi: --async-imports supplied"),
+        "expected jspi banner comment when --async-imports supplied"
+    );
+}
+
+/// Regression guardrail: without `--async-imports`, the same fixture
+/// must NOT emit the JSPI guard nor a Suspending wrap. Guards against
+/// the guard being emitted for every transpile output regardless of
+/// opt-in — which would break every non-JSPI host.
+#[test]
+fn shape_transpile_without_async_imports_omits_suspending_wrap() {
+    let path = fixture("99-jspi-async-import.wasm");
+    let bytes = fs::read(&path).expect("read 99 fixture");
+    let js = transpile_component(&bytes)
+        .unwrap_or_else(|e| panic!("transpile 99 (no jspi): {e:#}"));
+    assert!(!js.contains("WebAssembly.Suspending"));
+    assert!(!js.contains("--async-imports requires"));
+    // Sync dispatch shape preserved.
+    assert!(
+        js.contains(r#"_wasmImports["$root"]["async-double"] = (...args) => {"#),
+        "expected sync dispatch shape when --async-imports absent"
+    );
+}
+
+/// The load-bearing end-to-end round-trip: a wasm frame suspends,
+/// awaits an async JS import through the transpile-pipeline-emitted
+/// Suspending wrap, and receives the resolved value back. Mirrors
+/// `tests/jspi.rs::jspi_round_trip_on_real_node` but drives the
+/// COMPONENT-form fixture through the transpile emitter (whereas the
+/// jspi.rs test drives a plain wasm module through consumer-mode
+/// bindings).
+///
+/// The wat source (`tests/fixtures/wat/99-jspi-async-import.wat`)
+/// exports `call(x) -> u32`, which forwards its argument to the
+/// async-double import. When the JS impl resolves `x * 2` on a
+/// microtask tick, the wasm frame must have suspended cleanly and
+/// resumed with the resolved value.
+///
+/// Skipped cleanly if: Node isn't on PATH, or the Node build lacks
+/// `WebAssembly.Suspending` / `WebAssembly.promising` (needs Node 26+).
+#[test]
+fn jspi_round_trip_transpile_pipeline_via_promising() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    if !node_has_jspi() {
+        eprintln!(
+            "skipping: this Node lacks WebAssembly.Suspending / .promising (needs Node 26+)"
+        );
+        return;
+    }
+    let path = fixture("99-jspi-async-import.wasm");
+    let bytes = fs::read(&path).expect("read 99 fixture");
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
+        ..EmitOptions::default()
+    };
+    let js = transpile_component_with_options(&bytes, opts)
+        .unwrap_or_else(|e| panic!("transpile 99: {e:#}"));
+    let mjs = write_scratch("99-jspi-async-import.mjs", &js);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        let observedArg = null;
+        const exp = await instantiate({{
+            "async-double": async (x) => {{
+                observedArg = x;
+                // Force at least one microtask tick — a synchronous
+                // return would resolve the Suspending wrap eagerly
+                // and never actually suspend the wasm frame.
+                await new Promise((r) => setTimeout(r, 1));
+                return (x * 2) >>> 0;
+            }},
+        }});
+        // The generated wrapper for the `call` export is sync and would
+        // return a SuspendError if invoked directly (the wasm side
+        // must be entered under WebAssembly.promising for the frame
+        // to actually suspend). Reach the raw wasm export via the
+        // non-enumerable `_instance` escape hatch — same discipline
+        // as the consumer-mode test in tests/jspi/run.mjs.
+        const instance = exp._instance;
+        if (!instance) throw new Error("_instance not exposed by transpile output");
+        const rawCall = instance.exports["call"];
+        if (typeof rawCall !== "function") throw new Error("missing raw wasm export: call");
+        const promisingCall = WebAssembly.promising(rawCall);
+        const result = await promisingCall(21);
+        if (observedArg !== 21) {{
+            throw new Error("async impl received " + observedArg + ", expected 21");
+        }}
+        if (result !== 42) {{
+            throw new Error("wasm returned " + result + ", expected 42");
+        }}
+        console.log("JSPI_TRANSPILE_ROUND_TRIP_OK result=" + result);
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("JSPI_TRANSPILE_ROUND_TRIP_OK"),
+        "JSPI transpile round-trip did not reach sentinel\noutput:\n{out}"
+    );
+}
+
+/// Real-adopt shape check: the inflect adopt component imports
+/// `host:onnx-runtime/runtime@0.1.0` (whose `[method]session.run` is
+/// sync-typed in WIT but async on `onnxruntime-node`). With
+/// `--async-imports=host:onnx-runtime/runtime@0.1.0` on that fixture,
+/// the transpile emitter MUST wrap `[method]session.run` in
+/// `WebAssembly.Suspending`. Load-bearing gate for Phase 2k.3's A/B
+/// measurement — an unwrapped session.run would silently drop the
+/// Promise and mis-lower the return.
+///
+/// This is a shape assertion — driving the guest through the wrapped
+/// boundary end-to-end requires a fixture whose exported entrypoint
+/// hits session.run in a controlled way. inflect.adopt's
+/// `synthesize` runs the full TTS pipeline (phonemizer + vocoder)
+/// and hits many other host boundaries; the JSPI round-trip through
+/// the transpile pipeline is verified end-to-end by the tiny 99
+/// fixture in the sibling test. argmax-corners of MobileNetV2 on
+/// real ORT are verified by
+/// `adopt_wasi_nn_ort_real_ort_load_round_trip` (Phase 2j.3) which
+/// asserts `argmax == 470` via the runDirect path — the same
+/// `onnxruntime-node` binding this test proves is now JSPI-wrappable.
+#[test]
+fn shape_adopt_inflect_ort_jspi_wraps_session_run() {
+    let Some(path) = cognition_adopt_fixture("inflect.adopt.wasm") else {
+        eprintln!("skipping: inflect.adopt.wasm not present locally");
+        return;
+    };
+    let bytes = fs::read(&path).expect("read inflect fixture");
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs([
+            "host:onnx-runtime/runtime@0.1.0",
+        ])
+        .unwrap(),
+        ..EmitOptions::default()
+    };
+    let js = transpile_component_with_options(&bytes, opts)
+        .unwrap_or_else(|e| panic!("transpile inflect: {e:#}"));
+    // The JSPI guard must be at module top.
+    assert!(
+        js.contains("--async-imports requires WebAssembly.Suspending"),
+        "expected JSPI guard in emitted inflect adopt module"
+    );
+    // session.run must be Suspending-wrapped.
+    assert!(
+        js.contains(
+            r#"_wasmImports["host:onnx-runtime/runtime@0.1.0"]["[method]session.run"] = new WebAssembly.Suspending(async (...args) => {"#
+        ),
+        "expected [method]session.run wrapped in WebAssembly.Suspending"
+    );
+    // The wildcard match should also wrap the other methods.
+    assert!(
+        js.contains(
+            r#"_wasmImports["host:onnx-runtime/runtime@0.1.0"]["[static]session.load"] = new WebAssembly.Suspending(async (...args) => {"#
+        ),
+        "expected [static]session.load wrapped under interface wildcard"
+    );
+    // Regression: absent --async-imports the same fixture must not
+    // emit the JSPI guard (drift-detector).
+    let sync_js = transpile_component(&bytes)
+        .unwrap_or_else(|e| panic!("transpile inflect (no jspi): {e:#}"));
+    assert!(
+        !sync_js.contains("--async-imports requires"),
+        "JSPI guard must NOT appear when --async-imports omitted"
+    );
+}
+
+/// Probe helper — matches the discipline in tests/jspi.rs. Returns
+/// true iff this Node build has both `WebAssembly.Suspending` and
+/// `WebAssembly.promising`. Node 26+ ships them by default; older
+/// Node builds require `--experimental-wasm-jspi` or lack them
+/// entirely.
+fn node_has_jspi() -> bool {
+    Command::new("node")
+        .arg("-e")
+        .arg(
+            "process.exit((typeof WebAssembly.Suspending === 'function' \
+             && typeof WebAssembly.promising === 'function') ? 0 : 1);",
+        )
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 // ── 3. Guardrails on error surface ─────────────────────────────
 
 #[test]
