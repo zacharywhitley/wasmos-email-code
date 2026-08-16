@@ -232,6 +232,56 @@ WIT
 # tests/fixtures/wasm/97-nested-variant-boundary.wasm.
 ```
 
+## 98-sig-typed-record-boundary.wasm — sig-typed compound record (Phase 2j)
+
+Same `wac plug` shape but this time the compound record boundary is
+placed on the wac-plug INTERNAL boundary (socket→plug, `iface-a`).
+The world exposes only `iface-b.sum-of-packed(x, y, scale) -> u32`,
+a scalar-only signature — so the ctx-typed trampoline path never
+sees the compound. The socket's ComponentImportSection is the ONLY
+place the compound WIT record types are recoverable, which forces
+the wasmparser sig extractor's compound-with-fields path (Phase 2j's
+`RecordPod`) rather than the ctx-typed path (Phase 2i.1's ctx-aware
+body).
+
+The plug's `iface-a.pack-and-sum(point, scale) -> packed` returns a
+12-byte compound `{sum: u32, scaled-x: f32, scaled-y: f32}`. The
+socket calls it internally and returns just the `sum` field. Before
+Phase 2j the sig-typed trampoline hardcoded a 16-byte memcpy of the
+return-area, which was silent over-read + over-write for records
+smaller than 16 bytes. Phase 2j's `RecordPod { size, align, ... }`
+tracks the exact byte size (12) and emits the correct memcpy.
+
+```sh
+# Same recipe as 93 with the following WIT + WAT sources:
+cat > socket.wit <<'WIT'
+package local:sock;
+
+interface iface-a {
+  record point { x: u32, y: u32 }
+  record packed { sum: u32, scaled-x: f32, scaled-y: f32 }
+  pack-and-sum: func(p: point, scale: f32) -> packed;
+}
+
+interface iface-b {
+  sum-of-packed: func(x: u32, y: u32, scale: f32) -> u32;
+}
+
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a {
+  record point { x: u32, y: u32 }
+  record packed { sum: u32, scaled-x: f32, scaled-y: f32 }
+  pack-and-sum: func(p: point, scale: f32) -> packed;
+}
+world plug { export iface-a; }
+WIT
+# ...then embed + compose per the 93 recipe, output to
+# tests/fixtures/wasm/98-sig-typed-record-boundary.wasm.
+```
+
 ## 92-inline-resource.wasm — inline-defined resource (Phase 2f)
 
 Direct component-form WAT ([`92-inline-resource.wat`](92-inline-resource.wat)).

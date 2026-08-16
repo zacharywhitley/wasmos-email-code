@@ -290,6 +290,22 @@ enum WitPrimType {
     /// Resource handle (own/borrow) — single u32 slot. Needs table
     /// translation via `_translateHandle`.
     Handle { borrow: bool, resource_scope_idx: u32 },
+    /// Phase 2j — compound record/tuple where every field is a
+    /// POD scalar (u8/u16/u32/u64/f32/f64/bool/char/enum). The
+    /// canonical-ABI encoding is a contiguous byte layout of `size`
+    /// bytes with `align` alignment; both indirect-return and
+    /// indirect-arg paths can copy the entire region verbatim
+    /// between src and dst memories without per-field lift/lower.
+    ///
+    /// `flat_slots` is the canonical-ABI flat slot count when the
+    /// record is passed FLAT (`flat_slots <= 16`), used to advance
+    /// the src cursor when reading flat args. For pure-POD records
+    /// this equals the field count.
+    RecordPod {
+        size: u32,
+        align: u32,
+        flat_slots: u32,
+    },
     /// Any other compound WIT type. Trampoline emitter degrades.
     Aggregate,
 }
@@ -1188,7 +1204,99 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
         }
     }
 
-    fn defined_to_prim(dt: &ComponentDefinedType<'_>) -> WitPrimType {
+    /// True if the given primitive is a pure POD scalar (no strings/
+    /// lists inside). Used by the record/tuple compound-with-fields
+    /// extractor to detect the "just do a size-bytes memcpy" case.
+    fn is_pod_prim(p: &PrimitiveValType) -> bool {
+        !matches!(p, PrimitiveValType::String)
+    }
+
+    /// Compute (size, align) for a POD primitive; returns None for
+    /// non-POD types (string in particular).
+    fn pod_prim_layout(p: &PrimitiveValType) -> Option<(u32, u32)> {
+        let (sz, al) = prim_size_align(p);
+        if sz > 0 && is_pod_prim(p) {
+            Some((sz, al))
+        } else {
+            None
+        }
+    }
+
+    /// Canonical-ABI aligned record layout: for a sequence of POD
+    /// field types (size, align), returns (total_size, max_align,
+    /// flat_slot_count). Follows the canonical-ABI aligned-sum rule
+    /// documented in the component-model canonical-abi spec: each
+    /// field starts at the next `align`-multiple offset, total_size
+    /// is padded up to the record's max alignment.
+    ///
+    /// Returns `None` if any field is non-POD.
+    fn record_pod_layout(
+        fields: &[(u32, u32)],
+    ) -> (u32, u32, u32) {
+        let mut off: u32 = 0;
+        let mut max_align: u32 = 1;
+        for (sz, al) in fields {
+            let a = (*al).max(1);
+            if a > max_align {
+                max_align = a;
+            }
+            off = (off + a - 1) & !(a - 1);
+            off = off.saturating_add(*sz);
+        }
+        // Pad to max_align.
+        let total = (off + max_align - 1) & !(max_align - 1);
+        // Flat slots: one per POD field (canonical-ABI flattens each
+        // POD field into a single core-wasm slot regardless of byte
+        // size — a u64 field flattens to one i64 slot).
+        (total, max_align, fields.len() as u32)
+    }
+
+    /// Try to build a `RecordPod` from a sequence of field types (each
+    /// a ComponentValType). Requires the `defined` map to have already
+    /// resolved any referenced Defined types to prims. Returns None if
+    /// any field is non-POD (string / list / nested aggregate).
+    fn try_record_pod(
+        field_tys: &[ComponentValType],
+        defined: &DefinedMap,
+    ) -> Option<WitPrimType> {
+        let mut fields: Vec<(u32, u32)> = Vec::with_capacity(field_tys.len());
+        for vt in field_tys {
+            let (sz, al) = match vt {
+                ComponentValType::Primitive(p) => pod_prim_layout(p)?,
+                ComponentValType::Type(idx) => {
+                    match defined.get(idx) {
+                        Some(WitPrimType::Scalar { slots: _ }) => {
+                            // Scalars come from POD primitives via
+                            // prim_to_wit; the extractor here does not
+                            // track the underlying size, so fall back
+                            // to Aggregate. Callers usually inline the
+                            // primitive directly rather than referring
+                            // through a type-alias, so this path is
+                            // rare enough that dropping to Aggregate
+                            // matches the ceiling.
+                            return None;
+                        }
+                        Some(WitPrimType::RecordPod { size, align, .. }) => {
+                            (*size, *align)
+                        }
+                        _ => return None,
+                    }
+                }
+            };
+            fields.push((sz, al));
+        }
+        let (size, align, flat_slots) = record_pod_layout(&fields);
+        Some(WitPrimType::RecordPod {
+            size,
+            align,
+            flat_slots,
+        })
+    }
+
+    fn defined_to_prim(
+        dt: &ComponentDefinedType<'_>,
+        defined: &DefinedMap,
+    ) -> WitPrimType {
         match dt {
             ComponentDefinedType::Primitive(p) => prim_to_wit(p),
             ComponentDefinedType::List(inner) => match inner {
@@ -1203,7 +1311,21 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                         WitPrimType::Aggregate
                     }
                 }
-                _ => WitPrimType::Aggregate,
+                ComponentValType::Type(idx) => {
+                    // Phase 2j — list<record-of-pod> collapses to a
+                    // per-element ListPod with the record's size + align.
+                    // list<tuple<...>> follows the same path.
+                    if let Some(WitPrimType::RecordPod { size, align, .. }) =
+                        defined.get(idx)
+                    {
+                        WitPrimType::ListPod {
+                            elem_size: *size,
+                            elem_align: *align,
+                        }
+                    } else {
+                        WitPrimType::Aggregate
+                    }
+                }
             },
             ComponentDefinedType::Own(_) => WitPrimType::Handle {
                 borrow: false,
@@ -1214,6 +1336,20 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                 resource_scope_idx: 0,
             },
             ComponentDefinedType::Enum(_) => WitPrimType::Scalar { slots: 1 },
+            // Phase 2j — pure-POD record/tuple extraction. Any field
+            // that isn't POD (string, list, nested aggregate we can't
+            // resolve) falls back to Aggregate.
+            ComponentDefinedType::Record(fields) => {
+                let tys: Vec<ComponentValType> = fields
+                    .iter()
+                    .map(|(_name, vt)| vt.clone())
+                    .collect();
+                try_record_pod(&tys, defined).unwrap_or(WitPrimType::Aggregate)
+            }
+            ComponentDefinedType::Tuple(tys) => {
+                let ts: Vec<ComponentValType> = tys.iter().cloned().collect();
+                try_record_pod(&ts, defined).unwrap_or(WitPrimType::Aggregate)
+            }
             _ => WitPrimType::Aggregate,
         }
     }
@@ -1276,7 +1412,8 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                     let ti_snapshot = *type_index_stack.last().unwrap();
                     match entry {
                         CT::Defined(dt) => {
-                            let p = defined_to_prim(&dt);
+                            let defined_snapshot = defined_stack.last().unwrap().clone();
+                            let p = defined_to_prim(&dt, &defined_snapshot);
                             defined_stack.last_mut().unwrap().insert(ti_snapshot, p);
                         }
                         CT::Func(ft) => {
@@ -1339,9 +1476,14 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                                     CITD::Type(ct) => {
                                         match ct {
                                             CT::Defined(dt) => {
+                                                let inner_defined_snapshot =
+                                                    inner_defined.clone();
                                                 inner_defined.insert(
                                                     inner_ti,
-                                                    defined_to_prim(dt),
+                                                    defined_to_prim(
+                                                        dt,
+                                                        &inner_defined_snapshot,
+                                                    ),
                                                 );
                                             }
                                             CT::Func(ft) => {
@@ -1369,18 +1511,57 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                                         inner_ti += 1;
                                     }
                                     CITD::Export { name, ty } => {
-                                        if let ComponentTypeRef::Func(fidx) = ty {
-                                            if let Some(sig) =
-                                                inner_funcs.get(&fidx).cloned()
-                                            {
-                                                let key = format!(
-                                                    "{ns}#{}",
-                                                    name.name
-                                                );
-                                                scope
-                                                    .boundary_sigs
-                                                    .insert(key, sig);
+                                        // Phase 2j — instance-type
+                                        // Export decls ALSO allocate
+                                        // an inner-type-index slot for
+                                        // Type/Func kinds (per the
+                                        // component-model instance-
+                                        // type-declaration index-
+                                        // space rules; empirically
+                                        // verified against wasm-tools
+                                        // output on fixture 98).
+                                        //
+                                        // A Type-kind Export re-binds
+                                        // its underlying type into the
+                                        // instance's type space at the
+                                        // new inner_ti — a subsequent
+                                        // Func decl may reference the
+                                        // re-export by that new index
+                                        // rather than the original.
+                                        match ty {
+                                            ComponentTypeRef::Func(fidx) => {
+                                                if let Some(sig) =
+                                                    inner_funcs.get(&fidx).cloned()
+                                                {
+                                                    let key = format!(
+                                                        "{ns}#{}",
+                                                        name.name
+                                                    );
+                                                    scope
+                                                        .boundary_sigs
+                                                        .insert(key, sig);
+                                                }
+                                                inner_ti += 1;
                                             }
+                                            ComponentTypeRef::Type(bounds) => {
+                                                // Re-export: alias
+                                                // inner_defined /
+                                                // inner_funcs from the
+                                                // source type to the
+                                                // new inner_ti so
+                                                // subsequent refs
+                                                // resolve correctly.
+                                                if let wasmparser::TypeBounds::Eq(src_idx) = bounds {
+                                                    if let Some(p) = inner_defined.get(src_idx).cloned() {
+                                                        inner_defined.insert(inner_ti, p);
+                                                    }
+                                                    if let Some(fsig) = inner_funcs.get(src_idx).cloned() {
+                                                        inner_funcs.insert(inner_ti, fsig);
+                                                    }
+                                                }
+                                                inner_ti += 1;
+                                            }
+                                            _ => {}
                                         }
                                     }
                                     _ => {}
@@ -1867,7 +2048,10 @@ fn maybe_wrap_top_level_export(
 
 /// Companion to `wit_func_needs_trampoline` for the sig-form of a WIT
 /// signature (used when we can only reach the type via wasmparser
-/// extraction, not the world-level `ctx`).
+/// extraction, not the world-level `ctx`). Any non-scalar primitive —
+/// including Phase 2j's `RecordPod` — triggers the trampoline path,
+/// since compound records still cross memory scopes and cannot be
+/// pass-through even when their layout is bytes-copyable.
 fn sig_needs_trampoline(sig: &WitSig) -> bool {
     if sig.params.iter().any(|p| !matches!(p, WitPrimType::Scalar { .. })) {
         return true;
@@ -3793,6 +3977,48 @@ fn detect_scope_primaries(
                 }
             }
         }
+        // Phase 2j — second fallback: walk `core_memory_provenance`
+        // and pick the first Alias{instance_index, export_name} entry.
+        // Covers wac-plug'd components whose canon-lift boundary is
+        // scalar-only (no `(memory ...)` option) but which still have
+        // a memory alias to a real instance (the socket's $main module
+        // in 98's fixture; the primary-picker's canon-lift path can't
+        // reach it because the lift emits no memory option, but the
+        // scope's core_memory_provenance records the alias).
+        if chosen.is_none() {
+            for prov in &scope.core_memory_provenance {
+                if let CoreMemoryProv::Alias {
+                    instance_index,
+                    export_name,
+                } = prov
+                {
+                    if let Ok(g) = wiring.global_ci(scope_path, *instance_index) {
+                        // Realloc: try to find an aliased realloc-like
+                        // export on the same instance (via canon
+                        // functions or by naming convention).
+                        let realloc_name = scope
+                            .canon_functions
+                            .iter()
+                            .find_map(|cf| match cf {
+                                CanonFunctionWiring::Lift { options, .. } => options
+                                    .realloc_core_index
+                                    .and_then(|f_idx| {
+                                        resolve_realloc_export_name(scope, f_idx)
+                                            .ok()
+                                            .flatten()
+                                    }),
+                                _ => None,
+                            });
+                        chosen = Some(ScopePrimary {
+                            global_ci: g,
+                            memory_export_name: Some(export_name.clone()),
+                            realloc_export_name: realloc_name,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
         // Fallback: last real Instantiate in the scope's local space.
         if chosen.is_none() {
             for local_idx in (0..scope.core_instances.len()).rev() {
@@ -4233,10 +4459,13 @@ fn emit_cross_scope_trampoline_body(
 
     // Indirect return: any non-scalar return triggers canon-lift's
     // "return a pointer + caller supplies return-area" pattern.
+    // Phase 2j: RecordPod is also always indirect-return (multi-slot
+    // flat encoding, canon-lift returns a pointer into dst memory).
     let indirect_return = matches!(
         result,
         Some(WitPrimType::String)
             | Some(WitPrimType::ListPod { .. })
+            | Some(WitPrimType::RecordPod { .. })
             | Some(WitPrimType::Aggregate)
     );
 
@@ -4303,6 +4532,37 @@ fn emit_cross_scope_trampoline_body(
                 )?;
                 translated_arg_names.push(dst_handle);
                 src_cursor += 1;
+            }
+            WitPrimType::RecordPod { size, align, flat_slots } => {
+                // Phase 2j — compound POD record. Two sub-cases per
+                // the canonical ABI (`MAX_FLAT_PARAMS == 16`):
+                //   - flat_slots <= 16 → passed FLAT (per-field slot
+                //     count) on both sides; each src slot passes
+                //     through verbatim to dst.
+                //   - flat_slots > 16 → passed INDIRECT (one pointer);
+                //     we read `size` bytes from src at that pointer,
+                //     allocate a fresh `size`/`align`-aligned region
+                //     in dst, memcpy, and pass the dst pointer.
+                if *flat_slots <= 16 {
+                    for i in 0..*flat_slots {
+                        translated_arg_names
+                            .push(format!("_a{}", src_cursor + i as usize));
+                    }
+                    src_cursor += *flat_slots as usize;
+                } else {
+                    let src_ptr_name = format!("_a{}", src_cursor);
+                    let dst_ptr = format!("_dstRec{idx}");
+                    writeln!(
+                        &mut lift_lower_stmts,
+                        "        const {dst_ptr} = dstRealloc(0, 0, {align}, {size});"
+                    )?;
+                    writeln!(
+                        &mut lift_lower_stmts,
+                        "        _copyBytes(srcMem, {src_ptr_name}, dstMem, {dst_ptr}, {size});"
+                    )?;
+                    translated_arg_names.push(dst_ptr);
+                    src_cursor += 1;
+                }
             }
             WitPrimType::Aggregate => {
                 writeln!(
@@ -4381,6 +4641,20 @@ fn emit_cross_scope_trampoline_body(
                              _writeU32(srcMem, ({src_ret_area}) + 4, _l); }}",
                             esz = elem_size,
                             ealign = elem_align,
+                        )?;
+                    }
+                    WitPrimType::RecordPod { size, .. } => {
+                        // Phase 2j — compound POD record return. The
+                        // canonical-ABI encoding is `size` contiguous
+                        // bytes at `ret_ptr`; copy verbatim into the
+                        // caller's return area.
+                        writeln!(
+                            &mut return_stmts,
+                            "        // Phase 2j compound POD record return — bytes-exact memcpy of {size} bytes."
+                        )?;
+                        writeln!(
+                            &mut return_stmts,
+                            "        _copyBytes(dstMem, {ret_ptr}, srcMem, {src_ret_area}, {size});"
                         )?;
                     }
                     WitPrimType::Aggregate => {

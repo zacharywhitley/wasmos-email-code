@@ -910,6 +910,96 @@ fn round_trip_cross_scope_variant_boundary() {
     );
 }
 
+// ── Phase 2j: sig-typed compound-with-fields extractor ─────────
+
+/// The wac-plug INTERNAL boundary (socket→plug) in
+/// `98-sig-typed-record-boundary.wasm` carries a compound POD record
+/// (`packed { sum: u32, scaled-x: f32, scaled-y: f32 }` — 12 bytes).
+/// The socket's ComponentImportSection declares iface-a with the
+/// compound record types, so the wasmparser sig extractor recovers
+/// them; but ctx doesn't know about iface-a (the world imports it
+/// only from the plug's perspective). Phase 2j's `RecordPod` variant
+/// closes the "raw 16-byte memcpy" fallback that Phase 2i degraded
+/// to for this case — the trampoline now emits a bytes-exact memcpy
+/// of the exact record size (12 bytes) rather than over-reading
+/// 4 bytes past the record.
+#[test]
+fn shape_sig_typed_compound_record_trampoline_emitted() {
+    let src = transpile_fixture("98-sig-typed-record-boundary.wasm");
+    // The INTERNAL wac-plug boundary is sig-typed: iface-a is not in
+    // the world's ctx (it's the wac-plug boundary), so the trampoline
+    // comes from the WitSig path, not the ctx-typed body.
+    assert!(
+        src.contains(
+            "// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#pack-and-sum"
+        ),
+        "expected sig-typed cross-scope trampoline for internal iface-a boundary"
+    );
+    // Phase 2j load-bearing shape: exact 12-byte memcpy comment +
+    // memcpy call size arg. The Phase 2i baseline emitted a hardcoded
+    // 16-byte memcpy here (silent over-read + over-write).
+    assert!(
+        src.contains("Phase 2j compound POD record return — bytes-exact memcpy of 12 bytes"),
+        "expected Phase 2j 12-byte memcpy comment"
+    );
+    assert!(
+        src.contains("_copyBytes(dstMem, _dstRetPtr, srcMem, _a3, 12);"),
+        "expected 12-byte memcpy for {{sum: u32, scaled-x: f32, scaled-y: f32}} return"
+    );
+    // Regression guard: the Phase 2i pre-Phase 2j behavior — hardcoded
+    // 16-byte memcpy — must NOT appear for this fixture.
+    assert!(
+        !src.contains("_copyBytes(dstMem, _dstRetPtr, srcMem, _a3, 16);"),
+        "expected Phase 2j accurate size to override the hardcoded 16-byte fallback"
+    );
+    // And the fail-loud "raw 16-byte memcpy" comment must NOT be
+    // emitted here (that's the Aggregate fallback; RecordPod is the
+    // Phase 2j upgrade).
+    assert!(
+        !src.contains("raw 16-byte memcpy"),
+        "expected no Aggregate fallback comment for RecordPod-classified return"
+    );
+}
+
+#[test]
+fn round_trip_sig_typed_compound_record_boundary() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("98-sig-typed-record-boundary.wasm");
+    let mjs = write_scratch("98-sig-typed-record-boundary.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate({{}});
+        const iface = exp["local:sock/iface-b"];
+        // sum-of-packed returns the `sum` field of the compound record.
+        // For x=10, y=20, scale=0.5 -> sum = 30.
+        const r1 = iface["sum-of-packed"](10, 20, 0.5);
+        if (r1 !== 30) throw new Error("r1 mismatch: " + r1);
+        const r2 = iface["sum-of-packed"](5, 7, 3.0);
+        if (r2 !== 12) throw new Error("r2 mismatch: " + r2);
+        const r3 = iface["sum-of-packed"](0, 0, 1.0);
+        if (r3 !== 0) throw new Error("r3 mismatch: " + r3);
+        // Repeat calls exercise realloc heap re-use across trampoline
+        // return-area allocations. Any silent 16-byte over-write from
+        // the Phase 2i regression would clobber the 4 bytes past the
+        // record; second-call correctness proves the 12-byte memcpy
+        // holds.
+        const r4 = iface["sum-of-packed"](100, 200, 0.25);
+        if (r4 !== 300) throw new Error("r4 mismatch: " + r4);
+        console.log("SIG_TYPED_COMPOUND_RECORD_ROUND_TRIP_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("SIG_TYPED_COMPOUND_RECORD_ROUND_TRIP_OK"),
+        "sig-typed compound record round-trip driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
 /// Regression guard: `91-wac-plug.wasm`'s SCALAR-only pass-through
 /// must still emit the Phase 2g permissive shim (no P2h trampoline
 /// upgrade), and its round-trip must still succeed. Ensures the P2h
