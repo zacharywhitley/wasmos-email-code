@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Option E Phase 2j.4 — transpiled-path microbench of the CM boundary
-// for the ORT binding.
+// Option E Phase 2j.4 + Phase 2k.3 — transpiled-path microbench of the
+// CM boundary for the ORT binding, and the JSPI-through-transpile
+// overhead measurement.
 //
 // Measures the wall time of ONE full round-trip through the
 // transpiled adopt component's ORT boundary:
@@ -14,25 +15,41 @@
 //   3. `[method]session.output-names(handle)` — same for outputs.
 //   4. `[resource-drop]session(handle)` — releases the handle.
 //
-// # Why this shape
+// # Phase 2k.3 additions
 //
-// `session::run` is declared synchronous in the WIT surface, but
-// `onnxruntime-node`'s `session.run` is async. The wit-js-bindgen
-// transpile emitter does not yet support --async-imports (JSPI
-// wrapping) in transpile mode — the sync-run gap is a Phase 2k
-// concern documented in Phase 2i landing §3.
+// Phase 2k.1 (`6d889b3`) landed `--async-imports` transpile support so
+// the guest can suspend for a Promise-returning JS import (JSPI). This
+// bench script now also measures:
 //
-// This microbench measures the CM boundary OVERHEAD for the ORT
-// binding (marshal + trampoline + guest handoff) WITHOUT the
-// inference wall itself. Once Phase 2k lands JSPI-in-transpile
-// support, a full guest-driven inference bench becomes possible.
+//   - `jspi_call_median_ms` — the per-call overhead of the
+//     `WebAssembly.promising` + `WebAssembly.Suspending` handshake
+//     through a transpile-emitted binding. Driven by the tiny
+//     `99-jspi-async-import.wasm` fixture (an `async-double(x) -> u32`
+//     boundary — the same shape session.run occupies, minus the ORT
+//     wall). This gives the JSPI-overhead-per-call number a
+//     downstream doc can add to `direct_run_median_ms` for a
+//     guest-driven full-inference ceiling estimate.
+//
+// # Notes on the async gap
+//
+// Even after Phase 2k.1 the guest-driven full-inference measurement
+// requires either (a) a wasi-nn-ort variant that uses
+// host:onnx-runtime as its outer boundary (currently the browser lane
+// goes through browser:webgpu-in-guest ORT-wasm), or (b) a bespoke
+// bench fixture that imports host:onnx-runtime directly. Neither
+// exists yet; the composition of `direct_run_median_ms` (the ORT
+// wall) + `jspi_call_median_ms` (the JSPI overhead per suspension
+// point) approximates the eventual guest-driven number.
 //
 // # Output shape (matches sibling bench-*.sh drivers)
 //
 //   RUN: iter=<n> wall_ms=<f> load_ms=<f> names_ms=<f>
+//   JSPI-RUN: iter=<n> jspi_call_ms=<f>
 //   BENCH: warm_median_ms=<f> warm_min_ms=<f> load_median_ms=<f> \
-//          load_min_ms=<f> names_median_ms=<f> iters=<n> \
-//          load_avg_1m=<f>
+//          load_min_ms=<f> names_median_ms=<f> \
+//          direct_run_median_ms=<f> direct_run_min_ms=<f> \
+//          jspi_call_median_ms=<f> jspi_call_min_ms=<f> \
+//          iters=<n> load_avg_1m=<f>
 
 import { readFile } from "node:fs/promises";
 import * as fs from "node:fs";
@@ -194,6 +211,70 @@ directIters.sort((a, b) => a - b);
 const directMedian = directIters[Math.floor(directIters.length / 2)];
 const directMin = directIters[0];
 
+// ─────────────────────────────────────────────────────────────────────
+// Phase 2k.3 — JSPI-through-transpile overhead measurement.
+//
+// The tiny `99-jspi-async-import.wasm` fixture (component-form: one
+// async-double(x)->u32 world import + one call(x)->u32 export) is
+// the minimum-viable JSPI-through-transpile test bed. Driving it
+// under `WebAssembly.promising` with a Promise-returning JS impl
+// forces the wasm frame to suspend and resume once per iteration.
+// The per-iter wall time approximates the per-suspension-point
+// overhead the transpile emitter's JSPI wrap adds on top of the
+// wasm call. Adding it to `direct_run_median_ms` (the ORT wall)
+// estimates the full-inference number a Phase 2k-integrated guest
+// would see if it drove session.run through the wrapped boundary.
+//
+// The async impl uses a resolved Promise (no setTimeout) — we're
+// measuring the ceiling JSPI overhead, not any host-side
+// microtask-scheduling wall.
+const jspiFixture = resolve(WITBG_ROOT, "tests/fixtures/wasm/99-jspi-async-import.wasm");
+let jspiMedian = NaN;
+let jspiMin = NaN;
+if (fs.existsSync(jspiFixture) &&
+    typeof WebAssembly.Suspending === "function" &&
+    typeof WebAssembly.promising === "function") {
+    // Transpile the fixture on the fly. Small (~350 bytes) so this
+    // is essentially free.
+    const emittedPath = resolve(WITBG_ROOT, "target/tmp/transpile/99-jspi-async-import.mjs");
+    if (!fs.existsSync(emittedPath)) {
+        console.error("bench: transpiling 99-jspi-async-import via cargo test seeding");
+        execSync(
+            "cargo test --test transpile jspi_round_trip_transpile_pipeline_via_promising -- --nocapture",
+            { cwd: WITBG_ROOT, stdio: "inherit" }
+        );
+    }
+    if (fs.existsSync(emittedPath)) {
+        const { instantiate: instJspi } = await import(`file://${emittedPath}`);
+        const exp = await instJspi({
+            "async-double": async (x) => (x * 2) >>> 0,
+        });
+        const rawCall = exp._instance.exports["call"];
+        const promisingCall = WebAssembly.promising(rawCall);
+        // Warmup — one full JSPI suspension + resumption to prime the
+        // stack-switch machinery.
+        await promisingCall(1);
+        await promisingCall(2);
+        const jspiIters = [];
+        for (let i = 0; i < ITERS; i++) {
+            const t0 = process.hrtime.bigint();
+            const r = await promisingCall(21);
+            const t1 = process.hrtime.bigint();
+            if (r !== 42) throw new Error(`jspi call mismatch: ${r} expected 42`);
+            const dt = Number(t1 - t0) / 1e6;
+            jspiIters.push(dt);
+            console.log(`JSPI-RUN: iter=${i} jspi_call_ms=${dt.toFixed(3)}`);
+        }
+        jspiIters.sort((a, b) => a - b);
+        jspiMedian = jspiIters[Math.floor(jspiIters.length / 2)];
+        jspiMin = jspiIters[0];
+    } else {
+        console.error(`bench: 99-jspi transpile output missing — skipping jspi overhead measurement`);
+    }
+} else {
+    console.error("bench: JSPI unavailable — skipping jspi overhead measurement");
+}
+
 // Percentile summaries.
 function pctile(arr, p) {
     const s = [...arr].sort((a, b) => a - b);
@@ -211,6 +292,9 @@ try {
     if (m) load1m = Number(m[1]);
 } catch { /* best-effort */ }
 
+const jspiCallMedianFmt = Number.isFinite(jspiMedian) ? jspiMedian.toFixed(3) : "NaN";
+const jspiCallMinFmt = Number.isFinite(jspiMin) ? jspiMin.toFixed(3) : "NaN";
+
 console.log(
     `BENCH: warm_median_ms=${pctile(wallArr, 0.5).toFixed(3)} ` +
     `warm_min_ms=${Math.min(...wallArr).toFixed(3)} ` +
@@ -219,6 +303,8 @@ console.log(
     `names_median_ms=${pctile(namesArr, 0.5).toFixed(3)} ` +
     `direct_run_median_ms=${directMedian.toFixed(3)} ` +
     `direct_run_min_ms=${directMin.toFixed(3)} ` +
+    `jspi_call_median_ms=${jspiCallMedianFmt} ` +
+    `jspi_call_min_ms=${jspiCallMinFmt} ` +
     `iters=${ITERS} ` +
     `prewarm_ms=${prewarmMs.toFixed(3)} ` +
     `load_avg_1m=${load1m.toFixed(2)}`
