@@ -135,6 +135,11 @@ mod instance_state;
 /// `project_through_instance_chain`, `feature_label`).
 /// Extracted per rec #4.
 mod nested_instance;
+/// Instantiation-side context + core-instance flavour split —
+/// `ParentInstantiationContext`, `ComponentTypeResolver`,
+/// `RuntimeCoreInstance` (Engine vs Inline), and `InlineCoreInstance`.
+/// Extracted per rec #4 (post-landing polish 2026-08-15).
+mod core_instance;
 /// Type-needs-memory walker family — cycle-guarded classifier that
 /// decides whether a canon-lift/lower target needs guest memory /
 /// realloc access. Extracted per rec #4.
@@ -263,6 +268,10 @@ pub(crate) use instance_state::{ImportedDropObservers, InstanceResources};
 pub(crate) use nested_instance::{
     feature_label, project_through_instance_chain, resolve_instance_ordinal_to_nested_idx,
     resolve_instance_ordinal_to_nested_path, NestedInstancePath,
+};
+// core_instance re-exports — all `pub(crate)`.
+pub(crate) use core_instance::{
+    ComponentTypeResolver, InlineCoreInstance, ParentInstantiationContext, RuntimeCoreInstance,
 };
 pub(crate) use binding_types::{
     is_scalar_prim, marshal_align, marshal_size, params_tuple_layout, string_encoding_tag,
@@ -399,169 +408,6 @@ pub struct Runtime<E: HostEngine> {
 }
 
 
-
-/// Session-13 (path #1): context bundle passed from a parent
-/// component instantiation into a nested-component instantiation so
-/// the nested's `build_resource_id_index` can adopt the parent's
-/// `ResourceId` for resource types the parent supplied via
-/// `import-type-*` args.
-///
-/// The wit-bindgen 0.60 shim-component pattern is the driving case:
-/// the shim declares `(import "import-type-view-session" (type (sub
-/// resource)))` and the outer satisfies it with the outer's own
-/// `$view-session` type via `(with "import-type-view-session" (type
-/// $view-session))`. Pre-fix the shim minted a synthetic
-/// imported-scope `ResourceId::new(u32::MAX, N)` for this slot, so
-/// the shim's `type_idx_to_id` disagreed with the outer's. Method
-/// self-args (e.g. TypeIdx 172) lowered through the shim ended up
-/// keyed on the synthetic id — while the guest's `resource.new`
-/// (which routes to the outer's registry, since it's the outer's
-/// core module) filled the outer's table under the real id. Host-
-/// facing lifts found an empty table and returned raw handles.
-///
-/// With this context in hand, `build_resource_id_index` maps the
-/// shim's imported-type slots to the outer's real `ResourceId`, and
-/// `instantiate_with_ref_imports` shares the outer's
-/// `SharedResourceRegistry` with the nested — so the shim's table
-/// lookups hit the outer's populated tables directly.
-pub(crate) struct ParentInstantiationContext<'a> {
-    /// The outer's shared registry. The nested reuses this same
-    /// `Arc` for its own `InstanceResources::registry` field so table
-    /// state flows through both sides of the composition.
-    resources: SharedResourceRegistry,
-    /// Import-name -> outer TypeIdx, for the subset of the nested
-    /// component's imports that were satisfied by
-    /// [`RefImportSource::Type`] (a type-typed import). Populated
-    /// only for those slots; other imports (Instance, HostCallback,
-    /// Func) don't participate in resource-id propagation.
-    type_import_bindings: BTreeMap<String, TypeIdx>,
-    /// Snapshot of the outer's `type_idx_to_id` at instantiate time,
-    /// so the nested can resolve `type_import_bindings[name]` to a
-    /// `ResourceId` without acquiring the shared registry lock.
-    /// Session-14 moved the map off the shared registry and made it
-    /// immutable-after-build per instance, so an `Arc` clone (not a
-    /// deep snapshot) is sufficient.
-    outer_type_idx_to_id: Arc<BTreeMap<u32, ResourceId>>,
-    /// Reference to the parent's parsed component so we can walk the
-    /// nested's imports by ordinal back to their wire name (the key
-    /// into `type_import_bindings`).
-    nested_component_marker: core::marker::PhantomData<&'a ()>,
-}
-
-impl<'a> ParentInstantiationContext<'a> {
-    /// Given a nested-component import ordinal `k` (the argument
-    /// passed to `Origin::Import(k)` inside the nested's
-    /// [`resolve_resource_slot`]), locate the outer's `ResourceId`
-    /// that was supplied to satisfy that import, if any.
-    fn resource_id_for_import(
-        &self,
-        nested_component: &Component,
-        import_ordinal: u32,
-    ) -> Option<ResourceId> {
-        let imp = nested_component.imports.get(import_ordinal as usize)?;
-        let name = imp.name.name.as_ref();
-        let outer_ty = self.type_import_bindings.get(name)?;
-        self.outer_type_idx_to_id.get(&outer_ty.0).copied()
-    }
-}
-
-/// [`TypeResolver`] shim that walks a [`Component`]'s type-idx space
-/// via [`resolve_type_def`] and unwraps to [`DefValType`]. Used at
-/// bind time to feed [`wasmcm_adapter_gen::generate_lift_adapter`]
-/// the `TypeIdx` payloads it needs to flatten aggregate params /
-/// results.
-///
-/// Non-`Defined` typedef bodies (imports, aliases resolving to a func
-/// type, ...) return `None`; the generator then errors with
-/// [`GenError::UnresolvedTypeRef`] and the runtime falls back to the
-/// interpreter for that export.
-pub(crate) struct ComponentTypeResolver<'a>(pub(crate) &'a Component);
-
-impl TypeResolver for ComponentTypeResolver<'_> {
-    fn resolve(&self, idx: TypeIdx) -> Option<&DefValType> {
-        match resolve_type_def(self.0, idx)? {
-            TypeDef::Defined(dvt) => Some(dvt),
-            _ => None,
-        }
-    }
-}
-
-/// Runtime-side representation of a `component.core_instances[i]`
-/// slot. Two flavours:
-///
-/// - [`Self::Engine`] — the classic form: the runtime called
-///   [`HostEngine::instantiate`] on an underlying core module and holds
-///   the engine's [`InstanceHandle`]. Export lookups (`resolve_core_func`,
-///   `resolve_core_mem`, ...) round-trip through the engine's
-///   `instance_export_*` methods.
-/// - [`Self::Inline`] — the "bag-of-exports" (`CoreInstance::InlineExports`)
-///   form: no engine-side instance exists; the runtime pre-resolved
-///   each inline export at instantiate time into a concrete handle and
-///   stashed the (name → handle) map on [`InlineCoreInstance`]. Export
-///   lookups hit the map directly.
-pub(crate) enum RuntimeCoreInstance {
-    Engine(InstanceHandle),
-    Inline(InlineCoreInstance),
-}
-
-/// Bag-of-exports side of [`RuntimeCoreInstance`]. Each per-sort map
-/// keys `String` (the export name) to a concrete engine-issued handle,
-/// resolved once at instantiate time.
-#[derive(Default)]
-pub(crate) struct InlineCoreInstance {
-    pub(crate) funcs: BTreeMap<String, FuncHandle>,
-    pub(crate) mems: BTreeMap<String, MemoryHandle>,
-    pub(crate) tables: BTreeMap<String, TableHandle>,
-    pub(crate) globals: BTreeMap<String, GlobalHandle>,
-    /// Diagnostic-only: for each func name in the bag, a short
-    /// description of the `component.core_funcs[cfx].origin` that
-    /// produced the handle (`Alias(#N)` or `Canon(#N)`).  Consulted
-    /// only on the bag-of-exports type-mismatch failure path so the
-    /// operator can trace WHICH canon-lower ordinal or WHICH alias
-    /// emitted the wrong-shape entry.
-    pub(crate) func_origins: BTreeMap<String, String>,
-}
-
-impl core::fmt::Debug for RuntimeCoreInstance {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Engine(h) => f.debug_tuple("Engine").field(h).finish(),
-            Self::Inline(_) => f.write_str("Inline(<bag-of-exports>)"),
-        }
-    }
-}
-
-/// Task-67: walk a target core module's declared imports ourselves,
-/// straight off the module bytes.
-///
-/// [`RuntimeState::instantiate`] used to consult
-/// [`wasmcm_host_api::engine::HostEngine::module_imports`] for this; the
-/// WIT-native embedder lanes' `host-module-import-at` implementations
-/// (Node's `transport-impl.mjs`, JVM's `JvmTransportPrimitives.java`)
-/// serve a header-only descriptor row with an empty
-/// `decode_extern_type` payload, so
-/// `wasmcm_runtime_guest::host_engine::HostEngineWasm::module_imports`
-/// skips every row and returns an empty [`Vec`]. The runtime then
-/// walked zero declared imports, produced an empty [`ExternImport`]
-/// slice, and — post-Task-61A — routed it through
-/// `host-instantiate-with-imports` where the host tripped a
-/// `LinkError` (Node harness receipt:
-/// `NODE_LANE_WASMCM_RUNTIME_EMPTY_IMPORTS_FRAME_GAP`; JVM WIT-native
-/// lane sees the same).
-///
-/// The wasmcm-runtime crate already owns the raw core-module bytes
-/// (they live on [`wasmcm_ir::CoreModule::bytes`] after parse); the
-/// fix is to introspect them directly via [`wasmparser::Parser`], the
-/// same parser the enclosing `wasmcm_parser` crate uses. Doing the
-/// walk here decouples the runtime from any single engine's
-/// introspection quality, which is the right architectural stance
-/// regardless — the runtime knows what it planned; the engine is a
-/// wire endpoint, not a source of truth.
-///
-/// Returns imports in wire order. Tag imports (rare, exception-
-/// handling proposal) are skipped — the runtime does not wire them at
-/// this milestone and `extern_binding_from_source` has no arm for
-/// them.
 
 
 /// Test-only probe: drive `resolve_local_or_outer` on an outer
