@@ -160,9 +160,9 @@ const duckdbStubImpls = {
       casts: [],
     }),
   },
-  "duckdb:extension/types@4.0.0": {},
-  "duckdb:extension/column-types@4.0.0": {},
-  "duckdb:extension/callback-dispatch@4.0.0": {
+  "duckdb:extension/types@5.0.0": {},
+  "duckdb:extension/column-types@5.0.0": {},
+  "duckdb:extension/callback-dispatch@5.0.0": {
     callScalarBatchCol: () => { throw new Error("callbacks unavailable"); },
     callAggregateCol: () => { throw new Error("callbacks unavailable"); },
     callCastCol: () => { throw new Error("callbacks unavailable"); },
@@ -170,15 +170,15 @@ const duckdbStubImpls = {
     callTable: () => { throw new Error("callbacks unavailable"); },
     callPragma: () => { throw new Error("callbacks unavailable"); },
   },
-  "duckdb:extension/collation-host@4.0.0": {
+  "duckdb:extension/collation-host@5.0.0": {
     collationList: () => [],
   },
-  "duckdb:extension/files-host@4.0.0": {
+  "duckdb:extension/files-host@5.0.0": {
     fileOpen: () => ({ tag: "err", val: "files-host not wired" }),
     fileRead: () => ({ tag: "err", val: "files-host not wired" }),
     fileClose: () => ({ tag: "err", val: "files-host not wired" }),
   },
-  "duckdb:extension/index-host@4.0.0": {
+  "duckdb:extension/index-host@5.0.0": {
     indexTypeList: () => [],
     indexCreate: () => ({ tag: "err", val: { tag: "internal", val: "index-host not wired" } }),
     indexAppend: () => ({ tag: "err", val: { tag: "internal", val: "index-host not wired" } }),
@@ -186,15 +186,15 @@ const duckdbStubImpls = {
     indexSearch: () => ({ tag: "err", val: { tag: "internal", val: "index-host not wired" } }),
     indexDrop: () => ({ tag: "err", val: { tag: "internal", val: "index-host not wired" } }),
   },
-  "duckdb:extension/optimizer-host@4.0.0": {
+  "duckdb:extension/optimizer-host@5.0.0": {
     optimizerList: () => [],
     callOptimize: () => ({ tag: "err", val: { tag: "internal", val: "optimizer-host not wired" } }),
   },
-  "duckdb:extension/parser-host@4.0.0": {
+  "duckdb:extension/parser-host@5.0.0": {
     parserList: () => [],
     callParse: () => ({ tag: "err", val: { tag: "internal", val: "parser-host not wired" } }),
   },
-  "duckdb:extension/pragma-host@4.0.0": {
+  "duckdb:extension/pragma-host@5.0.0": {
     pragmaList: () => [],
   },
   // `storageListTypes` is pulled lazily before every query so the
@@ -204,7 +204,7 @@ const duckdbStubImpls = {
   // downstream `storage*` routing fires. Those routers are
   // unreachable but need stubs to satisfy the emitter's missing-impl
   // guard.
-  "duckdb:extension/storage-host@4.0.0": {
+  "duckdb:extension/storage-host@5.0.0": {
     storageListTypes: () => [],
     storageAttach: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
     storageListTables: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
@@ -225,7 +225,7 @@ const duckdbStubImpls = {
   // component declared. The smoke path declares none, so return an
   // empty list; open/next/close are unreachable but need stubs to
   // satisfy the emitter's missing-impl guard.
-  "duckdb:extension/table-stream-host@4.0.0": {
+  "duckdb:extension/table-stream-host@5.0.0": {
     filterableTableList: () => [],
     tsOpenFiltered: () => ({ tag: "err", val: { tag: "internal", val: "table-stream-host not wired" } }),
     tsNext: () => ({ tag: "err", val: { tag: "internal", val: "table-stream-host not wired" } }),

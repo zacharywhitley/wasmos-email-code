@@ -583,7 +583,7 @@ export async function createDuckLinkDataset(
   const wasiImpls = wasiBundle.impls;
   const dropDispatchers = wasiBundle.dropDispatchers;
 
-  // Stubs for every duckdb:extension/*@4.0.0 + tvm:memory import
+  // Stubs for every duckdb:extension/*@5.0.0 + tvm:memory import
   // the built wasm declares. Each throw-on-call target surfaces a
   // legible error if the plain-query path unexpectedly reaches one
   // of them (extension loading isn't wired in this landing).
@@ -602,13 +602,13 @@ export async function createDuckLinkDataset(
         casts: [],
       }),
     },
-    // `duckdb:extension/types@4.0.0` + `column-types@4.0.0` are
+    // `duckdb:extension/types@5.0.0` + `column-types@5.0.0` are
     // typedef-only interfaces (no functions) — the emitted
     // `registerHostProviders` still allocates provider slots for
     // them; empty impl objects are fine.
-    "duckdb:extension/types@4.0.0": {},
-    "duckdb:extension/column-types@4.0.0": {},
-    "duckdb:extension/callback-dispatch@4.0.0": {
+    "duckdb:extension/types@5.0.0": {},
+    "duckdb:extension/column-types@5.0.0": {},
+    "duckdb:extension/callback-dispatch@5.0.0": {
       callScalarBatchCol: () => { throw new Error("callbacks unavailable"); },
       callAggregateCol: () => { throw new Error("callbacks unavailable"); },
       callCastCol: () => { throw new Error("callbacks unavailable"); },
@@ -616,15 +616,15 @@ export async function createDuckLinkDataset(
       callTable: () => { throw new Error("callbacks unavailable"); },
       callPragma: () => { throw new Error("callbacks unavailable"); },
     },
-    "duckdb:extension/collation-host@4.0.0": {
+    "duckdb:extension/collation-host@5.0.0": {
       collationList: () => [],
     },
-    "duckdb:extension/files-host@4.0.0": {
+    "duckdb:extension/files-host@5.0.0": {
       fileOpen: () => ({ tag: "err", val: "files-host not wired" }),
       fileRead: () => ({ tag: "err", val: "files-host not wired" }),
       fileClose: () => ({ tag: "err", val: "files-host not wired" }),
     },
-    "duckdb:extension/index-host@4.0.0": {
+    "duckdb:extension/index-host@5.0.0": {
       indexTypeList: () => [],
       indexCreate: () => ({ tag: "err", val: { tag: "internal", val: "index-host not wired" } }),
       indexAppend: () => ({ tag: "err", val: { tag: "internal", val: "index-host not wired" } }),
@@ -632,15 +632,15 @@ export async function createDuckLinkDataset(
       indexSearch: () => ({ tag: "err", val: { tag: "internal", val: "index-host not wired" } }),
       indexDrop: () => ({ tag: "err", val: { tag: "internal", val: "index-host not wired" } }),
     },
-    "duckdb:extension/optimizer-host@4.0.0": {
+    "duckdb:extension/optimizer-host@5.0.0": {
       optimizerList: () => [],
       callOptimize: () => ({ tag: "err", val: { tag: "internal", val: "optimizer-host not wired" } }),
     },
-    "duckdb:extension/parser-host@4.0.0": {
+    "duckdb:extension/parser-host@5.0.0": {
       parserList: () => [],
       callParse: () => ({ tag: "err", val: { tag: "internal", val: "parser-host not wired" } }),
     },
-    "duckdb:extension/pragma-host@4.0.0": {
+    "duckdb:extension/pragma-host@5.0.0": {
       pragmaList: () => [],
     },
     // `storageListTypes` is pulled lazily before every query so the
@@ -651,7 +651,7 @@ export async function createDuckLinkDataset(
     // scan / txn / DML) ever fires. Those routers are unreachable
     // but must exist for the emitter's missing-impl guard — each
     // returns a legible internal error if the core ever calls them.
-    "duckdb:extension/storage-host@4.0.0": {
+    "duckdb:extension/storage-host@5.0.0": {
       storageListTypes: () => [],
       storageAttach: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
       storageListTables: () => ({ tag: "err", val: { tag: "internal", val: "storage-host not wired" } }),
@@ -674,7 +674,7 @@ export async function createDuckLinkDataset(
     // is empty; the open/next/close routers are unreachable but must
     // exist for the emitter's missing-impl guard — they return a
     // legible internal error if the core ever calls them.
-    "duckdb:extension/table-stream-host@4.0.0": {
+    "duckdb:extension/table-stream-host@5.0.0": {
       filterableTableList: () => [],
       tsOpenFiltered: () => ({ tag: "err", val: { tag: "internal", val: "table-stream-host not wired" } }),
       tsNext: () => ({ tag: "err", val: { tag: "internal", val: "table-stream-host not wired" } }),

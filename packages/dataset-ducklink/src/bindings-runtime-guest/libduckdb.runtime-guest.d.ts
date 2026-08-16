@@ -12,8 +12,6 @@ export interface RuntimeGuestDriver {
     callExport(instanceHandle: number, exportName: string, argFrame: Uint8Array): Uint8Array;
 }
 
-export type Duckerror = { tag: "invalidargument"; val: string } | { tag: "unsupported"; val: string } | { tag: "invalidstate"; val: string } | { tag: "io"; val: string } | { tag: "internal"; val: string };
-
 export interface Decimalvalue {
     lower: bigint;
     upper: bigint;
@@ -32,26 +30,38 @@ export interface Uuidvalue {
     lo: bigint;
 }
 
+export interface Hugeintvalue {
+    lower: bigint;
+    upper: bigint;
+}
+
+export interface Uhugeintvalue {
+    lower: bigint;
+    upper: bigint;
+}
+
 export interface Complexvalue {
     typeExpr: string;
     json: string;
 }
 
-export type Duckvalue = { tag: "null" } | { tag: "boolean"; val: boolean } | { tag: "int64"; val: bigint } | { tag: "uint64"; val: bigint } | { tag: "float64"; val: number } | { tag: "text"; val: string } | { tag: "blob"; val: number[] } | { tag: "int32"; val: number } | { tag: "timestamp"; val: bigint } | { tag: "int8"; val: number } | { tag: "int16"; val: number } | { tag: "uint8"; val: number } | { tag: "uint16"; val: number } | { tag: "uint32"; val: number } | { tag: "float32"; val: number } | { tag: "date"; val: number } | { tag: "time"; val: bigint } | { tag: "timestamptz"; val: bigint } | { tag: "decimal"; val: Decimalvalue } | { tag: "interval"; val: Intervalvalue } | { tag: "uuid"; val: Uuidvalue } | { tag: "complex"; val: Complexvalue };
-
-export type Logicaltype = { tag: "boolean" } | { tag: "int64" } | { tag: "uint64" } | { tag: "float64" } | { tag: "text" } | { tag: "blob" } | { tag: "int32" } | { tag: "timestamp" } | { tag: "int8" } | { tag: "int16" } | { tag: "uint8" } | { tag: "uint16" } | { tag: "uint32" } | { tag: "float32" } | { tag: "date" } | { tag: "time" } | { tag: "timestamptz" } | { tag: "decimal" } | { tag: "interval" } | { tag: "uuid" } | { tag: "complex"; val: string };
-
-export interface Columndef {
-    name: string;
-    logical: Logicaltype;
-}
+export type Duckvalue = { tag: "null" } | { tag: "boolean"; val: boolean } | { tag: "int64"; val: bigint } | { tag: "uint64"; val: bigint } | { tag: "float64"; val: number } | { tag: "text"; val: string } | { tag: "blob"; val: number[] } | { tag: "int32"; val: number } | { tag: "timestamp"; val: bigint } | { tag: "int8"; val: number } | { tag: "int16"; val: number } | { tag: "uint8"; val: number } | { tag: "uint16"; val: number } | { tag: "uint32"; val: number } | { tag: "float32"; val: number } | { tag: "date"; val: number } | { tag: "time"; val: bigint } | { tag: "timestamptz"; val: bigint } | { tag: "decimal"; val: Decimalvalue } | { tag: "interval"; val: Intervalvalue } | { tag: "uuid"; val: Uuidvalue } | { tag: "hugeint"; val: Hugeintvalue } | { tag: "uhugeint"; val: Uhugeintvalue } | { tag: "complex"; val: Complexvalue };
 
 export type Resultset = Duckvalue[][];
+
+export type Duckerror = { tag: "invalidargument"; val: string } | { tag: "unsupported"; val: string } | { tag: "invalidstate"; val: string } | { tag: "io"; val: string } | { tag: "internal"; val: string };
 
 export interface Invokeinfo {
     rowindex: bigint | undefined;
     iswindow: boolean;
 }
+
+export interface Decimalshape {
+    width: number;
+    scale: number;
+}
+
+export type Logicaltype = { tag: "boolean" } | { tag: "int64" } | { tag: "uint64" } | { tag: "float64" } | { tag: "text" } | { tag: "blob" } | { tag: "int32" } | { tag: "timestamp" } | { tag: "int8" } | { tag: "int16" } | { tag: "uint8" } | { tag: "uint16" } | { tag: "uint32" } | { tag: "float32" } | { tag: "date" } | { tag: "time" } | { tag: "timestamptz" } | { tag: "decimal"; val: Decimalshape } | { tag: "interval" } | { tag: "uuid" } | { tag: "hugeint" } | { tag: "uhugeint" } | { tag: "complex"; val: string };
 
 export interface Funcflags {
     deterministic: boolean;
@@ -59,6 +69,11 @@ export interface Funcflags {
     stateless: boolean;
     sideeffecting: boolean;
     deprecated: boolean;
+}
+
+export interface Columndef {
+    name: string;
+    logical: Logicaltype;
 }
 
 export type Capabilitykind = "scalar" | "table" | "aggregate" | "pragma" | "macro" | "catalog" | "file-format";
@@ -163,7 +178,31 @@ export interface PendingRegistrations {
     casts: CastRegistration[];
 }
 
-export type Column = { tag: "boolean"; val: boolean[] } | { tag: "int64"; val: bigint[] } | { tag: "uint64"; val: bigint[] } | { tag: "float64"; val: number[] } | { tag: "int32"; val: number[] } | { tag: "timestamp"; val: bigint[] } | { tag: "int8"; val: number[] } | { tag: "int16"; val: number[] } | { tag: "uint8"; val: number[] } | { tag: "uint16"; val: number[] } | { tag: "uint32"; val: number[] } | { tag: "float32"; val: number[] } | { tag: "date"; val: number[] } | { tag: "time"; val: bigint[] } | { tag: "timestamptz"; val: bigint[] } | { tag: "decimal"; val: Decimalvalue[] } | { tag: "interval"; val: Intervalvalue[] } | { tag: "uuid"; val: Uuidvalue[] } | { tag: "text"; val: string[] } | { tag: "blob"; val: number[][] } | { tag: "complex"; val: Complexvalue[] };
+export interface DuckInt128 {
+    lower: bigint;
+    upper: bigint;
+}
+
+export interface DuckUint128 {
+    lower: bigint;
+    upper: bigint;
+}
+
+export interface NestedColumn {
+    encoded: number[];
+}
+
+export interface MapColumn {
+    keysEncoded: number[];
+    valsEncoded: number[];
+}
+
+export interface ArrayColumn {
+    size: number;
+    encoded: number[];
+}
+
+export type Column = { tag: "boolean"; val: boolean[] } | { tag: "int64"; val: bigint[] } | { tag: "uint64"; val: bigint[] } | { tag: "float64"; val: number[] } | { tag: "int32"; val: number[] } | { tag: "timestamp"; val: bigint[] } | { tag: "int8"; val: number[] } | { tag: "int16"; val: number[] } | { tag: "uint8"; val: number[] } | { tag: "uint16"; val: number[] } | { tag: "uint32"; val: number[] } | { tag: "float32"; val: number[] } | { tag: "date"; val: number[] } | { tag: "time"; val: bigint[] } | { tag: "timestamptz"; val: bigint[] } | { tag: "decimal"; val: Decimalvalue[] } | { tag: "interval"; val: Intervalvalue[] } | { tag: "uuid"; val: Uuidvalue[] } | { tag: "text"; val: string[] } | { tag: "blob"; val: number[][] } | { tag: "hugeint"; val: DuckInt128[] } | { tag: "uhugeint"; val: DuckUint128[] } | { tag: "list-col"; val: NestedColumn } | { tag: "struct-col"; val: NestedColumn } | { tag: "map-col"; val: MapColumn } | { tag: "array-col"; val: ArrayColumn } | { tag: "complex"; val: Complexvalue[] };
 
 export interface Colvec {
     data: Column;
@@ -171,82 +210,15 @@ export interface Colvec {
     rows: number;
 }
 
-export type CompareOp = "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "is-null" | "is-not-null";
+export type RegionKind = "hot-heap" | "object-arena" | "blob-arena" | "page-store" | "scratch" | "device-state" | "code-cache";
 
-export interface ScanFilter {
-    column: number;
-    op: CompareOp;
-    value: Duckvalue;
-}
-
-export interface ScanRequest {
-    table: string;
-    projection: number[];
-    filters: ScanFilter[];
-    limit: bigint | undefined;
-    wantsRowid: boolean;
-}
-
-export interface IndexHit {
-    rowid: bigint;
-    distance: number;
-}
-
-export interface CollationSpec {
-    name: string;
-    transformScalar: string;
-    combinable: boolean;
-}
-
-export interface PragmaSpec {
-    name: string;
-    callbackHandle: number;
-}
-
-export interface ParserSpec {
-    name: string;
-    callbackHandle: number;
-}
-
-export interface OptimizerSpec {
-    ruleName: string;
-    callbackHandle: number;
-}
-
-export interface FileOpenResult {
-    handle: number;
-    size: bigint;
-}
-
-export type TsFilterOp = "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "is-in" | "is-null" | "is-not-null";
-
-export interface TsFilter {
-    column: number;
-    op: TsFilterOp;
-    values: Duckvalue[];
-}
-
-export interface TsOpenResult {
-    cursor: number;
-    columns: Columndef[];
-}
-
-export interface FilterableTable {
-    name: string;
-    arguments_: Columndef[];
-    columns: Columndef[];
-    handle: number;
-}
+export type TvmError = { tag: "region-not-found"; val: number } | { tag: "stale-handle" } | { tag: "out-of-bounds" } | { tag: "not-resident" } | { tag: "allocation-failed" } | { tag: "backing-store"; val: string } | { tag: "pinned" };
 
 export interface Handle {
     regionId: number;
     generation: number;
     offset: number;
 }
-
-export type TvmError = { tag: "region-not-found"; val: number } | { tag: "stale-handle" } | { tag: "out-of-bounds" } | { tag: "not-resident" } | { tag: "allocation-failed" } | { tag: "backing-store"; val: string } | { tag: "pinned" };
-
-export type RegionKind = "hot-heap" | "object-arena" | "blob-arena" | "page-store" | "scratch" | "device-state" | "code-cache";
 
 export type Instant = bigint;
 
@@ -306,6 +278,11 @@ export interface MetadataHashValue {
     upper: bigint;
 }
 
+export interface ColumnDescriptor {
+    name: string;
+    ty: Logicaltype;
+}
+
 export type Row = Duckvalue[];
 
 export interface QueryResult {
@@ -330,8 +307,8 @@ export class AggregateCallback {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): Promise<AggregateCallback>;
-    call(rows: Rowbatch): Promise<{ tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror }>;
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): AggregateCallback;
+    call(rows: Rowbatch): { tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror };
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -340,7 +317,7 @@ export class AggregateRegistry {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    register(name: string, arguments_: Funcarg[], returns: Logicaltype, callback: AggregateCallback, options: Funcopts | undefined): Promise<{ tag: "ok"; val: number } | { tag: "err"; val: Duckerror }>;
+    register(name: string, arguments_: Funcarg[], returns: Logicaltype, callback: AggregateCallback, options: Funcopts | undefined): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -349,9 +326,9 @@ export class Appender {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    appendRow(values: Duckvalue[]): Promise<{ tag: "ok" } | { tag: "err"; val: Duckerror }>;
-    close(): Promise<{ tag: "ok" } | { tag: "err"; val: Duckerror }>;
-    flush(): Promise<{ tag: "ok" } | { tag: "err"; val: Duckerror }>;
+    appendRow(values: Duckvalue[]): { tag: "ok" } | { tag: "err"; val: Duckerror };
+    close(): { tag: "ok" } | { tag: "err"; val: Duckerror };
+    flush(): { tag: "ok" } | { tag: "err"; val: Duckerror };
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -360,8 +337,8 @@ export class CastCallback {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): Promise<CastCallback>;
-    call(value: Duckvalue): Promise<{ tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror }>;
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): CastCallback;
+    call(value: Duckvalue): { tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror };
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -378,25 +355,25 @@ export class Descriptor {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    appendViaStream(): Promise<{ tag: "ok"; val: OutputStream } | { tag: "err"; val: ErrorCode }>;
-    createDirectoryAt(path: string): Promise<{ tag: "ok" } | { tag: "err"; val: ErrorCode }>;
-    getFlags(): Promise<{ tag: "ok"; val: DescriptorFlags } | { tag: "err"; val: ErrorCode }>;
-    metadataHash(): Promise<{ tag: "ok"; val: MetadataHashValue } | { tag: "err"; val: ErrorCode }>;
-    openAt(pathFlags: PathFlags, path: string, openFlags: OpenFlags, flags: DescriptorFlags): Promise<{ tag: "ok"; val: Descriptor } | { tag: "err"; val: ErrorCode }>;
-    read(length: Filesize, offset: Filesize): Promise<{ tag: "ok"; val: [number[], boolean] } | { tag: "err"; val: ErrorCode }>;
-    readDirectory(): Promise<{ tag: "ok"; val: DirectoryEntryStream } | { tag: "err"; val: ErrorCode }>;
-    readViaStream(offset: Filesize): Promise<{ tag: "ok"; val: InputStream } | { tag: "err"; val: ErrorCode }>;
-    readlinkAt(path: string): Promise<{ tag: "ok"; val: string } | { tag: "err"; val: ErrorCode }>;
-    removeDirectoryAt(path: string): Promise<{ tag: "ok" } | { tag: "err"; val: ErrorCode }>;
-    renameAt(oldPath: string, newDescriptor: Descriptor, newPath: string): Promise<{ tag: "ok" } | { tag: "err"; val: ErrorCode }>;
-    setSize(size: Filesize): Promise<{ tag: "ok" } | { tag: "err"; val: ErrorCode }>;
-    stat(): Promise<{ tag: "ok"; val: DescriptorStat } | { tag: "err"; val: ErrorCode }>;
-    statAt(pathFlags: PathFlags, path: string): Promise<{ tag: "ok"; val: DescriptorStat } | { tag: "err"; val: ErrorCode }>;
-    sync(): Promise<{ tag: "ok" } | { tag: "err"; val: ErrorCode }>;
-    syncData(): Promise<{ tag: "ok" } | { tag: "err"; val: ErrorCode }>;
-    unlinkFileAt(path: string): Promise<{ tag: "ok" } | { tag: "err"; val: ErrorCode }>;
-    write(buffer: number[], offset: Filesize): Promise<{ tag: "ok"; val: Filesize } | { tag: "err"; val: ErrorCode }>;
-    writeViaStream(offset: Filesize): Promise<{ tag: "ok"; val: OutputStream } | { tag: "err"; val: ErrorCode }>;
+    appendViaStream(): { tag: "ok"; val: OutputStream } | { tag: "err"; val: ErrorCode };
+    createDirectoryAt(path: string): { tag: "ok" } | { tag: "err"; val: ErrorCode };
+    getFlags(): { tag: "ok"; val: DescriptorFlags } | { tag: "err"; val: ErrorCode };
+    metadataHash(): { tag: "ok"; val: MetadataHashValue } | { tag: "err"; val: ErrorCode };
+    openAt(pathFlags: PathFlags, path: string, openFlags: OpenFlags, flags: DescriptorFlags): { tag: "ok"; val: Descriptor } | { tag: "err"; val: ErrorCode };
+    read(length: Filesize, offset: Filesize): { tag: "ok"; val: [number[], boolean] } | { tag: "err"; val: ErrorCode };
+    readDirectory(): { tag: "ok"; val: DirectoryEntryStream } | { tag: "err"; val: ErrorCode };
+    readViaStream(offset: Filesize): { tag: "ok"; val: InputStream } | { tag: "err"; val: ErrorCode };
+    readlinkAt(path: string): { tag: "ok"; val: string } | { tag: "err"; val: ErrorCode };
+    removeDirectoryAt(path: string): { tag: "ok" } | { tag: "err"; val: ErrorCode };
+    renameAt(oldPath: string, newDescriptor: Descriptor, newPath: string): { tag: "ok" } | { tag: "err"; val: ErrorCode };
+    setSize(size: Filesize): { tag: "ok" } | { tag: "err"; val: ErrorCode };
+    stat(): { tag: "ok"; val: DescriptorStat } | { tag: "err"; val: ErrorCode };
+    statAt(pathFlags: PathFlags, path: string): { tag: "ok"; val: DescriptorStat } | { tag: "err"; val: ErrorCode };
+    sync(): { tag: "ok" } | { tag: "err"; val: ErrorCode };
+    syncData(): { tag: "ok" } | { tag: "err"; val: ErrorCode };
+    unlinkFileAt(path: string): { tag: "ok" } | { tag: "err"; val: ErrorCode };
+    write(buffer: number[], offset: Filesize): { tag: "ok"; val: Filesize } | { tag: "err"; val: ErrorCode };
+    writeViaStream(offset: Filesize): { tag: "ok"; val: OutputStream } | { tag: "err"; val: ErrorCode };
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -405,7 +382,7 @@ export class DirectoryEntryStream {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    readDirectoryEntry(): Promise<{ tag: "ok"; val: DirectoryEntry | undefined } | { tag: "err"; val: ErrorCode }>;
+    readDirectoryEntry(): { tag: "ok"; val: DirectoryEntry | undefined } | { tag: "err"; val: ErrorCode };
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -422,8 +399,8 @@ export class InputStream {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    read(len: bigint): Promise<{ tag: "ok"; val: number[] } | { tag: "err"; val: StreamError }>;
-    subscribe(): Promise<Pollable>;
+    read(len: bigint): { tag: "ok"; val: number[] } | { tag: "err"; val: StreamError };
+    subscribe(): Pollable;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -432,7 +409,7 @@ export class MacroRegistry {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    registerScalar(name: string, parameters: string[], bodySql: string, options: Extopts | undefined): Promise<{ tag: "ok"; val: boolean } | { tag: "err"; val: Duckerror }>;
+    registerScalar(name: string, parameters: string[], bodySql: string, options: Extopts | undefined): { tag: "ok"; val: boolean } | { tag: "err"; val: Duckerror };
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -441,10 +418,10 @@ export class OutputStream {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    blockingFlush(): Promise<{ tag: "ok" } | { tag: "err"; val: StreamError }>;
-    checkWrite(): Promise<{ tag: "ok"; val: bigint } | { tag: "err"; val: StreamError }>;
-    subscribe(): Promise<Pollable>;
-    write(contents: number[]): Promise<{ tag: "ok" } | { tag: "err"; val: StreamError }>;
+    blockingFlush(): { tag: "ok" } | { tag: "err"; val: StreamError };
+    checkWrite(): { tag: "ok"; val: bigint } | { tag: "err"; val: StreamError };
+    subscribe(): Pollable;
+    write(contents: number[]): { tag: "ok" } | { tag: "err"; val: StreamError };
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -453,7 +430,7 @@ export class Pollable {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    block(): Promise<void>;
+    block(): void;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -462,8 +439,8 @@ export class PragmaCallback {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): Promise<PragmaCallback>;
-    call(args: Duckvalue[]): Promise<{ tag: "ok"; val: Duckvalue | undefined } | { tag: "err"; val: Duckerror }>;
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): PragmaCallback;
+    call(args: Duckvalue[]): { tag: "ok"; val: Duckvalue | undefined } | { tag: "err"; val: Duckerror };
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -472,7 +449,7 @@ export class PragmaRegistry {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    registerCall(name: string, arguments_: Funcarg[], returns: Logicaltype, callback: PragmaCallback, options: Extopts | undefined): Promise<{ tag: "ok"; val: number } | { tag: "err"; val: Duckerror }>;
+    registerCall(name: string, arguments_: Funcarg[], returns: Logicaltype, callback: PragmaCallback, options: Extopts | undefined): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -481,8 +458,8 @@ export class PreparedStatement {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    execute(params: Duckvalue[]): Promise<{ tag: "ok"; val: QueryResult } | { tag: "err"; val: Duckerror }>;
-    parameterCount(): Promise<number>;
+    execute(params: Duckvalue[]): { tag: "ok"; val: QueryResult } | { tag: "err"; val: Duckerror };
+    parameterCount(): number;
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -491,9 +468,9 @@ export class ResultStream {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    close(): Promise<void>;
-    next(maxRows: number): Promise<{ tag: "ok"; val: Row[] | undefined } | { tag: "err"; val: Duckerror }>;
-    schema(): Promise<Columndef[]>;
+    close(): void;
+    next(maxRows: number): { tag: "ok"; val: Row[] | undefined } | { tag: "err"; val: Duckerror };
+    schema(): Columndef[];
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -502,8 +479,8 @@ export class ScalarCallback {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): Promise<ScalarCallback>;
-    call(args: Duckvalue[], ctx: Invokeinfo): Promise<{ tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror }>;
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): ScalarCallback;
+    call(args: Duckvalue[], ctx: Invokeinfo): { tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror };
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -512,7 +489,7 @@ export class ScalarRegistry {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    register(name: string, arguments_: Funcarg[], returns: Logicaltype, callback: ScalarCallback, options: Funcopts | undefined): Promise<{ tag: "ok"; val: number } | { tag: "err"; val: Duckerror }>;
+    register(name: string, arguments_: Funcarg[], returns: Logicaltype, callback: ScalarCallback, options: Funcopts | undefined): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -521,8 +498,8 @@ export class TableCallback {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): Promise<TableCallback>;
-    call(args: Duckvalue[]): Promise<{ tag: "ok"; val: Resultset } | { tag: "err"; val: Duckerror }>;
+    static attach(driver: RuntimeGuestDriver, instanceHandle: number, handle: number): TableCallback;
+    call(args: Duckvalue[]): { tag: "ok"; val: Resultset } | { tag: "err"; val: Duckerror };
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -531,7 +508,7 @@ export class TableRegistry {
     constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: { owned?: boolean });
     readonly __handle: number;
     readonly __disposed: boolean;
-    register(name: string, arguments_: Funcarg[], columns: Columndef[], callback: TableCallback, options: Extopts | undefined): Promise<{ tag: "ok"; val: number } | { tag: "err"; val: Duckerror }>;
+    register(name: string, arguments_: Funcarg[], columns: Columndef[], callback: TableCallback, options: Extopts | undefined): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
     drop(): void;
     [Symbol.dispose](): void;
 }
@@ -554,42 +531,43 @@ export class TerminalOutput {
 
 export interface RootExports {
     "duckdb:component/database": {
-        open(path: string | undefined): Promise<{ tag: "ok"; val: Connection } | { tag: "err"; val: string }>;
-        openWithConfig(path: string | undefined, options: [string, string][]): Promise<{ tag: "ok"; val: Connection } | { tag: "err"; val: string }>;
-        close(conn: Connection): Promise<void>;
-        interrupt(conn: Connection): Promise<void>;
-        execute(conn: Connection, sql: string): Promise<{ tag: "ok"; val: QueryResult } | { tag: "err"; val: Duckerror }>;
-        openStream(conn: Connection, sql: string): Promise<{ tag: "ok"; val: ResultStream } | { tag: "err"; val: Duckerror }>;
-        prepare(conn: Connection, sql: string): Promise<{ tag: "ok"; val: PreparedStatement } | { tag: "err"; val: Duckerror }>;
-        queryArrow(conn: Connection, sql: string): Promise<{ tag: "ok"; val: number[] } | { tag: "err"; val: Duckerror }>;
-        createAppender(conn: Connection, schema: string | undefined, table: string): Promise<{ tag: "ok"; val: Appender } | { tag: "err"; val: Duckerror }>;
-        registerExtension(name: string, requires: Capabilitykind[]): Promise<{ tag: "ok"; val: boolean } | { tag: "err"; val: string }>;
-        listRegisteredExtensions(): Promise<ExtensionInfo[]>;
-        handleUiRequest(method: string, path: string, headers: string, body: number[]): Promise<UiResponse | undefined>;
-        handleQuackRequest(body: number[]): Promise<number[] | undefined>;
+        open(path: string | undefined): { tag: "ok"; val: Connection } | { tag: "err"; val: string };
+        openWithConfig(path: string | undefined, options: [string, string][]): { tag: "ok"; val: Connection } | { tag: "err"; val: string };
+        close(conn: Connection): void;
+        interrupt(conn: Connection): void;
+        execute(conn: Connection, sql: string): { tag: "ok"; val: QueryResult } | { tag: "err"; val: Duckerror };
+        openStream(conn: Connection, sql: string): { tag: "ok"; val: ResultStream } | { tag: "err"; val: Duckerror };
+        prepare(conn: Connection, sql: string): { tag: "ok"; val: PreparedStatement } | { tag: "err"; val: Duckerror };
+        queryArrow(conn: Connection, sql: string): { tag: "ok"; val: number[] } | { tag: "err"; val: Duckerror };
+        createAppender(conn: Connection, schema: string | undefined, table: string): { tag: "ok"; val: Appender } | { tag: "err"; val: Duckerror };
+        registerExtension(name: string, requires: Capabilitykind[]): { tag: "ok"; val: boolean } | { tag: "err"; val: string };
+        listRegisteredExtensions(): ExtensionInfo[];
+        handleUiRequest(method: string, path: string, headers: string, body: number[]): UiResponse | undefined;
+        handleQuackRequest(body: number[]): number[] | undefined;
+        registerTableFunction(conn: Connection, name: string, columns: ColumnDescriptor[], callbackHandle: number): { tag: "ok" } | { tag: "err"; val: string };
         Connection: typeof Connection;
         ResultStream: typeof ResultStream;
         PreparedStatement: typeof PreparedStatement;
         Appender: typeof Appender;
     };
-    "duckdb:extension/config@4.0.0": {
-        providerVersion(): Promise<string>;
-        listKeys(prefix: string | undefined): Promise<string[]>;
-        getString(path: string): Promise<{ tag: "ok"; val: string | undefined } | { tag: "err"; val: Configerror }>;
-        getBool(path: string): Promise<{ tag: "ok"; val: boolean | undefined } | { tag: "err"; val: Configerror }>;
-        getI64(path: string): Promise<{ tag: "ok"; val: bigint | undefined } | { tag: "err"; val: Configerror }>;
-        getU64(path: string): Promise<{ tag: "ok"; val: bigint | undefined } | { tag: "err"; val: Configerror }>;
-        getF64(path: string): Promise<{ tag: "ok"; val: number | undefined } | { tag: "err"; val: Configerror }>;
-        getBytes(path: string): Promise<{ tag: "ok"; val: number[] | undefined } | { tag: "err"; val: Configerror }>;
-        getStringList(path: string): Promise<{ tag: "ok"; val: string[] | undefined } | { tag: "err"; val: Configerror }>;
+    "duckdb:extension/config@5.0.0": {
+        providerVersion(): string;
+        listKeys(prefix: string | undefined): string[];
+        getString(path: string): { tag: "ok"; val: string | undefined } | { tag: "err"; val: Configerror };
+        getBool(path: string): { tag: "ok"; val: boolean | undefined } | { tag: "err"; val: Configerror };
+        getI64(path: string): { tag: "ok"; val: bigint | undefined } | { tag: "err"; val: Configerror };
+        getU64(path: string): { tag: "ok"; val: bigint | undefined } | { tag: "err"; val: Configerror };
+        getF64(path: string): { tag: "ok"; val: number | undefined } | { tag: "err"; val: Configerror };
+        getBytes(path: string): { tag: "ok"; val: number[] | undefined } | { tag: "err"; val: Configerror };
+        getStringList(path: string): { tag: "ok"; val: string[] | undefined } | { tag: "err"; val: Configerror };
     };
-    "duckdb:extension/logging@4.0.0": {
-        log(level: Loglevel, message: string, target: string | undefined): Promise<void>;
-        logFields(level: Loglevel, message: string, fields: Logfield[]): Promise<void>;
+    "duckdb:extension/logging@5.0.0": {
+        log(level: Loglevel, message: string, target: string | undefined): void;
+        logFields(level: Loglevel, message: string, fields: Logfield[]): void;
     };
-    "duckdb:extension/runtime@4.0.0": {
-        getCapability(kind: Capabilitykind): Promise<Capability | undefined>;
-        listCapabilities(): Promise<Capabilitykind[]>;
+    "duckdb:extension/runtime@5.0.0": {
+        getCapability(kind: Capabilitykind): Capability | undefined;
+        listCapabilities(): Capabilitykind[];
         ScalarCallback: typeof ScalarCallback;
         TableCallback: typeof TableCallback;
         AggregateCallback: typeof AggregateCallback;
@@ -612,62 +590,12 @@ export interface RootImports {
     "duckdb:component/host-extension-loader"?: {
         "requestLoad"(name: string): boolean;
     };
-    "duckdb:extension/callback-dispatch@4.0.0"?: {
+    "duckdb:extension/callback-dispatch@5.0.0"?: {
         "callScalarBatchCol"(handle: number, args: Colvec[], ctx: Invokeinfo): { tag: "ok"; val: Colvec } | { tag: "err"; val: Duckerror };
         "callAggregateCol"(handle: number, args: Colvec[]): { tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror };
         "callCastCol"(handle: number, arg: Colvec): { tag: "ok"; val: Colvec } | { tag: "err"; val: Duckerror };
         "callScalar"(handle: number, args: Duckvalue[], ctx: Invokeinfo): { tag: "ok"; val: Duckvalue } | { tag: "err"; val: Duckerror };
         "callTable"(handle: number, args: Duckvalue[]): { tag: "ok"; val: Duckvalue[][] } | { tag: "err"; val: Duckerror };
-        "callPragma"(handle: number, args: Duckvalue[]): { tag: "ok"; val: Duckvalue | undefined } | { tag: "err"; val: Duckerror };
-    };
-    "duckdb:extension/collation-host@4.0.0"?: {
-        "collationList"(): CollationSpec[];
-    };
-    "duckdb:extension/files-host@4.0.0"?: {
-        "fileOpen"(url: string): { tag: "ok"; val: FileOpenResult } | { tag: "err"; val: string };
-        "fileRead"(handle: number, offset: bigint, len: number): { tag: "ok"; val: number[] } | { tag: "err"; val: string };
-        "fileClose"(handle: number): { tag: "ok" } | { tag: "err"; val: string };
-    };
-    "duckdb:extension/index-host@4.0.0"?: {
-        "indexTypeList"(): string[];
-        "indexCreate"(typeName: string, indexName: string, dims: number): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
-        "indexAppend"(handle: number, rowids: bigint[], vectors: number[][]): { tag: "ok" } | { tag: "err"; val: Duckerror };
-        "indexBuild"(handle: number): { tag: "ok" } | { tag: "err"; val: Duckerror };
-        "indexSearch"(handle: number, query: number[], k: number): { tag: "ok"; val: IndexHit[] } | { tag: "err"; val: Duckerror };
-        "indexDrop"(handle: number): { tag: "ok" } | { tag: "err"; val: Duckerror };
-    };
-    "duckdb:extension/optimizer-host@4.0.0"?: {
-        "optimizerList"(): OptimizerSpec[];
-        "callOptimize"(handle: number, planJson: string): { tag: "ok"; val: string | undefined } | { tag: "err"; val: Duckerror };
-    };
-    "duckdb:extension/parser-host@4.0.0"?: {
-        "parserList"(): ParserSpec[];
-        "callParse"(handle: number, query: string): { tag: "ok"; val: string | undefined } | { tag: "err"; val: Duckerror };
-    };
-    "duckdb:extension/pragma-host@4.0.0"?: {
-        "pragmaList"(): PragmaSpec[];
-    };
-    "duckdb:extension/storage-host@4.0.0"?: {
-        "storageListTypes"(): string[];
-        "storageAttach"(dsn: string): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
-        "storageListTables"(catalog: number): { tag: "ok"; val: string[] } | { tag: "err"; val: Duckerror };
-        "storageTableColumns"(catalog: number, table: string): { tag: "ok"; val: Columndef[] } | { tag: "err"; val: Duckerror };
-        "storageScanOpen"(catalog: number, request: ScanRequest): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
-        "storageScanNext"(scan: number, maxRows: number): { tag: "ok"; val: Duckvalue[][] } | { tag: "err"; val: Duckerror };
-        "storageScanClose"(scan: number): { tag: "ok"; val: boolean } | { tag: "err"; val: Duckerror };
-        "storageBeginTransaction"(catalog: number): { tag: "ok"; val: number } | { tag: "err"; val: Duckerror };
-        "storageCommitTransaction"(txn: number): { tag: "ok" } | { tag: "err"; val: Duckerror };
-        "storageRollbackTransaction"(txn: number): { tag: "ok" } | { tag: "err"; val: Duckerror };
-        "storageCreateTable"(txn: number, table: string, columns: Columndef[]): { tag: "ok" } | { tag: "err"; val: Duckerror };
-        "storageInsertRows"(txn: number, table: string, rows: Duckvalue[][]): { tag: "ok"; val: bigint } | { tag: "err"; val: Duckerror };
-        "storageDeleteRows"(txn: number, table: string, rowids: bigint[]): { tag: "ok"; val: bigint } | { tag: "err"; val: Duckerror };
-        "storageUpdateRows"(txn: number, table: string, rowids: bigint[], updatedColumns: number[], rows: Duckvalue[][]): { tag: "ok"; val: bigint } | { tag: "err"; val: Duckerror };
-    };
-    "duckdb:extension/table-stream-host@4.0.0"?: {
-        "filterableTableList"(): FilterableTable[];
-        "tsOpenFiltered"(handle: number, args: Duckvalue[], projection: number[], filters: TsFilter[]): { tag: "ok"; val: TsOpenResult } | { tag: "err"; val: Duckerror };
-        "tsNext"(handle: number, cursor: number, maxRows: number): { tag: "ok"; val: Duckvalue[][] } | { tag: "err"; val: Duckerror };
-        "tsClose"(handle: number, cursor: number): { tag: "ok"; val: boolean } | { tag: "err"; val: Duckerror };
     };
     "tvm:memory/bytes@0.1.0"?: {
         "read"(ptr: Handle, len: number): { tag: "ok"; val: number[] } | { tag: "err"; val: TvmError };
