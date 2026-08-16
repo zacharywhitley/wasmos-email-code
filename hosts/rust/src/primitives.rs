@@ -12,25 +12,29 @@
 //! split; the runtime-guest picks which to call based on generated
 //! wit-bindings vs `--features trampoline-inline`.
 //!
-//! **This file's raw-extern side is 90% functional but a handful of
-//! host-provider-callback primitives are stubs;** their WIT-wire
-//! duals below carry the real implementation. If you're diagnosing a
-//! callback that trips `HOST_ERR_UNSUPPORTED` or "no
-//! HostCallbackDispatcher registered", check the WIT-wire dual before
-//! assuming the primitive is missing.
+//! **This file holds only the functional wire.** All raw-extern
+//! stubs + the always-error WIT-wire `host-call` handler moved to
+//! [`crate::stubs`] on 2026-08-15 per rec #6 of the structural
+//! review — see that module's docstring for the split rationale.
+//! If you're diagnosing a callback that trips `HOST_ERR_UNSUPPORTED`
+//! or "no HostCallbackDispatcher registered", check
+//! `crate::stubs` for the trap-shaped shim and shadow it with
+//! `hosts/rust-cm::install_host_provider_dispatcher` for the real
+//! body.
 //!
-//! | Primitive | raw-extern (env.*) | WIT-wire dual |
+//! | Primitive | raw-extern (env.*) — see [`crate::stubs`] | WIT-wire dual (this file) |
 //! |---|---|---|
-//! | Callback mint (sync) | `host_create_host_func` **STUB** (L~731) | `WIT_TRANSPORT_MODULE::host-create-host-func` **functional** (L~1329) |
-//! | Callback mint (suspending) | `host_create_host_func_suspending` **STUB** (L~749) | `WIT_TRANSPORT_MODULE::host-create-host-func-suspending` **functional** (L~1357) |
-//! | Instantiate w/ imports | `host_instantiate_with_imports` **STUB for non-empty** (L~763) | `WIT_TRANSPORT_MODULE::host-instantiate-with-imports` **functional** (L~1021, `dispatch_m12c_callback` body) |
-//! | Host-provider callback dispatch | `env.wasmcm_host_call_v2` — bound elsewhere (`hosts/rust-cm::CmHostedLinker`); this crate does NOT provide it | `WIT_EMBEDDER_CALLBACKS_MODULE::host-call` **always-error stub** (L~1979) — CmHostedLinker shadows both |
+//! | Callback mint (sync) | `host_create_host_func` STUB | `WIT_TRANSPORT_MODULE::host-create-host-func` **functional** |
+//! | Callback mint (suspending) | `host_create_host_func_suspending` STUB | `WIT_TRANSPORT_MODULE::host-create-host-func-suspending` **functional** |
+//! | Instantiate w/ imports | `host_instantiate_with_imports` STUB for non-empty | `WIT_TRANSPORT_MODULE::host-instantiate-with-imports` **functional** (`dispatch_m12c_callback` body) |
+//! | Host-provider callback dispatch | `env.wasmcm_host_call_v2` — bound elsewhere (`hosts/rust-cm::CmHostedLinker`); this crate does NOT provide it | `WIT_EMBEDDER_CALLBACKS_MODULE::host-call` — always-error stub in [`crate::stubs`]; CmHostedLinker shadows both |
 //!
 //! See ADR-017 (`docs/decisions/ADR-017-trampoline-inline-per-import-seam.md`)
 //! for the raw-extern-vs-WIT-wire rationale and the
 //! `trampoline-inline` feature. See
 //! `docs/reviews/2026-08-15-structural-review.md` §1-2 for the
-//! motivation behind this NAV block.
+//! motivation behind this NAV block and rec #6 for the stubs
+//! extraction.
 //!
 //! # Pattern
 //!
@@ -216,7 +220,7 @@ impl HostState {
 }
 
 /// Helper: fetch the caller's `memory` export.
-fn caller_memory(caller: &mut Caller<'_, HostState>) -> Option<Memory> {
+pub(crate) fn caller_memory(caller: &mut Caller<'_, HostState>) -> Option<Memory> {
     caller.get_export("memory").and_then(|e| e.into_memory())
 }
 
@@ -405,7 +409,7 @@ fn dispatch_m12c_callback(
 /// Write the error slot in caller memory.
 ///
 /// Layout: `u32 tag | u32 sub | u32 msg_ptr | u32 msg_len` (16 bytes).
-fn write_err(mem: Memory, caller: &mut Caller<'_, HostState>, err_ptr: u32, tag: u32, sub: u32) {
+pub(crate) fn write_err(mem: Memory, caller: &mut Caller<'_, HostState>, err_ptr: u32, tag: u32, sub: u32) {
     if err_ptr == 0 {
         return;
     }
@@ -752,69 +756,9 @@ pub fn install_primitives(linker: &mut Linker<HostState>) -> wasmtime::Result<()
     )?;
 
     // --- host_create_host_func + host_instantiate_with_imports ------
-    // Both are stubbed: no callback dispatcher wired yet (matches JS
-    // shim's scope — MVP runtime-guest never actually issues these
-    // for simple parse+instantiate+call flows on components without
-    // guest-supplied host functions).
-    linker.func_wrap(
-        "env",
-        "host_create_host_func",
-        |mut caller: Caller<'_, HostState>,
-         _callback_id: u64,
-         _ty_ptr: u32,
-         _ty_len: u32,
-         out_err_ptr: u32|
-         -> u64 {
-            if let Some(mem) = caller_memory(&mut caller) {
-                write_err(mem, &mut caller, out_err_ptr, HOST_ERR_UNSUPPORTED, 0);
-            }
-            0
-        },
-    )?;
-    // Wall-27b two-tier dispatch stub. wasmtime has no native
-    // suspender; the suspending mint is equivalent to the sync one.
-    linker.func_wrap(
-        "env",
-        "host_create_host_func_suspending",
-        |mut caller: Caller<'_, HostState>,
-         _callback_id: u64,
-         _ty_ptr: u32,
-         _ty_len: u32,
-         out_err_ptr: u32|
-         -> u64 {
-            if let Some(mem) = caller_memory(&mut caller) {
-                write_err(mem, &mut caller, out_err_ptr, HOST_ERR_UNSUPPORTED, 0);
-            }
-            0
-        },
-    )?;
-    linker.func_wrap(
-        "env",
-        "host_instantiate_with_imports",
-        |mut caller: Caller<'_, HostState>,
-         _module_handle: u64,
-         _imports_frame_ptr: u32,
-         imports_frame_len: u32,
-         out_err_ptr: u32|
-         -> u64 {
-            // If caller passes empty imports, fall through to plain
-            // host_instantiate behavior. Otherwise unsupported.
-            if imports_frame_len != 0 {
-                if let Some(mem) = caller_memory(&mut caller) {
-                    write_err(mem, &mut caller, out_err_ptr, HOST_ERR_UNSUPPORTED, 0);
-                }
-                return 0;
-            }
-            // No easy way to call host_instantiate directly from here
-            // (they're both closures on the same linker); emit
-            // Unsupported and rely on runtime-guest issuing plain
-            // host_instantiate for the empty-imports case.
-            if let Some(mem) = caller_memory(&mut caller) {
-                write_err(mem, &mut caller, out_err_ptr, HOST_ERR_UNSUPPORTED, 0);
-            }
-            0
-        },
-    )?;
+    // Non-functional raw-extern stubs, extracted to `stubs.rs` per
+    // rec #6. See that module's docstring for why they still ship.
+    crate::stubs::install_raw_extern_callback_stubs(linker)?;
 
     // --- Memory ops --------------------------------------------------
     install_memory_ops(linker)?;
@@ -835,7 +779,7 @@ pub fn install_primitives(linker: &mut Linker<HostState>) -> wasmtime::Result<()
     // See `adapters/endive/src/main/java/…/WasmcmRuntimeGuestLoader.java`
     // (Task 50, commit `b93b7c1`) for the JVM reference implementation.
     install_wit_transport(linker)?;
-    install_wit_embedder_callbacks(linker)?;
+    crate::stubs::install_wit_embedder_callbacks(linker)?;
 
     Ok(())
 }
@@ -846,7 +790,7 @@ const WIT_TRANSPORT_MODULE: &str = "wasmos:host/transport@0.1.0";
 
 /// Import module name wit-bindgen 0.36 emits for the CM-native
 /// `wasmos:host/embedder-callbacks@0.1.0` interface.
-const WIT_EMBEDDER_CALLBACKS_MODULE: &str = "wasmos:host/embedder-callbacks@0.1.0";
+pub(crate) const WIT_EMBEDDER_CALLBACKS_MODULE: &str = "wasmos:host/embedder-callbacks@0.1.0";
 
 // ---------------------------------------------------------------------
 // Canonical-ABI helpers for the WIT handlers.
@@ -870,7 +814,7 @@ const WIT_EMBEDDER_CALLBACKS_MODULE: &str = "wasmos:host/embedder-callbacks@0.1.
 /// Returns `None` when the runtime-guest instance isn't registered on
 /// [`HostState`], the export is missing, or the allocation surfaces 0.
 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-fn guest_cabi_realloc(caller: &mut Caller<'_, HostState>, size: u32, align: u32) -> Option<u32> {
+pub(crate) fn guest_cabi_realloc(caller: &mut Caller<'_, HostState>, size: u32, align: u32) -> Option<u32> {
     if size == 0 {
         return Some(0);
     }
@@ -1961,63 +1905,6 @@ fn wit_host_call(
     );
 }
 
-/// Install the single `wasmos:host/embedder-callbacks@0.1.0::host-call`
-/// handler. No dispatcher registry is wired on the Rust host today; the
-/// stub surfaces `err(string)` on every call so a component-level import
-/// that triggers a callback gets a clean diagnostic rather than a link
-/// error. Matches the JVM lane's behaviour when
-/// `hostCallbacks.get(providerHandle)` returns null.
-#[allow(
-    clippy::cast_sign_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap
-)]
-fn install_wit_embedder_callbacks(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
-    // host-call: func(provider: u32, func: u32, args: list<u8>)
-    //   -> result<list<u8>, string>
-    // wire: (i32 provider, i32 func, i32 args_ptr, i32 args_len, i32 ret_ptr);
-    // ret area 12B — disc@0, body@4 (list ptr+len) OR string ptr+len for err.
-    linker.func_wrap(
-        WIT_EMBEDDER_CALLBACKS_MODULE,
-        "host-call",
-        |mut caller: Caller<'_, HostState>,
-         provider: i32,
-         _func: i32,
-         _args_ptr: i32,
-         _args_len: i32,
-         ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
-            let ret_ptr = ret_ptr as u32;
-            let msg = format!(
-                "embedder-callbacks.host-call: no HostCallbackDispatcher registered for provider_handle={provider}",
-            );
-            let msg_bytes = msg.as_bytes();
-            let (str_ptr, str_len) = if let Some(p) =
-                guest_cabi_realloc(&mut caller, u32::try_from(msg_bytes.len()).unwrap_or(0), 1)
-            {
-                if mem.write(caller.as_context_mut(), p as usize, msg_bytes).is_ok() {
-                    (p, u32::try_from(msg_bytes.len()).unwrap_or(0))
-                } else {
-                    (0u32, 0u32)
-                }
-            } else {
-                (0u32, 0u32)
-            };
-            let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &1u32.to_le_bytes());
-            let _ = mem.write(
-                caller.as_context_mut(),
-                (ret_ptr + 4) as usize,
-                &str_ptr.to_le_bytes(),
-            );
-            let _ = mem.write(
-                caller.as_context_mut(),
-                (ret_ptr + 8) as usize,
-                &str_len.to_le_bytes(),
-            );
-        },
-    )?;
-    Ok(())
-}
 
 fn install_memory_ops(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     linker.func_wrap(

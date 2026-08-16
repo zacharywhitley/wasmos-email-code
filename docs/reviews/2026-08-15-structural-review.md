@@ -55,7 +55,7 @@ Reading top-to-bottom, the raw-extern stubs come first (L~700), and a new consum
 
 **Recommendation B (landing this cycle, #1 below):** add a top-of-file navigation section to `hosts/rust/src/primitives.rs` that names the raw-extern-stub-vs-WIT-wire-functional pattern up front and points at the primary functional entry points.
 
-**Recommendation B' (team discussion needed):** long-term, delete the raw-extern stubs entirely, or promote them to functional implementations. Two parallel wires with only one functional is a bug factory.
+**Recommendation B' (landed 2026-08-15 — rec #6 below, reorganize-not-delete flavour):** the raw-extern stubs and the always-error WIT-wire `host-call` handler moved to `hosts/rust/src/stubs.rs`. No API change — the linker still binds the same imports, so consumers whose linker leaves those names unresolved continue to see `HOST_ERR_UNSUPPORTED` at first mint rather than a link error. Split rationale is in the new module's docstring. Full deletion (promote stubs to functional or remove entirely) remains open; the reorganization gives a clean single-file surface to delete from later if consumers all migrate to `hosts/rust-cm::install_host_provider_dispatcher`.
 
 ### 3. `crates/wasmcm-runtime/src/lib.rs` — 20,043 lines
 
@@ -124,7 +124,7 @@ Both are internally consistent. Cross-referencing between the two repos (as ADR-
 | 3 | Add `install_host_provider_dispatcher` helper in `hosts/rust-cm` | Small — new function, existing consumers keep working | ✅ |
 | 4 | Split `crates/wasmcm-runtime/src/lib.rs` | Large — cascade risk across live perf branches | ❌ needs quiescent window |
 | 5 | Flip `trampoline-inline` default ON | Medium — performance profile change | ✅ landed 2026-08-15 |
-| 6 | Clean up `hosts/rust` raw-extern stubs, or rename to `hosts/portable-cm-validation` | Medium — public naming | ❌ needs consensus |
+| 6 | Clean up `hosts/rust` raw-extern stubs, or rename to `hosts/portable-cm-validation` | Medium — public naming | ✅ landed 2026-08-15 (reorganize-not-delete flavour: raw-extern + WIT-wire stubs moved to `hosts/rust/src/stubs.rs`, no API change) |
 
 Recommendations 1-3 land alongside this doc on branch `docs/structural-review-2026-08-15`. Recommendations 4-6 are surfaced here for team discussion.
 
