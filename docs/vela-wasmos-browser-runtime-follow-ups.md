@@ -5,13 +5,15 @@
 
 The runtime-guest lane is validated end-to-end (both Node smoke boots + browser probe green as of `2127165`). D-020 §Follows-from lists four categorical follow-ups. This doc sharpens three of them into concrete designs a fresh subagent can execute:
 
-- [FU-1](#fu-1--iface-resource--typeidx-resolver): `(iface, resource) → typeIdx` resolver — activates the `wireDropDispatchers` stub landed in no1 (`2127165`)
-- [FU-2](#fu-2--wasi-polyfill-full-retirement-from-the-bridge): full `@tegmentum/wasi-polyfill` retirement from the bridge — removes the last runtime dep at bridge internals
+- [FU-1](#fu-1--iface-resource--typeidx-resolver): `(iface, resource) → typeIdx` resolver — activates the `wireDropDispatchers` stub landed in no1 (`2127165`). **Elena-wasm side shipped 2026-08-15** at `e9af0bd`; cross-repo branches `fu1-emit-typeidx` (`38737d6` in wasm-cm) + `fu1-driver-introspect` (`2801bf2` in wit-js-bindgen) ready for user coordination.
+- [FU-2](#fu-2--wasi-polyfill-full-retirement-from-the-bridge): full `@tegmentum/wasi-polyfill` retirement from the bridge — removes the last runtime dep at bridge internals. **Shipped 2026-08-15** (`189e9fa`..`2ce3af4`): new `@wasmos/wasi-plugins` package; `pnpm-lock.yaml` wasi-polyfill entries → 0.
 - [FU-4](#fu-4--general-result-shape-adapter): general result-shape adapter — eliminates the per-function-name-curated table in `result-shape-adapter.ts` — **interim Path C shipped 2026-08-15** (see [D-020 §Follows-from](./decisions.md#d-020))
 
 FU-3 (wasm-cm walker family completeness — extend scope-threading to 6 remaining `marshal.rs` sites) is the most mechanical of the group; it is documented in [D-020 §Follows-from](./decisions.md#d-020) and doesn't need a design sketch here. If a repro surfaces post-instantiate, adopt agent 1's pattern from wasm-cm commit `9eab2dc` verbatim.
 
 ## FU-1 — `(iface, resource) → typeIdx` resolver
+
+**Status:** elena-wasm-side shipped 2026-08-15 at `e9af0bd` (feature-probed via `typeof driver.introspect === "function"` — absent-method falls through to the no1 stub with no regression). Cross-repo branches `fu1-emit-typeidx` (wasm-cm, `38737d6`) + `fu1-driver-introspect` (wit-js-bindgen, `2801bf2`) ready for user coordination — merge those two and the introspect-driven resolver activates automatically for every consumer.
 
 ### Problem
 
@@ -71,6 +73,8 @@ no1 (elena-wasm commit `2127165`) adopted `wireDropDispatchers` in `@wasmos/data
 - Landings coordinate: wasm-cm first (guest wasm needs rebuild) → wit-js-bindgen (needs new guest wasm) → elena-wasm (needs new wasmos-browser via pnpm mirror)
 
 ## FU-2 — `@tegmentum/wasi-polyfill` full retirement from the bridge
+
+**Status:** shipped 2026-08-15 via Path A. Landing commits: `189e9fa` scaffold, `b04f4fb` io plugin, `40796a5` cli plugin, `78ea867` clocks plugin, `337f4fa` filesystem plugin, `3027cfb` random plugin, `74ac062` tests + preopens auto-override, `2ce3af4` bridge rewire. `pnpm-lock.yaml` wasi-polyfill entries: 0. Bridge test 89/89 (post-rewire), new `@wasmos/wasi-plugins` 20/20. Filesystem `impl-{opfs,idb,overlay}` intentionally not ported — runtime-guest lane doesn't exercise them; adding later is a copy from upstream. Path B (upstream move to `~/git/wasmos`) remains open as future consolidation when wasmos-side owns WASI plumbing.
 
 ### Problem
 
