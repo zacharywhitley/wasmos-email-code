@@ -62,6 +62,8 @@ mod component {
         generate_all,
     });
 
+    use core::cell::Cell;
+
     use exports::tegmentum::wasi_p2_io_cm::stdio_factory::{
         Guest as StdioFactoryGuest, InputStream as FactoryInputStream,
         OutputStream as FactoryOutputStream,
@@ -92,15 +94,32 @@ mod component {
     // Wall 18: `File` mints an fd-backed stream via the file-stream-
     // factory export below (`file-input` / `file-output`), used by
     // wasi-p2-filesystem-cm to implement `descriptor.read-via-stream`
-    // and `descriptor.write-via-stream` — the fd's read/write
-    // position is host-side (the primitive is sequential, no explicit
-    // pread/pwrite), so this arm carries just the fd.
+    // and `descriptor.write-via-stream`. Two arms:
+    //
+    //   * `File { fd }` — fs-read / fs-write against the fd's current
+    //     host-side offset. Each read/write advances the fd position.
+    //     Used when the caller opens `read-via-stream(0)` /
+    //     `write-via-stream(0)` — the sequential-scan shape.
+    //   * `FileAt { fd }` — fs-pread / fs-pwrite starting from a base
+    //     `offset` recorded on the wrapping ComponentInput/OutputStream
+    //     resource + a per-stream cursor that advances by bytes
+    //     transferred. Pread/pwrite do NOT touch the underlying fd
+    //     position (POSIX pread semantics), so concurrent stream +
+    //     positional reads against the same fd don't interfere. Used
+    //     when the caller opens `read-via-stream(off)` /
+    //     `write-via-stream(off)` with off != 0.
+    //
+    // Kept `Copy` so `do_read` / `do_write` / `splice` can snapshot
+    // the enum by value; the mutable cursor lives on
+    // `ComponentInputStream` / `ComponentOutputStream` and is passed
+    // in alongside.
     #[derive(Clone, Copy)]
     enum StdStream {
         Stdin,
         Stdout,
         Stderr,
         File { fd: u32 },
+        FileAt { fd: u32, base: u64 },
     }
 
     // Fixed check-write budget. The host primitives have no
@@ -145,7 +164,11 @@ mod component {
     // Reads
     // -----------------------------------------------------------------
 
-    fn do_read(kind: StdStream, len: u64) -> Result<Vec<u8>, WitStreamError> {
+    fn do_read(
+        kind: StdStream,
+        cursor: &Cell<u64>,
+        len: u64,
+    ) -> Result<Vec<u8>, WitStreamError> {
         if len == 0 {
             return Ok(Vec::new());
         }
@@ -175,6 +198,18 @@ mod component {
             StdStream::File { fd } => {
                 let bounded = cap.min(FILE_READ_CHUNK);
                 host::fs_read(fd, bounded).map_err(host_err_to_stream_err)
+            }
+            // Positional-read variant. Delegates to `fs-pread`, which
+            // does NOT touch the fd's host-side position (POSIX pread
+            // semantics), and advances a per-stream cursor by the
+            // number of bytes returned. Same `FILE_READ_CHUNK` cap as
+            // the sequential arm.
+            StdStream::FileAt { fd, base } => {
+                let bounded = cap.min(FILE_READ_CHUNK);
+                let off = base.saturating_add(cursor.get());
+                let bytes = host::fs_pread(fd, off, bounded).map_err(host_err_to_stream_err)?;
+                cursor.set(cursor.get().saturating_add(bytes.len() as u64));
+                Ok(bytes)
             }
         }
     }
@@ -212,17 +247,32 @@ mod component {
     fn do_check_write(kind: StdStream) -> Result<u64, WitStreamError> {
         match kind {
             StdStream::Stdin => Err(WitStreamError::Closed),
-            StdStream::Stdout | StdStream::Stderr | StdStream::File { .. } => Ok(CHECK_WRITE_CHUNK),
+            StdStream::Stdout
+            | StdStream::Stderr
+            | StdStream::File { .. }
+            | StdStream::FileAt { .. } => Ok(CHECK_WRITE_CHUNK),
         }
     }
 
-    fn do_write(kind: StdStream, contents: &[u8]) -> Result<(), WitStreamError> {
+    fn do_write(
+        kind: StdStream,
+        cursor: &Cell<u64>,
+        contents: &[u8],
+    ) -> Result<(), WitStreamError> {
         let rc = match kind {
             StdStream::Stdin => return Err(WitStreamError::Closed),
             StdStream::Stdout => host::stream_stdout_write(contents),
             StdStream::Stderr => host::stream_stderr_write(contents),
             // Wall 18: fd-backed write via the host's `fs-write` leaf.
             StdStream::File { fd } => host::fs_write(fd, contents),
+            // Positional-write variant. Delegates to `fs-pwrite`, which
+            // does NOT touch the fd's host-side position (POSIX pwrite
+            // semantics), and advances a per-stream cursor by the
+            // number of bytes accepted.
+            StdStream::FileAt { fd, base } => {
+                let off = base.saturating_add(cursor.get());
+                host::fs_pwrite(fd, off, contents)
+            }
         };
         let accepted = rc.map_err(host_err_to_stream_err)?;
         // WIT: write consumes exactly what check-write permitted. If
@@ -234,13 +284,20 @@ mod component {
             });
             return Err(WitStreamError::LastOperationFailed(handle));
         }
+        if matches!(kind, StdStream::FileAt { .. }) {
+            cursor.set(cursor.get().saturating_add(accepted as u64));
+        }
         Ok(())
     }
 
-    fn do_write_zeroes(kind: StdStream, len: u64) -> Result<(), WitStreamError> {
+    fn do_write_zeroes(
+        kind: StdStream,
+        cursor: &Cell<u64>,
+        len: u64,
+    ) -> Result<(), WitStreamError> {
         let cap = len.min(u64::from(u32::MAX)) as usize;
         let zeros = vec![0u8; cap];
-        do_write(kind, &zeros)
+        do_write(kind, cursor, &zeros)
     }
 
     // -----------------------------------------------------------------
@@ -307,26 +364,36 @@ mod component {
 
     pub struct ComponentInputStream {
         kind: StdStream,
+        // Per-stream advance for the FileAt variant. Zero-init and
+        // never touched for other variants; the do_read arm for
+        // FileAt is the only place it moves.
+        cursor: Cell<u64>,
+    }
+
+    impl ComponentInputStream {
+        fn new(kind: StdStream) -> Self {
+            Self { kind, cursor: Cell::new(0) }
+        }
     }
 
     impl GuestInputStream for ComponentInputStream {
         fn read(&self, len: u64) -> Result<Vec<u8>, WitStreamError> {
-            do_read(self.kind, len)
+            do_read(self.kind, &self.cursor, len)
         }
 
         fn blocking_read(&self, len: u64) -> Result<Vec<u8>, WitStreamError> {
             // Host primitive is synchronous — the "wait for a byte"
             // semantics already live on the host side of the sandwich.
-            do_read(self.kind, len)
+            do_read(self.kind, &self.cursor, len)
         }
 
         fn skip(&self, len: u64) -> Result<u64, WitStreamError> {
-            let bytes = do_read(self.kind, len)?;
+            let bytes = do_read(self.kind, &self.cursor, len)?;
             Ok(bytes.len() as u64)
         }
 
         fn blocking_skip(&self, len: u64) -> Result<u64, WitStreamError> {
-            let bytes = do_read(self.kind, len)?;
+            let bytes = do_read(self.kind, &self.cursor, len)?;
             Ok(bytes.len() as u64)
         }
 
@@ -344,6 +411,15 @@ mod component {
 
     pub struct ComponentOutputStream {
         kind: StdStream,
+        // Per-stream advance for the FileAt variant; see the same
+        // field on ComponentInputStream for the rationale.
+        cursor: Cell<u64>,
+    }
+
+    impl ComponentOutputStream {
+        fn new(kind: StdStream) -> Self {
+            Self { kind, cursor: Cell::new(0) }
+        }
     }
 
     impl GuestOutputStream for ComponentOutputStream {
@@ -352,13 +428,13 @@ mod component {
         }
 
         fn write(&self, contents: Vec<u8>) -> Result<(), WitStreamError> {
-            do_write(self.kind, &contents)
+            do_write(self.kind, &self.cursor, &contents)
         }
 
         fn blocking_write_and_flush(&self, contents: Vec<u8>) -> Result<(), WitStreamError> {
             // Host stdio is unbuffered — flush is a no-op — so this is
             // just a synchronous write.
-            do_write(self.kind, &contents)
+            do_write(self.kind, &self.cursor, &contents)
         }
 
         fn flush(&self) -> Result<(), WitStreamError> {
@@ -377,18 +453,18 @@ mod component {
         }
 
         fn write_zeroes(&self, len: u64) -> Result<(), WitStreamError> {
-            do_write_zeroes(self.kind, len)
+            do_write_zeroes(self.kind, &self.cursor, len)
         }
 
         fn blocking_write_zeroes_and_flush(&self, len: u64) -> Result<(), WitStreamError> {
-            do_write_zeroes(self.kind, len)
+            do_write_zeroes(self.kind, &self.cursor, len)
         }
 
         fn splice(&self, src: InputStreamBorrow<'_>, len: u64) -> Result<u64, WitStreamError> {
-            let src_kind = src.get::<ComponentInputStream>().kind;
-            let bytes = do_read(src_kind, len)?;
+            let src_ref = src.get::<ComponentInputStream>();
+            let bytes = do_read(src_ref.kind, &src_ref.cursor, len)?;
             let n = bytes.len();
-            do_write(self.kind, &bytes)?;
+            do_write(self.kind, &self.cursor, &bytes)?;
             Ok(n as u64)
         }
 
@@ -397,10 +473,10 @@ mod component {
             src: InputStreamBorrow<'_>,
             len: u64,
         ) -> Result<u64, WitStreamError> {
-            let src_kind = src.get::<ComponentInputStream>().kind;
-            let bytes = do_read(src_kind, len)?;
+            let src_ref = src.get::<ComponentInputStream>();
+            let bytes = do_read(src_ref.kind, &src_ref.cursor, len)?;
             let n = bytes.len();
-            do_write(self.kind, &bytes)?;
+            do_write(self.kind, &self.cursor, &bytes)?;
             Ok(n as u64)
         }
     }
@@ -420,21 +496,15 @@ mod component {
 
     impl StdioFactoryGuest for Component {
         fn stdio_input() -> FactoryInputStream {
-            InputStream::new(ComponentInputStream {
-                kind: StdStream::Stdin,
-            })
+            InputStream::new(ComponentInputStream::new(StdStream::Stdin))
         }
 
         fn stdio_output() -> FactoryOutputStream {
-            OutputStream::new(ComponentOutputStream {
-                kind: StdStream::Stdout,
-            })
+            OutputStream::new(ComponentOutputStream::new(StdStream::Stdout))
         }
 
         fn stderr_output() -> FactoryOutputStream {
-            OutputStream::new(ComponentOutputStream {
-                kind: StdStream::Stderr,
-            })
+            OutputStream::new(ComponentOutputStream::new(StdStream::Stderr))
         }
     }
 
@@ -446,28 +516,42 @@ mod component {
     // `descriptor.read-via-stream` / `descriptor.write-via-stream` /
     // `descriptor.append-via-stream`.
     //
-    // Offset handling: the host's fs-read / fs-write primitives operate
-    // on the fd's current position (no explicit pread). Downstream
-    // callers that need a non-zero start offset get the `offset` param
-    // ignored — spec-legal since the WIT read-via-stream description
-    // permits any offset that the host can honour, and we simply
-    // return an error when the caller asked for something the host
-    // primitives can't satisfy. `Descriptor::open-at` already returns
-    // fresh fds each time, so a caller that opens then read-via-streams
-    // gets what they'd expect.
+    // Offset handling:
+    //   * offset == 0 → mint a `File { fd }` stream which uses
+    //     `fs-read` / `fs-write` at the fd's current host-side
+    //     position (position advances per read/write). This preserves
+    //     the sequential-scan semantics existing callers rely on.
+    //   * offset  > 0 → mint a `FileAt { fd, base: offset }` stream
+    //     which uses `fs-pread` / `fs-pwrite` and tracks its own
+    //     cursor. Pread/pwrite do NOT move the fd position (POSIX
+    //     semantics), so concurrent positional + sequential access
+    //     against the same fd don't interfere.
+    //
+    // Prior to the `fs-pread` / `fs-pwrite` host primitive landing,
+    // this factory silently dropped the offset; callers that asked
+    // for a non-zero start got a stream that read from the fd's
+    // then-current position instead — hard to diagnose. The
+    // upstream `descriptor.read-via-stream(offset)` shim now honours
+    // the offset via the FileAt arm.
     // -----------------------------------------------------------------
 
     impl FileStreamFactoryGuest for Component {
-        fn file_input(fd: u32, _offset: u64) -> FileFactoryInputStream {
-            InputStream::new(ComponentInputStream {
-                kind: StdStream::File { fd },
-            })
+        fn file_input(fd: u32, offset: u64) -> FileFactoryInputStream {
+            let kind = if offset == 0 {
+                StdStream::File { fd }
+            } else {
+                StdStream::FileAt { fd, base: offset }
+            };
+            InputStream::new(ComponentInputStream::new(kind))
         }
 
-        fn file_output(fd: u32, _offset: u64) -> FileFactoryOutputStream {
-            OutputStream::new(ComponentOutputStream {
-                kind: StdStream::File { fd },
-            })
+        fn file_output(fd: u32, offset: u64) -> FileFactoryOutputStream {
+            let kind = if offset == 0 {
+                StdStream::File { fd }
+            } else {
+                StdStream::FileAt { fd, base: offset }
+            };
+            OutputStream::new(ComponentOutputStream::new(kind))
         }
     }
 

@@ -17,14 +17,18 @@ interface file-stream-factory {
     use wasi:io/streams@0.2.3.{input-stream, output-stream};
 
     /// Return an owned input-stream resource that reads from `fd`
-    /// starting at `offset`. Offset is currently ignored — the host
-    /// primitives operate on the fd's current position (no
-    /// pread/pwrite); a future host-primitive growth to `fs-pread` /
-    /// `fs-pwrite` would let the shim honour non-zero offsets
-    /// without an interface change.
+    /// starting at `offset`.
+    ///
+    ///   * `offset == 0` — the stream reads from the fd's current
+    ///     host-side position via `fs-read`; each read advances the
+    ///     position (sequential-scan semantics).
+    ///   * `offset  > 0` — the stream reads via `fs-pread` starting
+    ///     at `offset` and advances an internal cursor; the fd's
+    ///     host-side position is NOT touched (POSIX pread
+    ///     semantics).
     file-input: func(fd: u32, offset: u64) -> input-stream;
     /// Return an owned output-stream resource that writes to `fd`
-    /// starting at `offset` (offset currently ignored — see
-    /// `file-input` above).
+    /// starting at `offset`. Semantics mirror `file-input` above,
+    /// with `fs-write` / `fs-pwrite` playing the same roles.
     file-output: func(fd: u32, offset: u64) -> output-stream;
 }

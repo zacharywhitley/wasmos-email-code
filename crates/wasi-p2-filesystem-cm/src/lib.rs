@@ -17,8 +17,16 @@
 //! * `preopens.get-directories`
 //! * `descriptor.open-at` (open-flags::create / truncate, and
 //!   descriptor-flags::read / write, honoured)
-//! * `descriptor.read` at offset 0
-//! * `descriptor.write` at offset 0
+//! * `descriptor.read` at any offset (offset == 0 → `fs-read` at fd
+//!   current position; offset > 0 → `fs-pread`, fd position not
+//!   touched)
+//! * `descriptor.write` at any offset (offset == 0 → `fs-write` at
+//!   fd current position; offset > 0 → `fs-pwrite`, fd position not
+//!   touched)
+//! * `descriptor.read-via-stream` / `descriptor.write-via-stream` at
+//!   any offset — the fd-backed stream honours the initial offset
+//!   via `fs-pread` / `fs-pwrite` and advances its own cursor; the
+//!   fd's host-side position is untouched
 //! * `descriptor.stat` (kind / size / mtime; access + change
 //!   timestamps come back as `none`, and link-count is always 1)
 //! * `descriptor.get-type`
@@ -35,18 +43,20 @@
 //! ## What is intentionally `unimplemented!()`
 //!
 //! Everything that requires a `wasip2:host/primitives` leaf we do
-//! not have (`positional read/write`, `readdir`, `mkdir`, `unlink`,
-//! `rename`, `link`, `symlink`, `readlink`, `stat-at`, `set-times*`,
-//! `set-size`, `advise`, `sync*`) or that would need to construct a
-//! `wasi:io/streams` resource (`read-via-stream`,
-//! `write-via-stream`, `append-via-stream`, `read-directory`) the
-//! JVM sandwich has no runtime for. Each body traps with a clear
-//! message so the failure mode is loud rather than silent-wrong.
+//! not have (`readdir`, `mkdir`, `unlink`, `rename`, `link`,
+//! `symlink`, `readlink`, `stat-at`, `set-times*`, `set-size`,
+//! `advise`) or that would need to construct a `wasi:io/streams`
+//! resource whose backing primitive isn't wired (`read-directory`)
+//! traps with a clear message so the failure mode is loud rather
+//! than silent-wrong.
 //!
-//! Positional `read`/`write` are also `unimplemented!()` when a
-//! non-zero offset is requested — the primitive is stream-shaped,
-//! not `pread`/`pwrite`-shaped, and lying about the offset would
-//! silently corrupt callers.
+//! Positional `read` / `write` at non-zero offset used to trap;
+//! they now route through the `fs-pread` / `fs-pwrite` host
+//! primitives (step-2-tail of the fs primitive rollout — see
+//! `docs/host-primitives-fs-sockets.md` §3.1). The stream-shaped
+//! `read-via-stream(offset)` / `write-via-stream(offset)` calls
+//! honour non-zero offsets by way of the file-stream-factory's
+//! `FileAt` mode (see `wasi-p2-io-cm`).
 
 // See wasi-p2-random-cm/src/lib.rs for the rationale on this
 // crate-level allow set — it silences noise from wit-bindgen's
@@ -312,31 +322,32 @@ mod component {
         fn read_via_stream(&self, offset: Filesize) -> Result<InputStream, ErrorCode> {
             // Wall 18: bounce to wasi-p2-io-cm's file-stream-factory,
             // which mints an owning input-stream backed by the host
-            // `fs-read` primitive against the fd we opened here. The
-            // host primitive is stream-shaped (no explicit pread), so
-            // offset == 0 is the only reliably-honoured value; a
-            // non-zero request surfaces as `invalid` so callers do
-            // not silently read from the wrong position.
+            // `fs-read` / `fs-pread` primitives against the fd we
+            // opened here.
+            //
+            // offset == 0 → factory mints a `File` stream that reads
+            //               at the fd's current position via `fs-read`
+            //               (position advances per read).
+            // offset  > 0 → factory mints a `FileAt` stream that reads
+            //               via `fs-pread` starting at `offset` and
+            //               tracks its own cursor; the fd's position
+            //               is NOT touched (POSIX pread semantics).
             let fd = match self.kind {
                 Kind::File { fd, .. } => fd,
                 Kind::Preopen { .. } => return Err(ErrorCode::IsDirectory),
             };
-            if offset != 0 {
-                return Err(ErrorCode::Invalid);
-            }
             Ok(io_factory::file_input(fd, offset))
         }
 
         fn write_via_stream(&self, offset: Filesize) -> Result<OutputStream, ErrorCode> {
-            // Wall 18: mirror of `read_via_stream`. Same offset
-            // caveat as above.
+            // Wall 18: mirror of `read_via_stream`. offset == 0 uses
+            // `fs-write` at the fd's current position; offset > 0
+            // uses `fs-pwrite` with an internal cursor and does not
+            // touch the fd position (POSIX pwrite semantics).
             let fd = match self.kind {
                 Kind::File { fd, .. } => fd,
                 Kind::Preopen { .. } => return Err(ErrorCode::IsDirectory),
             };
-            if offset != 0 {
-                return Err(ErrorCode::Invalid);
-            }
             Ok(io_factory::file_output(fd, offset))
         }
 
@@ -400,37 +411,45 @@ mod component {
         // ---- positional read / write ----
 
         fn read(&self, length: Filesize, offset: Filesize) -> Result<(Vec<u8>, bool), ErrorCode> {
-            if offset != 0 {
-                unimplemented!(
-                    "wasi-p2-filesystem-cm: positional read at non-zero offset \
-                     needs a pread primitive on wasip2:host/primitives; only \
-                     offset=0 is supported today"
-                );
-            }
             let fd = match self.kind {
                 Kind::File { fd, .. } => fd,
                 Kind::Preopen { .. } => return Err(ErrorCode::IsDirectory),
             };
             // Clamp to u32 — the host primitive is width-limited.
             let cap = length.min(u64::from(u32::MAX)) as u32;
-            let bytes = map_host_res(host::fs_read(fd, cap))?;
+            // offset == 0 stays on `fs-read` (fd's current position;
+            // position advances after the read) so callers relying on
+            // sequential-scan semantics (unchanged pre-fs-pread
+            // behaviour) see no observable change.
+            //
+            // offset > 0 routes through `fs-pread`, which reads at
+            // the requested absolute offset WITHOUT touching the fd's
+            // host-side position — the POSIX pread(2) semantics the
+            // wasi:filesystem/descriptor.read WIT specifies.
+            let bytes = if offset == 0 {
+                map_host_res(host::fs_read(fd, cap))?
+            } else {
+                map_host_res(host::fs_pread(fd, offset, cap))?
+            };
             let eof = bytes.is_empty();
             Ok((bytes, eof))
         }
 
         fn write(&self, buffer: Vec<u8>, offset: Filesize) -> Result<Filesize, ErrorCode> {
-            if offset != 0 {
-                unimplemented!(
-                    "wasi-p2-filesystem-cm: positional write at non-zero offset \
-                     needs a pwrite primitive on wasip2:host/primitives; only \
-                     offset=0 is supported today"
-                );
-            }
             let fd = match self.kind {
                 Kind::File { fd, .. } => fd,
                 Kind::Preopen { .. } => return Err(ErrorCode::IsDirectory),
             };
-            let accepted = map_host_res(host::fs_write(fd, &buffer))?;
+            // Same offset-splitting rationale as `read` above:
+            //   offset == 0 → fs-write at the fd's current position
+            //   offset  > 0 → fs-pwrite at the absolute offset, no
+            //                 change to the fd position (POSIX
+            //                 pwrite(2) semantics).
+            let accepted = if offset == 0 {
+                map_host_res(host::fs_write(fd, &buffer))?
+            } else {
+                map_host_res(host::fs_pwrite(fd, offset, &buffer))?
+            };
             Ok(Filesize::from(accepted))
         }
 

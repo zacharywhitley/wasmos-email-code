@@ -510,4 +510,17 @@ mod tests {
         assert_eq!(OPEN_CREATE, 0b0100);
         assert_eq!(OPEN_TRUNCATE, 0b1000);
     }
+
+    #[test]
+    fn pread_pwrite_wrapper_signatures_stay_stable() {
+        // Shape-only regression guard: the two wrappers must remain
+        // the fn-pointer types the wasi-p2-filesystem-cm componentized
+        // shim binds against. If either signature drifts (return
+        // type, argument list, or lifetime), `wasi-p2-filesystem-cm`
+        // stops compiling and the positional-read/write path silently
+        // regresses. The stubs traps on call at host, so we bind but
+        // never invoke — enough to catch the type-level regression.
+        let _pread: fn(u32, u64, usize) -> Result<Vec<u8>, HostError> = pread;
+        let _pwrite: fn(u32, u64, &[u8]) -> Result<u32, HostError> = pwrite;
+    }
 }
