@@ -3902,9 +3902,25 @@ fn lookup_wit_func_by_boundary_name<'a>(
     if let Some(hash) = name.find('#') {
         let ns = &name[..hash];
         let fname = &name[hash + 1..];
-        // Search import + export interfaces for a matching (ns, fname).
+        // First pass — strict match on the full (versioned) namespace.
         for g in ctx.import_ifaces.iter().chain(ctx.export_ifaces.iter()) {
             if g.ns == ns {
+                for (fn_name, f) in &g.funcs {
+                    if fn_name == fname {
+                        return Some((f, ns.to_string(), fname.to_string()));
+                    }
+                }
+            }
+        }
+        // Phase 2i — second pass: allow the ns to differ by version
+        // suffix (`wasi:cli/environment@0.2.3` vs `@0.2.0`). WASI 0.2's
+        // ABI is stable across the 0.2.<N> track so a boundary sig
+        // recovered under one version is safe to use under another.
+        // Bare-namespace comparison strips everything from `@` onward.
+        let ns_bare = ns.split('@').next().unwrap_or(ns);
+        for g in ctx.import_ifaces.iter().chain(ctx.export_ifaces.iter()) {
+            let g_bare = g.ns.split('@').next().unwrap_or(&g.ns);
+            if g_bare == ns_bare {
                 for (fn_name, f) in &g.funcs {
                     if fn_name == fname {
                         return Some((f, ns.to_string(), fname.to_string()));

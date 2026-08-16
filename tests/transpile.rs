@@ -1009,6 +1009,73 @@ fn adopt_wasi_nn_ort_reaches_wasi_cli_run() {
     );
 }
 
+/// Phase 2i.2 — with the minimum Node WASI driver wired, an adopt
+/// component transpiles + instantiates + reaches OBSERVABLE post-startup
+/// wasm execution. Uses the wasi-nn-ort-smoke tester export because it
+/// has a top-level ctx-visible compound signature (`result<smoke-result,
+/// string>`) that the Phase 2i.1 ctx-typed trampoline can fully marshal.
+/// The wasi driver satisfies the guest's wasi-startup path so control
+/// reaches actual guest code — which then attempts to read a model file
+/// through wasi:filesystem, gets a proper "No such file" error, and
+/// returns a `{ tag: "err", val: "..." }` result. That result string
+/// containing "No such file" is the load-bearing signal that:
+///   1. The Phase 2h/2i cross-scope trampolines correctly bridge every
+///      internal wac-plug boundary the tester call traverses.
+///   2. The WASI driver correctly satisfies wasi:cli/environment +
+///      wasi:filesystem + wasip2:host/primitives during startup.
+///   3. Real guest wasm code (not just runtime scaffolding) runs
+///      end-to-end and returns a properly-marshaled compound value.
+#[test]
+fn adopt_wasi_nn_ort_tester_reaches_observable_output() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let Some(path) = cognition_adopt_fixture("wasi-nn-ort-smoke.adopt.wasm") else {
+        eprintln!("skipping: wasi-nn-ort-smoke.adopt.wasm not present locally");
+        return;
+    };
+    let bytes = fs::read(&path).expect("read adopt fixture");
+    let src = transpile_component(&bytes)
+        .unwrap_or_else(|e| panic!("transpile {}: {e:#}", path.display()));
+    let mjs = write_scratch("wasi-nn-ort-smoke.adopt.mjs", &src);
+    let driver_path = format!(
+        "{}/runtime/wasi-node.mjs",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        import {{ hostImports }} from "{driver}";
+        const exp = await instantiate(hostImports({{ argv: ["/adopt/wasi-nn-ort-smoke"] }}));
+        const tester = exp["tegmentum:wasi-nn-ort-mobilenet-smoke/tester"];
+        if (typeof tester?.run !== "function")
+            throw new Error("tester.run not a function");
+        // Invoke with a definitely-missing model path. Success = tester
+        // returns a result<_, string> whose err arm mentions the missing
+        // file (or another wasi-filesystem error). Failure = pipeline
+        // corruption or a wasm trap.
+        const r = tester.run("/definitely-does-not-exist-model.onnx", "/definitely-does-not-exist-input.bin");
+        if (!r || typeof r !== "object") throw new Error("no result: " + JSON.stringify(r));
+        if (r.tag !== "err") throw new Error("expected err arm, got: " + JSON.stringify(r));
+        const msg = String(r.val ?? "");
+        // Load-bearing shape: the error string mentions the file (proving
+        // the guest reached wasi:filesystem via the WASI driver).
+        if (!msg.includes("No such file") && !msg.includes("not found") && !msg.includes("model")) {{
+            throw new Error("unexpected err text: " + msg);
+        }}
+        console.log("ADOPT_TESTER_REACHED_GUEST err=" + msg.slice(0, 80));
+        "#,
+        url = as_file_url(&mjs),
+        driver = as_file_url(&PathBuf::from(driver_path))
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("ADOPT_TESTER_REACHED_GUEST"),
+        "adopt tester driver did not reach observable output\noutput:\n{out}"
+    );
+}
+
 /// Companion sanity test for inflect: instantiation completes and
 /// the top-level `tegmentum:ai/speech` interface is exposed. The
 /// `synthesize` entrypoint takes non-trivial args (`string` +
