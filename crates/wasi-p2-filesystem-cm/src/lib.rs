@@ -17,12 +17,13 @@
 //! * `preopens.get-directories`
 //! * `descriptor.open-at` (open-flags::create / truncate, and
 //!   descriptor-flags::read / write, honoured)
-//! * `descriptor.read` at any offset (offset == 0 → `fs-read` at fd
-//!   current position; offset > 0 → `fs-pread`, fd position not
-//!   touched)
-//! * `descriptor.write` at any offset (offset == 0 → `fs-write` at
-//!   fd current position; offset > 0 → `fs-pwrite`, fd position not
-//!   touched)
+//! * `descriptor.read` at any offset (routed through `fs-pread` for
+//!   all offsets including 0 — WIT-positional semantics, fd position
+//!   NEVER touched; see the fn body for why the `offset == 0 →
+//!   fs-read` shortcut was silently wrong for repeated pread callers
+//!   like ExecuTorch's `FileDataLoader`)
+//! * `descriptor.write` at any offset (routed through `fs-pwrite`
+//!   for all offsets including 0 — mirror of read)
 //! * `descriptor.read-via-stream` / `descriptor.write-via-stream` at
 //!   any offset — the fd-backed stream honours the initial offset
 //!   via `fs-pread` / `fs-pwrite` and advances its own cursor; the
@@ -50,13 +51,17 @@
 //! traps with a clear message so the failure mode is loud rather
 //! than silent-wrong.
 //!
-//! Positional `read` / `write` at non-zero offset used to trap;
-//! they now route through the `fs-pread` / `fs-pwrite` host
-//! primitives (step-2-tail of the fs primitive rollout — see
-//! `docs/host-primitives-fs-sockets.md` §3.1). The stream-shaped
-//! `read-via-stream(offset)` / `write-via-stream(offset)` calls
-//! honour non-zero offsets by way of the file-stream-factory's
-//! `FileAt` mode (see `wasi-p2-io-cm`).
+//! Positional `read` / `write` used to trap at non-zero offsets and
+//! silently mis-route at offset == 0 (through `fs-read` /
+//! `fs-write`, which advance the fd's host-side position — see the
+//! `Descriptor::read` fn body for the ExecuTorch loader case the
+//! shortcut broke). They now route through the `fs-pread` /
+//! `fs-pwrite` host primitives for EVERY offset (step-2-tail of the
+//! fs primitive rollout — see `docs/host-primitives-fs-sockets.md`
+//! §3.1). The stream-shaped `read-via-stream(offset)` /
+//! `write-via-stream(offset)` calls honour non-zero offsets by way
+//! of the file-stream-factory's `FileAt` mode (see
+//! `wasi-p2-io-cm`).
 
 // See wasi-p2-random-cm/src/lib.rs for the rationale on this
 // crate-level allow set — it silences noise from wit-bindgen's
@@ -417,20 +422,29 @@ mod component {
             };
             // Clamp to u32 — the host primitive is width-limited.
             let cap = length.min(u64::from(u32::MAX)) as u32;
-            // offset == 0 stays on `fs-read` (fd's current position;
-            // position advances after the read) so callers relying on
-            // sequential-scan semantics (unchanged pre-fs-pread
-            // behaviour) see no observable change.
+            // `descriptor.read(length, offset)` is POSITIONAL per the
+            // wasi:filesystem/types WIT ("Note: This is similar to
+            // `pread` in POSIX."). It reads `length` bytes starting
+            // at absolute `offset` WITHOUT touching the fd's host-side
+            // position — every offset (including 0) must therefore
+            // route through `fs-pread`.
             //
-            // offset > 0 routes through `fs-pread`, which reads at
-            // the requested absolute offset WITHOUT touching the fd's
-            // host-side position — the POSIX pread(2) semantics the
-            // wasi:filesystem/descriptor.read WIT specifies.
-            let bytes = if offset == 0 {
-                map_host_res(host::fs_read(fd, cap))?
-            } else {
-                map_host_res(host::fs_pread(fd, offset, cap))?
-            };
+            // The prior implementation shortcut `offset == 0` through
+            // `fs-read` on the theory that sequential-scan callers
+            // would prefer to keep the pre-fs-pread behaviour. That
+            // was silently wrong: two consecutive `pread(fd, _, _, 0)`
+            // calls would return DIFFERENT bytes because `fs-read`
+            // advances the fd's host-side position. ExecuTorch's
+            // `FileDataLoader::load_into` (extension/data_loader/
+            // file_data_loader.cpp) fires this pattern to read the
+            // extended header (offset=0, 64 bytes) then the flat-
+            // buffer schema (offset=0, program_size bytes) — the
+            // second call was returning bytes 64..N instead of
+            // 0..N-1, producing `Error::InvalidProgram` at load.
+            // Callers that truly want sequential-scan semantics use
+            // `descriptor.read-via-stream(0)` which mints a
+            // `File`-kind stream and calls `fs-read` under the hood.
+            let bytes = map_host_res(host::fs_pread(fd, offset, cap))?;
             let eof = bytes.is_empty();
             Ok((bytes, eof))
         }
@@ -440,16 +454,14 @@ mod component {
                 Kind::File { fd, .. } => fd,
                 Kind::Preopen { .. } => return Err(ErrorCode::IsDirectory),
             };
-            // Same offset-splitting rationale as `read` above:
-            //   offset == 0 → fs-write at the fd's current position
-            //   offset  > 0 → fs-pwrite at the absolute offset, no
-            //                 change to the fd position (POSIX
-            //                 pwrite(2) semantics).
-            let accepted = if offset == 0 {
-                map_host_res(host::fs_write(fd, &buffer))?
-            } else {
-                map_host_res(host::fs_pwrite(fd, offset, &buffer))?
-            };
+            // Mirror of `read` above: `descriptor.write(buffer, offset)`
+            // is POSITIONAL per the WIT ("Note: This is similar to
+            // `pwrite` in POSIX."), so every offset (including 0)
+            // routes through `fs-pwrite` — writes MUST NOT touch the
+            // fd's host-side position. Sequential-scan writers use
+            // `descriptor.write-via-stream(0)` which mints a
+            // `File`-kind stream backed by `fs-write`.
+            let accepted = map_host_res(host::fs_pwrite(fd, offset, &buffer))?;
             Ok(Filesize::from(accepted))
         }
 
