@@ -22,6 +22,8 @@
 //! (3) requires `cargo-component`; if it isn't installed the panic
 //! message tells the user to `cargo install cargo-component`.
 
+#![allow(deprecated)]
+
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;

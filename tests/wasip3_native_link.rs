@@ -23,6 +23,8 @@
 //! `../wasi-rs/target/wasm32-unknown-unknown/release`), same convention
 //! as `wasip3_smoke.rs`.
 
+#![allow(deprecated)]
+
 use std::path::PathBuf;
 
 use wasmtime::component::{Component, Linker, Val};

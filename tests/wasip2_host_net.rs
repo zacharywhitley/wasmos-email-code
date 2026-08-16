@@ -21,6 +21,8 @@
 //!   a UDP fd errors with invalid-argument (rather than silently
 //!   closing).
 
+#![allow(deprecated)]
+
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 

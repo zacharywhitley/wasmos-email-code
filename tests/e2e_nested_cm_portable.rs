@@ -34,11 +34,14 @@
 //! ../wasm-cm/target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.wasm
 //! (override with WASMCM_RUNTIME_GUEST_WASM).
 
+#![allow(deprecated)]
+
 use std::path::PathBuf;
 
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::{caps, load_runtime_guest_bytes, HostState};
+use wasmos_runtime::load_runtime_guest_bytes;
+use wasmos_runtime::internal::{caps, HostState};
 
 fn composed_fixture_path() -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

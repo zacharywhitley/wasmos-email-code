@@ -15,11 +15,13 @@
 //! install semantics, different tier: guest-driven via WIT vs
 //! host-driven via JNI.
 
+#![allow(deprecated)]
+
 use std::path::PathBuf;
 
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::{caps, HostState};
+use wasmos_runtime::internal::{caps, HostState};
 
 fn guest_fixture_path() -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

@@ -20,6 +20,8 @@
 //! Guest calls `add: func(u32, u32) -> u32` with VI32(5) + VI32(7);
 //! expected result is 12.
 
+#![allow(deprecated)]
+
 use std::path::PathBuf;
 
 use wasmtime::component::{Component, Linker};

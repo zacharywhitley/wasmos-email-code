@@ -67,7 +67,7 @@ use wasmos_capability_authority::{
 };
 use wasmos_runtime::host_invocation::InvocationScope;
 use wasmos_runtime::host_network::{network_wit, HostNetworkCtx, NetworkError, TransportRegistry};
-use wasmos_runtime::HostState;
+use wasmos_runtime::internal::HostState;
 use wasmos_transport_iroh::IrohTransportProvider;
 use wasmtime::component::Resource;
 

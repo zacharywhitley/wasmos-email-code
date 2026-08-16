@@ -6,9 +6,11 @@
 //! An end-to-end test with a real guest component is deferred until we have a
 //! guest crate that imports `host:wasmtime`.
 
+#![allow(deprecated)]
+
 use wasmtime::component::{Linker, Resource};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::{add_to_linker, add_all_to_linker, caps, HostState};
+use wasmos_runtime::internal::{add_to_linker, add_all_to_linker, caps, HostState};
 
 use wasmos_runtime::host::wasmtime as w;
 use w::config::HostEngineConfig;

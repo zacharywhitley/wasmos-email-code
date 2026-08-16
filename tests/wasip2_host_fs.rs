@@ -21,6 +21,8 @@
 //!   the filesystem is touched (invalid-argument, NotFound would
 //!   leak whether the escape target exists).
 
+#![allow(deprecated)]
+
 use std::path::PathBuf;
 
 use wasmos_runtime::wasip2_host::wasip2::host::primitives::{FsKind, Host, HostError};

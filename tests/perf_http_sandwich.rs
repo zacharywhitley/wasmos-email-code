@@ -22,6 +22,8 @@
 //! Set `PERF_ITERATIONS=N` to override the default per-phase iteration
 //! count (default 100).
 
+#![allow(deprecated)]
+
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;

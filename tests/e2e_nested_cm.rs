@@ -37,6 +37,8 @@
 //!   -4             → invoke returned empty result
 //!   -5             → invoke returned unexpected shape
 
+#![allow(deprecated)]
+
 use std::path::PathBuf;
 
 use wasmtime::component::{Component, Linker};

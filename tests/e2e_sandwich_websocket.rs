@@ -24,6 +24,8 @@
 //! via `just build-adapter-wasm-cm`). Env override:
 //! `WASMOS_ADAPTER_WASM_CM` — path to the componentized adapter.
 
+#![allow(deprecated)]
+
 use std::path::PathBuf;
 
 use futures_util::{SinkExt, StreamExt};
@@ -32,7 +34,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::{caps, HostState};
+use wasmos_runtime::internal::{caps, HostState};
 
 fn adapter_wasm_cm_path() -> PathBuf {
     if let Ok(v) = std::env::var("WASMOS_ADAPTER_WASM_CM") {

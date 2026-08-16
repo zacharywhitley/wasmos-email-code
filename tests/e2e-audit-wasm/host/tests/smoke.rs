@@ -36,6 +36,8 @@
 //! while secure-log-file uses wasi:*@0.2.9). See
 //! `docs/design/audit-e2e-wasm-harness.md` for the follow-up plan.
 
+#![allow(deprecated)]
+
 use std::path::PathBuf;
 
 use wasmtime::component::{Component, Linker};

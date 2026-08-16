@@ -44,6 +44,8 @@
 //!    idempotent + slow first time only; the download is ~180 MB so
 //!    the preflight prints a clear message before starting).
 
+#![allow(deprecated)]
+
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};

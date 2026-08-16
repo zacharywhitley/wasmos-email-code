@@ -44,6 +44,8 @@
 //! No network calls to real hosts — the echo server binds ephemeral
 //! `127.0.0.1:0`.
 
+#![allow(deprecated)]
+
 use std::path::{Path, PathBuf};
 
 use futures_util::{SinkExt, StreamExt};

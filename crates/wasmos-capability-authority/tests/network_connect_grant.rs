@@ -37,7 +37,7 @@ use wasmos_runtime::host_network::{
     network_wit, BoxConnection, Connection, HostNetworkCtx, NetworkError,
     TransportProvider, TransportRegistry,
 };
-use wasmos_runtime::HostState;
+use wasmos_runtime::internal::HostState;
 
 // -----------------------------------------------------------------
 // Test doubles
