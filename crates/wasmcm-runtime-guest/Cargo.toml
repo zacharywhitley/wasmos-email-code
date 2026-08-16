@@ -54,15 +54,25 @@ wit-bindgen = "0.36"
 
 # ADR-017 TRAMPOLINE-INLINE (Option C): raw-extern seam that lets the
 # host-callback hot path skip the wit-bindings shim by calling a JS-side
-# `env.wasmcm_host_call_v2` extern directly. Off by default — enabling
-# it requires the embedder loader to bind the extern (JS loader in
-# `wit-js-bindgen` does when it sees the import). Every embedder that
-# does not bind the extern keeps working through the fallback shim path
-# when the feature is off.
+# `env.wasmcm_host_call_v2` extern directly. **Default ON** since
+# 2026-08-15 per the 2026-08-15 structural review rec #5 — the WIT-wire
+# alternative silently routes through the `hosts/rust` always-error
+# stub, so a naïve embedder gets a runtime trap late. With the fast
+# path as default, an embedder that has not bound
+# `env.wasmcm_host_call_v2` fails loudly at wasm instantiation with an
+# unresolved-import error, and the shared helper
+# `hosts/rust-cm::install_host_provider_dispatcher` handles both wires
+# in one call.
 #
-# See `docs/decisions/ADR-017-trampoline-inline-per-import-seam.md`.
+# Embedders that cannot bind the raw extern can opt out with
+# `default-features = false` on their `wasmcm-runtime-guest`
+# dependency; that keeps routing through the WIT-wire path with the
+# original behaviour.
+#
+# See `docs/decisions/ADR-017-trampoline-inline-per-import-seam.md`
+# and `docs/reviews/2026-08-15-structural-review.md` rec #5.
 [features]
-default = []
+default = ["trampoline-inline"]
 trampoline-inline = []
 
 # The workspace-level lints deny `unsafe_code`. This crate exists to

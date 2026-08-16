@@ -1,6 +1,6 @@
 # ADR-017 — TRAMPOLINE-INLINE: per-import host-callback seam bypassing the wit-bindings shim
 
-- Status: **Proposed** (design; implementation not yet landed)
+- Status: **Accepted** (implementation landed; feature default flipped ON 2026-08-15 per the 2026-08-15 structural review rec #5 — see the update note at the bottom of this file)
 - Date: 2026-08-10
 - Depends on: [ADR-006](ADR-006-wasmos-embedder-wit-surface.md) (the
   `wasmos:host/embedder-callbacks` WIT surface this bypasses on the hot
@@ -446,3 +446,29 @@ Before this ADR moves from Proposed to Accepted:
       wall-time improvement
 - [ ] `docs/per-crossing-overhead-investigation.md` §3.1 gets an
       "Landed" note pointing to the ADR
+
+---
+
+## Update 2026-08-15 — default flipped ON
+
+The 2026-08-15 structural review
+(`docs/reviews/2026-08-15-structural-review.md` rec #5) found that
+the "off by default" posture was silently routing every naïve
+consumer through the always-error stub
+`hosts/rust::install_wit_embedder_callbacks::host-call` (see the
+review's finding #1). Wasmos F.6e Gap 2 hit this and cost a full
+investigation cycle; every next embedder would hit the same trap.
+
+Flipping the Cargo default `["trampoline-inline"]` changes the
+failure mode: an embedder that has not bound
+`env.wasmcm_host_call_v2` now fails loudly at wasm instantiation
+with an unresolved-import error instead of trapping mid-workload
+with a stub-error message. The shared helper
+`hosts/rust-cm::install_host_provider_dispatcher` (landed alongside
+this flip) shadows both wires in one call.
+
+Consumers that cannot bind the raw extern retain access to the
+WIT-wire path via `default-features = false` on their
+`wasmcm-runtime-guest` dependency. The verification-checklist items
+above stay open — they gate whether the WIT-wire path can be
+*retired* rather than kept as an opt-out.

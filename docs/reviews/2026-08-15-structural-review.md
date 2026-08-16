@@ -41,7 +41,7 @@ The load-bearing knowledge lives across 3 docs (ADR-017, ADR-006, ADR-008) and 4
 
 **Recommendation A (this doc, #3 below):** ship a shared helper `install_host_provider_dispatcher(&mut linker, registry)` in `hosts/rust-cm` that shadows both wires in one call. Reduces the boilerplate future consumers copy.
 
-**Recommendation A' (team discussion needed):** flip `trampoline-inline` default ON and deprecate the WIT-wire host-call path (retain the WIT wire's other calls). The 200-400ns/crossing saving from ADR-017 §1.4 is worth it, and the parallel-wire maintenance tax accumulates with every consumer.
+**Recommendation A' (landed 2026-08-15 — rec #5 below):** flip `trampoline-inline` default ON. The failure mode was the deciding factor: default-off routes silently through the stub and traps mid-workload, while default-on fails loudly at wasm instantiation ("unresolved import env.wasmcm_host_call_v2"). Consumers unable to bind the raw extern opt out with `default-features = false`. The WIT-wire path is *retained* pending the ADR-017 verification checklist — retirement is not part of this flip. See the ADR-017 "Update 2026-08-15" section for the failure-mode rationale.
 
 ### 2. `hosts/rust` stub/real split is invisible
 
@@ -123,7 +123,7 @@ Both are internally consistent. Cross-referencing between the two repos (as ADR-
 | 2 | Create `docs/walls-glossary.md` | Zero — new file | ✅ |
 | 3 | Add `install_host_provider_dispatcher` helper in `hosts/rust-cm` | Small — new function, existing consumers keep working | ✅ |
 | 4 | Split `crates/wasmcm-runtime/src/lib.rs` | Large — cascade risk across live perf branches | ❌ needs quiescent window |
-| 5 | Flip `trampoline-inline` default ON | Medium — performance profile change | ❌ needs consensus |
+| 5 | Flip `trampoline-inline` default ON | Medium — performance profile change | ✅ landed 2026-08-15 |
 | 6 | Clean up `hosts/rust` raw-extern stubs, or rename to `hosts/portable-cm-validation` | Medium — public naming | ❌ needs consensus |
 
 Recommendations 1-3 land alongside this doc on branch `docs/structural-review-2026-08-15`. Recommendations 4-6 are surfaced here for team discussion.
