@@ -554,6 +554,122 @@ export function wireDropDispatchers(
 }
 
 /**
+ * Shape the `driver.introspect(instanceHandle)` FFI returns after
+ * FU-1 (wit-js-bindgen commit `2801bf2` / wasm-cm commit `38737d6`).
+ * Only the two fields {@link buildResolveTypeIdxFromIntrospect}
+ * actually reads are declared here — the full manifest carries
+ * `world` / `package` / an `exports` array we don't need for
+ * observer wiring. `ComponentIntrospection` from
+ * `@tegmentum/wasmos-browser` is a strict superset of this shape;
+ * this local mirror keeps the bridge free of a hard type
+ * dependency on the driver package (elena-wasm's bridge is
+ * currently `@tegmentum/wasmos-browser`-independent at compile
+ * time — see `driver-types.ts`).
+ */
+export interface IntrospectManifestForResolver {
+  imports: ReadonlyArray<{
+    readonly name: string;
+    readonly kind?: string;
+    readonly resources?: ReadonlyArray<{
+      readonly name: string;
+      readonly typeIdx: number;
+    }>;
+  }>;
+}
+
+/**
+ * Build a `resolveTypeIdx: (iface, res) => number | undefined`
+ * function from a manifest returned by `driver.introspect(instanceHandle)`.
+ *
+ * FU-1 landing 3/3 (2026-08-15). Closes the loop the no1
+ * `wireDropDispatchers` scaffold was written against: the driver
+ * introspect JSON now carries a `resources: [{name, typeIdx}]`
+ * array on every `kind: "instance"` import (wasm-cm `38737d6`),
+ * and the driver surfaces it as a typed `ComponentIntrospection`
+ * (wit-js-bindgen `2801bf2`). This helper turns that snapshot
+ * into an O(1)-lookup function callers hand straight to
+ * {@link WireDropDispatchersOptions.resolveTypeIdx}.
+ *
+ * Behaviour:
+ *
+ *   * Ignores imports whose `kind` is not `"instance"` or whose
+ *     `resources` array is missing / empty — the field is only
+ *     emitted for resource-carrying instance imports.
+ *   * Ignores individual resource entries that are missing `name`
+ *     or `typeIdx` (defensive against malformed input; the wasm-cm
+ *     emitter never produces this shape but a caller who hand-rolls
+ *     the manifest for a test should not crash the lookup).
+ *   * First-write-wins on duplicate `(iface, res)` pairs. The
+ *     wasm-cm emitter deduplicates aliases before serialising, so
+ *     this only matters for hand-authored fixtures.
+ *   * Returns `undefined` for unknown `(iface, res)` tuples — feeds
+ *     the existing "unresolved" bucket in
+ *     {@link WireDropDispatchersResult.unresolved} so a caller with
+ *     partial coverage still wires everything the manifest names.
+ *   * A `null` / `undefined` / non-object `introspect` argument
+ *     produces a resolver that returns `undefined` for every lookup
+ *     — matches the pre-FU-1 stub shape so a caller downgrading a
+ *     driver that predates the introspect FFI keeps compiling.
+ *
+ * The construction is one linear pass over the imports array and
+ * one per-resource push into a nested `Map<string, Map<string, number>>`;
+ * lookup on the returned function is `Map.get(iface)?.get(res)`,
+ * which is O(1) on both dimensions.
+ *
+ * @example
+ * ```ts
+ * const { driver, instanceHandle } = boot;
+ * const manifest = driver.introspect(instanceHandle);
+ * const resolveTypeIdx = buildResolveTypeIdxFromIntrospect(manifest);
+ * const { dispose, unresolved } = wireDropDispatchers(
+ *   driver,
+ *   instanceHandle,
+ *   dropDispatchers,
+ *   { resolveTypeIdx },
+ * );
+ * // unresolved is empty when the manifest and dispatchers agree.
+ * ```
+ */
+export function buildResolveTypeIdxFromIntrospect(
+  introspect: IntrospectManifestForResolver | null | undefined,
+): (interfaceName: string, resourceName: string) => number | undefined {
+  const table = new Map<string, Map<string, number>>();
+  if (introspect && typeof introspect === "object" && Array.isArray(introspect.imports)) {
+    for (const imp of introspect.imports) {
+      if (!imp || typeof imp !== "object") continue;
+      // The `resources` field is emitted only on `kind: "instance"`
+      // imports whose interface contributes imported-resource
+      // types; a missing / non-instance entry has no resources.
+      if (imp.kind !== undefined && imp.kind !== "instance") continue;
+      const ifaceName = imp.name;
+      if (typeof ifaceName !== "string" || ifaceName.length === 0) continue;
+      const resources = imp.resources;
+      if (!Array.isArray(resources) || resources.length === 0) continue;
+      let perIface = table.get(ifaceName);
+      for (const res of resources) {
+        if (!res || typeof res !== "object") continue;
+        const resName = (res as { name?: unknown }).name;
+        const typeIdx = (res as { typeIdx?: unknown }).typeIdx;
+        if (typeof resName !== "string" || resName.length === 0) continue;
+        if (typeof typeIdx !== "number" || !Number.isFinite(typeIdx)) continue;
+        if (!perIface) {
+          perIface = new Map<string, number>();
+          table.set(ifaceName, perIface);
+        }
+        // First-write-wins so duplicate aliases in a hand-authored
+        // fixture produce a stable resolver.
+        if (!perIface.has(resName)) {
+          perIface.set(resName, typeIdx >>> 0);
+        }
+      }
+    }
+  }
+  return (interfaceName: string, resourceName: string): number | undefined => {
+    return table.get(interfaceName)?.get(resourceName);
+  };
+}
+
+/**
  * Live-handle inventory keyed the same shape as {@link DropDispatchers}:
  * `interfaceName → resourceName → iterable of live u32 handles`.
  * Callers that track their own per-resource handle tables (typically

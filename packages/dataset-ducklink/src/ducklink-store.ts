@@ -532,6 +532,14 @@ export async function createDuckLinkDataset(
     unresolved: Array<{ interfaceName: string; resourceName: string }>;
     wired: number;
   };
+  // FU-1 (2026-08-15) — resolver built from `driver.introspect()`'s
+  // `resources: [{name, typeIdx}]` array, closing the loop the
+  // no1-era `resolveTypeIdx: () => undefined` stub was waiting on.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const buildResolveTypeIdxFromIntrospect = (bridgeMod as any)
+    .buildResolveTypeIdxFromIntrospect as (
+    introspect: { imports: unknown } | null | undefined,
+  ) => (iface: string, resource: string) => number | undefined;
 
   // Wasi interface set the built `ducklink_core.wasm` currently
   // imports. Tagged @0.2.9 to match the ducklink build; the
@@ -732,28 +740,50 @@ export async function createDuckLinkDataset(
   // Wire the bridge's `dropDispatchers` map into the driver's nm3-era
   // `onImportedResourceDrop` seam so imported-resource polyfill state
   // (wasi:io/streams, wasi:filesystem/types, …) gets cleaned up at
-  // runtime `canon.resource.drop`. Resolution from
-  // `(iface, resource)` → typeIdx is a stub for this landing —
-  // `wasmcm_instance_introspect`'s JSON is WIT-source text, not a
-  // machine-readable table, so the resolver returns `undefined` for
-  // every pair and the sweep records them all as `unresolved`. Log
-  // the count at boot so operators see the seam is present but
-  // unwired pending an emitter-side typeIdx table
-  // (see D-020 §Follows-from).
+  // runtime `canon.resource.drop`. FU-1 (2026-08-15): the resolver
+  // is now backed by the driver's `introspect()` snapshot — every
+  // known (iface, resource) pair the manifest names gets a real
+  // typeIdx and the observer registers for real. Pairs the driver
+  // does not expose (usually because the pair is exported rather
+  // than imported, or `introspect()` is unavailable on this driver)
+  // still land in `unresolved` and get a warning; the observer for
+  // those pairs is silently absent (best-effort drop cleanup).
   let dropDispatchersDispose: (() => void) | null = null;
   try {
+    let resolveTypeIdx: (iface: string, resource: string) => number | undefined;
+    if (typeof (driver as { introspect?: unknown }).introspect === "function") {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const manifest = (driver as any).introspect(instanceHandle);
+        resolveTypeIdx = buildResolveTypeIdxFromIntrospect(manifest);
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[dataset-ducklink] driver.introspect failed; falling back to stub resolver: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        resolveTypeIdx = () => undefined;
+      }
+    } else {
+      // Driver predates the FU-1 introspect() method — fall back to
+      // the pre-FU-1 stub so a downgraded wasmos-browser still boots
+      // (imported-resource cleanup will leak on this driver until
+      // the driver ships FU-1's introspect wrapper).
+      resolveTypeIdx = () => undefined;
+    }
     const wireResult = wireDropDispatchers(
       driver,
       instanceHandle,
       dropDispatchers,
-      { resolveTypeIdx: () => undefined },
+      { resolveTypeIdx },
     );
     dropDispatchersDispose = wireResult.dispose;
     if (wireResult.unresolved.length > 0) {
       // eslint-disable-next-line no-console
       console.warn(
         `[dataset-ducklink] wireDropDispatchers: ${wireResult.unresolved.length} pair(s) unresolved, ${wireResult.wired} wired. ` +
-          `Imported-resource polyfill state may leak at drop until a typeIdx resolver is available. ` +
+          `Imported-resource polyfill state may leak at drop for these pairs (introspect() surfaced no typeIdx). ` +
           `Unresolved: ${wireResult.unresolved
             .map((p) => `${p.interfaceName}.${p.resourceName}`)
             .join(", ")}`,

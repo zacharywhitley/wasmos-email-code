@@ -2,12 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import type { Polyfill } from "@tegmentum/wasi-polyfill/wasip2";
 import type { RuntimeGuestDriver } from "../driver-types.js";
 import {
+  buildResolveTypeIdxFromIntrospect,
   buildWasiImpls,
   disposeAllImportedResources,
   disposeImportedResource,
   registerMissingImpl,
   wireDropDispatchers,
   type DropDispatchers,
+  type IntrospectManifestForResolver,
 } from "../wasi-provider.js";
 import { makeStubDriver } from "../dispatch.js";
 
@@ -494,5 +496,137 @@ describe("registerMissingImpl", () => {
     expect(() => router(3, new Uint8Array())).toThrow(
       /wasi:sockets\/tcp@0\.2\.6.*funcIdx=3/,
     );
+  });
+});
+
+// -------------------------------------------------------------------
+// FU-1 (2026-08-15) — resolver builder for the introspect manifest.
+// -------------------------------------------------------------------
+describe("buildResolveTypeIdxFromIntrospect", () => {
+  it("builds an O(1) (iface, res) → typeIdx lookup from a real-shaped manifest", () => {
+    const manifest: IntrospectManifestForResolver = {
+      imports: [
+        {
+          name: "wasi:cli/environment@0.2.6",
+          kind: "instance",
+          // No resources — a freestanding-func interface. Skipped.
+        },
+        {
+          name: "wasi:io/streams@0.2.9",
+          kind: "instance",
+          resources: [
+            { name: "input-stream", typeIdx: 41 },
+            { name: "output-stream", typeIdx: 42 },
+          ],
+        },
+        {
+          name: "wasi:filesystem/types@0.2.9",
+          kind: "instance",
+          resources: [{ name: "descriptor", typeIdx: 88 }],
+        },
+      ],
+    };
+    const resolve = buildResolveTypeIdxFromIntrospect(manifest);
+    expect(resolve("wasi:io/streams@0.2.9", "input-stream")).toBe(41);
+    expect(resolve("wasi:io/streams@0.2.9", "output-stream")).toBe(42);
+    expect(resolve("wasi:filesystem/types@0.2.9", "descriptor")).toBe(88);
+  });
+
+  it("returns undefined for unknown interfaces and unknown resources", () => {
+    const manifest: IntrospectManifestForResolver = {
+      imports: [
+        {
+          name: "wasi:io/streams@0.2.9",
+          kind: "instance",
+          resources: [{ name: "input-stream", typeIdx: 7 }],
+        },
+      ],
+    };
+    const resolve = buildResolveTypeIdxFromIntrospect(manifest);
+    // Unknown interface (typo / different version).
+    expect(resolve("wasi:io/streams@0.2.6", "input-stream")).toBeUndefined();
+    // Known interface, unknown resource.
+    expect(resolve("wasi:io/streams@0.2.9", "output-stream")).toBeUndefined();
+    // Known interface with a resource declared, lookup differing by case.
+    expect(resolve("wasi:io/streams@0.2.9", "Input-Stream")).toBeUndefined();
+  });
+
+  it("first-write-wins on duplicate (iface, res) pairs — deterministic against aliased manifests", () => {
+    const manifest: IntrospectManifestForResolver = {
+      imports: [
+        {
+          name: "wasi:io/streams@0.2.9",
+          kind: "instance",
+          // The wasm-cm emitter dedupes aliases before serialising, but
+          // a hand-authored fixture (or a bug regression) might repeat
+          // a name — we prefer the first typeIdx so lookup is stable.
+          resources: [
+            { name: "input-stream", typeIdx: 41 },
+            { name: "input-stream", typeIdx: 99 },
+          ],
+        },
+      ],
+    };
+    const resolve = buildResolveTypeIdxFromIntrospect(manifest);
+    expect(resolve("wasi:io/streams@0.2.9", "input-stream")).toBe(41);
+  });
+
+  it("defensively skips imports that are non-instance kind, missing resources, or shape-corrupted", () => {
+    const manifest = {
+      imports: [
+        // kind !== "instance" — the runtime never emits `resources`
+        // on these, but the walker must still ignore any that slip in.
+        {
+          name: "some-func-import",
+          kind: "func",
+          signature: "func() -> u32",
+          resources: [{ name: "should-be-ignored", typeIdx: 100 }],
+        },
+        // Missing `resources` — dropped silently.
+        { name: "wasi:cli/environment@0.2.6", kind: "instance" },
+        // Empty resources array — dropped silently.
+        {
+          name: "wasi:cli/exit@0.2.6",
+          kind: "instance",
+          resources: [],
+        },
+        // Corrupt entries inside a valid array — individual bad
+        // entries are dropped, valid siblings survive.
+        {
+          name: "wasi:io/streams@0.2.9",
+          kind: "instance",
+          resources: [
+            { typeIdx: 3 }, // missing name
+            { name: "" as string, typeIdx: 4 }, // empty name
+            { name: "input-stream", typeIdx: "not-a-number" as unknown as number }, // wrong type
+            { name: "output-stream", typeIdx: 42 },
+            null as unknown as { name: string; typeIdx: number }, // null entry
+          ],
+        },
+      ],
+    } as unknown as IntrospectManifestForResolver;
+    const resolve = buildResolveTypeIdxFromIntrospect(manifest);
+    // kind: "func" import fully ignored — even though it named a resource.
+    expect(resolve("some-func-import", "should-be-ignored")).toBeUndefined();
+    // Empty / missing resource lists silently produce no entries.
+    expect(resolve("wasi:cli/environment@0.2.6", "anything")).toBeUndefined();
+    expect(resolve("wasi:cli/exit@0.2.6", "anything")).toBeUndefined();
+    // Corrupt entries dropped; the one valid sibling survives.
+    expect(resolve("wasi:io/streams@0.2.9", "input-stream")).toBeUndefined();
+    expect(resolve("wasi:io/streams@0.2.9", "output-stream")).toBe(42);
+  });
+
+  it("null / undefined / non-object manifest yields a resolver that returns undefined for every lookup", () => {
+    for (const bad of [null, undefined, "not-an-object" as unknown as null, 42 as unknown as null]) {
+      const resolve = buildResolveTypeIdxFromIntrospect(
+        bad as IntrospectManifestForResolver | null | undefined,
+      );
+      expect(resolve("any", "thing")).toBeUndefined();
+    }
+    // Object shape with a non-array `imports` field is also handled.
+    const resolve = buildResolveTypeIdxFromIntrospect(
+      { imports: "not an array" } as unknown as IntrospectManifestForResolver,
+    );
+    expect(resolve("any", "thing")).toBeUndefined();
   });
 });

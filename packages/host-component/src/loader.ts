@@ -920,9 +920,11 @@ async function loadPortableRuntimeGuestHostComponent(
   // pays no bundle cost. The bridge is already a hard dep of this
   // package (see package.json § dependencies), so this import cannot
   // fail in a well-installed workspace.
-  const { serializeDriverCallExport, wireDropDispatchers } = await import(
-    "@wasmos/runtime-guest-bridge"
-  );
+  const {
+    serializeDriverCallExport,
+    wireDropDispatchers,
+    buildResolveTypeIdxFromIntrospect,
+  } = await import("@wasmos/runtime-guest-bridge");
   serializeDriverCallExport(driver);
 
   // ---------- 6. bindRuntimeGuest → HostAdapter facade ----------
@@ -932,27 +934,43 @@ async function loadPortableRuntimeGuestHostComponent(
   // Wire the bridge's `dropDispatchers` map into the driver's nm3-era
   // `onImportedResourceDrop` seam so imported-resource polyfill state
   // (wasi:io/streams, wasi:filesystem/types, …) gets cleaned up at
-  // runtime `canon.resource.drop`. Resolution from
-  // `(iface, resource)` → typeIdx is a stub for this landing —
-  // `wasmcm_instance_introspect`'s JSON is WIT-source text, not a
-  // machine-readable table, so the resolver returns `undefined` for
-  // every pair and the sweep records them all as `unresolved`. Log
-  // the count at boot so operators see the seam is present but
-  // unwired pending an emitter-side typeIdx table
-  // (see D-020 §Follows-from).
+  // runtime `canon.resource.drop`. FU-1 (2026-08-15): the resolver
+  // now consumes `driver.introspect()`'s machine-readable
+  // `resources: [{name, typeIdx}]` array so every known pair
+  // registers a real observer. Drivers that predate the introspect
+  // wrapper fall back to the pre-FU-1 stub resolver — no regression
+  // vs the no1 baseline, and the seam is still installed.
   try {
+    let resolveTypeIdx: (iface: string, resource: string) => number | undefined;
+    if (typeof (driver as { introspect?: unknown }).introspect === "function") {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const manifest2 = (driver as any).introspect(instanceHandle);
+        resolveTypeIdx = buildResolveTypeIdxFromIntrospect(manifest2);
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[host-component/${manifest.world}] driver.introspect failed; falling back to stub resolver: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        resolveTypeIdx = () => undefined;
+      }
+    } else {
+      resolveTypeIdx = () => undefined;
+    }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const wireResult = (wireDropDispatchers as any)(
       driver,
       instanceHandle,
       dropDispatchers,
-      { resolveTypeIdx: () => undefined },
+      { resolveTypeIdx },
     );
     if (wireResult.unresolved.length > 0) {
       // eslint-disable-next-line no-console
       console.warn(
         `[host-component/${manifest.world}] wireDropDispatchers: ${wireResult.unresolved.length} pair(s) unresolved, ${wireResult.wired} wired. ` +
-          `Imported-resource polyfill state may leak at drop until a typeIdx resolver is available. ` +
+          `Imported-resource polyfill state may leak at drop for these pairs (introspect() surfaced no typeIdx). ` +
           `Unresolved: ${wireResult.unresolved
             .map((p: { interfaceName: string; resourceName: string }) => `${p.interfaceName}.${p.resourceName}`)
             .join(", ")}`,
