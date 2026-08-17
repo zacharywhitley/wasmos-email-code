@@ -1002,6 +1002,166 @@ fn round_trip_sig_typed_compound_record_boundary() {
     );
 }
 
+// ── Phase 2ℓ.6: sig-typed variant-shape return marshaling ─────
+
+/// `9B-nested-result-boundary.wasm` exercises the sig-typed
+/// `result<enum, enum>` return shape at the wac-plug INTERNAL boundary
+/// (socket→plug). This is the exact shape that adopted
+/// `wasi:filesystem/types#[method]descriptor.get-type` returned in the
+/// Phase 2ℓ trap diagnosis — before Phase 2ℓ.6 it collapsed to
+/// `WitPrimType::Aggregate` and the trampoline emitted a fixed 8-byte
+/// memcpy that clobbered 6 stale bytes of the caller's return-area
+/// realloc window (silent corruption of adjacent locals / return-areas).
+///
+/// The Phase 2ℓ.6 `Variant { size, align, disc_size, num_cases }`
+/// extraction produces an EXACT-size memcpy (2 bytes here — 1-byte disc
+/// + 1-byte enum payload, no padding) plus a discriminant guard.
+#[test]
+fn shape_sig_typed_variant_result_trampoline_emitted() {
+    let src = transpile_fixture("9B-nested-result-boundary.wasm");
+    assert!(
+        src.contains(
+            "// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#get-status"
+        ),
+        "expected sig-typed cross-scope trampoline for internal iface-a#get-status"
+    );
+    // Phase 2ℓ.6 load-bearing shape: exact 2-byte memcpy comment +
+    // memcpy call size arg + discriminant guard.
+    assert!(
+        src.contains("Phase 2ℓ.6 variant-shape return — exact-size (2-byte) memcpy"),
+        "expected Phase 2ℓ.6 2-byte exact-size comment for result<enum, enum>"
+    );
+    assert!(
+        src.contains("_copyBytes(dstMem, _dstRetPtr, srcMem, _a1, 2)"),
+        "expected 2-byte memcpy for result<status-code, err-code> return"
+    );
+    // Regression guard: the Phase 2ℓ.5 Aggregate 8-byte fallback must
+    // NOT appear for this fixture — 9B-nested-result-boundary is the
+    // canonical shape that fallback silently corrupted.
+    assert!(
+        !src.contains("_copyBytes(dstMem, _dstRetPtr, srcMem, _a1, 8)"),
+        "expected Phase 2ℓ.6 exact-size (2) to override the Phase 2ℓ.5 8-byte fallback"
+    );
+    // The fail-loud narrowed-8-byte-memcpy comment must NOT appear —
+    // Variant now handles the shape properly.
+    assert!(
+        !src.contains("aggregate WIT type falls through as narrowed 8-byte memcpy"),
+        "expected no Aggregate fallback comment for Variant-classified return"
+    );
+    // Discriminant guard MUST be present — silent-corruption gate.
+    assert!(
+        src.contains("throw new Error(\"cross-scope variant discriminant"),
+        "expected discriminant guard throw for out-of-range wire disc"
+    );
+}
+
+#[test]
+fn round_trip_sig_typed_variant_result_boundary() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("9B-nested-result-boundary.wasm");
+    let mjs = write_scratch("9B-nested-result-boundary.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate({{}});
+        const iface = exp["local:sock/iface-b"];
+        // status-tag returns (disc << 8) — 0 for ok, 256 for err.
+        // Any 512+ result means the socket's sentinel bytes past the
+        // 2-byte return-area got clobbered (Phase 2ℓ.5 pre-fix bug).
+        const r0 = iface["status-tag"](0); if (r0 !== 256) throw new Error("r0 mismatch: " + r0);
+        const r1 = iface["status-tag"](1); if (r1 !== 0)   throw new Error("r1 mismatch: " + r1);
+        const r2 = iface["status-tag"](2); if (r2 !== 0)   throw new Error("r2 mismatch: " + r2);
+        const r3 = iface["status-tag"](3); if (r3 !== 0)   throw new Error("r3 mismatch: " + r3);
+        const r4 = iface["status-tag"](4); if (r4 !== 256) throw new Error("r4 mismatch: " + r4);
+        // Repeat: exercises realloc reuse. A stale 8-byte memcpy
+        // pre-fix would clobber a newly-alloced buffer's sentinel
+        // bytes across the loop.
+        for (let i = 0; i < 12; i++) {{
+          const r = iface["status-tag"](i);
+          if (r >= 512) throw new Error("sentinel clobbered at i=" + i + ": " + r);
+        }}
+        console.log("SIG_TYPED_VARIANT_RESULT_ROUND_TRIP_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("SIG_TYPED_VARIANT_RESULT_ROUND_TRIP_OK"),
+        "sig-typed variant<result<enum,enum>> round-trip driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
+/// `9C-nested-variant-boundary.wasm` exercises the sig-typed general
+/// `variant { tick, ping(u32), reset }` return shape. Same wac-plug
+/// INTERNAL boundary as 9B but with a MIXED-payload variant that
+/// forces 4-byte-align padding after the discriminant. Verifies
+/// Phase 2ℓ.6's variant_layout handles disc + aligned-payload correctly.
+#[test]
+fn shape_sig_typed_variant_general_trampoline_emitted() {
+    let src = transpile_fixture("9C-nested-variant-boundary.wasm");
+    assert!(
+        src.contains(
+            "// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#dispatch"
+        ),
+        "expected sig-typed cross-scope trampoline for internal iface-a#dispatch"
+    );
+    // variant { tick, ping(u32), reset }:
+    //   disc = 1 byte (3 <= 256 cases), payload = 4 bytes at align 4
+    //   → 1 + 3_pad + 4 = 8 bytes at align 4
+    assert!(
+        src.contains("Phase 2ℓ.6 variant-shape return — exact-size (8-byte) memcpy"),
+        "expected Phase 2ℓ.6 8-byte exact-size comment for variant<...>"
+    );
+    assert!(
+        src.contains("_copyBytes(dstMem, _dstRetPtr, srcMem, _a1, 8)"),
+        "expected 8-byte memcpy for variant<tick, ping(u32), reset> return"
+    );
+    // Guard MUST validate `< 3` for the 3-case variant.
+    assert!(
+        src.contains("(_disc | 0) >= 3"),
+        "expected discriminant guard against num_cases=3"
+    );
+}
+
+#[test]
+fn round_trip_sig_typed_variant_general_boundary() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("9C-nested-variant-boundary.wasm");
+    let mjs = write_scratch("9C-nested-variant-boundary.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate({{}});
+        const iface = exp["local:sock/iface-b"];
+        // encode(n) returns (disc << 24) | (payload & 0x00ffffff)
+        //   n == 0     -> tick        -> disc=0 payload=0     -> 0x00000000
+        //   n == 999   -> reset       -> disc=2 payload=0     -> 0x02000000
+        //   else       -> ping(n*2)   -> disc=1 payload=n*2   -> 0x01000000 | (n*2)
+        const r0 = iface.encode(0);
+        if (r0 !== 0) throw new Error("r0 (tick): " + r0);
+        const r1 = iface.encode(5);
+        if (r1 !== ((1 << 24) | 10)) throw new Error("r1 (ping 10): " + r1);
+        const r2 = iface.encode(999);
+        if (r2 !== (2 << 24) >>> 0) throw new Error("r2 (reset): " + r2);
+        const r3 = iface.encode(1000);
+        if (r3 !== (((1 << 24) | 2000) >>> 0)) throw new Error("r3 (ping 2000): " + r3);
+        console.log("SIG_TYPED_VARIANT_GENERAL_ROUND_TRIP_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("SIG_TYPED_VARIANT_GENERAL_ROUND_TRIP_OK"),
+        "sig-typed general variant round-trip driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
 /// Regression guard: `91-wac-plug.wasm`'s SCALAR-only pass-through
 /// must still emit the Phase 2g permissive shim (no P2h trampoline
 /// upgrade), and its round-trip must still succeed. Ensures the P2h

@@ -369,9 +369,17 @@ impl Wiring {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(dead_code)]
 enum WitPrimType {
-    /// A single-slot primitive (bool, s/u8..64, f32, f64, char).
-    /// The slot count is always 1 for these; carried for uniformity.
-    Scalar { slots: u32 },
+    /// A single-slot primitive (bool, s/u8..64, f32, f64, char) OR an
+    /// enum (which flattens to a single disc slot).
+    ///
+    /// `slots` is the canonical-ABI flat slot count (always 1 for
+    /// scalars). `byte_size` / `byte_align` are the memory-layout
+    /// bytes canonical-ABI uses for this type when it appears as a
+    /// variant arm, record field, or return-area payload — required
+    /// for Phase 2ℓ.6's variant-shaped return marshaling, which must
+    /// know the exact byte size of each arm to memcpy without over-
+    /// running the caller's return-area allocation.
+    Scalar { slots: u32, byte_size: u32, byte_align: u32 },
     /// UTF-8 string — flat (ptr, len) at the boundary.
     String,
     /// list<T> for a POD element type — flat (ptr, len) plus per-
@@ -427,6 +435,26 @@ enum WitPrimType {
     /// per-element 16 bytes at align 4: (k_ptr, k_len, v_ptr, v_len).
     /// Both strings' bytes need copying across memory scopes.
     ListOfStringStringTuple,
+    /// Phase 2ℓ.6 — a variant/option/result/enum whose canonical-ABI
+    /// byte layout the sig-typed extractor could resolve. Used only
+    /// in return position — the trampoline emits an exact-size memcpy
+    /// (never the historic 8-byte fallback that clobbered adjacent
+    /// bytes when the return-area was smaller). `disc_size` is the
+    /// discriminant byte-count (1/2/4 per canonical ABI's num-cases
+    /// bucketing); `num_cases` is the max valid discriminant + 1,
+    /// used as a fail-loud guard against garbage discriminants that
+    /// would otherwise flow through as an unrecognized case.
+    ///
+    /// Covers: `result<A, B>` (any A/B whose layout resolves),
+    /// `option<T>`, `variant { cases }`, standalone `enum` (though
+    /// enum still lifts as `Scalar { slots: 1, .. }` for arg
+    /// passing — this variant is the RETURN-position wrapper only).
+    Variant {
+        size: u32,
+        align: u32,
+        disc_size: u32,
+        num_cases: u32,
+    },
     /// Any other compound WIT type. Trampoline emitter degrades.
     Aggregate,
 }
@@ -1283,18 +1311,103 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
         match p {
             PrimitiveValType::Bool
             | PrimitiveValType::S8
-            | PrimitiveValType::S16
-            | PrimitiveValType::S32
-            | PrimitiveValType::U8
-            | PrimitiveValType::U16
+            | PrimitiveValType::U8 => {
+                WitPrimType::Scalar { slots: 1, byte_size: 1, byte_align: 1 }
+            }
+            PrimitiveValType::S16 | PrimitiveValType::U16 => {
+                WitPrimType::Scalar { slots: 1, byte_size: 2, byte_align: 2 }
+            }
+            PrimitiveValType::S32
             | PrimitiveValType::U32
             | PrimitiveValType::F32
-            | PrimitiveValType::F64
-            | PrimitiveValType::Char => WitPrimType::Scalar { slots: 1 },
-            PrimitiveValType::S64 | PrimitiveValType::U64 => WitPrimType::Scalar { slots: 1 },
+            | PrimitiveValType::Char => {
+                WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4 }
+            }
+            PrimitiveValType::S64
+            | PrimitiveValType::U64
+            | PrimitiveValType::F64 => {
+                WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8 }
+            }
             PrimitiveValType::String => WitPrimType::String,
             _ => WitPrimType::Aggregate,
         }
+    }
+
+    /// Phase 2ℓ.6 — canonical-ABI discriminant byte count for a
+    /// variant/option/result/enum with `num_cases` cases. Also
+    /// returns the alignment (equal to the byte count).
+    fn disc_size_align(num_cases: u32) -> (u32, u32) {
+        // Follows wit-js-bindgen's `disc_bytes` in js.rs (which
+        // mirrors the canonical-ABI spec's num-cases bucketing).
+        let n = num_cases.saturating_sub(1);
+        let b = if n <= u8::MAX as u32 {
+            1
+        } else if n <= u16::MAX as u32 {
+            2
+        } else {
+            4
+        };
+        (b, b)
+    }
+
+    /// Phase 2ℓ.6 — resolve a variant arm's byte (size, align) given
+    /// its ComponentValType and the DefinedMap of previously-seen
+    /// types. Returns None when the arm type isn't resolvable to a
+    /// concrete byte layout (unresolved defined ref, string, list,
+    /// nested aggregate) — the caller then falls back to Aggregate
+    /// which the trampoline emitter handles with its narrowed
+    /// 8-byte fallback.
+    fn arm_layout(vt: &ComponentValType, defined: &DefinedMap) -> Option<(u32, u32)> {
+        match vt {
+            ComponentValType::Primitive(p) => {
+                let (sz, al) = prim_size_align(p);
+                if sz > 0 { Some((sz, al)) } else { None }
+            }
+            ComponentValType::Type(idx) => match defined.get(idx) {
+                Some(WitPrimType::Scalar { byte_size, byte_align, .. }) => {
+                    Some((*byte_size, *byte_align))
+                }
+                Some(WitPrimType::RecordPod { size, align, .. }) => {
+                    Some((*size, *align))
+                }
+                Some(WitPrimType::Variant { size, align, .. }) => {
+                    Some((*size, *align))
+                }
+                Some(WitPrimType::Handle { .. }) => {
+                    // Handle is a single u32 slot on wasm32.
+                    Some((4, 4))
+                }
+                _ => None,
+            },
+        }
+    }
+
+    /// Phase 2ℓ.6 — combine (disc_size, arms' size/align max) into a
+    /// canonical-ABI variant layout (size, align). Follows the
+    /// `variant_size` formula in js.rs verbatim.
+    fn variant_layout(disc_size: u32, arms: &[Option<(u32, u32)>]) -> Option<(u32, u32)> {
+        let mut payload_align: u32 = 1;
+        let mut payload_size: u32 = 0;
+        for a in arms {
+            match a {
+                Some((sz, al)) => {
+                    if *al > payload_align { payload_align = *al; }
+                    if *sz > payload_size { payload_size = *sz; }
+                }
+                None => {
+                    // A None here means the arm HAS a payload but its
+                    // layout wasn't resolvable. Fail loud — callers
+                    // fall back to Aggregate.
+                    return None;
+                }
+            }
+        }
+        let overall_align = disc_size.max(payload_align);
+        // align_up
+        let payload_off = (disc_size + payload_align - 1) & !(payload_align - 1);
+        let unaligned_total = payload_off + payload_size;
+        let total = (unaligned_total + overall_align - 1) & !(overall_align - 1);
+        Some((total, overall_align))
     }
 
     /// Canonical-ABI-relevant size + align for a primitive value type.
@@ -1387,7 +1500,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                 ComponentValType::Primitive(p) => pod_prim_layout(p)?,
                 ComponentValType::Type(idx) => {
                     match defined.get(idx) {
-                        Some(WitPrimType::Scalar { slots: _ }) => {
+                        Some(WitPrimType::Scalar { slots: _, .. }) => {
                             // Scalars come from POD primitives via
                             // prim_to_wit; the extractor here does not
                             // track the underlying size, so fall back
@@ -1528,7 +1641,19 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                 borrow: true,
                 resource_scope_idx: 0,
             },
-            ComponentDefinedType::Enum(_) => WitPrimType::Scalar { slots: 1 },
+            ComponentDefinedType::Enum(cases) => {
+                // Phase 2ℓ.6 — enums flatten to a single disc slot
+                // (canonical ABI), but their BYTE layout depends on
+                // case-count bucketing (1/2/4). Track that so
+                // variant/option/result arms can compute payload
+                // size correctly when they reference this enum.
+                let (bs, ba) = disc_size_align(cases.len() as u32);
+                WitPrimType::Scalar {
+                    slots: 1,
+                    byte_size: bs,
+                    byte_align: ba,
+                }
+            }
             // Phase 2j — pure-POD record/tuple extraction. Any field
             // that isn't POD (string, list, nested aggregate we can't
             // resolve) falls back to Aggregate.
@@ -1575,6 +1700,80 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                     return WitPrimType::ListOfStringStringTuple;
                 }
                 WitPrimType::Aggregate
+            }
+            // Phase 2ℓ.6 — variant-shape returns. The sig-typed
+            // extractor previously collapsed all of these to
+            // Aggregate, and the trampoline emitter fell through to
+            // a fixed 8-byte memcpy that clobbered adjacent bytes
+            // when the return-area was smaller (or read garbage past
+            // the actual return when it was larger). Compute the
+            // canonical-ABI byte layout so the trampoline emits an
+            // EXACT-size memcpy and validates the discriminant.
+            ComponentDefinedType::Variant(cases) => {
+                let n = cases.len() as u32;
+                let (disc, _) = disc_size_align(n);
+                let arm_layouts: Vec<Option<(u32, u32)>> = cases
+                    .iter()
+                    .map(|c| c.ty.as_ref().and_then(|vt| arm_layout(vt, defined)))
+                    .collect();
+                // A `None` in arm_layouts means the arm carries a
+                // payload we couldn't resolve. Zero-payload arms
+                // (`c.ty.is_none()`) produce Some((0, 1)) via the
+                // filter-through, so a bare-case (unit arm) is fine.
+                let normalized: Vec<Option<(u32, u32)>> = cases
+                    .iter()
+                    .zip(arm_layouts.iter())
+                    .map(|(c, al)| match c.ty {
+                        None => Some((0u32, 1u32)),
+                        Some(_) => *al,
+                    })
+                    .collect();
+                match variant_layout(disc, &normalized) {
+                    Some((size, align)) => WitPrimType::Variant {
+                        size,
+                        align,
+                        disc_size: disc,
+                        num_cases: n,
+                    },
+                    None => WitPrimType::Aggregate,
+                }
+            }
+            ComponentDefinedType::Option(inner) => {
+                // option<T> ~= variant { none, some(T) } — 2 cases,
+                // 1-byte disc. arm_layout(inner) resolves T's bytes.
+                let inner_layout = arm_layout(inner, defined);
+                let arms = vec![Some((0u32, 1u32)), inner_layout];
+                match variant_layout(1, &arms) {
+                    Some((size, align)) => WitPrimType::Variant {
+                        size,
+                        align,
+                        disc_size: 1,
+                        num_cases: 2,
+                    },
+                    None => WitPrimType::Aggregate,
+                }
+            }
+            ComponentDefinedType::Result { ok, err } => {
+                // result<A, B> ~= variant { ok(A?), err(B?) } —
+                // 2 cases, 1-byte disc.
+                let ok_layout = match ok {
+                    None => Some((0u32, 1u32)),
+                    Some(vt) => arm_layout(vt, defined),
+                };
+                let err_layout = match err {
+                    None => Some((0u32, 1u32)),
+                    Some(vt) => arm_layout(vt, defined),
+                };
+                let arms = vec![ok_layout, err_layout];
+                match variant_layout(1, &arms) {
+                    Some((size, align)) => WitPrimType::Variant {
+                        size,
+                        align,
+                        disc_size: 1,
+                        num_cases: 2,
+                    },
+                    None => WitPrimType::Aggregate,
+                }
             }
             _ => WitPrimType::Aggregate,
         }
@@ -4999,18 +5198,18 @@ fn emit_cross_scope_trampoline(
 fn wit_ty_to_prim(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> WitPrimType {
     use wit_parser::{Handle, Type, TypeDefKind};
     match ty {
-        Type::Bool
-        | Type::S8
-        | Type::S16
-        | Type::S32
-        | Type::S64
-        | Type::U8
-        | Type::U16
-        | Type::U32
-        | Type::U64
-        | Type::F32
-        | Type::F64
-        | Type::Char => WitPrimType::Scalar { slots: 1 },
+        Type::Bool | Type::S8 | Type::U8 => {
+            WitPrimType::Scalar { slots: 1, byte_size: 1, byte_align: 1 }
+        }
+        Type::S16 | Type::U16 => {
+            WitPrimType::Scalar { slots: 1, byte_size: 2, byte_align: 2 }
+        }
+        Type::S32 | Type::U32 | Type::F32 | Type::Char => {
+            WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4 }
+        }
+        Type::S64 | Type::U64 | Type::F64 => {
+            WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8 }
+        }
         Type::String => WitPrimType::String,
         Type::ErrorContext => WitPrimType::Aggregate,
         Type::Id(id) => {
@@ -5055,7 +5254,15 @@ fn wit_ty_to_prim(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> WitPrimType {
                         resource_scope_idx: 0,
                     }
                 }
-                TypeDefKind::Enum(_) => WitPrimType::Scalar { slots: 1 },
+                TypeDefKind::Enum(e) => {
+                    // Enum byte layout follows disc_bytes bucketing.
+                    let n = e.cases.len();
+                    let (bs, ba) = if n <= 1 { (1u32, 1u32) }
+                        else if n - 1 <= u8::MAX as usize { (1, 1) }
+                        else if n - 1 <= u16::MAX as usize { (2, 2) }
+                        else { (4, 4) };
+                    WitPrimType::Scalar { slots: 1, byte_size: bs, byte_align: ba }
+                }
                 _ => WitPrimType::Aggregate,
             }
         }
@@ -5080,6 +5287,8 @@ fn emit_cross_scope_trampoline_body(
     // "return a pointer + caller supplies return-area" pattern.
     // Phase 2j: RecordPod is also always indirect-return (multi-slot
     // flat encoding, canon-lift returns a pointer into dst memory).
+    // Phase 2ℓ.6: Variant (result/option/variant with resolved layout)
+    // is likewise indirect-return.
     let indirect_return = matches!(
         result,
         Some(WitPrimType::String)
@@ -5088,6 +5297,7 @@ fn emit_cross_scope_trampoline_body(
             | Some(WitPrimType::ListOfHandleStringTuple { .. })
             | Some(WitPrimType::ListOfString)
             | Some(WitPrimType::ListOfStringStringTuple)
+            | Some(WitPrimType::Variant { .. })
             | Some(WitPrimType::Aggregate)
     );
 
@@ -5098,7 +5308,7 @@ fn emit_cross_scope_trampoline_body(
 
     for (idx, prim) in params.iter().enumerate() {
         match prim {
-            WitPrimType::Scalar { slots } => {
+            WitPrimType::Scalar { slots, .. } => {
                 for i in 0..*slots {
                     translated_arg_names.push(format!("_a{}", src_cursor + i as usize));
                 }
@@ -5199,6 +5409,21 @@ fn emit_cross_scope_trampoline_body(
                 writeln!(
                     &mut lift_lower_stmts,
                     "        // WARNING: cross-scope arg #{idx} of Phase-2ℓ.5 list shape \
+                     falls through as a single raw slot (arg-position path unsupported)."
+                )?;
+                translated_arg_names.push(format!("_a{}", src_cursor));
+                src_cursor += 1;
+            }
+            WitPrimType::Variant { .. } => {
+                // Phase 2ℓ.6 — variant-shape ARG. The bench-observed
+                // Gap D pattern is variant-as-RETURN (descriptor.get-
+                // type). Variants as ARGS are rare enough at wac-plug
+                // boundaries that we fall through as a single raw
+                // slot (indirect arg pointer) and rely on callers to
+                // only exercise the shape as a return.
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        // WARNING: cross-scope arg #{idx} of Phase-2ℓ.6 variant shape \
                      falls through as a single raw slot (arg-position path unsupported)."
                 )?;
                 translated_arg_names.push(format!("_a{}", src_cursor));
@@ -5411,6 +5636,43 @@ fn emit_cross_scope_trampoline_body(
                              }} \
                              _writeU32(srcMem, {src_ret_area}, _dp); \
                              _writeU32(srcMem, ({src_ret_area}) + 4, _l); }}",
+                        )?;
+                    }
+                    WitPrimType::Variant { size, align: _, disc_size, num_cases } => {
+                        // Phase 2ℓ.6 — variant-shape return with
+                        // resolved canonical-ABI byte layout. Emit
+                        // an EXACT-size memcpy plus a discriminant
+                        // guard: read `disc_size` bytes of disc from
+                        // dstMem[ret_ptr]; if it's out of range for
+                        // the declared arm count, throw fail-loud
+                        // rather than silently propagate a wire
+                        // corruption downstream (wit-bindgen's Rust
+                        // dispatch panics on invalid discriminants;
+                        // catching it here isolates the trap to the
+                        // transpile boundary).
+                        //
+                        // Historic Aggregate fallback copied 8 bytes
+                        // regardless of the actual return-area size,
+                        // clobbering adjacent bytes in the caller's
+                        // realloc window whenever the true size was
+                        // smaller. Exact-size memcpy closes that.
+                        let disc_read = match disc_size {
+                            1 => "_readU8",
+                            2 => "_readU16",
+                            _ => "_readU32",
+                        };
+                        writeln!(
+                            &mut return_stmts,
+                            "        // Phase 2ℓ.6 variant-shape return — exact-size ({size}-byte) \
+                             memcpy with discriminant guard ({disc_size}-byte disc, {num_cases} valid cases)."
+                        )?;
+                        writeln!(
+                            &mut return_stmts,
+                            "        {{ const _disc = {disc_read}(dstMem, {ret_ptr}); \
+                             if ((_disc | 0) < 0 || (_disc | 0) >= {num_cases}) {{ \
+                               throw new Error(\"cross-scope variant discriminant \" + _disc + \
+                               \" out of range [0, {num_cases}) at {boundary_name}\"); }} \
+                             _copyBytes(dstMem, {ret_ptr}, srcMem, {src_ret_area}, {size}); }}"
                         )?;
                     }
                     WitPrimType::Aggregate => {

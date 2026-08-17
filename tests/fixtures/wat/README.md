@@ -282,6 +282,106 @@ WIT
 # tests/fixtures/wasm/98-sig-typed-record-boundary.wasm.
 ```
 
+## 9B-nested-result-boundary.wasm — sig-typed result<enum, enum> (Phase 2ℓ.6)
+
+Same `wac plug` shape as `98-sig-typed-record-boundary.wasm` but the
+INTERNAL boundary carries `result<enum status-code, enum err-code>` —
+the exact shape that adopted `wasi:filesystem/types#[method]descriptor.
+get-type` returned in the Phase 2ℓ trap diagnosis. Before Phase 2ℓ.6
+the sig-typed extractor collapsed this to `WitPrimType::Aggregate` and
+the trampoline copied 8 bytes verbatim, clobbering 6 stale bytes of
+the caller's realloc window (silent adjacent-record corruption).
+
+The Phase 2ℓ.6 `Variant { size, align, disc_size, num_cases }` extraction
+computes the canonical-ABI layout (2 bytes here: 1-byte disc + 1-byte
+enum payload, align 1) and emits an EXACT-size memcpy plus a
+discriminant guard that fail-loud-throws on out-of-range disc bytes.
+
+The socket writes sentinel bytes past the 2-byte return-area and
+checks them after the trampoline returns — a Phase 2ℓ.5 pre-fix
+trampoline's 8-byte memcpy would corrupt the sentinel; the Phase 2ℓ.6
+2-byte memcpy leaves it intact.
+
+```sh
+wac_root=$(mktemp -d)
+cp tests/fixtures/wat/9B-plug.wat "$wac_root/plug.wat"
+cp tests/fixtures/wat/9B-socket.wat "$wac_root/socket.wat"
+cd "$wac_root"
+cat > socket.wit <<'WIT'
+package local:sock;
+interface iface-a {
+  enum status-code { ready, running, stopped }
+  enum err-code { not-found, invalid-input }
+  get-status: func(id: u32) -> result<status-code, err-code>;
+}
+interface iface-b {
+  status-tag: func(id: u32) -> u32;
+}
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a {
+  enum status-code { ready, running, stopped }
+  enum err-code { not-found, invalid-input }
+  get-status: func(id: u32) -> result<status-code, err-code>;
+}
+world plug { export iface-a; }
+WIT
+wasm-tools component embed --world sock socket.wit socket.wat -o socket.embed.wasm
+wasm-tools component new socket.embed.wasm -o socket.wasm
+wasm-tools component embed --world plug plug.wit plug.wat -o plug.embed.wasm
+wasm-tools component new plug.embed.wasm -o plug.wasm
+wac plug --plug plug.wasm socket.wasm -o \
+  $OLDPWD/tests/fixtures/wasm/9B-nested-result-boundary.wasm
+```
+
+## 9C-nested-variant-boundary.wasm — sig-typed general variant (Phase 2ℓ.6)
+
+Same `wac plug` shape but the INTERNAL boundary carries a general
+`variant event { tick, ping(u32), reset }` return — three cases with
+MIXED payload/no-payload arms and a u32-typed payload that forces
+4-byte-align padding after the 1-byte discriminant (total 8 bytes at
+align 4). Verifies Phase 2ℓ.6's `variant_layout` computes disc +
+aligned-payload correctly for a general variant with resolved arm
+byte layouts.
+
+The socket exports `iface-b.encode(n) -> u32 = (disc << 24) |
+(payload & 0x00ffffff)` so callers can verify both the disc AND the
+payload made it through cleanly.
+
+```sh
+wac_root=$(mktemp -d)
+cp tests/fixtures/wat/9C-plug.wat "$wac_root/plug.wat"
+cp tests/fixtures/wat/9C-socket.wat "$wac_root/socket.wat"
+cd "$wac_root"
+cat > socket.wit <<'WIT'
+package local:sock;
+interface iface-a {
+  variant event { tick, ping(u32), reset }
+  dispatch: func(n: u32) -> event;
+}
+interface iface-b {
+  encode: func(n: u32) -> u32;
+}
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a {
+  variant event { tick, ping(u32), reset }
+  dispatch: func(n: u32) -> event;
+}
+world plug { export iface-a; }
+WIT
+wasm-tools component embed --world sock socket.wit socket.wat -o socket.embed.wasm
+wasm-tools component new socket.embed.wasm -o socket.wasm
+wasm-tools component embed --world plug plug.wit plug.wat -o plug.embed.wasm
+wasm-tools component new plug.embed.wasm -o plug.wasm
+wac plug --plug plug.wasm socket.wasm -o \
+  $OLDPWD/tests/fixtures/wasm/9C-nested-variant-boundary.wasm
+```
+
 ## 99-jspi-async-import.wasm — JSPI async import (Phase 2k.2)
 
 Direct component-form WAT ([`99-jspi-async-import.wat`](99-jspi-async-import.wat)).
