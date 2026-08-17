@@ -486,6 +486,26 @@ enum WitPrimType {
     /// `result<descriptor-flags, error-code>`, and the future >8-flag
     /// cases that would need >1-byte payload memcpy.
     Flags { size: u32, align: u32 },
+    /// Phase 2ℓ.9 — a standalone enum type carrying its canonical-ABI
+    /// byte layout AND its case-count. Formerly enums were coerced to
+    /// `Scalar { slots: 1, byte_size, byte_align }`, which is correct
+    /// for flat (arg-position) and non-indirect return but drops the
+    /// case-count needed for fail-loud discriminant validation.
+    ///
+    /// Byte size bucketing (per canonical ABI's `disc_bytes`):
+    ///   * ≤256 cases   → 1 byte, align 1
+    ///   * ≤65,536      → 2 bytes, align 2
+    ///   * beyond       → 4 bytes, align 4
+    ///
+    /// Used ONLY as an ARM payload inside `Variant` (retaining
+    /// case-count for downstream defensive checks) — bare enum args
+    /// still lower as a single flat i32 slot (canonical flat encoding),
+    /// and bare enum returns still lift as the direct scalar (they are
+    /// not indirect_return). This variant exists so `field_layout` and
+    /// `arm_layout` can report the exact byte layout AND the case-count,
+    /// letting later phases add per-arm inner-enum validation on
+    /// `result<enum, enum>` returns (the descriptor.get-type shape).
+    Enum { size: u32, align: u32, num_cases: u32 },
     /// Any other compound WIT type. Trampoline emitter degrades.
     Aggregate,
 }
@@ -1415,6 +1435,13 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                 Some(WitPrimType::Flags { size, align }) => {
                     Some((*size, *align))
                 }
+                // Phase 2ℓ.9 — standalone enum arm. Byte layout is the
+                // discriminant width (1/2/4). num_cases is intentionally
+                // discarded here — arm_layout's contract is byte
+                // extent, not validation metadata.
+                Some(WitPrimType::Enum { size, align, .. }) => {
+                    Some((*size, *align))
+                }
                 Some(WitPrimType::Handle { .. }) => {
                     // Handle is a single u32 slot on wasm32.
                     Some((4, 4))
@@ -1588,6 +1615,13 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                     Some((*size, *align))
                 }
                 Some(WitPrimType::Flags { size, align }) => {
+                    Some((*size, *align))
+                }
+                // Phase 2ℓ.9 — standalone enum field. Memcpy-safe
+                // (single-byte or bucketed-2/4-byte discriminant, no
+                // pointers). Case-count is discarded — field_layout
+                // only reports byte extent.
+                Some(WitPrimType::Enum { size, align, .. }) => {
                     Some((*size, *align))
                 }
                 Some(WitPrimType::Handle { .. }) => Some((4, 4)),
@@ -1780,16 +1814,21 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                 resource_scope_idx: 0,
             },
             ComponentDefinedType::Enum(cases) => {
-                // Phase 2ℓ.6 — enums flatten to a single disc slot
+                // Phase 2ℓ.9 — enums flatten to a single disc slot
                 // (canonical ABI), but their BYTE layout depends on
-                // case-count bucketing (1/2/4). Track that so
-                // variant/option/result arms can compute payload
-                // size correctly when they reference this enum.
-                let (bs, ba) = disc_size_align(cases.len() as u32);
-                WitPrimType::Scalar {
-                    slots: 1,
-                    byte_size: bs,
-                    byte_align: ba,
+                // case-count bucketing (1/2/4). The dedicated `Enum`
+                // primitive carries the case-count alongside the byte
+                // layout, so later trampoline phases can validate the
+                // wire discriminant against `num_cases` (fail-loud
+                // silent-corruption discipline). arm_layout/field_layout
+                // extract `(size, align)`; the flat-arg lowering path
+                // treats it identically to a single-slot Scalar.
+                let n = cases.len() as u32;
+                let (bs, ba) = disc_size_align(n);
+                WitPrimType::Enum {
+                    size: bs,
+                    align: ba,
+                    num_cases: n,
                 }
             }
             // Phase 2j — pure-POD record/tuple extraction. Any field
@@ -3038,11 +3077,22 @@ fn maybe_wrap_top_level_export(
 /// since compound records still cross memory scopes and cannot be
 /// pass-through even when their layout is bytes-copyable.
 fn sig_needs_trampoline(sig: &WitSig) -> bool {
-    if sig.params.iter().any(|p| !matches!(p, WitPrimType::Scalar { .. })) {
+    // Phase 2ℓ.9 — enums lower as a single flat i32 slot on both sides
+    // of the boundary, indistinguishable from a Scalar u32 for
+    // pass-through purposes. Treat them as scalar-pass-through here so
+    // adding the dedicated `Enum` primitive doesn't force a fresh
+    // trampoline on formerly-scalar boundaries.
+    fn is_flat_passthrough(p: &WitPrimType) -> bool {
+        matches!(
+            p,
+            WitPrimType::Scalar { .. } | WitPrimType::Enum { .. }
+        )
+    }
+    if sig.params.iter().any(|p| !is_flat_passthrough(p)) {
         return true;
     }
     if let Some(r) = &sig.result {
-        if !matches!(r, WitPrimType::Scalar { .. }) {
+        if !is_flat_passthrough(r) {
             return true;
         }
     }
@@ -5586,6 +5636,10 @@ fn emit_cross_scope_trampoline_body(
             | Some(WitPrimType::Flags { .. })
             | Some(WitPrimType::Aggregate)
     );
+    // Note: WitPrimType::Enum is INTENTIONALLY excluded — canonical ABI
+    // flattens a bare enum return to a single i32 slot returned by value
+    // (not via indirect return-area). The direct-return path below
+    // handles it as scalar pass-through.
 
     // Build per-arg lift/lower stanzas from `WitPrimType` primitives.
     let mut lift_lower_stmts = String::new();
@@ -5599,6 +5653,21 @@ fn emit_cross_scope_trampoline_body(
                     translated_arg_names.push(format!("_a{}", src_cursor + i as usize));
                 }
                 src_cursor += *slots as usize;
+            }
+            WitPrimType::Enum { .. } => {
+                // Phase 2ℓ.9 — enum ARG. Canonical flat encoding: a
+                // single i32 slot carrying the discriminant. Pass-
+                // through the raw slot — the callee is compiled from
+                // WIT so its own dispatch will trap on out-of-range
+                // values via the same fail-loud mechanism used for the
+                // scalar-enum-return case. Silent-corruption discipline
+                // is enforced at RETURN position (see the direct-return
+                // arm below and the Variant/RecordAggregate/Flags arms
+                // above), not at ARG position — arg-side guarding
+                // creates a boundary-per-boundary tax with no gain when
+                // the callee already refuses invalid discriminants.
+                translated_arg_names.push(format!("_a{}", src_cursor));
+                src_cursor += 1;
             }
             WitPrimType::String => {
                 let ptr_name = format!("_a{}", src_cursor);
