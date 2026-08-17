@@ -396,6 +396,37 @@ enum WitPrimType {
         align: u32,
         flat_slots: u32,
     },
+    /// Phase 2ℓ.5 — `list<tuple<own<resource>|borrow<resource>, string>>`
+    /// or its symmetric `list<tuple<string, own<resource>>>`. The
+    /// canonical-ABI encoding for the inner tuple is 12 bytes at
+    /// align 4 on wasm32:
+    ///   * 4 bytes: resource handle (u32)
+    ///   * 4 bytes: string ptr (u32)
+    ///   * 4 bytes: string len (u32)
+    /// The cross-scope trampoline must (a) translate each handle via
+    /// `_translateHandle`, and (b) copy each string's bytes into
+    /// caller memory via `srcRealloc`. The 16-byte-header memcpy path
+    /// (WitPrimType::Aggregate) leaves the base pointer as a dst-mem
+    /// address the caller then dereferences into its OWN mem, reading
+    /// garbage — the surface manifestation of Gap D on
+    /// wasi:filesystem/preopens/get-directories under wac-plug.
+    ListOfHandleStringTuple {
+        handle_borrow: bool,
+        handle_resource_scope_idx: u32,
+        handle_first: bool,
+    },
+    /// Phase 2ℓ.5 — `list<string>`. Canonical-ABI encoding is a
+    /// per-element (ptr:u32, len:u32) 8-byte record at align 4. The
+    /// trampoline must copy each string's bytes into caller memory
+    /// via `srcRealloc`, then rewrite the pair to point at the
+    /// caller-memory address. Covers get-arguments' return path
+    /// (wasi:cli/environment) and any other list-of-string exports
+    /// that cross wac-plug scope boundaries.
+    ListOfString,
+    /// `list<tuple<string, string>>` (canonical env-var shape) —
+    /// per-element 16 bytes at align 4: (k_ptr, k_len, v_ptr, v_len).
+    /// Both strings' bytes need copying across memory scopes.
+    ListOfStringStringTuple,
     /// Any other compound WIT type. Trampoline emitter degrades.
     Aggregate,
 }
@@ -1237,7 +1268,8 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
 /// comment when it can't lift/lower a boundary safely.
 fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> {
     use wasmparser::{
-        ComponentDefinedType, ComponentType as CT,
+        ComponentAlias, ComponentDefinedType, ComponentExternalKind,
+        ComponentOuterAliasKind, ComponentType as CT,
         InstanceTypeDeclaration as CITD, ComponentTypeRef,
         ComponentValType, PrimitiveValType,
     };
@@ -1383,6 +1415,52 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
         })
     }
 
+    /// Phase 2ℓ.5 — detect the specific `tuple<handle, string>` /
+    /// `tuple<string, handle>` shape that `wasi:filesystem/preopens.
+    /// get-directories`'s `list<tuple<own<descriptor>, string>>` return
+    /// carries. Reported through the `defined` map by pretending it's
+    /// a special-shaped RecordPod (size=12, align=4, flat_slots=3)
+    /// with a companion `defined_hs_tuple` map (below) telling us
+    /// whether the tuple's first field is the handle. `defined_to_prim`
+    /// for `list<X>` where `X` matches this pattern then produces
+    /// `ListOfHandleStringTuple` instead of Aggregate.
+    ///
+    /// The two-field decoding lives in an out-parameter here rather
+    /// than a new WitPrimType variant for records, to keep the fix
+    /// scoped to the get-directories return path without disturbing
+    /// Phase 2j's RecordPod extraction contract (which strictly
+    /// requires pure POD fields).
+    fn detect_handle_string_tuple(
+        tys: &[ComponentValType],
+        defined: &DefinedMap,
+    ) -> Option<(bool, bool, u32)> {
+        // Returns (handle_borrow, handle_first, handle_resource_scope_idx)
+        // when the tuple is exactly `(Handle, String)` or `(String, Handle)`.
+        if tys.len() != 2 {
+            return None;
+        }
+        let resolve = |vt: &ComponentValType| match vt {
+            ComponentValType::Primitive(PrimitiveValType::String) => {
+                Some(WitPrimType::String)
+            }
+            ComponentValType::Type(idx) => defined.get(idx).cloned(),
+            _ => None,
+        };
+        let a = resolve(&tys[0])?;
+        let b = resolve(&tys[1])?;
+        match (&a, &b) {
+            (
+                WitPrimType::Handle { borrow, resource_scope_idx },
+                WitPrimType::String,
+            ) => Some((*borrow, true, *resource_scope_idx)),
+            (
+                WitPrimType::String,
+                WitPrimType::Handle { borrow, resource_scope_idx },
+            ) => Some((*borrow, false, *resource_scope_idx)),
+            _ => None,
+        }
+    }
+
     fn defined_to_prim(
         dt: &ComponentDefinedType<'_>,
         defined: &DefinedMap,
@@ -1390,6 +1468,11 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
         match dt {
             ComponentDefinedType::Primitive(p) => prim_to_wit(p),
             ComponentDefinedType::List(inner) => match inner {
+                ComponentValType::Primitive(PrimitiveValType::String) => {
+                    // Phase 2ℓ.5 — list<string> needs per-element
+                    // string-body copy across memory scopes.
+                    WitPrimType::ListOfString
+                }
                 ComponentValType::Primitive(pi) => {
                     let (sz, al) = prim_size_align(pi);
                     if sz > 0 {
@@ -1408,13 +1491,33 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                     if let Some(WitPrimType::RecordPod { size, align, .. }) =
                         defined.get(idx)
                     {
-                        WitPrimType::ListPod {
+                        return WitPrimType::ListPod {
                             elem_size: *size,
                             elem_align: *align,
-                        }
-                    } else {
-                        WitPrimType::Aggregate
+                        };
                     }
+                    // Phase 2ℓ.5 — list<tuple<handle, string>>. The
+                    // marker was stashed in `defined` by the Tuple
+                    // arm's detect_handle_string_tuple pass. Promote
+                    // it here to a real list variant the trampoline
+                    // emitter handles specially.
+                    if let Some(WitPrimType::ListOfHandleStringTuple {
+                        handle_borrow,
+                        handle_resource_scope_idx,
+                        handle_first,
+                    }) = defined.get(idx)
+                    {
+                        return WitPrimType::ListOfHandleStringTuple {
+                            handle_borrow: *handle_borrow,
+                            handle_resource_scope_idx: *handle_resource_scope_idx,
+                            handle_first: *handle_first,
+                        };
+                    }
+                    // Phase 2ℓ.5 — list<tuple<string, string>>.
+                    if matches!(defined.get(idx), Some(WitPrimType::ListOfStringStringTuple)) {
+                        return WitPrimType::ListOfStringStringTuple;
+                    }
+                    WitPrimType::Aggregate
                 }
             },
             ComponentDefinedType::Own(_) => WitPrimType::Handle {
@@ -1438,7 +1541,40 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
             }
             ComponentDefinedType::Tuple(tys) => {
                 let ts: Vec<ComponentValType> = tys.iter().cloned().collect();
-                try_record_pod(&ts, defined).unwrap_or(WitPrimType::Aggregate)
+                if let Some(pod) = try_record_pod(&ts, defined) {
+                    return pod;
+                }
+                // Phase 2ℓ.5 — this tuple isn't pure POD. Detect the
+                // specific `(handle, string)` / `(string, handle)`
+                // shape and mark it with a synthetic
+                // `ListOfHandleStringTuple` prim so a wrapping
+                // `list<...>` picks it up below. This is a marker use
+                // of the variant — `list<X>` where X resolves here
+                // produces the list-of-hs-tuple variant; a bare
+                // tuple<handle, string> at a boundary (not wrapped in
+                // a list) still degrades to Aggregate because the
+                // trampoline body currently only handles the list-
+                // wrapped form.
+                if let Some((borrow, first, scope_idx)) =
+                    detect_handle_string_tuple(&ts, defined)
+                {
+                    return WitPrimType::ListOfHandleStringTuple {
+                        handle_borrow: borrow,
+                        handle_resource_scope_idx: scope_idx,
+                        handle_first: first,
+                    };
+                }
+                // Phase 2ℓ.5 — tuple<string, string>. Used by
+                // wasi:cli/environment.get-environment's return
+                // `list<tuple<string, string>>`. Marker: wrapping
+                // list<...> picks it up below.
+                if ts.len() == 2
+                    && matches!(&ts[0], ComponentValType::Primitive(PrimitiveValType::String))
+                    && matches!(&ts[1], ComponentValType::Primitive(PrimitiveValType::String))
+                {
+                    return WitPrimType::ListOfStringStringTuple;
+                }
+                WitPrimType::Aggregate
             }
             _ => WitPrimType::Aggregate,
         }
@@ -1533,7 +1669,50 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                     *type_index_stack.last_mut().unwrap() += 1;
                 }
             }
+            // Component-level aliases whose kind is Type allocate a new
+            // slot in the component type-space. Non-Type kinds allocate
+            // their own kind-spaces (func / instance / component /
+            // module / value) which don't shift the type-index cursor.
+            //
+            // Historically this pass only tracked ComponentTypeSection
+            // entries, which drifted the cursor whenever alias-derived
+            // types (e.g. `alias export N "descriptor" (type (;M;))`)
+            // interleaved with definitions. Any subsequent Instance-
+            // typed import that referenced a high-indexed type — like
+            // `wasi:filesystem/preopens@0.2.3 (instance (type 27))` —
+            // then missed `instance_stack` lookup, and its boundary sig
+            // was never populated. The consequence was that the cross-
+            // scope trampoline emitter for `get-directories` fell
+            // through to the Phase 2g passthrough shim, silently
+            // corrupting the caller-supplied return-area (Gap D).
+            Payload::ComponentAliasSection(reader) => {
+                for entry in reader {
+                    let entry = entry.context("component alias section (P2h)")?;
+                    let allocates_type_slot = match entry {
+                        ComponentAlias::InstanceExport { kind, .. } => {
+                            matches!(kind, ComponentExternalKind::Type)
+                        }
+                        ComponentAlias::Outer { kind, .. } => {
+                            matches!(kind, ComponentOuterAliasKind::Type)
+                        }
+                        _ => false,
+                    };
+                    if allocates_type_slot {
+                        *type_index_stack.last_mut().unwrap() += 1;
+                    }
+                }
+            }
             Payload::ComponentImportSection(reader) => {
+                // Imports whose type is `Type` allocate a type slot too
+                // (rare in wac-plug output — the shim tends to Instance-
+                // import — but the component-model type-index space is
+                // shared across imports/exports/aliases/type-sections).
+                for entry in reader.clone().into_iter() {
+                    let entry = entry.context("component import section type-slot (P2h)")?;
+                    if matches!(entry.ty, ComponentTypeRef::Type(_)) {
+                        *type_index_stack.last_mut().unwrap() += 1;
+                    }
+                }
                 let import_ns_prefix_map: Vec<(String, u32)> = reader
                     .clone()
                     .into_iter()
@@ -1631,7 +1810,19 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                                                         .boundary_sigs
                                                         .insert(key, sig);
                                                 }
-                                                inner_ti += 1;
+                                                // Export{Func} references an
+                                                // existing func-space entry;
+                                                // it does not allocate a new
+                                                // type-space slot. Empirical
+                                                // verification vs cargo-
+                                                // component output for
+                                                // wasi:cli/environment@0.2.3
+                                                // (get-environment then
+                                                // get-arguments as sibling
+                                                // exports with intervening
+                                                // Type/Func decls) — the
+                                                // observed type-space indices
+                                                // do NOT advance on Export{Func}.
                                             }
                                             ComponentTypeRef::Type(bounds) => {
                                                 // Re-export: alias
@@ -4894,6 +5085,9 @@ fn emit_cross_scope_trampoline_body(
         Some(WitPrimType::String)
             | Some(WitPrimType::ListPod { .. })
             | Some(WitPrimType::RecordPod { .. })
+            | Some(WitPrimType::ListOfHandleStringTuple { .. })
+            | Some(WitPrimType::ListOfString)
+            | Some(WitPrimType::ListOfStringStringTuple)
             | Some(WitPrimType::Aggregate)
     );
 
@@ -4992,6 +5186,24 @@ fn emit_cross_scope_trampoline_body(
                     src_cursor += 1;
                 }
             }
+            WitPrimType::ListOfHandleStringTuple { .. }
+            | WitPrimType::ListOfString
+            | WitPrimType::ListOfStringStringTuple => {
+                // Phase 2ℓ.5 — these list shapes only need proper
+                // marshaling in return position; arg-position use is
+                // rare (only wasi:cli/exit#exit takes a scalar so
+                // args-side of these compound shapes doesn't fire in
+                // practice for the adopt lane). Pass through as a
+                // single raw slot and rely on callers to only use
+                // these shapes as returns.
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        // WARNING: cross-scope arg #{idx} of Phase-2ℓ.5 list shape \
+                     falls through as a single raw slot (arg-position path unsupported)."
+                )?;
+                translated_arg_names.push(format!("_a{}", src_cursor));
+                src_cursor += 1;
+            }
             WitPrimType::Aggregate => {
                 writeln!(
                     &mut lift_lower_stmts,
@@ -5085,16 +5297,154 @@ fn emit_cross_scope_trampoline_body(
                             "        _copyBytes(dstMem, {ret_ptr}, srcMem, {src_ret_area}, {size});"
                         )?;
                     }
-                    WitPrimType::Aggregate => {
+                    WitPrimType::ListOfString => {
+                        // Phase 2ℓ.5 — list<string> return: 8-byte
+                        // list header at ret_ptr; `len` × 8-byte
+                        // (ptr, len) records at `base`.
                         writeln!(
                             &mut return_stmts,
-                            "        // WARNING: return type of aggregate WIT type falls \
-                             through as raw 16-byte memcpy — silent corruption risk for \
-                             embedded strings/lists. Phase 2h extension needed."
+                            "        // Phase 2ℓ.5 list<string> — per-element string-copy across memory scopes."
                         )?;
                         writeln!(
                             &mut return_stmts,
-                            "        _copyBytes(dstMem, {ret_ptr}, srcMem, {src_ret_area}, 16);"
+                            "        {{ const _p = _readU32(dstMem, {ret_ptr}); \
+                             const _l = _readU32(dstMem, ({ret_ptr}) + 4); \
+                             const _elemBytes = (_l | 0) * 8; \
+                             const _dp = (_elemBytes === 0) ? 0 : srcRealloc(0, 0, 4, _elemBytes); \
+                             for (let _i = 0; _i < (_l | 0); _i++) {{ \
+                               const _srcElem = _p + _i * 8; \
+                               const _dstElem = _dp + _i * 8; \
+                               const _sPtr = _readU32(dstMem, _srcElem); \
+                               const _sLen = _readU32(dstMem, _srcElem + 4); \
+                               const _dsp = (_sLen | 0) === 0 ? 0 : srcRealloc(0, 0, 1, _sLen); \
+                               if ((_sLen | 0) > 0) _copyBytes(dstMem, _sPtr, srcMem, _dsp, _sLen); \
+                               _writeU32(srcMem, _dstElem, _dsp); \
+                               _writeU32(srcMem, _dstElem + 4, _sLen); \
+                             }} \
+                             _writeU32(srcMem, {src_ret_area}, _dp); \
+                             _writeU32(srcMem, ({src_ret_area}) + 4, _l); }}",
+                        )?;
+                    }
+                    WitPrimType::ListOfStringStringTuple => {
+                        // Phase 2ℓ.5 — list<tuple<string, string>>
+                        // return: 8-byte list header; `len` × 16-byte
+                        // (k_ptr, k_len, v_ptr, v_len) records.
+                        writeln!(
+                            &mut return_stmts,
+                            "        // Phase 2ℓ.5 list<tuple<string, string>> — per-element pair-of-strings copy."
+                        )?;
+                        writeln!(
+                            &mut return_stmts,
+                            "        {{ const _p = _readU32(dstMem, {ret_ptr}); \
+                             const _l = _readU32(dstMem, ({ret_ptr}) + 4); \
+                             const _elemBytes = (_l | 0) * 16; \
+                             const _dp = (_elemBytes === 0) ? 0 : srcRealloc(0, 0, 4, _elemBytes); \
+                             for (let _i = 0; _i < (_l | 0); _i++) {{ \
+                               const _srcElem = _p + _i * 16; \
+                               const _dstElem = _dp + _i * 16; \
+                               const _kPtr = _readU32(dstMem, _srcElem); \
+                               const _kLen = _readU32(dstMem, _srcElem + 4); \
+                               const _vPtr = _readU32(dstMem, _srcElem + 8); \
+                               const _vLen = _readU32(dstMem, _srcElem + 12); \
+                               const _dkp = (_kLen | 0) === 0 ? 0 : srcRealloc(0, 0, 1, _kLen); \
+                               if ((_kLen | 0) > 0) _copyBytes(dstMem, _kPtr, srcMem, _dkp, _kLen); \
+                               const _dvp = (_vLen | 0) === 0 ? 0 : srcRealloc(0, 0, 1, _vLen); \
+                               if ((_vLen | 0) > 0) _copyBytes(dstMem, _vPtr, srcMem, _dvp, _vLen); \
+                               _writeU32(srcMem, _dstElem, _dkp); \
+                               _writeU32(srcMem, _dstElem + 4, _kLen); \
+                               _writeU32(srcMem, _dstElem + 8, _dvp); \
+                               _writeU32(srcMem, _dstElem + 12, _vLen); \
+                             }} \
+                             _writeU32(srcMem, {src_ret_area}, _dp); \
+                             _writeU32(srcMem, ({src_ret_area}) + 4, _l); }}",
+                        )?;
+                    }
+                    WitPrimType::ListOfHandleStringTuple {
+                        handle_borrow: _,
+                        handle_resource_scope_idx: _,
+                        handle_first,
+                    } => {
+                        // Phase 2ℓ.5 — the get-directories return
+                        // shape. Per canonical ABI:
+                        //   * 8-byte list header at `ret_ptr` in
+                        //     dstMem: (base:u32, len:u32).
+                        //   * `len` × 12-byte records at `base`, each
+                        //     (handle:u32, str_ptr:u32, str_len:u32).
+                        //
+                        // Under wac-plug the pointers-in-dstMem cross
+                        // memory scopes to smoke's srcMem — a straight
+                        // memcpy leaves the caller reading garbage.
+                        // The trampoline must (a) rewrite each string's
+                        // ptr to point into caller memory (after copying
+                        // the bytes there via srcRealloc), and (b) pass
+                        // the handle value THROUGH unchanged — under
+                        // wac-plug the exporter's inline resource table
+                        // is shared with importers via the type-alias
+                        // linking discipline, so caller-side lookups
+                        // resolve against the same entry.
+                        let (h_off, s_ptr_off, s_len_off) = if *handle_first {
+                            (0u32, 4u32, 8u32)
+                        } else {
+                            (8u32, 0u32, 4u32)
+                        };
+                        writeln!(
+                            &mut return_stmts,
+                            "        // Phase 2ℓ.5 list<tuple<handle, string>> — per-element string-copy across memory scopes; handle passes through unchanged (wac-plug shares the exporter's resource table)."
+                        )?;
+                        writeln!(
+                            &mut return_stmts,
+                            "        {{ const _p = _readU32(dstMem, {ret_ptr}); \
+                             const _l = _readU32(dstMem, ({ret_ptr}) + 4); \
+                             const _elemBytes = (_l | 0) * 12; \
+                             const _dp = (_elemBytes === 0) ? 0 : srcRealloc(0, 0, 4, _elemBytes); \
+                             for (let _i = 0; _i < (_l | 0); _i++) {{ \
+                               const _srcElem = _p + _i * 12; \
+                               const _dstElem = _dp + _i * 12; \
+                               const _hIn = _readU32(dstMem, _srcElem + {h_off}); \
+                               const _sPtr = _readU32(dstMem, _srcElem + {s_ptr_off}); \
+                               const _sLen = _readU32(dstMem, _srcElem + {s_len_off}); \
+                               const _dsp = (_sLen | 0) === 0 ? 0 : srcRealloc(0, 0, 1, _sLen); \
+                               if ((_sLen | 0) > 0) _copyBytes(dstMem, _sPtr, srcMem, _dsp, _sLen); \
+                               _writeU32(srcMem, _dstElem + {h_off}, _hIn); \
+                               _writeU32(srcMem, _dstElem + {s_ptr_off}, _dsp); \
+                               _writeU32(srcMem, _dstElem + {s_len_off}, _sLen); \
+                             }} \
+                             _writeU32(srcMem, {src_ret_area}, _dp); \
+                             _writeU32(srcMem, ({src_ret_area}) + 4, _l); }}",
+                        )?;
+                    }
+                    WitPrimType::Aggregate => {
+                        // Phase 2ℓ.5 — narrowed to 8 bytes (down from
+                        // the historic 16). The canonical shape of a
+                        // sig-extractor-degraded aggregate return at a
+                        // wac-plug boundary is either a list header
+                        // (ptr+len = 8) or a small variant
+                        // (1-byte disc + payload up to ~4 bytes,
+                        // padded to align 4 → 8 bytes for
+                        // `result<enum, enum>` and similar). Over-
+                        // copying past the actual return-area (16 was
+                        // the previous default) clobbers adjacent
+                        // records in the caller's return-area alloc
+                        // window and manifests downstream as
+                        // wit-bindgen `invalid enum discriminant`
+                        // panics under `Descriptors::new`. Since 8
+                        // covers every observed adopt-lane shape,
+                        // narrowing the default eliminates the
+                        // silent clobber. Aggregates that legitimately
+                        // need >8 bytes still fall through here with
+                        // silent truncation — those callers should
+                        // fixture-drive a dedicated WitPrimType
+                        // variant.
+                        writeln!(
+                            &mut return_stmts,
+                            "        // WARNING: return type of aggregate WIT type falls \
+                             through as narrowed 8-byte memcpy — covers list-header /  \
+                             result<enum,enum> shapes; larger aggregates need dedicated \
+                             extractor coverage (Phase 2h extension)."
+                        )?;
+                        writeln!(
+                            &mut return_stmts,
+                            "        _copyBytes(dstMem, {ret_ptr}, srcMem, {src_ret_area}, 8);"
                         )?;
                     }
                     _ => {

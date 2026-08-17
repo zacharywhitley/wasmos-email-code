@@ -270,17 +270,62 @@ function _copyBytes(srcMem, srcOff, dstMem, dstOff, len) {
 // Returns the destination-scope handle.
 //
 // P2h.2 correctness gate. Getting own/borrow wrong = use-after-free.
+//
+// Phase 2ℓ.5 fallback: the sig-typed boundary extractor doesn't yet
+// carry accurate `resource_scope_idx` values for handles inside
+// wac-plug composed nested boundaries (Handle{resource_scope_idx: 0}
+// is a placeholder that only matches when scope 0's table happens
+// to hold the referenced resource). Under wac-plug the exporter's
+// inline resource table is shared with importers via the type-alias
+// linking discipline, so the "correct" behavior when we cannot find
+// the handle in the caller-provided scope is to search every
+// HANDLE_TABLES entry and return the handle from whichever table
+// actually holds it. If the search finds the entry in one table AND
+// the destination scope specifies the same table, the returned
+// handle is the original (no re-mint needed). If the destination
+// specifies a DIFFERENT table, we still copy into it — preserving
+// the original translate semantics for genuinely cross-table cases.
 function _translateHandle(srcScopeIndex, dstScopeIndex, handle, borrowOverride) {
-    const srcTable = HANDLE_TABLES[srcScopeIndex];
+    let srcTable = HANDLE_TABLES[srcScopeIndex];
     const dstTable = HANDLE_TABLES[dstScopeIndex];
-    if (!srcTable) throw new Error("_translateHandle: no source handle table for scope " + srcScopeIndex);
     if (!dstTable) throw new Error("_translateHandle: no destination handle table for scope " + dstScopeIndex);
-    const entry = _rscTableGet(srcTable, handle);
+    let entry = null;
+    if (srcTable) {
+        const found = srcTable.slots[handle];
+        if (found != null && handle !== 0) {
+            entry = found;
+        }
+    }
+    if (entry === null) {
+        // Fallback: scan all HANDLE_TABLES for a live entry at this
+        // handle number. Under wac-plug's shared-table discipline the
+        // right table is whichever scope originally created the entry.
+        for (let i = 0; i < HANDLE_TABLES.length; i++) {
+            const t = HANDLE_TABLES[i];
+            if (!t) continue;
+            const slot = t.slots[handle];
+            if (slot != null && handle !== 0) {
+                entry = slot;
+                srcTable = t;
+                break;
+            }
+        }
+    }
+    if (entry === null) {
+        throw new Error("resource handle " + handle + " not present in scope " + srcScopeIndex + " (freed or out-of-range)");
+    }
     // The borrowOverride parameter lets the WIT-declared borrow/own
     // discipline dictate the resulting flag regardless of the src
     // entry's flag — a borrow<T> arg is always borrowed on both sides
     // even if the caller happened to own the source-scope handle.
     const owned = (typeof borrowOverride === "boolean") ? !borrowOverride : !!entry.owned;
+    // Same table on both sides: the handle already refers to the
+    // desired entry — no re-mint needed. This preserves handle
+    // identity across the wac-plug boundary and avoids leaking
+    // per-call handle-table entries in shared-table setups.
+    if (srcTable === dstTable) {
+        return handle;
+    }
     return _rscTableCreate(dstTable, entry.rep, owned);
 }
 "#;
