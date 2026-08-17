@@ -1648,6 +1648,94 @@ fn node_has_jspi() -> bool {
         .unwrap_or(false)
 }
 
+// ── Gap C: reactor `_initialize` deferred-invoke ─────────────────
+
+/// Shape assertion: a fixture whose core module exports
+/// `_initialize` must produce a transpile output that (a) contains
+/// the deferred-start emission marker AND (b) emits an
+/// `_instances[0]["_initialize"]` reach into the initialised
+/// instance. Without either, the emitter silently skipped Gap C
+/// detection.
+#[test]
+fn shape_reactor_init_emits_deferred_start() {
+    let src = transpile_fixture("85-reactor-init.wasm");
+    assert!(
+        src.contains("Gap C — deferred start-function invocations"),
+        "expected the Gap C section header in the emitted output"
+    );
+    assert!(
+        src.contains("_instances[0] && _instances[0][\"_initialize\"]"),
+        "expected a reach into _instances[0][\"_initialize\"] for the reactor entry"
+    );
+    // No `--async-imports`: the invocation must be a plain call
+    // (`_startFn()`), not a promising-wrapped await.
+    assert!(
+        src.contains("_startFn();"),
+        "expected a synchronous _startFn() call when --async-imports is not set"
+    );
+    assert!(
+        !src.contains("await _startPromising"),
+        "unexpected promising wrap under a non-JSPI transpile"
+    );
+}
+
+/// Behavioral round-trip: instantiate the reactor fixture, call
+/// `get-marker()`, expect 42. The fixture's global starts at 0 and
+/// only `_initialize` sets it to 42, so the caller only sees 42 if
+/// Gap C's deferred-start emission actually fired.
+#[test]
+fn round_trip_reactor_init_through_node() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("85-reactor-init.wasm");
+    let mjs = write_scratch("85-reactor-init.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate();
+        const got = exp["get-marker"]();
+        if (got !== 42) throw new Error("expected 42, got " + got);
+        console.log("REACTOR_INIT_TRANSPILE_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("REACTOR_INIT_TRANSPILE_OK"),
+        "reactor-init driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
+/// Same fixture BUT under `--async-imports` (an empty-effect spec
+/// still turns on the JSPI code path). Verifies the deferred start
+/// is emitted inside a `WebAssembly.promising` wrap so any JSPI-
+/// suspending import the initializer transitively reaches has a
+/// frame to yield through. The fixture itself has no JSPI imports —
+/// this exercises the shape only.
+#[test]
+fn shape_reactor_init_promising_wrap_under_jspi() {
+    // Use an interface-wildcard that won't match this fixture's
+    // (empty) import set — `.any` is still set to true, which flips
+    // the JSPI branch in `emit_deferred_starts`.
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs(["local:sock/iface-a"]).unwrap(),
+        ..EmitOptions::default()
+    };
+    let bytes = fs::read(fixture("85-reactor-init.wasm")).expect("read fixture");
+    let src = transpile_component_with_options(&bytes, opts)
+        .unwrap_or_else(|e| panic!("transpile 85-reactor-init.wasm: {e:#}"));
+    assert!(
+        src.contains("WebAssembly.promising(_startFn)"),
+        "expected WebAssembly.promising(_startFn) wrap under --async-imports"
+    );
+    assert!(
+        src.contains("await _startPromising();"),
+        "expected an awaited call on the promising-wrapped start function"
+    );
+}
+
 // ── 3. Guardrails on error surface ─────────────────────────────
 
 #[test]

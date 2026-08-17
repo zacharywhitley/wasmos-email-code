@@ -108,7 +108,7 @@ use anyhow::{anyhow, Context, Result};
 use wasmparser::{CanonicalFunction, CanonicalOption, Parser, Payload};
 use wit_parser::{Resolve, WorldId};
 
-use crate::component::{walk, ComponentTree};
+use crate::component::{detect_reactor_exports, detect_wasi_reactor_start_shim, walk, ComponentTree};
 use crate::emit::js::{
     emit_export_body, emit_import_body, emit_imported_resource_binds, emit_jspi_guard,
     emit_type_helpers, js_string, suspending_wrap,
@@ -157,6 +157,17 @@ pub fn emit_with_options(
     // stay pinned to the shallow-first order plan_emission chose.
     topological_reorder_emission(&ctx, &tree, &mut wiring)
         .context("failed to compute topological emission order")?;
+
+    // Gap C — walk the tree's core modules against the wiring's core
+    // instances to find deferred start invocations (reactor
+    // `_initialize` / command `_start` exports, or
+    // wasm-component-ld start-shim modules whose start-target import
+    // needs to fire outside `WebAssembly.instantiate`'s implicit
+    // frame). Populates `wiring.deferred_starts`; empty vector for
+    // fixtures with no reactor/command entry points, so downstream
+    // emit sites can short-circuit cleanly.
+    detect_deferred_starts(&tree, &mut wiring)
+        .context("failed to detect deferred start invocations")?;
 
     // Silent-correctness gate: the wiring must reach every core module
     // the walker saw. A discrepancy means either (a) a nested
@@ -274,6 +285,52 @@ struct Wiring {
     /// is `<imported_resource_count> + ordinal`; that shift happens
     /// at emit time (Wiring itself does not know about `ctx`).
     inline_resource_ordinal: HashMap<(Vec<u32>, u32), u32>,
+    /// Gap C — deferred start-function invocations, in wire order.
+    /// Each entry describes a core-instance that either (a) exports a
+    /// `_initialize` / `_start` reactor/command entry point OR (b) is
+    /// a `wasm-component-ld` start-shim whose start-target import
+    /// binding needs to fire post-instantiate. The emitter walks
+    /// this list at the end of `instantiate()` (after every core
+    /// instance is materialised + every JSPI import trampoline is
+    /// wired) and emits an invocation per entry inside a
+    /// `WebAssembly.promising` frame under JSPI, or a plain call
+    /// otherwise. See [`DeferredStart`] variants for the two shapes.
+    deferred_starts: Vec<DeferredStart>,
+}
+
+/// Gap C — one deferred start-function invocation the emitter must
+/// fire after every core-instance is materialised.
+#[derive(Debug, Clone)]
+enum DeferredStart {
+    /// The core-instance at `global_ci_idx` exports a function whose
+    /// name is `export_name` (`"_initialize"` or `"_start"`) — call
+    /// it once. Fires for wit-component-emitted reactor components
+    /// (LLVM `--reactor`) whose main module publishes `_initialize`,
+    /// and for command-shape modules that expose `_start` outside the
+    /// wasi:cli/run trampoline.
+    ExportedFunc {
+        global_ci_idx: u32,
+        export_name: &'static str,
+    },
+    /// The core-instance at `global_ci_idx` is a `wasm-component-ld`
+    /// start-shim (one func import, zero exports, wasm `(start 0)`).
+    /// Its instantiation was SKIPPED (the shim's whole purpose was
+    /// firing the start section, which under `WebAssembly.instantiate`
+    /// happens outside any Promising frame and traps under JSPI).
+    /// Instead resolve the shim's arg-name → source-instance /
+    /// export-name pair and invoke that function AFTER instantiate
+    /// settles.
+    ///
+    /// `arg_source_global_ci` is the global core-instance index the
+    /// shim's `import "" "" (func)` binding was wired to;
+    /// `arg_source_export` is the export name inside that instance.
+    /// The emitter reaches through
+    /// `_instances[arg_source_global_ci][arg_source_export]` for the
+    /// callable.
+    ShimTarget {
+        arg_source_global_ci: u32,
+        arg_source_export: String,
+    },
 }
 
 impl Wiring {
@@ -1863,6 +1920,227 @@ fn topological_reorder_emission(
     Ok(())
 }
 
+/// Gap C — detect deferred start invocations on every instantiated
+/// core module.
+///
+/// Walks `wiring`'s emission order and, for each `Instantiate` entry,
+/// looks up the target core module in `tree.core_modules` (matched by
+/// (component_path, index_in_component)). Applies two detection
+/// heuristics per module:
+///
+/// 1. **wasm-component-ld reactor start-shim.**
+///    [`detect_wasi_reactor_start_shim`] returns `Some(_)` when the
+///    module has exactly the shim shape (one func import, zero
+///    exports, wasm `(start 0)`). The shim exists purely so the
+///    engine's `(start)` invocation fires the imported function under
+///    the runtime's Promising frame. Under `WebAssembly.instantiate`
+///    the start section runs eagerly WITHOUT a Promising frame — any
+///    JSPI-suspending import the target transitively reaches traps
+///    with "trying to suspend without a promising frame". The
+///    emitter's remedy: skip the shim's `WebAssembly.instantiate`
+///    call and fire the resolved import target after every other
+///    core-instance settles.
+/// 2. **Reactor `_initialize` / command `_start` exports.**
+///    [`detect_reactor_exports`] returns which of those two names the
+///    module exports. Either signals that the module needs a post-
+///    instantiate init call before user exports become safe to
+///    invoke.
+///
+/// Both cases append a [`DeferredStart`] to `wiring.deferred_starts`.
+/// The emitter walks that list at the end of `instantiate()` (after
+/// every JSPI import wrapper is wired) and fires each invocation
+/// inside a `WebAssembly.promising` frame under JSPI so
+/// Suspending imports the initializer transitively reaches have a
+/// boundary to yield to.
+///
+/// For the shim case, this function also mutates the shim's core-
+/// instance entry to a synthetic `FromExports { entries: [] }` so
+/// downstream emission still allocates the `_instances[G]` slot but
+/// skips the `WebAssembly.instantiate` call. The shim's start-target
+/// import [0]'s field-name is re-parsed from the module's raw bytes
+/// to compose the deferred-invoke reference.
+fn detect_deferred_starts(tree: &ComponentTree, wiring: &mut Wiring) -> Result<()> {
+    // Build a lookup: (component_path, index_in_component) -> &CoreModule
+    // so per-instance module-bytes access is O(1) at the cost of a
+    // single pre-pass over `tree.core_modules`.
+    let mut module_by_slot: HashMap<(Vec<u32>, u32), &crate::component::CoreModule> =
+        HashMap::with_capacity(tree.core_modules.len());
+    for m in &tree.core_modules {
+        module_by_slot.insert((m.component_path.clone(), m.index_in_component), m);
+    }
+
+    // Collect deferred starts + shim conversions in one pass over the
+    // emission order. Mutating `wiring.scopes` requires a two-phase
+    // approach: gather the (scope_path, local_idx, DeferredStart,
+    // maybe convert-to-from-exports) list first, then apply it.
+    let mut collected: Vec<(Vec<u32>, u32, DeferredStart, bool)> = Vec::new();
+
+    for (scope_path, local_idx) in &wiring.emission_order {
+        let scope = wiring.scope(scope_path)?;
+        let ci = scope
+            .core_instances
+            .get(*local_idx as usize)
+            .ok_or_else(|| {
+                anyhow!(
+                    "deferred-start scan: scope {:?} local {} out of range",
+                    scope_path,
+                    local_idx
+                )
+            })?;
+        let CoreInstanceWiring::Instantiate {
+            module_index,
+            args,
+        } = ci
+        else {
+            // FromExports bags don't have instantiate-triggered starts.
+            continue;
+        };
+        let module = match module_by_slot.get(&(scope_path.clone(), *module_index)) {
+            Some(m) => *m,
+            None => {
+                // Shouldn't happen; the walker + wiring extractor
+                // agree on the module space. Skip defensively rather
+                // than fail — a missing module here would already have
+                // tripped downstream instantiation.
+                continue;
+            }
+        };
+        let global = wiring.global_ci(scope_path, *local_idx)?;
+
+        // Case 1: shim shape → skip instantiate, invoke arg's target.
+        if let Some(_shim_start_idx) = detect_wasi_reactor_start_shim(&module.bytes) {
+            // Parse the shim's import field-name (import [0] under the
+            // module_name we get from args[0].name — for the canonical
+            // wasm-component-ld shim both are "" but we don't hard-
+            // code that in case a future toolchain rev picks other
+            // names).
+            let field_name = shim_import_field_name(&module.bytes).ok_or_else(|| {
+                anyhow!(
+                    "deferred-start scan: shim at scope {:?} local {} matched shape but its \
+                     import section did not yield a field name (walker/parser disagreement)",
+                    scope_path,
+                    local_idx
+                )
+            })?;
+            // Resolve the arg[0] source instance → its global index.
+            // The shim has exactly one func import; args wire it via
+            // (module_name -> source_core_instance). We look up the
+            // first (and only) arg's source.
+            let arg = args.first().ok_or_else(|| {
+                anyhow!(
+                    "deferred-start scan: shim at scope {:?} local {} has no instantiate \
+                     args to resolve the start-target from",
+                    scope_path,
+                    local_idx
+                )
+            })?;
+            let source_global = wiring.global_ci(scope_path, arg.core_instance_index)?;
+            collected.push((
+                scope_path.clone(),
+                *local_idx,
+                DeferredStart::ShimTarget {
+                    arg_source_global_ci: source_global,
+                    arg_source_export: field_name,
+                },
+                true,
+            ));
+            continue;
+        }
+
+        // Case 2: module exports _initialize or _start.
+        let reactor = detect_reactor_exports(&module.bytes);
+        // Preference: prefer `_initialize` (reactor-style; safe to
+        // call unconditionally, no side-effect on stdout/argv) over
+        // `_start` (command-style; typically only fires once via
+        // wasi:cli/run's canon-lifted trampoline anyway). A module
+        // that exports both is exceptionally rare in the wild but the
+        // preference lets a reactor+command hybrid still work.
+        if reactor.has_initialize {
+            collected.push((
+                scope_path.clone(),
+                *local_idx,
+                DeferredStart::ExportedFunc {
+                    global_ci_idx: global,
+                    export_name: "_initialize",
+                },
+                false,
+            ));
+        } else if reactor.has_start {
+            collected.push((
+                scope_path.clone(),
+                *local_idx,
+                DeferredStart::ExportedFunc {
+                    global_ci_idx: global,
+                    export_name: "_start",
+                },
+                false,
+            ));
+        }
+    }
+
+    // Apply the collected results: append each DeferredStart in the
+    // emission order encountered, and rewrite each shim's core-
+    // instance entry to an empty FromExports bag so downstream
+    // emission allocates the slot without firing the start section.
+    for (scope_path, local_idx, start, convert_shim) in collected {
+        wiring.deferred_starts.push(start);
+        if convert_shim {
+            let scope = wiring.scopes.get_mut(&scope_path).ok_or_else(|| {
+                anyhow!(
+                    "deferred-start apply: scope {:?} disappeared between collect and apply",
+                    scope_path
+                )
+            })?;
+            let slot = scope
+                .core_instances
+                .get_mut(local_idx as usize)
+                .ok_or_else(|| {
+                    anyhow!(
+                        "deferred-start apply: scope {:?} local {} out of range",
+                        scope_path,
+                        local_idx
+                    )
+                })?;
+            *slot = CoreInstanceWiring::FromExports { entries: Vec::new() };
+        }
+    }
+
+    Ok(())
+}
+
+/// Extract the shim's import [0] field name from the raw core-module
+/// bytes. Only recognises the canonical shim shape (one func import
+/// wired through any of wasmparser's Single/Compact1/Compact2 import
+/// encodings). Returns `None` on parse error or a zero-import module.
+fn shim_import_field_name(bytes: &[u8]) -> Option<String> {
+    for payload in Parser::new(0).parse_all(bytes) {
+        let payload = payload.ok()?;
+        if let Payload::ImportSection(reader) = payload {
+            for group in reader {
+                let group = group.ok()?;
+                match group {
+                    wasmparser::Imports::Single(_, imp) => {
+                        return Some(imp.name.to_string());
+                    }
+                    wasmparser::Imports::Compact1 { items, .. } => {
+                        for item in items {
+                            let item = item.ok()?;
+                            return Some(item.name.to_string());
+                        }
+                    }
+                    wasmparser::Imports::Compact2 { names, .. } => {
+                        for name in names {
+                            let name = name.ok()?;
+                            return Some(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Return the set of global core-instance indices this core-instance
 /// depends on. Called per (scope, local_idx) pair at plan-time.
 fn compute_ci_predecessors(
@@ -2421,6 +2699,18 @@ fn emit_transpile_instantiate(
     // top-level export trampolines (below) can source from root scope
     // even when root has no canon-lift declaring memory.
     emit_root_scope_alias(out)?;
+
+    // Gap C — deferred start-function invocations. Fires reactor
+    // `_initialize` / command `_start` core exports and any
+    // wasm-component-ld start-shim's arg-resolved target function
+    // AFTER every core-instance has been materialised and every
+    // JSPI import trampoline is wired to `_wasmImports`. Under
+    // `--async-imports` each invocation is wrapped in
+    // `WebAssembly.promising(...)` so a JSPI-suspending import the
+    // initializer transitively reaches has a Promising frame to
+    // yield through. See `detect_deferred_starts` for how the list
+    // is populated.
+    emit_deferred_starts(ctx, wiring, out)?;
 
     // Phase 2g/2h — populate `_instance.exports[<core_name>]` for every
     // WIT-declared top-level export. The single-module lane assumes
@@ -4153,6 +4443,104 @@ fn emit_root_scope_alias(out: &mut String) -> Result<()> {
     )?;
     writeln!(out, "    _scopeMem[\"root\"] = _memory;")?;
     writeln!(out, "    _scopeRealloc[\"root\"] = _realloc;")?;
+    Ok(())
+}
+
+/// Gap C — emit each deferred start invocation as one awaited call
+/// after every core-instance is materialised.
+///
+/// The list is populated by [`detect_deferred_starts`]. Two shapes:
+///
+/// - [`DeferredStart::ExportedFunc`] resolves to
+///   `_instances[G][export_name]`. A missing entry (module doesn't
+///   actually publish the export we expect) is treated as a no-op —
+///   the detector's export scan and the emit-time slot are decoupled,
+///   and defensive skip beats a hard trap on a shape mismatch.
+/// - [`DeferredStart::ShimTarget`] resolves to
+///   `_instances[G][arg_source_export]`. The shim's original
+///   `WebAssembly.instantiate` call was skipped upstream (see
+///   `detect_deferred_starts`'s `convert-to-from-exports` mutation);
+///   this emits the callable invocation that would otherwise have
+///   fired inside the instantiate's implicit `(start)` execution.
+///
+/// Under `--async-imports`, each callable is wrapped in
+/// `WebAssembly.promising(...)` and awaited — the wrap requires a
+/// `WebAssembly.Function` (which raw core exports are; JS closures
+/// are not), and we assume that per the fixture shape. Without JSPI
+/// the call is a plain synchronous invocation.
+///
+/// Emits nothing when `wiring.deferred_starts` is empty (the common
+/// case for command-style adopts with no reactor entry points and no
+/// wasm-component-ld shim).
+fn emit_deferred_starts(
+    ctx: &Ctx<'_>,
+    wiring: &Wiring,
+    out: &mut String,
+) -> Result<()> {
+    if wiring.deferred_starts.is_empty() {
+        return Ok(());
+    }
+    let jspi = !ctx.options.async_imports.is_empty();
+    writeln!(
+        out,
+        "    // Gap C — deferred start-function invocations. Fires \
+         reactor/command entry points on each core instance whose \
+         module declared one, and any wasm-component-ld start-shim's \
+         resolved target function. Under JSPI each call is wrapped in \
+         `WebAssembly.promising` so JSPI-suspending imports the \
+         initializer transitively reaches have a boundary to yield to."
+    )?;
+    for start in &wiring.deferred_starts {
+        let (global, export_name, comment) = match start {
+            DeferredStart::ExportedFunc {
+                global_ci_idx,
+                export_name,
+            } => (
+                *global_ci_idx,
+                (*export_name).to_string(),
+                format!("core-instance {global_ci_idx} exports `{export_name}`"),
+            ),
+            DeferredStart::ShimTarget {
+                arg_source_global_ci,
+                arg_source_export,
+            } => (
+                *arg_source_global_ci,
+                arg_source_export.clone(),
+                format!(
+                    "wasm-component-ld start-shim target: core-instance {arg_source_global_ci} export `{arg_source_export}`"
+                ),
+            ),
+        };
+        writeln!(out, "    // {comment}")?;
+        writeln!(out, "    {{")?;
+        writeln!(
+            out,
+            "        const _startFn = _instances[{global}] && _instances[{global}][{name_lit}];",
+            name_lit = js_string(&export_name)
+        )?;
+        // Guard: some fixtures may have export-scan drift; skip a
+        // missing function rather than throwing at instantiate time.
+        writeln!(out, "        if (typeof _startFn === \"function\") {{")?;
+        if jspi {
+            writeln!(
+                out,
+                "            // JSPI: raw wasm exports need `WebAssembly.promising` \
+                 to establish a suspend-safe frame around the initializer's \
+                 transitive Suspending imports."
+            )?;
+            writeln!(
+                out,
+                "            const _startPromising = (typeof WebAssembly.promising === \"function\" && typeof WebAssembly.Function === \"function\" && _startFn instanceof WebAssembly.Function)"
+            )?;
+            writeln!(out, "                ? WebAssembly.promising(_startFn)")?;
+            writeln!(out, "                : _startFn;")?;
+            writeln!(out, "            await _startPromising();")?;
+        } else {
+            writeln!(out, "            _startFn();")?;
+        }
+        writeln!(out, "        }}")?;
+        writeln!(out, "    }}")?;
+    }
     Ok(())
 }
 

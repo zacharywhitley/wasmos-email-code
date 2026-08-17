@@ -699,6 +699,199 @@ pub fn walk(bytes: &[u8]) -> Result<ComponentTree, WalkError> {
     Ok(out)
 }
 
+// ------- reactor / start-shim detection (Gap C) -------------------
+
+/// Reactor / command style exports observed on a core module.
+///
+/// wit-component-emitted components can shape as:
+///
+/// - **command** — the guest exports `_start` (LLVM-emitted entry) OR
+///   the WIT world exports `wasi:cli/run@0.2.x` whose canon-lifted
+///   backing func fires the module's constructors on first call.
+/// - **reactor** — the guest exports `_initialize` (LLVM `--reactor`).
+///   The host is expected to invoke `_initialize` once, AFTER
+///   instantiate settles, before calling any user export.
+///
+/// Under wasmtime, the p1→p2 preview-adapter's `State::new` uses
+/// `cabi_import_realloc` for lazy per-instance state, but reactor
+/// components still need `_initialize` fired explicitly — otherwise
+/// their `__wasm_call_ctors` chain never runs and later user-export
+/// calls trap on uninitialised state. The JS transpile emitter must
+/// mirror that discipline; this record surfaces which pattern each
+/// core module needs.
+///
+/// Populated by [`detect_reactor_exports`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReactorExports {
+    /// The module exports a `_initialize` function (reactor entry).
+    pub has_initialize: bool,
+    /// The module exports a `_start` function (command entry). Only
+    /// meaningful when the transpile driver bypasses the wasi:cli/run
+    /// export — the sig-typed `run` export normally supersedes `_start`
+    /// invocation, but a `_start`-only fixture is still useful to test
+    /// against.
+    pub has_start: bool,
+}
+
+impl ReactorExports {
+    /// True when this module has neither a reactor init nor a command
+    /// start export. Emitters can short-circuit the deferred-invoke
+    /// pass for these modules.
+    #[must_use]
+    pub fn is_none(self) -> bool {
+        !self.has_initialize && !self.has_start
+    }
+}
+
+/// Recognise the `wasm-component-ld` reactor start-shim pattern in a
+/// core module's raw bytes.
+///
+/// wasm-component-ld emits a fourth core module inside every reactor
+/// component whose sole purpose is to fire `_initialize` on the main
+/// workload via the wasm `(start)` section:
+///
+/// ```wasm
+/// (core module $start-shim-module
+///   (type (func))
+///   (import "" "" (func 0 (type 0)))
+///   (start 0)
+/// )
+/// ```
+///
+/// Under `WebAssembly.instantiate` the start section runs eagerly
+/// inside the instantiate call — but that call has no
+/// `WebAssembly.promising` frame surrounding it under JSPI, so any
+/// Suspending WASI import the start function transitively reaches
+/// (e.g. a C++ ctor calling `getenv`) traps mid-way with "trying to
+/// suspend without a promising frame". The `_initialize` guard flag
+/// gets set (partial success) but `__wasm_call_ctors` never
+/// completes, leaving `static const T FOO = f();` globals at BSS
+/// zero. The runtime interpreter side documents the full trace in
+/// `~/git/wasm-cm/crates/wasmcm-runtime/src/ir_helpers.rs:202+`.
+///
+/// The workaround (see `emit::transpile`'s deferred-init pass): skip
+/// this shim's instantiation entirely, resolve its start-target
+/// import to the concrete backing core function (typically an
+/// `_initialize` export exposed by another instance), and invoke that
+/// function AFTER the whole instantiate pipeline settles — inside a
+/// `WebAssembly.promising`-wrapped call under JSPI so Suspending
+/// WASI imports have a boundary to yield to.
+///
+/// Returns `Some(start_func_import_idx)` if the module is exactly
+/// the shim shape: one import (any name — we don't lock in the
+/// convention that it's `("" "")`, since a future toolchain rev
+/// might pick something else), zero exports, one start section
+/// pointing at that import. Legitimate workloads with start
+/// sections don't match this shape (they have real exports).
+///
+/// Ported verbatim from `wasm-cm/crates/wasmcm-runtime/src/
+/// ir_helpers.rs::detect_wasi_reactor_start_shim`.
+#[must_use]
+pub fn detect_wasi_reactor_start_shim(bytes: &[u8]) -> Option<u32> {
+    let mut n_func_imports: u32 = 0;
+    let mut n_non_func_imports: u32 = 0;
+    let mut n_exports: u32 = 0;
+    let mut start_func: Option<u32> = None;
+
+    // wasmparser's ImportSectionReader yields `Imports` (an enum with
+    // Single/Compact1/Compact2 shapes for the various wasm binary
+    // encodings). Rather than duplicate that dispatch, walk each
+    // sub-form and count what kind of import it is.
+    let mut count_import_kind = |ty: wasmparser::TypeRef| match ty {
+        wasmparser::TypeRef::Func(_) => n_func_imports += 1,
+        _ => n_non_func_imports += 1,
+    };
+
+    for payload in Parser::new(0).parse_all(bytes) {
+        let payload = payload.ok()?;
+        match payload {
+            Payload::ImportSection(reader) => {
+                for group in reader {
+                    let group = group.ok()?;
+                    match group {
+                        wasmparser::Imports::Single(_, imp) => {
+                            count_import_kind(imp.ty);
+                        }
+                        wasmparser::Imports::Compact1 { items, .. } => {
+                            for item in items {
+                                let item = item.ok()?;
+                                count_import_kind(item.ty);
+                            }
+                        }
+                        wasmparser::Imports::Compact2 { ty, names, .. } => {
+                            // All entries under Compact2 share the
+                            // same TypeRef; multiply by the name count.
+                            let mut n_names: u32 = 0;
+                            for _ in names {
+                                n_names += 1;
+                            }
+                            for _ in 0..n_names {
+                                count_import_kind(ty);
+                            }
+                        }
+                    }
+                }
+            }
+            Payload::ExportSection(reader) => {
+                for _ in reader {
+                    n_exports += 1;
+                }
+            }
+            Payload::StartSection { func, .. } => {
+                start_func = Some(func);
+            }
+            _ => { /* skip other sections */ }
+        }
+    }
+
+    if let Some(fn_idx) = start_func {
+        if n_func_imports == 1 && n_non_func_imports == 0 && n_exports == 0 && fn_idx == 0 {
+            return Some(fn_idx);
+        }
+    }
+    None
+}
+
+/// Inspect a core module's export section and record whether it
+/// exports `_initialize` (reactor entry) and/or `_start` (command
+/// entry). Used by the emitter's deferred-init pass to know which
+/// entry point to call on which core instance after instantiation
+/// settles.
+///
+/// Returns an empty [`ReactorExports`] on parse error — treats a
+/// non-parseable core module as if it had no entry-point exports.
+/// The emitter's downstream code already handles the zero case (no
+/// invocation emitted) so a defensive default is safe.
+#[must_use]
+pub fn detect_reactor_exports(bytes: &[u8]) -> ReactorExports {
+    let mut out = ReactorExports::default();
+
+    for payload in Parser::new(0).parse_all(bytes) {
+        let Ok(payload) = payload else {
+            return ReactorExports::default();
+        };
+        if let Payload::ExportSection(reader) = payload {
+            for entry in reader {
+                let Ok(export) = entry else {
+                    return ReactorExports::default();
+                };
+                if !matches!(export.kind, wasmparser::ExternalKind::Func) {
+                    continue;
+                }
+                match export.name {
+                    "_initialize" => out.has_initialize = true,
+                    "_start" => out.has_start = true,
+                    _ => {}
+                }
+                if out.has_initialize && out.has_start {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
 // ------- helpers --------------------------------------------------
 
 fn grow<T: Copy>(v: &mut Vec<T>, target_len: usize, fill: T) {
@@ -789,6 +982,179 @@ fn fx_hash_bytes(bytes: &[u8]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut h);
     h.finish()
+}
+
+#[cfg(test)]
+mod reactor_detection_tests {
+    use super::*;
+
+    // Small helper: encode a minimal core-module wasm binary via wat.
+    // We can't `use wat` directly without depending on it — the crate
+    // is dev-dep-only in wasmparser transitively but not re-exported.
+    // Instead we hand-assemble the raw bytes for the two shapes we
+    // want to cover. Both are stable across wasm 1.0 encoders.
+
+    /// Hand-assemble a core-module whose ONLY content is the reactor
+    /// start-shim shape. Matches the wasm-component-ld shim exactly:
+    ///   (module
+    ///     (type (func))
+    ///     (import "" "" (func 0 (type 0)))
+    ///     (start 0))
+    ///
+    /// The layout below is the LEB128-encoded wire form; every field
+    /// is annotated so a future rev can audit against the wasm 1.0
+    /// spec §5.4 without re-deriving the offsets.
+    fn shim_module_bytes() -> Vec<u8> {
+        let mut m: Vec<u8> = Vec::new();
+        // Magic + version.
+        m.extend_from_slice(b"\0asm");
+        m.extend_from_slice(&[0x01, 0x00, 0x00, 0x00]);
+        // Type section (id=1): 1 type — (func () ()).
+        m.push(0x01); // section id
+        m.push(0x04); // section size
+        m.push(0x01); // count = 1
+        m.push(0x60); // func type
+        m.push(0x00); // 0 params
+        m.push(0x00); // 0 results
+        // Import section (id=2): 1 import — ("" "" (func 0)).
+        m.push(0x02); // section id
+        m.push(0x05); // section size
+        m.push(0x01); // count = 1
+        m.push(0x00); // module name len = 0
+        m.push(0x00); // field name len = 0
+        m.push(0x00); // import kind = func
+        m.push(0x00); // type index = 0
+        // Start section (id=8): func idx = 0.
+        m.push(0x08); // section id
+        m.push(0x01); // section size
+        m.push(0x00); // func idx = 0
+        m
+    }
+
+    /// Hand-assemble a core-module that exports `_initialize` (a
+    /// reactor entry point). Two funcs total: one imported, one
+    /// defined and exported. Chosen shape so it explicitly is NOT
+    /// the shim (has an export, no start section).
+    fn initialize_module_bytes() -> Vec<u8> {
+        let mut m: Vec<u8> = Vec::new();
+        m.extend_from_slice(b"\0asm");
+        m.extend_from_slice(&[0x01, 0x00, 0x00, 0x00]);
+        // Type section: 1 func type (no params, no results).
+        m.push(0x01);
+        m.push(0x04);
+        m.push(0x01);
+        m.push(0x60);
+        m.push(0x00);
+        m.push(0x00);
+        // Function section: 1 func using type 0.
+        m.push(0x03);
+        m.push(0x02);
+        m.push(0x01);
+        m.push(0x00);
+        // Export section: 1 export "_initialize" (func 0).
+        // Section body = 1 (count) + 1 (name-len byte) + 11 (name) +
+        //                1 (kind) + 1 (idx) = 15 bytes = 0x0F.
+        m.push(0x07);
+        m.push(0x0F);
+        m.push(0x01); // count = 1
+        m.push(0x0B); // name len = 11
+        m.extend_from_slice(b"_initialize");
+        m.push(0x00); // export kind = func
+        m.push(0x00); // func idx = 0
+        // Code section: 1 body — end.
+        m.push(0x0A);
+        m.push(0x04);
+        m.push(0x01);
+        m.push(0x02);
+        m.push(0x00);
+        m.push(0x0B);
+        m
+    }
+
+    /// Hand-assemble a plain workload module that exports "foo" —
+    /// negative case for both detectors.
+    fn plain_module_bytes() -> Vec<u8> {
+        let mut m: Vec<u8> = Vec::new();
+        m.extend_from_slice(b"\0asm");
+        m.extend_from_slice(&[0x01, 0x00, 0x00, 0x00]);
+        m.push(0x01);
+        m.push(0x04);
+        m.push(0x01);
+        m.push(0x60);
+        m.push(0x00);
+        m.push(0x00);
+        m.push(0x03);
+        m.push(0x02);
+        m.push(0x01);
+        m.push(0x00);
+        // Export section: 1 export "foo" (func 0).
+        m.push(0x07);
+        m.push(0x07);
+        m.push(0x01);
+        m.push(0x03);
+        m.extend_from_slice(b"foo");
+        m.push(0x00);
+        m.push(0x00);
+        m.push(0x0A);
+        m.push(0x04);
+        m.push(0x01);
+        m.push(0x02);
+        m.push(0x00);
+        m.push(0x0B);
+        m
+    }
+
+    #[test]
+    fn detects_wasm_component_ld_start_shim_shape() {
+        let bytes = shim_module_bytes();
+        assert_eq!(detect_wasi_reactor_start_shim(&bytes), Some(0));
+    }
+
+    #[test]
+    fn does_not_match_shim_when_extra_export_present() {
+        // An initialize-exporting module has 0 imports + 1 export +
+        // no start section — differs from the shim on THREE fields.
+        let bytes = initialize_module_bytes();
+        assert_eq!(detect_wasi_reactor_start_shim(&bytes), None);
+    }
+
+    #[test]
+    fn does_not_match_shim_for_plain_workload() {
+        let bytes = plain_module_bytes();
+        assert_eq!(detect_wasi_reactor_start_shim(&bytes), None);
+    }
+
+    #[test]
+    fn shim_bytes_are_not_detected_as_reactor_exports() {
+        // The shim has zero exports so both `has_initialize` and
+        // `has_start` must stay false.
+        let bytes = shim_module_bytes();
+        let r = detect_reactor_exports(&bytes);
+        assert!(r.is_none());
+    }
+
+    #[test]
+    fn detects_underscore_initialize_export() {
+        let bytes = initialize_module_bytes();
+        let r = detect_reactor_exports(&bytes);
+        assert!(r.has_initialize);
+        assert!(!r.has_start);
+    }
+
+    #[test]
+    fn plain_module_has_neither_initialize_nor_start() {
+        let bytes = plain_module_bytes();
+        let r = detect_reactor_exports(&bytes);
+        assert!(r.is_none());
+    }
+
+    #[test]
+    fn detect_reactor_exports_returns_defaults_on_parse_error() {
+        // Truncated after magic — parser fails immediately.
+        let bytes: Vec<u8> = b"\0asm\x01\x00\x00\x00\x01".to_vec();
+        let r = detect_reactor_exports(&bytes);
+        assert!(r.is_none());
+    }
 }
 
 impl ComponentTree {

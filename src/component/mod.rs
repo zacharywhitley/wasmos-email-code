@@ -23,9 +23,9 @@
 pub mod walker;
 
 pub use walker::{
-    walk, Alias, AliasKind, ComponentInstance_, ComponentInstanceKind, ComponentTree,
-    CoreInstance, CoreInstanceKind, CoreModule, Export, ExternKind, Import, OuterAliasSort,
-    WalkError,
+    detect_reactor_exports, detect_wasi_reactor_start_shim, walk, Alias, AliasKind,
+    ComponentInstance_, ComponentInstanceKind, ComponentTree, CoreInstance, CoreInstanceKind,
+    CoreModule, Export, ExternKind, Import, OuterAliasSort, ReactorExports, WalkError,
 };
 
 use serde_json::{json, Value};
