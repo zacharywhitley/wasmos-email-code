@@ -1947,6 +1947,120 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
         }
     }
 
+    /// Phase 2ℓ.7 — walk an instance type's declarations, returning
+    /// `(type_exports_by_name, func_exports_by_name)`. Isolated as a
+    /// helper because the ComponentImportSection path (boundary-sig
+    /// extraction) and the ComponentAliasSection path
+    /// (InstanceExport{kind=Type} alias resolution — Phase 2ℓ.7's
+    /// cross-scope datetime fix) both need this walk.
+    ///
+    /// `outer_scopes` is a slice of outer-scope DefinedMaps in
+    /// outward-to-inward order — the LAST entry is the DIRECT enclosing
+    /// scope. Used to resolve `ComponentAlias::Outer{kind=Type, count,
+    /// index}` inside CITD::Alias arms (count=1 → look at
+    /// outer_scopes.last()). Without this, `alias outer 1 N (type M)`
+    /// inside a wasi:filesystem/types instance-type declaration leaves
+    /// inner_defined[M] empty; subsequent option<M> / record fields
+    /// fail to resolve → the outer result<descriptor-stat, error-code>
+    /// degrades to Aggregate → trampoline's 8-byte over-write hits.
+    fn walk_instance_decls<'d>(
+        decls: &[CITD<'d>],
+        outer_scopes: &[&DefinedMap],
+    ) -> (
+        HashMap<String, WitPrimType>,
+        HashMap<String, WitSig>,
+    ) {
+        let mut inner_defined: DefinedMap = HashMap::new();
+        let mut inner_funcs: HashMap<u32, WitSig> = HashMap::new();
+        let mut type_exports: HashMap<String, WitPrimType> = HashMap::new();
+        let mut func_exports: HashMap<String, WitSig> = HashMap::new();
+        let mut inner_ti: u32 = 0;
+        for d in decls {
+            match d {
+                CITD::Type(ct) => {
+                    match ct {
+                        CT::Defined(dt) => {
+                            let snapshot = inner_defined.clone();
+                            inner_defined
+                                .insert(inner_ti, defined_to_prim(dt, &snapshot));
+                        }
+                        CT::Func(ft) => {
+                            let params: Vec<WitPrimType> = ft
+                                .params
+                                .iter()
+                                .map(|(_, vt)| valtype_to_prim(vt, &inner_defined))
+                                .collect();
+                            let result = ft
+                                .result
+                                .as_ref()
+                                .map(|vt| valtype_to_prim(vt, &inner_defined));
+                            inner_funcs
+                                .insert(inner_ti, WitSig { params, result });
+                        }
+                        _ => {}
+                    }
+                    inner_ti += 1;
+                }
+                CITD::Alias(alias) => {
+                    // Phase 2ℓ.7 — resolve Outer{kind=Type} aliases from
+                    // the enclosing scopes' defined_stack. `count=1`
+                    // targets the direct enclosing scope
+                    // (outer_scopes.last()); larger counts walk further
+                    // out.
+                    if let ComponentAlias::Outer {
+                        kind: ComponentOuterAliasKind::Type,
+                        count,
+                        index,
+                    } = alias
+                    {
+                        // count is 1-indexed for the immediate outer.
+                        let cnt = *count as usize;
+                        let n = outer_scopes.len();
+                        if cnt >= 1 && cnt <= n {
+                            let target = &outer_scopes[n - cnt];
+                            if let Some(p) = target.get(index).cloned() {
+                                inner_defined.insert(inner_ti, p);
+                            }
+                        }
+                    }
+                    inner_ti += 1;
+                }
+                CITD::Export { name, ty } => {
+                    match ty {
+                        ComponentTypeRef::Func(fidx) => {
+                            if let Some(sig) = inner_funcs.get(fidx).cloned() {
+                                func_exports.insert(name.name.to_string(), sig);
+                            }
+                            // Func exports don't allocate a new type-
+                            // space slot (Phase 2j empirical verification).
+                        }
+                        ComponentTypeRef::Type(bounds) => {
+                            if let wasmparser::TypeBounds::Eq(src_idx) = bounds
+                            {
+                                if let Some(p) =
+                                    inner_defined.get(src_idx).cloned()
+                                {
+                                    inner_defined.insert(inner_ti, p.clone());
+                                    type_exports
+                                        .insert(name.name.to_string(), p);
+                                }
+                                if let Some(fsig) =
+                                    inner_funcs.get(src_idx).cloned()
+                                {
+                                    inner_funcs.insert(inner_ti, fsig);
+                                }
+                            }
+                            inner_ti += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        (type_exports, func_exports)
+    }
+
     // Walk the component structure and populate per-scope type slots
     // + boundary sigs. Runs a fresh wasmparser pass (~50-100 μs on
     // typical composed components).
@@ -1961,6 +2075,20 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
     let mut defined_stack: Vec<DefinedMap> = vec![HashMap::new()];
     // Component-type index counter per scope.
     let mut type_index_stack: Vec<u32> = vec![0];
+    // Phase 2ℓ.7 — component-instance-index cursor per scope. Distinct
+    // from `type_index_stack`: component-space instances have their
+    // own index space, populated by ComponentImportSection (Instance-
+    // typed imports) and ComponentInstanceSection (Instantiate /
+    // FromExports).
+    let mut ci_cursor_stack: Vec<u32> = vec![0];
+    // Phase 2ℓ.7 — per-scope map: component-instance-index →
+    // (imported-instance's exported type-name → resolved WitPrimType).
+    // Populated when a ComponentImportSection sees an
+    // Instance-typed import. Consumed by ComponentAliasSection's
+    // InstanceExport{kind=Type} arm to resolve `alias export <instance>
+    // "<name>" (type <new>)` without re-walking the instance's decls.
+    let mut imported_inst_exports_stack: Vec<HashMap<u32, HashMap<String, WitPrimType>>> =
+        vec![HashMap::new()];
 
     for payload in Parser::new(0).parse_all(bytes) {
         let payload = payload.context("wasmparser payload (P2h type pass)")?;
@@ -1983,6 +2111,8 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                 instance_stack.push(HashMap::new());
                 defined_stack.push(HashMap::new());
                 type_index_stack.push(0);
+                ci_cursor_stack.push(0);
+                imported_inst_exports_stack.push(HashMap::new());
             }
             Payload::End(_) => {
                 if !path.is_empty() {
@@ -1994,6 +2124,8 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                     instance_stack.pop();
                     defined_stack.pop();
                     type_index_stack.pop();
+                    ci_cursor_stack.pop();
+                    imported_inst_exports_stack.pop();
                 }
             }
             Payload::ModuleSection { .. } => {
@@ -2055,17 +2187,63 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
             Payload::ComponentAliasSection(reader) => {
                 for entry in reader {
                     let entry = entry.context("component alias section (P2h)")?;
-                    let allocates_type_slot = match entry {
-                        ComponentAlias::InstanceExport { kind, .. } => {
-                            matches!(kind, ComponentExternalKind::Type)
+                    // Phase 2ℓ.7 — resolve InstanceExport{kind=Type}
+                    // and Outer{kind=Type} aliases into `defined_stack`
+                    // so subsequent record/variant field references
+                    // find the layout. Without this the wac-plug'd
+                    // wasi:filesystem/types nested component's
+                    // `alias export $wasi:clocks/wall-clock@0.2.3
+                    //  "datetime" (type $datetime (;11;))` leaves slot
+                    // 11 empty → `option<$datetime>` (type 18) doesn't
+                    // resolve → `descriptor-stat` (type 19) degrades
+                    // to Aggregate → the outer `result<descriptor-stat,
+                    // error-code>` (type 55) also degrades → the
+                    // trampoline hits the 8-byte fallback that clobbers
+                    // 40 bytes of the caller's 48-byte return-area
+                    // (Phase 2ℓ.6 landing doc §4's load-bearing trap).
+                    match entry {
+                        ComponentAlias::InstanceExport {
+                            kind, instance_index, name,
+                        } if matches!(kind, ComponentExternalKind::Type) => {
+                            let cur = *type_index_stack.last().unwrap();
+                            if let Some(exports) = imported_inst_exports_stack
+                                .last()
+                                .unwrap()
+                                .get(&instance_index)
+                            {
+                                if let Some(p) = exports.get(name).cloned() {
+                                    defined_stack
+                                        .last_mut()
+                                        .unwrap()
+                                        .insert(cur, p);
+                                }
+                            }
+                            *type_index_stack.last_mut().unwrap() += 1;
                         }
-                        ComponentAlias::Outer { kind, .. } => {
-                            matches!(kind, ComponentOuterAliasKind::Type)
+                        ComponentAlias::Outer {
+                            kind, count, index,
+                        } if matches!(kind, ComponentOuterAliasKind::Type) => {
+                            let cur = *type_index_stack.last().unwrap();
+                            // `count` = number of scopes to walk up
+                            // from the current one. `defined_stack.len()
+                            //  - 1 - count as usize` is the target
+                            // stack index.
+                            let depth = defined_stack.len();
+                            let target = (depth as u32).checked_sub(1 + count);
+                            if let Some(target_depth) = target {
+                                if let Some(p) = defined_stack
+                                    .get(target_depth as usize)
+                                    .and_then(|m| m.get(&index).cloned())
+                                {
+                                    defined_stack
+                                        .last_mut()
+                                        .unwrap()
+                                        .insert(cur, p);
+                                }
+                            }
+                            *type_index_stack.last_mut().unwrap() += 1;
                         }
-                        _ => false,
-                    };
-                    if allocates_type_slot {
-                        *type_index_stack.last_mut().unwrap() += 1;
+                        _ => {}
                     }
                 }
             }
@@ -2074,147 +2252,85 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                 // (rare in wac-plug output — the shim tends to Instance-
                 // import — but the component-model type-index space is
                 // shared across imports/exports/aliases/type-sections).
+                //
+                // Phase 2ℓ.7 — a `(import "..." (type <new> (eq <src>)))`
+                // aliases the source type into the new type slot. Copy
+                // the resolved `defined_stack` entry across so
+                // subsequent record fields / variant arms that reference
+                // the new slot (typically via `$name` aliases in the
+                // component's own body) resolve to the same
+                // canonical-ABI layout. Without this the wasi:filesystem/
+                // types nested component's `(import "import-type-datetime"
+                // (type 5 (eq 4)))` leaves slot 5 empty in defined_stack;
+                // the subsequent `type 18 = option<$datetime>` then finds
+                // no layout for slot 5 → `arm_layout` returns None →
+                // `descriptor-stat` degrades to Aggregate → the outer
+                // `result<descriptor-stat, error-code>` also degrades →
+                // the trampoline hits the 8-byte fallback that clobbers
+                // 40 bytes of the caller's 48-byte return-area (the
+                // load-bearing pre-`fs-open` trap origin).
                 for entry in reader.clone().into_iter() {
                     let entry = entry.context("component import section type-slot (P2h)")?;
-                    if matches!(entry.ty, ComponentTypeRef::Type(_)) {
+                    if let ComponentTypeRef::Type(bounds) = entry.ty {
+                        let cur = *type_index_stack.last().unwrap();
+                        if let wasmparser::TypeBounds::Eq(src_idx) = bounds {
+                            if let Some(p) =
+                                defined_stack.last().unwrap().get(&src_idx).cloned()
+                            {
+                                defined_stack.last_mut().unwrap().insert(cur, p);
+                            }
+                        }
                         *type_index_stack.last_mut().unwrap() += 1;
                     }
                 }
-                let import_ns_prefix_map: Vec<(String, u32)> = reader
-                    .clone()
-                    .into_iter()
-                    .filter_map(|e| e.ok())
-                    .filter_map(|e| match e.ty {
-                        ComponentTypeRef::Instance(idx) => {
-                            Some((e.name.name.to_string(), idx))
+                // Phase 2ℓ.7 — advance the component-instance-index
+                // cursor for every Instance-typed import (component-
+                // space instances have their own index space, distinct
+                // from the type-index space). Populate the per-scope
+                // `imported_inst_exports_stack` so
+                // ComponentAliasSection can resolve
+                // InstanceExport{kind=Type} aliases by looking up the
+                // named export in the imported instance's decls.
+                let import_ns_prefix_map: Vec<(String, u32, u32)> = {
+                    let mut out = Vec::new();
+                    for entry in reader.clone().into_iter() {
+                        let Ok(entry) = entry else { continue };
+                        if let ComponentTypeRef::Instance(idx) = entry.ty {
+                            let ci = *ci_cursor_stack.last().unwrap();
+                            out.push((entry.name.name.to_string(), idx, ci));
+                            *ci_cursor_stack.last_mut().unwrap() += 1;
                         }
-                        _ => None,
-                    })
-                    .collect();
-                // Register each imported instance's Func-typed exports
-                // as boundary sigs under `<ns>#<fname>`.
+                    }
+                    out
+                };
                 let funcs = func_stack.last().unwrap().clone();
                 let insts = instance_stack.last().unwrap().clone();
                 let scope_path = path.clone();
                 if let Some(scope) = w.scopes.get_mut(&scope_path) {
-                    for (ns, inst_ty_idx) in &import_ns_prefix_map {
+                    for (ns, inst_ty_idx, ci_idx) in &import_ns_prefix_map {
                         if let Some(decls) = insts.get(inst_ty_idx) {
-                            // Nested type-idx allocations inside this
-                            // instance's declarations. Instance type
-                            // declarations allocate their OWN type
-                            // index space starting at 0.
-                            let mut inner_defined: DefinedMap = HashMap::new();
-                            let mut inner_funcs: HashMap<u32, WitSig> =
-                                HashMap::new();
-                            let mut inner_ti: u32 = 0;
-                            for d in decls {
-                                match d {
-                                    CITD::Type(ct) => {
-                                        match ct {
-                                            CT::Defined(dt) => {
-                                                let inner_defined_snapshot =
-                                                    inner_defined.clone();
-                                                inner_defined.insert(
-                                                    inner_ti,
-                                                    defined_to_prim(
-                                                        dt,
-                                                        &inner_defined_snapshot,
-                                                    ),
-                                                );
-                                            }
-                                            CT::Func(ft) => {
-                                                let params: Vec<WitPrimType> = ft
-                                                    .params
-                                                    .iter()
-                                                    .map(|(_, vt)| {
-                                                        valtype_to_prim(vt, &inner_defined)
-                                                    })
-                                                    .collect();
-                                                let result = ft
-                                                    .result
-                                                    .as_ref()
-                                                    .map(|vt| valtype_to_prim(vt, &inner_defined));
-                                                inner_funcs.insert(
-                                                    inner_ti,
-                                                    WitSig { params, result },
-                                                );
-                                            }
-                                            _ => {}
-                                        }
-                                        inner_ti += 1;
-                                    }
-                                    CITD::Alias(_) => {
-                                        inner_ti += 1;
-                                    }
-                                    CITD::Export { name, ty } => {
-                                        // Phase 2j — instance-type
-                                        // Export decls ALSO allocate
-                                        // an inner-type-index slot for
-                                        // Type/Func kinds (per the
-                                        // component-model instance-
-                                        // type-declaration index-
-                                        // space rules; empirically
-                                        // verified against wasm-tools
-                                        // output on fixture 98).
-                                        //
-                                        // A Type-kind Export re-binds
-                                        // its underlying type into the
-                                        // instance's type space at the
-                                        // new inner_ti — a subsequent
-                                        // Func decl may reference the
-                                        // re-export by that new index
-                                        // rather than the original.
-                                        match ty {
-                                            ComponentTypeRef::Func(fidx) => {
-                                                if let Some(sig) =
-                                                    inner_funcs.get(&fidx).cloned()
-                                                {
-                                                    let key = format!(
-                                                        "{ns}#{}",
-                                                        name.name
-                                                    );
-                                                    scope
-                                                        .boundary_sigs
-                                                        .insert(key, sig);
-                                                }
-                                                // Export{Func} references an
-                                                // existing func-space entry;
-                                                // it does not allocate a new
-                                                // type-space slot. Empirical
-                                                // verification vs cargo-
-                                                // component output for
-                                                // wasi:cli/environment@0.2.3
-                                                // (get-environment then
-                                                // get-arguments as sibling
-                                                // exports with intervening
-                                                // Type/Func decls) — the
-                                                // observed type-space indices
-                                                // do NOT advance on Export{Func}.
-                                            }
-                                            ComponentTypeRef::Type(bounds) => {
-                                                // Re-export: alias
-                                                // inner_defined /
-                                                // inner_funcs from the
-                                                // source type to the
-                                                // new inner_ti so
-                                                // subsequent refs
-                                                // resolve correctly.
-                                                if let wasmparser::TypeBounds::Eq(src_idx) = bounds {
-                                                    if let Some(p) = inner_defined.get(src_idx).cloned() {
-                                                        inner_defined.insert(inner_ti, p);
-                                                    }
-                                                    if let Some(fsig) = inner_funcs.get(src_idx).cloned() {
-                                                        inner_funcs.insert(inner_ti, fsig);
-                                                    }
-                                                }
-                                                inner_ti += 1;
-                                            }
-                                            _ => {}
-                                        }
-                                    }
-                                    _ => {}
-                                }
+                            // Pass all outer scopes' defined_stack in
+                            // outward-to-inward order. Instance-type
+                            // decls with `alias outer 1 N` reference
+                            // the direct enclosing scope's type space.
+                            let outer_scopes: Vec<&DefinedMap> =
+                                defined_stack.iter().collect();
+                            let (type_exports, func_exports) =
+                                walk_instance_decls(decls, &outer_scopes);
+                            // Register Func exports as boundary sigs
+                            // under `<ns>#<fname>` — matches the
+                            // canonical-ABI export name mangling used
+                            // by the emitter's from-exports bags.
+                            for (fname, sig) in &func_exports {
+                                let key = format!("{ns}#{fname}");
+                                scope.boundary_sigs.insert(key, sig.clone());
                             }
+                            // Cache the instance's Type exports for
+                            // later alias resolution.
+                            imported_inst_exports_stack
+                                .last_mut()
+                                .unwrap()
+                                .insert(*ci_idx, type_exports);
                         }
                     }
                     // Also handle direct Func imports.
