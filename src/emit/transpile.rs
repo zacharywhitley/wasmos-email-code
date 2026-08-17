@@ -455,6 +455,37 @@ enum WitPrimType {
         disc_size: u32,
         num_cases: u32,
     },
+    /// Phase 2ℓ.7 — a record/tuple with canonical-ABI byte layout
+    /// resolved via aligned-sum. Unlike `RecordPod`, fields may include
+    /// non-POD scalars (option-of-record, nested variant, embedded
+    /// enum/flags) so long as each field's size resolves through the
+    /// DefinedMap. The layout is memcpy-safe as long as no field
+    /// contains a String or List (those carry pointers into a specific
+    /// memory scope that memcpy can't rewrite).
+    ///
+    /// Used ONLY at RETURN position (indirect_return) and as an ARM
+    /// payload inside `Variant` — never at arg position. The trampoline
+    /// emits an exact-size `size`-byte memcpy of the return-area
+    /// contents into the caller's return-area.
+    ///
+    /// Covers the `descriptor-stat` shape (record with three
+    /// `option<datetime>` fields — 96 bytes on wasm32) that Phase 2ℓ.5's
+    /// narrowed 8-byte Aggregate fallback was silently truncating,
+    /// corrupting the caller's 104-byte return-area for
+    /// `result<descriptor-stat, error-code>` (the p1 adapter's
+    /// pre-`fs-open` trap origin per Phase 2ℓ.6 landing doc §4).
+    RecordAggregate { size: u32, align: u32 },
+    /// Phase 2ℓ.7 — a flags type. Canonical-ABI byte layout mirrors
+    /// `js.rs::size_of` for `TypeDefKind::Flags`: 1 byte for ≤8 flags,
+    /// 2 for ≤16, `N * 4` for >16 (where `N = ceil(num_flags / 32)`).
+    /// Align follows the same bucketing (1 / 2 / 4).
+    ///
+    /// Used in return position (indirect-return exact-size memcpy) and
+    /// as an ARM payload inside `Variant`. Covers the
+    /// `descriptor-flags` shape (7 flags → 1 byte) in
+    /// `result<descriptor-flags, error-code>`, and the future >8-flag
+    /// cases that would need >1-byte payload memcpy.
+    Flags { size: u32, align: u32 },
     /// Any other compound WIT type. Trampoline emitter degrades.
     Aggregate,
 }
@@ -1373,6 +1404,17 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                 Some(WitPrimType::Variant { size, align, .. }) => {
                     Some((*size, *align))
                 }
+                // Phase 2ℓ.7 — records with non-POD fields whose canonical
+                // byte layout resolves (option/nested-variant/enum/flags
+                // inside, but no strings or unresolvable lists).
+                Some(WitPrimType::RecordAggregate { size, align }) => {
+                    Some((*size, *align))
+                }
+                // Phase 2ℓ.7 — flags. Bucketed byte size per canonical
+                // ABI (1 / 2 / 4 / N*4). Memcpy-safe.
+                Some(WitPrimType::Flags { size, align }) => {
+                    Some((*size, *align))
+                }
                 Some(WitPrimType::Handle { .. }) => {
                     // Handle is a single u32 slot on wasm32.
                     Some((4, 4))
@@ -1484,6 +1526,102 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
         // POD field into a single core-wasm slot regardless of byte
         // size — a u64 field flattens to one i64 slot).
         (total, max_align, fields.len() as u32)
+    }
+
+    /// Phase 2ℓ.7 — canonical-ABI byte layout for a flags type with
+    /// `num_flags` members. Mirrors `js.rs::size_of` for `Flags` (which
+    /// consults `wit_parser::TypeDefKind::Flags::repr()` — the same
+    /// bucketing rule):
+    ///   * ≤8 flags  → 1 byte, align 1 (u8 backing)
+    ///   * ≤16 flags → 2 bytes, align 2 (u16 backing)
+    ///   * ≤32 flags → 4 bytes, align 4 (u32 backing)
+    ///   * >32       → `ceil(num_flags / 32) * 4` bytes, align 4
+    ///                 (canonical repr is a sequence of u32 words)
+    fn flags_size_align(num_flags: u32) -> (u32, u32) {
+        if num_flags <= 8 {
+            (1, 1)
+        } else if num_flags <= 16 {
+            (2, 2)
+        } else if num_flags <= 32 {
+            (4, 4)
+        } else {
+            let words = (num_flags + 31) / 32;
+            (words * 4, 4)
+        }
+    }
+
+    /// Phase 2ℓ.7 — resolve canonical-ABI byte layout (size, align) for
+    /// a single field type inside a record/tuple. Broader than
+    /// `pod_prim_layout`: accepts any type whose byte layout resolves
+    /// through the DefinedMap, INCLUDING non-POD shapes like
+    /// option/variant/nested-record/flags/enum. Fails (returns None)
+    /// only for fields that carry pointers into a specific memory scope
+    /// (String, List) — those would require per-field marshaling
+    /// through `_lift_<slug>` / `_lower_<slug>` helpers that the
+    /// sig-typed path doesn't emit.
+    fn field_layout(
+        vt: &ComponentValType,
+        defined: &DefinedMap,
+    ) -> Option<(u32, u32)> {
+        match vt {
+            ComponentValType::Primitive(p) => {
+                let (sz, al) = prim_size_align(p);
+                if sz > 0 && is_pod_prim(p) {
+                    Some((sz, al))
+                } else {
+                    // String primitive → carries pointers, unresolvable
+                    // for memcpy-safe record layout.
+                    None
+                }
+            }
+            ComponentValType::Type(idx) => match defined.get(idx) {
+                Some(WitPrimType::Scalar { byte_size, byte_align, .. }) => {
+                    Some((*byte_size, *byte_align))
+                }
+                Some(WitPrimType::RecordPod { size, align, .. }) => {
+                    Some((*size, *align))
+                }
+                Some(WitPrimType::Variant { size, align, .. }) => {
+                    Some((*size, *align))
+                }
+                Some(WitPrimType::RecordAggregate { size, align }) => {
+                    Some((*size, *align))
+                }
+                Some(WitPrimType::Flags { size, align }) => {
+                    Some((*size, *align))
+                }
+                Some(WitPrimType::Handle { .. }) => Some((4, 4)),
+                // ListPod / String / ListOfHandleStringTuple /
+                // ListOfString / ListOfStringStringTuple / Aggregate:
+                // pointer-carrying or unresolvable — record with such a
+                // field can't be memcpy'd across a memory scope boundary.
+                _ => None,
+            },
+        }
+    }
+
+    /// Phase 2ℓ.7 — canonical-ABI aligned-sum layout for a record with
+    /// arbitrary (possibly non-POD) fields, as long as every field's
+    /// byte layout resolves. Returns `None` if any field is
+    /// pointer-carrying (string, list) or unresolvable.
+    fn try_record_layout(
+        field_tys: &[ComponentValType],
+        defined: &DefinedMap,
+    ) -> Option<(u32, u32)> {
+        let mut off: u32 = 0;
+        let mut max_align: u32 = 1;
+        for vt in field_tys {
+            let (sz, al) = field_layout(vt, defined)?;
+            let a = al.max(1);
+            if a > max_align {
+                max_align = a;
+            }
+            off = (off + a - 1) & !(a - 1);
+            off = off.saturating_add(sz);
+        }
+        // Pad to max_align.
+        let total = (off + max_align - 1) & !(max_align - 1);
+        Some((total, max_align))
     }
 
     /// Try to build a `RecordPod` from a sequence of field types (each
@@ -1657,12 +1795,25 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
             // Phase 2j — pure-POD record/tuple extraction. Any field
             // that isn't POD (string, list, nested aggregate we can't
             // resolve) falls back to Aggregate.
+            //
+            // Phase 2ℓ.7 — when POD extraction fails but every field
+            // is memcpy-safe (option/nested-record/nested-variant/
+            // flags/enum, no strings or lists), fall back to the
+            // `RecordAggregate` layout so the return-side trampoline
+            // still emits an exact-size memcpy instead of the historic
+            // 8-byte Aggregate over-write.
             ComponentDefinedType::Record(fields) => {
                 let tys: Vec<ComponentValType> = fields
                     .iter()
                     .map(|(_name, vt)| vt.clone())
                     .collect();
-                try_record_pod(&tys, defined).unwrap_or(WitPrimType::Aggregate)
+                if let Some(pod) = try_record_pod(&tys, defined) {
+                    return pod;
+                }
+                if let Some((size, align)) = try_record_layout(&tys, defined) {
+                    return WitPrimType::RecordAggregate { size, align };
+                }
+                WitPrimType::Aggregate
             }
             ComponentDefinedType::Tuple(tys) => {
                 let ts: Vec<ComponentValType> = tys.iter().cloned().collect();
@@ -1699,7 +1850,24 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                 {
                     return WitPrimType::ListOfStringStringTuple;
                 }
+                // Phase 2ℓ.7 — non-marker tuple with resolvable
+                // (memcpy-safe) field layouts drops to RecordAggregate
+                // for exact-size trampoline memcpy.
+                if let Some((size, align)) = try_record_layout(&ts, defined) {
+                    return WitPrimType::RecordAggregate { size, align };
+                }
                 WitPrimType::Aggregate
+            }
+            // Phase 2ℓ.7 — flags. Canonical byte layout is
+            // bucketed by number-of-flags (1/2/4/N*4 bytes) exactly like
+            // js.rs::size_of's `TypeDefKind::Flags` arm. Populate a
+            // dedicated `Flags` prim so arm_layout/field_layout can
+            // resolve it inside variant arms and record fields, and so
+            // return-position flags get an exact-size memcpy instead of
+            // the 8-byte over-write.
+            ComponentDefinedType::Flags(names) => {
+                let (size, align) = flags_size_align(names.len() as u32);
+                WitPrimType::Flags { size, align }
             }
             // Phase 2ℓ.6 — variant-shape returns. The sig-typed
             // extractor previously collapsed all of these to
@@ -5298,6 +5466,8 @@ fn emit_cross_scope_trampoline_body(
             | Some(WitPrimType::ListOfString)
             | Some(WitPrimType::ListOfStringStringTuple)
             | Some(WitPrimType::Variant { .. })
+            | Some(WitPrimType::RecordAggregate { .. })
+            | Some(WitPrimType::Flags { .. })
             | Some(WitPrimType::Aggregate)
     );
 
@@ -5426,6 +5596,43 @@ fn emit_cross_scope_trampoline_body(
                     "        // WARNING: cross-scope arg #{idx} of Phase-2ℓ.6 variant shape \
                      falls through as a single raw slot (arg-position path unsupported)."
                 )?;
+                translated_arg_names.push(format!("_a{}", src_cursor));
+                src_cursor += 1;
+            }
+            WitPrimType::RecordAggregate { size, align } => {
+                // Phase 2ℓ.7 — record-with-non-POD-fields ARG. Same
+                // rationale as the Variant arg fall-through: the
+                // observed trap origin is RETURN-position
+                // (descriptor.stat). Arg-position use of an aggregate
+                // record IS however marshaling-safe when the record
+                // carries no strings/lists (which is guaranteed here —
+                // field_layout would have returned None otherwise). So
+                // emit a proper indirect-arg copy: alloc `size` bytes
+                // in dst, memcpy from src, pass the dst pointer.
+                let src_ptr_name = format!("_a{}", src_cursor);
+                let dst_ptr = format!("_dstRecAgg{idx}");
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        // Phase 2ℓ.7 record-aggregate arg — indirect-copy {size} bytes across memory scopes."
+                )?;
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        const {dst_ptr} = dstRealloc(0, 0, {align}, {size});"
+                )?;
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        _copyBytes(srcMem, {src_ptr_name}, dstMem, {dst_ptr}, {size});"
+                )?;
+                translated_arg_names.push(dst_ptr);
+                src_cursor += 1;
+            }
+            WitPrimType::Flags { .. } => {
+                // Phase 2ℓ.7 — flags ARG. Canonical ABI: flags flatten
+                // to `ceil(num_flags / 32)` core i32 slots — for
+                // ≤32 flags that's one i32 slot passing through
+                // verbatim. Pass through as a single raw slot; adopt
+                // lane's observed flags args (o-flags/d-flags at
+                // filesystem/types#open-at) all fit within 32 flags.
                 translated_arg_names.push(format!("_a{}", src_cursor));
                 src_cursor += 1;
             }
@@ -5673,6 +5880,46 @@ fn emit_cross_scope_trampoline_body(
                                throw new Error(\"cross-scope variant discriminant \" + _disc + \
                                \" out of range [0, {num_cases}) at {boundary_name}\"); }} \
                              _copyBytes(dstMem, {ret_ptr}, srcMem, {src_ret_area}, {size}); }}"
+                        )?;
+                    }
+                    WitPrimType::RecordAggregate { size, .. } => {
+                        // Phase 2ℓ.7 — record-with-non-POD-fields
+                        // return. `field_layout` established that every
+                        // field's layout is memcpy-safe (no strings, no
+                        // lists — only POD scalars, option-of-record,
+                        // nested variant, enum, flags). Exact-size
+                        // memcpy of `size` bytes replaces the historic
+                        // 8-byte Aggregate over-write.
+                        //
+                        // Covers `descriptor-stat` (96 bytes on wasm32)
+                        // in `result<descriptor-stat, error-code>` — the
+                        // p1 adapter's pre-`fs-open` trap origin per
+                        // Phase 2ℓ.6 landing doc §4.
+                        writeln!(
+                            &mut return_stmts,
+                            "        // Phase 2ℓ.7 record-aggregate return — exact-size ({size}-byte) memcpy of non-POD record with memcpy-safe fields."
+                        )?;
+                        writeln!(
+                            &mut return_stmts,
+                            "        _copyBytes(dstMem, {ret_ptr}, srcMem, {src_ret_area}, {size});"
+                        )?;
+                    }
+                    WitPrimType::Flags { size, .. } => {
+                        // Phase 2ℓ.7 — flags return. Canonical byte
+                        // layout (1 / 2 / 4 / N*4) already computed via
+                        // `flags_size_align`. Exact-size memcpy
+                        // replaces the historic 8-byte Aggregate over-
+                        // write. Covers `descriptor-flags` (7 flags →
+                        // 1 byte) inside `result<descriptor-flags,
+                        // error-code>` after the outer result's variant
+                        // path unwraps the payload.
+                        writeln!(
+                            &mut return_stmts,
+                            "        // Phase 2ℓ.7 flags return — exact-size ({size}-byte) memcpy of flags bitmask."
+                        )?;
+                        writeln!(
+                            &mut return_stmts,
+                            "        _copyBytes(dstMem, {ret_ptr}, srcMem, {src_ret_area}, {size});"
                         )?;
                     }
                     WitPrimType::Aggregate => {

@@ -1162,6 +1162,200 @@ fn round_trip_sig_typed_variant_general_boundary() {
     );
 }
 
+// ── Phase 2ℓ.7: sig-typed record-with-non-POD-fields + flags returns ──
+
+/// `9D-nested-result-record-boundary.wasm` exercises the sig-typed
+/// `result<record-with-option-field, enum error-code>` return shape at
+/// the wac-plug INTERNAL boundary. This is the exact shape-class the
+/// adopted `wasi:filesystem/types#[method]descriptor.stat` returned
+/// (via its `option<datetime>` fields inside descriptor-stat) — the
+/// p1 adapter's pre-`fs-open` trap origin per Phase 2ℓ.6 landing doc §4.
+///
+/// Before Phase 2ℓ.7:
+///   * `try_record_pod` bailed on the option field (non-POD)
+///   * `defined_to_prim` fell through to `WitPrimType::Aggregate`
+///   * `arm_layout` couldn't resolve the record → outer variant
+///     `variant_layout` returned None → outer result also Aggregate
+///   * Emitter emitted the narrowed 8-byte memcpy that clobbered
+///     40 bytes of the caller's 48-byte return-area
+///
+/// Phase 2ℓ.7 adds `try_record_layout` + `field_layout` +
+/// `WitPrimType::RecordAggregate { size, align }`; the extractor
+/// resolves the meta record to (40, 8) → the outer result to (48, 8)
+/// → the trampoline emits a bytes-exact 48-byte memcpy.
+#[test]
+fn shape_sig_typed_record_aggregate_trampoline_emitted() {
+    let src = transpile_fixture("9D-nested-result-record-boundary.wasm");
+    assert!(
+        src.contains(
+            "// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#stat"
+        ),
+        "expected sig-typed cross-scope trampoline for internal iface-a#stat"
+    );
+    // Phase 2ℓ.7 load-bearing shape: exact 48-byte memcpy for the
+    // outer result<meta, error-code>.
+    assert!(
+        src.contains("Phase 2ℓ.6 variant-shape return — exact-size (48-byte) memcpy"),
+        "expected Phase 2ℓ.6 48-byte exact-size memcpy for result<meta, error-code>"
+    );
+    assert!(
+        src.contains("_copyBytes(dstMem, _dstRetPtr, srcMem, _a1, 48)"),
+        "expected 48-byte memcpy for result<meta, error-code> return"
+    );
+    // Regression: the pre-Phase 2ℓ.7 8-byte Aggregate fallback must
+    // NOT appear for this fixture's boundary.
+    assert!(
+        !src.contains("_copyBytes(dstMem, _dstRetPtr, srcMem, _a1, 8)"),
+        "expected Phase 2ℓ.7 exact-size (48) to override the Phase 2ℓ.5 8-byte fallback"
+    );
+    // Discriminant guard MUST be present — silent-corruption gate.
+    assert!(
+        src.contains("throw new Error(\"cross-scope variant discriminant"),
+        "expected discriminant guard throw for out-of-range wire disc"
+    );
+}
+
+#[test]
+fn round_trip_sig_typed_record_aggregate_boundary() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("9D-nested-result-record-boundary.wasm");
+    let mjs = write_scratch("9D-nested-result-record-boundary.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate({{}});
+        const iface = exp["local:sock/iface-b"];
+        // probe(id) -> u64 (returned as signed BigInt by V8 for wasm i64).
+        //   err → 0xFF00_0000_0000_0000 | error-code
+        //   ok  → high32 = (ts_disc<<24) | (kind<<16); low32 = size
+        //         + bit 0x10000_0000_0000 (bit 40) when ts=some verified
+        //   0xBAD_* / 0xDEAD_BEEF codes flag silent corruption
+        const asI64 = (v) => BigInt.asIntN(64, v);
+        function must(id, unsignedWant, label) {{
+          const want = asI64(unsignedWant);
+          const got = iface.probe(id);
+          if (got !== want) throw new Error(label + " id=" + id + " expected " + want + " got " + got);
+        }}
+        // id==0 → err(not-found=0)
+        must(0, 0xFF00000000000000n, "err(not-found)");
+        // id==1 → ok(kind=1, size=100, ts=none) → high32 = 0x00010000, low32 = 100
+        must(1, (0x00010000n << 32n) | 100n, "ok(kind=1, ts=none)");
+        // id==2 → ok(kind=2, size=200, ts=some) → high32 = 0x01020000, low32 = 200, + bit 40
+        must(2, (0x01020000n << 32n) | 200n | 0x10000000000n, "ok(kind=2, ts=some)");
+        // id==3 → err(invalid=1)
+        must(3, 0xFF00000000000001n, "err(invalid)");
+        // Loop: exercises realloc reuse for the 48-byte payload — any stale-
+        // aggregate over-write would clobber probe's sentinel bytes past 48.
+        const deadBeef = asI64(0xDEAD0000BEEF0000n);
+        const staleAA  = asI64(0xBAD00AA00000AAAAn);
+        for (let i = 0; i < 8; i++) {{
+          const r = iface.probe(2);
+          if (r === deadBeef) throw new Error("sentinel clobbered at i=" + i);
+          if (r === staleAA)  throw new Error("stale 0xAA marker at i=" + i);
+        }}
+        console.log("SIG_TYPED_RECORD_AGGREGATE_ROUND_TRIP_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("SIG_TYPED_RECORD_AGGREGATE_ROUND_TRIP_OK"),
+        "sig-typed record-aggregate round-trip driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
+/// `9E-nested-result-flags-boundary.wasm` exercises the sig-typed
+/// `result<flags, enum error-code>` return shape at the wac-plug
+/// INTERNAL boundary. This is the exact shape-class the adopted
+/// `wasi:filesystem/types#[method]descriptor.get-flags` returned —
+/// the second of the six aggregate fallbacks the Phase 2ℓ.6 landing
+/// doc §4 called out.
+///
+/// Before Phase 2ℓ.7 `defined_to_prim` had no `Flags` arm at all →
+/// the outer result degraded to Aggregate → 8-byte memcpy clobbered
+/// 6 bytes past the 2-byte return-area (same silent-corruption class
+/// as the Phase 2ℓ.5 `result<enum, enum>` bug).
+///
+/// Phase 2ℓ.7 adds `flags_size_align` + `WitPrimType::Flags { size,
+/// align }` so arm_layout resolves the flags arm to (1, 1) → outer
+/// variant_layout produces (2, 1) → exact 2-byte memcpy.
+#[test]
+fn shape_sig_typed_flags_result_trampoline_emitted() {
+    let src = transpile_fixture("9E-nested-result-flags-boundary.wasm");
+    assert!(
+        src.contains(
+            "// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#get-flags"
+        ),
+        "expected sig-typed cross-scope trampoline for internal iface-a#get-flags"
+    );
+    assert!(
+        src.contains("Phase 2ℓ.6 variant-shape return — exact-size (2-byte) memcpy"),
+        "expected Phase 2ℓ.6 2-byte exact-size memcpy for result<flags, error-code>"
+    );
+    assert!(
+        src.contains("_copyBytes(dstMem, _dstRetPtr, srcMem, _a1, 2)"),
+        "expected 2-byte memcpy for result<perms, error-code> return"
+    );
+    // Regression: the pre-Phase 2ℓ.7 8-byte Aggregate fallback for
+    // flags-in-arm must NOT appear.
+    assert!(
+        !src.contains("_copyBytes(dstMem, _dstRetPtr, srcMem, _a1, 8)"),
+        "expected Phase 2ℓ.7 exact-size (2) to override the Phase 2ℓ.5 8-byte fallback for flags arm"
+    );
+    assert!(
+        src.contains("throw new Error(\"cross-scope variant discriminant"),
+        "expected discriminant guard throw for out-of-range wire disc"
+    );
+}
+
+#[test]
+fn round_trip_sig_typed_flags_result_boundary() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("9E-nested-result-flags-boundary.wasm");
+    let mjs = write_scratch("9E-nested-result-flags-boundary.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate({{}});
+        const iface = exp["local:sock/iface-b"];
+        // encode(id) -> u32:
+        //   err → (1 << 16) | error-code
+        //   ok  → (0 << 16) | flags-payload
+        //   >= 0x100000 → sentinel clobbered
+        function must(id, want, label) {{
+          const got = iface.encode(id);
+          if (got >= 0x100000) throw new Error(label + " id=" + id + " sentinel clobber (got 0x" + got.toString(16) + ")");
+          if (got !== want) throw new Error(label + " id=" + id + " expected 0x" + want.toString(16) + " got 0x" + got.toString(16));
+        }}
+        must(0, 0x10000, "err(denied)");
+        must(1, 0x01,    "ok(read)");
+        must(2, 0x03,    "ok(read,write)");
+        must(3, 0x07,    "ok(read,write,exec)");
+        must(4, 0x1B,    "ok(read,write,sync,mmap)");
+        must(5, 0x10001, "err(not-found)");
+        for (let i = 0; i < 12; i++) {{
+          for (let id = 0; id < 6; id++) {{
+            const r = iface.encode(id);
+            if (r >= 0x100000) throw new Error("sentinel clobber at iter " + i + " id " + id);
+          }}
+        }}
+        console.log("SIG_TYPED_FLAGS_RESULT_ROUND_TRIP_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("SIG_TYPED_FLAGS_RESULT_ROUND_TRIP_OK"),
+        "sig-typed flags-result round-trip driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
 /// Regression guard: `91-wac-plug.wasm`'s SCALAR-only pass-through
 /// must still emit the Phase 2g permissive shim (no P2h trampoline
 /// upgrade), and its round-trip must still succeed. Ensures the P2h

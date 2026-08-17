@@ -382,6 +382,151 @@ wac plug --plug plug.wasm socket.wasm -o \
   $OLDPWD/tests/fixtures/wasm/9C-nested-variant-boundary.wasm
 ```
 
+## 9D-nested-result-record-boundary.wasm — sig-typed record-with-option-field (Phase 2ℓ.7)
+
+Same `wac plug` shape but the INTERNAL boundary carries
+`result<meta, error-code>` where `meta` is a record with an
+`option<ts>` field (`ts` = record { seconds: u64, nanoseconds: u32 }).
+This is the exact shape-class the adopted
+`wasi:filesystem/types#[method]descriptor.stat` returned via its
+`option<datetime>` fields inside `descriptor-stat` — the load-bearing
+pre-`fs-open` trap origin per Phase 2ℓ.6 landing doc §4.
+
+Canonical ABI layout on wasm32:
+* `ts` = 16 bytes (u64 + u32 pad to align 8)
+* `option<ts>` = 24 bytes (1-byte disc + 7-byte pad + 16-byte payload)
+* `meta` = 40 bytes (1-byte kind + 7-byte pad + 8-byte size + 24-byte ts)
+* `result<meta, error-code>` = 48 bytes (1-byte disc + 7-byte pad + 40-byte payload)
+
+Before Phase 2ℓ.7 the sig-typed extractor bailed on the non-POD
+option field (`try_record_pod` requires pure POD fields), so
+`descriptor-stat`-shape records became `WitPrimType::Aggregate` and
+the outer result's `arm_layout` couldn't resolve → the trampoline
+emitted an 8-byte memcpy that clobbered 40 bytes of the caller's
+48-byte return-area (silent adjacent-record corruption).
+
+Phase 2ℓ.7 adds `try_record_layout` + `field_layout` +
+`WitPrimType::RecordAggregate { size, align }` — the extractor
+resolves `meta` to (40, 8) → outer `variant_layout` to (48, 8) → the
+trampoline emits a bytes-exact 48-byte memcpy.
+
+The socket's `probe(id)` writes a 0xAA fill across all 48 bytes of the
+return-area (plus an 8-byte sentinel just past it), calls the
+trampoline, then decodes the record and returns a u64 encoding both
+disc/payload state and sentinel-integrity. A Phase 2ℓ.6 pre-fix run's
+8-byte memcpy would leave offsets 8..48 uninitialized (still 0xAA);
+the round-trip driver checks for both the stale-0xAA marker and the
+sentinel-clobber marker.
+
+```sh
+wac_root=$(mktemp -d)
+cp tests/fixtures/wat/9D-plug.wat "$wac_root/plug.wat"
+cp tests/fixtures/wat/9D-socket.wat "$wac_root/socket.wat"
+cd "$wac_root"
+cat > socket.wit <<'WIT'
+package local:sock;
+interface iface-a {
+  record ts {
+    seconds: u64,
+    nanoseconds: u32,
+  }
+  record meta {
+    kind: u8,
+    size: u64,
+    ts: option<ts>,
+  }
+  enum error-code { not-found, invalid }
+  stat: func(id: u32) -> result<meta, error-code>;
+}
+interface iface-b {
+  probe: func(id: u32) -> u64;
+}
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a {
+  record ts {
+    seconds: u64,
+    nanoseconds: u32,
+  }
+  record meta {
+    kind: u8,
+    size: u64,
+    ts: option<ts>,
+  }
+  enum error-code { not-found, invalid }
+  stat: func(id: u32) -> result<meta, error-code>;
+}
+world plug { export iface-a; }
+WIT
+wasm-tools component embed --world sock socket.wit socket.wat -o socket.embed.wasm
+wasm-tools component new socket.embed.wasm -o socket.wasm
+wasm-tools component embed --world plug plug.wit plug.wat -o plug.embed.wasm
+wasm-tools component new plug.embed.wasm -o plug.wasm
+wac plug --plug plug.wasm socket.wasm -o \
+  $OLDPWD/tests/fixtures/wasm/9D-nested-result-record-boundary.wasm
+```
+
+## 9E-nested-result-flags-boundary.wasm — sig-typed result<flags, enum> (Phase 2ℓ.7)
+
+Same `wac plug` shape but the INTERNAL boundary carries
+`result<perms, error-code>` where `perms` is a 5-flag flags type.
+Shape-class match for adopted
+`wasi:filesystem/types#[method]descriptor.get-flags`
+(`result<descriptor-flags, error-code>` — 7 flags → 1-byte payload) —
+the second of the six aggregate fallbacks Phase 2ℓ.6 landing doc §4
+called out.
+
+Canonical ABI layout on wasm32:
+* `perms` (5 flags, ≤8 bucket) → 1 byte, align 1
+* `result<perms, error-code>` → 2 bytes (1-byte disc + 1-byte payload)
+
+Before Phase 2ℓ.7 `defined_to_prim` had no `Flags` arm at all →
+the outer result degraded to Aggregate → 8-byte memcpy clobbered
+6 bytes past the 2-byte return-area (same silent-corruption class as
+the Phase 2ℓ.5 `result<enum, enum>` bug).
+
+Phase 2ℓ.7 adds `flags_size_align` + `WitPrimType::Flags { size, align }`
+so `arm_layout` resolves the perms arm to (1, 1) → outer
+`variant_layout` to (2, 1) → the trampoline emits an exact 2-byte
+memcpy. Socket writes sentinel bytes past the 2-byte return-area and
+verifies them after each call — same silent-clobber gate as 9B.
+
+```sh
+wac_root=$(mktemp -d)
+cp tests/fixtures/wat/9E-plug.wat "$wac_root/plug.wat"
+cp tests/fixtures/wat/9E-socket.wat "$wac_root/socket.wat"
+cd "$wac_root"
+cat > socket.wit <<'WIT'
+package local:sock;
+interface iface-a {
+  flags perms { read, write, exec, sync, mmap }
+  enum error-code { denied, not-found }
+  get-flags: func(id: u32) -> result<perms, error-code>;
+}
+interface iface-b {
+  encode: func(id: u32) -> u32;
+}
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a {
+  flags perms { read, write, exec, sync, mmap }
+  enum error-code { denied, not-found }
+  get-flags: func(id: u32) -> result<perms, error-code>;
+}
+world plug { export iface-a; }
+WIT
+wasm-tools component embed --world sock socket.wit socket.wat -o socket.embed.wasm
+wasm-tools component new socket.embed.wasm -o socket.wasm
+wasm-tools component embed --world plug plug.wit plug.wat -o plug.embed.wasm
+wasm-tools component new plug.embed.wasm -o plug.wasm
+wac plug --plug plug.wasm socket.wasm -o \
+  $OLDPWD/tests/fixtures/wasm/9E-nested-result-flags-boundary.wasm
+```
+
 ## 99-jspi-async-import.wasm — JSPI async import (Phase 2k.2)
 
 Direct component-form WAT ([`99-jspi-async-import.wat`](99-jspi-async-import.wat)).
