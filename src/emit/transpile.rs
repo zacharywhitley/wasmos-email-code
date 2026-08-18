@@ -110,13 +110,13 @@ use wit_parser::{Resolve, WorldId};
 
 use crate::component::{detect_reactor_exports, detect_wasi_reactor_start_shim, walk, ComponentTree};
 use crate::emit::js::{
-    emit_export_body, emit_import_body, emit_import_body_mem, emit_imported_resource_binds,
-    emit_jspi_guard, emit_scoped_ctor_body, emit_scoped_method_body, emit_type_helpers, js_string,
-    suspending_wrap,
+    emit_async_fallback_notice, emit_export_body, emit_import_body, emit_import_body_mem,
+    emit_imported_resource_binds, emit_scoped_ctor_body, emit_scoped_method_body,
+    emit_suspension_guard, emit_type_helpers, js_string, suspending_wrap,
 };
 use crate::emit::{Ctx, EmitOptions};
 use wit_parser::Function;
-use crate::marshal::JS_RUNTIME;
+use crate::marshal::{JS_RUNTIME, JS_SUSPENSION_REGISTRY};
 
 /// Emit a self-contained `.mjs` module that instantiates every core
 /// module of `component_bytes` and exposes the top-level component
@@ -198,18 +198,30 @@ pub fn emit_with_options(
         wiring.scopes.len()
     )?;
     if !ctx.options.async_imports.is_empty() {
-        writeln!(out, "// jspi: --async-imports supplied")?;
+        writeln!(out, "// async-imports: supplied (imports wrapped in `_suspend(...)`)")?;
+        writeln!(
+            out,
+            "// async-fallback: {}",
+            ctx.options.async_fallback.as_str()
+        )?;
     }
     writeln!(out)?;
 
     out.push_str(JS_RUNTIME);
     writeln!(out)?;
 
-    // Phase 2k — fail-loud at module load if the host lacks JSPI
-    // (`WebAssembly.Suspending` + `.promising`). Emitted only when the
-    // caller opted into `--async-imports`.
+    // Soft banner + fallback notice. The load-time hard throw that
+    // used to live here is gone — the suspension layer in
+    // `JS_SUSPENSION_REGISTRY` handles capability detection at call
+    // time, so Firefox / Safari hosts can load the module and use its
+    // non-suspending call paths freely. Only invocations that would
+    // actually suspend throw the lazy per-call error. See
+    // `docs/design-async-phase-b.md`.
     if !ctx.options.async_imports.is_empty() {
-        emit_jspi_guard(&mut out)?;
+        out.push_str(JS_SUSPENSION_REGISTRY);
+        writeln!(out)?;
+        emit_suspension_guard(&mut out)?;
+        emit_async_fallback_notice(ctx.options.async_fallback, &mut out)?;
     }
 
     emit_base64_decoder(&mut out)?;
@@ -5568,17 +5580,14 @@ fn emit_deferred_starts(
         if jspi {
             writeln!(
                 out,
-                "            // JSPI: raw wasm exports need `WebAssembly.promising` \
-                 to establish a suspend-safe frame around the initializer's \
-                 transitive Suspending imports."
+                "            // Route through the `_invoke` runtime primitive so the \
+                 selected suspension backend supplies the frame the initializer's \
+                 transitive suspending imports can yield through. On JSPI hosts \
+                 `_invoke` forwards to `WebAssembly.promising`; on non-JSPI hosts \
+                 it returns the export unchanged (any actual suspending call the \
+                 initializer reaches then throws via `_suspend`'s lazy-error path)."
             )?;
-            writeln!(
-                out,
-                "            const _startPromising = (typeof WebAssembly.promising === \"function\" && typeof WebAssembly.Function === \"function\" && _startFn instanceof WebAssembly.Function)"
-            )?;
-            writeln!(out, "                ? WebAssembly.promising(_startFn)")?;
-            writeln!(out, "                : _startFn;")?;
-            writeln!(out, "            await _startPromising();")?;
+            writeln!(out, "            await _invoke(_startFn)();")?;
         } else {
             writeln!(out, "            _startFn();")?;
         }

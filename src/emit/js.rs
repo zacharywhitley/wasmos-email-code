@@ -8,8 +8,8 @@ use wit_parser::{
     TypeDefKind, TypeId, Variant, WorldId,
 };
 
-use super::{Ctx, EmitOptions, ResourceInfo, Role};
-use crate::marshal::JS_RUNTIME;
+use super::{AsyncFallback, Ctx, EmitOptions, ResourceInfo, Role};
+use crate::marshal::{JS_RUNTIME, JS_SUSPENSION_REGISTRY};
 use crate::names::{safe_ident, safe_type};
 
 pub fn emit(resolve: &Resolve, world: WorldId) -> Result<String> {
@@ -34,13 +34,24 @@ pub fn emit_with_options(
         writeln!(out, "// role: implementer")?;
     }
     if !ctx.options.async_imports.is_empty() {
-        writeln!(out, "// jspi: --async-imports supplied")?;
+        writeln!(out, "// async-imports: supplied (imports wrapped in `_suspend(...)`)")?;
+        writeln!(
+            out,
+            "// async-fallback: {}",
+            ctx.options.async_fallback.as_str()
+        )?;
     }
     writeln!(out)?;
     out.push_str(JS_RUNTIME);
     writeln!(out)?;
+    // Inline the suspension registry (JSPI backend + `_suspend`/`_invoke`
+    // primitives) only when the caller opted in with `--async-imports`.
+    // Byte-invisible to snapshot fixtures that don't set the flag.
     if !ctx.options.async_imports.is_empty() {
-        emit_jspi_guard(&mut out)?;
+        out.push_str(JS_SUSPENSION_REGISTRY);
+        writeln!(out)?;
+        emit_suspension_guard(&mut out)?;
+        emit_async_fallback_notice(ctx.options.async_fallback, &mut out)?;
     }
     emit_type_helpers(&ctx, &mut out)?;
     match role {
@@ -60,21 +71,111 @@ pub fn emit_with_options(
     Ok(out)
 }
 
-/// Loud-fail guard emitted only when `--async-imports` was supplied.
-/// Runs at module load — before instantiation — so a runtime without
-/// JSPI never gets far enough to hand the bindings a promise-returning
-/// import and see it dropped on the floor.
-pub(crate) fn emit_jspi_guard(out: &mut String) -> Result<()> {
+/// Soft banner emitted only when `--async-imports` was supplied.
+///
+/// Historically this was a hard `throw` at module load — the module
+/// refused to load on any host lacking `WebAssembly.Suspending`. That
+/// made Firefox / Safari unusable for any world with async imports,
+/// even for code paths that never actually crossed a suspending
+/// boundary. Renamed from `emit_jspi_guard` in PR 1 because the seam
+/// is no longer JSPI-specific.
+///
+/// The suspension layer in `JS_SUSPENSION_REGISTRY` (`_SUSPENSION_BACKENDS`
+/// + `_selectSuspensionBackend`) now handles capability detection at
+/// call time. On hosts without JSPI (and without a Phase B Asyncify
+/// driver bundled) the module still loads; only the first actual
+/// invocation of a suspending import throws, with a message pointing
+/// at `--async-fallback=asyncify` as the fix.
+///
+/// This function emits a documentary banner comment recording that
+/// the build had `--async-imports` supplied. See
+/// `docs/design-async-phase-b.md`.
+pub(crate) fn emit_suspension_guard(out: &mut String) -> Result<()> {
     writeln!(
         out,
-        "if (typeof WebAssembly === \"undefined\" || typeof WebAssembly.Suspending !== \"function\") {{"
+        "// wit-js-bindgen: --async-imports supplied — imports below are wrapped in `_suspend(...)`."
     )?;
     writeln!(
         out,
-        "    throw new Error(\"wit-js-bindgen: --async-imports requires WebAssembly.Suspending (JSPI); host lacks it\");"
+        "// The runtime picks a suspension backend at call time via `_selectSuspensionBackend`:"
     )?;
-    writeln!(out, "}}")?;
+    writeln!(
+        out,
+        "// JSPI when the host provides `WebAssembly.Suspending` + `.promising`; the injected"
+    )?;
+    writeln!(
+        out,
+        "// Asyncify driver when present (Phase B PR 3+); otherwise a lazy-error backend that"
+    )?;
+    writeln!(
+        out,
+        "// throws only when a suspending call is actually invoked. See docs/design-async-phase-b.md."
+    )?;
     writeln!(out)?;
+    Ok(())
+}
+
+/// Phase A stub. `--async-fallback=asyncify` and `dual` are accepted
+/// by the CLI for surface stability but the wasm-opt transform
+/// pipeline is not yet wired (Phase B PR 3+). Emit a JS `console.warn`
+/// at module load when a caller chose one of those modes so a build
+/// that expected Firefox / Safari to actually suspend does not fail
+/// silently — it still fails, but with a discoverable message.
+pub(crate) fn emit_async_fallback_notice(
+    fallback: AsyncFallback,
+    out: &mut String,
+) -> Result<()> {
+    match fallback {
+        AsyncFallback::None => {}
+        AsyncFallback::Asyncify | AsyncFallback::Dual => {
+            writeln!(
+                out,
+                "// --async-fallback={} requested. Phase B (wasm-opt --asyncify integration)",
+                fallback.as_str()
+            )?;
+            writeln!(
+                out,
+                "// is not yet wired; the module still loads on non-JSPI hosts, but only"
+            )?;
+            writeln!(
+                out,
+                "// invocations that would suspend throw the lazy per-call error until the"
+            )?;
+            writeln!(out, "// driver ships. See docs/design-async-phase-b.md.")?;
+            writeln!(
+                out,
+                "if (typeof globalThis !== \"undefined\""
+            )?;
+            writeln!(
+                out,
+                "    && (typeof WebAssembly === \"undefined\""
+            )?;
+            writeln!(
+                out,
+                "        || typeof WebAssembly.Suspending !== \"function\")) {{"
+            )?;
+            writeln!(
+                out,
+                "    if (globalThis.console && typeof globalThis.console.warn === \"function\") {{"
+            )?;
+            writeln!(
+                out,
+                "        globalThis.console.warn(\"wit-js-bindgen: --async-fallback={} was requested but no \"",
+                fallback.as_str()
+            )?;
+            writeln!(
+                out,
+                "            + \"Asyncify driver is bundled yet (Phase B PR 3+). Non-JSPI hosts will throw \""
+            )?;
+            writeln!(
+                out,
+                "            + \"at the first actual suspending call. See docs/design-async-phase-b.md.\");"
+            )?;
+            writeln!(out, "    }}")?;
+            writeln!(out, "}}")?;
+            writeln!(out)?;
+        }
+    }
     Ok(())
 }
 
@@ -1647,7 +1748,15 @@ pub(crate) fn emit_scoped_method_body(
 ///   the caller's business.
 pub(crate) fn suspending_wrap(jspi: bool) -> (&'static str, &'static str) {
     if jspi {
-        ("new WebAssembly.Suspending(", ")")
+        // Emit through the runtime `_suspend` primitive from
+        // `JS_SUSPENSION_REGISTRY` (inlined at the top of the emitted
+        // module when `--async-imports` is non-empty). The primitive
+        // dispatches to the selected suspension backend at call time:
+        // JSPI when the host has `WebAssembly.Suspending`, a Phase B
+        // Asyncify driver when bundled, or a lazy-error backend that
+        // throws only on actual suspending invocation. See
+        // `docs/design-async-phase-b.md`.
+        ("_suspend(", ")")
     } else {
         ("", "")
     }
