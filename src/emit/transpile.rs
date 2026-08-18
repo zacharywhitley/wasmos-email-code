@@ -101,7 +101,7 @@
 //!   callers pass handles back. Requires `[resource-new]` /
 //!   `[resource-rep]` intrinsic wiring at export boundaries — Phase 2f.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use anyhow::{anyhow, Context, Result};
@@ -170,6 +170,15 @@ pub fn emit_with_options(
     // emit sites can short-circuit cleanly.
     detect_deferred_starts(&tree, &mut wiring)
         .context("failed to detect deferred start invocations")?;
+
+    // Phase 2ℓ.12 (V7) — flag scopes whose core modules use the
+    // wit-bindgen 0.36+ *rep-as-handle* convention for their exported
+    // resources. Populates `wiring.rep_as_handle_scopes` (silent-safe:
+    // empty when no scope exhibits the pattern). Consumed by the
+    // sig-typed cross-scope trampoline emitter to swap `_translateHandle`
+    // for `_lookupRep` at method boundaries targeting those scopes.
+    detect_rep_as_handle_scopes(&tree, &mut wiring)
+        .context("failed to detect rep-as-handle exporter scopes")?;
 
     // Silent-correctness gate: the wiring must reach every core module
     // the walker saw. A discrepancy means either (a) a nested
@@ -298,6 +307,23 @@ struct Wiring {
     /// `WebAssembly.promising` frame under JSPI, or a plain call
     /// otherwise. See [`DeferredStart`] variants for the two shapes.
     deferred_starts: Vec<DeferredStart>,
+    /// Phase 2ℓ.12 (V7) — component-scope paths whose core modules use
+    /// the wit-bindgen 0.36+ *rep-as-handle* convention for their
+    /// exported resources: the module imports `[resource-new]X` and
+    /// `[resource-drop]X` from the runtime but does NOT import
+    /// `[resource-rep]X` (the compiler dead-code-eliminated the lookup
+    /// because the exporter dereferences the incoming handle directly
+    /// as the `*mut _XRep<T>` pointer). Cross-scope method trampolines
+    /// targeting such a scope must emit `_lookupRep(handle)` (reverse
+    /// the JS-side `_rscTableCreateOwn` slot-allocation to get the raw
+    /// rep back) instead of `_translateHandle(...)` (which re-mints a
+    /// slot handle the rep-as-handle exporter cannot dereference).
+    ///
+    /// Populated by [`detect_rep_as_handle_scopes`]. Empty when no
+    /// scope's core module exhibits the pattern (adopt lane's typical
+    /// wit-bindgen 0.36+ shims do; hand-authored fixtures typically
+    /// don't).
+    rep_as_handle_scopes: HashSet<Vec<u32>>,
 }
 
 /// Gap C — one deferred start-function invocation the emitter must
@@ -508,6 +534,43 @@ enum WitPrimType {
     /// letting later phases add per-arm inner-enum validation on
     /// `result<enum, enum>` returns (the descriptor.get-type shape).
     Enum { size: u32, align: u32, num_cases: u32 },
+    /// Phase 2ℓ.12 (V8) — `result<list<POD>, E>` return shape. The Ok
+    /// arm carries a list<POD> whose backing bytes cross the memory
+    /// scope boundary (the shim allocated them in its own realloc,
+    /// but the caller reads pointers as offsets into its OWN memory).
+    /// The Err arm is memcpy-safe (POD or a variant/enum with byte
+    /// layout that resolves through `arm_layout`).
+    ///
+    /// The trampoline emitter dispatches on the outer discriminant:
+    ///   * Ok  (disc=0): copy the list's payload bytes across
+    ///     memories using srcRealloc, then write (disc, ptr, len) at
+    ///     the caller's return-area.
+    ///   * Err (disc=1): memcpy the whole variant `size` bytes — the
+    ///     err arm's payload is memcpy-safe.
+    ///
+    /// Covers wasi:io/streams.input-stream.blocking-read whose return
+    /// is `result<list<u8>, StreamError>` — the trap origin V8 in
+    /// Phase 2ℓ.11's diagnosis (p1-adapter's
+    /// `assert_eq!(data.as_ptr(), ptr)` fired after the pre-fix 8-byte
+    /// memcpy left the list header pointing into dstMem).
+    ///
+    /// Field-name shorthand: `elem_*` = Ok-arm list element layout;
+    /// `err_*` = Err-arm total byte layout (variant.arm_layout(err));
+    /// `size`/`align` = outer result-variant layout; `disc_size` = 1
+    /// (result is always a 2-case variant); `payload_off` = byte
+    /// offset from ret_ptr to the payload (list header for Ok, err
+    /// bytes for Err) per canonical ABI's
+    /// `align_up(disc_size, payload_align)`.
+    ResultListErr {
+        elem_size: u32,
+        elem_align: u32,
+        err_size: u32,
+        err_align: u32,
+        size: u32,
+        align: u32,
+        disc_size: u32,
+        payload_off: u32,
+    },
     /// Any other compound WIT type. Trampoline emitter degrades.
     Aggregate,
 }
@@ -1963,6 +2026,61 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                 }
             }
             ComponentDefinedType::Result { ok, err } => {
+                // Phase 2ℓ.12 (V8) — detect `result<list<POD>, E>` up
+                // front and emit `ResultListErr` so the trampoline
+                // knows to copy the list's backing bytes across
+                // memories (the historic `Variant` arm just does an
+                // exact-size memcpy of the header — the list pointer
+                // remains a dst-memory offset the caller reads as a
+                // src-memory offset, silent corruption).
+                //
+                // Recognition: ok arm is `list<POD>` AND err arm
+                // resolves via `arm_layout` (or is empty). Covers
+                // `result<list<u8>, StreamError>` — the input-stream.
+                // blocking-read return shape.
+                let ok_is_list_pod = ok.as_ref().and_then(|vt| match vt {
+                    ComponentValType::Type(idx) => match defined.get(idx) {
+                        Some(WitPrimType::ListPod { elem_size, elem_align }) => {
+                            Some((*elem_size, *elem_align))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                let err_layout_v8 = match err {
+                    None => Some((0u32, 1u32)),
+                    Some(vt) => arm_layout(vt, defined),
+                };
+                if let (Some((elem_size, elem_align)), Some((err_size, err_align))) =
+                    (ok_is_list_pod, err_layout_v8)
+                {
+                    // Ok-arm bytes = 8 (list header ptr+len at align 4).
+                    // Outer variant layout: disc=1, payload_align = max
+                    // of (4 for list, err_align); payload_off =
+                    // align_up(disc, payload_align); payload_size = max
+                    // of (8, err_size); overall_align = max(disc,
+                    // payload_align); total = align_up(payload_off +
+                    // payload_size, overall_align).
+                    let list_header_align: u32 = 4;
+                    let payload_align = list_header_align.max(err_align.max(1));
+                    let payload_size = 8u32.max(err_size);
+                    let disc_size = 1u32;
+                    let payload_off =
+                        (disc_size + payload_align - 1) & !(payload_align - 1);
+                    let overall_align = disc_size.max(payload_align);
+                    let unaligned = payload_off + payload_size;
+                    let total = (unaligned + overall_align - 1) & !(overall_align - 1);
+                    return WitPrimType::ResultListErr {
+                        elem_size,
+                        elem_align,
+                        err_size,
+                        err_align,
+                        size: total,
+                        align: overall_align,
+                        disc_size,
+                        payload_off,
+                    };
+                }
                 // result<A, B> ~= variant { ok(A?), err(B?) } —
                 // 2 cases, 1-byte disc.
                 let ok_layout = match ok {
@@ -2823,6 +2941,91 @@ fn detect_deferred_starts(tree: &ComponentTree, wiring: &mut Wiring) -> Result<(
     Ok(())
 }
 
+/// Phase 2ℓ.12 (V7) — walk every core module's import section looking
+/// for the wit-bindgen 0.36+ *rep-as-handle* export convention: for a
+/// resource type `X` the module imports `[resource-new]X` and
+/// `[resource-drop]X` from an `[export]<iface>` module namespace but
+/// does NOT import `[resource-rep]X`. That's the canonical marker that
+/// the compiled export code treats the incoming "handle" as the raw
+/// `*mut _XRep<T>` pointer — the compiler dead-code-eliminated the
+/// runtime `resource_rep` lookup because it was never called.
+///
+/// Populates `wiring.rep_as_handle_scopes` with each `component_path`
+/// whose ANY core module exhibits the pattern for AT LEAST ONE
+/// resource. Coarser than "per (scope, resource-name) tuple" but
+/// sufficient — wit-bindgen's convention is uniform per module, so a
+/// scope with one rep-as-handle resource has all rep-as-handle
+/// resources.
+///
+/// A miss (returns empty set) is silent-safe: the sig-typed
+/// trampoline emitter falls back to `_translateHandle(...)`, matching
+/// pre-Phase-2ℓ.12 behavior.
+fn detect_rep_as_handle_scopes(tree: &ComponentTree, wiring: &mut Wiring) -> Result<()> {
+    use wasmparser::{Payload, Parser, TypeRef};
+    // Per-scope: resources seen with new / drop / rep intrinsics.
+    // Populated across every core module in the scope. Cross-module
+    // union is correct: wit-component may split the resource intrinsic
+    // imports across a main module + a shim module in the same
+    // component scope; we only conclude "no [resource-rep]" if no
+    // module in the scope imports it.
+    let mut per_scope: HashMap<
+        Vec<u32>,
+        (HashSet<String>, HashSet<String>, HashSet<String>),
+    > = HashMap::new();
+
+    for m in &tree.core_modules {
+        for payload in Parser::new(0).parse_all(&m.bytes) {
+            let payload = match payload {
+                Ok(p) => p,
+                Err(_) => break,
+            };
+            let Payload::ImportSection(reader) = payload else {
+                continue;
+            };
+            for imp in reader.into_imports() {
+                let imp = match imp {
+                    Ok(i) => i,
+                    Err(_) => continue,
+                };
+                // Only care about function imports of the shape
+                // `[export]<iface>` / `[resource-*]<name>`.
+                if !matches!(imp.ty, TypeRef::Func(_)) {
+                    continue;
+                }
+                if !imp.module.starts_with("[export]") {
+                    continue;
+                }
+                let (new_set, drop_set, rep_set) = per_scope
+                    .entry(m.component_path.clone())
+                    .or_insert_with(|| {
+                        (HashSet::new(), HashSet::new(), HashSet::new())
+                    });
+                if let Some(rest) = imp.name.strip_prefix("[resource-new]") {
+                    new_set.insert(rest.to_string());
+                } else if let Some(rest) = imp.name.strip_prefix("[resource-drop]") {
+                    drop_set.insert(rest.to_string());
+                } else if let Some(rest) = imp.name.strip_prefix("[resource-rep]") {
+                    rep_set.insert(rest.to_string());
+                }
+            }
+        }
+    }
+
+    for (scope_path, (new_set, drop_set, rep_set)) in per_scope {
+        // A resource is rep-as-handle iff `[resource-new]X` and
+        // `[resource-drop]X` are both imported but `[resource-rep]X` is
+        // NOT. We flag the scope if ANY resource matches.
+        let any_rep_as_handle = new_set.iter().any(|name| {
+            drop_set.contains(name) && !rep_set.contains(name)
+        });
+        if any_rep_as_handle {
+            wiring.rep_as_handle_scopes.insert(scope_path);
+        }
+    }
+
+    Ok(())
+}
+
 /// Extract the shim's import [0] field name from the raw core-module
 /// bytes. Only recognises the canonical shim shape (one func import
 /// wired through any of wasmparser's Single/Compact1/Compact2 import
@@ -3004,12 +3207,15 @@ fn emit_cross_scope_func_ref(
             if !sig_needs_trampoline(sig) {
                 return maybe_wrap_cross_scope_func(raw_expr, current_scope, wiring);
             }
+            let dst_rep_as_handle =
+                wiring.rep_as_handle_scopes.contains(&dst_scope);
             return match emit_cross_scope_trampoline_from_sig(
                 current_scope,
                 &dst_scope,
                 dst_global_ci,
                 &dst_ref_name,
                 sig,
+                dst_rep_as_handle,
             ) {
                 Ok(t) => t,
                 Err(_) => maybe_wrap_cross_scope_func(raw_expr, current_scope, wiring),
@@ -5793,6 +5999,7 @@ fn emit_cross_scope_trampoline_from_sig(
     dst_global_ci: u32,
     boundary_name: &str,
     sig: &WitSig,
+    dst_rep_as_handle: bool,
 ) -> Result<String> {
     emit_cross_scope_trampoline_body(
         src_scope_path,
@@ -5801,6 +6008,7 @@ fn emit_cross_scope_trampoline_from_sig(
         boundary_name,
         &sig.params,
         sig.result.as_ref(),
+        dst_rep_as_handle,
     )
 }
 
@@ -5926,6 +6134,12 @@ fn wit_ty_to_prim(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> WitPrimType {
 /// Shared body for both WIT-typed and sig-typed trampoline emitters.
 /// Everything past this point operates purely on `WitPrimType`
 /// primitives — no wit_parser or ctx dependency.
+///
+/// `dst_rep_as_handle` (Phase 2ℓ.12 V7): when true, `Handle` arg lifts
+/// emit `_lookupRep(handle)` instead of `_translateHandle(...)` — the
+/// destination module was compiled with wit-bindgen 0.36+ which treats
+/// the incoming handle as the raw rep pointer. The scope is populated
+/// by [`detect_rep_as_handle_scopes`] during wiring extraction.
 fn emit_cross_scope_trampoline_body(
     src_scope_path: &[u32],
     dst_scope_path: &[u32],
@@ -5933,6 +6147,7 @@ fn emit_cross_scope_trampoline_body(
     boundary_name: &str,
     params: &[WitPrimType],
     result: Option<&WitPrimType>,
+    dst_rep_as_handle: bool,
 ) -> Result<String> {
     let src_key = scope_key_str(src_scope_path);
     let dst_key = scope_key_str(dst_scope_path);
@@ -5954,6 +6169,7 @@ fn emit_cross_scope_trampoline_body(
             | Some(WitPrimType::Variant { .. })
             | Some(WitPrimType::RecordAggregate { .. })
             | Some(WitPrimType::Flags { .. })
+            | Some(WitPrimType::ResultListErr { .. })
             | Some(WitPrimType::Aggregate)
     );
     // Note: WitPrimType::Enum is INTENTIONALLY excluded — canonical ABI
@@ -6030,13 +6246,38 @@ fn emit_cross_scope_trampoline_body(
             WitPrimType::Handle { borrow, resource_scope_idx } => {
                 let handle_slot = format!("_a{}", src_cursor);
                 let dst_handle = format!("_dstH{idx}");
-                let borrow_override = if *borrow { "true" } else { "false" };
-                writeln!(
-                    &mut lift_lower_stmts,
-                    "        const {dst_handle} = _translateHandle({idx}, {idx}, {handle_slot}, {borrow});",
-                    idx = resource_scope_idx,
-                    borrow = borrow_override,
-                )?;
+                if dst_rep_as_handle {
+                    // Phase 2ℓ.12 (V7) — destination scope's core
+                    // module was compiled with wit-bindgen 0.36+ which
+                    // uses the *rep-as-handle* convention for exported
+                    // resources: the module dereferences the incoming
+                    // handle directly as `*mut _XRep<T>`. Reverse the
+                    // JS-side `_rscTableCreateOwn` slot allocation to
+                    // recover the raw rep pointer; hand THAT to the
+                    // callee, not a re-minted slot handle.
+                    //
+                    // `borrow` is unused on this path — under
+                    // rep-as-handle the callee's method dispatch
+                    // computes borrow/own via wit-bindgen's compiled
+                    // return-shape (own methods trigger the runtime's
+                    // `[resource-drop]` on return; borrow methods
+                    // don't); the rep pointer itself is
+                    // borrow-agnostic.
+                    let _ = borrow;
+                    let _ = resource_scope_idx;
+                    writeln!(
+                        &mut lift_lower_stmts,
+                        "        const {dst_handle} = _lookupRep({handle_slot});"
+                    )?;
+                } else {
+                    let borrow_override = if *borrow { "true" } else { "false" };
+                    writeln!(
+                        &mut lift_lower_stmts,
+                        "        const {dst_handle} = _translateHandle({idx}, {idx}, {handle_slot}, {borrow});",
+                        idx = resource_scope_idx,
+                        borrow = borrow_override,
+                    )?;
+                }
                 translated_arg_names.push(dst_handle);
                 src_cursor += 1;
             }
@@ -6138,6 +6379,22 @@ fn emit_cross_scope_trampoline_body(
                 // verbatim. Pass through as a single raw slot; adopt
                 // lane's observed flags args (o-flags/d-flags at
                 // filesystem/types#open-at) all fit within 32 flags.
+                translated_arg_names.push(format!("_a{}", src_cursor));
+                src_cursor += 1;
+            }
+            WitPrimType::ResultListErr { .. } => {
+                // Phase 2ℓ.12 (V8) — arg-position ResultListErr is
+                // vanishingly rare (result types are typically
+                // returns, not args). Fall through to the aggregate
+                // warning: the caller passes a single indirect-arg
+                // pointer, and any live consumer would need a
+                // dedicated arg-position marshaler.
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        // WARNING: cross-scope arg #{idx} of Phase-2ℓ.12 ResultListErr \
+                     shape falls through as a single raw slot (arg-position path unsupported \
+                     — return-position is the load-bearing use)."
+                )?;
                 translated_arg_names.push(format!("_a{}", src_cursor));
                 src_cursor += 1;
             }
@@ -6426,6 +6683,77 @@ fn emit_cross_scope_trampoline_body(
                             &mut return_stmts,
                             "        _copyBytes(dstMem, {ret_ptr}, srcMem, {src_ret_area}, {size});"
                         )?;
+                    }
+                    WitPrimType::ResultListErr {
+                        elem_size,
+                        elem_align,
+                        err_size,
+                        err_align: _,
+                        size,
+                        align: _,
+                        disc_size,
+                        payload_off,
+                    } => {
+                        // Phase 2ℓ.12 (V8) — `result<list<POD>, E>`
+                        // return. The Ok arm's list payload lives in
+                        // dstMem (the callee's realloc); pointer-
+                        // preserving memcpy would leave the caller
+                        // reading dst-memory offsets as src-memory
+                        // addresses (silent corruption; p1-adapter's
+                        // `assert_eq!(data.as_ptr(), ptr)` fires).
+                        //
+                        // Emit a disc-based dispatch:
+                        //   * Ok  (disc=0): read (ptr, len) from
+                        //     `dstMem[ret_ptr + payload_off]`, alloc
+                        //     len*elem_size bytes in srcMem via
+                        //     srcRealloc, copyBytes across memories,
+                        //     write (disc=0, new_ptr, len) at
+                        //     src_ret_area.
+                        //   * Err (disc=1): memcpy `size` bytes (the
+                        //     full variant) — the err arm's payload
+                        //     resolves via `arm_layout` so it's
+                        //     memcpy-safe.
+                        //
+                        // Silent-corruption guard: if srcRealloc
+                        // returns 0 for a non-empty list (allocation
+                        // failed), fail loud — writing a null ptr
+                        // paired with a >0 len would trap in the
+                        // caller with unrelated stack context.
+                        let disc_read = match disc_size {
+                            1 => "_readU8",
+                            2 => "_readU16",
+                            _ => "_readU32",
+                        };
+                        let disc_write = match disc_size {
+                            1 => "_writeU8",
+                            2 => "_writeU16",
+                            _ => "_writeU32",
+                        };
+                        writeln!(
+                            &mut return_stmts,
+                            "        // Phase 2ℓ.12 (V8) result<list<POD>, E> — disc-based dispatch (Ok: cross-memory list copy via srcRealloc; Err: exact-size {size}-byte memcpy)."
+                        )?;
+                        writeln!(
+                            &mut return_stmts,
+                            "        {{ const _disc = {disc_read}(dstMem, {ret_ptr}); \
+                             if ((_disc | 0) === 0) {{ \
+                               const _lp = _readU32(dstMem, ({ret_ptr}) + {payload_off}); \
+                               const _ll = _readU32(dstMem, ({ret_ptr}) + {payload_off} + 4); \
+                               const _bytes = (_ll | 0) * {elem_size}; \
+                               const _dp = (_bytes === 0) ? 0 : srcRealloc(0, 0, {elem_align}, _bytes); \
+                               if (_bytes > 0 && _dp === 0) {{ throw new Error(\"cross-scope list realloc returned 0 for {bytes_desc}-byte list at {boundary_name}\"); }} \
+                               if (_bytes > 0) _copyBytes(dstMem, _lp, srcMem, _dp, _bytes); \
+                               {disc_write}(srcMem, {src_ret_area}, 0); \
+                               _writeU32(srcMem, ({src_ret_area}) + {payload_off}, _dp); \
+                               _writeU32(srcMem, ({src_ret_area}) + {payload_off} + 4, _ll); \
+                             }} else if ((_disc | 0) === 1) {{ \
+                               _copyBytes(dstMem, {ret_ptr}, srcMem, {src_ret_area}, {size}); \
+                             }} else {{ \
+                               throw new Error(\"cross-scope result discriminant \" + _disc + \" out of range [0, 2) at {boundary_name}\"); \
+                             }} }}",
+                            bytes_desc = "_bytes",
+                        )?;
+                        let _ = err_size;
                     }
                     WitPrimType::Aggregate => {
                         // Phase 2ℓ.5 — narrowed to 8 bytes (down from

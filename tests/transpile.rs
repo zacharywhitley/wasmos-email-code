@@ -1356,6 +1356,220 @@ fn round_trip_sig_typed_flags_result_boundary() {
     );
 }
 
+// ── Phase 2ℓ.12: rep-as-handle exporter methods + list-return cross-scope ──
+
+/// `9H-rep-as-handle-boundary.wasm` — hand-authored wac-plug
+/// composition where the plug's core module emulates wit-bindgen 0.36+'s
+/// *rep-as-handle* convention for exported resources: imports
+/// `[resource-new]cell` + `[resource-drop]cell` but NOT
+/// `[resource-rep]cell`, and its `[method]cell.peek` dereferences the
+/// incoming handle directly as the rep pointer.
+///
+/// Pre-Phase-2ℓ.12 the sig-typed cross-scope trampoline emitted
+/// `_translateHandle(0, 0, h, false)` which re-minted a slot index in
+/// the target scope's table. The shim's peek then dereferenced that
+/// small integer as a pointer and read unmapped memory (returned 0).
+///
+/// Phase 2ℓ.12 V7 detects the pattern in `detect_rep_as_handle_scopes`
+/// (walks each core module's imports looking for
+/// `[resource-new]X + [resource-drop]X` present, `[resource-rep]X`
+/// absent) and swaps `_translateHandle` for `_lookupRep(h)` — reverses
+/// the JS-side `_rscTableCreateOwn` slot allocation to recover the
+/// raw rep pointer the shim's method expects.
+#[test]
+fn shape_v7_rep_as_handle_trampoline_emits_lookuprep() {
+    let src = transpile_fixture("9H-rep-as-handle-boundary.wasm");
+    assert!(
+        src.contains(
+            "// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#[method]cell.peek"
+        ),
+        "expected sig-typed cross-scope trampoline for iface-a#[method]cell.peek"
+    );
+    // V7 load-bearing: the method trampoline lifts the handle via
+    // `_lookupRep`, NOT `_translateHandle`.
+    assert!(
+        src.contains("const _dstH0 = _lookupRep(_a0);"),
+        "expected _lookupRep for rep-as-handle exporter method (V7 fix)"
+    );
+    // Regression guard: `_translateHandle(0, 0, _a0, ...)` on the
+    // method trampoline would indicate the V7 detection didn't fire.
+    // The constructor's cross-scope trampoline is scalar-in/handle-out
+    // and does NOT emit `_translateHandle` at arg position either
+    // (constructor takes only a u32 init), so search only for the
+    // method's arg-position translateHandle.
+    let peek_block_start = src
+        .find(
+            "// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#[method]cell.peek",
+        )
+        .expect("peek trampoline marker present");
+    let peek_block_end = src[peek_block_start..]
+        .find("});")
+        .map(|e| peek_block_start + e)
+        .unwrap_or(src.len());
+    let peek_block = &src[peek_block_start..peek_block_end];
+    assert!(
+        !peek_block.contains("_translateHandle"),
+        "expected NO _translateHandle in rep-as-handle method trampoline body \
+         (V7 fix should have replaced it with _lookupRep)"
+    );
+    // Sanity: `_lookupRep` runtime helper must be inlined in the
+    // emitted module (marshal.rs additions).
+    assert!(
+        src.contains("function _lookupRep(handle) {"),
+        "expected _lookupRep runtime helper declaration in emitted mjs"
+    );
+}
+
+#[test]
+fn round_trip_v7_rep_as_handle_boundary() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("9H-rep-as-handle-boundary.wasm");
+    let mjs = write_scratch("9H-rep-as-handle-boundary.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate({{}});
+        const iface = exp["local:sock/iface-b"];
+        // probe(init) constructs a cell(init), peeks it (deref of
+        // handle-as-rep pointer), drops it, returns the peeked value.
+        // With V7 fix: probe(init) === init (proving the shim received
+        // the rep, not a re-minted slot index).
+        // Without: probe(init) === 0 (dereferenced small int as ptr).
+        function expect(v, name) {{
+            const got = iface.probe(v);
+            if ((got >>> 0) !== (v >>> 0)) {{
+                throw new Error(name + "(" + v + ") got " + got + " want " + v);
+            }}
+        }}
+        expect(42, "probe");
+        expect(1, "probe");
+        expect(65535, "probe");
+        expect(0xdeadbeef, "probe");
+        // Loop to exercise realloc reuse across many constructors.
+        for (let i = 1; i < 64; i++) expect(i * 37, "probe-loop");
+        console.log("V7_REP_AS_HANDLE_ROUND_TRIP_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("V7_REP_AS_HANDLE_ROUND_TRIP_OK"),
+        "V7 rep-as-handle round-trip driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
+/// `9I-list-return-cross-scope-boundary.wasm` — hand-authored wac-plug
+/// composition whose INTERNAL boundary carries a `result<list<u8>,
+/// err-code>` return. The Ok arm's list<u8> payload lives in the
+/// plug's memory; the socket sums the bytes back using the caller-
+/// facing ptr — which the cross-scope trampoline MUST have rewritten
+/// to point into the SOCKET's memory (with the bytes copied across).
+///
+/// Pre-Phase-2ℓ.12 V8 the sig-typed extractor collapsed
+/// `result<list<u8>, err-code>` to `WitPrimType::Aggregate` and the
+/// trampoline emitted an 8-byte header memcpy. The list ptr stayed a
+/// dst-memory offset → socket dereferenced it against its own memory
+/// → summed garbage (or trapped) → test fails.
+///
+/// Phase 2ℓ.12 V8 adds `WitPrimType::ResultListErr` and a disc-based
+/// dispatch that copies the list payload across memories using
+/// srcRealloc, then writes (disc=0, new_ptr, len) at the caller's
+/// return-area.
+#[test]
+fn shape_v8_list_return_cross_scope_trampoline_emits_disc_dispatch() {
+    let src = transpile_fixture("9I-list-return-cross-scope-boundary.wasm");
+    assert!(
+        src.contains(
+            "// Phase 2h cross-scope trampoline: c1 -> c0 :: local:sock/iface-a#read"
+        ),
+        "expected sig-typed cross-scope trampoline for iface-a#read"
+    );
+    // V8 load-bearing shape: the comment + disc-based dispatch.
+    assert!(
+        src.contains(
+            "Phase 2ℓ.12 (V8) result<list<POD>, E> — disc-based dispatch"
+        ),
+        "expected Phase 2ℓ.12 V8 comment for result<list<u8>, err-code>"
+    );
+    assert!(
+        src.contains("if ((_disc | 0) === 0) {"),
+        "expected disc=0 Ok arm dispatch in V8 trampoline"
+    );
+    assert!(
+        src.contains("srcRealloc(0, 0, 1, _bytes)"),
+        "expected srcRealloc call for Ok list payload (elem_align=1, elem_size=1)"
+    );
+    assert!(
+        src.contains("_copyBytes(dstMem, _lp, srcMem, _dp, _bytes)"),
+        "expected cross-memory copyBytes of list payload"
+    );
+    // Regression guard: the 8-byte Aggregate fallback must NOT appear
+    // for this fixture — the V8 detection must catch this shape.
+    assert!(
+        !src.contains(
+            "// WARNING: return type of aggregate WIT type falls through as narrowed 8-byte memcpy"
+        ),
+        "expected V8 detection to override the Aggregate 8-byte fallback"
+    );
+    // Silent-corruption guard: the emitted realloc-null throw is the
+    // fail-loud gate for allocation failure.
+    assert!(
+        src.contains("cross-scope list realloc returned 0"),
+        "expected realloc-null fail-loud guard in V8 trampoline"
+    );
+}
+
+#[test]
+fn round_trip_v8_list_return_cross_scope_boundary() {
+    if !node_available() {
+        eprintln!("skipping: node not on PATH");
+        return;
+    }
+    let src = transpile_fixture("9I-list-return-cross-scope-boundary.wasm");
+    let mjs = write_scratch("9I-list-return-cross-scope-boundary.mjs", &src);
+    let driver = format!(
+        r#"
+        import {{ instantiate }} from "{url}";
+        const exp = await instantiate({{}});
+        const iface = exp["local:sock/iface-b"];
+        // drain(n): plug's read(n) returns result<list<u8>, err-code>
+        //   Ok:  list<u8> = [0, 1, ..., n-1] — drain sums to n*(n-1)/2
+        //   Err (n==0 || n>64): err-code::invalid=1 — drain returns 0xFF0001
+        function expect(n, want, msg) {{
+            const got = iface.drain(n);
+            if (got !== want) {{
+                throw new Error(msg + ": n=" + n + " got=0x" + got.toString(16) + " want=0x" + want.toString(16));
+            }}
+        }}
+        expect(0, 0xFF0001, "err/zero");
+        expect(65, 0xFF0001, "err/big");
+        expect(1, 0, "drain 1");
+        expect(2, 1, "drain 2");
+        expect(3, 3, "drain 3");
+        expect(4, 6, "drain 4");
+        expect(10, 45, "drain 10");
+        expect(16, 120, "drain 16");
+        expect(64, 2016, "drain 64");
+        // Loop to exercise realloc reuse across many list allocations.
+        for (let n = 1; n <= 32; n++) {{
+            const want = (n * (n - 1)) >>> 1;
+            const got = iface.drain(n);
+            if (got !== want) throw new Error("drain-loop " + n + ": got=" + got + " want=" + want);
+        }}
+        console.log("V8_LIST_RETURN_ROUND_TRIP_OK");
+        "#,
+        url = as_file_url(&mjs)
+    );
+    let out = run_node_driver(&driver);
+    assert!(
+        out.contains("V8_LIST_RETURN_ROUND_TRIP_OK"),
+        "V8 list-return round-trip driver did not print sentinel\noutput:\n{out}"
+    );
+}
+
 /// Regression guard: `91-wac-plug.wasm`'s SCALAR-only pass-through
 /// must still emit the Phase 2g permissive shim (no P2h trampoline
 /// upgrade), and its round-trip must still succeed. Ensures the P2h
