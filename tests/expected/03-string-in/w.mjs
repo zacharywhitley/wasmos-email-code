@@ -326,6 +326,49 @@ function _translateHandle(srcScopeIndex, dstScopeIndex, handle, borrowOverride) 
     return _rscTableCreate(dstTable, entry.rep, owned);
 }
 
+// Option E Phase 2ℓ.12 — rep-as-handle importer method dispatch (V7).
+//
+// wit-bindgen 0.36+ emits exporter core modules that use *rep-as-handle*
+// for their exported resources: the module imports `[resource-new]X` and
+// `[resource-drop]X` from the component runtime but does NOT import
+// `[resource-rep]X` — the compiler dead-code-eliminated the lookup because
+// its method implementations dereference the incoming handle *directly* as
+// the `*mut _XRep<T>` pointer (see wit-bindgen-rust v0.36.0
+// `src/interface.rs:207-248`). Under this convention the "handle" that
+// crosses the wasm ABI boundary IS the rep pointer.
+//
+// wit-js-bindgen's own runtime wires `[resource-new]X = (rep) =>
+// _rscTableCreateOwn(tbl, rep)` — that returns a JS-side slot index (a
+// small integer). The exporter (built with wit-bindgen 0.36+) then treats
+// that slot index as a pointer, reads unmapped low memory, and observes
+// zero-fill — the on-shelf reason its methods silently returned "Closed"
+// / "Stdin"-shaped garbage in Phase 2ℓ.11.
+//
+// `_lookupRep(handle)` reverses the slot-allocation step: given a JS-side
+// slot index, it finds the resource-table entry that owns it and returns
+// the raw rep pointer. The cross-scope method trampoline emitter uses this
+// at boundaries that target a rep-as-handle exporter, replacing the
+// `_translateHandle(...)` call it would otherwise emit — because the
+// exporter never asked for a re-minted destination-scope handle; it needs
+// the rep.
+//
+// The scan matches _translateHandle's fallback scan discipline: under
+// wac-plug's shared-table linking the caller may not know which specific
+// HANDLE_TABLES entry the handle lives in. Scanning is O(#scopes) which
+// is small (adopt-lane composed components have <10 tables). A miss
+// throws — silent-corruption discipline; a rep pointer of 0 would let the
+// exporter dereference null.
+function _lookupRep(handle) {
+    if (handle === 0) throw new Error("_lookupRep: resource handle 0 is reserved");
+    for (let i = 0; i < HANDLE_TABLES.length; i++) {
+        const t = HANDLE_TABLES[i];
+        if (!t) continue;
+        const e = t.slots[handle];
+        if (e != null) return e.rep;
+    }
+    throw new Error("_lookupRep: resource handle " + handle + " not found in any live table");
+}
+
 const _size_prim_string = 8;
 const _align_prim_string = 4;
 function _lift_prim_string(m, p) {

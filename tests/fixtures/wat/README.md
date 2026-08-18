@@ -527,6 +527,123 @@ wac plug --plug plug.wasm socket.wasm -o \
   $OLDPWD/tests/fixtures/wasm/9E-nested-result-flags-boundary.wasm
 ```
 
+## 9H-rep-as-handle-boundary.wasm — sig-typed rep-as-handle exporter (Phase 2ℓ.12 V7)
+
+Same `wac plug` shape but the plug's core module emulates wit-bindgen
+0.36+'s *rep-as-handle* convention for exported resources: imports
+`[resource-new]cell` + `[resource-drop]cell` from the
+`[export]local:sock/iface-a` runtime namespace but does NOT import
+`[resource-rep]cell` — the compiled export code dereferences the
+incoming handle directly as the rep pointer (see wit-bindgen-rust
+v0.36.0 `src/interface.rs:207-248`).
+
+Before Phase 2ℓ.12 V7 the sig-typed cross-scope trampoline emitted
+`_translateHandle(0, 0, handle, borrow)` which re-minted a slot index
+in the target scope's table. The shim's `[method]cell.peek` then
+dereferenced that small integer as a pointer → read unmapped low
+memory → returned 0 (silent corruption; the wasi-p2 shim analogue
+returned `Err(Closed)` on stderr writes → Rust std panicked).
+
+Phase 2ℓ.12 V7 detects the pattern in
+`detect_rep_as_handle_scopes` (walks each core module's imports
+looking for `[resource-new]X + [resource-drop]X` present without
+`[resource-rep]X`) and swaps `_translateHandle` for `_lookupRep(h)`
+— reverses the JS-side `_rscTableCreateOwn` slot allocation to
+recover the raw rep pointer the shim's method expects.
+
+```sh
+wac_root=$(mktemp -d)
+cp tests/fixtures/wat/9H-plug.wat "$wac_root/plug.wat"
+cp tests/fixtures/wat/9H-socket.wat "$wac_root/socket.wat"
+cd "$wac_root"
+cat > socket.wit <<'WIT'
+package local:sock;
+interface iface-a {
+  resource cell {
+    constructor(init: u32);
+    peek: func() -> u32;
+  }
+}
+interface iface-b {
+  probe: func(init: u32) -> u32;
+}
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a {
+  resource cell {
+    constructor(init: u32);
+    peek: func() -> u32;
+  }
+}
+world plug { export iface-a; }
+WIT
+wasm-tools component embed --world sock socket.wit socket.wat -o socket.embed.wasm
+wasm-tools component new socket.embed.wasm -o socket.wasm
+wasm-tools component embed --world plug plug.wit plug.wat -o plug.embed.wasm
+wasm-tools component new plug.embed.wasm -o plug.wasm
+wac plug --plug plug.wasm socket.wasm -o \
+  $OLDPWD/tests/fixtures/wasm/9H-rep-as-handle-boundary.wasm
+```
+
+## 9I-list-return-cross-scope-boundary.wasm — sig-typed result<list<u8>, err-code> (Phase 2ℓ.12 V8)
+
+Same `wac plug` shape but the INTERNAL boundary carries
+`result<list<u8>, err-code>` — the exact shape-class
+`wasi:io/streams.input-stream.blocking-read` returns (V8 in Phase 2ℓ.11's
+diagnosis: p1-adapter's `assert_eq!(data.as_ptr(), ptr)` fired after
+the pre-fix 8-byte memcpy left the list header pointing into dstMem).
+
+Before Phase 2ℓ.12 V8 the sig-typed extractor collapsed
+`result<list<u8>, err-code>` to `WitPrimType::Aggregate` (arm_layout
+returns None for List) and the trampoline emitted an 8-byte header
+memcpy — the list ptr remained a dst-memory offset, silent corruption.
+
+Phase 2ℓ.12 V8 adds `WitPrimType::ResultListErr { elem_*, err_*, size,
+align, disc_size, payload_off }` and a disc-based dispatch:
+* Ok  (disc=0): read (ptr, len) at `dstMem[ret_ptr + payload_off]`,
+  alloc `len * elem_size` bytes in srcMem via srcRealloc, copyBytes
+  across memories, write (disc=0, new_ptr, len) at src_ret_area.
+* Err (disc=1): memcpy the whole `size`-byte variant — err arm is
+  memcpy-safe.
+
+The socket's `drain(n)` verifies the caller-facing ptr resolves in
+the socket's own memory (sums bytes `[0, 1, ..., n-1]` = `n*(n-1)/2`)
+and that sentinel bytes past the 12-byte return-area are untouched.
+
+```sh
+wac_root=$(mktemp -d)
+cp tests/fixtures/wat/9I-plug.wat "$wac_root/plug.wat"
+cp tests/fixtures/wat/9I-socket.wat "$wac_root/socket.wat"
+cd "$wac_root"
+cat > socket.wit <<'WIT'
+package local:sock;
+interface iface-a {
+  enum err-code { invalid }
+  read: func(n: u32) -> result<list<u8>, err-code>;
+}
+interface iface-b {
+  drain: func(n: u32) -> u32;
+}
+world sock { import iface-a; export iface-b; }
+WIT
+cat > plug.wit <<'WIT'
+package local:sock;
+interface iface-a {
+  enum err-code { invalid }
+  read: func(n: u32) -> result<list<u8>, err-code>;
+}
+world plug { export iface-a; }
+WIT
+wasm-tools component embed --world sock socket.wit socket.wat -o socket.embed.wasm
+wasm-tools component new socket.embed.wasm -o socket.wasm
+wasm-tools component embed --world plug plug.wit plug.wat -o plug.embed.wasm
+wasm-tools component new plug.embed.wasm -o plug.wasm
+wac plug --plug plug.wasm socket.wasm -o \
+  $OLDPWD/tests/fixtures/wasm/9I-list-return-cross-scope-boundary.wasm
+```
+
 ## 99-jspi-async-import.wasm — JSPI async import (Phase 2k.2)
 
 Direct component-form WAT ([`99-jspi-async-import.wat`](99-jspi-async-import.wat)).
