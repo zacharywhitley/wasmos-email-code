@@ -110,10 +110,12 @@ use wit_parser::{Resolve, WorldId};
 
 use crate::component::{detect_reactor_exports, detect_wasi_reactor_start_shim, walk, ComponentTree};
 use crate::emit::js::{
-    emit_export_body, emit_import_body, emit_imported_resource_binds, emit_jspi_guard,
-    emit_type_helpers, js_string, suspending_wrap,
+    emit_export_body, emit_import_body, emit_import_body_mem, emit_imported_resource_binds,
+    emit_jspi_guard, emit_scoped_ctor_body, emit_scoped_method_body, emit_type_helpers, js_string,
+    suspending_wrap,
 };
 use crate::emit::{Ctx, EmitOptions};
+use wit_parser::Function;
 use crate::marshal::JS_RUNTIME;
 
 /// Emit a self-contained `.mjs` module that instantiates every core
@@ -3569,6 +3571,299 @@ fn module_map_key(component_path: &[u32], idx: u32) -> String {
     }
 }
 
+/// Phase 2ℓ.10 — parse a resolved value expression of the form
+/// `_wasmImports["ns"]["name"]` back to `(ns, name)`. Returns None
+/// for any other shape.
+///
+/// Emitter-side pairing to [`emit::js`]'s `_wasmImports[<ns>][<name>]`
+/// emissions: we control both sides of the string, so a byte-exact
+/// parser is sufficient (no whitespace / no arithmetic).
+fn parse_wasm_imports_ref(expr: &str) -> Option<(String, String)> {
+    let s = expr.strip_prefix("_wasmImports[")?;
+    let (ns, rest) = parse_js_string_literal(s)?;
+    let s = rest.strip_prefix("][")?;
+    let (name, rest) = parse_js_string_literal(s)?;
+    if rest != "]" {
+        return None;
+    }
+    Some((ns, name))
+}
+
+/// Pull a JS-string literal off the front of `s`, matching what
+/// [`emit::js::js_string`] emits: `"..."` with `\\`, `\"`, `\n`, `\r`
+/// escapes. Returns (unescaped_content, remainder_after_closing_quote).
+fn parse_js_string_literal(s: &str) -> Option<(String, &str)> {
+    let s = s.strip_prefix('"')?;
+    let bytes = s.as_bytes();
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'\\' {
+            let n = *bytes.get(i + 1)?;
+            let ch = match n {
+                b'n' => '\n',
+                b'r' => '\r',
+                b't' => '\t',
+                b'\\' => '\\',
+                b'"' => '"',
+                _ => n as char,
+            };
+            out.push(ch);
+            i += 2;
+            continue;
+        }
+        if c == b'"' {
+            return Some((out, &s[i + 1..]));
+        }
+        // Multi-byte UTF-8 handled by copying the rest via char walk.
+        let ch = s[i..].chars().next()?;
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    None
+}
+
+/// Kind of the imported wrapper referenced by a `_wasmImports[ns][name]`
+/// pattern — enough for the bag-install site to emit a scope-aware
+/// closure over the caller-scope's memory + realloc.
+enum ImportRefKind<'a> {
+    /// Freestanding function on `$root` or a WIT interface.
+    Func(&'a Function),
+    /// Imported resource constructor: `[constructor]<name>`.
+    ResourceCtor(&'a crate::emit::ResourceInfo<'a>),
+    /// Imported resource instance method: `[method]<class>.<short>`.
+    ResourceMethod(
+        &'a crate::emit::ResourceInfo<'a>,
+        &'a Function,
+    ),
+    /// Imported resource static: `[static]<class>.<short>`.
+    ResourceStatic(
+        &'a crate::emit::ResourceInfo<'a>,
+        &'a Function,
+    ),
+    /// Imported resource dtor: `[resource-drop]<name>`. No memory
+    /// crossing — the bag can install the root wrapper reference as-is.
+    ResourceDrop(&'a crate::emit::ResourceInfo<'a>),
+}
+
+/// Resolve a `_wasmImports[ns][name]` pattern to what kind of WIT-level
+/// import it refers to. Returns None for a synthesized name that
+/// doesn't match anything in `ctx` (e.g., `--auto-alias-wasi` alias).
+fn resolve_import_ref<'a>(
+    ctx: &'a Ctx<'_>,
+    ns: &str,
+    name: &str,
+) -> Option<ImportRefKind<'a>> {
+    // Freestanding func: $root world imports, or a member of an
+    // interface group.
+    if ns == "$root" {
+        if let Some((_, f)) = ctx.import_funcs.iter().find(|(n, _)| n == name) {
+            return Some(ImportRefKind::Func(*f));
+        }
+    } else {
+        for g in &ctx.import_ifaces {
+            if g.ns != ns {
+                continue;
+            }
+            if let Some((_, f)) = g.funcs.iter().find(|(n, _)| n == name) {
+                return Some(ImportRefKind::Func(*f));
+            }
+        }
+    }
+    // Resource op: [constructor]X, [method]X.Y, [static]X.Y,
+    // [resource-drop]X. Match against every imported resource whose
+    // owner ns is `ns`.
+    if let Some(rest) = name.strip_prefix("[constructor]") {
+        for r in &ctx.resources {
+            if !r.exported && r.owner_ns.as_deref() == Some(ns) && r.wit_name == rest {
+                return Some(ImportRefKind::ResourceCtor(r));
+            }
+        }
+    } else if let Some(rest) = name.strip_prefix("[method]") {
+        let (class, short) = rest.split_once('.')?;
+        for r in &ctx.resources {
+            if !r.exported && r.owner_ns.as_deref() == Some(ns) && r.wit_name == class {
+                let m = r.methods.iter().find(|m| {
+                    let s = m
+                        .name
+                        .rsplit_once('.')
+                        .map(|(_, s)| s)
+                        .unwrap_or(m.name.as_str());
+                    s == short
+                })?;
+                return Some(ImportRefKind::ResourceMethod(r, *m));
+            }
+        }
+    } else if let Some(rest) = name.strip_prefix("[static]") {
+        let (class, short) = rest.split_once('.')?;
+        for r in &ctx.resources {
+            if !r.exported && r.owner_ns.as_deref() == Some(ns) && r.wit_name == class {
+                let s = r.statics.iter().find(|s| {
+                    let short_name = s
+                        .name
+                        .rsplit_once('.')
+                        .map(|(_, s)| s)
+                        .unwrap_or(s.name.as_str());
+                    short_name == short
+                })?;
+                return Some(ImportRefKind::ResourceStatic(r, *s));
+            }
+        }
+    } else if let Some(rest) = name.strip_prefix("[resource-drop]") {
+        for r in &ctx.resources {
+            if !r.exported && r.owner_ns.as_deref() == Some(ns) && r.wit_name == rest {
+                return Some(ImportRefKind::ResourceDrop(r));
+            }
+        }
+    }
+    None
+}
+
+/// Phase 2ℓ.10 — emit `_bag[<slot>] = <scope-bound wrapper>;` for a
+/// value expression that resolved to `_wasmImports[<ns>][<name>]`.
+/// Binds the caller-scope's memory + realloc into the wrapper body so
+/// every lift/lower reads and writes the CALLER's linear memory, not
+/// root's.
+///
+/// Returns Ok(true) if a scoped wrapper was emitted; Ok(false) if the
+/// (ns, name) doesn't correspond to any known WIT-level import (caller
+/// should fall back to the raw reference).
+///
+/// The V5 root cause (see Phase 2ℓ.9 §5): the pre-Phase 2ℓ.10 emitter
+/// installs `_wasmImports[ns][name]` byte-for-byte into every non-root
+/// bag. That wrapper's body reads `_memory` / `_realloc` — which are
+/// root's memory + realloc — no matter which scope's guest actually
+/// calls the wrapper. When a shim in scope c1_0_4 calls the wrapper
+/// with a pointer into ITS memory, the wrapper writes into c0's memory
+/// at that address; the shim reads back zeros. This helper closes the
+/// gap by emitting a per-install wrapper body that resolves `_scopeMem[
+/// scope_key]` / `_scopeRealloc[scope_key]` at call time (both maps are
+/// object references populated in `emit_scope_primary_registry`; even
+/// though the map entries are populated after the bag is built, the
+/// closure captures the map ITSELF and dereferences at call time, so
+/// no ordering hazard).
+fn emit_scoped_bag_wrapper(
+    ctx: &Ctx<'_>,
+    scope_path: &[u32],
+    bag_slot: &str,
+    ns: &str,
+    name: &str,
+    indent: &str,
+    out: &mut String,
+) -> Result<bool> {
+    let kind = match resolve_import_ref(ctx, ns, name) {
+        Some(k) => k,
+        None => return Ok(false),
+    };
+    let scope_key = scope_key_str(scope_path);
+    let mem_expr = format!("_scopeMem[{}]", js_string(&scope_key));
+    let rlc_expr = format!("_scopeRealloc[{}]", js_string(&scope_key));
+    let inner_indent = format!("{indent}    ");
+    let ns_key = js_string(ns);
+    let slot_key = js_string(bag_slot);
+    match kind {
+        ImportRefKind::Func(f) => {
+            let jspi = ctx.options.async_imports.matches(ns, name);
+            let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
+            let (open, close) = suspending_wrap(jspi);
+            let src_lookup = if ns == "$root" {
+                format!("imports[{}]", js_string(name))
+            } else {
+                format!("(imports[{ns_key}] ?? {{}})[{}]", js_string(name))
+            };
+            let ctx_name = if ns == "$root" {
+                name.to_string()
+            } else {
+                format!("{ns}.{name}")
+            };
+            writeln!(
+                out,
+                "{indent}_bag[{slot_key}] = {open}{prefix}(...args) => {{"
+            )?;
+            emit_import_body_mem(
+                ctx,
+                &ctx_name,
+                &src_lookup,
+                f,
+                &inner_indent,
+                jspi,
+                &mem_expr,
+                &rlc_expr,
+                out,
+            )?;
+            writeln!(out, "{indent}}}{close};")?;
+        }
+        ImportRefKind::ResourceCtor(r) => {
+            let jspi = ctx.options.async_imports.matches(ns, name);
+            let (open, close) = suspending_wrap(jspi);
+            let prefix = if jspi { "async " } else { "" };
+            writeln!(
+                out,
+                "{indent}_bag[{slot_key}] = {open}{prefix}(...args) => {{"
+            )?;
+            emit_scoped_ctor_body(ctx, r, ns, &inner_indent, jspi, &mem_expr, &rlc_expr, out)?;
+            writeln!(out, "{indent}}}{close};")?;
+        }
+        ImportRefKind::ResourceMethod(r, m) => {
+            let jspi = ctx.options.async_imports.matches(ns, name);
+            let (open, close) = suspending_wrap(jspi);
+            let prefix = if jspi { "async " } else { "" };
+            writeln!(
+                out,
+                "{indent}_bag[{slot_key}] = {open}{prefix}(...args) => {{"
+            )?;
+            emit_scoped_method_body(
+                ctx,
+                r,
+                m,
+                ns,
+                &inner_indent,
+                false,
+                jspi,
+                &mem_expr,
+                &rlc_expr,
+                out,
+            )?;
+            writeln!(out, "{indent}}}{close};")?;
+        }
+        ImportRefKind::ResourceStatic(r, s) => {
+            let jspi = ctx.options.async_imports.matches(ns, name);
+            let (open, close) = suspending_wrap(jspi);
+            let prefix = if jspi { "async " } else { "" };
+            writeln!(
+                out,
+                "{indent}_bag[{slot_key}] = {open}{prefix}(...args) => {{"
+            )?;
+            emit_scoped_method_body(
+                ctx,
+                r,
+                s,
+                ns,
+                &inner_indent,
+                true,
+                jspi,
+                &mem_expr,
+                &rlc_expr,
+                out,
+            )?;
+            writeln!(out, "{indent}}}{close};")?;
+        }
+        ImportRefKind::ResourceDrop(_r) => {
+            // Resource drops do not touch caller memory — the wrapper
+            // body only removes a handle from the table + drops the JS
+            // instance. Installing the root-scope wrapper by reference
+            // is byte-correct here; no scope wrap needed.
+            writeln!(
+                out,
+                "{indent}_bag[{slot_key}] = _wasmImports[{ns_key}][{}];",
+                js_string(name)
+            )?;
+        }
+    }
+    Ok(true)
+}
+
 fn emit_one_core_instance(
     ctx: &Ctx<'_>,
     tree: &ComponentTree,
@@ -3651,6 +3946,31 @@ fn emit_one_core_instance(
                         ))
                     }
                 };
+                // Phase 2ℓ.10 — if this bag entry points at a
+                // `_wasmImports[<ns>][<name>]` wrapper and the bag
+                // lives in a non-root scope, the wrapper's hard-coded
+                // `_memory` / `_realloc` are wrong for the caller-
+                // scope's linear memory. Intercept and emit a scope-
+                // bound closure instead. See `emit_scoped_bag_wrapper`.
+                //
+                // Root-scope bags stay on the historic pass-through
+                // path — their consumers ARE root's guest, so
+                // `_memory` / `_realloc` already match.
+                if !scope_path.is_empty() {
+                    if let Some((ns, name)) = parse_wasm_imports_ref(&value_expr) {
+                        if emit_scoped_bag_wrapper(
+                            ctx,
+                            scope_path,
+                            &e.name,
+                            &ns,
+                            &name,
+                            "        ",
+                            out,
+                        )? {
+                            continue;
+                        }
+                    }
+                }
                 writeln!(
                     out,
                     "        _bag[{name}] = {value_expr};",

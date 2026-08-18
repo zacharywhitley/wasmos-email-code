@@ -2090,6 +2090,125 @@ fn shape_reactor_init_promising_wrap_under_jspi() {
     );
 }
 
+// ── Phase 2ℓ.10: per-scope wrappers for host imports in nested bags ─
+
+/// Phase 2ℓ.10 shape gate — cognition adopt lane.
+///
+/// V5 root cause (Phase 2ℓ.9 §5): before Phase 2ℓ.10 the emitter
+/// installed a `_wasmImports[ns][name]` wrapper reference verbatim into
+/// every nested-scope `_bag` entry. Those wrappers close over the
+/// module-scope `_memory` / `_realloc` — root's memory + realloc — so
+/// when a shim in scope c1_0_4 (the wasi-p2-filesystem-cm shim) called
+/// the wrapper with a pointer into ITS OWN memory, the wrapper's
+/// lift/lower helpers touched root's memory instead. The shim then
+/// read back zeros from its own memory (a `String` becomes `""`,
+/// causing `fd_prestat_dir_name` to hand wasi-libc an empty preopen
+/// name, wasi-libc fails to match `/models/mobilenetv2.ort` against
+/// the preopen table, and the smoke's `.unwrap()` panics with
+/// `unreachable`).
+///
+/// Phase 2ℓ.10 emits a scope-bound closure at each nested-scope bag
+/// install site. This test pins that shape on the cognition
+/// `wasi-nn-ort-smoke.adopt.hostboundary.wasm` fixture — the exact
+/// artifact whose end-to-end bench validates the fix under
+/// `bench-wasi-nn-ort-hostboundary.sh`.
+///
+/// Regression check for either direction:
+///
+///   * If a future refactor loses the scope-bound wrap → the
+///     assertion on `_scopeMem["c1_0_4"]` inside a `_bag[...] =
+///     (...args) =>` block fails, catching the V5 recurrence.
+///   * If a future refactor lands the wrap for root scope too → the
+///     assertion `!contains("_bag[\"fs-preopen-name\"] = (...args)")`
+///     under root would fail (that's ok if the whole shape moves,
+///     but we want to see it).
+#[test]
+fn shape_option_e_phase2l10_nested_bag_uses_scope_bound_wrapper() {
+    let Some(path) =
+        cognition_adopt_fixture("wasi-nn-ort-smoke.adopt.hostboundary.wasm")
+    else {
+        eprintln!(
+            "skipping: wasi-nn-ort-smoke.adopt.hostboundary.wasm not \
+             present locally (compose with scripts/compose-adopt-ort-hostboundary.sh)"
+        );
+        return;
+    };
+    let bytes = fs::read(&path).expect("read hostboundary adopt fixture");
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs(["host:onnx-runtime/runtime@0.1.0"])
+            .unwrap(),
+        ..EmitOptions::default()
+    };
+    let src = transpile_component_with_options(&bytes, opts)
+        .unwrap_or_else(|e| panic!("transpile hostboundary adopt: {e:#}"));
+
+    // The load-bearing V5 shape assertion. Before Phase 2ℓ.10 the
+    // wasi-p2-filesystem-cm shim's from-exports bag installed
+    // `_bag["5"] = _wasmImports["wasip2:host/primitives@0.1.0"]
+    //     ["fs-preopen-name"];` — a plain reference to the wrapper
+    // whose body reads `_memory` (c0's). After Phase 2ℓ.10 the bag
+    // installs a scope-bound closure whose body reads
+    // `_scopeMem["c1_0_4"]` (the shim's memory).
+    //
+    // Two flavors of the assertion in one — pins both the closure
+    // shape AND the scope key:
+    let want_shape = "_bag[\"5\"] = (...args) => {";
+    let want_scope = "_scopeMem[\"c1_0_4\"]";
+    assert!(
+        src.contains(want_shape),
+        "expected `_bag[\"5\"] = (...args) => {{...}}` scoped closure \
+         at the wasi-filesystem shim's from-exports bag; instead got \
+         no closure shape match — did the V5 fix regress?"
+    );
+    // The scoped wrapper for the fs-preopen-name install site must
+    // reference the caller-scope memory literal. Guardrail against
+    // the emitter silently falling back to `_memory`.
+    assert!(
+        src.contains(want_scope),
+        "expected at least one bag wrapper to reference the caller-scope's \
+         `_scopeMem[\"c1_0_4\"]` map lookup (Phase 2ℓ.10 wire); did the \
+         scope-bound wrapper regress to root memory?"
+    );
+    // And guardrail: the exact pre-Phase 2ℓ.10 shape must NOT reappear
+    // for a nested-scope bag entry. Root-scope bags may still emit
+    // plain `_wasmImports[...]` references (their consumers ARE root's
+    // guest), but this specific c1_0_4 fs-preopen-name install must
+    // no longer be a raw reference.
+    let regressed_shape =
+        "_bag[\"5\"] = _wasmImports[\"wasip2:host/primitives@0.1.0\"][\"fs-preopen-name\"];";
+    assert!(
+        !src.contains(regressed_shape),
+        "V5 regression detected: nested-scope bag entry `_bag[\"5\"] = \
+         _wasmImports[...]` for fs-preopen-name reappeared verbatim — \
+         Phase 2ℓ.10's scope-bound wrapper wire is not firing"
+    );
+    // Resource-drops don't touch caller memory; Phase 2ℓ.10
+    // intentionally keeps them as raw references. Pin that too so a
+    // later refactor doesn't over-wrap them.
+    assert!(
+        src.contains(
+            "_bag[\"[resource-drop]session\"] = _wasmImports\
+             [\"host:onnx-runtime/runtime@0.1.0\"][\"[resource-drop]session\"];"
+        ),
+        "expected resource-drop bag install to remain a raw `_wasmImports[...]` \
+         reference (no memory crossing → no scope wrap needed)"
+    );
+    // JSPI-wrapped resource methods installed into a nested bag must
+    // ALSO be scope-bound. Pin the shape: `new WebAssembly.Suspending(
+    // async (...args) => { ... _scopeMem[...]  ...})`.
+    assert!(
+        src.contains("new WebAssembly.Suspending(async (...args) => {"),
+        "expected at least one nested-scope Suspending wrap"
+    );
+    // The specific c1_1_0 (smoke consumer scope) load-bearing wire:
+    // session.load bag install must be a scope-bound async closure.
+    assert!(
+        src.contains("_scopeMem[\"c1_1_0\"]"),
+        "expected c1_1_0 scope's memory literal to appear (JSPI-wrapped \
+         session methods' scope-bound wrappers)"
+    );
+}
+
 // ── 3. Guardrails on error surface ─────────────────────────────
 
 #[test]

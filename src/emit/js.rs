@@ -1281,6 +1281,21 @@ fn emit_import_result(
     indent: &str,
     out: &mut String,
 ) -> Result<()> {
+    emit_import_result_mem(ctx, call, result, cursor, indent, "_memory", "_realloc", out)
+}
+
+/// Phase 2ℓ.10 — memory-parameterized companion to `emit_import_result`.
+/// Used by scoped resource-op wrappers installed into non-root bags.
+pub(crate) fn emit_import_result_mem(
+    ctx: &Ctx<'_>,
+    call: &str,
+    result: &Option<Type>,
+    cursor: usize,
+    indent: &str,
+    mem_expr: &str,
+    rlc_expr: &str,
+    out: &mut String,
+) -> Result<()> {
     let flat_result = result.as_ref().map(|t| flat_slots(ctx, t)).unwrap_or(0);
     let indirect = flat_result > 1;
     if indirect {
@@ -1289,7 +1304,7 @@ fn emit_import_result(
         writeln!(out, "{indent}const _r = {call};")?;
         writeln!(
             out,
-            "{indent}_lower_{name}(_memory, _realloc, args[{cursor}], _r);"
+            "{indent}_lower_{name}({mem_expr}, {rlc_expr}, args[{cursor}], _r);"
         )?;
     } else {
         match result {
@@ -1413,6 +1428,38 @@ pub(crate) fn emit_import_body(
     jspi: bool,
     out: &mut String,
 ) -> Result<()> {
+    emit_import_body_mem(
+        ctx,
+        ctx_name,
+        source_lookup,
+        f,
+        indent,
+        jspi,
+        "_memory",
+        "_realloc",
+        out,
+    )
+}
+
+/// Phase 2ℓ.10 — memory-parameterized companion to `emit_import_body`.
+/// Substitutes `mem_expr` / `rlc_expr` for the module-scope `_memory` /
+/// `_realloc` bindings so the emitted wrapper body reads and writes the
+/// caller-scope's memory when installed into a non-root `_bag`. When
+/// `mem_expr == "_memory"` and `rlc_expr == "_realloc"` the emitted output
+/// is byte-identical to the pre-Phase-2ℓ.10 `emit_import_body` (the
+/// `emit_import_body` shim above hits exactly this path — every existing
+/// snapshot stays byte-identical).
+pub(crate) fn emit_import_body_mem(
+    ctx: &Ctx<'_>,
+    ctx_name: &str,
+    source_lookup: &str,
+    f: &Function,
+    indent: &str,
+    jspi: bool,
+    mem_expr: &str,
+    rlc_expr: &str,
+    out: &mut String,
+) -> Result<()> {
     let flat_result = f.result.as_ref().map(|t| flat_slots(ctx, t)).unwrap_or(0);
     let indirect_result = flat_result > 1;
     let mut js_args = Vec::new();
@@ -1420,12 +1467,20 @@ pub(crate) fn emit_import_body(
     for p in f.params.iter() {
         let slots = flat_slots(ctx, &p.ty);
         if slots <= 16 && !contains_variant(ctx, &p.ty) {
-            let (lift_src, consumed) = lift_flat_expr(ctx, &p.ty, "args", cursor);
+            // Preserve byte-identical root-scope output: use the historic
+            // `lift_flat_expr` (which inlines `_memory` verbatim) only when
+            // the caller passes the historic bindings. For scoped bag
+            // installs, use the memory-parameterized variant.
+            let (lift_src, consumed) = if mem_expr == "_memory" {
+                lift_flat_expr(ctx, &p.ty, "args", cursor)
+            } else {
+                lift_flat_expr_mem(ctx, &p.ty, "args", cursor, mem_expr)
+            };
             js_args.push(lift_src);
             cursor += consumed;
         } else {
             let ty_name = type_slug_ty(ctx, &p.ty);
-            js_args.push(format!("_lift_{ty_name}(_memory, args[{cursor}])"));
+            js_args.push(format!("_lift_{ty_name}({mem_expr}, args[{cursor}])"));
             cursor += 1;
         }
     }
@@ -1450,7 +1505,7 @@ pub(crate) fn emit_import_body(
         writeln!(out, "{indent}const _r = {call};")?;
         writeln!(
             out,
-            "{indent}_lower_{ret_name}(_memory, _realloc, args[{cursor}], _r);"
+            "{indent}_lower_{ret_name}({mem_expr}, {rlc_expr}, args[{cursor}], _r);"
         )?;
     } else {
         match &f.result {
@@ -1461,6 +1516,119 @@ pub(crate) fn emit_import_body(
             }
         }
     }
+    Ok(())
+}
+
+/// Phase 2ℓ.10 — scoped-inline body for an imported resource
+/// constructor. Emits only the arrow body (no `_bag[…] = …;` wrapping)
+/// so the caller controls where the wrapper lands.
+pub(crate) fn emit_scoped_ctor_body(
+    ctx: &Ctx<'_>,
+    r: &ResourceInfo<'_>,
+    ns: &str,
+    indent: &str,
+    jspi: bool,
+    mem_expr: &str,
+    rlc_expr: &str,
+    out: &mut String,
+) -> Result<()> {
+    let c = match r.constructor {
+        Some(c) => c,
+        None => return Ok(()),
+    };
+    let ns_key = js_string(ns);
+    let class_lookup = format!("((imports[{ns_key}] ?? {{}}).{})", r.ts_class);
+    // Params: lift each; for scoped wrappers use lift_flat_expr_mem so
+    // any String / List arg is read from the caller-scope's memory.
+    let mut lifted = Vec::new();
+    let mut cursor = 0usize;
+    for p in &c.params {
+        let (expr, n) = if mem_expr == "_memory" {
+            lift_flat_expr(ctx, &p.ty, "args", cursor)
+        } else {
+            lift_flat_expr_mem(ctx, &p.ty, "args", cursor, mem_expr)
+        };
+        lifted.push(expr);
+        cursor += n;
+    }
+    let _ = rlc_expr; // constructors do not lower into caller memory
+    writeln!(out, "{indent}const _cls = {class_lookup};")?;
+    writeln!(
+        out,
+        "{indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
+        r.ts_class
+    )?;
+    if jspi {
+        writeln!(
+            out,
+            "{indent}const _inst = await (async () => new _cls({}))();",
+            lifted.join(", ")
+        )?;
+    } else {
+        writeln!(
+            out,
+            "{indent}const _inst = new _cls({});",
+            lifted.join(", ")
+        )?;
+    }
+    writeln!(out, "{indent}return _ht_{}.insert(_inst);", r.slug)?;
+    Ok(())
+}
+
+/// Phase 2ℓ.10 — scoped-inline body for an imported resource method or
+/// static. `is_static` selects the class-vs-instance dispatch shape;
+/// `m` is the WIT Function.
+pub(crate) fn emit_scoped_method_body(
+    ctx: &Ctx<'_>,
+    r: &ResourceInfo<'_>,
+    m: &Function,
+    ns: &str,
+    indent: &str,
+    is_static: bool,
+    jspi: bool,
+    mem_expr: &str,
+    rlc_expr: &str,
+    out: &mut String,
+) -> Result<()> {
+    let short = short_name(&m.name);
+    let ns_key = js_string(ns);
+    let class_lookup = format!("((imports[{ns_key}] ?? {{}}).{})", r.ts_class);
+    // Instance methods take `args[0]` as the handle and skip it in the
+    // WIT param list; statics do not.
+    let mut lifted = Vec::new();
+    let (cursor_start, params_skip) = if is_static { (0usize, 0usize) } else { (1usize, 1usize) };
+    let mut cursor = cursor_start;
+    for p in m.params.iter().skip(params_skip) {
+        let (expr, n) = if mem_expr == "_memory" {
+            lift_flat_expr(ctx, &p.ty, "args", cursor)
+        } else {
+            lift_flat_expr_mem(ctx, &p.ty, "args", cursor, mem_expr)
+        };
+        lifted.push(expr);
+        cursor += n;
+    }
+    let raw_call = if is_static {
+        writeln!(out, "{indent}const _cls = {class_lookup};")?;
+        writeln!(
+            out,
+            "{indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
+            r.ts_class
+        )?;
+        format!("_cls.{}({})", safe_ident(&short), lifted.join(", "))
+    } else {
+        writeln!(
+            out,
+            "{indent}const _self = _ht_{}.get(args[0]);",
+            r.slug
+        )?;
+        format!("_self.{}({})", safe_ident(&short), lifted.join(", "))
+    };
+    let call = if jspi {
+        format!("(await {raw_call})")
+    } else {
+        raw_call
+    };
+    emit_import_result_mem(ctx, &call, &m.result, cursor, indent, mem_expr, rlc_expr, out)?;
     Ok(())
 }
 
