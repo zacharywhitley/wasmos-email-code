@@ -51,7 +51,7 @@ use crate::bindings::wasmcm::host::types as crt;
 /// wasmtime's `Store<T>` holds behind `Arc`) and gets cloned into
 /// every per-invoke [`crate::ComponentRuntimeHostView`] projection.
 ///
-/// See `docs/adr/0026-capability-translation.md` in the wasmos
+/// See `docs/adr/ADR-0026-capability-translation.md` in the wasmos
 /// repo for the full contract + rejected alternatives.
 pub trait CapabilityRouter: Send + Sync {
     /// Translate one WIT capability into a runtime-guest-consumable

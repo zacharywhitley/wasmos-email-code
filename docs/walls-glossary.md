@@ -28,7 +28,7 @@ Reference counts as of 2026-08-15 (from grep across `crates/`, `hosts/`, `adapte
 | Wall 5 | 13 | Alias projection — subset-vs-full provider ordering translation stub | grep target |
 | Wall 6 | 12 | (needs backfill) | grep target |
 | Wall 7 | 23 | Lift-to-lower adapter synthesizer (canon-lift → canon-lower chain) | `crates/wasmcm-runtime/src/lib.rs:5359` |
-| Wall 7a | 15 | Extern-type Type imports treated as identity-only (girder-handover Layer 1) | ADR-0026 F.6e Layer 1 — see wasmos `docs/adr/0026-capability-translation.md` |
+| Wall 7a | 15 | Extern-type Type imports treated as identity-only (girder-handover Layer 1) | ADR-0026 F.6e Layer 1 — see wasmos `docs/adr/ADR-0026-capability-translation.md` |
 | Wall 7b | 10 | Wall 7 sibling — differential-shape handling in the same synth path | grep target |
 | Wall 8 | 34 | Alias-chase resolver — cross-scope Ref rewriting via synthetic type sidecar | `crates/wasmcm-runtime/src/lib.rs:586` (Layer 3, girder-handover fix at commit `8c31dd0`); see `docs/reviews/2026-08-15-structural-review.md` §Provenance |
 | Wall 9 | 13 | (needs backfill) | grep target |
@@ -63,7 +63,7 @@ Reference counts as of 2026-08-15 (from grep across `crates/`, `hosts/`, `adapte
 
 ## Cross-repo Wall notes
 
-wasmos ADR-0026 (`~/git/wasmos/docs/adr/0026-capability-translation.md`) references two of the above walls directly:
+wasmos ADR-0026 (`~/git/wasmos/docs/adr/ADR-0026-capability-translation.md`) references two of the above walls directly:
 - **Wall 7a** — closed by girder-handover Layer 1 (extern-type Type imports)
 - **Wall 8** — closed by girder-handover Layer 3 (mint_synthetic in alias-chase; commits `b16b10d`/`8c31dd0`)
 
