@@ -41,7 +41,7 @@ The load-bearing knowledge lives across 3 docs (ADR-017, ADR-006, ADR-008) and 4
 
 **Recommendation A (this doc, #3 below):** ship a shared helper `install_host_provider_dispatcher(&mut linker, registry)` in `hosts/rust-cm` that shadows both wires in one call. Reduces the boilerplate future consumers copy.
 
-**Recommendation A' (landed 2026-08-15 — rec #5 below):** flip `trampoline-inline` default ON. The failure mode was the deciding factor: default-off routes silently through the stub and traps mid-workload, while default-on fails loudly at wasm instantiation ("unresolved import env.wasmcm_host_call_v2"). Consumers unable to bind the raw extern opt out with `default-features = false`. The WIT-wire path is *retained* pending the ADR-017 verification checklist — retirement is not part of this flip. See the ADR-017 "Update 2026-08-15" section for the failure-mode rationale.
+**Recommendation A' (attempted 2026-08-15, reverted 2026-08-18):** the flip was landed with the failure-mode rationale (loud-instantiation error beats silent-stub trap) but reverted on 2026-08-18 after it broke `wasm-tools component new` — the componentize step requires every guest import to be WIT-typed, and the raw `env.wasmcm_host_call_v2` extern has no WIT counterpart. The rationale still holds; the fix requires adapter injection at componentize time or a WIT-typed dual of the raw extern. Neither is scheduled. See ADR-017 §"Update 2026-08-18" for the correction.
 
 ### 2. `hosts/rust` stub/real split is invisible
 
@@ -133,7 +133,7 @@ Each directory already has a scope-clarifying README (the very thing the review'
 | 2 | Create `docs/walls-glossary.md` | Zero — new file | ✅ |
 | 3 | Add `install_host_provider_dispatcher` helper in `hosts/rust-cm` | Small — new function, existing consumers keep working | ✅ |
 | 4 | Split `crates/wasmcm-runtime/src/lib.rs` | Large — cascade risk across live perf branches | ❌ needs quiescent window |
-| 5 | Flip `trampoline-inline` default ON | Medium — performance profile change | ✅ landed 2026-08-15 |
+| 5 | Flip `trampoline-inline` default ON | Medium — performance profile change | ⚠ attempted 2026-08-15, reverted 2026-08-18 — flip broke `wasm-tools component new` (raw `env.wasmcm_host_call_v2` has no WIT counterpart); ADR-017 §"Update 2026-08-18" carries the follow-up |
 | 6 | Clean up `hosts/rust` raw-extern stubs, or rename to `hosts/portable-cm-validation` | Medium — public naming | ✅ landed 2026-08-15 (reorganize-not-delete flavour: raw-extern + WIT-wire stubs moved to `hosts/rust/src/stubs.rs`, no API change) |
 
 Recommendations 1-3 land alongside this doc on branch `docs/structural-review-2026-08-15`. Recommendations 4-6 are surfaced here for team discussion.

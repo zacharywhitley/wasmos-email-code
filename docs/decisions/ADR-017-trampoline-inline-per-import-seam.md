@@ -1,6 +1,6 @@
 # ADR-017 — TRAMPOLINE-INLINE: per-import host-callback seam bypassing the wit-bindings shim
 
-- Status: **Accepted** (implementation landed; feature default flipped ON 2026-08-15 per the 2026-08-15 structural review rec #5 — see the update note at the bottom of this file)
+- Status: **Accepted** (implementation landed; feature default flipped ON 2026-08-15 per the 2026-08-15 structural review rec #5, then reverted 2026-08-18 after the flip broke the canonical componentize step — see both update notes at the bottom of this file)
 - Date: 2026-08-10
 - Depends on: [ADR-006](ADR-006-wasmos-embedder-wit-surface.md) (the
   `wasmos:host/embedder-callbacks` WIT surface this bypasses on the hot
@@ -472,3 +472,28 @@ WIT-wire path via `default-features = false` on their
 `wasmcm-runtime-guest` dependency. The verification-checklist items
 above stay open — they gate whether the WIT-wire path can be
 *retired* rather than kept as an opt-out.
+
+## Update 2026-08-18 — default reverted
+
+The 2026-08-15 default flip broke the canonical `just
+build-runtime-guest` recipe: `wasm-tools component new` requires
+every guest import to be WIT-typed so it can resolve them in the
+component's world, and the raw `env.wasmcm_host_call_v2` extern
+has no WIT counterpart. Componentize fails with:
+
+    failed to resolve import `env::wasmcm_host_call_v2`
+    module requires an import interface named `env`
+
+Reverted to `default = []` on 2026-08-18. The failure-mode
+argument that motivated the flip still holds — silent-stub trap is
+a worse failure than loud-instantiation error — but that reasoning
+implicitly assumed componentize could still produce the blob,
+which it cannot without adapter injection.
+
+**Follow-up (open).** For the flip to land safely, `just
+build-runtime-guest` needs to pass an adapter to `wasm-tools
+component new` (`--adapt env=env-adapter.wasm`) that satisfies
+`env.wasmcm_host_call_v2` by re-exporting the WIT-wire call, OR
+the raw extern needs a WIT-typed dual so the componentize step
+recognises it as a first-class world import. Either path is
+larger than the flip itself; not scheduled.

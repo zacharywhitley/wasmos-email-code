@@ -54,25 +54,28 @@ wit-bindgen = "0.36"
 
 # ADR-017 TRAMPOLINE-INLINE (Option C): raw-extern seam that lets the
 # host-callback hot path skip the wit-bindings shim by calling a JS-side
-# `env.wasmcm_host_call_v2` extern directly. **Default ON** since
-# 2026-08-15 per the 2026-08-15 structural review rec #5 — the WIT-wire
-# alternative silently routes through the `hosts/rust` always-error
-# stub, so a naïve embedder gets a runtime trap late. With the fast
-# path as default, an embedder that has not bound
-# `env.wasmcm_host_call_v2` fails loudly at wasm instantiation with an
-# unresolved-import error, and the shared helper
-# `hosts/rust-cm::install_host_provider_dispatcher` handles both wires
-# in one call.
+# `env.wasmcm_host_call_v2` extern directly. **Off by default** —
+# enabling it requires the embedder loader to bind the extern (JS
+# loader in `wit-js-bindgen` does when it sees the import).
 #
-# Embedders that cannot bind the raw extern can opt out with
-# `default-features = false` on their `wasmcm-runtime-guest`
-# dependency; that keeps routing through the WIT-wire path with the
-# original behaviour.
+# ## Why default OFF (correction 2026-08-18)
 #
-# See `docs/decisions/ADR-017-trampoline-inline-per-import-seam.md`
-# and `docs/reviews/2026-08-15-structural-review.md` rec #5.
+# Rec #5 of the 2026-08-15 structural review flipped this default ON
+# to convert the silent-stub trap into a loud instantiation error.
+# That flip regressed the canonical build: `just build-runtime-guest`
+# runs `wasm-tools component new`, which requires every import to be
+# WIT-typed, and the raw `env.wasmcm_host_call_v2` extern cannot be
+# resolved by the componentize step. Reverted 2026-08-18. See
+# `docs/decisions/ADR-017-trampoline-inline-per-import-seam.md`
+# "Update 2026-08-18" for the correction and the still-open follow-up
+# (adapter-injected componentize, so the flip can land safely).
+#
+# Enabling it today still works — consumers that build the guest as
+# a core module (skipping `wasm-tools component new`) can opt into
+# `--features trampoline-inline` for the ~200–400 ns/crossing saving
+# ADR-017 §1.4 quotes.
 [features]
-default = ["trampoline-inline"]
+default = []
 trampoline-inline = []
 
 # The workspace-level lints deny `unsafe_code`. This crate exists to
