@@ -133,7 +133,7 @@ Each directory already has a scope-clarifying README (the very thing the review'
 | 2 | Create `docs/walls-glossary.md` | Zero — new file | ✅ |
 | 3 | Add `install_host_provider_dispatcher` helper in `hosts/rust-cm` | Small — new function, existing consumers keep working | ✅ |
 | 4 | Split `crates/wasmcm-runtime/src/lib.rs` | Large — cascade risk across live perf branches | ❌ needs quiescent window |
-| 5 | Flip `trampoline-inline` default ON | Medium — performance profile change | ⚠ attempted 2026-08-15, reverted 2026-08-18 — flip broke `wasm-tools component new` (raw `env.wasmcm_host_call_v2` has no WIT counterpart); ADR-017 §"Update 2026-08-18" carries the follow-up |
+| 5 | Flip `trampoline-inline` default ON | Medium — performance profile change | ⚠ attempted 2026-08-15, reverted 2026-08-18; adapter scaffolding landed 2026-08-19 (ab979b1 + bebcc71) but the linker-shadow premise doesn't hold empirically (componentize consumes the env import; embedder linker never sees it). ADR-017 §"Update 2026-08-19" carries the two remaining candidate paths. Flip stays deferred. |
 | 6 | Clean up `hosts/rust` raw-extern stubs, or rename to `hosts/portable-cm-validation` | Medium — public naming | ✅ landed 2026-08-15 (reorganize-not-delete flavour: raw-extern + WIT-wire stubs moved to `hosts/rust/src/stubs.rs`, no API change) |
 
 Recommendations 1-3 land alongside this doc on branch `docs/structural-review-2026-08-15`. Recommendations 4-6 are surfaced here for team discussion.

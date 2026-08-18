@@ -497,3 +497,56 @@ component new` (`--adapt env=env-adapter.wasm`) that satisfies
 the raw extern needs a WIT-typed dual so the componentize step
 recognises it as a first-class world import. Either path is
 larger than the flip itself; not scheduled.
+
+## Update 2026-08-19 — adapter scaffolding lands; flip still deferred
+
+`crates/wasmcm-env-adapter/` (ab979b1) + Justfile wiring (bebcc71)
+land the adapter machinery: a trivial WAT module exports
+`wasmcm_host_call_v2` with a trap body, `just build-env-adapter`
+compiles it to `dist/env-adapter.wasm`, and
+`just build-runtime-guest` passes it to `wasm-tools component
+new` via `--adapt env=...`. Componentize succeeds when the flip
+is turned ON — the failure that motivated the 2026-08-18 revert
+is resolved.
+
+**But the flip still cannot land.** Empirical check on the
+resulting component's WIT world:
+
+    world root {
+      import wasmos:host/embedder-callbacks@0.1.0;
+      import wasmos:host/transport@0.1.0;
+      export wasmos:host/embedder-api@0.1.0;
+    }
+
+`env` is NOT a component-level import — the adapter has fully
+consumed it. That means `hosts/rust-cm::install_host_provider_dispatcher`'s
+`linker.func_wrap("env", "wasmcm_host_call_v2", ...)` never fires
+at instantiate time; the linker's shadow path is inaccessible.
+Unshadowed AND shadowed embedders both hit the adapter's
+`unreachable` trap.
+
+The 2026-08-18 fork audit implicitly assumed the linker shadow
+could still intercept the raw extern after componentize. It
+cannot. The design as-recommended doesn't work.
+
+**What could work.** Either:
+
+- (a) Grow the adapter to import guest memory + the WIT-wire
+  `wasmos:host/embedder-callbacks::host-call` interface + re-dispatch
+  raw calls through the WIT wire. This preserves componentize
+  semantics but puts the WIT-wire shim back on the hot path —
+  negating the ~200-400 ns/crossing this ADR was designed to
+  save. Not worth landing.
+- (b) Give `wasmcm_host_call_v2` a WIT-typed dual (add a
+  `host-call-v2` fn to `wasmos:host/embedder-callbacks`); rewrite
+  the runtime-guest side to import through wit-bindgen instead of
+  raw extern. Componentize resolves the import cleanly and
+  embedders shadow the WIT wire. The perf question becomes
+  empirical — a single flat-signature wit-bindgen func may have
+  much lower overhead than the full `embedder-callbacks::host-call`
+  shim ADR-017 §1.4 measured. Worth measuring before ruling out.
+
+Scaffolding stays landed as `crates/wasmcm-env-adapter/` so a
+future attempt has the componentize plumbing ready. The flip
+itself remains deferred. Review doc rec #5 stays ⚠ pending a
+successful path.
