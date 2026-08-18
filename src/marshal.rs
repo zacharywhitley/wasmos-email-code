@@ -329,3 +329,109 @@ function _translateHandle(srcScopeIndex, dstScopeIndex, handle, borrowOverride) 
     return _rscTableCreate(dstTable, entry.rep, owned);
 }
 "#;
+
+/// Suspension backend registry — inlined into the emitted `.mjs` only
+/// when `--async-imports` is non-empty (guarded at emit time in
+/// `src/emit/js.rs::emit_with_options` and
+/// `src/emit/transpile.rs::emit_with_options`).
+///
+/// Provides the `_suspend` / `_invoke` primitives that
+/// `suspending_wrap` and `emit_deferred_starts` reference. Ships the
+/// JSPI backend registered when `WebAssembly.Suspending` +
+/// `.promising` are present; the Asyncify slot stays `null` in PR 1
+/// (Phase B PR 3 fills it in). On hosts with neither backend the
+/// `"none"` backend loads without throwing — but any actual suspending
+/// call throws a clear per-call error, matching the "lazy per-call
+/// error at suspend time" contract chosen in
+/// `docs/design-async-phase-b.md`.
+///
+/// The JSPI backend's `invoke` deliberately does not gate on
+/// `WebAssembly.Function` existing (per amendments log §1.3 — some
+/// engines ship JSPI without the Function constructor and
+/// `WebAssembly.promising` accepts a raw wasm export regardless).
+/// A structural test detects JS-authored closures (which have a
+/// `.prototype` own property) and passes those through unchanged so a
+/// JS shim we synthesised at emit time can still be awaited normally.
+pub const JS_SUSPENSION_REGISTRY: &str = r#"
+// Suspension backend registry. Populated at module load. Backend
+// selection happens at every `_suspend` / `_invoke` call via
+// `_selectSuspensionBackend`; the registry itself is module-scope
+// and the JSPI backend is instance-agnostic in PR 1.
+const _SUSPENSION_BACKENDS = { jspi: null, asyncify: null };
+
+// JSPI backend. Instance-agnostic (`WebAssembly.Suspending` doesn't need
+// an instance handle; `WebAssembly.promising` binds one export at a time).
+if (typeof WebAssembly !== "undefined"
+    && typeof WebAssembly.Suspending === "function"
+    && typeof WebAssembly.promising === "function") {
+    _SUSPENSION_BACKENDS.jspi = {
+        isAvailable: (_instance) => true,
+        bindInstance: (_instance) => ({
+            suspend: (asyncFn) => new WebAssembly.Suspending(asyncFn),
+            invoke: (exportFn) => {
+                if (typeof exportFn !== "function") return exportFn;
+                // A JS-authored function has an own `.prototype`
+                // property; raw wasm exports do not. Pass JS closures
+                // through unchanged (the caller can already `await`
+                // their Promise). Everything else goes through
+                // `WebAssembly.promising` — with a try/catch fallback
+                // in case the engine rejects the wrap for shape
+                // reasons we did not anticipate.
+                if (Object.prototype.hasOwnProperty.call(exportFn, "prototype")) {
+                    return exportFn;
+                }
+                try {
+                    return WebAssembly.promising(exportFn);
+                } catch {
+                    return exportFn;
+                }
+            },
+        }),
+    };
+}
+
+// Per-instance backend selection. JSPI first, Asyncify second, "none"
+// last. Do not alphabetise — the source order is load-bearing.
+function _selectSuspensionBackend(instance) {
+    if (_SUSPENSION_BACKENDS.jspi
+        && _SUSPENSION_BACKENDS.jspi.isAvailable(instance)) return "jspi";
+    if (_SUSPENSION_BACKENDS.asyncify
+        && _SUSPENSION_BACKENDS.asyncify.isAvailable(instance)) return "asyncify";
+    return "none";
+}
+
+// Top-level primitives every `_suspend(...)` / `_invoke(...)` emit
+// site dispatches through. The `"none"` backend does NOT silently
+// pass an async import through to wasm — a returned Promise would be
+// lowered as garbage and the wasm caller would see corruption. Match
+// the "lazy per-call error at suspend time" contract: the module
+// loads fine on non-JSPI hosts, but the first actual suspending call
+// throws a message pointing at JSPI / --async-fallback=asyncify.
+function _suspend(asyncFn) {
+    const backend = _selectSuspensionBackend(null);
+    if (backend === "none") {
+        return function witBindgenSuspendUnsupported() {
+            throw new Error(
+                "wit-js-bindgen: this build declared suspending imports, "
+                + "but the host has no JSPI (WebAssembly.Suspending / "
+                + "promising) and no Asyncify fallback was bundled. "
+                + "Either use a JSPI-capable host (Chrome, Node >= 22), "
+                + "or regenerate with --async-fallback=asyncify."
+            );
+        };
+    }
+    return _SUSPENSION_BACKENDS[backend].bindInstance(null).suspend(asyncFn);
+}
+
+// `_invoke` wraps a wasm export the caller wants to `await`. On JSPI
+// hosts, `_SUSPENSION_BACKENDS.jspi.invoke(...)` routes through
+// `WebAssembly.promising`; on non-JSPI hosts it returns the export
+// unchanged (a sync export that never suspends works fine, and any
+// suspending import it transitively reaches would throw via
+// `_suspend`'s lazy-error path above).
+function _invoke(exportFn) {
+    const backend = _selectSuspensionBackend(null);
+    if (backend === "none") return exportFn;
+    return _SUSPENSION_BACKENDS[backend].bindInstance(null).invoke(exportFn);
+}
+"#;
