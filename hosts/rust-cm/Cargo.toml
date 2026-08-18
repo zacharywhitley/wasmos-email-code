@@ -31,6 +31,14 @@ rand = "0.8"
 # dispatcher_frame_conformance regenerates fixtures into a tempdir to
 # diff against the checked-in golden vectors.
 tempfile = "3"
+# ADR-017 rec #5 followup — measures wasmtime-native callback overhead
+# on Rust to inform the path (b) viability decision. See
+# `benches/host_callback_shim.rs`.
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "host_callback_shim"
+harness = false
 
 [lints.rust]
 unsafe_code = "deny"

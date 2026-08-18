@@ -670,3 +670,78 @@ underestimated Phase 1 by assuming `sandwich.rs` covered the
 codepath; it doesn't. If Phase 3 answers no, Phase 4 is skipped
 and rec #5 goes back on the shelf with concrete data instead of
 an analytical dead-end.
+
+## Update 2026-08-18 — proxy measurement (sandwich baseline)
+
+An initial criterion bench landed at
+`hosts/rust-cm/benches/host_callback_shim.rs` using the
+sandwich fixture (`wasi-rs/dist/sandwich.component.wasm`) — a
+proxy for the ideal fixture because sandwich takes the ADR-011
+native-CM pass-through (`hosts/rust-cm/src/embedder.rs`), not
+the runtime-guest-on-wasmtime path
+(`hosts/rust-cm/src/cm_hosted_linker.rs`) rec #5 is nominally
+about. The two share the underlying wasmtime callback dispatch
+primitive, so sandwich establishes the *floor* for what a
+wit-bindgen shim on Rust can achieve.
+
+**Observed** (Apple arm64, rustc 1.97.1, `[profile.release]`
+`lto=fat` + `codegen-units=1`):
+
+- Per-`elapsed` invocation wall time: **~926 ns** (920–933 ns
+  criterion median across 100 samples × 4.7M iterations).
+- Callback body time (inside the Rust closure): **~73 ns**
+  (Instant::now() pair overhead subtracted).
+- Above the callback (call_export + wasmtime bindings + guest
+  execution + return): **~853 ns**.
+
+**Interpretation.** The Phase 3 decision rule ("<20 ns shim
+overhead → yes; >100 ns → no") doesn't map cleanly onto a
+proxy that measures whole-call cost, but the numbers land clean
+enough for direction:
+
+- Rust wasmtime callback round-trip is **sub-µs**. JSPI baseline
+  per ADR-017 §1.4 is ~1.5–1.7 µs. Rust is faster per crossing
+  than JSPI by ~40 %, and the JSPI Suspending / async-await
+  edge that dominates the JSPI floor doesn't exist on Rust.
+- The raw-extern seam this ADR proposes still saves on Rust —
+  probably in the same ~200–400 ns/crossing ballpark as the
+  JSPI figure, since Canonical-ABI marshalling costs are shape-
+  driven not lane-driven. Path (b)'s wit-bindgen dual would
+  reintroduce that cost on Rust.
+- Path (b) is **not** "cost-free on Rust." Giving up the raw-
+  extern seam costs a real ~200–300 ns/crossing back on Rust
+  wasmtime. But applied against a ~1 µs baseline that's
+  ~20–30 %, not the ~15 % that the same absolute figure
+  represents on JSPI's ~1.5 µs baseline.
+
+**Revised decision.** Path (b) trades a real ~20–30 % per-
+crossing perf hit on Rust for componentize compatibility + the
+flip's failure-mode benefit (loud-fail-at-instantiation over
+silent-stub trap). For workloads that aren't per-crossing bound,
+that's a fine trade. For per-crossing-bound workloads (the ORT
+2600-crossing-per-inference case ADR-017 §Rationale cites),
+that's ~0.5–0.8 ms per inference left on the table — not zero,
+but not a blocker either.
+
+**Recommendation.** Land path (b) Rust-first as **opt-in**, not
+default-on:
+
+- Extend `wasmos:host/embedder-callbacks` with `host-call-v2`
+  (same signature as `host-call`, just a name-differentiated
+  slot the WIT-side dispatcher can prefer).
+- Guest-side `#[cfg(feature = "trampoline-inline")]` fast-path
+  binds `host-call-v2` via wit-bindgen instead of the raw
+  extern. Componentize works cleanly (all imports WIT-typed).
+- Leave `default = []`. The failure-mode benefit only applies
+  when the embedder consciously enables the feature — a
+  per-embedder decision, not an ecosystem-wide one.
+- Path (a) (raw-extern) stays available for JSPI consumers who
+  eat the componentize cost differently. The `crates/wasmcm-
+  env-adapter/` scaffolding stays in place for that lane.
+
+**Followup measurement still worth having.** The proxy bench
+here doesn't isolate shim cost from guest execution cost. A
+dedicated bench_provider fixture that loops N callbacks inside
+one call_export would produce a per-crossing figure independent
+of call_export setup overhead. Nice-to-have; not blocking the
+opt-in path (b) landing.
