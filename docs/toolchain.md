@@ -12,6 +12,15 @@ Pinned in [`rust-toolchain.toml`](../rust-toolchain.toml). Uses the
 Minimum supported Rust version is whatever the pinned `wasmparser`
 requires (v0.254 wants Rust 1.85+). We do not pin an MSRV separately.
 
+The `wasmcm-runtime-guest` deterministic-build receipts
+(`EXPECTED_TASK36_SHA` / `PRE_WASM_OPT_SHA` in
+`crates/wasmcm-runtime-guest/tests/componentize.rs`) were last
+refreshed on **rustc 1.97.1 stable (release 2026-07-14)**. Different
+rustc patch versions on the `stable` channel occasionally shift
+codegen enough to drift the receipt; if `guest_blob_sha_matches_task36_receipt`
+now warns (soft-skip) on your machine, check that your rustc matches
+this baseline before regenerating the receipt.
+
 ## `wasm-tools`
 
 Required for:
@@ -31,6 +40,30 @@ cargo install wasm-tools --version ^0.254 --locked
 The `just regenerate-fixtures` recipe currently only checks presence;
 run `wasm-tools --version` after install to confirm you have a
 compatible release.
+
+## `wasm-opt` (Binaryen)
+
+Required for:
+
+- The canonical `just build-runtime-guest` recipe, which pipes
+  `cargo build --release` output through `wasm-opt` (M11 blob-shrink
+  initiative — see the `[profile.release]` block in the workspace
+  `Cargo.toml`).
+
+Pinned version: **Binaryen `^131`** (`wasm-opt version 131`, from the
+2026-08-18 receipt refresh). Install via the Binaryen release you
+prefer — Homebrew (`brew install binaryen`) picks up the latest
+release; if that outpaces the pin, download a specific release from
+<https://github.com/WebAssembly/binaryen/releases>.
+
+Toolchain drift on this pin will shift the deterministic post-wasm-opt
+SHAs receipted in
+`crates/wasmcm-runtime-guest/tests/componentize.rs`. The
+`guest_blob_sha_matches_task36_receipt` test soft-skips (prints an
+`eprintln!` diagnostic + returns) on a drift rather than hard-failing,
+so an out-of-pin contributor sees a clear "your toolchain produces SHA
+X, receipt is Y" message instead of red CI. Refreshing the receipt
+requires a canonical build on the pinned toolchain.
 
 ## Wasmtime (differential oracle)
 
