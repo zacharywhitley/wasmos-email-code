@@ -1,6 +1,6 @@
 # Chronos — Design Decisions
 
-Companion to `docs/adr/0015-chronos-scheduler.md`. Consolidates the design work that became ADR-0015. Read together with `chronos-addendum.md` (which applies findings from three integration audits and adjusts several decisions here — see the addendum's §Corrections).
+Companion to `docs/adr/ADR-0015-chronos-scheduler.md`. Consolidates the design work that became ADR-0015. Read together with `chronos-addendum.md` (which applies findings from three integration audits and adjusts several decisions here — see the addendum's §Corrections).
 
 Grounded in: the Chronos design spec, a survey of `~/git/wasmos` integration points, and a read of ADR-0013 + the existing `wasmos-scheduler` crate.
 

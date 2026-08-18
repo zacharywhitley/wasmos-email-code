@@ -2,11 +2,11 @@
 
 - **Status:** Accepted
 - **Date:** 2026-07-25
-- **Supersedes:** the §Rollout / §Five backends sections of `docs/adr/0003-http-as-runtime-capability.md`
+- **Supersedes:** the §Rollout / §Five backends sections of `docs/adr/ADR-0003-http-as-runtime-capability.md`
   (top-level decision of ADR-0003 — HTTP as `wasmos:runtime` capability — is unchanged)
 - **Superseded by:** —
 - **Related docs (this repo):**
-  `docs/adr/0003-http-as-runtime-capability.md` (the decision this refines),
+  `docs/adr/ADR-0003-http-as-runtime-capability.md` (the decision this refines),
   `docs/wasip3-plan.md` §5.4 (sync-only capability signoff, still stands),
   `wit/deps/wasmos-runtime/timers.wit` (capability layer, unchanged),
   `wit/deps/wasmos-runtime/http.wit` (capability layer, unchanged)

@@ -136,9 +136,9 @@ wasmosctl audit read \
 - `wit/deps/wasmos-secure-log/control.wit` — the ADR-0020 WIT
   contract this crate binds to (vendored under
   `wit/wasmosctl-audit-world/deps/` here).
-- `docs/adr/0020-wasmos-secure-log-control-plane.md` — the
+- `docs/adr/ADR-0020-wasmos-secure-log-control-plane.md` — the
   WIT-stabilization ADR this crate is the reference consumer for.
-- `docs/adr/0016-wasmos-audit-v1.md` — the sibling ADR pinning the
+- `docs/adr/ADR-0016-wasmos-audit-v1.md` — the sibling ADR pinning the
   write path (`wasmos:audit@0.1.0`); the WIT header enforces the
   strict split between the two capabilities.
 - `docs/design/wasmos-audit-ops.md` — the operator runbook; §6

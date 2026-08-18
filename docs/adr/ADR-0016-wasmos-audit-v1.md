@@ -8,8 +8,8 @@
   `wit/deps/wasmos-audit/audit.wit` (the interface this ADR pins as v1),
   `wit/deps/secure-log/log.wit` (upstream substrate the audit provider composes over),
   `wit/drafts/wasmos-secure-log/control.wit` (admin-plane sibling, still draft),
-  `docs/adr/0011-capability-authority-procedures.md` (§Consequences flags the authority's own audit-sink gap this interface will eventually close),
-  `docs/adr/0015-chronos-scheduler.md` (Chronos §Consequences commits to emitting `wasmos:audit` events for job create/update/delete/revocation-triggered-blocking),
+  `docs/adr/ADR-0011-capability-authority-procedures.md` (§Consequences flags the authority's own audit-sink gap this interface will eventually close),
+  `docs/adr/ADR-0015-chronos-scheduler.md` (Chronos §Consequences commits to emitting `wasmos:audit` events for job create/update/delete/revocation-triggered-blocking),
   `docs/design/chronos-addendum.md` (Chronos-owned audit responsibility until the authority closes its audit-sink gap)
 - **Related memory:** —
 

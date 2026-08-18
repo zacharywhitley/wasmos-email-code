@@ -102,7 +102,7 @@ Static grants (FC-0025) projected into wasmos:admission/capability.
 
 ## Design references
 
-- `wasmos/docs/adr/0002-fc-admission-integration.md` — the integration
+- `wasmos/docs/adr/ADR-0002-fc-admission-integration.md` — the integration
   design this demo makes concrete.
 - `fortunecookie/spec/FC-0025-static-grant-declarations.md` — the FC
   spec addition that lets admission run without executing authorize

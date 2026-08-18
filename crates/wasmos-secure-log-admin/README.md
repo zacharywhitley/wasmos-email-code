@@ -10,9 +10,9 @@ Every one of the 14 `control` operations prefaces its substrate
 call with a `require(cap, constraints)?` gate that dispatches to
 `wasmos:host/capability-authority.check(...)`.
 
-See ADR-0020 (`docs/adr/0020-wasmos-secure-log-control-plane.md`) for
+See ADR-0020 (`docs/adr/ADR-0020-wasmos-secure-log-control-plane.md`) for
 the WIT contract and the LogError→ControlError bridge shape, and
-ADR-0021 (`docs/adr/0021-wasmos-host-capability-authority.md`) for
+ADR-0021 (`docs/adr/ADR-0021-wasmos-host-capability-authority.md`) for
 the policy-layer landing. See `src/lib.rs`'s module rustdoc for the
 "reads gate on `wasmos:secure-log/read`, mutations on
 `wasmos:secure-log/admin`" convention.

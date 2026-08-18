@@ -7,12 +7,12 @@
 - **Related docs (this repo):**
   `src/procedures.rs` (the `ProcedureDefinition::required_capability: String` field this ADR types),
   `wit/deps/wasmos-sql-procedure/procedure.wit` (WIT origin of the field; also stringly-typed),
-  `docs/adr/0003-http-as-runtime-capability.md` (established `wasmos:runtime/http@0.3.0` shape),
-  `docs/adr/0007-websocket-capability.md` (same shape for websocket),
-  `docs/adr/0009-zerofs-wasm-as-fs-backing.md` §Phase 6 (deferred `wasmos:runtime/object-store@0.1.0` — same shape),
-  `docs/adr/0010-component-manager-procedures.md` *(planned; declares §17 CALLs for component-manager — will follow this grammar)*,
-  `docs/adr/0011-capability-authority-procedures.md` *(planned; declares §17 CALLs for the authority + owns the S7 enforcement flip — will follow this grammar)*,
-  `docs/adr/0013-scheduler-procedures.md` *(planned; declares §17 CALLs for scheduler — will follow this grammar)*
+  `docs/adr/ADR-0003-http-as-runtime-capability.md` (established `wasmos:runtime/http@0.3.0` shape),
+  `docs/adr/ADR-0007-websocket-capability.md` (same shape for websocket),
+  `docs/adr/ADR-0009-zerofs-wasm-as-fs-backing.md` §Phase 6 (deferred `wasmos:runtime/object-store@0.1.0` — same shape),
+  `docs/adr/ADR-0010-component-manager-procedures.md` *(planned; declares §17 CALLs for component-manager — will follow this grammar)*,
+  `docs/adr/ADR-0011-capability-authority-procedures.md` *(planned; declares §17 CALLs for the authority + owns the S7 enforcement flip — will follow this grammar)*,
+  `docs/adr/ADR-0013-scheduler-procedures.md` *(planned; declares §17 CALLs for scheduler — will follow this grammar)*
 - **Related memory:** `wasip3-phase3-complete` (wit-bindgen 0.60 recipe fixes package-syntax as `<ns>:<pkg>/<iface>@<ver>` across the tree)
 
 ## Context

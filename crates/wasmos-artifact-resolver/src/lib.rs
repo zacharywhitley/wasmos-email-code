@@ -9,7 +9,7 @@
 //! - `wasmos-artifact-cache` — the `ArtifactSource` trait and its
 //!   filesystem / memory implementations.
 //!
-//! [ADR-0017]: ../../../docs/adr/0017-wasmos-delivery.md
+//! [ADR-0017]: ../../../docs/adr/ADR-0017-wasmos-delivery.md
 //! [docs/design/wasmos-delivery.md]: ../../../docs/design/wasmos-delivery.md
 //!
 //! ## Contract

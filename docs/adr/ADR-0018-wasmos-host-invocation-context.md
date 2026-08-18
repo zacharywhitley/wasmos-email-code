@@ -6,7 +6,7 @@
 - **Superseded by:** —
 - **Related docs (this repo):**
   `wit/deps/wasmos-host/invocation-context.wit` (the interface this ADR pins),
-  `docs/adr/0016-wasmos-audit-v1.md` (§Runtime-attested context — the immediate consumer),
+  `docs/adr/ADR-0016-wasmos-audit-v1.md` (§Runtime-attested context — the immediate consumer),
   `crates/wasmos-audit-provider/` (first wasm-guest consumer; uses `current()` to fill the ADR-0016 envelope's runtime-injected fields),
   `crates/wasmos-audit/src/context.rs` (native `AuditContext`, the in-process analogue this ADR does NOT replace — see §Alternatives)
 - **Related memory:** —

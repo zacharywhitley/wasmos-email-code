@@ -9,7 +9,7 @@ package fortunecookie:admission-config@0.1.0;
 /// Every field is typed rather than opaque — deployments configure
 /// trust via a WIT-visible surface, not via CBOR/JSON blobs the host
 /// has to spec separately. See
-/// `wasmos/docs/adr/0002-fc-admission-integration.md` § Open
+/// `wasmos/docs/adr/ADR-0002-fc-admission-integration.md` § Open
 /// questions § Trust store carriage for why this shape was chosen
 /// over passing an opaque bytes blob via `host:bootstrap`.
 ///

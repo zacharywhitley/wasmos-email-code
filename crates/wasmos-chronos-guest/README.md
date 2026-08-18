@@ -164,7 +164,7 @@ the full build + composition recipe.
 
 ## Related
 
-- `docs/adr/0015-chronos-scheduler.md` §Rollout S3 — the ADR
+- `docs/adr/ADR-0015-chronos-scheduler.md` §Rollout S3 — the ADR
   milestone this crate closes.
 - `crates/wasmos-chronos/` — the native
   `ChronosProcedureProvider` this guest forwards to.

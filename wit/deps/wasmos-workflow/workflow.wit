@@ -11,7 +11,7 @@
 //
 // # Related
 //
-// - `docs/adr/0014-workflow-substrate.md` — the ADR. §S6 pins this
+// - `docs/adr/ADR-0014-workflow-substrate.md` — the ADR. §S6 pins this
 //   package's scope: "Add the 0.2.0 WIT with a typed resource
 //   handle so guest components can hold a workflow directly rather
 //   than shuffling id strings."
@@ -20,11 +20,11 @@
 //   `WorkflowDescriptor`, `WorkflowError` field-for-field so a
 //   future bindgen bridge between the trait + WIT surfaces is a
 //   straight name-map.
-// - `docs/adr/0013-scheduler-procedures.md` — the origin of
+// - `docs/adr/ADR-0013-scheduler-procedures.md` — the origin of
 //   `sched:*` workflow ids; §S2 landed the SchedulerWorkflowProvider.
-// - `docs/adr/0010-component-manager-procedures.md` — the origin of
+// - `docs/adr/ADR-0010-component-manager-procedures.md` — the origin of
 //   `cm:*` workflow ids; §S3 landed the CM provider.
-// - `docs/adr/0011-capability-authority-procedures.md` — the origin
+// - `docs/adr/ADR-0011-capability-authority-procedures.md` — the origin
 //   of `auth:*` workflow ids; §S4 landed the authority provider +
 //   `bulk-grant`.
 

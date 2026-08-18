@@ -5,11 +5,11 @@
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**
-  `docs/adr/0010-component-manager-procedures.md` §Slice F (the consumer of this ADR — CM's `instantiate` finally honours `policy-json` caps once translation lands),
-  `docs/adr/0011-capability-authority-procedures.md` (the authority side; every translated cap flows through `CapabilityAuthority::check`),
-  `docs/adr/0012-capability-naming-grammar.md` (the wasmos-native cap-string grammar the WIT `capability{name}` field maps into),
-  `docs/adr/0014-workflow-substrate.md` §S4 (existing `bulk-grant` — the authority-side complement to per-instantiate cap requests),
-  `docs/adr/0022-cm-linker-sharing.md` (LinkerBuilder — the native-lane analogue of the router this ADR introduces on the WasmCM lane; renumbered 2026-08-16 from 0021),
+  `docs/adr/ADR-0010-component-manager-procedures.md` §Slice F (the consumer of this ADR — CM's `instantiate` finally honours `policy-json` caps once translation lands),
+  `docs/adr/ADR-0011-capability-authority-procedures.md` (the authority side; every translated cap flows through `CapabilityAuthority::check`),
+  `docs/adr/ADR-0012-capability-naming-grammar.md` (the wasmos-native cap-string grammar the WIT `capability{name}` field maps into),
+  `docs/adr/ADR-0014-workflow-substrate.md` §S4 (existing `bulk-grant` — the authority-side complement to per-instantiate cap requests),
+  `docs/adr/ADR-0022-cm-linker-sharing.md` (LinkerBuilder — the native-lane analogue of the router this ADR introduces on the WasmCM lane; renumbered 2026-08-16 from 0021),
   `../wasm-cm/hosts/rust-cm/src/lib.rs:1341-1373` (the empty-caps rejection this ADR closes),
   `../wasm-cm/wit/adr-014/component-runtime.wit:85` (the `capability` WIT record whose interpretation this ADR pins)
 - **Related memory:** —

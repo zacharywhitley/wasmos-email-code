@@ -81,7 +81,7 @@ use crate::registry::{Compiled, ComponentRecord, LaneHint, Registry};
 /// `RuntimeLinkerBuilder<HostState>` on the `wasmos-runtime` side
 /// that registers exactly `wasmos:host/timers`.
 ///
-/// See `docs/adr/0022-cm-linker-sharing.md` §Decision for the full
+/// See `docs/adr/ADR-0022-cm-linker-sharing.md` §Decision for the full
 /// rationale + rejected alternatives.
 pub trait LinkerBuilder<S>: Send + Sync + 'static {
     /// Populate `linker` with every capability the CM's guest

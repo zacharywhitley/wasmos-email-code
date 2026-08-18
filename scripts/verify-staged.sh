@@ -2,7 +2,7 @@
 # scripts/verify-staged.sh
 #
 # Belt-and-suspenders check before committing when parallel agents
-# may be writing to the tree. See docs/adr/0008-parallel-agent-git-hygiene.md
+# may be writing to the tree. See docs/adr/ADR-0008-parallel-agent-git-hygiene.md
 # and CONTRIBUTING.md §"Working with parallel background agents".
 #
 # Usage:
@@ -92,7 +92,7 @@ if [ ${#foreign[@]} -ne 0 ]; then
         echo
         echo "verify-staged: This is the concurrent-staging-race signature."
         echo "verify-staged: Unstage foreign paths with 'git restore --staged <path>' before committing."
-        echo "verify-staged: See docs/adr/0008-parallel-agent-git-hygiene.md."
+        echo "verify-staged: See docs/adr/ADR-0008-parallel-agent-git-hygiene.md."
     } >&2
     exit 1
 fi

@@ -199,7 +199,7 @@ async fn run(composed_wasm_path: &str) -> Result<(), ProviderError> {
 - `wit/deps/wasmos-chronos/chronos-admin.wit` — the upstream WIT
   contract this crate binds to (vendored under
   `wit/chronos-admin-world/deps/` here).
-- `docs/adr/0015-chronos-scheduler.md` §Rollout — S3 lands the
+- `docs/adr/ADR-0015-chronos-scheduler.md` §Rollout — S3 lands the
   wasm-component variant; S3b (this crate) lands the Rust client
   for it.
 - `crates/wasmos-audit-provider/` — the guest-side sibling

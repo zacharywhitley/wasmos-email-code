@@ -1,7 +1,7 @@
 // Downstream world for a scheduler procedure provider.
 //
 // This is the S6 world of the scheduler rollout described in
-// `docs/adr/0013-scheduler-procedures.md` (Rollout §S6). It composes
+// `docs/adr/ADR-0013-scheduler-procedures.md` (Rollout §S6). It composes
 // the SQL-side ABI a scheduler exposes (`wasmos:sql-procedure/provider`)
 // with the host-side imports a real dynamic scheduler needs at runtime.
 //

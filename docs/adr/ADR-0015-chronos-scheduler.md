@@ -5,12 +5,12 @@
 - **Supersedes:** — (partial-supersede of ADR-0013's Slice-S6 planned scope; see §Rationale)
 - **Superseded by:** —
 - **Related docs (this repo):**
-  `docs/adr/0013-scheduler-procedures.md` (v1 scheduler this ADR extends),
-  `docs/adr/0014-workflow-substrate.md` (`wasmos:workflows` interface the workflow-id observability will migrate onto),
-  `docs/adr/0011-capability-authority-procedures.md` (authority Chronos delegates to; audit-sink and push-notification gaps flagged here as authority-side follow-ups),
-  `docs/adr/0012-capability-naming-grammar.md` (`wasmos:chronos/admin`, `wasmos:chronos/read`, `wasmos:chronos/dispatch@target=…` naming),
-  `docs/adr/0006-wasmos-init-bootstrap.md` (Phase 6→11 population sequence Chronos wires into, mirroring ADR-0013 §Wiring),
-  `docs/adr/0004-portable-adapter-owns-capability-semantics.md` (Pillar-2 wasm-provider variant is the S3 endpoint of this ADR's rollout),
+  `docs/adr/ADR-0013-scheduler-procedures.md` (v1 scheduler this ADR extends),
+  `docs/adr/ADR-0014-workflow-substrate.md` (`wasmos:workflows` interface the workflow-id observability will migrate onto),
+  `docs/adr/ADR-0011-capability-authority-procedures.md` (authority Chronos delegates to; audit-sink and push-notification gaps flagged here as authority-side follow-ups),
+  `docs/adr/ADR-0012-capability-naming-grammar.md` (`wasmos:chronos/admin`, `wasmos:chronos/read`, `wasmos:chronos/dispatch@target=…` naming),
+  `docs/adr/ADR-0006-wasmos-init-bootstrap.md` (Phase 6→11 population sequence Chronos wires into, mirroring ADR-0013 §Wiring),
+  `docs/adr/ADR-0004-portable-adapter-owns-capability-semantics.md` (Pillar-2 wasm-provider variant is the S3 endpoint of this ADR's rollout),
   `docs/design/chronos.md` (background design spec — decisions doc consolidating this ADR),
   `crates/wasmos-scheduler/` (current v1 scheduler; becomes a compat adapter proxying `wasmos.scheduler.*` onto `wasmos.chronos.*`),
   `wit/deps/sqlink-wasm/high-level.wit` (SQLink SQLite substrate Chronos persists through),

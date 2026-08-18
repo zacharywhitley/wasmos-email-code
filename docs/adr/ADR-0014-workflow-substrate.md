@@ -5,14 +5,14 @@
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**
-  `docs/adr/0010-component-manager-procedures.md` (Slice E of the
+  `docs/adr/ADR-0010-component-manager-procedures.md` (Slice E of the
   component-manager rollout is deferred pending "the workflow
   substrate"; `start` returns a synthetic already-terminal
   `workflow-id` today),
-  `docs/adr/0011-capability-authority-procedures.md` (§Non-goals
+  `docs/adr/ADR-0011-capability-authority-procedures.md` (§Non-goals
   flags a future guest-facing surface for long-running admin ops,
   and the audit-correlation contract this substrate reuses),
-  `docs/adr/0013-scheduler-procedures.md` (§Consequences names a
+  `docs/adr/ADR-0013-scheduler-procedures.md` (§Consequences names a
   future `workflow-substrate.md` ADR — this ADR — as the follow-up
   that migrates `trigger-now`'s opaque `sched:{uuid}` string onto a
   typed resource),

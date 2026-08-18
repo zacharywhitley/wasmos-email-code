@@ -7,7 +7,7 @@ WIT world. Imports `secure-log:log/{log,encoder}` +
 (tag `wasmos-audit-cbor-v1`) and forward to
 `secure-log:log/log.append`.
 
-See ADR-0016 (`docs/adr/0016-wasmos-audit-v1.md`) for the encoding
+See ADR-0016 (`docs/adr/ADR-0016-wasmos-audit-v1.md`) for the encoding
 contract and fail-closed posture. See `src/lib.rs`'s module rustdoc
 for the v0.1 placeholder table (`producer` / `invocation-id` /
 `capability-id` / `stream-id`).

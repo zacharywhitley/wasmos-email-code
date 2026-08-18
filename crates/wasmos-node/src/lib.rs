@@ -3,7 +3,7 @@
 //! the same code paths.
 //!
 //! Phase N1 of ADR-0019. See `crates/wasmos-node/README.md` for
-//! operator-facing docs and `docs/adr/0019-wasmos-on-nanos.md` for the
+//! operator-facing docs and `docs/adr/ADR-0019-wasmos-on-nanos.md` for the
 //! architectural context.
 //!
 //! ## What lives here

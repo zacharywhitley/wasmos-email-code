@@ -7,7 +7,7 @@
 //! `wit/deps/host-artifact-fetch/fetch.wit` for the provision-mode
 //! lane (Wasmtime, WAMR, native embedders).
 //!
-//! [ADR-0017]: ../../../docs/adr/0017-wasmos-delivery.md
+//! [ADR-0017]: ../../../docs/adr/ADR-0017-wasmos-delivery.md
 //! [docs/design/wasmos-delivery.md]: ../../../docs/design/wasmos-delivery.md
 //!
 //! ## Contract

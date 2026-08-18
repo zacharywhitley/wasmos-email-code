@@ -1,5 +1,5 @@
 //! `wasmos-platform-nanos` — Phase N3 of ADR-0019
-//! ([`docs/adr/0019-wasmos-on-nanos.md`](../../../docs/adr/0019-wasmos-on-nanos.md))
+//! ([`docs/adr/ADR-0019-wasmos-on-nanos.md`](../../../docs/adr/ADR-0019-wasmos-on-nanos.md))
 //! and the wasmos-side of `docs/design/nanos-tpm-crb-transport.md` §6.
 //!
 //! ## What this crate is

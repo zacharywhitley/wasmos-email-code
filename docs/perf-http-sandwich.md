@@ -1,7 +1,7 @@
 # HTTP sandwich perf — Layer-2 vs. native baseline
 
 - **Status:** Measured 2026-07-25
-- **Related:** [`docs/adr/0004-portable-adapter-owns-capability-semantics.md`](adr/0004-portable-adapter-owns-capability-semantics.md)
+- **Related:** [`docs/adr/ADR-0004-portable-adapter-owns-capability-semantics.md`](adr/0004-portable-adapter-owns-capability-semantics.md)
   §Layer 3, §Rollout step 7 ("Perf-native adapters revival — optional, deferred")
 - **Reproduces:** `cargo test --release --test perf_http_sandwich -- --nocapture`
 - **Artefact:** `tests/perf_http_sandwich.rs`

@@ -6,7 +6,7 @@
 # operational surface as any other component: chronos schedules it,
 # ADR-0016 audits it, ADR-0012 cap-strings identify it.
 #
-# See docs/adr/0025-identity-addressed-transport.md §Wasm-hosted relay
+# See docs/adr/ADR-0025-identity-addressed-transport.md §Wasm-hosted relay
 # for the design rationale: the browser lane closes cleanly because a
 # browser tab hosting a wasmos instance can serve as a fallback relay
 # for other browser tabs on the same DERP mesh, without any native

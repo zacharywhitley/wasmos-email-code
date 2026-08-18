@@ -11,7 +11,7 @@ kernel built via [Ops][ops] is sufficient for the N1 exit criterion:
 image boots under QEMU, resolves + instantiates a manifest-declared
 workload end-to-end via the delivery layer.
 
-[adr]: ../../docs/adr/0019-wasmos-on-nanos.md
+[adr]: ../../docs/adr/ADR-0019-wasmos-on-nanos.md
 [tpm]: ../../docs/design/nanos-tpm-crb-transport.md
 [ops]: https://ops.city/
 

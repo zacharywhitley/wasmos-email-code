@@ -6,7 +6,7 @@
 - **Superseded by:** —
 - **Related docs (this repo):**
   `docs/overview.md`,
-  `docs/adr/0001-capability-resolved-assembly.md`,
+  `docs/adr/ADR-0001-capability-resolved-assembly.md`,
   `wit/deps/wasmos-admission/control.wit`,
   `wit/deps/wasmos-admission/types.wit`,
   `wit/deps/grants/grants.wit`,
@@ -516,7 +516,7 @@ Bounded, ordered. Each is a separate PR.
     `wasmos-policy.fc` (with static_grants), FC re-issues a
     workload token (with static_grants), wasmos runs fc-admission,
     workload starts.
-12. `docs/adr/0003-artifact-fetch-interface.md` (proposed) if the
+12. `docs/adr/ADR-0003-artifact-fetch-interface.md` (proposed) if the
     `host:artifact-fetch` shape warrants its own ADR.
 
 **Cross-repo / operational:**

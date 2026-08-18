@@ -109,7 +109,7 @@ validate-adapter-wasm-cm: build-adapter-wasm-cm
 # manifest — the pair downstream Component-Model hosts (e.g. Endive's
 # JVM ProviderRouter) load to route `hostCall(providerHandle, funcIdx,
 # argFrame)` invocations back to typed handlers. See
-# `docs/adr/0004-portable-adapter-owns-capability-semantics.md`
+# `docs/adr/ADR-0004-portable-adapter-owns-capability-semantics.md`
 # §Rollout Step 3 for the discovery contract downstream repos agree
 # to; the same pair is copied into `wasi-rs/dist/` from a sibling
 # checkout by that repo's `dist-adapter-wasm-cm` recipe, or via the

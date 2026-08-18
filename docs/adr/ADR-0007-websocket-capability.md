@@ -5,9 +5,9 @@
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**
-  `docs/adr/0003-http-as-runtime-capability.md` (the pattern this ADR mirrors),
-  `docs/adr/0004-portable-adapter-owns-capability-semantics.md` (three-layer sandwich this ADR lands under),
-  `docs/adr/0005-browser-wasi-bridge.md` §Non-goals (sockets deliberately unsupported on browser lane),
+  `docs/adr/ADR-0003-http-as-runtime-capability.md` (the pattern this ADR mirrors),
+  `docs/adr/ADR-0004-portable-adapter-owns-capability-semantics.md` (three-layer sandwich this ADR lands under),
+  `docs/adr/ADR-0005-browser-wasi-bridge.md` §Non-goals (sockets deliberately unsupported on browser lane),
   `wit/deps/wasmos-runtime/http.wit` (capability-layer sync-WIT precedent),
   `wit/deps/wasmos-host/http.wit` (Layer-1 primitive precedent)
 - **Related docs (other repos):**

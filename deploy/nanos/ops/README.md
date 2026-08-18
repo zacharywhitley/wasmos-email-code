@@ -7,7 +7,7 @@ This directory holds the JSON that Ops consumes to build the
 
 ## `wasmos-node.json`
 
-ADR-0019 Phase N1 (see `docs/adr/0019-wasmos-on-nanos.md`).
+ADR-0019 Phase N1 (see `docs/adr/ADR-0019-wasmos-on-nanos.md`).
 
 ### Notes on shape
 

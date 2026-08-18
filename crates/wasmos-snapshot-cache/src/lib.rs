@@ -11,7 +11,7 @@
 //! - signature verification (the verified `kid` is retained as an
 //!   audit trail, but the cryptographic check does not re-run)
 //!
-//! [ADR-0017]: ../../../docs/adr/0017-wasmos-delivery.md
+//! [ADR-0017]: ../../../docs/adr/ADR-0017-wasmos-delivery.md
 //! [docs/design/wasmos-delivery.md]: ../../../docs/design/wasmos-delivery.md
 //!
 //! ## What is (and is not) in the snapshot

@@ -5,10 +5,10 @@
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**
-  `docs/adr/0003-http-as-runtime-capability.md` (capability-layer pattern that Path 3 would follow),
-  `docs/adr/0004-portable-adapter-owns-capability-semantics.md` (three-layer sandwich; this ADR consumes but does not extend it),
-  `docs/adr/0005-browser-wasi-bridge.md` (sibling Layer-2 wasi:filesystem provider — OPFS-backed),
-  `docs/adr/0007-websocket-capability.md` (per-backend vs capability-WIT tradeoff, mirrored here),
+  `docs/adr/ADR-0003-http-as-runtime-capability.md` (capability-layer pattern that Path 3 would follow),
+  `docs/adr/ADR-0004-portable-adapter-owns-capability-semantics.md` (three-layer sandwich; this ADR consumes but does not extend it),
+  `docs/adr/ADR-0005-browser-wasi-bridge.md` (sibling Layer-2 wasi:filesystem provider — OPFS-backed),
+  `docs/adr/ADR-0007-websocket-capability.md` (per-backend vs capability-WIT tradeoff, mirrored here),
   `crates/wasmos-runtime-provider/src/lib.rs` (Phase 11 `RuntimeProvider` this ADR extends with a new mode)
 - **Related repos:**
   `tegmentum/zerofs-wasm` (the log-structured S3 filesystem WebAssembly component — tegmentum-owned, no upstream fork question),

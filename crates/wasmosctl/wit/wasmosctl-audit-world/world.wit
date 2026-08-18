@@ -32,7 +32,7 @@
 //     world with its own bindgen! expansion; this file is scoped to
 //     the CLI's canonical case.
 //
-// See `docs/adr/0020-wasmos-secure-log-control-plane.md` for the
+// See `docs/adr/ADR-0020-wasmos-secure-log-control-plane.md` for the
 // upstream world and the CLI's role as the reference consumer.
 
 package wasmos:secure-log-client-world@0.1.0;

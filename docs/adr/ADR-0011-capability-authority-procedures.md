@@ -5,7 +5,7 @@
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**
-  `docs/adr/0006-wasmos-init-bootstrap.md` (bootstrap sequencing this
+  `docs/adr/ADR-0006-wasmos-init-bootstrap.md` (bootstrap sequencing this
   ADR slots into — genesis grants seed before `SqlService::refresh`),
   `src/procedures.rs` (Slice-11 `ProcedureProvider` trait + the
   present-but-permissive central-check caveat this ADR removes),

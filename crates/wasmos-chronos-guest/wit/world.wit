@@ -19,7 +19,7 @@
 // a stable local package identity to key off while the emitted
 // artifact still resolves against the upstream package name.
 //
-// See `docs/adr/0015-chronos-scheduler.md` §Rollout S3 for the
+// See `docs/adr/ADR-0015-chronos-scheduler.md` §Rollout S3 for the
 // upstream world's rationale.
 //
 // # Additive imports beyond the upstream world

@@ -1,6 +1,6 @@
 //! Layer 3 — the WasmOS resolver.
 //!
-//! Implements ADR 0001 (`docs/adr/0001-capability-resolved-assembly.md`)
+//! Implements ADR 0001 (`docs/adr/ADR-0001-capability-resolved-assembly.md`)
 //! Layer 3 verbatim. Given a `CapabilitySet` (bootstrap output) and a
 //! flat list of `ProviderManifest`s (static metadata carried by each
 //! adapter — see ADR §Consequences), the resolver picks exactly one

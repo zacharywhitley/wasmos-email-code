@@ -37,7 +37,7 @@ package host:artifact-fetch@0.1.0;
 ///   (network, disk, corrupt cache). Retriable at the caller's
 ///   discretion.
 ///
-/// See `wasmos/docs/adr/0002-fc-admission-integration.md` § Open
+/// See `wasmos/docs/adr/ADR-0002-fc-admission-integration.md` § Open
 /// questions § Digest resolution for the design context that
 /// motivated adding this interface.
 interface fetch {

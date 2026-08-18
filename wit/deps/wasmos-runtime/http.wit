@@ -7,7 +7,7 @@ package wasmos:runtime@0.3.0;
 /// info.supports("http"). Grantable as a portable capability via the
 /// standard cap system.
 ///
-/// Per ADR-0003 (docs/adr/0003-http-as-runtime-capability.md), HTTP
+/// Per ADR-0003 (docs/adr/ADR-0003-http-as-runtime-capability.md), HTTP
 /// semantics live at the wasmos:runtime capability layer rather than
 /// being pushed into wasip2:host/primitives (which stays WASI-agnostic
 /// per ADR-002 in wasm-cm). Same three-tier pattern as

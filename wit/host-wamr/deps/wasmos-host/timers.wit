@@ -13,7 +13,7 @@ package wasmos:host@0.1.0;
 ///
 /// Per ADR-0004: capability logic lives in wasm; native code is a
 /// minimal per-host primitive at the OS/edge boundary. See
-/// docs/adr/0004-portable-adapter-owns-capability-semantics.md.
+/// docs/adr/ADR-0004-portable-adapter-owns-capability-semantics.md.
 ///
 /// Sync-shaped at the WIT level (per wasip3-plan §5.4). Guest-side
 /// executors (wasi-p3-async) wrap in async facades matching

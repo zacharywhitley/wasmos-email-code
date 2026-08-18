@@ -5,9 +5,9 @@
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**
-  `docs/adr/0001-capability-resolved-assembly.md` (Layer 4 substrate pattern),
-  `docs/adr/0003-http-as-runtime-capability.md` (capability-layer decision),
-  `docs/adr/0004-portable-adapter-owns-capability-semantics.md` (three-layer sandwich; browser-wasi is a Layer-2 sibling to `adapter-wasm-cm`),
+  `docs/adr/ADR-0001-capability-resolved-assembly.md` (Layer 4 substrate pattern),
+  `docs/adr/ADR-0003-http-as-runtime-capability.md` (capability-layer decision),
+  `docs/adr/ADR-0004-portable-adapter-owns-capability-semantics.md` (three-layer sandwich; browser-wasi is a Layer-2 sibling to `adapter-wasm-cm`),
   `docs/overview.md` (four-repo topology + browser lane),
   `docs/wasm-cm-integration.md`
 - **Related repos:**

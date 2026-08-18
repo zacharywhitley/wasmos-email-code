@@ -65,7 +65,7 @@ wasmos_chronos_guest.component.wasm \\\n\
          Related docs:\n\
          \x20 - crates/wasmos-chronos-guest/README.md — the guest cdylib\n\
          \x20 - crates/wasmos-chronos-admin-client/README.md — the host client\n\
-         \x20 - docs/adr/0015-chronos-scheduler.md §Rollout S3 / S3b",
+         \x20 - docs/adr/ADR-0015-chronos-scheduler.md §Rollout S3 / S3b",
         fixture.display(),
         fixture.display(),
     )

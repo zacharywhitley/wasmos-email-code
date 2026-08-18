@@ -12,9 +12,9 @@
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**
-  `docs/adr/0004-portable-adapter-owns-capability-semantics.md` (Layer-1 uniform `wasmos:host/*` — the discipline this ADR must not break),
-  `docs/adr/0010-component-manager-procedures.md` (the CM crate's boundary + rollout that deferred this decision through Slice B and Slice C),
-  `docs/adr/0012-capability-naming-grammar.md` (cap-string grammar the future granted-cap flow will assume — outside this ADR's scope, referenced for terminology),
+  `docs/adr/ADR-0004-portable-adapter-owns-capability-semantics.md` (Layer-1 uniform `wasmos:host/*` — the discipline this ADR must not break),
+  `docs/adr/ADR-0010-component-manager-procedures.md` (the CM crate's boundary + rollout that deferred this decision through Slice B and Slice C),
+  `docs/adr/ADR-0012-capability-naming-grammar.md` (cap-string grammar the future granted-cap flow will assume — outside this ADR's scope, referenced for terminology),
   `crates/wasmos-component-manager/src/lib.rs` §"Installation pattern" + §"Capability wiring boundary" (the deferral this ADR closes),
   `crates/wasmos-component-manager/src/loader.rs::instantiate_component` (the empty-linker call site that Slice C.2 rewrites),
   `crates/wasmos-component-manager/src/registry.rs::CmStoreState` (the placeholder store-data type this ADR grows),

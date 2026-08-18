@@ -1,6 +1,6 @@
 # Chronos Design Decisions — Addendum
 
-Companion to `chronos.md` and `docs/adr/0015-chronos-scheduler.md`. Applies findings from three integration audits (SQLink API, cron library, `wasmos-capability-authority`) and closes the parent doc's "Open items" 1–3. Where the addendum and the parent doc disagree, the addendum is authoritative for anything ADR-0015 didn't fold in — ADR-0015 is authoritative for everything it did.
+Companion to `chronos.md` and `docs/adr/ADR-0015-chronos-scheduler.md`. Applies findings from three integration audits (SQLink API, cron library, `wasmos-capability-authority`) and closes the parent doc's "Open items" 1–3. Where the addendum and the parent doc disagree, the addendum is authoritative for anything ADR-0015 didn't fold in — ADR-0015 is authoritative for everything it did.
 
 ---
 
@@ -8,7 +8,7 @@ Companion to `chronos.md` and `docs/adr/0015-chronos-scheduler.md`. Applies find
 
 ### C1. ADR number is 0015+, not 0014
 
-**ADR-0014 already exists** (`~/git/wasmos/docs/adr/0014-workflow-substrate.md`). The Chronos ADR must be **0015 or later**. Update the parent doc's "Open items" §5 and every "ADR-0014" reference.
+**ADR-0014 already exists** (`~/git/wasmos/docs/adr/ADR-0014-workflow-substrate.md`). The Chronos ADR must be **0015 or later**. Update the parent doc's "Open items" §5 and every "ADR-0014" reference.
 
 ### C2. `execution-identity` shape (§44.5 delta)
 

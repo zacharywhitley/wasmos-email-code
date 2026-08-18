@@ -122,7 +122,7 @@ Negative / accepted trade-offs:
 ## Rollout
 
 - `CONTRIBUTING.md` at repo root — operational rules, agent-facing.
-- `docs/adr/0008-parallel-agent-git-hygiene.md` (this file) — the
+- `docs/adr/ADR-0008-parallel-agent-git-hygiene.md` (this file) — the
   decision record.
 - `scripts/verify-staged.sh` — the helper the rules refer to. Opt-in.
 

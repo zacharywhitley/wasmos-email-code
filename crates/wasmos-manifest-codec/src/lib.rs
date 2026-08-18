@@ -6,7 +6,7 @@
 //! over the `wasmos:manifest@0.1.0` `deployment-manifest` record
 //! type declared in `wit/deps/wasmos-manifest/types.wit:153-201`.
 //!
-//! [ADR-0017]: ../../../docs/adr/0017-wasmos-delivery.md
+//! [ADR-0017]: ../../../docs/adr/ADR-0017-wasmos-delivery.md
 //! [docs/design/wasmos-delivery.md]: ../../../docs/design/wasmos-delivery.md
 //!
 //! ## Encoding conventions

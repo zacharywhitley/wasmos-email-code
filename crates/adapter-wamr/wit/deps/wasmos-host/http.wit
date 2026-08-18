@@ -15,7 +15,7 @@ package wasmos:host@0.1.0;
 ///
 /// Per ADR-0004: capability logic lives in wasm; native code is a
 /// minimal per-host primitive at the network boundary. See
-/// docs/adr/0004-portable-adapter-owns-capability-semantics.md.
+/// docs/adr/ADR-0004-portable-adapter-owns-capability-semantics.md.
 ///
 /// Hosts without a real HTTP stack return an error with
 /// `error-category::unsupported`.

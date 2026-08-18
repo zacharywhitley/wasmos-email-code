@@ -10,7 +10,7 @@ through the guest's in-memory store.
 Full context:
 - [`crates/wasmos-chronos-guest/README.md`](../../crates/wasmos-chronos-guest/README.md) — the guest cdylib.
 - [`crates/wasmos-chronos-admin-client/README.md`](../../crates/wasmos-chronos-admin-client/README.md) — the host-side client, including the `ProviderClient` shape this harness exercises.
-- [`docs/adr/0015-chronos-scheduler.md`](../../docs/adr/0015-chronos-scheduler.md) §Rollout S3 / S3b — the ADR milestone this harness closes.
+- [`docs/adr/ADR-0015-chronos-scheduler.md`](../../docs/adr/ADR-0015-chronos-scheduler.md) §Rollout S3 / S3b — the ADR milestone this harness closes.
 
 Mirrors the layout + operator recipe pattern from
 [`tests/e2e-audit-wasm/`](../e2e-audit-wasm/) and

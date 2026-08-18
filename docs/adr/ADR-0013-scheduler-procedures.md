@@ -5,9 +5,9 @@
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**
-  `docs/adr/0001-capability-resolved-assembly.md` (three-layer model this ADR lands under),
-  `docs/adr/0004-portable-adapter-owns-capability-semantics.md` (capability semantics live in wasm; ADR flagged as follow-up for S6 world composition),
-  `docs/adr/0006-wasmos-init-bootstrap.md` (Phase 6 → 11 population sequence the scheduler wires into),
+  `docs/adr/ADR-0001-capability-resolved-assembly.md` (three-layer model this ADR lands under),
+  `docs/adr/ADR-0004-portable-adapter-owns-capability-semantics.md` (capability semantics live in wasm; ADR flagged as follow-up for S6 world composition),
+  `docs/adr/ADR-0006-wasmos-init-bootstrap.md` (Phase 6 → 11 population sequence the scheduler wires into),
   `wit/deps/wasmos-sql-procedure/procedure.wit` (`ProcedureProvider` ABI the scheduler implements),
   `src/procedures.rs` (Slice-11 Rust mirror of the WIT; module docstring names the three consumers — component manager, capability authority, scheduler),
   `src/sql.rs` (`SqlService::register_procedure_provider` registration hook),

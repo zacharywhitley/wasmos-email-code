@@ -8,7 +8,7 @@
   `docs/wasip3-plan.md` §5.4 (sync-only host-primitives signoff),
   `wit/deps/wasmos-runtime/timers.wit` (precedent for capability-layer
   sync-WIT + guest-side async wrap),
-  `docs/adr/0001-capability-resolved-assembly.md`
+  `docs/adr/ADR-0001-capability-resolved-assembly.md`
 - **Related docs (wasi-rs repo):**
   `docs/http-handler-impl.md` (route audit),
   `docs/host-primitives-fs-sockets.md` §3.3 (policy-lives-above-primitives),

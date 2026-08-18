@@ -11,7 +11,7 @@ Nanos-specific bits (TPM probe wiring, default `/wasmos/` paths) now
 live behind the `nanos-tpm` feature so the same bin serves Nanos and
 future F-arc container / VM targets.
 
-[adr]: ../../docs/adr/0019-wasmos-on-nanos.md
+[adr]: ../../docs/adr/ADR-0019-wasmos-on-nanos.md
 [boot]: ../wasmos-delivery-boot/
 
 ## What it does at N1

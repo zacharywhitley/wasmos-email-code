@@ -5,12 +5,12 @@
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**
-  `docs/adr/0001-capability-resolved-assembly.md` (the Layer-1/2/3 model
+  `docs/adr/ADR-0001-capability-resolved-assembly.md` (the Layer-1/2/3 model
   the component manager sits inside),
-  `docs/adr/0004-portable-adapter-owns-capability-semantics.md` (the
+  `docs/adr/ADR-0004-portable-adapter-owns-capability-semantics.md` (the
   ADR-0004 sandwich the component manager consumes when picking a lane
   for a loaded component),
-  `docs/adr/0006-wasmos-init-bootstrap.md` (Phases 6-11 that already
+  `docs/adr/ADR-0006-wasmos-init-bootstrap.md` (Phases 6-11 that already
   supply the wiring hooks — `GraphSet`, `wasmos-control-plane-ref`,
   `RuntimeProvider`),
   `wit/deps/wasmos-sql-procedure/procedure.wit`

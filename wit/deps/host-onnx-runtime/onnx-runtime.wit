@@ -9,7 +9,7 @@ package host:onnx-runtime@0.1.0;
 /// for why.
 ///
 /// Positioning: this is the ADR-0004 Layer-1 primitive
-/// (`/Users/zacharywhitley/git/wasmos/docs/adr/0004-...md`). Callers do
+/// (`/Users/zacharywhitley/git/wasmos/docs/adr/ADR-0004-...md`). Callers do
 /// not use it directly for portability — they call the portable
 /// `tegmentum:ai/inference` interface, which is provided by a wasm
 /// component (`inference-provider-ort`) that owns model-bundle

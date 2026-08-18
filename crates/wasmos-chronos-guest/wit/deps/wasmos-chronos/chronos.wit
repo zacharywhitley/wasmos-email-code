@@ -24,16 +24,16 @@
 //
 // # Related
 //
-// - `docs/adr/0015-chronos-scheduler.md` — the ADR.
-// - `docs/adr/0013-scheduler-procedures.md` — the v1 scheduler this
+// - `docs/adr/ADR-0015-chronos-scheduler.md` — the ADR.
+// - `docs/adr/ADR-0013-scheduler-procedures.md` — the v1 scheduler this
 //   surface extends. `wasmos-scheduler` becomes a compat adapter
 //   translating `wasmos.scheduler.*` onto `wasmos.chronos.*` at S4.
-// - `docs/adr/0011-capability-authority-procedures.md` — the grant
+// - `docs/adr/ADR-0011-capability-authority-procedures.md` — the grant
 //   authority `execution-identity.grants` UUIDs point into.
-// - `docs/adr/0012-capability-naming-grammar.md` — the naming for
+// - `docs/adr/ADR-0012-capability-naming-grammar.md` — the naming for
 //   `wasmos:chronos/admin`, `wasmos:chronos/read`, and
 //   `wasmos:chronos/dispatch@target=…`.
-// - `docs/adr/0014-workflow-substrate.md` — the workflow surface
+// - `docs/adr/ADR-0014-workflow-substrate.md` — the workflow surface
 //   the `trigger-now` `workflow-id` will migrate onto.
 
 package wasmos:chronos@0.1.0;

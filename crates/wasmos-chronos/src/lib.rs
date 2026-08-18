@@ -1,7 +1,7 @@
 //! `wasmos-chronos` — durable scheduler for WasmOS, per ADR-0015.
 //!
 //! S0 of the rollout (crate scaffolding + WIT surface). See
-//! `docs/adr/0015-chronos-scheduler.md` for the full design and
+//! `docs/adr/ADR-0015-chronos-scheduler.md` for the full design and
 //! `docs/design/chronos.md` + `docs/design/chronos-addendum.md` for
 //! the decisions that shaped it.
 //!

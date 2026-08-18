@@ -6,7 +6,7 @@ package wasmos:runtime@0.3.0;
 /// `unsupported` via info.supports("websocket"), and callers receive
 /// `error-category::unsupported` when they try to open a connection.
 ///
-/// Per ADR-0007 (docs/adr/0007-websocket-capability.md) and the
+/// Per ADR-0007 (docs/adr/ADR-0007-websocket-capability.md) and the
 /// three-layer sandwich in ADR-0004: sync-shaped WIT at the capability
 /// layer, guest-side async wrap in wasi-p3-async (or a WebSocket-shaped
 /// sibling). Frame semantics are preserved — WebSocket is

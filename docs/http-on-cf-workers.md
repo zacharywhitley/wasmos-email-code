@@ -2,8 +2,8 @@
 
 - **Status:** design memo (no code yet)
 - **Date:** 2026-07-25
-- **Related ADRs:** `docs/adr/0003-http-as-runtime-capability.md`,
-  `docs/adr/0004-portable-adapter-owns-capability-semantics.md`
+- **Related ADRs:** `docs/adr/ADR-0003-http-as-runtime-capability.md`,
+  `docs/adr/ADR-0004-portable-adapter-owns-capability-semantics.md`
 - **Related docs:** `docs/workers-caps-phase-b.md` (the JSPI probe that
   underpins §3), `docs/perf-http-sandwich.md`
 - **Related memory:** `nested-instantiation-sync-constraint`,
@@ -236,7 +236,7 @@ Instead:
 - **wasm-side changes propagate.** adapter-wasm-cm's `HttpGuest`
   would need an async variant, meaning wit-bindgen 0.60 stream/future
   support end-to-end. Already gated in-tree — see
-  `docs/adr/0003-http-as-runtime-capability.md` §Streaming (partial
+  `docs/adr/ADR-0003-http-as-runtime-capability.md` §Streaming (partial
   landing paragraph) — but that's about response bodies, not the
   primitive call shape.
 - **Same JSPI dependency underneath.** jco's *implementation* of an

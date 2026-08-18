@@ -5,10 +5,10 @@
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**
-  `docs/adr/0004-portable-adapter-owns-capability-semantics.md` (Layer-1 uniform `wasmos:host/*` — the discipline this ADR extends with a new primitive),
-  `docs/adr/0012-capability-naming-grammar.md` (cap-string grammar that gives us the "identity" half of identity-addressed transport),
-  `docs/adr/0022-cm-linker-sharing.md` (the wiring path any new Layer-1 cap must ride through; this ADR is gated on it),
-  `docs/adr/0018-wasmos-host-invocation-context.md` (per-invocation identity + grants the transport will authenticate against),
+  `docs/adr/ADR-0004-portable-adapter-owns-capability-semantics.md` (Layer-1 uniform `wasmos:host/*` — the discipline this ADR extends with a new primitive),
+  `docs/adr/ADR-0012-capability-naming-grammar.md` (cap-string grammar that gives us the "identity" half of identity-addressed transport),
+  `docs/adr/ADR-0022-cm-linker-sharing.md` (the wiring path any new Layer-1 cap must ride through; this ADR is gated on it),
+  `docs/adr/ADR-0018-wasmos-host-invocation-context.md` (per-invocation identity + grants the transport will authenticate against),
   `wit/deps/wasmos-host/http.wit` + `wit/deps/wasmos-host/websocket.wit` + `wit/deps/wasmos-host/kv.wit` (the sibling Layer-1 interfaces this one joins),
   `crates/wasmos-chronos-openraft-store/Cargo.toml` (the isolated-workspace pattern the new transport crate must copy)
 - **Related memory:** `wasmos-portability-pillar`

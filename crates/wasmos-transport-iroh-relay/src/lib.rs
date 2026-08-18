@@ -6,7 +6,7 @@
 //! edge nodes, or dedicated relay nodes — so the mesh's relay tier
 //! is itself a wasmos scheduling problem rather than an
 //! infrastructure one. See
-//! [`docs/adr/0025-identity-addressed-transport.md`] §Wasm-hosted
+//! [`docs/adr/ADR-0025-identity-addressed-transport.md`] §Wasm-hosted
 //! relay for the full rationale.
 //!
 //! # S7 status: native path landed, wasm-guest path still gated

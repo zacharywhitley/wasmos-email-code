@@ -7,7 +7,7 @@ an ordinary wasmos guest.
 Runs on any wasmos instance the fabric elects — browser tabs, edge
 nodes, or dedicated relay nodes — so the mesh's relay tier is itself
 a wasmos scheduling problem rather than an infrastructure one. See
-[`docs/adr/0025-identity-addressed-transport.md`](../../docs/adr/0025-identity-addressed-transport.md)
+[`docs/adr/ADR-0025-identity-addressed-transport.md`](../../docs/adr/ADR-0025-identity-addressed-transport.md)
 §Wasm-hosted relay for the full rationale.
 
 ## Where it fits
@@ -152,6 +152,6 @@ to unconditional `[dependencies]` when §S7 blockers §1 closes.
 
 ## Related
 
-- [`docs/adr/0025-identity-addressed-transport.md`](../../docs/adr/0025-identity-addressed-transport.md) §Wasm-hosted relay + §Rollout S7 — the ADR this crate closes.
+- [`docs/adr/ADR-0025-identity-addressed-transport.md`](../../docs/adr/ADR-0025-identity-addressed-transport.md) §Wasm-hosted relay + §Rollout S7 — the ADR this crate closes.
 - `crates/wasmos-transport-iroh/` (not yet landed) — the S2 client-side provider, where `wasmos:host/network`'s `TransportProvider` implementation ships. This relay crate is its server-tier peer.
 - `wit/deps/wasmos-host/network.wit` — the identity-addressed transport WIT this workload accepts peer streams on.

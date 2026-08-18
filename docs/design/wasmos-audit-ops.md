@@ -5,7 +5,7 @@
 
 This is the operational counterpart to:
 
-- **[`docs/adr/0016-wasmos-audit-v1.md`](../adr/0016-wasmos-audit-v1.md)** — the WIT + envelope contract; do not skim it, the load-bearing invariants explain *why* the operator surface behaves the way it does (trap-on-failure, closed schema, `wasmos-audit-cbor-v1` verifier dispatch tag).
+- **[`docs/adr/ADR-0016-wasmos-audit-v1.md`](../adr/0016-wasmos-audit-v1.md)** — the WIT + envelope contract; do not skim it, the load-bearing invariants explain *why* the operator surface behaves the way it does (trap-on-failure, closed schema, `wasmos-audit-cbor-v1` verifier dispatch tag).
 - **[`crates/wasmos-audit/src/`](../../crates/wasmos-audit/src/)** — the trait + `SecureLogSink` + `SecureLogAdapter` composition.
 - **[`src/audit_boot.rs`](../../src/audit_boot.rs)** — the runtime wiring this doc is about.
 

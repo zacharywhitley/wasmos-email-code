@@ -1,7 +1,7 @@
 # @tegmentum/wasmos-shim
 
 Phase D1 (adopt side) of the WasmOS delivery layer. Accepted in
-[ADR-0017](../../docs/adr/0017-wasmos-delivery.md). Full design in
+[ADR-0017](../../docs/adr/ADR-0017-wasmos-delivery.md). Full design in
 [docs/design/wasmos-delivery.md](../../docs/design/wasmos-delivery.md).
 
 ## What this is

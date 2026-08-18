@@ -7,7 +7,7 @@ TPM 2.0 CRB syscalls as an ordinary
 [`wasmos-security`][wasmos-security] provider catalogue row
 (`citadel-tpm2-nanos-crb`).
 
-[adr]: ../../docs/adr/0019-wasmos-on-nanos.md
+[adr]: ../../docs/adr/ADR-0019-wasmos-on-nanos.md
 [design]: ../../docs/design/nanos-tpm-crb-transport.md
 [wasmos-security]: ../wasmos-security/
 

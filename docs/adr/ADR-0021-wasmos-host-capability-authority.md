@@ -6,9 +6,9 @@
 - **Superseded by:** —
 - **Related docs (this repo):**
   `wit/deps/wasmos-host/capability-authority.wit` (the interface this ADR pins),
-  `docs/adr/0011-capability-authority-procedures.md` (native authority; §Tenant-constraint convention lands alongside this ADR),
-  `docs/adr/0018-wasmos-host-invocation-context.md` (sibling WIT-stabilization ADR — same shape; the ambient principal `check(...)` runs against comes from this ADR's `current()`),
-  `docs/adr/0020-wasmos-secure-log-control-plane.md` §"What this ADR does NOT decide" — flags the policy layer as ADR-0021 (this ADR lands it),
+  `docs/adr/ADR-0011-capability-authority-procedures.md` (native authority; §Tenant-constraint convention lands alongside this ADR),
+  `docs/adr/ADR-0018-wasmos-host-invocation-context.md` (sibling WIT-stabilization ADR — same shape; the ambient principal `check(...)` runs against comes from this ADR's `current()`),
+  `docs/adr/ADR-0020-wasmos-secure-log-control-plane.md` §"What this ADR does NOT decide" — flags the policy layer as ADR-0021 (this ADR lands it),
   `crates/wasmos-capability-authority/src/authority.rs` (native `CapabilityAuthority::check` — the Rust API this WIT surface mirrors; note `Decision::Permit { grant_id: Option<Uuid> }` shape),
   `crates/wasmos-secure-log-admin/src/lib.rs` (first wasm-guest consumer; every operation now prefaces the substrate call with a `require(...)` gate)
 - **Related memory:** —
@@ -120,9 +120,9 @@ Single step for the WIT + provider swap:
 1. `wit/deps/wasmos-host/capability-authority.wit` lands with this ADR.
 2. `crates/wasmos-secure-log-admin/wit/{world.wit, deps/wasmos-host/{invocation-context,capability-authority}.wit}` updated in the same commit (the isolated-workspace crate vendors its own WIT dep copies — same shape `wasmos-audit-provider` uses for its two host imports).
 3. `crates/wasmos-secure-log-admin/src/lib.rs` grows a `require(cap, constraints)?` helper and prefaces every control-op with it. The `control-error::not-authorized` arm — dead in the shape-baseline landing — now activates.
-4. `docs/adr/0011-capability-authority-procedures.md` gains a §Tenant-constraint convention documenting the `key: "tenant", value: json(tenant)` shape providers pass through as constraints derived from the operation's target.
+4. `docs/adr/ADR-0011-capability-authority-procedures.md` gains a §Tenant-constraint convention documenting the `key: "tenant", value: json(tenant)` shape providers pass through as constraints derived from the operation's target.
 5. `docs/design/wasmos-audit-ops.md` §6a is rewritten to describe the meaningful native-vs-composed distinction (native bypasses policy; composed enforces).
-6. `docs/adr/0020-wasmos-secure-log-control-plane.md` §"What this ADR does NOT decide" flips the policy-layer item from "proposed ADR-0021" to "landed at ADR-0021".
+6. `docs/adr/ADR-0020-wasmos-secure-log-control-plane.md` §"What this ADR does NOT decide" flips the policy-layer item from "proposed ADR-0021" to "landed at ADR-0021".
 
 Verification:
 

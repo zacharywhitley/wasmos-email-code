@@ -26,7 +26,7 @@
 //     commented-out is likewise not enabled here — flip both files
 //     in the same landing when audit graduates from `wit/drafts/`.
 //
-// See `docs/adr/0015-chronos-scheduler.md` §Rollout S3 for the
+// See `docs/adr/ADR-0015-chronos-scheduler.md` §Rollout S3 for the
 // upstream world and §Rollout S3b for the client this file backs.
 
 package wasmos:chronos-admin-client-world@0.1.0;

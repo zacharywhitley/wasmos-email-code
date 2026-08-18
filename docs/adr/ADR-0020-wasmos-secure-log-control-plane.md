@@ -7,8 +7,8 @@
 - **Related docs (this repo):**
   `wit/deps/wasmos-secure-log/control.wit` (the interface this ADR pins as v1; graduated from `wit/drafts/` by this ADR),
   `wit/deps/secure-log/log.wit` (upstream substrate whose `encoder` / `log` records `control` references via `use`; vendored per ADR-0016),
-  `docs/adr/0016-wasmos-audit-v1.md` (§"What this ADR does NOT decide" defers this graduation pending a consumer; that condition is now met),
-  `docs/adr/0018-wasmos-host-invocation-context.md` (sibling WIT-stabilization ADR — same shape),
+  `docs/adr/ADR-0016-wasmos-audit-v1.md` (§"What this ADR does NOT decide" defers this graduation pending a consumer; that condition is now met),
+  `docs/adr/ADR-0018-wasmos-host-invocation-context.md` (sibling WIT-stabilization ADR — same shape),
   `crates/wasmosctl/` (the reference consumer landed alongside this ADR — CLI wrapping `wasmtime::component::bindgen!` against `admin-client`),
   `crates/wasmos-chronos-admin-client/` (in-workspace precedent for host-side bindgen against a wasmos control-plane WIT world),
   `docs/design/wasmos-audit-ops.md` (§6 rewritten alongside this ADR to prefer `wasmosctl audit read` over direct SQL),

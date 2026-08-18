@@ -6,7 +6,7 @@
 //! fits this shape) and invokes its `admit` function on behalf of the
 //! wasmos runtime before workload instantiation.
 //!
-//! Design context: `docs/adr/0002-fc-admission-integration.md`
+//! Design context: `docs/adr/ADR-0002-fc-admission-integration.md`
 //! § Concrete integration § wasmos-side call site. This module
 //! implements the host side of the two imports fc-admission needs —
 //! `fortunecookie:admission-config/config` (trust-config supply) and

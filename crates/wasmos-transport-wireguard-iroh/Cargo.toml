@@ -13,7 +13,7 @@
 #   permitted to carry. Two orthogonal enforcement layers under one
 #   `wasmos:host/network.connect` grant surface.
 #
-# See docs/adr/0025-identity-addressed-transport.md §Rollout §S8 for
+# See docs/adr/ADR-0025-identity-addressed-transport.md §Rollout §S8 for
 # the URI grammar (`wg-over-iroh://<endpoint-id>[/<allowed-ip-cidr>]`),
 # registry ordering rule, substrate rationale (datagrams, not
 # streams — WG's counter already handles reorder/replay), and the
