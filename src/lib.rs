@@ -16,7 +16,7 @@ pub mod marshal;
 pub mod names;
 
 pub use component::{walk as walk_component, ComponentTree, WalkError};
-pub use emit::{AsyncImports, EmitOptions, Role};
+pub use emit::{AsyncFallback, AsyncImports, EmitOptions, Role};
 pub use emit::typed_client::{generate as generate_typed_client, GeneratedClient};
 
 pub struct Generated {

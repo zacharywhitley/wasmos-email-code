@@ -6,7 +6,8 @@ use clap::{Parser, Subcommand};
 
 use wit_js_bindgen::{
     generate_typed_client, generate_with_options, load_wit, select_world,
-    transpile_component_with_options, walk_component, AsyncImports, EmitOptions, Role,
+    transpile_component_with_options, walk_component, AsyncFallback, AsyncImports, EmitOptions,
+    Role,
 };
 
 #[derive(Parser)]
@@ -66,10 +67,32 @@ struct LegacyArgs {
     /// The WIT stays sync; this is a JS-side transpile choice for
     /// sync-declared imports whose implementation is inherently async
     /// on some target (e.g. `wasmos:host/http#fetch` in a browser).
-    /// The emitted module fails loud at load time if
-    /// `WebAssembly.Suspending` isn't available on the host.
+    ///
+    /// On JSPI-capable hosts (Chrome, Node >= 22) the emitted module
+    /// runs unchanged. On hosts without JSPI the module still loads;
+    /// only invocations that would actually suspend throw with a
+    /// message pointing at `--async-fallback=asyncify` as the fix.
+    /// See `docs/design-async-phase-b.md`.
     #[arg(long = "async-imports", value_delimiter = ',')]
     async_imports: Vec<String>,
+
+    /// Which suspension-fallback backend the generated module should
+    /// bundle alongside the JSPI backend.
+    ///
+    ///   `none`     (default) — JSPI only. Non-JSPI hosts throw only
+    ///                          when a suspending call is actually
+    ///                          invoked (module still loads).
+    ///   `asyncify` — (Phase B PR 3) Run `wasm-opt --asyncify` against
+    ///                the emitted wasm with an allow-list built from
+    ///                `--async-imports`; bundle the driver alongside.
+    ///   `dual`     — (Phase B PR 4) Emit both an unmodified and an
+    ///                Asyncify-transformed wasm; loader picks at
+    ///                runtime.
+    ///
+    /// No-op when `--async-imports` is empty. See
+    /// `docs/design-async-phase-b.md` for the phasing narrative.
+    #[arg(long = "async-fallback", default_value = "none")]
+    async_fallback: String,
 
     /// Also emit the D-003 typed-client bindings. Produces one
     /// additional file pair per world:
@@ -144,11 +167,19 @@ enum Command {
         /// interfaces not present in the composed component; the
         /// matcher fails soft.
         ///
-        /// The emitted module fails loud at load time if
-        /// `WebAssembly.Suspending` isn't available on the host —
-        /// mirror the js.rs consumer/implementer discipline.
+        /// On JSPI-capable hosts (Chrome, Node >= 22) the emitted
+        /// module runs unchanged. On hosts without JSPI the module
+        /// still loads; only invocations that would actually suspend
+        /// throw with a message pointing at `--async-fallback=asyncify`
+        /// as the fix — mirror the js.rs consumer/implementer
+        /// discipline. See `docs/design-async-phase-b.md`.
         #[arg(long = "async-imports", value_delimiter = ',')]
         async_imports: Vec<String>,
+
+        /// Suspension-fallback backend to bundle. See the same-named
+        /// flag on the `generate` verb for the full description.
+        #[arg(long = "async-fallback", default_value = "none")]
+        async_fallback: String,
     },
 }
 
@@ -161,7 +192,8 @@ fn main() -> Result<()> {
             component,
             out,
             async_imports,
-        }) => run_transpile(&component, &out, &async_imports),
+            async_fallback,
+        }) => run_transpile(&component, &out, &async_imports, &async_fallback),
         None => run_generate(cli.legacy),
     }
 }
@@ -170,13 +202,18 @@ fn run_transpile(
     component: &std::path::Path,
     out: &std::path::Path,
     async_imports: &[String],
+    async_fallback: &str,
 ) -> Result<()> {
     let bytes = fs::read(component)
         .with_context(|| format!("failed to read component: {}", component.display()))?;
     let async_imports = AsyncImports::from_specs(async_imports.iter())
         .context("failed to parse --async-imports")?;
+    let async_fallback = AsyncFallback::parse(async_fallback)
+        .context("failed to parse --async-fallback")?;
+    warn_if_fallback_unimplemented(async_fallback, async_imports.is_empty());
     let options = EmitOptions {
         async_imports,
+        async_fallback,
         auto_alias_wasi: false,
     };
     let js = transpile_component_with_options(&bytes, options)
@@ -221,8 +258,12 @@ fn run_generate(args: LegacyArgs) -> Result<()> {
 
     let async_imports = AsyncImports::from_specs(args.async_imports.iter())
         .context("failed to parse --async-imports")?;
+    let async_fallback = AsyncFallback::parse(&args.async_fallback)
+        .context("failed to parse --async-fallback")?;
+    warn_if_fallback_unimplemented(async_fallback, async_imports.is_empty());
     let options = EmitOptions {
         async_imports,
+        async_fallback,
         auto_alias_wasi: args.auto_alias_wasi,
     };
 
@@ -255,6 +296,34 @@ fn run_generate(args: LegacyArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// PR 1 honesty check: the `--async-fallback` flag surface is stable,
+/// but the Asyncify / Dual pipelines are not yet wired (Phase B PR 3+).
+/// Warn the user so a build with a chosen fallback does not silently
+/// degrade to `none` at runtime. The emitted module still loads and
+/// its JSPI path still works — Firefox / Safari hosts just cannot
+/// suspend until the driver is bundled.
+fn warn_if_fallback_unimplemented(fallback: AsyncFallback, async_imports_empty: bool) {
+    if async_imports_empty && fallback != AsyncFallback::None {
+        eprintln!(
+            "warning: --async-fallback={} has no effect without --async-imports",
+            fallback.as_str()
+        );
+        return;
+    }
+    match fallback {
+        AsyncFallback::None => {}
+        AsyncFallback::Asyncify | AsyncFallback::Dual => {
+            eprintln!(
+                "warning: --async-fallback={} is accepted for CLI stability but the wasm-opt \
+                 transform pipeline is not yet wired (Phase B PR 3+). Non-JSPI hosts will \
+                 throw the lazy per-call error at the first suspending call until the driver \
+                 ships. See docs/design-async-phase-b.md.",
+                fallback.as_str()
+            );
+        }
+    }
 }
 
 fn run_inspect(component: &std::path::Path, pretty: bool) -> Result<()> {
