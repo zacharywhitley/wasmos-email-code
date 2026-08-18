@@ -2,7 +2,7 @@
 
 **Status: Decided and wired. Route C (HTTP as a wasmos:runtime
 capability). See
-`wasmos/docs/adr/0003-http-as-runtime-capability.md` (2026-07-25).**
+`wasmos/docs/adr/ADR-0003-http-as-runtime-capability.md` (2026-07-25).**
 
 The rest of this document preserves the original route audit for
 context; the recommendation section (§Recommendation) has been
