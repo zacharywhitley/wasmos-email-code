@@ -550,3 +550,123 @@ Scaffolding stays landed as `crates/wasmcm-env-adapter/` so a
 future attempt has the componentize plumbing ready. The flip
 itself remains deferred. Review doc rec #5 stays ⚠ pending a
 successful path.
+
+## Update 2026-08-18 — measurement plan for the path (b) followup
+
+The path (b) recommendation above needs an empirical answer: is
+the wit-bindgen-generated shim overhead low enough on Rust
+(wasmtime, `lto=fat`, `codegen-units=1`) that giving up ADR-017's
+~200-400 ns/crossing costs nothing that matters? If yes, ship
+the flip Rust-first behind a per-embedder decision — wasmtime
+consumers turn it on, JS stays off pending its own JSPI-side
+measurement.
+
+### Reframe
+
+Fork #5 (2026-08-18) initially proposed comparing "path A (WIT-wire)
+vs path B (raw extern)." That framing was wrong: path (b) puts a
+WIT-generated shim exactly where the current one sits — there's
+nothing to A/B compare, they'd be identical. The real question is
+**"how big is the shim overhead on Rust today"** in absolute terms.
+If <20 ns, path (b) trades nothing that matters for componentize
+compatibility + the flip's failure-mode benefit (loud-fail-at-
+instantiation vs silent-stub trap).
+
+### Phase 1 — build the missing fixture (1–2 days)
+
+No existing test in `hosts/rust-cm/tests/` exercises the
+`RuntimeGuest`-via-`install_host_provider_dispatcher` codepath
+with a real host-provider callback. `host_provider_registration.rs`
+proves handles register but explicitly does not dispatch;
+`sandwich.rs` uses the ADR-011 native-CM pass-through
+(`hosts/rust-cm/src/embedder.rs`) which bypasses the runtime-guest
+shim entirely; `counter_browser_repro.rs` expects a trap. The
+fixture prerequisite must be built from scratch:
+
+- New WIT: `hosts/rust-cm/tests/fixtures/bench_provider/wit/world.wit`
+  with one interface `bench:provider/counter` and a single
+  `tick: func() -> u64`.
+- Guest component `bench_provider.component.wasm` that imports
+  `bench:provider/counter` and exports `run: func(iters: u32) -> u64`
+  looping N times.
+- Build via `cargo component build` (+ `wac plug` if composition
+  needed), land under `hosts/rust-cm/tests/fixtures/` (gitignored
+  artifact + regeneration recipe in Justfile).
+
+Shortcut option: extend the existing `host_provider_registration.rs`
+scaffolding with a single guest that dispatches — cuts Phase 1 to
+a couple hours, trades bench cleanliness for turnaround. Untested,
+may hit `wac plug` composition issues; hand-written `wat2wasm`
+fallback if it does.
+
+### Phase 2 — bench harness (½ day)
+
+- New `hosts/rust-cm/benches/host_callback_shim.rs` using criterion.
+- Setup: load runtime-guest + fixture; wire
+  `install_host_provider_dispatcher` with a near-zero-work callback
+  (increment atomic, return one-u64 result frame).
+- Loop: `instance.call_export("run", &encode_u32_frame(1000))` per
+  iteration. Divide elapsed by 1000 for per-crossing cost. Sweep
+  iteration counts (100 / 1000 / 10000) to catch amortization noise.
+
+### Phase 3 — interpretation (couple hours)
+
+Attribute per-crossing cost to shim vs codec vs actual dispatch.
+`dispatch()` in `cm_hosted_linker.rs` takes `&mut Caller<'_,
+HostState>` so it can't be timed in isolation — the measurement
+requires the full wasmtime callback context. Two techniques:
+
+- Instrument `HostCallbackDispatch::dispatch` with `Instant::now()`
+  breadcrumbs at entry + exit, aggregate over N calls. Splits
+  "time in callback body" from "time above the callback."
+- If criterion numbers are noisy, escalate to `dtrace` / `perf` for
+  real attribution.
+
+**Decision rule.** Shim overhead ...
+
+- **< 20 ns per crossing** → hypothesis holds; proceed to Phase 4
+  Rust-first.
+- **20–100 ns** → grey zone; document + defer to team.
+- **> 100 ns** → hypothesis fails; path (b) is dead cross-lane.
+  rec #5's next attempt needs a fundamentally different approach.
+
+### Phase 4 — land the flip Rust-first (½ day, IF hypothesis holds)
+
+- Add `host-call-v2` to `wit/deps/wasmos-host/embedder-callbacks.wit`
+  (or new interface `embedder-callbacks-v2`). Same signature as
+  existing `host-call`: `(u32, u32, list<u8>) → result<list<u8>,
+  string>`.
+- Runtime-guest `exports.rs` fast-path uses the new wit-bindgen
+  binding under `#[cfg(feature = "trampoline-inline")]`; drop the
+  raw extern declaration in `host_imports.rs`.
+- Flip default `["trampoline-inline"]`.
+- Verify `just build-runtime-guest` succeeds — every import now
+  WIT-typed, no `--adapt` needed. `crates/wasmcm-env-adapter/` can
+  potentially be retired (or kept as a fallback path for embedders
+  who need the raw-extern semantics for some other reason).
+- Land + add an "Update" section here closing the loop.
+
+### Risk mitigations
+
+- **Phase 1** is the biggest unknown. If `wac plug` composition
+  trips, fall back to hand-written wasm via `wat2wasm`. If
+  wit-bindgen 0.36 (guest side) doesn't cleanly handle the fixture
+  world, bump to a version that does — this is a fixture crate, not
+  wire-relevant.
+- **Phase 3** attribution — build in a `dtrace` fallback path from
+  the start; don't spend more than a couple hours fighting criterion
+  noise before escalating.
+- **Phase 4 wit-bindgen assumption** — signature is exactly the
+  shape wit-bindgen already generates for `host-call`, so the shim
+  codegen is proven. Bigger risk is that the runtime-guest's
+  `#[cfg(feature = "trampoline-inline")]` guards need reshaping
+  now that both paths run through wit-bindgen — a source
+  refactor, not a wire redesign.
+
+### Total estimate
+
+2–3 days for a solid yes/no + landing. The 2026-08-18 fork
+underestimated Phase 1 by assuming `sandwich.rs` covered the
+codepath; it doesn't. If Phase 3 answers no, Phase 4 is skipped
+and rec #5 goes back on the shelf with concrete data instead of
+an analytical dead-end.
