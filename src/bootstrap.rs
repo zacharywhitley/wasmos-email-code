@@ -46,8 +46,19 @@
 //!
 //! Existing embedders (`HostState::new()` + `caps::*(linker, ...)`
 //! + `add_all_to_linker`) continue to work unchanged; this module
-//! is additive scaffolding. The deprecation of the builder path is
-//! a slice-7+ concern with its own migration story.
+//! is additive scaffolding.
+//!
+//! The 2026-08-18 fork audit found that all in-tree custom-linker
+//! consumers cannot migrate to `init()` because the returned
+//! `System` doesn't expose its underlying `Linker<HostState>`.
+//! Making `init()` the sole path requires growing an optional
+//! `LinkerBuilder<S>` hook (candidate resolution (a) in
+//! `src/internal.rs` §"Open question"). The alternative is
+//! un-deprecating `internal::*` as the permanent low-level
+//! surface — candidate (b) — leaving `init()` as the SQL /
+//! service-graph API and `internal::*` as the linker API. Until
+//! one of the two is chosen, the builder-path deprecation is a
+//! signal for new callers, not a removal timeline.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

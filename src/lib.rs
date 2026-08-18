@@ -12,15 +12,25 @@
 //! - [`configuration`], [`projections`], [`sql`], [`analytics`] —
 //!   the WIT-adjacent Rust surfaces the boot flow assembles.
 //!
-//! ## Deprecated low-level API (moving out in 2.0)
+//! ## Deprecated low-level API (removal timeline conditional)
 //!
 //! [`HostState`] / [`caps`] / [`add_all_to_linker`] and friends
 //! predate the zero-argument bootstrap. They are marked
-//! `#[deprecated(since = "0.2.0")]` and re-exported via
-//! [`internal`] as the acknowledged opt-in path for callers that
-//! genuinely need direct linker access (test harnesses, embedders
-//! composing wasmos into a caller-controlled wasmtime runtime).
-//! Scheduled for removal in wasmos-runtime 2.0.
+//! `#[deprecated(since = "0.2.0")]` at the crate root to steer new
+//! callers to [`bootstrap::init`], and re-exported via [`internal`]
+//! as the supported opt-in path for callers that genuinely need
+//! direct linker access (test harnesses, embedders composing wasmos
+//! into a caller-controlled wasmtime runtime).
+//!
+//! **Removal in 2.0 is conditional**, not scheduled. The
+//! 2026-08-18 fork audit found that all 26 in-tree consumers under
+//! `tests/` and `examples/` genuinely need custom-linker access —
+//! `bootstrap::init()` returns a `System` handle that owns its
+//! `Linker<HostState>` and doesn't expose it. Until `init()` grows
+//! an optional `LinkerBuilder<S>` hook (or `internal::*` is
+//! un-deprecated as the permanent low-level surface),
+//! `internal::*` stays load-bearing. See `internal.rs` §"Open
+//! question" for the two candidate resolutions.
 
 // Silence deprecation warnings from wasmos-runtime's OWN internal
 // uses of the deprecated low-level items — bootstrap.rs +
