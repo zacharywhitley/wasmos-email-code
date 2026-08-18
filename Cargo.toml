@@ -11,6 +11,7 @@ members = [
     "crates/wasmcm-resources",
     "crates/wasmcm-runtime",
     "crates/wasmcm-runtime-guest",
+    "crates/wasmcm-env-adapter",
     "crates/wasmcm-host-api",
     "crates/wasmcm-runtime-api",
     "crates/wasmcm-selector",

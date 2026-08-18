@@ -1,0 +1,22 @@
+[package]
+name = "wasmcm-env-adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Trap-on-unshadowed adapter that satisfies the raw `env.wasmcm_host_call_v2` extern at componentize time (see ADR-017 + docs/reviews/2026-08-15-structural-review.md rec #5)."
+build = "build.rs"
+
+# The crate has no Rust code — the adapter is a WAT source
+# (`env-adapter.wat`) compiled to wasm by build.rs via
+# `wasm-tools parse`. Cargo needs SOMETHING to compile, so we ship
+# an empty lib.rs. Native targets get a no-op rlib; the
+# canonical build path is `just build-env-adapter` which reads the
+# .wat directly.
+[lib]
+path = "src/lib.rs"
+
+# No dependencies. The build.rs shells out to the pinned
+# `wasm-tools` binary from PATH (see docs/toolchain.md).
+[dependencies]
