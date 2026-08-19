@@ -310,6 +310,32 @@ struct Wiring {
     /// `WebAssembly.promising` frame under JSPI, or a plain call
     /// otherwise. See [`DeferredStart`] variants for the two shapes.
     deferred_starts: Vec<DeferredStart>,
+    /// PR 2 (Option E Phase B) — reverse map from a core-side wasm
+    /// `(component_path, local_core_instance_index, imp_mod,
+    /// imp_field)` tuple to the WIT-space `(namespace,
+    /// function_name)` pair the import ultimately targets. Populated
+    /// by [`populate_core_import_provenance`] AFTER
+    /// `plan_emission` + `detect_deferred_starts` mutate the wiring;
+    /// consumed by [`Wiring::resolve_core_import_to_wit`] as an
+    /// O(1) lookup for the async-imports allow-list derivation (PR 3).
+    ///
+    /// `namespace` is either `"$root"` for freestanding world imports
+    /// or the top-level interface-namespace literal (e.g.
+    /// `"local:demo/counter"`, `"wasi:io/streams@0.2.3"`), verbatim
+    /// from the WIT world — no version-alias normalisation, the
+    /// AsyncImports matcher is the authoritative fuzzy layer.
+    /// `function_name` is the WIT-declared name at the terminal
+    /// (which may differ from `imp_field` for the hand-authored
+    /// `env`-shape family, e.g. wire `env.log` → WIT `log-i32`).
+    ///
+    /// Not every core import resolves — canon `resource.drop/new/rep`
+    /// intrinsics, module-to-module aliases (peer core-instance
+    /// exports with no WIT ancestry), and internal composed-component
+    /// boundaries that never surface at the top-level WIT world all
+    /// omit the entry (query returns `None`). Callers must therefore
+    /// treat `None` as "not a WIT import in the top-level world",
+    /// never as a lookup error.
+    core_import_provenance: HashMap<(Vec<u32>, u32, String, String), (String, String)>,
 }
 
 /// Gap C — one deferred start-function invocation the emitter must
