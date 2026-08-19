@@ -759,7 +759,14 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     // snapshot-identical: this whole block emits only under `Asyncify`/
     // `Dual`). `bindInstance` probes the memory + realloc export names
     // and throws a clear message if either is missing.
-    if ctx.options.async_fallback.needs_asyncify_transform() {
+    // Both gates must fire: (a) caller opted into an Asyncify fallback,
+    // AND (b) --async-imports is non-empty (i.e. JS_SUSPENSION_REGISTRY
+    // was inlined, so `_SUSPENSION_BACKENDS` exists as a defined
+    // identifier). Referencing `_SUSPENSION_BACKENDS` when the registry
+    // wasn't inlined throws ReferenceError at module load.
+    if ctx.options.async_fallback.needs_asyncify_transform()
+        && !ctx.options.async_imports.is_empty()
+    {
         writeln!(
             out,
             "    if (_SUSPENSION_BACKENDS.asyncify && _SUSPENSION_BACKENDS.asyncify.isAvailable(_instance)) {{"
