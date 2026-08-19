@@ -822,3 +822,22 @@ scaffolding for the (failed) raw-extern-with-adapter approach.
 They're now unused. Left in place for one cycle in case a JSPI
 consumer wants to re-litigate the raw-extern path with proper
 adapter design; can be deleted after that.
+
+## Update 2026-08-19 — env-adapter scaffolding retired
+
+Path (b) has held green for a full cycle with no consumer taking
+up the raw-extern-with-adapter path. Removing the dead scaffolding
+so the workspace stops carrying deferred plumbing:
+
+- Deleted `crates/wasmcm-env-adapter/` (crate root, `build.rs`,
+  `src/lib.rs`, `env-adapter.wat`).
+- Removed the crate from the workspace `[workspace] members` list
+  in the root `Cargo.toml`.
+- Deleted the `build-env-adapter` recipe from `Justfile` and
+  dropped its dependency + `--adapt env=dist/env-adapter.wasm`
+  argument from `build-runtime-guest`.
+
+Should a future JSPI consumer want to re-litigate the raw-extern
+path, the design work is documented in the 2026-08-19 update
+above and the git history preserves the scaffolding
+(commit ab979b1 lands it, this update retires it).

@@ -202,35 +202,6 @@ fetch-corpus:
 # receipt in `crates/wasmcm-runtime-guest/tests/componentize.rs` holds.
 WASM_OPT_FLAGS := "-Oz --enable-bulk-memory --strip-debug --strip-producers --strip-target-features"
 
-# Build the env adapter that satisfies the raw
-# `env.wasmcm_host_call_v2` extern under `trampoline-inline`
-# (default ON since 2026-08-19, rec #5 relight). Compiles
-# `crates/wasmcm-env-adapter/env-adapter.wat` to a small wasm
-# module at `dist/env-adapter.wasm`. `build-runtime-guest` depends
-# on this and passes it to `wasm-tools component new` via
-# `--adapt env=...`.
-#
-# See `crates/wasmcm-env-adapter/env-adapter.wat` for the adapter's
-# body + rationale, ADR-017 §"Update 2026-08-19" for the relight
-# story.
-build-env-adapter:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    for bin in wasm-tools wasm-opt; do
-        if ! command -v "$bin" >/dev/null 2>&1; then
-            echo "error: $bin not on PATH. See docs/toolchain.md." >&2
-            exit 1
-        fi
-    done
-    mkdir -p dist
-    WAT="crates/wasmcm-env-adapter/env-adapter.wat"
-    OUT="dist/env-adapter.wasm"
-    wasm-tools parse "$WAT" -o "$OUT"
-    wasm-opt {{WASM_OPT_FLAGS}} "$OUT" -o "$OUT.opt"
-    mv "$OUT.opt" "$OUT"
-    echo "built: $OUT"
-    shasum -a 256 "$OUT"
-
 # Build the runtime-guest cdylib + componentize it, applying wasm-opt for the
 # M11 size cut before `wasm-tools component new` wraps it into a component.
 # Produces:
@@ -244,9 +215,12 @@ build-env-adapter:
 # optimized bytes and the SHA receipt matches. Deterministic across
 # clean rebuilds.
 #
-# Depends on `build-env-adapter` — the env adapter satisfies the
-# `trampoline-inline` raw extern at componentize time.
-build-runtime-guest: build-env-adapter
+# Path (b) landing (2026-08-18) retired the `env.wasmcm_host_call_v2`
+# raw extern in favor of the WIT-typed `wasmos:host/embedder-callbacks
+# .host-call-v2` binding. `wasm-tools component new` resolves every
+# import from WIT now — no `--adapt env=...` flag, no env-adapter
+# recipe. See ADR-017 §"Update 2026-08-18 — path (b) landed".
+build-runtime-guest:
     #!/usr/bin/env bash
     set -euo pipefail
     for bin in wasm-tools wasm-opt; do
@@ -260,7 +234,7 @@ build-runtime-guest: build-env-adapter
     wasm-opt {{WASM_OPT_FLAGS}} "$RAW" -o "$RAW.opt"
     mv "$RAW.opt" "$RAW"
     mkdir -p dist
-    wasm-tools component new --adapt env=dist/env-adapter.wasm "$RAW" -o dist/wasmcm_runtime_guest.component.wasm
+    wasm-tools component new "$RAW" -o dist/wasmcm_runtime_guest.component.wasm
     cp dist/wasmcm_runtime_guest.component.wasm \
         target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.component.wasm
     echo "built: dist/wasmcm_runtime_guest.component.wasm"

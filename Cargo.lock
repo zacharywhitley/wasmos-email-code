@@ -1768,10 +1768,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasmcm-env-adapter"
-version = "0.0.1"
-
-[[package]]
 name = "wasmcm-host-api"
 version = "0.0.1"
 dependencies = [
