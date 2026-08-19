@@ -63,13 +63,5 @@ features = ["cranelift", "runtime", "component-model", "gc", "gc-drc", "threads"
 [dev-dependencies]
 wasmos-bootstrap-log = { workspace = true }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-module_name_repetitions = "allow"
-doc_markdown = "allow"
-# `provision` takes `&self` + `&RuntimeRequirements` and returns an
-# owned handle — callers frequently pass a freshly-built requirements
-# value by reference, and clippy's "needless_pass_by_value" would fire
-# on the mock impl if we ever inline requirements construction. Aligns
-# with wasmos-init.
-needless_pass_by_value = "allow"
+[lints]
+workspace = true

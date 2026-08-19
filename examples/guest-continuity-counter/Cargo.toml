@@ -21,3 +21,6 @@ path = "wit"
 
 [package.metadata.component.target.dependencies]
 "wasmos:continuity" = { path = "../../wit/deps/wasmos-continuity" }
+
+[lints]
+workspace = true

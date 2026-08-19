@@ -81,3 +81,6 @@ path = "wit"
 "wasmos:host" = { path = "wit/deps/wasmos-host" }
 "tegmentum:common" = { path = "../../wit/deps/tegmentum-common" }
 "host:wamr" = { path = "wit/deps/host-wamr" }
+
+[lints]
+workspace = true

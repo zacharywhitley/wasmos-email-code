@@ -19,3 +19,6 @@ path = "wit"
 [package.metadata.component.target.dependencies]
 "compose:dynlink" = { path = "../../wit/deps/compose-dynlink" }
 "sys:compose" = { path = "../../wit/deps/sys-compose" }
+
+[lints]
+workspace = true

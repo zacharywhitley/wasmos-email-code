@@ -10,8 +10,5 @@ crate-type = ["rlib"]
 
 [dependencies]
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-# The bootstrap ownership shape stays flat and honest — no re-exports.
-module_name_repetitions = "allow"
-doc_markdown = "allow"
+[lints]
+workspace = true

@@ -24,3 +24,6 @@ path = "wit"
 
 [package.metadata.component.target.dependencies]
 "wasmos:configuration" = { path = "../../wit/deps/wasmos-configuration" }
+
+[lints]
+workspace = true

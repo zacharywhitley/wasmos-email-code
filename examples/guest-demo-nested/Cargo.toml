@@ -18,3 +18,6 @@ path = "wit"
 
 [package.metadata.component.target.dependencies]
 "wasi:random" = { path = "../../wit/deps/wasi-random" }
+
+[lints]
+workspace = true

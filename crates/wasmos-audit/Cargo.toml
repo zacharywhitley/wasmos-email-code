@@ -28,7 +28,5 @@ ciborium = "0.2"
 # separately exercised in `canonical` and `secure_log_sink` tests.
 serde_json = { workspace = true }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-module_name_repetitions = "allow"
-doc_markdown = "allow"
+[lints]
+workspace = true

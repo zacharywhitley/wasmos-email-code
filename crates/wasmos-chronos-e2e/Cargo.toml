@@ -26,7 +26,5 @@ wasmos-time = { workspace = true }
 # runtime).
 tokio = { workspace = true, features = ["rt", "macros"] }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-module_name_repetitions = "allow"
-doc_markdown = "allow"
+[lints]
+workspace = true

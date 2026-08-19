@@ -98,9 +98,5 @@ regex = { workspace = true }
 # keeps the scheduler's runtime graph unchanged.
 wasmos-capability = { workspace = true }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-# Doc-comment prose uses WasmOS / WasmCM / WebAssembly as brand nouns
-# rather than rustdoc-linkable items.
-module_name_repetitions = "allow"
-doc_markdown = "allow"
+[lints]
+workspace = true

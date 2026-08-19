@@ -12,9 +12,5 @@ crate-type = ["rlib"]
 
 [dev-dependencies]
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-# Doc-comment prose uses WasmOS / Chronos as brand nouns rather than
-# rustdoc-linkable items.
-module_name_repetitions = "allow"
-doc_markdown = "allow"
+[lints]
+workspace = true

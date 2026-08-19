@@ -15,3 +15,6 @@ package = "guest:nested-endpoint-provider"
 
 [package.metadata.component.target]
 path = "wit"
+
+[lints]
+workspace = true

@@ -19,7 +19,5 @@ thiserror = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-module_name_repetitions = "allow"
-doc_markdown = "allow"
+[lints]
+workspace = true

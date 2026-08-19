@@ -11,9 +11,5 @@ crate-type = ["rlib"]
 [dependencies]
 wasmos-capability = { workspace = true }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-# Doc-comment prose deliberately uses WasmOS / WasmCM / WASI / jco as
-# brand nouns rather than rustdoc-linkable items.
-module_name_repetitions = "allow"
-doc_markdown = "allow"
+[lints]
+workspace = true

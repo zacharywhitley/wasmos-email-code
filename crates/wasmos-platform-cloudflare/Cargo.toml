@@ -58,10 +58,5 @@ hyper = { workspace = true, features = ["server", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 http-body-util = { workspace = true }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-# Same allow-set the sibling wasmos-* crates carry; keeps the family
-# consistent and stops pedantic from flagging brand nouns / by-design
-# module names.
-module_name_repetitions = "allow"
-doc_markdown = "allow"
+[lints]
+workspace = true

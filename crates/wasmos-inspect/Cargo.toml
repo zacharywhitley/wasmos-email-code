@@ -21,12 +21,5 @@ wasmos-handoff = { workspace = true }
 # with. See ~/git/wasm-cm/docs/decisions/ADR-014-provider-architecture.md.
 wasmcm-runtime-api = { path = "../../../wasm-cm/crates/wasmcm-runtime-api" }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-module_name_repetitions = "allow"
-# Doc-comment prose deliberately uses vocabulary names like WasmOS /
-# WasmCM / WIT without backticks — brand nouns, not rustdoc-linkable
-# items. write! + "\n" is intentional in some render paths for
-# concatenation clarity.
-doc_markdown = "allow"
-write_with_newline = "allow"
+[lints]
+workspace = true

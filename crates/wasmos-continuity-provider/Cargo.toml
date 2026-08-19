@@ -15,9 +15,5 @@ wasm-continuity-driver = { path = "../../../wasm-continuity/crates/wasm-continui
 wasm-continuity-kv = { path = "../../../wasm-continuity/crates/wasm-continuity-kv" }
 wasm-continuity-fencing = { path = "../../../wasm-continuity/crates/wasm-continuity-fencing" }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-# Doc-comment prose deliberately uses WasmOS / WasmCM / WebAssembly as
-# brand nouns rather than rustdoc-linkable items.
-module_name_repetitions = "allow"
-doc_markdown = "allow"
+[lints]
+workspace = true

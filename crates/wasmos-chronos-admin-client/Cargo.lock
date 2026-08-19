@@ -1291,7 +1291,7 @@ name = "wasmos-chronos-admin-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "thiserror 1.0.69",
+ "thiserror 2.0.19",
  "tokio",
  "wasmtime",
  "wasmtime-wasi",

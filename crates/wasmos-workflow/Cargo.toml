@@ -51,7 +51,5 @@ wasmos-sql-types = { workspace = true }
 # already a transitive dep, listed for the direct use.
 rand = "0.8"
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-module_name_repetitions = "allow"
-doc_markdown = "allow"
+[lints]
+workspace = true

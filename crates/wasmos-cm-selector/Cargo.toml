@@ -75,13 +75,5 @@ wasmos-graph = { workspace = true }
 # `Inspect::with_component_model_selection` (Phase-8 introspection).
 wasmos-inspect = { workspace = true }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-module_name_repetitions = "allow"
-# Doc-comment prose deliberately uses vocabulary names like WasmOS /
-# WasmCM / FeatureCreature without backticks — brand nouns, not
-# rustdoc-linkable items.
-doc_markdown = "allow"
-# run_bootstrap_with_cm consumes InitConfig / ProviderRegistry so
-# callers can move them in — same pattern as wasmos-init::run_bootstrap.
-needless_pass_by_value = "allow"
+[lints]
+workspace = true

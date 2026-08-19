@@ -379,6 +379,50 @@ wasmos-tvm-provider          = { path = "crates/wasmos-tvm-provider",          v
 wasmos-wasi-provider         = { path = "crates/wasmos-wasi-provider",         version = "0.1.0" }
 wasmos-workflow              = { path = "crates/wasmos-workflow",              version = "0.1.0" }
 
+# ---------------------------------------------------------------------------
+# Shared lint bar — every in-tree crate inherits via `[lints]\nworkspace =
+# true` in its own `Cargo.toml`.  Same mechanism the sibling wasm-cm
+# workspace uses; drops ~86 per-crate `#![allow(clippy::…)]` re-
+# declarations to one source of truth.
+#
+# `unsafe_code = "warn"` (not the wasm-cm root's `deny`) because ~10
+# in-tree crates + 6 wasm-cfg-gated examples have real `unsafe` — mostly
+# `adapter-*` bindgen expansions, the WAMR SDK entry points in
+# `host-wamr`, and the raw-syscall paths in `wasmos-init` / capability-
+# authority / chronos SQLite drivers.  `warn` surfaces new unsafe
+# without breaking crates that legitimately have some; upgrading to
+# `deny` is a bounded follow-up (`#![allow(unsafe_code)]` on each of
+# the crates above) once the current unsafe surface is audited.
+#
+# `pedantic = { level = "warn", priority = -1 }` — the `priority = -1`
+# lets the individual overrides below win, matching wasm-cm.  49 of 58
+# in-tree crates already opt into pedantic per-crate; hoisting to
+# workspace flips the remaining 9 into pedantic-warn too, which will
+# introduce a warning-storm on first `cargo clippy --workspace` that
+# can be worked through incrementally.
+#
+# The individual allows below cover every de-facto per-crate allow the
+# sweep found repeated: `module_name_repetitions` (49 crates),
+# `doc_markdown` (48), `write_with_newline` (3), `needless_pass_by_
+# value` (3), `missing_errors_doc` / `missing_panics_doc` (1 each).
+# Hoisting them keeps `[lints]\nworkspace = true` sufficient for every
+# in-tree crate except the target-config specialised ones (currently
+# just `wasmos-platform-nanos`, whose `unexpected_cfgs` `check-cfg`
+# list can't live at workspace level).
+# ---------------------------------------------------------------------------
+[workspace.lints.rust]
+unsafe_code = "warn"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"
+needless_pass_by_value = "allow"
+write_with_newline = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
 # Aggressive size profile for wasm artifacts we ship — wasmos-init and
 # any future core / component builds that land in `dist/`. Applied via
 # `cargo build --profile wasm-release`. Kept off `[profile.release]`
@@ -713,6 +757,9 @@ regex = { workspace = true }
 # `wasmos-runtime` (path-based encodings in various host caps), so
 # listing here just makes the test's direct use explicit.
 base64 = { workspace = true }
+
+[lints]
+workspace = true
 
 [profile.release]
 opt-level = 3

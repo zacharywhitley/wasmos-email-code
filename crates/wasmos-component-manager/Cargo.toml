@@ -109,9 +109,5 @@ wasmos-capability = { workspace = true }
 # dev-only line adds `rt-multi-thread` + `macros` for the tests only.
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-# Doc-comment prose uses WasmOS / WasmCM / WebAssembly as brand nouns
-# rather than rustdoc-linkable items.
-module_name_repetitions = "allow"
-doc_markdown = "allow"
+[lints]
+workspace = true

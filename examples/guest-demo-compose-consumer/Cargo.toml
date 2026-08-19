@@ -18,3 +18,6 @@ path = "wit"
 
 [package.metadata.component.target.dependencies]
 "sys:compose" = { path = "../../wit/deps/sys-compose" }
+
+[lints]
+workspace = true

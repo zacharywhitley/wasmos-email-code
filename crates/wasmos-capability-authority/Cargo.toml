@@ -113,9 +113,5 @@ tokio = { workspace = true, features = ["rt", "macros"] }
 # as the main-deps entry.
 serde_json = { workspace = true }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-# Doc-comment prose uses WasmOS / ADR-0011 / ADR-0012 as brand nouns
-# rather than rustdoc-linkable items.
-module_name_repetitions = "allow"
-doc_markdown = "allow"
+[lints]
+workspace = true

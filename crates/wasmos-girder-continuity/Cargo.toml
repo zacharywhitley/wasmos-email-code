@@ -50,11 +50,5 @@ tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
 # `serde_json::Value`; tests need to construct the null value directly.
 serde_json = { workspace = true }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-# Consistent with sibling wasmos-* crates — brand nouns and by-design
-# module names are not rustdoc-linkable items.
-module_name_repetitions = "allow"
-doc_markdown = "allow"
-missing_errors_doc = "allow"
-missing_panics_doc = "allow"
+[lints]
+workspace = true

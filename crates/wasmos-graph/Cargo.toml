@@ -12,11 +12,5 @@ crate-type = ["rlib"]
 wasmos-capability = { workspace = true }
 wasmos-machine = { workspace = true }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-module_name_repetitions = "allow"
-# Bootstrap docs use vocabulary names (WasmOS, WasmCM, MachineGraph, etc.)
-# without backticks — brand nouns, not rustdoc-linkable items. The renderer
-# helpers deliberately concatenate with explicit "\n" for legibility.
-doc_markdown = "allow"
-write_with_newline = "allow"
+[lints]
+workspace = true

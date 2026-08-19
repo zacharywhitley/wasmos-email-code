@@ -13,10 +13,5 @@ crate-type = ["rlib"]
 # provider is a `Provider`, discovered ones land in a `ProviderRegistry`.
 wasmos-capability = { workspace = true }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-# Same allow-set the sibling wasmos-* crates carry; keeps the family
-# consistent and stops pedantic from flagging brand nouns / by-design
-# module names.
-module_name_repetitions = "allow"
-doc_markdown = "allow"
+[lints]
+workspace = true

@@ -31,10 +31,5 @@ wasmos-machine = { workspace = true }
 wasmos-init = { workspace = true }
 wasmos-inspect = { workspace = true }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-module_name_repetitions = "allow"
-# Doc prose uses WasmOS / GraphSet / RunningGraph as brand nouns, not
-# rustdoc-linkable items — same convention as the sibling wasmos-*
-# crates.
-doc_markdown = "allow"
+[lints]
+workspace = true

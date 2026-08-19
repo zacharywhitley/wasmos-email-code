@@ -88,10 +88,5 @@ handoff = ["dep:wasmos-handoff"]
 # saving proportional work on the runtime init path.
 wizer = []
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-module_name_repetitions = "allow"
-doc_markdown = "allow"
-# run_bootstrap consumes InitConfig so callers can move it in — the
-# state machine takes ownership of the config for the duration of boot.
-needless_pass_by_value = "allow"
+[lints]
+workspace = true

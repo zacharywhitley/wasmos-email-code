@@ -23,7 +23,5 @@ log = { workspace = true }
 # `crates/wasmos-capability-authority/src/projections.rs` established.
 wasmos-sql-types = { workspace = true }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-module_name_repetitions = "allow"
-doc_markdown = "allow"
+[lints]
+workspace = true
