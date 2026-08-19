@@ -296,14 +296,20 @@ serde_json = "1"
 tokio = "1"
 futures = "0.3"
 futures-core = "0.3"
-futures-util = "0.3"
+# `default-features = false` so the root wasmos-runtime crate's opt-out
+# is honoured; consumers add e.g. `features = ["std"]`.
+futures-util = { version = "0.3", default-features = false }
 # --- HTTP / websocket --------------------------------------------------
-reqwest = "0.12"
+# `default-features = false` so consumers can pick their TLS/handshake
+# feature set (root uses `rustls-tls` + `stream` + `http2` + `blocking`).
+reqwest = { version = "0.12", default-features = false }
 hyper = "1"
 hyper-util = "0.1"
 http-body-util = "0.1"
 tokio-tungstenite = "0.29"
-tungstenite = "0.29"
+# `default-features = false` matches the root's opt-out; TLS features
+# added per-consumer.
+tungstenite = { version = "0.29", default-features = false }
 # --- crypto / hashing / encoding ---------------------------------------
 base64 = "0.22"
 blake3 = "1"
@@ -430,11 +436,11 @@ wamr = ["dep:host-wamr", "host-wamr/wamr"]
 # so the wasmos:host/http-streaming Host impl can hand reqwest chunks to
 # the outbound `stream<u8>` without an intermediate Vec<u8> copy. Not on
 # by default in wasmtime 47; explicit opt-in here.
-wasmtime = { version = "47.0.2", features = ["component-model-bytes"] }
-wasmtime-wasi = "47.0.2"
-anyhow = "1.0"
-wat = "1.0"
-log = { version = "0.4", features = ["std"] }
+wasmtime = { workspace = true, features = ["component-model-bytes"] }
+wasmtime-wasi = { workspace = true }
+anyhow = { workspace = true }
+wat = { workspace = true }
+log = { workspace = true, features = ["std"] }
 # Slice 9c-3 Part A — `SqlHostServices::{log, log_fields}` route the
 # ducklink extension log surface through `tracing::event!` so guests'
 # structured-field payloads land as tracing fields instead of a
@@ -443,8 +449,8 @@ log = { version = "0.4", features = ["std"] }
 # operator's job (`wasmos-daemon` already pulls `tracing-subscriber`).
 # Core `tracing` crate (span/event macros) is sufficient — no
 # subscriber / log-bridge features enabled here.
-tracing = "0.1"
-host-wamr = { path = "crates/host-wamr", optional = true }
+tracing = { workspace = true }
+host-wamr = { workspace = true, optional = true }
 wasmcm-host-rust = { path = "../wasm-cm/hosts/rust" }
 wasmcm-cm-host-rust = { path = "../wasm-cm/hosts/rust-cm" }
 # ADR 0001 Layer 3 — boot-time entry point wraps `wasmos-resolver` so
@@ -453,7 +459,7 @@ wasmcm-cm-host-rust = { path = "../wasm-cm/hosts/rust-cm" }
 # pulled in explicitly here so `boot::parse_manifest_from_wasm` has a
 # public dep to lean on for `wasmos-provider-manifest` custom-section
 # extraction.
-wasmos-resolver = { path = "crates/resolver" }
+wasmos-resolver = { workspace = true }
 # Phase 0 of the unified ProcedureProvider roadmap — the shared
 # `Value` + `ProcedureProvider` + `ProcedureDispatcher` surface.
 # Extracted from `src/{procedures,projections}.rs` so downstream
@@ -462,7 +468,7 @@ wasmos-resolver = { path = "crates/resolver" }
 # and creating a workspace-member → root-crate cycle. `procedures`
 # and `projections::Value` in this crate are now thin re-export
 # shims over `wasmos-sql-types`.
-wasmos-sql-types = { path = "crates/wasmos-sql-types" }
+wasmos-sql-types = { workspace = true }
 # ADR-0011 Slice-S5 — bootstrap wires the capability authority as
 # both a ProcedureProvider (CALL surface: `wasmos.capabilities.*`)
 # and a ProjectionProvider (SELECT surface: `wasmos.principals`,
@@ -473,7 +479,7 @@ wasmos-sql-types = { path = "crates/wasmos-sql-types" }
 # arrow exists for the authority's own SQL integration tests,
 # which cargo tolerates). Present-but-permissive at S5; the S7
 # enforcement flip lands separately.
-wasmos-capability-authority = { path = "crates/wasmos-capability-authority" }
+wasmos-capability-authority = { workspace = true }
 # Task #21 — `wasmos.providers.discovered` SQL projection over a
 # runtime-owned `wasmos_capability::ProviderRegistry` carried on
 # `bootstrap::System`. Downstream consumers (wasmos-daemon's F5
@@ -485,7 +491,7 @@ wasmos-capability-authority = { path = "crates/wasmos-capability-authority" }
 # pulled in transitively via wasmos-capability-authority; the
 # direct entry here documents the runtime → capability arrow and
 # guards against a future transitive drop from breaking bootstrap.
-wasmos-capability = { path = "crates/wasmos-capability" }
+wasmos-capability = { workspace = true }
 # ADR-0010 Slice-C wiring — bootstrap constructs a `ComponentManager`
 # and registers it on the boot-time `SqlService` as a
 # `ProcedureProvider` (CALL surface: `wasmos.components.*`). The
@@ -494,7 +500,7 @@ wasmos-capability = { path = "crates/wasmos-capability" }
 # runtime → component-manager arrow closes here without a production
 # cycle. Present-but-permissive at this slice; enforcement flip lands
 # with the capability-authority S7 slice.
-wasmos-component-manager = { path = "crates/wasmos-component-manager" }
+wasmos-component-manager = { workspace = true }
 # ADR-0013 Slice-S1/S2 wiring — bootstrap constructs a
 # `SchedulerEngine` and registers it on the boot-time `SqlService`
 # as a `ProcedureProvider` (CALL surface: `wasmos.scheduler.*`). Same
@@ -504,7 +510,7 @@ wasmos-component-manager = { path = "crates/wasmos-component-manager" }
 # re-entrant dispatch slot — a real SqlService-backed dispatcher
 # requires the SqlService self-reference and lands in a separate
 # slice.
-wasmos-scheduler = { path = "crates/wasmos-scheduler" }
+wasmos-scheduler = { workspace = true }
 # ADR-0015 Chronos boot integration — bootstrap constructs a Chronos
 # in-memory store + shared cancellation registry + late-swappable
 # procedure-dispatcher slot, then registers the resulting
@@ -516,7 +522,7 @@ wasmos-scheduler = { path = "crates/wasmos-scheduler" }
 # is swapped in after build_service_graph via
 # ChronosHandles::set_procedure_dispatcher (identical pattern to the
 # SchedulerEngine::set_dispatcher swap directly above).
-wasmos-chronos = { path = "crates/wasmos-chronos" }
+wasmos-chronos = { workspace = true }
 # ADR-0016 Phase 3 (audit tenant/stream binding) — the runtime owns
 # audit-sink construction. `wasmos-audit` ships the `AuditSink` trait
 # + `NullAuditSink` + the per-consumer `ScopedAuditSink` wrapper the
@@ -526,7 +532,7 @@ wasmos-chronos = { path = "crates/wasmos-chronos" }
 # provider once it's available. Cycle-free: `wasmos-audit` has no
 # dev-dep back-arrow, matching the wasmos-time / wasmos-sql-types
 # shape.
-wasmos-audit = { path = "crates/wasmos-audit" }
+wasmos-audit = { workspace = true }
 # ADR-0016 companion — aggregate denial counters bumped at the same
 # denial sites the audit sink records. Runtime bootstrap constructs
 # one shared `Arc<InMemoryDenialCounter>` and threads it into
@@ -535,7 +541,7 @@ wasmos-audit = { path = "crates/wasmos-audit" }
 # publishes it as `SELECT * FROM "wasmos.system.metrics.denials"`.
 # Same cycle-free discipline as `wasmos-audit` — the metrics crate
 # does NOT depend on `wasmos-runtime`.
-wasmos-metrics = { path = "crates/wasmos-metrics" }
+wasmos-metrics = { workspace = true }
 # ADR-0014 workflow substrate — federating router for long-running
 # operations across subsystems. Bootstrap registers it as a
 # ProcedureProvider (wasmos.workflow.*) + ProjectionProvider
@@ -544,7 +550,7 @@ wasmos-metrics = { path = "crates/wasmos-metrics" }
 # "wasmos.workflows.workflows" both return zero rows. Downstream
 # subsystems (scheduler, cm, authority) will register their own
 # providers via install_workflow in later slices.
-wasmos-workflow = { path = "crates/wasmos-workflow" }
+wasmos-workflow = { workspace = true }
 # ADR-0016 Phase 3 (adapter landing) — the concrete SecureLog backend
 # that `SecureLogSink` composes over. `secure-log` is the native Rust
 # `SecureLog` trait + `NativeSecureLog` composition; `secure-log-sqlite`
@@ -560,15 +566,15 @@ secure-log-sqlite = { path = "../secure-log/crates/secure-log-sqlite" }
 # `Arc<dyn wasmos_time::Clock>` at install_all; bootstrap constructs
 # `SystemClock` directly rather than reaching through wasmos-chronos.
 # Tiny crate (Clock trait + two impls), no external deps.
-wasmos-time = { path = "crates/wasmos-time" }
-wasmparser = "0.253"
-serde_json = "1"
+wasmos-time = { workspace = true }
+wasmparser = { workspace = true }
+serde_json = { workspace = true }
 # wasmos:host/timers backs `wait-for-nanos` with `tokio::time::sleep`
 # inside `tokio::task::spawn_blocking` (see ADR 0004 §Layer-1).
 # `rt` + `time` cover both drivers; the outer embedder brings its own
 # tokio runtime (typically `#[tokio::main(flavor = "multi_thread")]`)
 # which drives `instantiate_async`. Kept minimal — no `net` / `io`.
-tokio = { version = "1", features = ["time", "rt", "net"] }
+tokio = { workspace = true, features = ["time", "rt", "net"] }
 # wasmos:host/http backs `fetch` per ADR 0004 §Layer-1. The blocking
 # reqwest client is used from `tokio::task::spawn_blocking` so the
 # async host handler doesn't stall the outer tokio worker for the
@@ -579,10 +585,10 @@ tokio = { version = "1", features = ["time", "rt", "net"] }
 # per ADR-0003 §Streaming. `http2` covers proper trailer / RST-stream
 # handling on chunked responses. `futures-core` is pulled in for the
 # `Stream` trait `bytes_stream()` returns.
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "stream", "http2"] }
-futures-core = "0.3"
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
-bytes = "1"
+reqwest = { workspace = true, default-features = false, features = ["blocking", "rustls-tls", "stream", "http2"] }
+futures-core = { workspace = true }
+futures-util = { workspace = true, default-features = false, features = ["std"] }
+bytes = { workspace = true }
 # wasmos:host/websocket backs the resource `connection` per ADR-0007
 # §Layer-1. `tungstenite` (sync) is used from `tokio::task::spawn_blocking`
 # so the async host handler doesn't stall the outer tokio worker for the
@@ -590,17 +596,17 @@ bytes = "1"
 # blocking + spawn_blocking for wasmos:host/http. No TLS feature on by
 # default — plain `ws://` works out of the box; hosts that need `wss://`
 # can enable `tungstenite/rustls-tls-webpki-roots` downstream.
-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+tungstenite = { workspace = true, default-features = false, features = ["handshake"] }
 # ADR-0009 Phase-3 — the `object-store` Layer-1 shim backing
 # `dist/zerofs-wasm.component.wasm`. `aws` gives us `AmazonS3Builder`,
 # which reaches every S3-compatible endpoint (AWS S3, MinIO, R2, GCS
 # via the S3 API). Version 0.14 matches the pin in `zerofs-wasm/host`
 # so the type shapes across the two hosts stay identical.
-object_store = { version = "0.14", features = ["aws"] }
+object_store = { workspace = true, features = ["aws"] }
 # Async streams the object-store shim consumes: `StreamExt::next` when
 # draining `list()` results, `stream::once + .boxed()` for the
 # object-safe `delete_stream` fallback.
-futures = "0.3"
+futures = { workspace = true }
 # Cross-repo path deps supplying the Rust semantic model backing the
 # `wasmos:host/kv` primitive (`wasm-continuity-kv-backend`) and the
 # `wasmos:continuity/{substrate,kv}` profile surface (`wasm-continuity`,
@@ -615,13 +621,13 @@ wasm-continuity-kv-backend = { path = "../wasm-continuity/crates/wasm-continuity
 # UUID construction for the WIT `workload-id` <-> Rust `WorkloadId`
 # round-trip in `continuity.rs`. Matches wasm-continuity's own pin so
 # a single Uuid type flows through the boundary.
-uuid = { version = "1", features = ["v4", "v7"] }
+uuid = { workspace = true, features = ["v4", "v7"] }
 # wasip2:host/primitives.random-get-bytes uses `getrandom` directly
 # rather than routing through wasmtime_wasi::WasiRandomCtx — the
 # primitives interface is decoupled from wasi-preview2 by design.
 # Version pinned to the same major already present as a transitive
 # dep via wasmtime / rustls.
-getrandom = "0.3"
+getrandom = { workspace = true }
 # Slice 4 of the SQL-system-interface arc — the SqlService in
 # src/sql.rs materializes projection provider state into a
 # :memory: SQLite database and runs the caller's SELECT via
@@ -642,13 +648,13 @@ sqlite-component-core = { path = "../sqlink/sqlite-wasm/core" }
 # wasmtime pin is 47.0.2 (matches wasmos-runtime), the two share
 # one wasmtime + libduckdb-sys in the workspace — no duplicate
 # transitive versions.
-duckdb = { version = "1.4", features = ["bundled"] }
+duckdb = { workspace = true, features = ["bundled"] }
 ducklink-runtime = { path = "../ducklink/crates/ducklink-runtime" }
 # wasip2:host/primitives.fs-set-times{,-at} — portable file-time
 # metadata setter. Handles the UTIME_OMIT-equivalent via
 # `FileTime::from_unix_time` and the two setter fns that take
 # `Option<FileTime>` (None = preserve).
-filetime = "0.2"
+filetime = { workspace = true }
 # wasip2:host/primitives net-tcp-* / net-udp-* — needs POSIX-like
 # split of create → bind → listen → connect that std::net doesn't
 # expose (std::net conflates them into TcpListener::bind /
@@ -656,12 +662,12 @@ filetime = "0.2"
 # bound, listened on, connected, and converted to a std::net type
 # after its role is known. Standard low-level socket crate; small,
 # widely used, no async.
-socket2 = "0.6"
+socket2 = { workspace = true }
 # wasip2:host/primitives.net-poll — single-fd readiness snapshot via
 # libc::poll (Unix) with timeout=0. Already a transitive dep via
 # many wasmtime dependencies; pinned explicitly here so the impl
 # has a public dep to lean on.
-libc = "0.2"
+libc = { workspace = true }
 
 # Windows-only: WSAPoll for the net-poll primitive. The libc crate
 # doesn't expose WSAPoll — it lives in windows-sys. Feature-gated
@@ -670,7 +676,7 @@ libc = "0.2"
 windows-sys = { version = "0.60", features = ["Win32_Networking_WinSock", "Win32_Foundation"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "sync"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "net", "sync"] }
 # Phase-4 finale (`tests/e2e_node_to_wasmtime.rs`) — HTTP transport for
 # the cross-runtime handoff. Uses `HttpServer::serve_one` to accept the
 # envelope a Node source subprocess POSTs at /handoff. Test-only, so
@@ -681,32 +687,32 @@ wasm-continuity-transport-http = { path = "../wasm-continuity/crates/wasm-contin
 # deterministic. `tests/e2e_wasmos_host_streaming.rs` reuses the same
 # hyper stack to hand-chunk a response body so we can prove
 # incremental delivery via `http_streaming::fetch_streaming`.
-hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-http-body-util = "0.1"
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+http-body-util = { workspace = true }
 tokio-stream = "0.1"
 # Async WebSocket echo server used by `tests/e2e_sandwich_websocket.rs`
 # to exercise the wasmos:host/websocket Layer-1 primitive end-to-end
 # against a real ws:// endpoint on 127.0.0.1.
-tokio-tungstenite = "0.29"
+tokio-tungstenite = { workspace = true }
 # Scratch directories for the wasip2:host/primitives fs tests
 # (`tests/wasip2_host_fs.rs`) — one preopen per test, auto-cleaned on
 # drop.
-tempfile = "3"
+tempfile = { workspace = true }
 # S7 audit Rec-3 — `every_required_capability_matches_adr_0012_grammar`
 # (src/sql.rs) walks `SqlService::procedures()` and asserts each
 # `required_capability` matches ADR-0012's
 # `<namespace>:<subsystem>/<action>[@<version>]` grammar. The regex
 # crate is already in the resolved Cargo.lock as a transitive dep;
 # this line makes the direct use explicit and pins nothing new.
-regex = "1"
+regex = { workspace = true }
 # ADR-0010 §Slice D.4.c E2E test (`tests/adr_0010_slice_d_wasmcm_lane.rs`)
 # uses `base64::engine::general_purpose::STANDARD.encode` to encode
 # a `wat::parse_str("(component)")` fixture for the `load` procedure's
 # base64-branch of `resolve_source`. Already a transitive dep of
 # `wasmos-runtime` (path-based encodings in various host caps), so
 # listing here just makes the test's direct use explicit.
-base64 = "0.22"
+base64 = { workspace = true }
 
 [profile.release]
 opt-level = 3
