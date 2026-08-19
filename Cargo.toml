@@ -30,6 +30,27 @@ indexmap = "2"
 # `inspect` subcommand can emit a stable JSON dump of the component
 # tree without hand-rolling escaping.
 serde_json = "1"
+# Named temp files for the wasm-opt / Asyncify transform pass (see
+# `src/emit/asyncify.rs`). Mandatory (not gated by the `asyncify`
+# feature) because the shell-out escape hatch `WIT_JS_BINDGEN_WASM_OPT`
+# uses tempfiles too — the `wasm-opt` crate and the `wasm-opt` CLI
+# both expose only file-based I/O, no bytes-in / bytes-out mode.
+tempfile = "3"
+# Binaryen wrapper for the `wasm-opt --asyncify` transform (Phase B
+# PR 3). Optional — pulled in only when the `asyncify` feature is
+# enabled — because the underlying C++ build adds ~60 s to a clean
+# first build. When the feature is off, the shell-out escape hatch
+# (`WIT_JS_BINDGEN_WASM_OPT=<path-to-wasm-opt>`) remains available.
+# Pinned per Report 1 §1 (crates.io max_version, unchanged since
+# 2024-03-31; wraps Binaryen 116).
+wasm-opt = { version = "0.116.1", optional = true, default-features = false }
+
+[features]
+# Enables the compiled-in Binaryen path in `src/emit/asyncify.rs`.
+# When off, only the `WIT_JS_BINDGEN_WASM_OPT` shell-out escape
+# hatch is functional (the crate path returns `bail!`). See
+# `docs/design-async-phase-b.md`.
+asyncify = ["dep:wasm-opt"]
 
 [dev-dependencies]
 insta = "1"
