@@ -398,6 +398,44 @@ impl Wiring {
                 )
             })
     }
+
+    /// PR 2 (Option E Phase B) — reverse lookup: given a core-side
+    /// wasm import `(imp_mod, imp_field)` at the core-instance
+    /// identified by `(comp_path, local_core_inst_idx)`, return the
+    /// top-level WIT `(namespace, function_name)` pair the import
+    /// ultimately targets. Returns `None` for imports that do not
+    /// resolve to a WIT-declared function — canon
+    /// `resource.drop/new/rep` intrinsics, peer core-module aliases
+    /// (no WIT ancestry), and internal composed-component boundaries
+    /// that terminate at a guest-lifted export.
+    ///
+    /// `namespace` is returned verbatim from the WIT world —
+    /// `"$root"` for freestanding imports, or the interface-namespace
+    /// literal (e.g. `"local:demo/counter"`,
+    /// `"wasi:io/streams@0.2.3"`). No version-alias normalisation —
+    /// callers apply that at the AsyncImports matching layer if they
+    /// want it.
+    ///
+    /// The map is populated once by
+    /// [`populate_core_import_provenance`] during `emit_with_options`,
+    /// so this call is O(1) — the walker is not re-invoked at
+    /// lookup time.
+    pub(crate) fn resolve_core_import_to_wit(
+        &self,
+        comp_path: &[u32],
+        local_core_inst_idx: u32,
+        imp_mod: &str,
+        imp_field: &str,
+    ) -> Option<(&str, &str)> {
+        self.core_import_provenance
+            .get(&(
+                comp_path.to_vec(),
+                local_core_inst_idx,
+                imp_mod.to_string(),
+                imp_field.to_string(),
+            ))
+            .map(|(ns, fn_name)| (ns.as_str(), fn_name.as_str()))
+    }
 }
 
 /// Phase 2h — canonical-ABI-relevant WIT type at a boundary. This is
