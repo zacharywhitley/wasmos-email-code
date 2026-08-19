@@ -133,11 +133,12 @@ strip = "symbols"
 # Root cause + full chain: see the wall-27 investigation notes in the
 # sibling cognition repo (`docs/wall-27-investigation.md`), the
 # `hosts/rust-cm/tests/counter_browser_repro.rs` reproducer, and the
-# upstream backport branch pushed to `zacharywhitley/wit-bindgen`.
+# upstream backport branch pushed to `tegmentum/wit-bindgen`.
 #
-# Local-path form for offline dev; swap for a git dep once the branch is
-# merged upstream (or before opening a shared PR):
-#   [patch.crates-io]
-#   wit-bindgen-rt = { git = "https://github.com/zacharywhitley/wit-bindgen", branch = "jspi-callback-reentry-0.44" }
+# Git-branch form so fresh clones build without needing a sibling
+# checkout. Local-path form (commented below) is preserved for offline
+# development — swap them if you have `../wit-bindgen-rt-0.44-jspi/`
+# checked out and want to iterate on the patch without pushing.
 [patch.crates-io]
-wit-bindgen-rt = { path = "../wit-bindgen-rt-0.44-jspi/crates/guest-rust/rt" }
+wit-bindgen-rt = { git = "https://github.com/tegmentum/wit-bindgen", branch = "jspi-callback-reentry-0.44" }
+# wit-bindgen-rt = { path = "../wit-bindgen-rt-0.44-jspi/crates/guest-rust/rt" }
