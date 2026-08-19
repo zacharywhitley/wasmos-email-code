@@ -723,8 +723,11 @@ that's a fine trade. For per-crossing-bound workloads (the ORT
 that's ~0.5–0.8 ms per inference left on the table — not zero,
 but not a blocker either.
 
-**Recommendation.** Land path (b) Rust-first as **opt-in**, not
-default-on:
+**Recommendation.** Land path (b) **default-on** (`default =
+["trampoline-inline"]`). Path (b)'s WIT-typed dual removes the
+adopter-ergonomics gap the 2026-08-15 raw-extern flip stumbled
+on, so the failure-mode benefit rec #5 exists to secure now
+actually reaches embedders by default:
 
 - Extend `wasmos:host/embedder-callbacks` with `host-call-v2`
   (same signature as `host-call`, just a name-differentiated
@@ -732,16 +735,45 @@ default-on:
 - Guest-side `#[cfg(feature = "trampoline-inline")]` fast-path
   binds `host-call-v2` via wit-bindgen instead of the raw
   extern. Componentize works cleanly (all imports WIT-typed).
-- Leave `default = []`. The failure-mode benefit only applies
-  when the embedder consciously enables the feature — a
-  per-embedder decision, not an ecosystem-wide one.
-- Path (a) (raw-extern) stays available for JSPI consumers who
-  eat the componentize cost differently. The `crates/wasmcm-
-  env-adapter/` scaffolding stays in place for that lane.
+- Set `default = ["trampoline-inline"]`. Because `host-call-v2`
+  is a WIT-typed import, wit-bindgen consumers **auto-wire**
+  the binding; non-wit-bindgen consumers see a first-class WIT
+  import they satisfy with the same component-model plumbing
+  they already use for `host-call` today — no tribal knowledge
+  about "raw extern also needs binding" required.
+- Escape hatch: consumers who measure the ~20–30 %
+  per-crossing regression as material to their workload can
+  opt out with `default-features = false`. Ergonomically
+  correct — opt-out for the perf-critical minority; failure-
+  mode benefit for the ecosystem majority.
+- Path (a) (raw-extern seam) stays available for JSPI
+  consumers who eat the componentize cost differently. The
+  `crates/wasmcm-env-adapter/` scaffolding stays in place for
+  that lane.
+
+**Why default-on this time, when 2026-08-15's flip failed.**
+The 2026-08-15 flip broke because the raw `env.wasmcm_host_call_v2`
+extern has no WIT counterpart — `wasm-tools component new`
+refuses to resolve it, and even if it did, adopter linkers
+would need out-of-band knowledge to bind the raw name. Path
+(b) fixes both: WIT-typing lets componentize succeed AND lets
+wit-bindgen do the binding wiring automatically. The
+adopter-ergonomics failure that motivated the 2026-08-15
+revert doesn't apply here.
+
+**Considered and rejected: opt-in default-off.** An earlier
+draft of this recommendation had `default = []` with consumers
+enabling per-embedder. Rejected on second look: the failure-
+mode benefit only reaches embedders who already know the
+feature exists — which reproduces the F.6e Gap 2 discovery
+cost (someone spends a cycle chasing "no HostCallbackDispatcher
+registered" that would have been a loud unresolved-import) for
+every next embedder. Opt-in perpetuates the trap; default-on
+prevents it.
 
 **Followup measurement still worth having.** The proxy bench
 here doesn't isolate shim cost from guest execution cost. A
 dedicated bench_provider fixture that loops N callbacks inside
 one call_export would produce a per-crossing figure independent
 of call_export setup overhead. Nice-to-have; not blocking the
-opt-in path (b) landing.
+default-on path (b) landing.
