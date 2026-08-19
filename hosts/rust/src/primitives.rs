@@ -789,8 +789,10 @@ pub fn install_primitives(linker: &mut Linker<HostState>) -> wasmtime::Result<()
 const WIT_TRANSPORT_MODULE: &str = "wasmos:host/transport@0.1.0";
 
 /// Import module name wit-bindgen 0.36 emits for the CM-native
-/// `wasmos:host/embedder-callbacks@0.1.0` interface.
-pub(crate) const WIT_EMBEDDER_CALLBACKS_MODULE: &str = "wasmos:host/embedder-callbacks@0.1.0";
+/// `wasmos:host/embedder-callbacks@0.1.0` interface. Public so
+/// `hosts/rust-cm::CmHostedLinker` can register its own real dispatcher
+/// against the same wire without redeclaring the constant.
+pub const WIT_EMBEDDER_CALLBACKS_MODULE: &str = "wasmos:host/embedder-callbacks@0.1.0";
 
 // ---------------------------------------------------------------------
 // Canonical-ABI helpers for the WIT handlers.

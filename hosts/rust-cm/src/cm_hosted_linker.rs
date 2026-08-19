@@ -46,7 +46,7 @@
 use std::sync::Arc;
 
 use spin::Mutex;
-use wasmcm_host::HostedLinker;
+use wasmcm_host::{HostedLinker, WIT_EMBEDDER_CALLBACKS_MODULE};
 use wasmtime::{Caller, Instance};
 
 /// Signature every host-provider callback must satisfy: takes the
@@ -263,60 +263,27 @@ pub fn install_host_provider_dispatcher(
     callbacks: CallbackRegistry,
 ) -> wasmtime::Result<()> {
     linker.allow_shadowing(true);
+    // One args-scratch buffer shared across all four shim closures
+    // (v1/v2 raw-extern + host-call/host-call-v2 WIT). Each closure
+    // captures its own Arc clone; per-call it locks, `resize`s
+    // (amortized zero-init — only new capacity is zeroed), reads
+    // guest memory into it, and holds the guard across the callback
+    // invocation. See `dispatch` / `dispatch_wit` for the reuse
+    // rationale and the reentry-safety argument.
+    let scratch = Arc::new(Mutex::new(Vec::<u8>::new()));
+
     // v2 — the current ABI. v1 alias below points at the same
     // impl (bit-identical wire layout per the runtime-guest
-    // docstring). Both close over an Arc clone of `callbacks`.
-    let v2_cbs = callbacks.clone();
+    // docstring).
     linker.func_wrap(
         "env",
         "wasmcm_host_call_v2",
-        move |mut caller: Caller<'_, wasmcm_host::HostState>,
-              provider_handle: u32,
-              func_idx: u32,
-              args_frame_ptr: u32,
-              args_frame_len: u32,
-              out_results_ptr: u32,
-              out_results_len_ptr: u32,
-              out_err_ptr: u32|
-              -> u32 {
-            dispatch(
-                &v2_cbs,
-                &mut caller,
-                provider_handle,
-                func_idx,
-                args_frame_ptr,
-                args_frame_len,
-                out_results_ptr,
-                out_results_len_ptr,
-                out_err_ptr,
-            )
-        },
+        raw_extern_dispatcher(callbacks.clone(), scratch.clone()),
     )?;
-    let v1_cbs = callbacks.clone();
     linker.func_wrap(
         "env",
         "wasmcm_host_call",
-        move |mut caller: Caller<'_, wasmcm_host::HostState>,
-              provider_handle: u32,
-              func_idx: u32,
-              args_frame_ptr: u32,
-              args_frame_len: u32,
-              out_results_ptr: u32,
-              out_results_len_ptr: u32,
-              out_err_ptr: u32|
-              -> u32 {
-            dispatch(
-                &v1_cbs,
-                &mut caller,
-                provider_handle,
-                func_idx,
-                args_frame_ptr,
-                args_frame_len,
-                out_results_ptr,
-                out_results_len_ptr,
-                out_err_ptr,
-            )
-        },
+        raw_extern_dispatcher(callbacks.clone(), scratch.clone()),
     )?;
     // WIT-wire counterpart. The runtime-guest's
     // `host_callback_dispatch_wit` (in wit_bindings.rs) invokes
@@ -329,26 +296,10 @@ pub fn install_host_provider_dispatcher(
     // fires. hosts/rust ships an always-error stub for this WIT
     // wire ("no HostCallbackDispatcher registered"), so we shadow it
     // here to route to the same [`CallbackRegistry`].
-    let wit_cbs = callbacks.clone();
     linker.func_wrap(
         WIT_EMBEDDER_CALLBACKS_MODULE,
         "host-call",
-        move |mut caller: Caller<'_, wasmcm_host::HostState>,
-              provider: u32,
-              func: u32,
-              args_ptr: u32,
-              args_len: u32,
-              ret_ptr: u32| {
-            dispatch_wit(
-                &wit_cbs,
-                &mut caller,
-                provider,
-                func,
-                args_ptr,
-                args_len,
-                ret_ptr,
-            );
-        },
+        wit_dispatcher(callbacks.clone(), scratch.clone()),
     )?;
     // ADR-017 path (b) — shadow the WIT-typed `host-call-v2` dual
     // introduced in `wasmos:host/embedder-callbacks` 2026-08-18.
@@ -356,38 +307,84 @@ pub fn install_host_provider_dispatcher(
     // slot lets the runtime-guest fast path
     // (`#[cfg(feature = "trampoline-inline")]`) route through
     // wit-bindgen without touching the legacy `host-call` binding.
-    let wit_v2_cbs = callbacks.clone();
     linker.func_wrap(
         WIT_EMBEDDER_CALLBACKS_MODULE,
         "host-call-v2",
-        move |mut caller: Caller<'_, wasmcm_host::HostState>,
-              provider: u32,
-              func: u32,
-              args_ptr: u32,
-              args_len: u32,
-              ret_ptr: u32| {
-            dispatch_wit(
-                &wit_v2_cbs,
-                &mut caller,
-                provider,
-                func,
-                args_ptr,
-                args_len,
-                ret_ptr,
-            );
-        },
+        wit_dispatcher(callbacks, scratch),
     )?;
     Ok(())
 }
 
-/// wit-bindgen module name that hosts/rust binds for the
-/// `wasmos:host/embedder-callbacks@0.1.0` interface — see the
-/// matching `WIT_EMBEDDER_CALLBACKS_MODULE` constant in
-/// `hosts/rust/src/primitives.rs`. Duplicated here so
-/// `CmHostedLinker` can shadow the binding without pulling the
-/// portable-lane's constant into scope.
-const WIT_EMBEDDER_CALLBACKS_MODULE: &str =
-    "wasmos:host/embedder-callbacks@0.1.0";
+/// Closure factory for the raw-extern shim (`env.wasmcm_host_call` +
+/// `env.wasmcm_host_call_v2`). Both v1 and v2 share this factory —
+/// they are byte-identical on the wire and only differ in the export
+/// name. Encapsulates the eight-argument signature so the four
+/// bindings in [`install_host_provider_dispatcher`] read as one line
+/// each.
+fn raw_extern_dispatcher(
+    callbacks: CallbackRegistry,
+    scratch: Arc<Mutex<Vec<u8>>>,
+) -> impl Fn(
+    Caller<'_, wasmcm_host::HostState>,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+) -> u32
+       + Send
+       + Sync
+       + 'static {
+    move |mut caller,
+          provider_handle,
+          func_idx,
+          args_frame_ptr,
+          args_frame_len,
+          out_results_ptr,
+          out_results_len_ptr,
+          out_err_ptr| {
+        dispatch(
+            &callbacks,
+            &scratch,
+            &mut caller,
+            provider_handle,
+            func_idx,
+            args_frame_ptr,
+            args_frame_len,
+            out_results_ptr,
+            out_results_len_ptr,
+            out_err_ptr,
+        )
+    }
+}
+
+/// Closure factory for the WIT-wire shim
+/// (`wasmos:host/embedder-callbacks@0.1.0::host-call` +
+/// `::host-call-v2`). Same rationale as [`raw_extern_dispatcher`]:
+/// both bindings share the ret-area layout and only differ in the
+/// export name.
+fn wit_dispatcher(
+    callbacks: CallbackRegistry,
+    scratch: Arc<Mutex<Vec<u8>>>,
+) -> impl Fn(Caller<'_, wasmcm_host::HostState>, u32, u32, u32, u32, u32)
+       + Send
+       + Sync
+       + 'static {
+    move |mut caller, provider, func, args_ptr, args_len, ret_ptr| {
+        dispatch_wit(
+            &callbacks,
+            &scratch,
+            &mut caller,
+            provider,
+            func,
+            args_ptr,
+            args_len,
+            ret_ptr,
+        );
+    }
+}
 
 /// Core dispatch routine — shared body between the v1 and v2
 /// shadowing bindings. Reads the args-frame out of guest memory,
@@ -398,9 +395,26 @@ const WIT_EMBEDDER_CALLBACKS_MODULE: &str =
 /// today" per the runtime-guest docstring — we return `0`
 /// regardless of outcome, and callers key on the err_ptr to
 /// distinguish success from failure.
+///
+/// # Scratch reuse + reentry safety
+///
+/// The args-frame read reuses `scratch` across crossings so the
+/// backing allocation grows to max-seen-length and stays put; the
+/// per-call cost drops from `alloc(N) + zero(N)` to a `resize` that
+/// only zero-inits when the buffer has to grow. The scratch guard
+/// is held across the callback invocation so the callback can
+/// borrow `&scratch[..len]` without a per-call `to_vec` copy.
+///
+/// Safety of holding the spin::Mutex across arbitrary callback code:
+/// [`ProviderCallback`] is `Fn(&[u8]) -> Result<Vec<u8>, String>` and
+/// does not receive a `Caller`, `Store`, or `Linker` — it therefore
+/// cannot drive another wasmtime call and cannot re-enter this
+/// dispatcher on the same thread. A callback executing on a
+/// *different* thread would block on the lock, not deadlock.
 #[allow(clippy::too_many_arguments)]
 fn dispatch(
     callbacks: &CallbackRegistry,
+    scratch: &Arc<Mutex<Vec<u8>>>,
     caller: &mut Caller<'_, wasmcm_host::HostState>,
     provider_handle: u32,
     func_idx: u32,
@@ -415,29 +429,35 @@ fn dispatch(
         return 0;
     };
 
-    // Read args-frame bytes out of guest memory.
-    let args_bytes = if args_frame_len == 0 {
-        Vec::new()
-    } else {
-        let mut buf = vec![0u8; args_frame_len as usize];
-        if memory
-            .read(&mut *caller, args_frame_ptr as usize, &mut buf)
-            .is_err()
-        {
-            write_err(caller, out_err_ptr, HOST_ERR_TRAP);
-            return 0;
-        }
-        buf
-    };
-
-    // Look up the registered callback for (provider_handle, func_idx).
+    // Look up the registered callback for (provider_handle, func_idx)
+    // before locking scratch — an unknown-handle miss should not pay
+    // the lock cost.
     let Some(cb) = callbacks.lookup(provider_handle, func_idx) else {
         write_err(caller, out_err_ptr, HOST_ERR_INVALID_HANDLE);
         return 0;
     };
 
-    // Invoke the callback with the args bytes.
-    let result_bytes = match cb(&args_bytes) {
+    // Read args-frame bytes into the shared scratch buffer and
+    // invoke the callback with a borrow — see scratch-reuse note on
+    // the fn docstring.
+    let cb_result = if args_frame_len == 0 {
+        cb(&[])
+    } else {
+        let mut buf = scratch.lock();
+        let len = args_frame_len as usize;
+        buf.resize(len, 0);
+        if memory
+            .read(&mut *caller, args_frame_ptr as usize, &mut buf[..len])
+            .is_err()
+        {
+            write_err(caller, out_err_ptr, HOST_ERR_TRAP);
+            return 0;
+        }
+        cb(&buf[..len])
+    };
+
+    // Handle callback outcome.
+    let result_bytes = match cb_result {
         Ok(b) => b,
         Err(_diagnostic) => {
             // TODO: propagate the diagnostic string through the
@@ -558,9 +578,12 @@ fn dispatch(
 /// Empty results still publish `(disc=0, ptr=0, len=0)` — no alloc
 /// needed, and wit-bindgen's `Vec::from_raw_parts` on a null pointer
 /// with `len=0` is a no-op drop.
+///
+/// Scratch reuse + reentry safety — same argument as [`dispatch`].
 #[allow(clippy::too_many_arguments)]
 fn dispatch_wit(
     callbacks: &CallbackRegistry,
+    scratch: &Arc<Mutex<Vec<u8>>>,
     caller: &mut Caller<'_, wasmcm_host::HostState>,
     provider: u32,
     func: u32,
@@ -573,22 +596,8 @@ fn dispatch_wit(
         return;
     };
 
-    // Read args-frame bytes out of guest memory.
-    let args_bytes = if args_len == 0 {
-        Vec::new()
-    } else {
-        let mut buf = vec![0u8; args_len as usize];
-        if memory
-            .read(&mut *caller, args_ptr as usize, &mut buf)
-            .is_err()
-        {
-            write_wit_err(caller, ret_ptr, "dispatch_wit: args-frame read out of bounds");
-            return;
-        }
-        buf
-    };
-
-    // Look up the registered callback for (provider, func).
+    // Look up the registered callback first; a missing binding
+    // should not pay the scratch-lock cost.
     let Some(cb) = callbacks.lookup(provider, func) else {
         let msg = format!(
             "dispatch_wit: no callback registered for provider_handle={provider} func_idx={func}"
@@ -597,8 +606,26 @@ fn dispatch_wit(
         return;
     };
 
-    // Invoke the callback.
-    let result_bytes = match cb(&args_bytes) {
+    // Read args-frame bytes into the shared scratch buffer and
+    // invoke the callback with a borrow — see the reuse note on
+    // the fn docstring.
+    let cb_result = if args_len == 0 {
+        cb(&[])
+    } else {
+        let mut buf = scratch.lock();
+        let len = args_len as usize;
+        buf.resize(len, 0);
+        if memory
+            .read(&mut *caller, args_ptr as usize, &mut buf[..len])
+            .is_err()
+        {
+            write_wit_err(caller, ret_ptr, "dispatch_wit: args-frame read out of bounds");
+            return;
+        }
+        cb(&buf[..len])
+    };
+
+    let result_bytes = match cb_result {
         Ok(b) => b,
         Err(diagnostic) => {
             let msg = format!("dispatch_wit: callback returned err: {diagnostic}");

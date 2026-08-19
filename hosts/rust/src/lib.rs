@@ -58,7 +58,7 @@ pub use errors::{
 pub use handle_tables::{Handle, HandleTable, NULL_HANDLE};
 pub use primitives::{
     install_primitives, FuncRec, HostState, ModuleRec, ProviderEntry, ProviderMemoryContext,
-    StringEncoding, KNOWN_HOST_IMPORTS,
+    StringEncoding, KNOWN_HOST_IMPORTS, WIT_EMBEDDER_CALLBACKS_MODULE,
 };
 
 use wasmtime::{Engine, Instance, Linker, Module, Store};
