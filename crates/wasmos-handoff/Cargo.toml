@@ -10,11 +10,11 @@ crate-type = ["rlib"]
 
 [dependencies]
 # Phase 3 — the bootstrap log we drain (and record handoff into).
-wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
+wasmos-bootstrap-log = { workspace = true }
 # Phase 4 — CapabilityId / Provider / ProviderRegistry types we consume.
-wasmos-capability = { path = "../wasmos-capability" }
+wasmos-capability = { workspace = true }
 # Phase 2 — BootstrapCapabilities snapshot carried through handoff.
-wasmos-machine = { path = "../wasmos-machine" }
+wasmos-machine = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

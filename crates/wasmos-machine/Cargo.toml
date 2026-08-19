@@ -9,7 +9,7 @@ license = "MIT OR Apache-2.0"
 crate-type = ["rlib"]
 
 [dependencies]
-wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
+wasmos-bootstrap-log = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

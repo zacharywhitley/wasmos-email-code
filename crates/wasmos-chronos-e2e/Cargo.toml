@@ -12,19 +12,19 @@ crate-type = ["rlib"]
 
 [dev-dependencies]
 # The service under test.
-wasmos-chronos = { path = "../wasmos-chronos" }
+wasmos-chronos = { workspace = true }
 # Provides SqlService — the CALL entry point Chronos registers into.
 # Same dev-dep pattern wasmos-scheduler and wasmos-capability-authority
 # use in their own e2e tests, but factored into this separate crate to
 # avoid the CPU-cost issue that would attach to wasmos-chronos itself.
 wasmos-runtime = { path = "../.." }
 # ProcedureProvider surface + Value cell type for asserting on rows.
-wasmos-sql-types = { path = "../wasmos-sql-types" }
+wasmos-sql-types = { workspace = true }
 # Clock trait used to construct the Chronos provider.
-wasmos-time = { path = "../wasmos-time" }
+wasmos-time = { workspace = true }
 # tokio for the SqlService construction (which happens on the ambient
 # runtime).
-tokio = { version = "1", features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros"] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

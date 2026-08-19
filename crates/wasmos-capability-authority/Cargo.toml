@@ -14,12 +14,12 @@ crate-type = ["rlib"]
 # takes for exactly the same reason — keeps the authority cycle-free
 # with `wasmos-runtime`, which will later import this crate for boot
 # wiring.
-wasmos-sql-types = { path = "../wasmos-sql-types" }
+wasmos-sql-types = { workspace = true }
 # ADR-0014 §S4 — authority exports `WorkflowProvider` under the
 # `auth:` prefix for its first workflow-class CALL (`bulk-grant`).
 # Substrate itself has no wasmos-runtime dep so the arrow stays
 # cycle-free.
-wasmos-workflow = { path = "../wasmos-workflow" }
+wasmos-workflow = { workspace = true }
 # Phase-4 CapabilityId — ADR-0011 §Rationale calls out that the
 # authority reuses this grammar verbatim. Depended on here so the
 # public authority `check(...)` API can accept the same type the
@@ -29,37 +29,37 @@ wasmos-workflow = { path = "../wasmos-workflow" }
 # form (no per-column serde-with adapter needed for S1); when
 # `wasmos-capability` grows serde derives or is extracted for shared
 # std use, the storage path collapses onto its serde impl unchanged.
-wasmos-capability = { path = "../wasmos-capability" }
+wasmos-capability = { workspace = true }
 # ADR-0016 audit surface. The authority holds an `Arc<dyn AuditSink>`
 # and emits at every grant / revoke / sweep mutation so the ADR-0011
 # §Consequences audit-sink gap closes at the S8 boundary. Provider
 # composition (secure-log) lands in the audit crate itself; this crate
 # only depends on the trait + event types.
-wasmos-audit = { path = "../wasmos-audit" }
+wasmos-audit = { workspace = true }
 # ADR-0016 companion — aggregate denial counters bumped alongside
 # `check(...)`'s Decision::Deny path. Trait-only dep (DenialCounter +
 # DenialKey + NullDenialCounter fallback); the concrete
 # InMemoryDenialCounter is wired by runtime bootstrap via
 # `CapabilityAuthority::with_metrics`. Same cycle-free discipline as
 # wasmos-audit — the metrics crate has no wasmos-runtime dep.
-wasmos-metrics = { path = "../wasmos-metrics" }
-serde = { version = "1", features = ["derive"] }
+wasmos-metrics = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
 # `constraints` decoded to `Vec<Constraint>` from a `policy-json`
 # argument; the grant row's principal + granted_by columns store
 # JSON blobs too.
-serde_json = "1"
+serde_json = { workspace = true }
 # UUIDv7 handles for `grant-id`; v4 kept enabled for future
 # use-cases (e.g. correlation-id fabrication in tests) without a
 # feature bump. Matches the workspace-root pin.
-uuid = { version = "1", features = ["v4", "v7", "serde"] }
-thiserror = "2"
+uuid = { workspace = true, features = ["v4", "v7", "serde"] }
+thiserror = { workspace = true }
 # Operator-visible INFO logs for `check(...)` denial reasons. Contract
 # for `check` stays bool-only (Slice-S3 per ADR-0011 §S7 — the flag
 # lands with S7); the deny reason surfaces via `log` for operators who
 # want to know *why* a check came back false. Matches the shape the
 # scheduler crate uses (`log = "0.4"`); the workspace has no shared
 # `log` dep to pull from.
-log = "0.4"
+log = { workspace = true }
 
 # Grant persistence — native path. Kept behind the authority's own
 # `Connection` (see `src/store_sqlite_native.rs`) — deliberately NOT
@@ -79,8 +79,8 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 # crates' wit-bindgen macros emit against the same runtime shim
 # ABI. Bump both crates together.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wit-bindgen = "0.44"
-wit-bindgen-rt = "0.44.0"
+wit-bindgen = { workspace = true }
+wit-bindgen-rt = { workspace = true }
 
 [dev-dependencies]
 # Integration test drives `CALL wasmos.capabilities.*` through a
@@ -93,25 +93,25 @@ wasmos-runtime = { path = "../.." }
 # runtime-side `wasmos:host/network.connect` wiring emits. Only used
 # in tests — the crate's own `authority::CapabilityAuthority` already
 # holds an audit sink through the main-deps `wasmos-audit` path.
-wasmos-audit = { path = "../wasmos-audit" }
+wasmos-audit = { workspace = true }
 # Scratch directories for the file-backed `SqliteGrantStore::open`
 # tests — persist-across-reopen + missing-parent-dir cases. Matches
 # the workspace pin at the root.
-tempfile = "3"
+tempfile = { workspace = true }
 # S7 Rec-3: ADR-0012 grammar guardrail for `required_capability`
 # strings this crate's `CapabilityAuthority` publishes. See
 # `every_required_capability_matches_adr_0012_grammar` in
 # `src/authority.rs::tests` and the intrinsics-only sibling in
 # `wasmos-runtime` (commit ddd408c).
-regex = "1"
+regex = { workspace = true }
 # ADR-0025 S3 integration test — `network_wit::Host::connect` is
 # `async fn`; the test spins up a current-thread runtime to drive it.
-tokio = { version = "1", features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros"] }
 # The integration test constructs `wasmos_capability_authority::Grant`
 # rows directly (rather than through the CALL surface) so it seeds
 # the authority's store with grant-ids explicitly. Same feature set
 # as the main-deps entry.
-serde_json = "1"
+serde_json = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

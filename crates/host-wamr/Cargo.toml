@@ -18,14 +18,14 @@ wamr = ["dep:wamr-rust-sdk", "dep:wamr-sys"]
 
 [dependencies]
 wasmtime = "46.0.1"
-anyhow = "1.0"
+anyhow = { workspace = true }
 # ADR 0004 Layer-1 `wasmos:host/http` — reqwest's blocking client
 # with rustls-tls (no system OpenSSL link). Called synchronously
 # from the WAMR host bodies; reqwest::blocking spins up its own
 # background tokio runtime, so no ambient tokio setup is required
 # in this crate. Matches the wasmtime-side dependency shape from
 # wasmos-runtime (c701bcf) for consistency.
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+reqwest = { workspace = true, default-features = false, features = ["blocking", "rustls-tls"] }
 # ADR 0007 Layer-1 `wasmos:host/websocket` — sync tungstenite drives
 # handshake / send / recv / close. HostState in this crate is sync
 # (no ambient tokio, no async host methods) so `tungstenite::connect`
@@ -33,7 +33,7 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 # wasmtime-side version + feature set from the workspace root Cargo.toml
 # (94a10dd). Plain `ws://` works out of the box; downstream embedders
 # that need `wss://` enable `tungstenite/rustls-tls-webpki-roots`.
-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+tungstenite = { workspace = true, default-features = false, features = ["handshake"] }
 wamr-rust-sdk = { git = "https://github.com/bytecodealliance/wamr-rust-sdk", tag = "v1.0.0", optional = true }
 # wamr-sys is a workspace member of wamr-rust-sdk; take it from the
 # same git rev so both crates reference the SAME WAMR C sources.
@@ -49,7 +49,7 @@ wamr-sys = { git = "https://github.com/bytecodealliance/wamr-rust-sdk", tag = "v
 # non-dev dependency to stand up a sync accept-loop on a
 # std::thread — no extra dev-dep needed there because both server
 # accept + client side are sync.
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net"] }
-hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-http-body-util = "0.1"
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "net"] }
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+http-body-util = { workspace = true }

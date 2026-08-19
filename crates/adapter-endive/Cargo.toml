@@ -5,7 +5,7 @@ edition = "2024"
 description = "Endive backend adapter — Layer-2 `wasmos:runtime/websocket` re-export over the Layer-1 `wasmos:host/websocket` primitive per ADR-0007 §6 (Endive rollout). Componentized adapter loaded by the JVM host that satisfies `wasmos:host/*` via webassembly4j's endive4j-provider."
 
 [dependencies]
-wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
 
 # Dev-deps drive the sandwich test in `tests/websocket_sandwich_endive.rs`.
 # All are gated to test builds and never leak into the produced .wasm
@@ -25,13 +25,13 @@ wasmos-runtime = { path = "../.." }
 # the two crates and even simple `HostState::new().with_engine(engine)`
 # won't type-check. Same pinning discipline as adapter-wamr's
 # websocket sandwich test (commit b66de6c).
-wasmtime = { version = "47.0.2", features = ["component-model-bytes"] }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net"] }
+wasmtime = { workspace = true, features = ["component-model-bytes"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net"] }
 # tokio-tungstenite version matches the wasmos-runtime dev-dep set from
 # the root Cargo.toml (94a10dd); using the same version keeps the
 # tungstenite transport across host + test uniform.
-tokio-tungstenite = "0.29"
-futures-util = "0.3"
+tokio-tungstenite = { workspace = true }
+futures-util = { workspace = true }
 
 [lib]
 # `rlib` is added alongside `cdylib` so `cargo test -p adapter-endive`

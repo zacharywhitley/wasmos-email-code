@@ -12,12 +12,12 @@ crate-type = ["rlib"]
 default = []
 
 [dependencies]
-wasmos-manifest-codec = { path = "../wasmos-manifest-codec" }
-wasmos-artifact-cache = { path = "../wasmos-artifact-cache" }
-thiserror = "2"
+wasmos-manifest-codec = { workspace = true }
+wasmos-artifact-cache = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

@@ -11,25 +11,25 @@ crate-type = ["rlib"]
 [dependencies]
 # Phase 3 — BootstrapLog concrete type the orchestrator captures off
 # the handoff context and drains post-handoff.
-wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
+wasmos-bootstrap-log = { workspace = true }
 # Phase 4 — CapabilityId / Provider / ProviderRegistry types consumed
 # by the orchestrator + its required-capabilities declaration.
-wasmos-capability = { path = "../wasmos-capability" }
+wasmos-capability = { workspace = true }
 # Phase 6 — GraphSet, RunningGraph populators (record_component_* +
 # record_capability_grant), NodeId / SystemNode / SystemEdge vocabulary.
-wasmos-graph = { path = "../wasmos-graph" }
+wasmos-graph = { workspace = true }
 # Phase 9 — ControlPlaneOrchestrator trait, HandoffContext / HandoffError,
 # BootstrapGraphs / PopulatableGraphs seams, perform_handoff_populating.
-wasmos-handoff = { path = "../wasmos-handoff" }
+wasmos-handoff = { workspace = true }
 # Phase 2 — BootstrapCapabilities snapshot needed to seed an empty
 # MachineGraph for the pre-attach placeholder GraphSet.
-wasmos-machine = { path = "../wasmos-machine" }
+wasmos-machine = { workspace = true }
 
 [dev-dependencies]
 # End-to-end scenarios drive wasmos-init → perform_handoff_populating →
 # reference orchestrator → wasmos-inspect projection.
-wasmos-init = { path = "../wasmos-init" }
-wasmos-inspect = { path = "../wasmos-inspect" }
+wasmos-init = { workspace = true }
+wasmos-inspect = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

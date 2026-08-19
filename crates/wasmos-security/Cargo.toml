@@ -11,7 +11,7 @@ crate-type = ["rlib"]
 [dependencies]
 # Phase 4 types are the entire integration surface — a security
 # provider is a `Provider`, discovered ones land in a `ProviderRegistry`.
-wasmos-capability = { path = "../wasmos-capability" }
+wasmos-capability = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

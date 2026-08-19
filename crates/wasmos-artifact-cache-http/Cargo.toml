@@ -9,7 +9,7 @@ license = "MIT OR Apache-2.0"
 crate-type = ["rlib"]
 
 [dependencies]
-wasmos-artifact-cache = { path = "../wasmos-artifact-cache" }
+wasmos-artifact-cache = { workspace = true }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [dev-dependencies]

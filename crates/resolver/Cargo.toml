@@ -15,12 +15,12 @@ name = "wasmos-resolve"
 path = "src/bin/resolve.rs"
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-anyhow = "1"
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
 # Phase 5 SystemResolver — pulls the capability model, machine
 # snapshot, and shared graph vocabulary. The classic Layer-3 `resolve`
 # entry above uses none of these; they are strictly for `system.rs`.
-wasmos-capability = { path = "../wasmos-capability" }
-wasmos-graph = { path = "../wasmos-graph" }
-wasmos-machine = { path = "../wasmos-machine" }
+wasmos-capability = { workspace = true }
+wasmos-graph = { workspace = true }
+wasmos-machine = { workspace = true }

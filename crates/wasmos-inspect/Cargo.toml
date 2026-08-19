@@ -9,10 +9,10 @@ license = "MIT OR Apache-2.0"
 crate-type = ["rlib"]
 
 [dependencies]
-wasmos-capability = { path = "../wasmos-capability" }
-wasmos-machine = { path = "../wasmos-machine" }
-wasmos-graph = { path = "../wasmos-graph" }
-wasmos-handoff = { path = "../wasmos-handoff" }
+wasmos-capability = { workspace = true }
+wasmos-machine = { workspace = true }
+wasmos-graph = { workspace = true }
+wasmos-handoff = { workspace = true }
 # ADR-014 §10 Phase-8: expose the wasmcm-selector-resolved
 # ProviderInfo in the operator-facing introspection surface. This
 # dep is `no_std`, tiny, and pulls no wasmtime code — safe to link

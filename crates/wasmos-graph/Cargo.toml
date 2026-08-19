@@ -9,8 +9,8 @@ license = "MIT OR Apache-2.0"
 crate-type = ["rlib"]
 
 [dependencies]
-wasmos-capability = { path = "../wasmos-capability" }
-wasmos-machine = { path = "../wasmos-machine" }
+wasmos-capability = { workspace = true }
+wasmos-machine = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

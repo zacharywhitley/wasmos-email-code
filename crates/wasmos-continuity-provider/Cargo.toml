@@ -9,7 +9,7 @@ license = "MIT OR Apache-2.0"
 crate-type = ["rlib"]
 
 [dependencies]
-wasmos-capability = { path = "../wasmos-capability" }
+wasmos-capability = { workspace = true }
 wasm-continuity = { path = "../../../wasm-continuity/crates/wasm-continuity" }
 wasm-continuity-driver = { path = "../../../wasm-continuity/crates/wasm-continuity-driver" }
 wasm-continuity-kv = { path = "../../../wasm-continuity/crates/wasm-continuity-kv" }

@@ -5,7 +5,7 @@ edition = "2024"
 description = "Reference portable control-plane guest — imports wasmos:runtime only"
 
 [dependencies]
-wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
 
 [lib]
 crate-type = ["cdylib"]

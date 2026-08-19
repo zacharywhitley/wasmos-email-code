@@ -14,29 +14,29 @@ crate-type = ["rlib"]
 # This is the only wasmos crate we depend on for Slice S1 — keeps the
 # scheduler cycle-free with `wasmos-runtime`, which will eventually
 # import this crate for boot wiring.
-wasmos-sql-types = { path = "../wasmos-sql-types" }
+wasmos-sql-types = { workspace = true }
 # ADR-0014 §S2 — scheduler exports `WorkflowProvider` under the
 # `sched:` prefix so `CALL wasmos.workflow.status('sched:...')`
 # hydrates from the scheduler's firing history. Substrate itself
 # has no wasmos-runtime dep so the arrow stays cycle-free.
-wasmos-workflow = { path = "../wasmos-workflow" }
+wasmos-workflow = { workspace = true }
 # UUIDv7 handles for `job-id` and firing `operation-id`s. Version
 # matches the pin already in the workspace root so a single `uuid`
 # crate flows through the tree. `serde` feature enables round-tripping
 # `Uuid` values through the store's serde-derived `Job` record.
-uuid = { version = "1", features = ["v7", "serde"] }
-serde = { version = "1", features = ["derive"] }
+uuid = { workspace = true, features = ["v7", "serde"] }
+serde = { workspace = true, features = ["derive"] }
 # `list` / `describe` serialize their row records to JSON strings so
 # they can flow through the `procedure-result::rows(list<value>)`
 # shape the WIT permits today. `schedule` also decodes the
 # stringly-typed `trigger` + `arguments` policy-JSON envelopes
 # ADR-0013 defines.
-serde_json = "1"
-thiserror = "2"
+serde_json = { workspace = true }
+thiserror = { workspace = true }
 # `log` for the boot-time trace when the engine's store is swapped
 # in. Slice S2 uses this heavily; Slice S1 only warns on unexpected
 # state transitions.
-log = "0.4"
+log = { workspace = true }
 # Slice S2: the async firing engine lives on tokio's timer +
 # mpsc/oneshot channels + spawn primitives. The sync `invoke`
 # provider path bridges into this runtime via `block_in_place` +
@@ -44,7 +44,7 @@ log = "0.4"
 # async-tokio bridging. `rt-multi-thread` is required for
 # `block_in_place` (see ADR-0013 §Consequences: single-thread
 # tokio deployments will need a different bridge).
-tokio = { version = "1", features = ["time", "rt", "rt-multi-thread", "sync", "macros"] }
+tokio = { workspace = true, features = ["time", "rt", "rt-multi-thread", "sync", "macros"] }
 # Slice S3 (KV-backed persistence). Wraps the same
 # `wasm_continuity_kv_backend::KvStore` that `wasmos:host/kv` sits
 # on today — one Layer-1 KV substrate governs both continuity and
@@ -76,12 +76,12 @@ wasmos-runtime = { path = "../.." }
 # UUIDv7 parsing in the tests. Kept out of the [dependencies]
 # `features` list on `uuid` to avoid pulling `parse` machinery into
 # the production build — Slice S1's crate code only needs `now_v7`.
-uuid = { version = "1", features = ["v7"] }
+uuid = { workspace = true, features = ["v7"] }
 # Slice S2 integration tests drive the async firing engine + the
 # sync/tokio bridge, both of which require a real tokio runtime.
 # `test-util` unlocks `tokio::time::pause` for deterministic
 # timer-advance in the `at`-trigger driver test.
-tokio = { version = "1", features = ["time", "rt", "rt-multi-thread", "sync", "macros", "test-util"] }
+tokio = { workspace = true, features = ["time", "rt", "rt-multi-thread", "sync", "macros", "test-util"] }
 # Slice S3 restart-replay test uses the KV backend directly to
 # drop + reopen a KvStore over the same underlying state. Pulls in
 # the same crate the production path uses (path above).
@@ -91,12 +91,12 @@ wasm-continuity-kv-backend = { path = "../../../wasm-continuity/crates/wasm-cont
 # `every_required_capability_matches_adr_0012_grammar` in
 # `src/provider.rs::tests` and the intrinsics-only sibling in
 # `wasmos-runtime` (commit ddd408c).
-regex = "1"
+regex = { workspace = true }
 # Same test parses each string through `CapabilityId::new` as the
 # authoritative accept/reject boundary. `wasmos-capability` is not
 # a production dep of this crate; scoping it to dev-dependencies
 # keeps the scheduler's runtime graph unchanged.
-wasmos-capability = { path = "../wasmos-capability" }
+wasmos-capability = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

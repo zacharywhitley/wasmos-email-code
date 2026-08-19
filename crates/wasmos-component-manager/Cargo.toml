@@ -14,25 +14,25 @@ crate-type = ["rlib"]
 # This is the only wasmos crate we depend on for Slice B — keeps the
 # component manager cycle-free with `wasmos-runtime`, which will
 # eventually import this crate for boot wiring.
-wasmos-sql-types = { path = "../wasmos-sql-types" }
+wasmos-sql-types = { workspace = true }
 # ADR-0014 §S3 — CM exports `WorkflowProvider` under the `cm:`
 # prefix so `wasmos.workflow.status('cm:<uuid>')` hydrates from
 # the CM's in-memory workflow bookkeeping. Substrate itself has
 # no wasmos-runtime dep so the arrow stays cycle-free.
-wasmos-workflow = { path = "../wasmos-workflow" }
+wasmos-workflow = { workspace = true }
 # UUIDv7 handles for `component-id` / `instance-id`. Version matches
 # the pin already in the workspace root so a single `uuid` crate flows
 # through the tree.
-uuid = { version = "1", features = ["v7"] }
-serde = { version = "1", features = ["derive"] }
+uuid = { workspace = true, features = ["v7"] }
+serde = { workspace = true, features = ["derive"] }
 # `load` / `instantiate` / `start` accept `policy-json` envelopes
 # (`{"bytes": "<base64>"} | {"path": "<abs-path>"} | {"cas": "<digest>"}`)
 # per ADR-0010 §Notes; the JSON is parsed inside `invoke`. `list` /
 # `instances` also serialize their row records to JSON strings so they
 # can flow through the `procedure-result::rows(list<value>)` shape the
 # WIT permits today.
-serde_json = "1"
-thiserror = "2"
+serde_json = { workspace = true }
+thiserror = { workspace = true }
 # Slice B — real `wasmtime::component::Component::from_binary` compile
 # in the `load` procedure. `component-model-bytes` matches the root
 # `wasmos-runtime` pin at Cargo.toml:59 so a single wasmtime copy
@@ -40,33 +40,33 @@ thiserror = "2"
 # different features would double-link `Engine` and pull in the whole
 # JIT twice). No `wasmtime-wasi` and no `wasmcm-host-rust` yet —
 # instantiate + linker wiring land with Slice C.
-wasmtime = { version = "47.0.2", features = ["component-model-bytes"] }
+wasmtime = { workspace = true, features = ["component-model-bytes"] }
 # Slice B — sha256 of the resolved bytes populates the `list()` row
 # shape (per ADR-0010 §The procedure catalog). `sha2` is already in
 # Cargo.lock via wasmtime's transitive graph, so pinning `0.10` here
 # dedups rather than duplicating.
-sha2 = "0.10"
+sha2 = { workspace = true }
 # Slice B — bytes-vs-path source discrimination in `load`. When the
 # `source` string is not an existing filesystem path, we fall back
 # to a base64 decode. `0.22` already flows through the tree via
 # reqwest / rustls; pinning here dedups.
-base64 = "0.22"
+base64 = { workspace = true }
 # ADR-0016 evidentiary audit emission at `load` / `unload` lifecycle
 # points. Trait-only dep — the concrete secure-log backend lives
 # downstream and reaches this crate through the `Arc<dyn AuditSink>`
 # handle wiring in `provider::ComponentManager::new_with_audit`.
-wasmos-audit = { path = "../wasmos-audit" }
+wasmos-audit = { workspace = true }
 # ADR-0016 companion — aggregate denial counters bumped in the
 # `Denied` arm of each handler (currently unreachable per ADR-0010
 # §Central capability enforcement, but wired so the metric activates
 # automatically when the enforcement flip lands). Trait-only dep;
 # concrete `InMemoryDenialCounter` lives in the metrics crate.
-wasmos-metrics = { path = "../wasmos-metrics" }
+wasmos-metrics = { workspace = true }
 # `log::warn!` at construction time when the default constructor
 # falls back to `NullAuditSink` — mirrors the `default_null_audit_sink`
 # helper in `wasmos-capability-authority`. Matches the version already
 # pinned by the sibling crates.
-log = "0.4"
+log = { workspace = true }
 # Task-20 — idle-instance sweep background task. Spawned on the
 # ambient tokio runtime by `ComponentManager::spawn_idle_sweeper` when
 # `Config::idle_instance_ttl_secs` is `Some`. `time` covers
@@ -86,28 +86,28 @@ wasmos-runtime = { path = "../.." }
 # UUIDv7 parsing in the tests. Kept out of the [dependencies]
 # `features` list on `uuid` to avoid pulling `parse` machinery into
 # the production build — crate code only needs `now_v7`.
-uuid = { version = "1", features = ["v7"] }
+uuid = { workspace = true, features = ["v7"] }
 # Slice B — hermetic fixture generation for the integration test.
 # `wat::parse_str("(component)")` produces a valid minimum-viable
 # component in 10 bytes without pulling a multi-MB `.wasm` fixture
 # into the test binary. Matches the workspace-root pin at Cargo.toml:62.
-wat = "1.0"
+wat = { workspace = true }
 # S7 Rec-3: ADR-0012 grammar guardrail for `required_capability`
 # strings this crate's `ComponentManager` publishes. See
 # `every_required_capability_matches_adr_0012_grammar` in
 # `src/provider.rs::tests` and the intrinsics-only sibling in
 # `wasmos-runtime` (commit ddd408c).
-regex = "1"
+regex = { workspace = true }
 # Same test parses each string through `CapabilityId::new` as the
 # authoritative accept/reject boundary. `wasmos-capability` is not
 # a production dep of this crate; scoping it to dev-dependencies
 # keeps the component manager's runtime graph unchanged.
-wasmos-capability = { path = "../wasmos-capability" }
+wasmos-capability = { workspace = true }
 # Task-20 tests need a multi-thread tokio runtime + `#[tokio::test]`
 # macros to exercise the background sweep task end-to-end. The
 # non-dev tokio dep above is minimal (`time`, `rt`, `sync`) — this
 # dev-only line adds `rt-multi-thread` + `macros` for the tests only.
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

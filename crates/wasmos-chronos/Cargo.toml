@@ -14,16 +14,16 @@ crate-type = ["rlib"]
 # wasmos-capability-authority use — keeps chronos cycle-free with
 # wasmos-runtime, which will eventually import this crate for boot
 # wiring.
-wasmos-sql-types = { path = "../wasmos-sql-types" }
+wasmos-sql-types = { workspace = true }
 # Clock trait, hoisted from wasmos-scheduler per ADR-0015 §Crate
 # layout D3. All wasmos services needing time (schedulers, TTL,
 # retention, audit rotation) share this abstraction and its
 # VirtualClock for deterministic tests.
-wasmos-time = { path = "../wasmos-time" }
+wasmos-time = { workspace = true }
 # Capability grammar per ADR-0012. wasmos:chronos/admin +
 # wasmos:chronos/read + wasmos:chronos/dispatch@target=... follow
 # the same shape wasmos-capability-authority uses.
-wasmos-capability = { path = "../wasmos-capability" }
+wasmos-capability = { workspace = true }
 # Row-level authorization on the projection surface (ADR-0015
 # §Consequences follow-up, post-S7). Optional at wire time — a
 # `ChronosProjectionProvider` without `.with_authority(...)` stays
@@ -35,7 +35,7 @@ wasmos-capability = { path = "../wasmos-capability" }
 # `serde`, `serde_json`, `uuid`, `thiserror`, `log` — no
 # wasmos-runtime pulled transitively, so `cargo check -p
 # wasmos-chronos` stays fast.
-wasmos-capability-authority = { path = "../wasmos-capability-authority" }
+wasmos-capability-authority = { workspace = true }
 # Evidentiary audit surface (ADR-0016). Chronos emits AuditEvents at
 # the four lifecycle points committed by ADR-0015 §Consequences
 # (create-job, update-job, delete-job, revocation-triggered-blocking)
@@ -43,7 +43,7 @@ wasmos-capability-authority = { path = "../wasmos-capability-authority" }
 # `InstallOptions`. The crate itself has no transitive dep on
 # `wasmos-runtime` (see wasmos-audit/Cargo.toml — serde only), so this
 # path dep does not extend Chronos's compile graph.
-wasmos-audit = { path = "../wasmos-audit" }
+wasmos-audit = { workspace = true }
 # ADR-0016 companion — aggregate denial counters bumped at the same
 # `revocation-triggered-blocking` emission point the audit sink
 # records. Trait-only dep (`DenialCounter` + `DenialKey`); the
@@ -51,7 +51,7 @@ wasmos-audit = { path = "../wasmos-audit" }
 # is wired via `InstallOptions::metrics` at bootstrap. Same
 # cycle-free discipline as `wasmos-audit`: metrics-crate deps are
 # serde/thiserror/log + `wasmos-sql-types`, no `wasmos-runtime`.
-wasmos-metrics = { path = "../wasmos-metrics" }
+wasmos-metrics = { workspace = true }
 # UUIDv7 for job-id / execution-id / attempt-id / claim-id
 # (sortable, time-ordered). UUIDv5 for deterministic occurrence-id
 # via SHA-1 namespace hashing per Chronos spec §7.3 — the id is a
@@ -59,14 +59,14 @@ wasmos-metrics = { path = "../wasmos-metrics" }
 # and leader changes cannot duplicate occurrences. Serde feature
 # for round-tripping through the SQLite store per ADR-0015
 # §Persistence.
-uuid = { version = "1", features = ["v5", "v7", "serde"] }
-serde = { version = "1", features = ["derive"] }
+uuid = { workspace = true, features = ["v5", "v7", "serde"] }
+serde = { workspace = true, features = ["derive"] }
 # Serialization of policy payloads (misfire, concurrency, retry,
 # timeout, delivery, failure, retention, placement) as JSON blobs
 # on the SQLite tables per ADR-0015 §Persistence.
-serde_json = "1"
-thiserror = "2"
-log = "0.4"
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+log = { workspace = true }
 # S1: async firing engine + sync-invoke bridge (`mpsc + oneshot +
 # block_in_place` per ADR-0013 §Sync-invoke → async-tokio, reused
 # verbatim per ADR-0015 §Consequences). The cross-target feature
@@ -80,7 +80,7 @@ log = "0.4"
 # falls through to a direct sync dispatch on that target (see
 # `dispatcher::invoke_target` and
 # `docs/design/chronos-wasm32-status.md`).
-tokio = { version = "1", features = ["time", "rt", "sync", "macros"] }
+tokio = { workspace = true, features = ["time", "rt", "sync", "macros"] }
 # S2: cron parsing + IANA timezone. Pin matches wasmos-scheduler's
 # Slice-S3 pin so both schedulers interpret expressions identically
 # at the compat adapter boundary (ADR-0015 §Consequences).
@@ -110,7 +110,7 @@ chrono-tz = "0.10"
 # `time,rt,sync,macros,rt-multi-thread`.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 sqlite-component-core = { path = "../../../sqlink/sqlite-wasm/core" }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 # wasm32 persistence: SQLite consumed as a *WIT-imported* component
 # interface (`sqlink:wasm@0.1.0/high-level`), avoiding the C
@@ -121,8 +121,8 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 # supplies the runtime canonical-ABI helpers (bitflags feature to
 # match the workspace's other guest crates).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wit-bindgen = { version = "0.44", features = ["macros"] }
-wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+wit-bindgen = { workspace = true, features = ["macros"] }
+wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
 
 [dev-dependencies]
 # NOTE: `wasmos-runtime` is deliberately NOT a dev-dep of this
@@ -135,9 +135,9 @@ wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 #
 # Async runtime shape for driver-task tests. `test-util` unlocks
 # `tokio::time::pause` for deterministic timer advance.
-tokio = { version = "1", features = ["time", "rt", "rt-multi-thread", "sync", "macros", "test-util"] }
+tokio = { workspace = true, features = ["time", "rt", "rt-multi-thread", "sync", "macros", "test-util"] }
 # Scratch directories for file-backed SqliteStore tests.
-tempfile = "3"
+tempfile = { workspace = true }
 # S7 Rec-3: ADR-0012 grammar guardrail for `required_capability`
 # strings on every ProcedureDefinition this crate publishes. See
 # `every_required_capability_matches_adr_0012_grammar` in
@@ -145,7 +145,7 @@ tempfile = "3"
 # `wasmos-runtime` (commit ddd408c). Kept as a direct dev-dep so
 # the test compiles even if a future refactor drops the transitive
 # path.
-regex = "1"
+regex = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

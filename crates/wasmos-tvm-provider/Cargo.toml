@@ -12,7 +12,7 @@ crate-type = ["rlib"]
 # Phase 4 types are the entire integration surface — a provider is a
 # `Provider`; the resolver ranks it against everything else in the
 # ProviderRegistry.
-wasmos-capability = { path = "../wasmos-capability" }
+wasmos-capability = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

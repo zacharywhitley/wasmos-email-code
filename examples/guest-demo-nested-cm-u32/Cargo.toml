@@ -5,7 +5,7 @@ edition = "2024"
 description = "u32-signature companion to guest-demo-nested-cm — exercises adapter-wasmtime's type-aware Value coercion (VI32 -> CvU32)"
 
 [dependencies]
-wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
 
 [lib]
 crate-type = ["cdylib"]

@@ -11,7 +11,7 @@ crate-type = ["rlib"]
 [dependencies]
 # Phase 4 capability model — this crate's whole reason to exist is to
 # add a Provider row for continuity.girder-mobility.
-wasmos-capability = { path = "../wasmos-capability" }
+wasmos-capability = { workspace = true }
 
 # Continuity semantic model + the placement surface the wrapper
 # implements. Same cross-repo `../wasm-continuity/...` shape
@@ -28,7 +28,7 @@ girder-runtime = { path = "../../../girder/crates/girder-runtime" }
 # which we consume in a background task to maintain a snapshot. Only
 # `rt` + `sync` needed here — the outer embedder brings its own
 # multi-thread runtime.
-tokio = { version = "1", features = ["rt", "sync", "macros"] }
+tokio = { workspace = true, features = ["rt", "sync", "macros"] }
 
 # NOTE — the parallel `wasm-continuity-girder` crate this integration
 # is *for* (the Rust adapter combining Girder's actor runtime with our
@@ -45,10 +45,10 @@ tokio = { version = "1", features = ["rt", "sync", "macros"] }
 [dev-dependencies]
 # Membership snapshots are maintained by a tokio-spawned background
 # task; the async unit tests need a runtime to drive them.
-tokio = { version = "1", features = ["rt", "sync", "macros", "time"] }
+tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
 # `Destination.metadata` on the placement surface is a
 # `serde_json::Value`; tests need to construct the null value directly.
-serde_json = "1"
+serde_json = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

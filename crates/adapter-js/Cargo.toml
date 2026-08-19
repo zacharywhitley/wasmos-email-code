@@ -5,7 +5,7 @@ edition = "2024"
 description = "WASM adapter — implements wasmos:runtime on top of host:js"
 
 [dependencies]
-wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
 
 # Integration-test-only deps for `tests/websocket_sandwich.rs`. The
 # adapter-js.wasm produced by `cargo component build -p adapter-js` is
@@ -18,11 +18,11 @@ wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 # diagram. Pinned to the same wasmtime / tokio / tungstenite versions
 # as the root crate so the workspace resolves a single copy.
 [dev-dependencies]
-wasmtime = { version = "47.0.2", features = ["component-model-bytes"] }
+wasmtime = { workspace = true, features = ["component-model-bytes"] }
 wasmos-runtime = { path = "../.." }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "sync"] }
-tokio-tungstenite = "0.29"
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "net", "sync"] }
+tokio-tungstenite = { workspace = true }
+futures-util = { workspace = true, default-features = false, features = ["std"] }
 
 [lib]
 # `rlib` is added alongside `cdylib` so `cargo test -p adapter-js` can

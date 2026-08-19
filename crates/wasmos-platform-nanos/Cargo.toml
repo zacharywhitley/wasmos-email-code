@@ -12,11 +12,11 @@ crate-type = ["rlib"]
 # Phase 4 types (Provider / ProviderId / ProviderProvenance /
 # ProviderTrust / TrustProperty) — the entire integration surface for
 # every wasmos-security-shaped catalogue row.
-wasmos-capability = { path = "../wasmos-capability" }
+wasmos-capability = { workspace = true }
 # Phase 7 catalogue — reuses the `caps::*` capability id vocabulary
 # (`crypto.random`, `crypto.sign`, `crypto.attestation`, …) so the
 # emitted row grammar matches the sibling `citadel-*` rows exactly.
-wasmos-security = { path = "../wasmos-security" }
+wasmos-security = { workspace = true }
 # Raw syscall / errno constants. The Nanos ABI is documented in
 # `docs/design/nanos-tpm-crb-transport.md` §5 and re-exported through
 # libc's platform-generic errno numbers. Only the errno constants and
@@ -24,7 +24,7 @@ wasmos-security = { path = "../wasmos-security" }
 # an unsafe extern "C" declaration under `#[cfg(target_os = "nanos")]`,
 # with a not-supported fallback on every other target so the crate
 # `cargo check`s cleanly on the host.
-libc = "0.2"
+libc = { workspace = true }
 
 [features]
 default = []

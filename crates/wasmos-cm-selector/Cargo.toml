@@ -45,7 +45,7 @@ wasmtime-native = [
 ]
 
 [dependencies]
-wasmos-machine = { path = "../wasmos-machine" }
+wasmos-machine = { workspace = true }
 # The compat shim (see the `compat-shim` feature) reads / writes
 # `BootResult.cm_selection` + `BootResult.cm_info`, which are gated on
 # the `cm-selector` feature in wasmos-init. That link is expressed
@@ -53,9 +53,9 @@ wasmos-machine = { path = "../wasmos-machine" }
 # unconditional dep-feature so the default `cargo test --workspace`
 # does not cascade `cm-selector` onto every crate that shares
 # `wasmos-init` as a dependency.
-wasmos-init = { path = "../wasmos-init" }
-wasmos-capability = { path = "../wasmos-capability" }
-wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
+wasmos-init = { workspace = true }
+wasmos-capability = { workspace = true }
+wasmos-bootstrap-log = { workspace = true }
 # ADR-014 §9 selector layer. Path-dep on the sibling wasm-cm workspace
 # — both repos are local, and the wasmos user-memory records this as
 # the standard layout (see `~/git/wasmos/` + `~/git/wasm-cm/`). If
@@ -69,11 +69,11 @@ wasmcm-selector = { path = "../../../wasm-cm/crates/wasmcm-selector" }
 wasmcm-runtime-api = { path = "../../../wasm-cm/crates/wasmcm-runtime-api" }
 
 [dev-dependencies]
-wasmos-graph = { path = "../wasmos-graph" }
+wasmos-graph = { workspace = true }
 # Used by the ADR-014 §10 promotion round-trip integration test — the
 # inspect surface reads BootResult.cm_info via
 # `Inspect::with_component_model_selection` (Phase-8 introspection).
-wasmos-inspect = { path = "../wasmos-inspect" }
+wasmos-inspect = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

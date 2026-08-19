@@ -354,7 +354,7 @@ wasmos-delivery-boot         = { path = "crates/wasmos-delivery-boot",         v
 wasmos-girder-continuity     = { path = "crates/wasmos-girder-continuity",     version = "0.1.0" }
 wasmos-girder-provider       = { path = "crates/wasmos-girder-provider",       version = "0.1.0" }
 wasmos-graph                 = { path = "crates/wasmos-graph",                 version = "0.1.0" }
-wasmos-handoff               = { path = "crates/wasmos-handoff",               version = "0.1.0" }
+wasmos-handoff               = { path = "crates/wasmos-handoff",               version = "0.2.0" }
 wasmos-http-provider         = { path = "crates/wasmos-http-provider",         version = "0.1.0" }
 wasmos-init                  = { path = "crates/wasmos-init",                  version = "0.1.0" }
 wasmos-inspect               = { path = "crates/wasmos-inspect",               version = "0.1.0" }

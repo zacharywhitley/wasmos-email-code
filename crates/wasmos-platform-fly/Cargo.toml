@@ -12,14 +12,14 @@ crate-type = ["rlib"]
 # Phase 4 types (Provider / ProviderId / ProviderProvenance /
 # ProviderTrust / TrustProperty) — the entire integration surface for
 # every wasmos-security-shaped catalogue row.
-wasmos-capability = { path = "../wasmos-capability" }
+wasmos-capability = { workspace = true }
 # Phase 7 catalogue — reuses the `caps::*` vocabulary shape (dotted
 # `<namespace>.<facet>` string ids) so the emitted rows land alongside
 # the sibling `crypto.*` / `http-server` rows without a namespace
 # collision. This crate contributes a `storage.local-volume` +
 # `runtime.peer-machine` slice to that vocabulary — see the `caps`
 # module for the exact strings.
-wasmos-security = { path = "../wasmos-security" }
+wasmos-security = { workspace = true }
 # HTTP transport for the Machines API — every operation on
 # `FlyMachinesClient` is one HTTP round-trip against
 # `http://_api.internal:4280`. reqwest is the workspace-root's chosen
@@ -27,31 +27,31 @@ wasmos-security = { path = "../wasmos-security" }
 # wasmos-platform-cloudflare pins exactly so the workspace lockfile
 # stays single-versioned. Async lane only; the `blocking` feature is
 # off because every wasmos-daemon call site is inside a tokio runtime.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json"] }
+reqwest = { workspace = true, default-features = false, features = ["rustls-tls", "http2", "json"] }
 # The Machines API responds with JSON — machine objects, action-ok
 # envelopes. serde + serde_json parse them; both are already resolved
 # in the workspace via wasmos-runtime.
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 # Structured URL construction (`{api_base}/v1/apps/{app}/machines/{id}`)
 # with proper URL-encoding of the machine-id segment. Already a
 # transitive dep of reqwest; the direct dep here just makes the use
 # explicit.
 url = "2"
-thiserror = "2"
+thiserror = { workspace = true }
 
 [dev-dependencies]
 # Async runtime for the tests — the wire helpers this crate produces
 # are all `async fn`, so the test harness needs a tokio.
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }
 # Minimal in-test HTTP server for the request/response cycle asserts.
 # Same pattern the sibling wasmos-platform-cloudflare crate uses
 # (`crates/wasmos-platform-cloudflare/src/testutil.rs`) — kept offline
 # and deterministic, no wiremock. Pinned identically to the sibling
 # pin so the workspace-wide hyper version stays single.
-hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-http-body-util = "0.1"
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+http-body-util = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

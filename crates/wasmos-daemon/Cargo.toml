@@ -19,27 +19,27 @@ path = "src/lib.rs"
 # workspace root, so the path dep points at `../..` (same shape every
 # other wasmos-runtime consumer under `crates/` uses).
 wasmos-runtime = { path = "../.." }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 axum = "0.8"
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace"] }
 clap = { version = "4", features = ["derive"] }
-anyhow = "1"
-thiserror = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tracing = "0.1"
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # hyper-util 0.1 provides the `TokioIo` adapter + the `serve_connection`
 # helper the axum-over-UnixListener boot path uses. Same version already
 # resolved in Cargo.lock via wasmos-runtime's dev-deps.
-hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
+hyper-util = { workspace = true, features = ["server-auto", "tokio"] }
 # G2 procedure dispatch — the `Value` cell + `InvocationContext` /
 # `ProcedureResult` / `ProcedureError` types the daemon constructs to
 # call `SqlService::dispatch_procedure`. Same crate the SqlService itself
 # re-exports through `wasmos_runtime::procedures`, taken directly so the
 # handler doesn't have to import symbols through the root runtime crate.
-wasmos-sql-types = { path = "../wasmos-sql-types" }
+wasmos-sql-types = { workspace = true }
 # G3 — capability-authority-backed auth. The daemon takes the authority
 # and projection surfaces directly: `authority.check(...)` for the
 # per-request capability decision, `AuthorityProjections::scan(...)` for
@@ -47,34 +47,34 @@ wasmos-sql-types = { path = "../wasmos-sql-types" }
 # path-direct (not through the root runtime crate) so the auth path
 # lands with the smallest possible dependency footprint and stays in
 # lockstep with the CALL-surface handlers this same crate publishes.
-wasmos-capability-authority = { path = "../wasmos-capability-authority" }
+wasmos-capability-authority = { workspace = true }
 # G3 — `CapabilityId::new` parses the procedure's declared
 # `required_capability` string into the typed handle
 # `CapabilityAuthority::check(...)` accepts. Direct dep matches the
 # capability-authority crate's own dep on the type.
-wasmos-capability = { path = "../wasmos-capability" }
+wasmos-capability = { workspace = true }
 # G3 — UUIDv7 parsing for bearer tokens (each token is a grant-id).
-uuid = { version = "1", features = ["v4", "v7"] }
+uuid = { workspace = true, features = ["v4", "v7"] }
 # `Value::Bytes` cells are wire-serialized as base64 strings — JSON has
 # no native byte-array type. No procedure ships with a bytes-returning
 # result today; the encoder is present so future providers that surface
 # `Value::Bytes` land on a stable serialization without a version bump.
-base64 = "0.22"
+base64 = { workspace = true }
 # G4 — evidentiary audit-emission surface. `AuditSink` trait +
 # `SecureLogSink` / `InMemoryBackend` are used both directly (daemon
 # constructs its own per-request sink for the HTTP surface) and to
 # match the shape the runtime bootstrap builds internally so a
 # daemon-side record lands in the same file the runtime's per-
 # consumer sinks target.
-wasmos-audit = { path = "../wasmos-audit" }
+wasmos-audit = { workspace = true }
 # G4 — sha256 of the request `args` JSON so the recorded envelope
 # does not leak the argument bytes themselves (per ADR-0016 §Payload
 # hygiene — sensitive values must be hashed at the emission site).
-sha2 = "0.10"
+sha2 = { workspace = true }
 # G4 — hex encoding of the args-hash + grant-id bytes stamped into
 # the audit event's fields. `hex` is already resolved in the workspace
 # via `wasmos-artifact-cache` / `wasmos-node`; same version pin here.
-hex = "0.4"
+hex = { workspace = true }
 # F5 — platform crates whose env-driven discover_providers_from_env()
 # entry points fire once at boot. Unlike wasmos-node's `nanos-tpm`
 # Cargo-feature gating, the daemon depends on BOTH platform crates
@@ -85,36 +85,36 @@ hex = "0.4"
 # trade-off (single build artifact, no per-target daemon) is the
 # right one for F5. See `src/server.rs::serve` for the two calls
 # that consume these deps.
-wasmos-platform-cloudflare = { path = "../wasmos-platform-cloudflare" }
-wasmos-platform-fly = { path = "../wasmos-platform-fly" }
+wasmos-platform-cloudflare = { workspace = true }
+wasmos-platform-fly = { workspace = true }
 
 [dev-dependencies]
 # G2 integration test — drives `bootstrap::init` inline (async), builds
 # an `AppState`, and calls the procedure handler directly. `rt-multi-thread`
 # + `macros` for `#[tokio::test]`.
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 # G3 integration tests — mint grants through the authority directly so
 # a bearer token maps to a real live grant without going through the
 # HTTP surface first (chicken-and-egg on the bootstrap path). Also
 # powers `tests/auth.rs`'s revoked-token case.
-wasmos-capability-authority = { path = "../wasmos-capability-authority" }
+wasmos-capability-authority = { workspace = true }
 # G2 verification — the tiny `(component)` payload the test loads is
 # encoded to base64 as the `load(name, source, provenance)` `source`
 # argument shape the loader accepts through its bytes-branch.
-base64 = "0.22"
+base64 = { workspace = true }
 # Same fixture the component-manager unit tests use: `wat::parse_str
 # ("(component)")` produces the 10-byte minimum-viable component the
 # Slice-B loader accepts.
-wat = "1"
+wat = { workspace = true }
 # `BodyExt::collect` — the integration test consumes the axum response
 # body without spinning a real HTTP transport.
-http-body-util = "0.1"
+http-body-util = { workspace = true }
 # serde_json is already a runtime dep but the integration test needs
 # the `json!` macro directly.
-serde_json = "1"
+serde_json = { workspace = true }
 # G4 integration tests — tempdir for the SecureLog SQLite file the
 # daemon lands audit records into, and a tracing subscriber the
 # `null_sink_warnings_go_quiet_when_audit_path_is_set` test attaches
 # to observe WARN emission during bootstrap.
-tempfile = "3"
+tempfile = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

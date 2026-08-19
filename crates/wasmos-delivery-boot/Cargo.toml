@@ -14,14 +14,14 @@ name = "wasmos-boot"
 path = "src/main.rs"
 
 [dependencies]
-wasmos-artifact-cache = { path = "../wasmos-artifact-cache" }
-wasmos-artifact-cache-http = { path = "../wasmos-artifact-cache-http" }
-wasmos-manifest-codec = { path = "../wasmos-manifest-codec" }
-wasmos-artifact-resolver = { path = "../wasmos-artifact-resolver" }
-wasmos-snapshot-cache = { path = "../wasmos-snapshot-cache" }
+wasmos-artifact-cache = { workspace = true }
+wasmos-artifact-cache-http = { workspace = true }
+wasmos-manifest-codec = { workspace = true }
+wasmos-artifact-resolver = { workspace = true }
+wasmos-snapshot-cache = { workspace = true }
 ed25519-dalek = "2"
-hex = "0.4"
-serde_json = "1"
+hex = { workspace = true }
+serde_json = { workspace = true }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [lints.clippy]

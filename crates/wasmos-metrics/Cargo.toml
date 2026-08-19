@@ -9,9 +9,9 @@ license = "MIT OR Apache-2.0"
 crate-type = ["rlib"]
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-thiserror = "2"
-log = "0.4"
+serde = { workspace = true, features = ["derive"] }
+thiserror = { workspace = true }
+log = { workspace = true }
 # Small `ProjectionProvider` + `Value` surface — same dep every other
 # provider crate takes for the SqlService integration. Zero external
 # transitive deps (see wasmos-sql-types/Cargo.toml — deliberately
@@ -21,7 +21,7 @@ log = "0.4"
 # than in wasmos-runtime so the projection travels wherever the
 # counter does, matching the pattern
 # `crates/wasmos-capability-authority/src/projections.rs` established.
-wasmos-sql-types = { path = "../wasmos-sql-types" }
+wasmos-sql-types = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

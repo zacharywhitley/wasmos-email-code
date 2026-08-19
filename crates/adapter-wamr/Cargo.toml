@@ -5,7 +5,7 @@ edition = "2024"
 description = "Stub WAMR backend adapter — implements wasmos:runtime with honest 'not-yet' errors for component-model operations. Proves the frontend/backend split; a native WAMR host binding replaces the stub bodies later."
 
 [dependencies]
-wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
 
 # Dev-deps drive the sandwich test in `tests/websocket_sandwich_wamr.rs`.
 # All are gated to test builds and never leak into the produced .wasm
@@ -25,13 +25,13 @@ wasmos-runtime = { path = "../.." }
 # otherwise wasmtime's public API resolves to different structs across
 # the two crates and even simple `HostState::new().with_engine(engine)`
 # won't type-check.
-wasmtime = { version = "47.0.2", features = ["component-model-bytes"] }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net"] }
+wasmtime = { workspace = true, features = ["component-model-bytes"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net"] }
 # tokio-tungstenite version matches the wasmos-runtime dev-dep set from
 # the root Cargo.toml (94a10dd); using the same version keeps the
 # tungstenite transport across host + test uniform.
-tokio-tungstenite = "0.29"
-futures-util = "0.3"
+tokio-tungstenite = { workspace = true }
+futures-util = { workspace = true }
 
 [lib]
 crate-type = ["cdylib", "rlib"]

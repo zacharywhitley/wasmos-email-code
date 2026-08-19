@@ -5,7 +5,7 @@ edition = "2024"
 description = "Portable guest — imports compose:dynlink/linker, dynamically loads a nested provider, invokes it"
 
 [dependencies]
-wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
 
 [lib]
 crate-type = ["cdylib"]

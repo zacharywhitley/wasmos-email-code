@@ -28,8 +28,8 @@ wasmtime = ["dep:wasmtime"]
 wamr = ["dep:host-wamr", "host-wamr/wamr"]
 
 [dependencies]
-wasmos-machine = { path = "../wasmos-machine" }
-wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
+wasmos-machine = { workspace = true }
+wasmos-bootstrap-log = { workspace = true }
 
 [dependencies.host-wamr]
 path = "../host-wamr"
@@ -61,7 +61,7 @@ default-features = false
 features = ["cranelift", "runtime", "component-model", "gc", "gc-drc", "threads"]
 
 [dev-dependencies]
-wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
+wasmos-bootstrap-log = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

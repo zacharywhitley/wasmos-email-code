@@ -12,13 +12,13 @@ name = "wasmos_init"
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
-wasmos-capability = { path = "../wasmos-capability" }
+wasmos-bootstrap-log = { workspace = true }
+wasmos-capability = { workspace = true }
 # Phase 6 graph vocabulary — `no_std` + `alloc`, safe to depend on
 # unconditionally. `run_bootstrap` returns a `ResolvedGraph` on both
 # host and wasm32 targets so downstream code has a uniform shape.
-wasmos-graph = { path = "../wasmos-graph" }
-wasmos-machine = { path = "../wasmos-machine" }
+wasmos-graph = { workspace = true }
+wasmos-machine = { workspace = true }
 
 # ADR-014 §10 Phase-8 promotion (2026-07-28 follow-up). Optional path
 # deps on the sibling wasm-cm workspace. Enabled by the `cm-selector`
@@ -36,7 +36,7 @@ wasmcm-runtime-api = { path = "../../../wasm-cm/crates/wasmcm-runtime-api", opti
 # orchestrator use the additive `run_bootstrap_with_orchestrator` entry.
 # Off by default so the Phase-1 "MUST NOT depend on the Component Model"
 # invariant stays intact for callers who never enter the control plane.
-wasmos-handoff = { path = "../wasmos-handoff", optional = true }
+wasmos-handoff = { workspace = true, optional = true }
 
 # Phase 5 resolver — pulls `std`, so keep it off the wasm32 build. On
 # wasm32 `run_bootstrap` returns an empty `ResolvedGraph` (the wasm32
@@ -45,7 +45,7 @@ wasmos-handoff = { path = "../wasmos-handoff", optional = true }
 # `cargo test`, and the one `wasmos-control-plane-ref` integration
 # suite drives end-to-end — pull the resolver and use it in full.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-wasmos-resolver = { path = "../resolver" }
+wasmos-resolver = { workspace = true }
 
 [features]
 default = []

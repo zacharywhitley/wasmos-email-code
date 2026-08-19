@@ -10,30 +10,30 @@ crate-type = ["rlib"]
 
 [dependencies]
 # The Chronos backend this adapter forwards to.
-wasmos-chronos = { path = "../wasmos-chronos" }
+wasmos-chronos = { workspace = true }
 # ProcedureProvider trait + Value cell type.
-wasmos-sql-types = { path = "../wasmos-sql-types" }
+wasmos-sql-types = { workspace = true }
 # Clock the adapter reads for timestamps on forwarded operations.
-wasmos-time = { path = "../wasmos-time" }
-uuid = { version = "1", features = ["v7", "serde"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-thiserror = "2"
-log = "0.4"
+wasmos-time = { workspace = true }
+uuid = { workspace = true, features = ["v7", "serde"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+log = { workspace = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros"] }
 # S7 Rec-3: ADR-0012 grammar guardrail for `required_capability`
 # strings this compat adapter publishes on the `wasmos.scheduler.*`
 # surface. See `every_required_capability_matches_adr_0012_grammar`
 # in `src/lib.rs::tests` and the intrinsics-only sibling in
 # `wasmos-runtime` (commit ddd408c).
-regex = "1"
+regex = { workspace = true }
 # Same test parses each string through `CapabilityId::new` as the
 # authoritative accept/reject boundary. `wasmos-capability` is not
 # a production dep of this crate; scoping it to dev-dependencies
 # keeps the compat adapter's runtime graph unchanged.
-wasmos-capability = { path = "../wasmos-capability" }
+wasmos-capability = { workspace = true }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
