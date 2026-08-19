@@ -13,7 +13,6 @@
 use std::sync::{Arc, Mutex};
 
 use crate::cm_hosted_linker::{CallbackRegistry, CmHostedLinker, ProviderCallback};
-use wasmcm_host::HostedLinker;
 use wasmtime::Error;
 
 use crate::bindings::wasmcm::host::core_engine as ce;
