@@ -58,7 +58,7 @@ ciborium = "0.2"
 # the cdylib does not need. The tiny encoding logic is ported inline
 # in `src/encoding.rs` with a golden-hex parity test against the
 # same fixture wasmos-audit's `canonical.rs` covers.
-thiserror = "1"
+thiserror = "2"
 
 [profile.release]
 # Same shape as the sqlink/sqlite-wasm/sqlite-lib release profile —

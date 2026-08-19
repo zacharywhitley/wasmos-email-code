@@ -91,14 +91,14 @@ clap = { version = "4", features = ["derive", "env"] }
 # wasmos-chronos-admin-client shape and keeps the `main()` shape
 # ergonomic without hand-rolling a taxonomy over the typed
 # `AuditError` the lib crate exposes.
-anyhow = "1.0"
+anyhow = "1"
 
 # `thiserror` for the typed error variants the lib surface exposes.
 # The guest-side `wasmos:secure-log/types.control-error` variant is
 # projected into a Rust enum so downstream callers of the lib can
 # match on it without touching bindgen types — same shape
 # `wasmos-chronos-admin-client::AdminError` uses.
-thiserror = "1"
+thiserror = "2"
 
 # `tokio` for the async call-site — wasmtime `call_async` requires a
 # tokio runtime driving the polling. `rt-multi-thread` because the

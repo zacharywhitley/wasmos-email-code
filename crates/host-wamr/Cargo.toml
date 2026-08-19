@@ -17,7 +17,7 @@ default = []
 wamr = ["dep:wamr-rust-sdk", "dep:wamr-sys"]
 
 [dependencies]
-wasmtime = "46.0.1"
+wasmtime = { workspace = true }
 anyhow = { workspace = true }
 # ADR 0004 Layer-1 `wasmos:host/http` — reqwest's blocking client
 # with rustls-tls (no system OpenSSL link). Called synchronously

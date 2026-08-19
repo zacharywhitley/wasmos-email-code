@@ -58,13 +58,13 @@ wasmtime = { version = "47.0.2", default-features = false, features = [
 # `src/admission.rs`'s `AdmissionController` shape and keeps the
 # error type ergonomic without hand-rolling a taxonomy over
 # wasmtime's own `Error`.
-anyhow = "1.0"
+anyhow = "1"
 
 # `thiserror` for the typed error variants the client surfaces to
 # callers (`AdminError` in `src/lib.rs`) — the guest-side
 # `wasmos:sql-procedure/procedure-error` gets projected into a Rust
 # enum so callers can match on it without touching bindgen types.
-thiserror = "1"
+thiserror = "2"
 
 # `tokio` for the async call-site helpers. Same feature footprint as
 # `wasmos-runtime`'s tokio pins to avoid a second runtime being pulled
