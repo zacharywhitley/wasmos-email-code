@@ -1,6 +1,6 @@
 # ADR-017 — TRAMPOLINE-INLINE: per-import host-callback seam bypassing the wit-bindings shim
 
-- Status: **Accepted** (implementation landed; feature default flipped ON 2026-08-15 per the 2026-08-15 structural review rec #5, then reverted 2026-08-18 after the flip broke the canonical componentize step — see both update notes at the bottom of this file)
+- Status: **Accepted** (path (b) landed 2026-08-18: WIT-typed `host-call-v2` dual replaces the raw-extern seam; feature default flipped ON. See the update trail at the bottom for the full arc — 2026-08-15 raw-extern attempt reverted, 2026-08-18 measurement, 2026-08-18 recommendation correction, 2026-08-18 landing.)
 - Date: 2026-08-10
 - Depends on: [ADR-006](ADR-006-wasmos-embedder-wit-surface.md) (the
   `wasmos:host/embedder-callbacks` WIT surface this bypasses on the hot
@@ -777,3 +777,48 @@ dedicated bench_provider fixture that loops N callbacks inside
 one call_export would produce a per-crossing figure independent
 of call_export setup overhead. Nice-to-have; not blocking the
 default-on path (b) landing.
+
+## Update 2026-08-18 — path (b) landed
+
+- `wit/wasmos-host/embedder.wit`: added `host-call-v2` to
+  `wasmos:host/embedder-callbacks` (same signature as `host-call`).
+- `crates/wasmcm-runtime-guest/src/wit_bindings.rs`: added
+  `host_callback_dispatch_wit_v2` routing through the new WIT
+  binding (mirror of the existing `host_callback_dispatch_wit`
+  that handles the legacy `host-call`).
+- `crates/wasmcm-runtime-guest/src/exports.rs`:
+  `host_callback_dispatch` early-returns through
+  `host_callback_dispatch_wit_v2` under
+  `#[cfg(all(feature = "trampoline-inline", target_arch = "wasm32"))]`.
+  The raw-extern arm below is the fallback for `not(feature)`.
+- `crates/wasmcm-runtime-guest/src/host_imports.rs`: removed the
+  `#[cfg(feature = "trampoline-inline")]` extern block for
+  `wasmcm_host_call_v2` plus its non-wasm32 stub. Path (b) means
+  nothing references the raw extern from Rust anymore, so the
+  import goes away and componentize resolves cleanly with no
+  `--adapt` needed.
+- `crates/wasmcm-runtime-guest/Cargo.toml`:
+  `default = ["trampoline-inline"]`.
+- `hosts/rust-cm/src/cm_hosted_linker.rs`:
+  `install_host_provider_dispatcher` shadows the new
+  `wasmos:host/embedder-callbacks::host-call-v2` binding
+  alongside the existing `host-call` shadow.
+- `hosts/rust/src/stubs.rs`: added a `host-call-v2` stub mirror
+  of the existing `host-call` stub so unshadowed embedders get a
+  clean error-string instead of an unresolved-import link
+  failure.
+
+**Verification.** `just build-runtime-guest` succeeds with no
+`--adapt` flag (previously required after 2026-08-15). The
+componentized WIT world lists both `host-call` and
+`host-call-v2` under `wasmos:host/embedder-callbacks`; `env`
+is not a component-level import (raw extern retired). SHA
+receipts refreshed alongside — see the note in
+`crates/wasmcm-runtime-guest/tests/componentize.rs`.
+
+**What retires next.** The `crates/wasmcm-env-adapter/` crate
+and its Justfile `build-env-adapter` recipe were landed as
+scaffolding for the (failed) raw-extern-with-adapter approach.
+They're now unused. Left in place for one cycle in case a JSPI
+consumer wants to re-litigate the raw-extern path with proper
+adapter design; can be deleted after that.

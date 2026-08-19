@@ -350,6 +350,33 @@ pub fn install_host_provider_dispatcher(
             );
         },
     )?;
+    // ADR-017 path (b) — shadow the WIT-typed `host-call-v2` dual
+    // introduced in `wasmos:host/embedder-callbacks` 2026-08-18.
+    // Same wire shape as `host-call`; the name-differentiated
+    // slot lets the runtime-guest fast path
+    // (`#[cfg(feature = "trampoline-inline")]`) route through
+    // wit-bindgen without touching the legacy `host-call` binding.
+    let wit_v2_cbs = callbacks.clone();
+    linker.func_wrap(
+        WIT_EMBEDDER_CALLBACKS_MODULE,
+        "host-call-v2",
+        move |mut caller: Caller<'_, wasmcm_host::HostState>,
+              provider: u32,
+              func: u32,
+              args_ptr: u32,
+              args_len: u32,
+              ret_ptr: u32| {
+            dispatch_wit(
+                &wit_v2_cbs,
+                &mut caller,
+                provider,
+                func,
+                args_ptr,
+                args_len,
+                ret_ptr,
+            );
+        },
+    )?;
     Ok(())
 }
 

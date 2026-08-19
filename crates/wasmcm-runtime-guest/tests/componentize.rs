@@ -332,18 +332,20 @@ fn component_blob_is_deterministic() {
 // (`wasmcm_instance_introspect`) reaches the same emitter so the
 // guest bytes shift; regenerated post-wasm-opt against the
 // FU-1 landing.
-// Regenerated 2026-08-18 after reverting rec #5's
-// `trampoline-inline` default flip (2026-08-18 correction — the
-// flipped default broke `wasm-tools component new` because the raw
-// `env.wasmcm_host_call_v2` extern has no WIT counterpart to
-// resolve at componentize time). The revert removes the raw
-// extern import from the guest bytes → both SHAs shift. Produced
-// on rustc 1.97.1 (stable 2026-07-14) + wasm-tools 1.254.0 +
-// wasm-opt 131. Consumers on divergent toolchain versions will
-// see different SHAs; align toolchain per `docs/toolchain.md` and
-// `rust-toolchain.toml` to reproduce.
+// Regenerated 2026-08-18 for rec #5 path (b) landing —
+// `trampoline-inline` default flipped ON with the WIT-typed
+// `wasmos:host/embedder-callbacks::host-call-v2` dual replacing
+// the raw `env.wasmcm_host_call_v2` extern (which was reverted
+// in the prior 2026-08-18 attempt because `wasm-tools component
+// new` couldn't resolve it). Componentize now succeeds cleanly:
+// the new WIT-typed import lands in the component's world
+// alongside the legacy `host-call`. Guest bytes shift because
+// (a) `env.wasmcm_host_call_v2` is no longer imported, and (b)
+// the fast path now routes through the wit-bindgen shim instead
+// of the raw extern. Produced on rustc 1.97.1 (stable
+// 2026-07-14) + wasm-tools 1.254.0 + wasm-opt 131.
 const EXPECTED_TASK36_SHA: &str =
-    "e5fa9df1827437059890f08b7523f6ae73e771d29ff6d5efac9275b037801e35";
+    "4f4a136789cf917b259427fcf0a4a1c11f5646bccbc270c8dd3a67422c38a2bd";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -362,11 +364,11 @@ const EXPECTED_TASK36_SHA: &str =
 // FU-1 refresh (2026-08-15): resources[] emission in
 // `wasmcm_tools_core::component_json::emit_json`; see
 // EXPECTED_TASK36_SHA comment above.
-// Regenerated 2026-08-18 alongside EXPECTED_TASK36_SHA after
-// reverting rec #5's `trampoline-inline` default flip. Same
-// toolchain caveats as EXPECTED_TASK36_SHA.
+// Regenerated 2026-08-18 alongside EXPECTED_TASK36_SHA for the
+// rec #5 path (b) landing. Same toolchain caveats as
+// EXPECTED_TASK36_SHA.
 const PRE_WASM_OPT_SHA: &str =
-    "913f20b398b00e5909faa965726fd0b6f3b4639d9a0109f818f33305c4f612b5";
+    "20c48d1446dd5864cb374740435c3a5f2610714193e6289af64a2a36d76001ff";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {

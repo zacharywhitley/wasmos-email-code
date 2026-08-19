@@ -183,5 +183,52 @@ pub(crate) fn install_wit_embedder_callbacks(
             );
         },
     )?;
+    // ADR-017 path (b) stub — same shape as `host-call`, distinct
+    // WIT slot. Runtime-guest fast path
+    // (`#[cfg(feature = "trampoline-inline")]`) reaches
+    // `host-call-v2` when the embedder hasn't consciously
+    // shadowed the fast wire. `hosts/rust-cm::install_host_provider_dispatcher`
+    // provides the real body; this stub keeps the import
+    // resolvable + surfaces a clean diagnostic if that shadow
+    // isn't installed.
+    linker.func_wrap(
+        WIT_EMBEDDER_CALLBACKS_MODULE,
+        "host-call-v2",
+        |mut caller: Caller<'_, HostState>,
+         provider: i32,
+         _func: i32,
+         _args_ptr: i32,
+         _args_len: i32,
+         ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let ret_ptr = ret_ptr as u32;
+            let msg = format!(
+                "embedder-callbacks.host-call-v2: no HostCallbackDispatcher registered for provider_handle={provider}",
+            );
+            let msg_bytes = msg.as_bytes();
+            let (str_ptr, str_len) = if let Some(p) =
+                guest_cabi_realloc(&mut caller, u32::try_from(msg_bytes.len()).unwrap_or(0), 1)
+            {
+                if mem.write(caller.as_context_mut(), p as usize, msg_bytes).is_ok() {
+                    (p, u32::try_from(msg_bytes.len()).unwrap_or(0))
+                } else {
+                    (0u32, 0u32)
+                }
+            } else {
+                (0u32, 0u32)
+            };
+            let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &1u32.to_le_bytes());
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 4) as usize,
+                &str_ptr.to_le_bytes(),
+            );
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 8) as usize,
+                &str_len.to_le_bytes(),
+            );
+        },
+    )?;
     Ok(())
 }

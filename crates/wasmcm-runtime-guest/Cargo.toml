@@ -52,30 +52,28 @@ spin = { workspace = true }
 # uses for its wasi-p2-*-cm componentization crates.
 wit-bindgen = "0.36"
 
-# ADR-017 TRAMPOLINE-INLINE (Option C): raw-extern seam that lets the
-# host-callback hot path skip the wit-bindings shim by calling a JS-side
-# `env.wasmcm_host_call_v2` extern directly. **Off by default** —
-# enabling it requires the embedder loader to bind the extern (JS
-# loader in `wit-js-bindgen` does when it sees the import).
+# ADR-017 TRAMPOLINE-INLINE (path (b) landing 2026-08-18): the
+# host-callback fast path is now the WIT-typed `host-call-v2` dual
+# under `wasmos:host/embedder-callbacks`, not the raw `env.*` seam
+# the original ADR proposed. wit-bindgen consumers auto-wire the
+# binding; non-wit-bindgen consumers see a first-class WIT import.
 #
-# ## Why default OFF (correction 2026-08-18)
+# **Default ON** since 2026-08-18 per the 2026-08-15 structural
+# review rec #5, corrected recommendation in ADR-017 §"Update
+# 2026-08-18 — proxy measurement". The failure mode benefit
+# (loud-fail-at-instantiation vs silent-stub trap in the WIT-wire
+# fallback path) reaches embedders by default without the
+# adopter-ergonomics gap the raw-extern flip attempt hit.
 #
-# Rec #5 of the 2026-08-15 structural review flipped this default ON
-# to convert the silent-stub trap into a loud instantiation error.
-# That flip regressed the canonical build: `just build-runtime-guest`
-# runs `wasm-tools component new`, which requires every import to be
-# WIT-typed, and the raw `env.wasmcm_host_call_v2` extern cannot be
-# resolved by the componentize step. Reverted 2026-08-18. See
-# `docs/decisions/ADR-017-trampoline-inline-per-import-seam.md`
-# "Update 2026-08-18" for the correction and the still-open follow-up
-# (adapter-injected componentize, so the flip can land safely).
-#
-# Enabling it today still works — consumers that build the guest as
-# a core module (skipping `wasm-tools component new`) can opt into
-# `--features trampoline-inline` for the ~200–400 ns/crossing saving
-# ADR-017 §1.4 quotes.
+# Consumers who measure the ~20-30 % per-crossing regression as
+# material to their workload can opt out with
+# `default-features = false`; the runtime-guest falls back to the
+# legacy `host-call` (v1) wire under
+# `#[cfg(not(feature = "trampoline-inline"))]`, preserving the
+# raw-extern-free componentize path for JSPI adopters who need
+# the perf claim ADR-017 §1.4 quotes.
 [features]
-default = []
+default = ["trampoline-inline"]
 trampoline-inline = []
 
 # The workspace-level lints deny `unsafe_code`. This crate exists to

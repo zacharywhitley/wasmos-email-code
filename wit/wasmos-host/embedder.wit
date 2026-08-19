@@ -51,6 +51,26 @@ interface embedder-callbacks {
         args: list<u8>,
     ) -> result<list<u8>, string>;
 
+    // ADR-017 TRAMPOLINE-INLINE path (b) — WIT-typed dual for the
+    // `env.wasmcm_host_call_v2` raw-extern seam. Same wire shape as
+    // `host-call`; the name-differentiated slot lets an adopter
+    // shadow the fast path without touching the legacy binding.
+    // Reference impl in `hosts/rust-cm::install_host_provider_dispatcher`;
+    // wit-bindgen consumers get the binding auto-wired via
+    // `wit_bindings.rs` in `wasmcm-runtime-guest`.
+    //
+    // Enabled by default under the `trampoline-inline` feature per
+    // ADR-017 §"Update 2026-08-18 — proxy measurement" — the failure
+    // mode (loud unresolved-import at instantiation, caught by the
+    // WIT world) is safer than the WIT-wire fallback (silent
+    // dispatch through `host-call` into an always-error stub the
+    // adopter didn't know to shadow).
+    host-call-v2: func(
+        provider-handle: u32,
+        func-idx: u32,
+        args: list<u8>,
+    ) -> result<list<u8>, string>;
+
     // -----------------------------------------------------------------
     // Syscall-shaped primitives the runtime guest itself needs from
     // the embedder. Distinct from `wasi:clocks` / `wasi:random`

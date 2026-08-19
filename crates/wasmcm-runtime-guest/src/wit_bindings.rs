@@ -677,6 +677,46 @@ fn host_callback_dispatch_wit(
     func_idx: u32,
     args: &[wasmcm_canonical::ComponentValue],
 ) -> Result<alloc::vec::Vec<wasmcm_canonical::ComponentValue>, wasmcm_runtime::RuntimeError> {
+    dispatch_via_wit(provider_handle, func_idx, args, WitDispatchWire::V1)
+}
+
+/// ADR-017 path (b) — WIT-typed dual for the fast path. Mirror of
+/// [`host_callback_dispatch_wit`] but routes through `host_call_v2`
+/// so an adopter shadowing the fast-path wire receives the call at
+/// the `wasmos:host/embedder-callbacks::host-call-v2` slot while
+/// the legacy `host-call` remains untouched. Same wire shape and
+/// same suspend/resume semantics.
+///
+/// wasm32-only: wit-bindgen's generated `wasmos::host::embedder_callbacks::*`
+/// only exists on wasm32. Non-wasm32 callers should not reach this;
+/// `crate::exports::host_callback_dispatch` cfg-gates the feature
+/// arm on `target_arch = "wasm32"` so native `cargo test` keeps
+/// routing through the raw-extern fallback (which itself no-ops
+/// via the `host_stubs` non-wasm32 shim family in
+/// [`crate::host_imports`]).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn host_callback_dispatch_wit_v2(
+    provider_handle: u32,
+    func_idx: u32,
+    args: &[wasmcm_canonical::ComponentValue],
+) -> Result<alloc::vec::Vec<wasmcm_canonical::ComponentValue>, wasmcm_runtime::RuntimeError> {
+    dispatch_via_wit(provider_handle, func_idx, args, WitDispatchWire::V2)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Copy, Clone)]
+enum WitDispatchWire {
+    V1,
+    V2,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn dispatch_via_wit(
+    provider_handle: u32,
+    func_idx: u32,
+    args: &[wasmcm_canonical::ComponentValue],
+    wire: WitDispatchWire,
+) -> Result<alloc::vec::Vec<wasmcm_canonical::ComponentValue>, wasmcm_runtime::RuntimeError> {
     use crate::codec;
 
     let args_frame = codec::encode_frame(args);
@@ -690,7 +730,14 @@ fn host_callback_dispatch_wit(
             args_frame.len() as u64,
         );
     }
-    let result = wasmos::host::embedder_callbacks::host_call(provider_handle, func_idx, &args_frame);
+    let result = match wire {
+        WitDispatchWire::V1 => {
+            wasmos::host::embedder_callbacks::host_call(provider_handle, func_idx, &args_frame)
+        }
+        WitDispatchWire::V2 => {
+            wasmos::host::embedder_callbacks::host_call_v2(provider_handle, func_idx, &args_frame)
+        }
+    };
     match &result {
         Ok(rf) => unsafe {
             crate::diag::record(

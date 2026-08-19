@@ -817,37 +817,20 @@ mod wasm32_wrappers {
     #[allow(dead_code)]
     const _: u32 = HOST_OK;
 
-    // -----------------------------------------------------------------
-    // ADR-017 TRAMPOLINE-INLINE fast-path seam (Option C).
+    // ADR-017 TRAMPOLINE-INLINE fast-path seam was previously
+    // realized as a direct `env.wasmcm_host_call_v2` raw-extern
+    // here. Removed 2026-08-18 in favor of path (b): the WIT-typed
+    // `wasmos:host/embedder-callbacks::host-call-v2` dual, which
+    // lets `wasm-tools component new` resolve the import cleanly
+    // (no `--adapt` needed) and lets wit-bindgen consumers
+    // auto-wire the binding. See
+    // `docs/decisions/ADR-017-trampoline-inline-per-import-seam.md`
+    // §"Update 2026-08-18 — proxy measurement" for the switch.
     //
-    // Direct `env.wasmcm_host_call_v2` extern with the same 7-arg
-    // C-ABI shape as the pre-Phase-2A `wasmcm_host_call`. Behind the
-    // `trampoline-inline` feature so the extern is only linked when
-    // an adopting embedder (JS via wit-js-bindgen loader) binds it.
-    // See `docs/decisions/ADR-017-trampoline-inline-per-import-seam.md`.
-    //
-    // Wire (identical to the retired `wasmcm_host_call`):
-    //   provider_handle:      u32
-    //   func_idx:             u32
-    //   args_frame_ptr:       u32   (guest linear-memory pointer)
-    //   args_frame_len:       u32
-    //   out_results_ptr:      u32   (guest ptr to u32 out-slot; host writes buf ptr)
-    //   out_results_len_ptr:  u32   (guest ptr to u32 out-slot; host writes buf len)
-    //   out_err_ptr:          u32   (guest ptr to 16-byte err slot; HOST_OK on success)
-    // -> u32                          (reserved; always 0 today)
-    #[cfg(feature = "trampoline-inline")]
-    #[link(wasm_import_module = "env")]
-    unsafe extern "C" {
-        pub fn wasmcm_host_call_v2(
-            provider_handle: u32,
-            func_idx: u32,
-            args_frame_ptr: u32,
-            args_frame_len: u32,
-            out_results_ptr: u32,
-            out_results_len_ptr: u32,
-            out_err_ptr: u32,
-        ) -> u32;
-    }
+    // The raw-extern surface remains available via
+    // `wasmcm_host_call` (the pre-v2 wire) for embedders that
+    // consciously bind it — nothing here referenced v2 from Rust
+    // once the wit-bindgen dispatcher took over.
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -934,19 +917,12 @@ mod host_stubs {
             out_results_len_ptr: u32,
             out_err_ptr: u32,
         ) -> u32;
-        // ADR-017 TRAMPOLINE-INLINE fast-path seam. Kept name-visible
-        // off-wasm32 regardless of the `trampoline-inline` feature so
-        // the exports.rs fast-path body always compiles under
-        // `cargo check` / native `cargo test`.
-        fn wasmcm_host_call_v2(
-            provider_handle: u32,
-            func_idx: u32,
-            args_frame_ptr: u32,
-            args_frame_len: u32,
-            out_results_ptr: u32,
-            out_results_len_ptr: u32,
-            out_err_ptr: u32,
-        ) -> u32;
+        // ADR-017 wasmcm_host_call_v2 raw-extern stub was previously
+        // kept name-visible off-wasm32 so exports.rs fast-path
+        // compiled under `cargo check` / native `cargo test`. Removed
+        // 2026-08-18 alongside the wasm32 extern — path (b)'s WIT-
+        // typed dual (`host-call-v2`) replaces it; the raw extern is
+        // no longer referenced from Rust.
         fn host_create_host_func(
             callback_id: u64,
             ty_ptr: u32,
