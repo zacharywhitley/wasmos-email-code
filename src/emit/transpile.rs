@@ -3019,13 +3019,23 @@ fn populate_core_import_provenance(
 /// `SectionLimited::into_imports`. Mirrors the byte-level re-parse
 /// discipline of [`shim_import_field_name`].
 fn parse_core_module_imports(bytes: &[u8]) -> Vec<(String, String)> {
+    // PR 2.5 fix #5: filter to Func imports only. Memory/table/global
+    // imports never carry WIT ancestry — a raw wasm module can declare
+    // `(import "env" "log" (func …))` AND `(import "env" "log"
+    // (memory …))` in principle, and if we returned both, the second
+    // insertion into `core_import_provenance` would overwrite the
+    // first with a spurious None (since the memory can't resolve).
+    // Restricting to funcs at parse time avoids the collision.
+    use wasmparser::TypeRef;
     let mut out = Vec::new();
     for payload in Parser::new(0).parse_all(bytes) {
         let Ok(payload) = payload else { continue };
         if let Payload::ImportSection(reader) = payload {
             for imp in reader.into_imports() {
                 let Ok(imp) = imp else { continue };
-                out.push((imp.module.to_string(), imp.name.to_string()));
+                if matches!(imp.ty, TypeRef::Func(_)) {
+                    out.push((imp.module.to_string(), imp.name.to_string()));
+                }
             }
         }
     }
@@ -3065,7 +3075,23 @@ fn resolve_core_import_walk(
     };
     // Step 1: match imp_mod against the enclosing Instantiate's arg
     // names to find the source core-instance in this scope.
-    let arg = args.iter().find(|a| a.name == imp_mod)?;
+    //
+    // PR 2.5 fix #4: version-alias fuzziness. `wac plug` and some
+    // `wit-component` transforms across `--merge`/`--adopt` can leave
+    // the wire's core imp_mod at one version alias
+    // (`wasi:io/streams@0.2.0`) while the component-level Instantiate
+    // arg uses another (`@0.2.3`). Retry with bare-namespace compare
+    // when the strict match misses, mirroring the fuzzy discipline
+    // that `lookup_wit_func_by_boundary_name` already uses in the
+    // trampoline path.
+    let arg = args
+        .iter()
+        .find(|a| a.name == imp_mod)
+        .or_else(|| {
+            let imp_bare = imp_mod.split('@').next().unwrap_or(imp_mod);
+            args.iter()
+                .find(|a| a.name.split('@').next().unwrap_or(&a.name) == imp_bare)
+        })?;
     let source_local = arg.core_instance_index;
     // Step 2: the source core-instance is expected to be a
     // FromExports bag — a real module Instantiate would mean
@@ -3237,19 +3263,48 @@ fn resolve_export_of_instance_to_wit(
         }
         CompInstanceProv::Instantiate(rec) => {
             let inner = wiring.scopes.get(&rec.nested_path)?;
-            let export = inner
+            // Direct top-level export match first (fast path).
+            if let Some(export) = inner
                 .component_exports
                 .iter()
-                .find(|e| e.name == export_name)?;
-            match export.kind {
-                ExtractedExternSort::Func => resolve_comp_func_to_wit(
+                .find(|e| e.name == export_name)
+            {
+                match export.kind {
+                    ExtractedExternSort::Func => {
+                        return resolve_comp_func_to_wit(
+                            tree,
+                            wiring,
+                            &rec.nested_path,
+                            export.index,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            // PR 2.5 fix #2: fall back to scanning the nested's
+            // Instance-typed exports and recursing into each — real
+            // wac-plug outputs alias `[method]pollable.block` and
+            // similar canonical-mangled resource-method names by
+            // routing them through an intermediate iface-instance
+            // export rather than as a top-level func export. Without
+            // this scan, `export_name = "[method]X.Y"` misses at the
+            // top level and the walk returns None even though the
+            // forward analog `resolve_export_of_instance` finds it.
+            for entry in &inner.component_exports {
+                if entry.kind != ExtractedExternSort::Instance {
+                    continue;
+                }
+                if let Some(hit) = resolve_export_of_instance_to_wit(
                     tree,
                     wiring,
                     &rec.nested_path,
-                    export.index,
-                ),
-                _ => None,
+                    entry.index,
+                    export_name,
+                ) {
+                    return Some(hit);
+                }
             }
+            None
         }
         CompInstanceProv::FromExports { entries } => {
             let entry = entries.iter().find(|e| e.name == export_name)?;
@@ -3341,6 +3396,30 @@ fn resolve_instance_indirection_to_scope(
             source_comp_inst_index,
             export_name,
         ),
+        // PR 2.5 fix #1: chained AliasedFromInstance. Mirror the
+        // forward analog `resolve_instance_indirection` (~L5072): if
+        // the aliased slot is itself another alias, recurse through
+        // the source instance's export bag to reach the concrete
+        // Instantiate. Real adopt/wac outputs that route through an
+        // intermediate wrapper produce chains of AliasedFromInstance
+        // that the previous _ => None arm silently dropped.
+        CompInstanceProv::AliasedFromInstance {
+            component_instance_index,
+            name,
+        } => {
+            let (inner_scope, inner_idx) = resolve_instance_indirection_to_scope(
+                wiring,
+                scope_path,
+                component_instance_index,
+                &name,
+            )?;
+            resolve_instance_indirection_to_scope(
+                wiring,
+                &inner_scope,
+                inner_idx,
+                export_name,
+            )
+        }
         _ => None,
     }
 }
