@@ -134,6 +134,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bench-provider-guest"
+version = "0.0.1"
+dependencies = [
+ "wit-bindgen 0.36.0",
+]
+
+[[package]]
 name = "bindgen"
 version = "0.70.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

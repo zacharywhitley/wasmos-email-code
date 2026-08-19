@@ -1,0 +1,29 @@
+// ADR-017 rec #5 followup — bench fixture WIT.
+//
+// A minimal component-model surface designed to isolate the
+// wasmtime-native host-callback shim cost (runtime-guest → env.
+// wasmcm_host_call_v2 → CmHostedLinker::install_host_provider_
+// dispatcher's shadowing binding → CallbackRegistry lookup → user
+// closure) from the surrounding call_export setup overhead the
+// existing sandwich-based bench conflates.
+//
+// The guest exports `run(iters)` that loops calling
+// `counter.tick()`, giving criterion a division-by-iters denominator
+// for per-crossing cost. `tick` returns u64 so the callback body can
+// hand back a lightweight value (epoch nanos, atomic counter, or
+// anything that fits) without dragging list-encoding overhead into
+// the measurement.
+//
+// See docs/decisions/ADR-017-trampoline-inline-per-import-seam.md
+// §"Followup measurement still worth having" for context.
+
+package bench:provider@0.1.0;
+
+interface counter {
+    tick: func() -> u64;
+}
+
+world guest {
+    import counter;
+    export run: func(iters: u32) -> u64;
+}

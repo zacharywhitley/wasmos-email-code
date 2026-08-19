@@ -20,6 +20,7 @@ members = [
     "crates/wasmcm-transpile",
     "crates/wasmcm-wamr-proxy",
     "crates/m12c-async-lift-fixture",
+    "crates/bench-provider-guest",
     "hosts/rust",
     "hosts/rust-cm",
     "hosts/wamr-cm",

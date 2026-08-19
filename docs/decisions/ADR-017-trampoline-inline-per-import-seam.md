@@ -823,6 +823,50 @@ They're now unused. Left in place for one cycle in case a JSPI
 consumer wants to re-litigate the raw-extern path with proper
 adapter design; can be deleted after that.
 
+## Update 2026-08-19 — bench_provider fixture landed
+
+The "followup measurement still worth having" note above (dedicated
+bench_provider fixture isolating shim cost from call_export setup)
+lands as `crates/bench-provider-guest/`:
+
+- `wit/world.wit` — `bench:provider/counter` interface with `tick:
+  func() -> u64`; `guest` world importing counter and exporting
+  `run: func(iters: u32) -> u64`.
+- `src/lib.rs` — wit-bindgen guest that XOR-folds `tick()` returns
+  across `iters` iterations to defeat DCE. Nothing else in the
+  loop — measured cost is dominated by the shim roundtrip.
+- Justfile `build-bench-provider` recipe builds the cdylib +
+  componentizes to `dist/bench_provider.component.wasm`.
+
+The bench harness at `hosts/rust-cm/benches/host_callback_shim.rs`
+gains a second criterion group `bench_shim_isolated /
+run_via_runtime_guest`:
+
+- Loads runtime-guest via `RuntimeGuest::new` (CmHostedLinker under
+  the hood).
+- Registers `bench:provider/counter@0.1.0` (arity 1) + a callback
+  for func_idx 0 (`tick`) returning a single-u64 value frame.
+- Parses bench_provider, builds an imports frame mapping
+  `bench:provider/counter@0.1.0` to the provider handle,
+  instantiates.
+- Warmup + criterion loop call `run(1000)`. Each iteration triggers
+  1000 shim crossings; `Throughput::Elements` normalises the
+  reported number to per-crossing cost. Post-run assertion verifies
+  the shim actually fired the expected number of times.
+
+Both the runtime-guest and bench_provider fixtures skip (return
+criterion-successful with `SKIP=<reason>` on stderr) if missing,
+matching the sandwich bench's semantics; `cargo bench --workspace`
+on a partial checkout still passes. Env-var overrides
+(`WASMCM_RUNTIME_GUEST` / `WASMCM_BENCH_PROVIDER`) let CI point at
+non-default paths.
+
+Verified via `cargo bench --bench host_callback_shim -- --test
+bench_shim_isolated` — reports `total_crossings=2000` (1000
+warmup + 1000 bench iter) confirming the pipeline is live end-to-
+end. A real measurement run (drop `--test`) produces the per-
+crossing figure the ADR §Phase 3 decision rule consumes.
+
 ## Update 2026-08-19 — env-adapter scaffolding retired
 
 Path (b) has held green for a full cycle with no consumer taking

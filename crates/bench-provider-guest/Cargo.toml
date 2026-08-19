@@ -1,0 +1,29 @@
+[package]
+name = "bench-provider-guest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Minimal component-model guest for ADR-017 rec #5 followup — imports bench:provider/counter.tick and exports run(iters), used by hosts/rust-cm/benches/host_callback_shim.rs to isolate the wasmtime-native callback shim cost from surrounding call_export setup overhead."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.36"
+
+# wit-bindgen's macro-generated glue contains a small amount of
+# `unsafe` at the canonical ABI boundary. Match the sibling
+# `wasmcm-runtime-guest` / `wasmcm-tools-guest` pattern of allowing
+# it at the crate level rather than fighting the workspace-level
+# deny.
+[lints.rust]
+unsafe_code = "allow"
+missing_docs = "allow"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+doc_markdown = "allow"
+missing_safety_doc = "allow"
+missing_errors_doc = "allow"

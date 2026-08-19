@@ -263,6 +263,33 @@ build-tools-component:
     echo "built: dist/wasmcm_tools.component.wasm"
     shasum -a 256 "$RAW" dist/wasmcm_tools.component.wasm
 
+# Build the bench_provider fixture (ADR-017 rec #5 followup) — a
+# minimal component that imports `bench:provider/counter.tick` and
+# exports `run(iters) -> u64`. Consumed by
+# `hosts/rust-cm/benches/host_callback_shim.rs::bench_shim_isolated`
+# to measure per-crossing shim cost independent of call_export
+# setup overhead. Skipped by the bench if this artifact is missing
+# (see the bench's SKIP semantics).
+#
+# Not chained into `build-guests` — the bench is opt-in.
+build-bench-provider:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for bin in wasm-tools wasm-opt; do
+        if ! command -v "$bin" >/dev/null 2>&1; then
+            echo "error: $bin not on PATH. See docs/toolchain.md." >&2
+            exit 1
+        fi
+    done
+    cargo build -p bench-provider-guest --target wasm32-unknown-unknown --release
+    RAW="target/wasm32-unknown-unknown/release/bench_provider_guest.wasm"
+    wasm-opt {{WASM_OPT_FLAGS}} "$RAW" -o "$RAW.opt"
+    mv "$RAW.opt" "$RAW"
+    mkdir -p dist
+    wasm-tools component new "$RAW" -o dist/bench_provider.component.wasm
+    echo "built: dist/bench_provider.component.wasm"
+    shasum -a 256 "$RAW" dist/bench_provider.component.wasm
+
 # Build every guest artifact (runtime-guest + tools) in one shot. This is
 # the canonical build for every embedder — the resulting `dist/` layout is
 # what the sibling repos (webassembly4j, wasi-rs) and the in-tree sandwich
