@@ -260,6 +260,119 @@ exclude = [
     # `cargo component build -p <crate>` is unchanged.)
 ]
 
+# ---------------------------------------------------------------------------
+# Shared dependency pins — inherited via `foo = { workspace = true }` in
+# each in-tree crate's `[dependencies]`.  Introducing this table stops the
+# 199 raw `path = "..."` / duplicated third-party pins from drifting: the
+# workspace was previously sitting on `wasmtime = "46.0.1"` vs `"47.0.2"`,
+# `thiserror = "1"` vs `"2"`, `anyhow = "1"` vs `"1.0"`, and `wat = "1"`
+# vs `"1.0"` splits.  Same shape the sibling `wasm-cm/Cargo.toml` ships.
+#
+# Feature-shape policy:
+#   - Third-party pins declare version + default-features only; each
+#     consumer adds its own `features = [...]` list.  Keeps the shared
+#     declaration terse and lets crates that need `default-features =
+#     false` continue to opt out per-consumer.
+#   - Excluded workspace roots (see `exclude = [...]` above) CANNOT
+#     inherit — their versions are aligned by hand in a follow-up
+#     commit rather than by inheritance.
+# ---------------------------------------------------------------------------
+[workspace.dependencies]
+# --- runtime + component-model substrate --------------------------------
+wasmtime = "47.0.2"
+wasmtime-wasi = "47.0.2"
+wasmparser = "0.253"
+wat = "1"
+wit-bindgen = "0.44"
+wit-bindgen-rt = "0.44.0"
+# --- error / logging / serialization -----------------------------------
+anyhow = "1"
+thiserror = "2"
+log = "0.4"
+tracing = "0.1"
+serde = "1"
+serde_json = "1"
+# --- async plumbing ----------------------------------------------------
+tokio = "1"
+futures = "0.3"
+futures-core = "0.3"
+futures-util = "0.3"
+# --- HTTP / websocket --------------------------------------------------
+reqwest = "0.12"
+hyper = "1"
+hyper-util = "0.1"
+http-body-util = "0.1"
+tokio-tungstenite = "0.29"
+tungstenite = "0.29"
+# --- crypto / hashing / encoding ---------------------------------------
+base64 = "0.22"
+blake3 = "1"
+hex = "0.4"
+sha2 = "0.10"
+getrandom = "0.3"
+# --- misc utilities ----------------------------------------------------
+bytes = "1"
+regex = "1"
+tempfile = "3"
+uuid = "1"
+# --- filesystem / net syscall bridges ----------------------------------
+filetime = "0.2"
+libc = "0.2"
+socket2 = "0.6"
+# --- object storage ----------------------------------------------------
+object_store = "0.14"
+duckdb = "1.4"
+# --- in-tree crates (path deps) ----------------------------------------
+adapter-endive               = { path = "crates/adapter-endive",               version = "0.1.0" }
+adapter-js                   = { path = "crates/adapter-js",                   version = "0.1.0" }
+adapter-wamr                 = { path = "crates/adapter-wamr",                 version = "0.1.0" }
+adapter-wasm-cm              = { path = "crates/adapter-wasm-cm",              version = "0.1.0" }
+adapter-wasmtime             = { path = "crates/adapter-wasmtime",             version = "0.1.0" }
+host-wamr                    = { path = "crates/host-wamr",                    version = "0.1.0" }
+wasmos-artifact-cache        = { path = "crates/wasmos-artifact-cache",        version = "0.1.0" }
+wasmos-artifact-cache-http   = { path = "crates/wasmos-artifact-cache-http",   version = "0.1.0" }
+wasmos-artifact-resolver     = { path = "crates/wasmos-artifact-resolver",     version = "0.1.0" }
+wasmos-audit                 = { path = "crates/wasmos-audit",                 version = "0.1.0" }
+wasmos-bootstrap-log         = { path = "crates/wasmos-bootstrap-log",         version = "0.1.0" }
+wasmos-capability            = { path = "crates/wasmos-capability",            version = "0.1.0" }
+wasmos-capability-authority  = { path = "crates/wasmos-capability-authority",  version = "0.1.0" }
+wasmos-chronos               = { path = "crates/wasmos-chronos",               version = "0.1.0" }
+wasmos-chronos-e2e           = { path = "crates/wasmos-chronos-e2e",           version = "0.1.0" }
+wasmos-cm-provider           = { path = "crates/wasmos-cm-provider",           version = "0.1.0" }
+wasmos-cm-selector           = { path = "crates/wasmos-cm-selector",           version = "0.1.0" }
+wasmos-component-manager     = { path = "crates/wasmos-component-manager",     version = "0.1.0" }
+wasmos-continuity-provider   = { path = "crates/wasmos-continuity-provider",   version = "0.1.0" }
+wasmos-control-plane-ref     = { path = "crates/wasmos-control-plane-ref",     version = "0.1.0" }
+wasmos-daemon                = { path = "crates/wasmos-daemon",                version = "0.1.0" }
+wasmos-delivery-boot         = { path = "crates/wasmos-delivery-boot",         version = "0.1.0" }
+wasmos-girder-continuity     = { path = "crates/wasmos-girder-continuity",     version = "0.1.0" }
+wasmos-girder-provider       = { path = "crates/wasmos-girder-provider",       version = "0.1.0" }
+wasmos-graph                 = { path = "crates/wasmos-graph",                 version = "0.1.0" }
+wasmos-handoff               = { path = "crates/wasmos-handoff",               version = "0.1.0" }
+wasmos-http-provider         = { path = "crates/wasmos-http-provider",         version = "0.1.0" }
+wasmos-init                  = { path = "crates/wasmos-init",                  version = "0.1.0" }
+wasmos-inspect               = { path = "crates/wasmos-inspect",               version = "0.1.0" }
+wasmos-machine               = { path = "crates/wasmos-machine",               version = "0.1.0" }
+wasmos-manifest-codec        = { path = "crates/wasmos-manifest-codec",        version = "0.1.0" }
+wasmos-metrics               = { path = "crates/wasmos-metrics",               version = "0.1.0" }
+wasmos-node                  = { path = "crates/wasmos-node",                  version = "0.1.0" }
+wasmos-observability-provider = { path = "crates/wasmos-observability-provider", version = "0.1.0" }
+wasmos-platform-cloudflare   = { path = "crates/wasmos-platform-cloudflare",   version = "0.1.0" }
+wasmos-platform-fly          = { path = "crates/wasmos-platform-fly",          version = "0.1.0" }
+wasmos-platform-nanos        = { path = "crates/wasmos-platform-nanos",        version = "0.1.0" }
+wasmos-resolver              = { path = "crates/resolver",                     version = "0.1.0" }
+wasmos-runtime-provider      = { path = "crates/wasmos-runtime-provider",      version = "0.1.0" }
+wasmos-scheduler             = { path = "crates/wasmos-scheduler",             version = "0.1.0" }
+wasmos-scheduler-compat      = { path = "crates/wasmos-scheduler-compat",      version = "0.1.0" }
+wasmos-security              = { path = "crates/wasmos-security",              version = "0.1.0" }
+wasmos-size-report           = { path = "crates/wasmos-size-report",           version = "0.1.0" }
+wasmos-snapshot-cache        = { path = "crates/wasmos-snapshot-cache",        version = "0.1.0" }
+wasmos-sql-types             = { path = "crates/wasmos-sql-types",             version = "0.1.0" }
+wasmos-time                  = { path = "crates/wasmos-time",                  version = "0.1.0" }
+wasmos-tvm-provider          = { path = "crates/wasmos-tvm-provider",          version = "0.1.0" }
+wasmos-wasi-provider         = { path = "crates/wasmos-wasi-provider",         version = "0.1.0" }
+wasmos-workflow              = { path = "crates/wasmos-workflow",              version = "0.1.0" }
+
 # Aggressive size profile for wasm artifacts we ship — wasmos-init and
 # any future core / component builds that land in `dist/`. Applied via
 # `cargo build --profile wasm-release`. Kept off `[profile.release]`
