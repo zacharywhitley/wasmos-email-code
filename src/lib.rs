@@ -19,6 +19,15 @@ pub use component::{walk as walk_component, ComponentTree, WalkError};
 pub use emit::{AsyncFallback, AsyncImports, EmitOptions, Role};
 pub use emit::typed_client::{generate as generate_typed_client, GeneratedClient};
 
+// PR 2 (Option E Phase B) test-only escape hatch — reverse-look up
+// one core-side wasm `(imp_mod, imp_field)` at a specific
+// core-instance and return the WIT-space `(namespace, function_name)`
+// pair the import ultimately targets (or `None` for canon intrinsics /
+// peer aliases / internal composed boundaries). `#[doc(hidden)]` on
+// the definition — not part of the semver surface.
+#[doc(hidden)]
+pub use emit::transpile::wiring_reverse_lookup_for_test;
+
 pub struct Generated {
     pub world_name: String,
     pub js: String,
