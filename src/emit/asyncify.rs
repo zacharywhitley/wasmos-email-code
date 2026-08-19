@@ -206,3 +206,27 @@ fn transform_via_shell(
 
     Ok(bytes_out)
 }
+
+/// Detect whether any core module in the composed component declares
+/// a wasm64 memory. Asyncify's descriptor layout is i32-only (wasm32);
+/// mixing a wasm64 module in would silently corrupt the pointer
+/// arithmetic in `asyncify_start_unwind` / `start_rewind`. The
+/// transpile-level Asyncify gate rejects up front rather than emit
+/// a driver that could under/overflow.
+pub fn uses_wasm64(tree: &crate::component::ComponentTree) -> bool {
+    use wasmparser::{Parser, Payload};
+    for m in &tree.core_modules {
+        for payload in Parser::new(0).parse_all(&m.bytes) {
+            let Ok(payload) = payload else { continue };
+            if let Payload::MemorySection(reader) = payload {
+                for entry in reader {
+                    let Ok(mem) = entry else { continue };
+                    if mem.memory64 {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}

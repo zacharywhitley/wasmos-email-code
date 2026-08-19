@@ -74,6 +74,16 @@ impl AsyncFallback {
             )),
         }
     }
+    /// True when the emitter must run Binaryen's Asyncify pass over
+    /// the composed component's core modules AND inline the JS-side
+    /// Asyncify driver into the emitted `.mjs`. Consumed by both
+    /// `emit::transpile::emit_with_options` (which owns the bytes) and
+    /// `emit::js::emit_with_options` + `emit_instantiate` (which push
+    /// the driver + wire bindInstance).
+    pub fn needs_asyncify_transform(self) -> bool {
+        matches!(self, Self::Asyncify | Self::Dual)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             AsyncFallback::None => "none",

@@ -50,6 +50,16 @@ pub fn emit_with_options(
     if !ctx.options.async_imports.is_empty() {
         out.push_str(JS_SUSPENSION_REGISTRY);
         writeln!(out)?;
+        // PR 3 — inline the Asyncify driver right after the suspension
+        // registry so it can populate `_SUSPENSION_BACKENDS.asyncify`
+        // (which JS_SUSPENSION_REGISTRY declared as `null`). The
+        // JSPI-first precedence in `_selectSuspensionBackend` still
+        // wins on JSPI-capable hosts; the driver is dead weight there
+        // but nothing traps.
+        if ctx.options.async_fallback.needs_asyncify_transform() {
+            out.push_str(crate::marshal::JS_ASYNCIFY_DRIVER);
+            writeln!(out)?;
+        }
         emit_suspension_guard(&mut out)?;
         emit_async_fallback_notice(ctx.options.async_fallback, &mut out)?;
     }
@@ -743,6 +753,23 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     emit_wasi_version_aliases(ctx, ctx.import_ifaces.iter(), out)?;
     writeln!(out, "    const _instance_ = await WebAssembly.instantiate(module, _wasmImports);")?;
     writeln!(out, "    _instance = _instance_;")?;
+    // PR 3 — allow-list-and-emit: bind an Asyncify driver to the primary
+    // instance when the caller opted into an Asyncify fallback AND the
+    // instance actually carries the `asyncify_*` exports (Phase A stays
+    // snapshot-identical: this whole block emits only under `Asyncify`/
+    // `Dual`). `bindInstance` probes the memory + realloc export names
+    // and throws a clear message if either is missing.
+    if ctx.options.async_fallback.needs_asyncify_transform() {
+        writeln!(
+            out,
+            "    if (_SUSPENSION_BACKENDS.asyncify && _SUSPENSION_BACKENDS.asyncify.isAvailable(_instance)) {{"
+        )?;
+        writeln!(
+            out,
+            "        _SUSPENSION_BACKENDS.asyncify.bindInstance(_instance, \"memory\", \"cabi_realloc\", 16384);"
+        )?;
+        writeln!(out, "    }}")?;
+    }
     writeln!(out, "    _memory = _instance.exports.memory;")?;
     writeln!(
         out,

@@ -304,6 +304,12 @@ fn run_generate(args: LegacyArgs) -> Result<()> {
 /// degrade to `none` at runtime. The emitted module still loads and
 /// its JSPI path still works — Firefox / Safari hosts just cannot
 /// suspend until the driver is bundled.
+// PR 3 — allow-list-and-emit: Asyncify is now implemented under the
+// `asyncify` cargo feature; Dual remains unimplemented (its two-blob
+// emit lives in a subsequent PR). Under `#[cfg(feature = "asyncify")]`
+// only Dual triggers the warning; without the feature both Asyncify
+// and Dual warn, and the transpile-side bail turns the actual attempt
+// into a hard error at emit time.
 fn warn_if_fallback_unimplemented(fallback: AsyncFallback, async_imports_empty: bool) {
     if async_imports_empty && fallback != AsyncFallback::None {
         eprintln!(
@@ -314,13 +320,22 @@ fn warn_if_fallback_unimplemented(fallback: AsyncFallback, async_imports_empty: 
     }
     match fallback {
         AsyncFallback::None => {}
-        AsyncFallback::Asyncify | AsyncFallback::Dual => {
+        AsyncFallback::Asyncify => {
+            #[cfg(not(feature = "asyncify"))]
             eprintln!(
-                "warning: --async-fallback={} is accepted for CLI stability but the wasm-opt \
-                 transform pipeline is not yet wired (Phase B PR 3+). Non-JSPI hosts will \
-                 throw the lazy per-call error at the first suspending call until the driver \
-                 ships. See docs/design-async-phase-b.md.",
-                fallback.as_str()
+                "warning: --async-fallback=asyncify requires the `asyncify` cargo feature — \
+                 rebuild with `cargo install wit-js-bindgen --features asyncify` or set \
+                 WIT_JS_BINDGEN_WASM_OPT=path/to/wasm-opt to shell out. The current build \
+                 will bail at emit time when the transform runs."
+            );
+            // With `asyncify` feature ON: the transform is wired end-to-end;
+            // no warning fires. Silent success is the desired signal.
+        }
+        AsyncFallback::Dual => {
+            eprintln!(
+                "warning: --async-fallback=dual is accepted for CLI stability but the \
+                 two-blob emit pipeline is not yet wired (Phase B PR 4). Falls back to \
+                 Asyncify semantics (single blob). See docs/design-async-phase-b.md."
             );
         }
     }
