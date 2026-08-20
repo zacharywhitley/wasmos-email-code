@@ -50,6 +50,16 @@ pub fn emit_with_options(
     // annotation, not part of the generated code.
     if ctx.async_surface_seen {
         writeln!(out, "// p3: async surface detected (--async-abi={{auto|p3}})")?;
+        // Phase C C5b — advertise that top-level import wrappers now
+        // bridge Promise / AsyncIterable / Error through the scheduler's
+        // host-side helpers (`_scheduler.futureNewFromPromise`, etc.)
+        // rather than the legacy `_lowerFuture` / `_lowerStream` /
+        // `_lowerErrorContext` primitives. See
+        // docs/design-async-phase-c5b-async-lower-emit.md §Step 1.
+        writeln!(
+            out,
+            "// p3: import wrappers bridge Promise / AsyncIterable / Error via scheduler (C5b)"
+        )?;
     }
     // PR3.5d — banner listing the exact `wasm-opt` invocation + derived
     // allow-list. Consumer / Implementer roles only (transpile owns
