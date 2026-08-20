@@ -58,8 +58,6 @@
 //! * `WASMOS_ADAPTER_WASM_CM` — path to adapter_wasm_cm.component.wasm
 //! * `WASI_RS_TARGET` — dir containing wasi_p3_http_cm.component.wasm
 
-#![allow(deprecated)]
-
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;

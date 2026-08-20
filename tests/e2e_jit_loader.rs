@@ -15,8 +15,6 @@
 //! install semantics, different tier: guest-driven via WIT vs
 //! host-driven via JNI.
 
-#![allow(deprecated)]
-
 use std::path::PathBuf;
 
 use wasmtime::component::{Component, Linker};

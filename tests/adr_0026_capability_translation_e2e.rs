@@ -31,8 +31,6 @@
 //! The two `Denied` / `Permit` cases are `#[ignore]`-gated so a fresh
 //! clone of wasmos without the wasm-cm sibling checkout does not fail.
 
-#![allow(deprecated)]
-
 use std::sync::Arc;
 
 use base64::Engine as _;

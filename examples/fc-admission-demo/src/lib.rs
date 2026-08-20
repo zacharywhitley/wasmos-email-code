@@ -20,8 +20,6 @@
 //! [`AdmissionController`] loading fc-admission.wasm and passes it
 //! in as the gate. The unit tests in this file swap in a mock.
 
-#![allow(deprecated)]
-
 use anyhow::{anyhow, Result};
 use wasmos_runtime::admission::{AdmissionController, AdmissionRefused, Capability};
 use wasmos_runtime::internal::HostState;

@@ -58,8 +58,6 @@
 // `src/lib.rs` remains under strict clippy pedantic.
 #![allow(clippy::pedantic, clippy::nursery)]
 
-#![allow(deprecated)]
-
 use std::path::{Path, PathBuf};
 
 use futures_util::{SinkExt, StreamExt};

@@ -50,8 +50,6 @@
 //! Env override: `WASMOS_ADAPTER_WASM_CM` — path to
 //! `adapter_wasm_cm.component.wasm`.
 
-#![allow(deprecated)]
-
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;

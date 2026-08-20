@@ -34,8 +34,6 @@
 //! ../wasm-cm/target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.wasm
 //! (override with WASMCM_RUNTIME_GUEST_WASM).
 
-#![allow(deprecated)]
-
 use std::path::PathBuf;
 
 use wasmtime::component::{Component, Linker};

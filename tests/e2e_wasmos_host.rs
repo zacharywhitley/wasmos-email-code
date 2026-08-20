@@ -22,8 +22,6 @@
 //! covered separately once the sibling agent's HttpGuest / TimersGuest
 //! land.
 
-#![allow(deprecated)]
-
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;

@@ -25,8 +25,6 @@
 //! * Calling any continuity op on a `HostState` without a
 //!   `ContinuityCtx` returns an `internal` error rather than trapping.
 
-#![allow(deprecated)]
-
 use wasm_continuity::{ContinuityEvent, Generation, WorkloadId};
 use wasmos_runtime::continuity::{
     wasmos::continuity::{kv as continuity_kv_wit, substrate as substrate_wit, types as types_wit},

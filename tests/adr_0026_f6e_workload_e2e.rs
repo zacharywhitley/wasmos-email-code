@@ -97,8 +97,6 @@
 //! this file adds is the sandbox-side proof: canon-lift
 //! `list<record>` returns, canon-lower `string` args.
 
-#![allow(deprecated)]
-
 use wasmcm_cm_host::component_runtime::RuntimeGuest;
 use wasmcm_cm_host::TranslatedCap;
 use wasmos_runtime::grants_introspect::GuestGrant;

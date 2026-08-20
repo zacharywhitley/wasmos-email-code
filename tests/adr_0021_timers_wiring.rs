@@ -31,15 +31,13 @@
 //! importing `wasmos:host/timers/monotonic-now-nanos` and observes
 //! a real call."
 
-#![allow(deprecated)]
-
 use std::sync::Arc;
 
 use wasmos_component_manager::{
     instantiate_component_async, ComponentManager, Config as CmConfig, LinkerBuilder,
 };
 use wasmos_runtime::component_manager_boot::RuntimeLinkerBuilder;
-use wasmos_runtime::HostState;
+use wasmos_runtime::internal::HostState;
 
 use wasmtime::component::{Component, Val};
 

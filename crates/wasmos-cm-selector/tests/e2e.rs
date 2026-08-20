@@ -30,8 +30,6 @@
 // `#[allow]` on each helper.
 #![allow(dead_code, unused_imports)]
 // Suppress deprecation warnings for the duration of the compat cycle.
-#![allow(deprecated)]
-
 use wasmos_capability::{
     CapabilityId, Provider, ProviderId, ProviderProvenance, ProviderRegistry, Requirement,
     RequirementClass,

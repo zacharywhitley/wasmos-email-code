@@ -23,13 +23,11 @@
 //! `../wasi-rs/target/wasm32-unknown-unknown/release`), same convention
 //! as `wasip3_smoke.rs`.
 
-#![allow(deprecated)]
-
 use std::path::PathBuf;
 
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Config, Engine, Store};
-use wasmos_runtime::{caps, HostState};
+use wasmos_runtime::internal::{caps, HostState};
 
 fn wasip3_target_dir() -> PathBuf {
     if let Ok(v) = std::env::var("WASI_RS_TARGET") {

@@ -51,8 +51,6 @@
 // migration note on its docstring, but it IS the legitimate embedder
 // API for driving the wasmtime linker directly. Silence for the
 // example rather than scatter `#[allow]` at every callsite.
-#![allow(deprecated)]
-
 use std::{
     sync::{Arc, Mutex},
     time::Duration,

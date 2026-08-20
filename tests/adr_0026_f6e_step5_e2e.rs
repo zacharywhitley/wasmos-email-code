@@ -36,8 +36,6 @@
 //! `runtime-guest.wasm` must exist. `#[ignore]`-gated because it's
 //! a workspace-built artefact.
 
-#![allow(deprecated)]
-
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -52,7 +50,8 @@ use wasmos_runtime::capability_translation::WasmosCapabilityRouter;
 use wasmos_runtime::component_manager_boot::{
     RuntimeLaneDispatcher, RuntimeLinkerBuilder,
 };
-use wasmos_runtime::{load_runtime_guest_bytes, HostState};
+use wasmos_runtime::internal::HostState;
+use wasmos_runtime::load_runtime_guest_bytes;
 use wasmos_sql_types::procedures::{
     InvocationContext, ProcedureProvider, ProcedureResult,
 };

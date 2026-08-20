@@ -5,16 +5,14 @@
 //! expected lifecycle state + description, and a SELECT against
 //! wasmos.system.info round-trips the boot's own system_id.
 
-#![allow(deprecated)]
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wasmos_component_manager::LinkerBuilder;
 use wasmos_runtime::bootstrap::{init, init_with, BootstrapOptions, SystemState};
 use wasmos_runtime::component_manager_boot::RuntimeLinkerBuilder;
+use wasmos_runtime::internal::HostState;
 use wasmos_runtime::projections::Value;
-use wasmos_runtime::HostState;
 use wasmtime::component::Linker;
 
 

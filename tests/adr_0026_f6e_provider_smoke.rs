@@ -20,8 +20,6 @@
 //! `runtime-guest.wasm` must exist. `#[ignore]`-gated because it's
 //! a workspace-built artefact.
 
-#![allow(deprecated)]
-
 use wasmcm_cm_host::component_runtime::RuntimeGuest;
 use wasmos_runtime::grants_introspect::GuestGrant;
 use wasmos_runtime::grants_introspect_provider;

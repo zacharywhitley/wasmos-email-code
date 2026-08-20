@@ -22,8 +22,6 @@
 // legitimate embedder API for driving the wasmtime linker directly.
 // Silence the deprecation for the whole test crate rather than
 // scatter `#[allow]` at every callsite.
-#![allow(deprecated)]
-
 use std::sync::{Arc, Mutex};
 
 use wasmos_audit::{AuditEvent, AuditId, AuditSink, Field, Outcome};

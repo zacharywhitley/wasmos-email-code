@@ -24,8 +24,6 @@
 //! via `just build-adapter-wasm-cm`). Env override:
 //! `WASMOS_ADAPTER_WASM_CM` — path to the componentized adapter.
 
-#![allow(deprecated)]
-
 use std::path::PathBuf;
 
 use futures_util::{SinkExt, StreamExt};

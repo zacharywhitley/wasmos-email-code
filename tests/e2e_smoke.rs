@@ -14,8 +14,6 @@
 //! nested component would drive adapter-wasm-cm's full path; that's Phase-4-
 //! shaped work.
 
-#![allow(deprecated)]
-
 use std::path::PathBuf;
 
 use wasmtime::component::{Component, Linker};

@@ -37,8 +37,6 @@
 //! separate crates and Cargo has no clean shared-module story for
 //! integration tests.
 
-#![allow(deprecated)]
-
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
