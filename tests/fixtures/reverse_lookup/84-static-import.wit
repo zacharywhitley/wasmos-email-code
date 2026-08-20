@@ -1,0 +1,13 @@
+package local:demo;
+
+interface registry {
+  resource session {
+    constructor(id: u32);
+    make-default: static func() -> session;
+    get-id: func() -> u32;
+  }
+}
+
+world w {
+  import registry;
+}

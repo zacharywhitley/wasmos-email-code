@@ -531,6 +531,53 @@ fn iface_resource_drop_82b_misses() {
     );
 }
 
+// ─── Task #11 Gap D — resource static import on iface wire ──────
+
+#[test]
+fn iface_resource_static_84_hits() {
+    // `84-static-import.wasm`: interface-literal wire whose core
+    // module imports [static]session.make-default. Static-method
+    // mangling is a distinct canonical-ABI form from
+    // method/constructor — the Instance-typed-export scan must
+    // traverse it identically.
+    let got = resolve_rl(
+        "84-static-import.wasm",
+        &[],
+        1,
+        "local:demo/registry",
+        "[static]session.make-default",
+    );
+    assert_eq!(
+        got,
+        vec![(
+            "local:demo/registry".to_string(),
+            "[static]session.make-default".to_string(),
+        )],
+        "resource static must resolve on the iface-literal wire — \
+         same code path as Gap C's constructor",
+    );
+}
+
+#[test]
+fn iface_resource_static_84_method_still_hits() {
+    // Sibling [method]session.get-id still resolves — proves the
+    // static's addition did not shadow the method walk path.
+    let got = resolve_rl(
+        "84-static-import.wasm",
+        &[],
+        1,
+        "local:demo/registry",
+        "[method]session.get-id",
+    );
+    assert_eq!(
+        got,
+        vec![(
+            "local:demo/registry".to_string(),
+            "[method]session.get-id".to_string(),
+        )],
+    );
+}
+
 // ─── walk-correctness #3 Step 11: forward-walk fail-loud guard ──
 
 #[test]
