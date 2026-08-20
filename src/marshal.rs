@@ -833,3 +833,480 @@ until Phase C C6 (docs/design-async-phase-c.md §Step 8)"
     );
 }
 "#;
+
+/// Phase C P3 scheduler skeleton — gated on `async_surface_seen`.
+///
+/// The full scheduler surface (Task / Waitable / WaitableSet /
+/// Scheduler classes + wire constants + helpers). Emitted after
+/// [`JS_P3_WAITABLES`] but unreferenced from wrapper bodies at C3;
+/// C5a wires async-lift emit onto `Scheduler.callAsyncExport` and
+/// C5b wires async-lower emit onto `Scheduler.liftHostImport`. See
+/// docs/design-async-phase-c.md §"The scheduler".
+///
+/// Byte-invisible to every sync-only fixture. Additively re-blesses
+/// the 5 async fixtures (40-44) — no wrapper-code change, just the
+/// new scheduler prelude appearing after the C1 waitables block.
+///
+/// Re-uses `_makeHandleTable` from [`JS_RUNTIME`] (always emitted
+/// first, so the factory is in scope by the time this block runs).
+/// The design permitted a colocated copy if the runtime factory were
+/// missing, but it is not — a duplicate would collide at module
+/// scope. The unified `_waitables` table lives on each `Scheduler`
+/// instance rather than as a top-level singleton, so the migration
+/// to per-instance ownership at C4 stays surgical.
+pub const JS_P3_SCHEDULER: &str = r#"// -----------------------------------------------------------------
+// Phase C P3 scheduler (gated on async_surface_seen).
+//
+// Task / Waitable / WaitableSet / Scheduler classes plus wire codes.
+// Unreferenced from wrapper bodies at C3; wired from lift/lower emit
+// at C5a / C5b. Keeping the scheduler in a gated prelude preserves the
+// sync-only invariant (no snapshot drift on any world without a
+// future / stream / async surface).
+// -----------------------------------------------------------------
+
+// Event codes — wire values match the reference interpreter and
+// wit-bindgen guest-Rust (canonical-abi/definitions.py::EventCode),
+// which in turn match jco (intrinsics/p3/async_task.rs) and wasmtime
+// (crates/wasmtime/src/runtime/component/concurrent.rs).
+const EVENT_NONE           = 0;
+const EVENT_SUBTASK        = 1;
+const EVENT_STREAM_READ    = 2;
+const EVENT_STREAM_WRITE   = 3;
+const EVENT_FUTURE_READ    = 4;
+const EVENT_FUTURE_WRITE   = 5;
+const EVENT_TASK_CANCELLED = 6;
+
+// Callback codes (§F1 — CALLBACK_POLL added so the reference
+// interpreter's four-code switch is complete; the earlier three-code
+// draft trapped POLL as "bad callback code").
+const CALLBACK_EXIT  = 0;
+const CALLBACK_YIELD = 1;
+const CALLBACK_WAIT  = 2;
+const CALLBACK_POLL  = 3;
+
+// Waitable-kind discriminant on the unified _waitables table (§F4).
+// Every entry in `_waitables` is tagged so `waitable-set.wait` and
+// `waitable.join` can route by kind rather than by "which of four
+// side tables happens to hold this integer".
+const WK_SUBTASK      = 1;
+const WK_STREAM_READ  = 2;
+const WK_STREAM_WRITE = 3;
+const WK_FUTURE_READ  = 4;
+const WK_FUTURE_WRITE = 5;
+const WK_WAITABLE_SET = 6;
+
+// Task states — mirrors the reference interpreter's Task.State plus
+// jco's AsyncTask.State (intrinsics/p3/async_task.rs). Named constants
+// (rather than raw integers) so grep against the emitted body finds
+// every transition site; the numeric wire values are internal to the
+// JS module and never leave it.
+const STATE_STARTING       = 0;
+const STATE_STARTED        = 1;
+const STATE_RETURNED       = 2;
+const STATE_CANCEL_PENDING = 3;
+const STATE_DROPPED        = 4;
+
+// unpack_callback_result: (code, waitableSetIdx). Wire layout matches
+// definitions.py `unpack_callback_result`.
+function _unpackCallback(packed) {
+    return [packed & 0xf, packed >>> 4];
+}
+
+// canon_lower(async): returns i32 = state | (subtaskHandle << 4).
+// Wire layout matches definitions.py `pack_async_lower_result`.
+function _packSubtaskResult(state, subtaskHandle) {
+    return (state & 0xf) | ((subtaskHandle & 0x0fffffff) << 4);
+}
+
+// -----------------------------------------------------------------
+// Task class (§F23, F29).
+//
+// Five states (STARTING → STARTED → RETURNED → DROPPED, plus
+// CANCEL_PENDING). A Task is not a Promise; it *has* a Promise
+// (returnPromise) that resolves at task.return time, distinct from
+// teardown. `context` (§F23) is task-local storage for
+// context.get / context.set; `numBorrows` (§F29) is the async-method
+// borrow counter checked by taskReturn.
+// -----------------------------------------------------------------
+class Task {
+    constructor(scheduler, parent, purpose) {
+        this.scheduler   = scheduler;
+        this.parent      = parent;
+        this.purpose     = purpose;                // 'guest-export' | 'host-import'
+        this.state       = STATE_STARTING;
+        this.parkedOn    = null;                   // WaitableSet or null
+        this.children    = new Set();
+        this.abort       = new AbortController();  // for subtask.cancel / drop
+        this.context     = [];                     // §F23 — task-local storage
+        this.numBorrows  = 0;                      // §F29 — method-borrow counter
+        this._onReturned = [];
+        this._onDropped  = [];
+        let resR, rejR;
+        this.returnPromise = new Promise((r, e) => { resR = r; rejR = e; });
+        this._resolveReturn = resR;
+        this._rejectReturn  = rejR;
+        if (parent) parent.children.add(this);
+    }
+
+    // canon task.return — validate state, check borrows, resolve caller.
+    taskReturn(values) {
+        if (this.state !== STATE_STARTED && this.state !== STATE_CANCEL_PENDING)
+            throw new Error("task.return in state " + this.state);
+        if (this.numBorrows > 0)                                // §F29
+            throw new WebAssembly.RuntimeError(
+                "task.return with num_borrows > 0 (" + this.numBorrows + ")");
+        // Note: children and parkedOn are NOT torn down — a task may
+        // return values while still owning outbound stream writes.
+        this.state = STATE_RETURNED;
+        this._resolveReturn(values);
+        for (const cb of this._onReturned) queueMicrotask(cb);
+    }
+
+    // §F23 — task-local storage; slots default to 0 to match definitions.py.
+    contextGet(slot) { return this.context[slot] ?? 0; }
+    contextSet(slot, val) { this.context[slot] = val; }
+
+    async taskWait(set) {
+        this.parkedOn = set;
+        try { return await set.wait(); }
+        finally { this.parkedOn = null; }
+    }
+
+    taskPoll(set) {
+        return set.poll() ?? { event: EVENT_NONE, waitable: null, code: 0 };
+    }
+
+    subtaskCancel(sub) {
+        // Deliver EVENT_TASK_CANCELLED to the child's next callback tick.
+        sub.child.abort.abort(new DOMException("cancelled", "AbortError"));
+        if (sub.child.state === STATE_STARTED) sub.child.state = STATE_CANCEL_PENDING;
+    }
+
+    onReturned(cb) { this._onReturned.push(cb); }
+    onDropped(cb)  { this._onDropped.push(cb);  }
+
+    dropSelf() {
+        if (this.state === STATE_DROPPED) return;
+        for (const c of this.children) c.dropSelf();
+        this.abort.abort(new DOMException("task dropped", "AbortError"));
+        if (this.state !== STATE_RETURNED) this._rejectReturn(new Error("task dropped before return"));
+        this.state = STATE_DROPPED;
+        if (this.parent) this.parent.children.delete(this);
+        for (const cb of this._onDropped) queueMicrotask(cb);
+    }
+}
+
+// -----------------------------------------------------------------
+// Waitable and WaitableSet (§F5, F6, F7, F8).
+//
+// Each Waitable on the unified _waitables table has a kind tag
+// (WK_*), at most one ownerSet (§F5), and a transition-event queue
+// holding unconsumed event codes (§F7). WaitableSet consume-pop
+// removes stale readyQueue entries (§F6). Wake-up binds the concrete
+// event triple synchronously at signal time so a concurrent wait()
+// between signal and microtask cannot race the queue (§F8).
+// -----------------------------------------------------------------
+class Waitable {
+    constructor(kind) {
+        this.kind        = kind;    // WK_* from above
+        this.ownerSet    = null;    // §F5 — at most one waitable-set
+        this.events      = [];      // §F7 — pending transition codes, FIFO
+        this.disposed    = false;
+        this._handleIdx  = 0;       // unified _waitables handle (populated on insert)
+    }
+
+    // §F7 — signal is NOT idempotent-while-armed. Every transition
+    // (STARTING → STARTED → RETURNED for subtasks; per-chunk-ready
+    // for streams) enqueues a distinct event code. The earlier draft's
+    // "if (this.ready) return" dropped fast state transitions and
+    // caused the guest to re-observe STARTING or miss RETURNED.
+    signal(code) {
+        if (this.disposed) return;
+        const wasEmpty = this.events.length === 0;
+        this.events.push(code);
+        if (wasEmpty && this.ownerSet) this.ownerSet._onWaitableReady(this);
+    }
+
+    // Pop the head event; the owning set decides re-enqueue vs. remove.
+    consume() { return this.events.shift() ?? 0; }
+
+    peekCode() { return this.events[0] ?? 0; }
+
+    dispose() {
+        this.disposed = true;
+        if (this.ownerSet) { this.ownerSet.remove(this); this.ownerSet = null; }
+        this.events.length = 0;
+    }
+}
+
+class WaitableSet {
+    constructor() {
+        this.members    = new Set();
+        this.readyQueue = [];
+        this._waiters   = [];       // FIFO of parked waiters
+    }
+
+    // §F5 — single-set membership. If `w` is already joined to another
+    // set, remove it there first — matches definitions.py Waitable.join.
+    add(w) {
+        if (w.ownerSet === this) return;
+        if (w.ownerSet) w.ownerSet.remove(w);
+        this.members.add(w);
+        w.ownerSet = this;
+        if (w.events.length) this._onWaitableReady(w);
+    }
+
+    remove(w) {
+        this.members.delete(w);
+        if (w.ownerSet === this) w.ownerSet = null;
+        this._removeFromReadyQueue(w);
+    }
+
+    _removeFromReadyQueue(w) {
+        const i = this.readyQueue.indexOf(w);
+        if (i >= 0) this.readyQueue.splice(i, 1);
+    }
+
+    _onWaitableReady(w) {
+        if (this.readyQueue.includes(w)) return;
+        this.readyQueue.push(w);
+        this._maybeWakeOne();
+    }
+
+    // §F8 — bind wake to a specific event triple SYNCHRONOUSLY. The
+    // earlier draft called `_pop()` inside queueMicrotask, so a
+    // synchronous wait() between signal and microtask could drain the
+    // head and hand the scheduled resolve garbage / undefined.
+    _maybeWakeOne() {
+        if (this._waiters.length === 0 || this.readyQueue.length === 0) return;
+        const { resolve } = this._waiters.shift();
+        const evt = this._popEvent();               // capture NOW, not in microtask
+        queueMicrotask(() => resolve(evt));
+    }
+
+    // §F6 — after consume(), if `w` still has queued transitions push
+    // it to the tail so other waitables aren't starved; else it's
+    // simply absent from readyQueue and re-arms on next signal(). No
+    // stale entries survive.
+    _popEvent() {
+        const w = this.readyQueue.shift();
+        const code = w.consume();
+        if (w.events.length) this.readyQueue.push(w);
+        return { waitable: w, event: w.kind, code };
+    }
+
+    wait() {
+        // Take an event immediately only when no waiter is ahead of us —
+        // preserves FIFO across parked waiters.
+        if (this.readyQueue.length && this._waiters.length === 0)
+            return Promise.resolve(this._popEvent());
+        return new Promise((resolve, reject) =>
+            this._waiters.push({ resolve, reject }));
+    }
+
+    poll() { return this.readyQueue.length ? this._popEvent() : null; }
+
+    dispose() {
+        for (const w of this.members) if (w.ownerSet === this) w.ownerSet = null;
+        this.members.clear();
+        this.readyQueue.length = 0;
+        for (const w of this._waiters) w.reject(new Error("waitable-set disposed"));
+        this._waiters.length = 0;
+    }
+}
+
+// -----------------------------------------------------------------
+// Scheduler top-level (§F1, F2, F4, F9, F10, F28).
+//
+// The Scheduler binds per core instance in the transpile role
+// (mirrors Phase B's per-instance _drivers[i] map) and once per
+// module in the consumer/implementer roles. One unified _waitables
+// handle table per scheduler (§F4). Save/restore _currentTaskRef
+// via `_withCurrentTask` around every re-entry into guest / user
+// code (§F10). No-callback lifts skip the callback loop and just
+// await returnPromise (§F2). CALLBACK_POLL yields a microtask when
+// the set is empty (§F1).
+// -----------------------------------------------------------------
+class Scheduler {
+    constructor(instance, opts = {}) {
+        this.instance         = instance;
+        this.memory           = opts.memory;
+        this.realloc          = opts.realloc;
+        this.callbackFn       = opts.callback ?? null;  // may be null — §F2
+        this.postReturnFn     = opts.postReturn;
+        this.tasks            = new Set();
+        this.backpressure     = 0;                      // counter, not bool
+        this._bpQueue         = [];
+        this._bpQueueMax      = opts.backpressureQueueMax ?? 1024;
+        this.streamBufferSize = opts.streamBufferSize ?? 16;
+        this._currentTaskRef  = null;                   // TLS for host-import wrappers
+        // §F4 — single unified waitables table with a kind discriminant.
+        // Entries: { kind: WK_*, waitable: Waitable|WaitableSet }.
+        // `_makeHandleTable` comes from the unconditional JS_RUNTIME
+        // block emitted above.
+        this._waitables       = _makeHandleTable();
+    }
+
+    // Handle-table helpers keep call sites terse and enforce the
+    // kind-tag check on every read.
+    _registerWaitable(kind, w) {
+        const idx = this._waitables.insert({ kind, waitable: w });
+        w._handleIdx = idx;
+        return idx;
+    }
+    _lookupWaitable(idx, expectedKind) {
+        const entry = this._waitables.get(idx);
+        if (!entry) throw new WebAssembly.RuntimeError("bad waitable handle " + idx);
+        if (expectedKind !== undefined && entry.kind !== expectedKind)
+            throw new WebAssembly.RuntimeError(
+                "waitable kind mismatch: expected " + expectedKind + " got " + entry.kind);
+        return entry.waitable;
+    }
+    _dropWaitable(idx) {
+        const entry = this._waitables.get(idx);
+        if (entry) { entry.waitable.dispose?.(); this._waitables.remove(idx); }
+    }
+
+    // canon backpressure.inc / backpressure.dec — counter, trap on overflow.
+    backpressureInc() {
+        if (this.backpressure === 0xffff) throw new WebAssembly.RuntimeError("backpressure overflow");
+        this.backpressure++;
+    }
+    backpressureDec() {
+        if (this.backpressure === 0) throw new WebAssembly.RuntimeError("backpressure underflow");
+        this.backpressure--;
+        if (this.backpressure === 0 && this._bpQueue.length) {
+            const q = this._bpQueue; this._bpQueue = [];
+            for (const r of q) r();               // repartition — see wasmtime backpressure_modify
+        }
+    }
+    async _awaitBackpressureRelease() {
+        if (this._bpQueue.length >= this._bpQueueMax)
+            throw new Error("SchedulerOverflow: backpressure queue at " + this._bpQueueMax);
+        return new Promise(res => this._bpQueue.push(res));
+    }
+
+    // §F10 — save/clear/restore _currentTaskRef around every call into
+    // guest wasm. Every mutation of _currentTaskRef must use this
+    // helper. Direct assignment leaks stale refs across reentrant
+    // calls (e.g. an async export invoked while another one is already
+    // parked in a callback loop), and re-setting to `null` in a
+    // finally block discards the outer activation's task rather than
+    // restoring it. §F28 additionally requires sync-export wrappers
+    // to clear via `_withCurrentTask(null, ...)` so a sync export
+    // never adopts an ambient task.
+    _withCurrentTask(t, fn) {
+        const prev = this._currentTaskRef;
+        this._currentTaskRef = t;
+        try { return fn(); }
+        finally { this._currentTaskRef = prev; }
+    }
+
+    // Async-lifted export entry — called from _exports[name] wrapper
+    // at C5a. Not wired at C3.
+    async callAsyncExport(coreFn, flatArgs, liftReturn) {
+        if (this.backpressure > 0) await this._awaitBackpressureRelease();
+        const t = new Task(this, this._currentTaskRef, "guest-export");
+        this.tasks.add(t);
+        let packed;
+        try {
+            packed = this._withCurrentTask(t, () => coreFn(...flatArgs));   // §F10
+        } catch (e) {
+            t.dropSelf();
+            throw e;
+        }
+        // §F9 — only advance to STARTED if the guest hasn't already
+        // driven the task through task.return synchronously (which
+        // would put us in RETURNED). Blindly overwriting clobbers a
+        // valid RETURNED and causes downstream state-machine checks
+        // (subtask.drop trap, wasmtime-parity assertions) to see the
+        // wrong state.
+        if (t.state === STATE_STARTING) t.state = STATE_STARTED;
+
+        // §F2 — two-mode dispatch. If the guest was lifted WITH a
+        // Callback canonical option, drive the callback loop.
+        // Otherwise (no-callback lift), the guest ran to task.return
+        // synchronously (or via its own scheduler-owned waitables) and
+        // there is nothing to loop — just wait on returnPromise. The
+        // pre-critique draft always invoked this.callbackFn(...) and
+        // null-crashed on non-callback lifts.
+        if (this.callbackFn !== null) {
+            await this._runCallbackLoop(t, packed);
+        } else if (packed !== 0) {
+            // No-callback lift: guest shape is `func() -> future<T>`
+            // at the wire and must not return a non-zero packed value.
+            // Fail loud rather than silently drop callback state.
+            throw new WebAssembly.RuntimeError(
+                "async lift without Callback returned non-zero packed value " + packed);
+        }
+        return t.returnPromise;                         // resolved by task.return
+    }
+
+    // §F1 — CALLBACK_POLL added. §F10 — save/restore _currentTaskRef
+    // around every callbackFn re-entry (each callback runs guest code
+    // that invokes task.return, waitable-set.wait, etc., all of which
+    // consult _currentTaskRef).
+    async _runCallbackLoop(t, packed) {
+        let [code, si] = _unpackCallback(packed);
+        while (code !== CALLBACK_EXIT) {
+            let event;
+            switch (code) {
+                case CALLBACK_YIELD:
+                    await new Promise(r => queueMicrotask(r));
+                    event = t.abort.signal.aborted
+                        ? { code: EVENT_TASK_CANCELLED, p1: 0, p2: 0 }
+                        : { code: EVENT_NONE, p1: 0, p2: 0 };
+                    break;
+                case CALLBACK_WAIT: {
+                    const set = this._lookupWaitable(si, WK_WAITABLE_SET);
+                    const e = await t.taskWait(set);
+                    event = { code: e.event, p1: e.waitable?._handleIdx ?? 0, p2: e.code };
+                    break;
+                }
+                case CALLBACK_POLL: {                     // §F1
+                    const set = this._lookupWaitable(si, WK_WAITABLE_SET);
+                    const e = t.taskPoll(set);
+                    if (e.event === EVENT_NONE) {
+                        // Non-blocking peek: empty set → yield a
+                        // microtask so producers can run, then
+                        // re-enter with EVENT_NONE (spec-compliant
+                        // "peek").
+                        await new Promise(r => queueMicrotask(r));
+                    }
+                    event = { code: e.event, p1: e.waitable?._handleIdx ?? 0, p2: e.code };
+                    break;
+                }
+                default: throw new WebAssembly.RuntimeError("bad callback code " + code);
+            }
+            packed = this._withCurrentTask(t, () =>                       // §F10
+                this.callbackFn(event.code, event.p1, event.p2));
+            [code, si] = _unpackCallback(packed);
+        }
+        // EXIT: task.return has fired (or task.cancel); returnPromise already resolved.
+    }
+
+    // Host-import wrapper factory — invoked by the emitted per-import
+    // glue at C5b. Not wired at C3. Every re-entry into guest / user
+    // code that could itself invoke a scheduler intrinsic goes through
+    // `_withCurrentTask` (§F10).
+    liftHostImport(impl) {
+        const self = this;
+        return async function(...args) {
+            const parent = self._currentTaskRef;
+            const t = new Task(self, parent, "host-import");
+            self.tasks.add(t);
+            t.state = STATE_STARTED;
+            try {
+                const result = await impl(...args, { signal: t.abort.signal });
+                t.taskReturn(result);
+                return result;
+            } catch (e) {
+                t._rejectReturn(e);
+                throw e;
+            } finally {
+                t.dropSelf();
+            }
+        };
+    }
+}
+"#;
