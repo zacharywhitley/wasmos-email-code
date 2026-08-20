@@ -593,3 +593,170 @@ fn dual_pre_compile_probe_never_returns_asyncify_without_globals() {
         "picker must never return 'none':\nstdout: {stdout_b}"
     );
 }
+
+// ── PR 4 Step 10 — Dual invariants (shape tests, feature-gated) ──────
+//
+// Text-grep assertions against the emitted .mjs — no wasm executed.
+// Feature-gated on `asyncify` because the shape tests need the
+// wasm-opt-generated second blob to exist (the whole point of Dual
+// is a two-blob layout). Matches Step 8's gating discipline: skip
+// the whole file when the feature is off rather than maintain a
+// separate feature-off harness with a pre-transformed fixture.
+//
+// Each test locks one Dual-specific invariant so a regression in
+// isolation surfaces with a targeted failure rather than a giant
+// snapshot diff.
+
+#[cfg(feature = "asyncify")]
+#[test]
+fn dual_mode_emits_both_module_variants_in_mjs() {
+    // Two blob idents must appear, both as `_b64ToU8` initialisers.
+    // Their base64 payloads must differ in length — a transformed
+    // blob is always strictly larger than its pristine origin, so
+    // an accidental "both idents point at the same bytes" regression
+    // (e.g. sidecar map keying wrong) shows up as identical lengths.
+    let dual = transpile(AsyncFallback::Dual, &["async-double"]);
+    assert!(
+        dual.contains("const _module_bytes_0 = _b64ToU8("),
+        "expected pristine ident _module_bytes_0 present under Dual"
+    );
+    assert!(
+        dual.contains("const _module_bytes_0_asyncify = _b64ToU8("),
+        "expected transformed ident _module_bytes_0_asyncify present under Dual"
+    );
+    // Extract the two base64 payload lengths. The emit writes the
+    // payload as chunked string literals separated by `+`, e.g.
+    //   const _module_bytes_0 = _b64ToU8(
+    //       "chunk1..." +
+    //       "chunk2..." +
+    //       ""
+    //   );
+    // Sum every `"..."` chunk between the opening `(` and the
+    // matching `);` so a comparison across the whole payload
+    // (not just the first chunk, which is always 76 chars) is
+    // meaningful.
+    fn b64_total_len(hay: &str, needle: &str) -> Option<usize> {
+        let start = hay.find(needle)? + needle.len();
+        let end = hay[start..].find(");")? + start;
+        let region = &hay[start..end];
+        let mut total = 0usize;
+        let mut rest = region;
+        while let Some(open) = rest.find('"') {
+            let after_open = &rest[open + 1..];
+            let close = after_open.find('"')?;
+            total += close;
+            rest = &after_open[close + 1..];
+        }
+        Some(total)
+    }
+    let pristine_len = b64_total_len(&dual, "const _module_bytes_0 = _b64ToU8(")
+        .expect("pristine base64 present");
+    let asyncify_len = b64_total_len(&dual, "const _module_bytes_0_asyncify = _b64ToU8(")
+        .expect("asyncify base64 present");
+    assert_ne!(
+        pristine_len, asyncify_len,
+        "pristine and asyncify base64 payloads have identical lengths — \
+         transform likely did not run or sidecar map keying is wrong"
+    );
+}
+
+#[cfg(feature = "asyncify")]
+#[test]
+fn dual_mode_compile_loop_switches_on_preferred_backend() {
+    // The compile loop must ternary on _preferredBackend and pick
+    // the asyncify ident on "asyncify", the pristine ident otherwise.
+    // A regression that swaps the branches (or drops the ternary
+    // entirely) shows up here before either round-trip test runs.
+    let dual = transpile(AsyncFallback::Dual, &["async-double"]);
+    assert!(
+        dual.contains(
+            r#"_preferredBackend === "asyncify" ? _module_bytes_0_asyncify : _module_bytes_0"#
+        ),
+        "expected Dual compile-loop ternary on _preferredBackend picking asyncify vs pristine"
+    );
+}
+
+#[cfg(feature = "asyncify")]
+#[test]
+fn dual_asyncify_driver_still_inlined() {
+    // Dual still bundles the Asyncify driver — same runtime seam
+    // once instantiated. The picker only decides which blob to
+    // compile; the driver is what actually pumps the state machine
+    // when the Asyncify blob is picked.
+    let dual = transpile(AsyncFallback::Dual, &["async-double"]);
+    assert!(
+        dual.contains("_SUSPENSION_BACKENDS.asyncify = "),
+        "expected JS_ASYNCIFY_DRIVER to be inlined under --async-fallback=dual"
+    );
+    assert!(
+        dual.contains("_SUSPENSION_BACKENDS.jspi"),
+        "JSPI backend must still be present alongside Asyncify"
+    );
+}
+
+#[cfg(feature = "asyncify")]
+#[test]
+fn dual_jspi_precedence_locked_under_dual() {
+    // Same JSPI-first precedence lock as PR 3's asyncify-only test.
+    // The runtime `_selectSuspensionBackend` still picks jspi over
+    // asyncify when both are available (Dual doesn't change that);
+    // any refactor that alphabetises the registry breaks the fast
+    // path.
+    let dual = transpile(AsyncFallback::Dual, &["async-double"]);
+    let jspi_pos = dual.find("_SUSPENSION_BACKENDS.jspi\n")
+        .or_else(|| dual.find("_SUSPENSION_BACKENDS.jspi "))
+        .expect("expected _SUSPENSION_BACKENDS.jspi reference in Dual emit");
+    let asyncify_pos = dual
+        .find("_SUSPENSION_BACKENDS.asyncify")
+        .expect("expected _SUSPENSION_BACKENDS.asyncify reference in Dual emit");
+    assert!(
+        jspi_pos < asyncify_pos,
+        "JSPI backend must appear textually before Asyncify under Dual — precedence lock"
+    );
+}
+
+#[cfg(feature = "asyncify")]
+#[test]
+fn dual_selectblob_declaration_precedes_preferredbackend_call() {
+    // Source-order sanity: `function _selectBlob() { … }` must appear
+    // BEFORE `const _preferredBackend = _selectBlob();` — otherwise
+    // the module-load reference throws ReferenceError. Locks the
+    // §4.1 fix from the design.
+    let dual = transpile(AsyncFallback::Dual, &["async-double"]);
+    let decl = dual.find("function _selectBlob()").expect("expected _selectBlob declaration");
+    let call = dual.find("const _preferredBackend = _selectBlob();")
+        .expect("expected _preferredBackend initialiser");
+    assert!(decl < call, "_selectBlob declaration must precede _preferredBackend call");
+}
+
+#[cfg(feature = "asyncify")]
+#[test]
+fn asyncify_single_blob_shape_unchanged_by_pr4() {
+    // Regression guard: Asyncify-single-blob mode must still emit
+    // ONE blob (no `_module_bytes_0_asyncify` ident), the plain
+    // WebAssembly.compile call (no ternary), and no
+    // `function _selectBlob()`. Locks that Dual's changes stay
+    // gated behind `ships_both_module_variants()`.
+    let single = transpile(AsyncFallback::Asyncify, &["async-double"]);
+    assert!(
+        single.contains("const _module_bytes_0 = _b64ToU8("),
+        "expected pristine ident present under Asyncify-single-blob mode"
+    );
+    assert!(
+        !single.contains("_module_bytes_0_asyncify"),
+        "Asyncify-single-blob must NOT emit the _asyncify-suffixed ident"
+    );
+    assert!(
+        !single.contains("_preferredBackend"),
+        "Asyncify-single-blob must NOT declare _preferredBackend"
+    );
+    assert!(
+        !single.contains("function _selectBlob()"),
+        "Asyncify-single-blob must NOT inline the Dual blob picker"
+    );
+    // The plain compile-loop shape (no ternary) must survive.
+    assert!(
+        single.contains("WebAssembly.compile(_module_bytes_0)"),
+        "Asyncify-single-blob compile line must be the plain form"
+    );
+}
