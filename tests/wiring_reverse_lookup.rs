@@ -258,3 +258,98 @@ fn unknown_scope_81_returns_none() {
     let got = resolve("81-host-imported.wasm", &[99], 1, "env", "log");
     assert!(got.is_empty(), "got {got:?}");
 }
+
+// ─── walk-correctness #3: multi-activation fixtures ────────────
+
+#[test]
+fn multi_inst_core_A0_disambiguates_per_local_ci() {
+    // A0-multi-inst-core.wasm: single core module `$app` instantiated
+    // twice at root with two different env-bags, each backing a
+    // different top-level freestanding import (`log-a`, `log-b`).
+    // Per-`local_ci_idx` keying already disambiguates the reverse
+    // walk today — this is the baseline of the multi-activation
+    // family, verifying that core-side multiplicity works unchanged
+    // under the widened set semantics.
+    //
+    // Core-instance layout (extract_wiring order):
+    //   * ci 0 = $env_a_i (FromExports of $log_a_c)
+    //   * ci 1 = $env_b_i (FromExports of $log_b_c)
+    //   * ci 2 = $app_a_i (Instantiate $app with env=$env_a_i)
+    //   * ci 3 = $app_b_i (Instantiate $app with env=$env_b_i)
+    let got_a = resolve("A0-multi-inst-core.wasm", &[], 2, "env", "log");
+    assert_eq!(
+        got_a,
+        vec![("$root".to_string(), "log-a".to_string())],
+        "app_a's env.log must resolve to log-a only",
+    );
+    let got_b = resolve("A0-multi-inst-core.wasm", &[], 3, "env", "log");
+    assert_eq!(
+        got_b,
+        vec![("$root".to_string(), "log-b".to_string())],
+        "app_b's env.log must resolve to log-b only",
+    );
+}
+
+#[test]
+fn multi_inst_nested_A1_returns_union() {
+    // A1-multi-inst-nested.wasm: SAME nested component `$inner`
+    // instantiated twice at root with different instance-typed args
+    // (`local:demo/log-sync` and `local:demo/log-async`). Two
+    // `ComponentInstance::Instantiate` records at root, both with
+    // nested_path == [0], different arg bags.
+    //
+    // Nested scope [0] core-instance layout:
+    //   * ci 0 = $host_i (FromExports containing canon-lower of host.log)
+    //   * ci 1 = $m_i (Instantiate $m with host=$host_i)
+    //
+    // Pre-Step-4 the reverse walk returns ONE candidate (the first
+    // activation). Post-Step-4 it returns the UNION, BTreeSet-sorted.
+    // BTreeSet on (String, String) sorts by (ns, then fn) lex-code-
+    // point ordering: `local:demo/log-async` < `local:demo/log-sync`.
+    let got = resolve(
+        "A1-multi-inst-nested.wasm",
+        &[0],
+        1,
+        "host",
+        "log",
+    );
+    assert_eq!(
+        got,
+        vec![
+            ("local:demo/log-async".to_string(), "log".to_string()),
+            ("local:demo/log-sync".to_string(), "log".to_string()),
+        ],
+        "A1 must union both activations' outer-arg WIT terminals",
+    );
+}
+
+#[test]
+fn multi_inst_nested_A2_returns_union_including_async() {
+    // A2-multi-inst-nested-async.wasm: same structural shape as A1
+    // but the second activation's `host` arg is the freestanding
+    // root-level import `log-async` (wrapped into a component-
+    // instance-from-exports). One activation reaches an interface
+    // terminal, the other a freestanding-at-root terminal —
+    // proves the union crosses BOTH walker terminals
+    // (`CompInstanceProv::Import` for the iface path and
+    // `CompInstanceProv::FromExports` -> `CompFuncProv::Import`
+    // for the freestanding-at-root path).
+    //
+    // BTreeSet sort: `$root` < `local:demo/log-sync` (ASCII `$` = 0x24
+    // sorts before `l` = 0x6c).
+    let got = resolve(
+        "A2-multi-inst-nested-async.wasm",
+        &[0],
+        1,
+        "host",
+        "log",
+    );
+    assert_eq!(
+        got,
+        vec![
+            ("$root".to_string(), "log-async".to_string()),
+            ("local:demo/log-sync".to_string(), "log".to_string()),
+        ],
+        "A2 must union sync-iface + async-freestanding activations",
+    );
+}
