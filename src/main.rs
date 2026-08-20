@@ -5,9 +5,9 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use wit_js_bindgen::{
-    generate_typed_client, generate_with_options, load_wit, select_world,
-    transpile_component_with_options, walk_component, AsyncFallback, AsyncImports, EmitOptions,
-    Role,
+    generate_typed_client, generate_with_options, load_wit, prepare_component_asyncify,
+    select_world, transpile_component_with_options, walk_component, AsyncFallback, AsyncImports,
+    EmitOptions, Role,
 };
 
 #[derive(Parser)]
@@ -190,6 +190,51 @@ enum Command {
         #[arg(long = "async-fallback", default_value = "none")]
         async_fallback: String,
     },
+
+    /// Run the same `wasm-opt --asyncify` transform the transpile
+    /// role runs in place, but against an externally-supplied wasm
+    /// (component or raw core module). Emits a new wasm suitable for
+    /// pairing with a Consumer- or Implementer-role `.mjs` on hosts
+    /// without JSPI — the two-step flow the design calls out
+    /// (`generate --role=consumer --async-fallback=asyncify` +
+    /// `prepare-asyncify --async-imports=…`).
+    ///
+    /// `--async-imports` uses the same grammar as the `generate` /
+    /// `transpile` verbs. Empty spec list is a no-op — the output is
+    /// byte-identical to the input (parallels the transpile role's
+    /// fail-soft discipline).
+    ///
+    /// Requires the `asyncify` cargo feature OR
+    /// `WIT_JS_BINDGEN_WASM_OPT=<path>` on the environment.
+    PrepareAsyncify {
+        /// Path to a component or raw core-module `.wasm`.
+        input: PathBuf,
+
+        /// Output `.wasm` path.
+        #[arg(short = 'o', long = "out")]
+        output: PathBuf,
+
+        /// Imports whose JS implementations should be wrapped in
+        /// `WebAssembly.Suspending` (JSPI) — same grammar as
+        /// `--async-imports` on the other verbs.
+        #[arg(long = "async-imports", value_delimiter = ',')]
+        async_imports: Vec<String>,
+
+        /// Stack size (bytes) reserved for Asyncify's descriptor
+        /// region. Accepted and forwarded for parity with the design
+        /// spec; the current pipeline uses Binaryen's `-O2` default,
+        /// and this knob is a placeholder for a future
+        /// `--pass-arg=asyncify-stack=<N>` wiring.
+        #[arg(long = "asyncify-stack-size")]
+        asyncify_stack_size: Option<usize>,
+
+        /// Skip instrumentation of indirect calls. Accepted and
+        /// forwarded for parity with the design spec; a future
+        /// `--pass-arg=asyncify-ignore-indirect` wiring will consume
+        /// it.
+        #[arg(long = "asyncify-ignore-indirect")]
+        asyncify_ignore_indirect: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -203,8 +248,53 @@ fn main() -> Result<()> {
             async_imports,
             async_fallback,
         }) => run_transpile(&component, &out, &async_imports, &async_fallback),
+        Some(Command::PrepareAsyncify {
+            input,
+            output,
+            async_imports,
+            asyncify_stack_size,
+            asyncify_ignore_indirect,
+        }) => run_prepare_asyncify(
+            &input,
+            &output,
+            &async_imports,
+            asyncify_stack_size,
+            asyncify_ignore_indirect,
+        ),
         None => run_generate(cli.legacy),
     }
+}
+
+fn run_prepare_asyncify(
+    input: &std::path::Path,
+    output: &std::path::Path,
+    async_imports: &[String],
+    _asyncify_stack_size: Option<usize>,
+    _asyncify_ignore_indirect: bool,
+) -> Result<()> {
+    let bytes = fs::read(input)
+        .with_context(|| format!("failed to read input wasm: {}", input.display()))?;
+    // Parse the specs eagerly so a bad grammar surfaces at the CLI
+    // boundary rather than deep inside the helper. `AsyncImports`
+    // itself is not consumed here (the helper re-parses), but the
+    // eager parse gives the CLI the same error shape the other verbs
+    // do for an invalid entry.
+    let _matcher = AsyncImports::from_specs(async_imports.iter())
+        .context("failed to parse --async-imports")?;
+    // Options are held-in-reserve for future
+    // `--asyncify-stack-size` / `--asyncify-ignore-indirect` wiring;
+    // the current pipeline uses Binaryen's -O2 defaults.
+    let opts = EmitOptions {
+        async_imports: AsyncImports::default(),
+        async_fallback: AsyncFallback::Asyncify,
+        auto_alias_wasi: false,
+    };
+    let out_bytes = prepare_component_asyncify(&bytes, async_imports, &opts)
+        .with_context(|| format!("prepare-asyncify failed for: {}", input.display()))?;
+    fs::write(output, &out_bytes)
+        .with_context(|| format!("failed to write prepare-asyncify output: {}", output.display()))?;
+    eprintln!("wrote {}", output.display());
+    Ok(())
 }
 
 fn run_transpile(

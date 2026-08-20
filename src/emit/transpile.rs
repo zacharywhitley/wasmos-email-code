@@ -249,7 +249,6 @@ pub fn emit_with_options(
         #[cfg(feature = "asyncify")]
         {
             let async_names = onlylist_from_wiring(
-                &ctx,
                 &tree,
                 &wiring,
                 &ctx.options.async_imports,
@@ -3567,9 +3566,13 @@ fn resolve_instance_indirection_to_scope(
 /// Returns `Ok(vec![])` when the matcher is empty; the caller uses
 /// that to skip the Binaryen invocation entirely (Asyncify with an
 /// empty import list would still pay the pre/post -O2 wall-clock cost).
-#[cfg(feature = "asyncify")]
+///
+/// Feature gate lifted in PR3.5c — the derivation itself does not
+/// invoke `wasm-opt`; only the pipeline that CONSUMES the result does.
+/// Keeping the shim ungated lets `derive_asyncify_allowlist` (the
+/// library helper `prepare-asyncify` re-exports) query the same
+/// walker under any build configuration.
 fn onlylist_from_wiring(
-    _ctx: &Ctx<'_>,
     tree: &ComponentTree,
     wiring: &Wiring,
     matcher: &crate::emit::async_imports::AsyncImports,
@@ -3610,6 +3613,37 @@ fn onlylist_from_wiring(
         }
     }
     Ok(out.into_iter().collect())
+}
+
+/// PR3.5c — public library shim over the private
+/// [`onlylist_from_wiring`]. Walks the component bytes, extracts the
+/// wiring, populates the reverse-provenance map, then derives the
+/// concrete `(mod.field)` allow-list that `wasm-opt --asyncify
+/// --pass-arg=asyncify-imports@…` would consume.
+///
+/// Re-exported at crate root as
+/// [`crate::derive_asyncify_allowlist`]. The transpile role uses this
+/// same derivation before invoking `wasm-opt` in place; Consumer and
+/// Implementer roles do not own the wasm bytes, so their callers reach
+/// this via `wit-js-bindgen prepare-asyncify` (or the library helper
+/// [`crate::prepare_component_asyncify`]) instead.
+///
+/// Returns `Ok(vec![])` when the matcher is empty or no import
+/// matched — the caller should short-circuit rather than invoke
+/// `wasm-opt` for a no-op transform.
+pub fn onlylist_from_wiring_public(
+    component_bytes: &[u8],
+    matcher: &crate::emit::async_imports::AsyncImports,
+) -> Result<Vec<String>> {
+    let tree = walk(component_bytes)
+        .map_err(|e| anyhow!("component walker: {e}"))?;
+    let mut wiring = extract_wiring(component_bytes)
+        .context("failed to extract wiring")?;
+    detect_deferred_starts(&tree, &mut wiring)
+        .context("failed to detect deferred start invocations")?;
+    populate_core_import_provenance(&tree, &mut wiring)
+        .context("failed to populate core-import provenance map")?;
+    onlylist_from_wiring(&tree, &wiring, matcher)
 }
 
 /// PR 2 test-only escape hatch. Walks the component, extracts the
