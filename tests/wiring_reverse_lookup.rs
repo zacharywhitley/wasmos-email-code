@@ -464,6 +464,73 @@ fn iface_plain_func_83_unknown_field_misses() {
     assert!(got.is_empty(), "got {got:?}");
 }
 
+// ─── Task #11 Gap C — resource constructor import on iface wire ─
+
+#[test]
+fn iface_resource_constructor_82b_hits() {
+    // `82b-constructor-import.wasm`: interface-literal wire whose
+    // core module imports [constructor]session. Guards against a
+    // silent-None regression that would exclude constructors from
+    // PR 3's Asyncify allow-list.
+    let got = resolve_rl(
+        "82b-constructor-import.wasm",
+        &[],
+        1,
+        "local:demo/counter",
+        "[constructor]session",
+    );
+    assert_eq!(
+        got,
+        vec![(
+            "local:demo/counter".to_string(),
+            "[constructor]session".to_string(),
+        )],
+        "resource constructor must resolve via the Instance-typed-\
+         export scan on the iface-literal wire",
+    );
+}
+
+#[test]
+fn iface_resource_constructor_method_82b_hits() {
+    // Sibling [method]session.get still resolves — confirms the
+    // constructor's addition did not shadow the existing method
+    // walk path.
+    let got = resolve_rl(
+        "82b-constructor-import.wasm",
+        &[],
+        1,
+        "local:demo/counter",
+        "[method]session.get",
+    );
+    assert_eq!(
+        got,
+        vec![(
+            "local:demo/counter".to_string(),
+            "[method]session.get".to_string(),
+        )],
+    );
+}
+
+#[test]
+fn iface_resource_drop_82b_misses() {
+    // [resource-drop]session is a canon intrinsic (`canon
+    // resource.drop`), not a WIT-declared function — must still
+    // return an empty Vec so PR 3's async-imports matcher does not
+    // accidentally asyncify a synchronous drop.
+    let got = resolve_rl(
+        "82b-constructor-import.wasm",
+        &[],
+        1,
+        "local:demo/counter",
+        "[resource-drop]session",
+    );
+    assert!(
+        got.is_empty(),
+        "canon resource.drop must not resolve to a WIT function \
+         (got {got:?})",
+    );
+}
+
 // ─── walk-correctness #3 Step 11: forward-walk fail-loud guard ──
 
 #[test]
