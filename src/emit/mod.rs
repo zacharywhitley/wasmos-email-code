@@ -1314,4 +1314,92 @@ mod tests {
             );
         }
     }
+
+    // ── Emitted-body inspection: JS_P3_SCHEDULER gates on
+    // async_surface_seen. Mirrors the JS_P3_WAITABLES prelude tests
+    // above. Load-bearing for docs/design-async-phase-c.md §Step 2: C3
+    // — the scheduler surface must be present on any async-shape world
+    // and absent on any sync-only world. Invoke the emitter directly
+    // rather than reading the on-disk snapshot; the snapshot suite
+    // (tests/snapshots.rs) locks the whole .mjs byte-for-byte and this
+    // test locks the SEMANTIC gate.
+
+    #[test]
+    fn p3_scheduler_prelude_emitted_for_fixture_40_shape() {
+        // Same WIT shape as tests/fixtures/40-future-scalar.wit.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export do-work: async func() -> future<u32>;
+                    import produce: async func() -> future<u32>;
+                }
+            "#,
+            "w",
+        );
+        // Scheduler surface: class names, wire constants, helpers,
+        // banner. Each needle is a distinct grep-anchor into the
+        // JS_P3_SCHEDULER body; if any goes missing the constant has
+        // regressed or emit-side wiring silently dropped a chunk.
+        for needle in [
+            "class Scheduler",
+            "class Task",
+            "class Waitable",
+            "class WaitableSet",
+            "const EVENT_NONE",
+            "const CALLBACK_EXIT",
+            "const WK_WAITABLE_SET",
+            "_unpackCallback",
+            "_packSubtaskResult",
+            "Phase C P3 scheduler",
+        ] {
+            assert!(
+                js.contains(needle),
+                "fixture-40-shape emit must contain scheduler surface marker `{needle}`"
+            );
+        }
+        // Order-load-bearing: scheduler must be emitted AFTER waitables
+        // so scheduler references to `_makeReadableFuture` &c. resolve
+        // (the C1 helpers live in JS_P3_WAITABLES). Anchor on
+        // `_makeReadableFuture` (waitables) vs. `class Scheduler`
+        // (scheduler) — both are unique substrings of their block.
+        let waitables_pos = js.find("_makeReadableFuture").expect("waitables emitted");
+        let scheduler_pos = js.find("class Scheduler").expect("scheduler emitted");
+        assert!(
+            scheduler_pos > waitables_pos,
+            "scheduler prelude must be emitted AFTER waitables \
+             (waitables_pos={waitables_pos}, scheduler_pos={scheduler_pos})"
+        );
+    }
+
+    #[test]
+    fn p3_scheduler_prelude_absent_for_fixture_03_shape() {
+        // Same WIT shape as tests/fixtures/03-string-in.wit.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export log: func(msg: string);
+                }
+            "#,
+            "w",
+        );
+        // Every JS_P3_SCHEDULER-scoped identifier must be absent —
+        // the sync-only invariant. If any of these leak, the sync
+        // snapshot suite would mass re-bless.
+        for needle in [
+            "class Scheduler",
+            "class Task",
+            "class Waitable",
+            "class WaitableSet",
+            "Phase C P3 scheduler",
+            "const CALLBACK_EXIT",
+            "const WK_WAITABLE_SET",
+        ] {
+            assert!(
+                !js.contains(needle),
+                "sync-only fixture-03-shape emit leaked `{needle}` — sync invariant broken"
+            );
+        }
+    }
 }
