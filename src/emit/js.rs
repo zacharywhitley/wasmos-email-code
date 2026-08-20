@@ -9,7 +9,7 @@ use wit_parser::{
 };
 
 use super::{Ctx, EmitOptions, ResourceInfo, Role};
-use crate::marshal::{JS_P3_WAITABLES, JS_RUNTIME, JS_SUSPENSION_REGISTRY};
+use crate::marshal::{JS_P3_SCHEDULER, JS_P3_WAITABLES, JS_RUNTIME, JS_SUSPENSION_REGISTRY};
 use crate::names::{safe_ident, safe_type};
 
 pub fn emit(resolve: &Resolve, world: WorldId) -> Result<String> {
@@ -66,6 +66,14 @@ pub fn emit_with_options(
     // wrapper bodies at C1; wired at C4-C6.
     if ctx.async_surface_seen {
         out.push_str(JS_P3_WAITABLES);
+        writeln!(out)?;
+        // Phase C C3 — scheduler skeleton (Task / Waitable /
+        // WaitableSet / Scheduler classes + wire constants). Emitted
+        // AFTER the waitables block so the scheduler-side handle-table
+        // helpers can reference the endpoint accessors declared above.
+        // Unreferenced from wrapper bodies at C3; wired at C5a / C5b.
+        // See docs/design-async-phase-c.md §"The scheduler".
+        out.push_str(JS_P3_SCHEDULER);
         writeln!(out)?;
     }
     // Inline the suspension registry (JSPI backend + `_suspend`/`_invoke`

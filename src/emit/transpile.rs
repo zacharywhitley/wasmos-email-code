@@ -117,7 +117,7 @@ use crate::emit::js::{
 };
 use crate::emit::{AsyncFallback, Ctx, EmitOptions};
 use wit_parser::Function;
-use crate::marshal::{JS_P3_WAITABLES, JS_RUNTIME, JS_SUSPENSION_REGISTRY};
+use crate::marshal::{JS_P3_SCHEDULER, JS_P3_WAITABLES, JS_RUNTIME, JS_SUSPENSION_REGISTRY};
 
 /// Emit a self-contained `.mjs` module that instantiates every core
 /// module of `component_bytes` and exposes the top-level component
@@ -330,6 +330,15 @@ pub fn emit_with_options(
     // docs/design-async-phase-c.md §Step 2: C1.
     if ctx.async_surface_seen {
         out.push_str(JS_P3_WAITABLES);
+        writeln!(out)?;
+        // Phase C C3 — scheduler skeleton (Task / Waitable /
+        // WaitableSet / Scheduler classes + wire constants). Symmetric
+        // to the consumer-role emitter in
+        // `emit::js::emit_with_options`. Emitted AFTER the waitables
+        // block so scheduler-side handle-table helpers can reference
+        // the endpoint accessors declared above. Unreferenced from
+        // wrapper bodies at C3; wired at C5a / C5b.
+        out.push_str(JS_P3_SCHEDULER);
         writeln!(out)?;
     }
 
