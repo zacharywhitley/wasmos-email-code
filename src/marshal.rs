@@ -832,6 +832,32 @@ function _bridgeEndpoint(srcCiIdx, argHandle, dstCiIdx, side, elemTy) {
 until Phase C C6 (docs/design-async-phase-c.md §Step 8)"
     );
 }
+
+// -----------------------------------------------------------------
+// Phase C C4 — scheduler-owned endpoint tables.
+//
+// Kept separate from the C1 endpoint accessor stubs above. Populated
+// and consumed by the scheduler methods in JS_P3_SCHEDULER (this same
+// gated prelude group). C5a wires the wrapper emit sites onto these;
+// at C4 the tables exist and the scheduler exposes futureNew / read /
+// write / drop methods but nothing in wrapper bodies references them.
+// -----------------------------------------------------------------
+
+// Endpoint record shapes (all live inside the scheduler's per-instance
+// unified _waitables handle table established at C3, tagged by WK_*):
+//   Future readable: { kind: WK_FUTURE_READ,  side: "readable", state, pending, elemLift }
+//   Future writable: { kind: WK_FUTURE_WRITE, side: "writable", state, pending, elemLower }
+//   Stream readable: { kind: WK_STREAM_READ,  side: "readable", state, pendingRead,  elemLift }
+//   Stream writable: { kind: WK_STREAM_WRITE, side: "writable", state, pendingWrite, elemLower, closedCode }
+// state values: "open" | "closing" | "closed"
+// pending / pendingRead / pendingWrite: null or { ptr, cap, resolve }
+
+// Error-context refcount slot: { message: string, refcount: i32 }.
+// Distinct from _errCtxTable in JS_RUNTIME (which is refcount-less;
+// C5a-b will migrate wrapper sites to this refcounted table). Kept at
+// module scope because error-contexts are not owned by any single
+// scheduler activation.
+const _errCtxRefcountTable = _makeHandleTable();
 "#;
 
 /// Phase C P3 scheduler skeleton — gated on `async_surface_seen`.
