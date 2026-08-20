@@ -96,11 +96,10 @@ fn scan_core_module_exports(bytes: &[u8]) -> Vec<String> {
 #[test]
 fn prepare_asyncify_core_module_round_trip() {
     let bytes = fixture_bytes();
-    let opts = EmitOptions {
-        async_imports: AsyncImports::default(),
-        async_fallback: AsyncFallback::Asyncify,
-        auto_alias_wasi: false,
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::default();
+    opts.async_fallback = AsyncFallback::Asyncify;
+    opts.auto_alias_wasi = false;
     let out = match prepare_component_asyncify(&bytes, &["async-double".into()], &opts) {
         Ok(o) => o,
         Err(e) => {
@@ -131,11 +130,10 @@ fn prepare_asyncify_core_module_round_trip() {
 #[test]
 fn prepare_asyncify_produces_deterministic_bytes() {
     let bytes = fixture_bytes();
-    let opts = EmitOptions {
-        async_imports: AsyncImports::default(),
-        async_fallback: AsyncFallback::Asyncify,
-        auto_alias_wasi: false,
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::default();
+    opts.async_fallback = AsyncFallback::Asyncify;
+    opts.auto_alias_wasi = false;
     let a = match prepare_component_asyncify(&bytes, &["async-double".into()], &opts) {
         Ok(o) => o,
         Err(e) => {

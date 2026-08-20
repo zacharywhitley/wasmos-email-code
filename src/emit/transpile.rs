@@ -2454,6 +2454,24 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                     None => WitPrimType::Aggregate,
                 }
             }
+            // Phase C0 preflight sweep — Future/Stream at the boundary-
+            // sig layer land here from wasmparser 0.254's walker. They
+            // stay as `Aggregate` for now (the sig-typed trampoline
+            // treats them as a 4-byte u32 handle slot when they appear
+            // at the top level, which is byte-compatible with the
+            // canonical-ABI subtask handle representation). The
+            // top-level shape is what the Phase C P3 canonical-async
+            // ABI eventually intercepts (Steps C4–C5b). Future/Stream
+            // in aggregate positions are gated ahead of this by
+            // `crate::emit::validate_no_future_stream_in_aggregates`
+            // — reached before boundary-sig extraction runs, so
+            // hitting this arm from an aggregate field is not
+            // possible in a well-formed input. See
+            // docs/design-async-phase-c.md §Out of scope and
+            // §Step 1: C0.
+            ComponentDefinedType::Future(_) | ComponentDefinedType::Stream(_) => {
+                WitPrimType::Aggregate
+            }
             _ => WitPrimType::Aggregate,
         }
     }

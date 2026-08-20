@@ -52,6 +52,24 @@ wasm-opt = { version = "0.116.1", optional = true, default-features = false }
 # `docs/design-async-phase-b.md`.
 asyncify = ["dep:wasm-opt"]
 
+# Phase C0 preflight — reserves a Cargo feature slot for the
+# 0.3.x-additive canonical built-ins (map<K,V>, implements,
+# external-id, cancellation integration, stream optimization,
+# zero-copy buffers per wasi.dev/roadmap). The feature is a no-op
+# today: the C-series lands the P3 canonical-async ABI against
+# wasmparser 0.254's surface only, and this flag is a
+# forward-compatibility hook for spec adds that arrive between
+# 0.1.0 and 0.2.0. See docs/design-async-phase-c.md §Risks
+# (spec-instability row) and §Step 1: C0.
+#
+# When to enable: DO NOT enable in production today. The Phase C
+# C-series merges land behind default features; this feature turns
+# on wasmparser walks / helper stubs that will only be wired in a
+# later Phase C.x follow-up if a needed 0.3.x built-in ships.
+# Downstream may enable it to run the `phase-c-p3-extended` CI
+# matrix row (proves the feature-gated code path compiles).
+component-model-p3-extended = []
+
 [dev-dependencies]
 insta = "1"
 

@@ -1,0 +1,11 @@
+# Phase C0 preflight — pin the Rust toolchain the Phase C series is
+# developed and CI-tested against. Rust 1.97 is the channel stable at
+# the C0 branch cut. Any bump requires a note in
+# docs/design-async-phase-c.md §Toolchain pins and a passing CI run
+# across the Phase C fixtures.
+#
+# See docs/design-async-phase-c.md §Prereqs and §Step 1: C0.
+# External CLI tool pins live in .tool-versions; Rust-crate pins
+# (wit-parser 0.254, wasmparser 0.254) live in Cargo.toml.
+[toolchain]
+channel = "1.97"

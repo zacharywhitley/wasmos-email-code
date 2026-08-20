@@ -465,11 +465,9 @@ fn dual_two_blob_layout() {
         return;
     }
     let bytes = fs::read(&wasm).expect("read fixture");
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(["async-double"].iter().copied()).unwrap(),
-        async_fallback: AsyncFallback::Dual,
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(["async-double"].iter().copied()).unwrap();
+    opts.async_fallback = AsyncFallback::Dual;
     let js = transpile_component_with_options(&bytes, opts).expect("transpile Dual");
 
     let expected_root = expected_dir().join("9X-jspi-dual");
