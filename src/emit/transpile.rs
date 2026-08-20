@@ -4323,14 +4323,32 @@ fn emit_transpile_instantiate(
             .then(a.index_in_component.cmp(&b.index_in_component))
     });
     writeln!(out, "    const _mods = new Map();")?;
+    let dual_blobs = ctx.options.async_fallback.ships_both_module_variants();
     for m in &all_modules {
         let key = module_map_key(&m.component_path, m.index_in_component);
-        writeln!(
-            out,
-            "    _mods.set({}, await WebAssembly.compile({}));",
-            js_string(&key),
-            module_bytes_ident(&m.component_path, m.index_in_component)
-        )?;
+        let pristine_ident = module_bytes_ident(&m.component_path, m.index_in_component);
+        if dual_blobs {
+            // PR 4 — pick the pristine blob under JSPI, the
+            // Asyncify-transformed one otherwise. `_preferredBackend`
+            // was assigned at module load by `_selectBlob()` inlined
+            // above (JS_PREFERRED_BLOB_PICKER). The ternary body is
+            // load-bearing text for `dual_mode_compile_loop_switches_on_preferred_backend`.
+            let asyncify_ident =
+                module_bytes_asyncify_ident(&m.component_path, m.index_in_component);
+            writeln!(
+                out,
+                "    _mods.set({key}, await WebAssembly.compile(\
+                 _preferredBackend === \"asyncify\" ? {asyncify_ident} : {pristine_ident}));",
+                key = js_string(&key),
+            )?;
+        } else {
+            writeln!(
+                out,
+                "    _mods.set({}, await WebAssembly.compile({}));",
+                js_string(&key),
+                pristine_ident
+            )?;
+        }
     }
     writeln!(out)?;
     writeln!(
